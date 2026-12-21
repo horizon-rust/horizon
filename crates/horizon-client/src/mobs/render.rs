@@ -227,6 +227,17 @@ pub fn native_living_model_posed(
     );
 }
 
+/// The pose `m` interpolates between this frame, beside its render state: its current and
+/// previous position and rotation, for `BlockEntityDrawContext::entity_transform`.
+pub fn entity_transform(m: &Mob) -> mod_api::EntityTransform {
+    mod_api::EntityTransform::new(
+        [m.position.x, m.position.y, m.position.z],
+        [m.previous.x, m.previous.y, m.previous.z],
+        [m.yaw, m.head_pitch],
+        Some([m.previous_yaw, m.previous_head_pitch]),
+    )
+}
+
 /// The frame of `m` at `partial` an entity renderer, layer, or `living_model_posed` listener
 /// reads, told as entity `id`: `LivingEntityRenderer.extractRenderState`'s
 /// `LivingEntityRenderState`.
@@ -572,12 +583,14 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             baby_or(m, "cat#main", "cat_baby#main"),
             super::tame::cat_texture(m).into(),
         ),
+        // FrogRenderer.extractRenderState: the entry's `asset_id`.
         S::Frog => (
             "frog#main".into(),
-            match m.extra.variant {
-                1 => "entity/frog/frog_warm",
-                2 => "entity/frog/frog_cold",
-                _ => "entity/frog/frog_temperate",
+            match (super::finalize::variant_look(m), m.extra.variant) {
+                (Some(look), _) => look.texture(false, 0),
+                (None, 1) => "entity/frog/frog_warm",
+                (None, 2) => "entity/frog/frog_cold",
+                (None, _) => "entity/frog/frog_temperate",
             }
             .into(),
         ),
@@ -696,14 +709,21 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             }
             .into(),
         ),
+        // PigRenderer.submit and getTextureLocation: the entry's model type
+        // (the babies share one) and its `asset_id` or `baby_asset_id`.
         S::Pig => {
+            let look = super::finalize::variant_look(m);
+            let cold = look.map_or(m.extra.variant == 2, |l| l.model == "cold");
             let model = if baby {
                 "pig_baby#main".into()
-            } else if m.extra.variant == 2 {
+            } else if cold {
                 "cold_pig#main".into()
             } else {
                 "pig#main".into()
             };
+            if let Some(look) = look {
+                return (model, look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/pig/pig_warm_baby",
                 (1, false) => "entity/pig/pig_warm",
@@ -714,8 +734,16 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
             };
             (model, tex.into())
         }
+        // CowRenderer: the model pair of the entry's model type, its textures.
         S::Cow => {
-            let model = match (m.extra.variant, baby) {
+            let look = super::finalize::variant_look(m);
+            let climate = match look.map(|l| l.model) {
+                Some("warm") => 1,
+                Some("cold") => 2,
+                Some(_) => 0,
+                None => m.extra.variant,
+            };
+            let model = match (climate, baby) {
                 (1, false) => "warm_cow#main",
                 (1, true) => "warm_cow_baby#main",
                 (2, false) => "cold_cow#main",
@@ -723,6 +751,9 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
                 (_, true) => "cow_baby#main",
                 _ => "cow#main",
             };
+            if let Some(look) = look {
+                return (model.into(), look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/cow/cow_warm_baby",
                 (1, false) => "entity/cow/cow_warm",
@@ -741,14 +772,20 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
                 "entity/cow/mooshroom_red"
             }),
         ),
+        // ChickenRenderer: as the pig's.
         S::Chicken => {
+            let look = super::finalize::variant_look(m);
+            let cold = look.map_or(m.extra.variant == 2, |l| l.model == "cold");
             let model = if baby {
                 "chicken_baby#main"
-            } else if m.extra.variant == 2 {
+            } else if cold {
                 "cold_chicken#main"
             } else {
                 "chicken#main"
             };
+            if let Some(look) = look {
+                return (model.into(), look.texture(baby, 0).into());
+            }
             let tex = match (m.extra.variant, baby) {
                 (1, true) => "entity/chicken/chicken_warm_baby",
                 (1, false) => "entity/chicken/chicken_warm",
@@ -774,6 +811,10 @@ pub fn body<'a>(m: &'a Mob) -> (Cow<'static, str>, Cow<'a, str>) {
         S::Drowned => (
             baby_or(m, "drowned#main", "drowned_baby#main"),
             b("entity/zombie/drowned"),
+        ),
+        S::Frostbite => (
+            baby_or(m, "frostbite#main", "frostbite_baby#main"),
+            b("entity/zombie/frostbite"),
         ),
         S::ZombieVillager => (
             baby_or(m, "zombie_villager#main", "zombie_villager_baby#main"),
@@ -4567,6 +4608,7 @@ mod tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Default::default(),
             attribute_bounds: Default::default(),
@@ -4732,7 +4774,7 @@ mod tests {
     #[test]
     fn villager_layers_name_textures_that_exist() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -4768,7 +4810,7 @@ mod tests {
     #[test]
     fn sulfur_cube_opaque_core_is_submitted_before_its_translucent_shell() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -4864,7 +4906,7 @@ mod tests {
     #[test]
     fn copper_golem_eyes_are_drawn_on_the_body_model() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -4922,7 +4964,7 @@ mod tests {
     #[test]
     fn the_vex_holds_its_item_at_the_small_scale() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -4965,7 +5007,7 @@ mod tests {
     #[test]
     fn villagers_and_traders_hold_items_in_crossed_arms() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5086,7 +5128,7 @@ mod tests {
     #[test]
     fn the_phantom_model_sits_in_its_box() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5133,7 +5175,7 @@ mod tests {
             .contains(&ARMOR_GLINT)
         );
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5240,7 +5282,7 @@ mod tests {
     #[test]
     fn a_jeb_sheep_cycles_its_wool_colour_and_keeps_the_undercoat() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5337,7 +5379,7 @@ mod scroll_tests {
     #[test]
     fn a_sheared_dyed_sheep_keeps_its_wool_undercoat() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5394,7 +5436,7 @@ mod scroll_tests {
     #[test]
     fn no_two_part_names_share_a_key() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -5431,7 +5473,7 @@ mod scroll_tests {
     fn benchmark_mob_farm_geometry() {
         use std::{hash::Hasher, hint::black_box, time::Instant};
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("../../.local/horizon-client/26.3");
+            .join("../../.local/horizon-client/26.4.1");
         if !root.join("entity-models.json").exists() {
             return;
         }
@@ -6334,6 +6376,172 @@ mod texture_table_tests {
         Mob::new(1, Arc::new(kind), horizon_core::geometry::Vec3::ZERO, 0.0)
     }
 
+    /// #21100: a server's pack variant draws with the textures and model its
+    /// synchronized entry names (`WolfRenderer`, `PigRenderer`, `CowRenderer`,
+    /// `ZombieNautilusRenderer`), as a vanilla client draws it.
+    #[test]
+    fn a_synced_pack_variant_draws_its_entrys_textures_and_model() {
+        use horizon_core::json_nbt::json_to_tag;
+        use serde_json::json;
+        // The looks are process-global: keep a configuration finishing (which
+        // reinstalls them) out of this test's assertions.
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        let mut registries = horizon_protocol::registry::Dynamic::default();
+        let mut sync = |registry: &str, name: &str, data: serde_json::Value| {
+            registries
+                .registries
+                .entry(format!("minecraft:{registry}"))
+                .or_default()
+                .push((name.to_owned(), Some(json_to_tag(&data).unwrap())));
+        };
+        let wolf = |stem: &str| {
+            json!({"wild": format!("looks:entity/wolf/{stem}"),
+                "tame": format!("looks:entity/wolf/{stem}_tame"),
+                "angry": format!("looks:entity/wolf/{stem}_angry")})
+        };
+        sync(
+            "wolf_variant",
+            "looks:ghost",
+            json!({"assets": wolf("ghost"), "baby_assets": wolf("ghost_baby")}),
+        );
+        sync(
+            "pig_variant",
+            "looks:frost",
+            json!({"asset_id": "looks:entity/pig/frost",
+                "baby_asset_id": "looks:entity/pig/frost_baby", "model": "cold"}),
+        );
+        sync(
+            "cow_variant",
+            "looks:sand",
+            json!({"asset_id": "minecraft:entity/cow/sand",
+                "baby_asset_id": "minecraft:entity/cow/sand_baby", "model": "warm"}),
+        );
+        sync(
+            "zombie_nautilus_variant",
+            "looks:reef",
+            json!({"asset_id": "looks:entity/nautilus/reef", "model": "warm"}),
+        );
+        sync(
+            "cat_variant",
+            "looks:void",
+            json!({"asset_id": "looks:entity/cat/void",
+                "baby_asset_id": "looks:entity/cat/void_baby"}),
+        );
+        sync(
+            "chicken_variant",
+            "looks:plump",
+            json!({"asset_id": "looks:entity/chicken/plump",
+                "baby_asset_id": "looks:entity/chicken/plump_baby", "model": "cold"}),
+        );
+        sync(
+            "frog_variant",
+            "looks:pond",
+            json!({"asset_id": "looks:entity/frog/pond"}),
+        );
+        // The game's own pale wolf and black cat, synced like any entry: they
+        // are the names an out-of-range index used to resolve to.
+        sync(
+            "wolf_variant",
+            "minecraft:pale",
+            json!({"assets": wolf("pale_synced"), "baby_assets": wolf("pale_synced_baby")}),
+        );
+        sync(
+            "cat_variant",
+            "minecraft:black",
+            json!({"asset_id": "looks:entity/cat/black_synced",
+                "baby_asset_id": "looks:entity/cat/black_synced_baby"}),
+        );
+        crate::mobs::pack_variants::install_synced_looks(&registries);
+        let of = |species, name| {
+            let mut m = mob_of_species(species);
+            m.extra.variant = crate::mobs::finalize::add_variant(species, name);
+            m
+        };
+        let mut wolf = of(Species::Wolf, "looks:ghost");
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost");
+        wolf.extra.anger = 1;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_angry");
+        wolf.extra.tame = true;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_tame");
+        wolf.extra.age = -24_000;
+        assert_eq!(body(&wolf).1, "looks:entity/wolf/ghost_baby_tame");
+        let mut pig = of(Species::Pig, "looks:frost");
+        assert_eq!(
+            body(&pig),
+            ("cold_pig#main".into(), "looks:entity/pig/frost".into())
+        );
+        pig.extra.age = -24_000;
+        assert_eq!(
+            body(&pig),
+            ("pig_baby#main".into(), "looks:entity/pig/frost_baby".into())
+        );
+        let mut cow = of(Species::Cow, "looks:sand");
+        assert_eq!(
+            body(&cow),
+            ("warm_cow#main".into(), "entity/cow/sand".into())
+        );
+        cow.extra.age = -24_000;
+        assert_eq!(
+            body(&cow),
+            ("warm_cow_baby#main".into(), "entity/cow/sand_baby".into())
+        );
+        let mut cat = of(Species::Cat, "looks:void");
+        assert_eq!(body(&cat).1, "looks:entity/cat/void");
+        cat.extra.age = -24_000;
+        assert_eq!(body(&cat).1, "looks:entity/cat/void_baby");
+        let reef = of(Species::ZombieNautilus, "looks:reef");
+        assert_eq!(
+            body(&reef),
+            (
+                "zombie_nautilus_coral#main".into(),
+                "looks:entity/nautilus/reef".into()
+            )
+        );
+        let mut chicken = of(Species::Chicken, "looks:plump");
+        assert_eq!(
+            body(&chicken),
+            (
+                "cold_chicken#main".into(),
+                "looks:entity/chicken/plump".into()
+            )
+        );
+        chicken.extra.age = -24_000;
+        assert_eq!(
+            body(&chicken),
+            (
+                "chicken_baby#main".into(),
+                "looks:entity/chicken/plump_baby".into()
+            )
+        );
+        let frog = of(Species::Frog, "looks:pond");
+        assert_eq!(
+            body(&frog),
+            ("frog#main".into(), "looks:entity/frog/pond".into())
+        );
+        // A builtin index draws its synced entry, but an out-of-range index
+        // names no entry: it must fall back to the tables' clamp (striped,
+        // all_black), not draw the pale wolf / black cat a default name
+        // would resolve to now that those entries are synced.
+        let pale = of(Species::Wolf, "minecraft:pale");
+        assert_eq!(body(&pale).1, "looks:entity/wolf/pale_synced");
+        let mut stray_wolf = mob_of_species(Species::Wolf);
+        stray_wolf.extra.variant = 255;
+        assert_eq!(body(&stray_wolf).1, "entity/wolf/wolf_striped");
+        let black = of(Species::Cat, "minecraft:black");
+        assert_eq!(body(&black).1, "looks:entity/cat/black_synced");
+        let mut stray_cat = mob_of_species(Species::Cat);
+        stray_cat.extra.variant = 255;
+        assert_eq!(body(&stray_cat).1, "entity/cat/cat_all_black");
+        // Leave no synced looks behind for tests that draw the built-in
+        // tables without taking the guard.
+        crate::mobs::pack_variants::install_synced_looks(
+            &horizon_protocol::registry::Dynamic::default(),
+        );
+        // A new configuration's looks replace the drawn ones at once: the pale
+        // wolf is vanilla's own again (`wolf_variant/pale`'s wild asset).
+        assert_eq!(body(&pale).1, "entity/wolf/wolf");
+    }
+
     #[test]
     fn rabbit_texture_table_matches_every_variant_toast_and_age() {
         let mut m = mob_of_species(Species::Rabbit);
@@ -6412,7 +6620,9 @@ mod texture_table_tests {
             (Species::Chicken, "chicken"),
         ] {
             let mut m = mob_of_species(species);
-            for variant in [0u8, 1, 2, 3, 255] {
+            // Past the game's own entries only 255: the indices after them are the
+            // entries packs add (`pack_variants`), which draw with their own textures.
+            for variant in [0u8, 1, 2, 255] {
                 m.extra.variant = variant;
                 let climate = match variant {
                     1 => "warm",
@@ -6468,7 +6678,9 @@ mod texture_table_tests {
         }
 
         let mut frog = mob_of_species(Species::Frog);
-        for variant in [0u8, 1, 2, 3, 255] {
+        // Past the game's own entries only 255: the indices after them are the
+        // entries packs add (`pack_variants`), which draw with their own textures.
+        for variant in [0u8, 1, 2, 255] {
             frog.extra.variant = variant;
             let name = match variant {
                 1 => "warm",
@@ -6757,7 +6969,7 @@ mod texture_table_tests {
         for (variant, expected) in [
             (0u8, "entity/nautilus/zombie_nautilus"),
             (1, "entity/nautilus/zombie_nautilus_coral"),
-            (2, "entity/nautilus/zombie_nautilus"),
+            (255, "entity/nautilus/zombie_nautilus"),
         ] {
             zombie_nautilus.extra.variant = variant;
             assert_eq!(crate::mobs::nautilus::texture(&zombie_nautilus), expected);

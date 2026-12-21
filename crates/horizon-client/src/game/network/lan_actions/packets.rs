@@ -124,6 +124,19 @@ impl Game<'_> {
         );
     }
 
+    /// `ServerPlayer.sendBuildLimitMessage(true, limit)` for this game's own
+    /// acting player: the HUD overlay locally, a guest packet for a guest
+    /// (`send_overlay_message` picks), as vanilla's integrated connection
+    /// carries the server player's message to its client.
+    pub(in crate::game) fn build_limit_overlay(&mut self, limit: i32) {
+        let message = horizon_client::text::Text::translate(
+            "build.tooHigh",
+            &[horizon_client::text::Text::literal(limit.to_string())],
+        )
+        .with_color(horizon_client::text::RED);
+        self.send_overlay_message(message);
+    }
+
     /// A guest's client started or stopped flying (the hub applied it): the
     /// mods hear it with the guest's state swapped in, and when one cancels,
     /// the guest keeps what they had and is sent their abilities again, as
@@ -454,9 +467,34 @@ impl Game<'_> {
                         g.release_using_item();
                     });
                 }
+                // CANCEL_USE_ITEM: ServerPlayer.cancelUsingItem, which is
+                // stopUsingItem alone (no releaseUsing, no spectator gate).
+                // A riptide charge raised for the use ends with it, unlaunched.
+                7 => {
+                    if let Some(host) = self.lan.as_mut() {
+                        let _ = host.hub.update_guest(conn, |g| g.riptide_charge.take());
+                    }
+                    let used = self.lan.as_ref().and_then(|host| {
+                        host.play
+                            .get(&conn)
+                            .and_then(|play| play.using)
+                            .and_then(|(slot, _)| {
+                                let guest = &host.hub.guests[gi];
+                                if slot == crate::game::shield::OFFHAND_SLOT {
+                                    guest.offhand.clone()
+                                } else {
+                                    guest.inventory[slot].clone()
+                                }
+                            })
+                    });
+                    self.as_guest(conn, |g| match used {
+                        Some(stack) => g.stop_using_item(&stack),
+                        None => g.using = None,
+                    });
+                }
                 // SWAP_ITEM_WITH_OFFHAND: the hands swap and the item in use stops
                 // (ServerGamePacketListenerImpl.handlePlayerAction), not for spectators.
-                7 if !spectator => {
+                8 if !spectator => {
                     // The mods hear the swap first (LivingSwapItemsEvent.Hands):
                     // they may stop it, and the client is sent its slots again,
                     // or change what each hand gets. The
@@ -551,7 +589,7 @@ impl Game<'_> {
                     }
                 }
                 // STAB: `PiercingWeapon.attack` of a left click with a spear.
-                8 if !spectator => self.guest_jab(conn),
+                9 if !spectator => self.guest_jab(conn),
                 _ => {}
             },
             // handleSetCarriedItem: a new slot stops a main-hand use.

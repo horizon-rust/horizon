@@ -404,6 +404,7 @@ impl Decoration {
         &self,
         data: &Arc<GeneratorData>,
         seed: i64,
+        feature_seed_salt: i64,
         dimension: Option<&str>,
         generation: WorldGenerationContext,
         worker: &mut WorkerState,
@@ -541,10 +542,10 @@ impl Decoration {
             [center.x * 16 + 15, min_y + height - 1, center.z * 16 + 15],
         );
         let mut structure_errors = 0;
-        let result = self.plan.decorate(
+        let result = self.plan.decorate_salted(
             &mut world,
             center,
-            seed,
+            super::decoration::DecorationSeeds::salted(seed, feature_seed_salt),
             STEPS.len(),
             |world, random, decoration_seed, step| {
                 let Some(structures) = structures else {
@@ -672,6 +673,9 @@ impl Decoration {
         }
         result?;
         stats.failed += structure_errors;
+        region[4]
+            .terrain
+            .update_retro_gen_status(PreLightChunkStage::Features.status());
         region[4]
             .terrain
             .set_generation_stage(PreLightChunkStage::Features);
@@ -1732,6 +1736,15 @@ impl PlacementContext for World<'_> {
         Ok(name.as_ref() == id)
     }
     fn biome_identity(&mut self, position: [i32; 3]) -> Result<BiomeId, PlacementQueryError> {
+        // Vanilla `ChunkAccess.getBiome` clamps Y to the level height before
+        // the stored-biome lookup, so an above-limit position (emerald
+        // attempts reach y 480) resolves as the top row's biome, with the
+        // zoom corner pick made at the clamped Y.
+        let position = [
+            position[0],
+            position[1].clamp(self.build.0, self.build.1 - 1),
+            position[2],
+        ];
         if let Some(biome) = self.uniform_biome(position) {
             return Ok(biome);
         }
@@ -1808,7 +1821,10 @@ impl PlacementContext for World<'_> {
         size: i32,
         y: i32,
     ) -> Result<Option<bool>, PlacementQueryError> {
-        let (x1, z1) = (x0.wrapping_add(size), z0.wrapping_add(size));
+        let (x1, z1) = (
+            x0.wrapping_add(size).wrapping_sub(1),
+            z0.wrapping_add(size).wrapping_sub(1),
+        );
         if size < 0 || x1 < x0 || z1 < z0 {
             return Ok(None);
         }

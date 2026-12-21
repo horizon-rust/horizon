@@ -49,6 +49,10 @@ public final class VanillaBlockPlacementOracle {
         boolean sneak;
         World world;
         ItemStack held;
+        // Instances come from Unsafe.allocateInstance, so fields start at
+        // their zero values: the flag, not a sentinel limit, marks the send.
+        boolean limitSent;
+        int buildLimit;
         FakePlayer() {
             super(null, null, null, null);
         }
@@ -62,6 +66,7 @@ public final class VanillaBlockPlacementOracle {
         @Override public boolean isDescending() { return sneak; }
         @Override public ItemStack getMainHandItem() { return held; }
         @Override public boolean canUseGameMasterBlocks() { return false; }
+        @Override public void sendBuildLimitMessage(boolean tooHigh, int limit) { limitSent = true; buildLimit = limit; }
         @Override public net.minecraft.server.level.ServerLevel level() { return world; }
     }
 
@@ -70,7 +75,7 @@ public final class VanillaBlockPlacementOracle {
         RandomSource random;
         boolean obstructed;
         World() {
-            super(null, null, null, null, null, null, false, 0L, List.of(), false);
+            super(null, null, null, null, null, null, List.of(), false);
         }
         @Override public BlockState getBlockState(BlockPos p) { return cells.getOrDefault(p, net.minecraft.world.level.block.Blocks.AIR.defaultBlockState()); }
         @Override public FluidState getFluidState(BlockPos p) { return getBlockState(p).getFluidState(); }
@@ -127,6 +132,7 @@ public final class VanillaBlockPlacementOracle {
                 var pos = new BlockPos(p.get(0).getAsInt(), p.get(1).getAsInt(), p.get(2).getAsInt());
                 var face = Direction.from3DDataValue(f.get("face").getAsInt());
                 String result;
+                FakePlayer player = null; // Only a player placement can send the build-limit message.
                 try {
                     var held = new ItemStack(item);
                     BlockPlaceContext context;
@@ -134,7 +140,7 @@ public final class VanillaBlockPlacementOracle {
                         var direction = Direction.from3DDataValue(f.get("direction").getAsInt());
                         context = new DirectionalPlaceContext(world, pos, direction, held, face);
                     } else {
-                        var player = make(FakePlayer.class);
+                        player = make(FakePlayer.class);
                         player.world = world;
                         player.held = held;
                         player.yaw = f.get("yaw").getAsFloat();
@@ -164,6 +170,9 @@ public final class VanillaBlockPlacementOracle {
                     if (errors++ < 3) {
                         cause.printStackTrace();
                     }
+                }
+                if (player != null && player.limitSent) {
+                    result += " limit=" + player.buildLimit;
                 }
                 out.println("place " + result);
             }

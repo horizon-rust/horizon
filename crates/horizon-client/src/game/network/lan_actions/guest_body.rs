@@ -171,6 +171,26 @@ impl Game<'_> {
             self.as_guest(conn, |game| game.server_spin_attack());
         }
         let in_wall = !sleeping && self.in_wall(conn, at, dimensions);
+        // `Entity.doCheckFallDamage` per move, at that move's end
+        // (`handleMovePlayer`'s `setPos`): skipped whole — no fall distance
+        // gained, landed or reset — while the box touches an unloaded chunk.
+        let move_touching: Vec<bool> = {
+            let mut at = Vec3::new(end[0], end[1], end[2]);
+            for m in moves.iter().rev() {
+                let d = m.delta();
+                at = Vec3::new(at.x - d[0], at.y - d[1], at.z - d[2]);
+            }
+            moves
+                .iter()
+                .map(|m| {
+                    let d = m.delta();
+                    at = Vec3::new(at.x + d[0], at.y + d[1], at.z + d[2]);
+                    touching_unloaded_chunk([at.x, at.y, at.z], dimensions, |x, z| {
+                        self.world.chunks.contains_key(&(x, z))
+                    })
+                })
+                .collect()
+        };
         let mut soul = None;
         // What the guest's record says before its turn: a turn that leaves it so, in the blocks'
         // quiet, needs no turn of its own for what follows it.
@@ -199,6 +219,14 @@ impl Game<'_> {
             let Some(player) = game.player.as_mut() else {
                 return (Vec::new(), None);
             };
+            // A hurt another entity landed before this tick marked the
+            // velocity (Entity.markHurt) with the knockback it gave: in
+            // 26.4 every entity ticks (`EntityTickList.forEach`) before
+            // `ChunkMap.sendEntityChanges`, and the guest precedes the mob
+            // that hit it, so the packet carries that velocity as it stood,
+            // not decayed by this tick's travel below. Snapshot it here;
+            // a hurt this tick itself deals still goes out after travel.
+            let marked_before = player.health.sync_velocity.then_some(player.velocity);
             player.fluids.boat = boat;
             player.respiration = respiration;
             let mut w = MotionWorld {
@@ -221,6 +249,11 @@ impl Game<'_> {
             // with no fall distance, so flying down in creative and switching to
             // survival lands without the flight's distance.
             if w.player.flying && !riding {
+                w.player.fall_distance = 0.0;
+            }
+            // LivingEntity.aiStep: Slow Falling and Levitation reset the fall
+            // distance every tick, outside the unloaded-chunk guard below.
+            if w.player.status.slow_falling || w.player.status.levitation.is_some() {
                 w.player.fall_distance = 0.0;
             }
             let travelled: Vec<[f64; 3]> = moves.iter().map(|m| m.delta()).collect();
@@ -257,7 +290,11 @@ impl Game<'_> {
             let mut rose = None;
             let mut at = start;
             let had_moves = !moves.is_empty();
-            for (queued, moved) in moves.into_iter().zip(travelled.iter().copied()) {
+            for ((queued, moved), touching) in moves
+                .into_iter()
+                .zip(travelled.iter().copied())
+                .zip(move_touching.iter().copied())
+            {
                 let on_ground = queued.on_ground;
                 let movement = Vec3::new(moved[0], moved[1], moved[2]);
                 at = at.add_vector(movement);
@@ -267,9 +304,14 @@ impl Game<'_> {
                         queued.horizontal_collision,
                         movement,
                     )?;
+                    w.player.collision.horizontal = queued.horizontal_collision;
+                    w.player.collision.vertical = queued.vertical_collision;
+                    w.player.collision.below = queued.vertical_collision_below;
                     let pos = w.legacy_on_position()?;
                     let state = w.block_state(pos)?;
-                    w.check_fall_damage(moved[1], on_ground, state, pos)?;
+                    if !touching {
+                        w.check_fall_damage(moved[1], on_ground, state, pos)?;
+                    }
                     // handlePlayerPositionChange: a move that goes up ends the fall
                     // (`resetFallDistance`), after that move's own fall check.
                     if moved[1] > 0.0 {
@@ -389,15 +431,22 @@ impl Game<'_> {
                 game.movement_stats(Vec3::new(d[0], d[1], d[2]));
             }
             // LivingEntity.baseTick: a new block position runs the worn
-            // enchantments' location_changed effects (frost walker).
-            game.location_changed_effects([start.x, start.y, start.z], from_ground);
+            // enchantments' location_changed effects (frost walker). A
+            // spectator exit since the last tick forces the run in both
+            // location paths below, taken once here.
+            let force_location_effects = std::mem::take(&mut game.force_location_effects);
+            game.location_changed_effects(
+                [start.x, start.y, start.z],
+                from_ground,
+                force_location_effects,
+            );
             // LivingEntity.baseTick: outside the world border (the `else` of
             // the in-wall hurt above), then tickEffects.
             game.border_damage(in_wall);
             game.tick_mob_effects();
             // Soul Speed's effects (LivingEntity.baseTick's location_changed
             // and tick effects); its particle goes to the players around.
-            soul = game.tick_soul_speed();
+            soul = game.tick_soul_speed(force_location_effects);
             game.handle_shoulder_entities();
             let Some(player) = game.player.as_mut() else {
                 return (Vec::new(), None);
@@ -444,10 +493,14 @@ impl Game<'_> {
             };
             // Landing damage from this travel reaches the tracker too.
             events.append(&mut player.events);
-            // A hurt since the last tick marked the velocity (Entity.markHurt):
-            // ServerEntity.sendChanges sends it as it is after this travel.
+            // ServerEntity.sendChanges sends a marked velocity: the snapshot
+            // from before this travel when the hurt predates the tick
+            // (`marked_before`), else the velocity as this travel left it.
             let marked = std::mem::take(&mut player.health.sync_velocity);
-            let velocity = marked.then_some(player.velocity);
+            let velocity = match marked_before {
+                Some(before) if marked => Some(before),
+                _ => marked.then_some(player.velocity),
+            };
             // Player.causeFallDamage: a fall of 2 blocks or more counts.
             for event in &events {
                 if let MotionEvent::Fall(horizon_client::landing::FallEvent::Statistic(cm)) = event
@@ -687,7 +740,9 @@ impl Game<'_> {
                 // with the shared drain above; the sound reaches the others
                 // (Player.playSound excludes the player, whose client plays
                 // it), the entity event 53 everyone around.
-                MotionEvent::HoneySlide { sound, particles, .. } => {
+                MotionEvent::HoneySlide {
+                    sound, particles, ..
+                } => {
                     let Some((id, at)) = self
                         .lan
                         .as_ref()

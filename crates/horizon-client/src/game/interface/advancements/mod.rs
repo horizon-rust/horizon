@@ -663,6 +663,18 @@ impl Game<'_> {
     pub(super) fn no_player_here(&self) -> bool {
         self.options.dedicated.is_some() && self.lan_acting.is_none()
     }
+    /// The ids `/advancement` arguments parse against are the tree's:
+    /// 26.4's `ResourceArgument` resolves while parsing, before
+    /// `cmd_advancement` could load the tree for execution.
+    pub(in crate::game) fn sync_advancement_registries(&mut self) {
+        // An empty tree is one not loaded yet (prefetching, or reset at world
+        // open before the prefetch lands): the previous sync's ids stand,
+        // rather than a rebuild leaving `/advancement` with none.
+        if self.adv.tree.list.is_empty() {
+            return;
+        }
+        self.ui.registries.advancements = self.adv.tree.list.iter().map(|a| a.id.clone()).collect();
+    }
     /// The advancement tree, loaded once.
     pub(super) fn advancement_tree(&mut self) -> Arc<Tree> {
         if self.adv.tree.list.is_empty() {
@@ -674,6 +686,7 @@ impl Game<'_> {
                 }
             };
             self.adv.tree = tree;
+            self.sync_advancement_registries();
             // With the tree, while the world loads: built on the first
             // inventory change it cost that tick ~10 ms.
             self.inventory_index();
@@ -750,9 +763,8 @@ impl Game<'_> {
             .unwrap_or_default();
         // The known recipes are the player's own (`recipeBook`), not the
         // rewards of done advancements: /recipe take sticks.
-        let tree = self.adv.tree.clone();
         self.adv.progress = progress;
-        self.ui.registries.advancements = tree.list.iter().map(|a| a.id.clone()).collect();
+        self.sync_advancement_registries();
         // `PlayerAdvancements.checkForAutomaticTriggers` grants the rewards of advancements with
         // no criteria, but `Advancement.CRITERIA_CODEC` refuses such a file, so no loaded tree
         // has one (`advancements::parse`).
@@ -767,7 +779,7 @@ impl Game<'_> {
         let json = self
             .adv
             .progress
-            .to_json(&self.adv.tree, horizon_world::DATA_VERSION);
+            .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION);
         if let Err(e) = super::stats::write_player_json(&path, &json) {
             log::warn!("{e}");
         }
@@ -788,11 +800,24 @@ impl Game<'_> {
             // held (shift 32) and its game mode.
             Target::Guest(conn) if self.command_guest(conn).is_some() => {
                 let g = self.command_guest(conn).expect("checked");
+                // The server's own body of the player, for the `EntityFlagsPredicate` reads it answers:
+                // `isOnFire` (its fire ticks: players are not fire immune), `isSwimming` (the shared flag
+                // `updateSwimming` sets) and `isInWater` (`wasTouchingWater`).
+                let body = g.motion.as_deref();
                 EntityView {
                     kind: self.target_type(t),
                     position: g.position,
+                    on_fire: body.is_some_and(|p| p.fire_ticks > 0),
                     sneaking: g.sneaking,
                     input_sneak: g.input & 32 != 0,
+                    sprinting: g.sprinting,
+                    swimming: body.is_some_and(|p| p.swimming),
+                    // `Abilities.flying`: the guest's own, as the client's toggle and the mods left it (the
+                    // body's copy catches up only at its next turn).
+                    flying: g.abilities.flying,
+                    // `Entity.onGround`, as the player's last move set it.
+                    on_ground: g.on_ground,
+                    in_water: body.is_some_and(|p| p.fluids.was_touching_water),
                     fall_flying: g.fall_flying,
                     tick_count: Some(g.ticks as i32),
                     team: self
@@ -1130,6 +1155,31 @@ impl Game<'_> {
         }
     }
     /// A dropped item as the predicates see it.
+    /// A projectile (an arrow, a thrown item, a fireball, a trident) as an
+    /// entity predicate sees it: `kind` at `at`, with its compound from `nbt`
+    /// (`NbtPredicate.getEntityTagToCompare`: the entity's `saveWithoutId`)
+    /// only while a criterion may test `nbt`.
+    pub(in crate::game) fn projectile_view(
+        &mut self,
+        kind: &str,
+        at: Vec3,
+        nbt: impl FnOnce(&mut Self) -> Option<horizon_core::nbt::Tag>,
+    ) -> EntityView {
+        // The tree decides whether any criterion tests `nbt`: load it first,
+        // or the first hit after joining finds it empty and skips the compound.
+        self.load_advancements();
+        let nbt = if self.adv.tree.tests_nbt() {
+            nbt(self)
+        } else {
+            None
+        };
+        EntityView {
+            kind: kind.into(),
+            position: [at.x, at.y, at.z],
+            nbt,
+            ..Default::default()
+        }
+    }
     pub(super) fn item_entity_view(&self, e: &horizon_client::entities::ItemEntity) -> EntityView {
         EntityView {
             kind: "minecraft:item".into(),
@@ -1724,6 +1774,7 @@ impl Game<'_> {
                 });
             }
             if d.announce
+                && !self.lan_acting_virtual_operator
                 && self
                     .ui
                     .rules
@@ -3448,8 +3499,8 @@ impl Game<'_> {
         for (i, a) in tree.list.iter().enumerate() {
             tree.by_id.insert(a.id.clone(), i);
         }
-        self.ui.registries.advancements = tree.list.iter().map(|a| a.id.clone()).collect();
         self.adv.tree = Arc::new(tree);
+        self.sync_advancement_registries();
         self.adv.positions = Some(positions);
         let tree = self.adv.tree.clone();
         for (id, criteria) in p.progress {

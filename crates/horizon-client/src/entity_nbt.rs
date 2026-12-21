@@ -8,7 +8,7 @@ use crate::{
     arrows::Pickup,
     entities::{ArmorStand, Cushion, ExperienceOrb, ItemEntity, ItemFrame, Painting},
     mobs::{Mob, MobType, Who},
-    nbt_path::int_value,
+    nbt_path::{byte_value, int_value, short_value},
     projectiles::{Projectile, ProjectileKind},
     save::{
         doubles, float, floats, item_from_nbt, item_to_nbt, number, put, read_doubles, text,
@@ -118,6 +118,42 @@ fn hidden_effect_nbt(effect: &crate::effects::EffectInstance) -> Tag {
     }
     Tag::compound(fields)
 }
+/// `LivingEntity.addAdditionalSaveData`'s `active_effects` list
+/// (`MobEffectInstance.CODEC`): each active effect with its flags and modeled
+/// weaker instance, as `mob_to_nbt` and `armor_stand_to_nbt` save it.
+fn effects_nbt(
+    effects: &[crate::mobs::StoredEffect],
+    chains: &[crate::effects::EffectInstance],
+    hidden_effects: &[&'static str],
+    ambient_effects: &[&'static str],
+) -> Vec<Tag> {
+    effects
+        .iter()
+        .map(|effect| {
+            let show_icon = effect.show_icon;
+            let (effect, duration, amplifier) = (effect.id, effect.duration, effect.amplifier);
+            let shown = !hidden_effects.contains(&effect);
+            let ambient = ambient_effects.contains(&effect);
+            let mut e = vec![("id", string(crate::brewing::namespaced(effect)))];
+            // The codec leaves out an amplifier of 0 (its default).
+            if amplifier != 0 {
+                e.push(("amplifier", Tag::Byte(amplifier.clamp(0, 255) as u8 as i8)));
+            }
+            e.push(("duration", Tag::Int(duration)));
+            if ambient {
+                e.push(("ambient", Tag::Byte(1)));
+            }
+            if !shown {
+                e.push(("show_particles", Tag::Byte(0)));
+            }
+            e.push(("show_icon", Tag::Byte(i8::from(show_icon))));
+            if let Some(hidden) = chains.iter().find(|e| e.id == effect) {
+                e.push(("hidden_effect", hidden_effect_nbt(hidden)));
+            }
+            Tag::compound(e)
+        })
+        .collect()
+}
 
 /// A saved effect's `amplifier` (`MobEffectInstance.Details`): Codec.BYTE uses boxed
 /// Number.byteValue, then UNSIGNED_BYTE interprets the resulting byte as 0..255. A
@@ -224,10 +260,11 @@ pub fn flag(tag: &Tag, key: &str) -> bool {
 }
 /// `getBooleanOr(key, default)`: any numeric tag's nonzero test, else `default`.
 pub fn flag_or(tag: &Tag, key: &str, default: bool) -> bool {
-    // NBT floats floor before int narrowing; the final byte keeps the low bits.
+    // NumericTag.byteValue (26.4): floats floor and saturate into the byte
+    // range; integral tags keep their low byte.
     tag.get(key)
-        .and_then(int_value)
-        .map_or(default, |value| value as i8 != 0)
+        .and_then(byte_value)
+        .map_or(default, |value| value != 0)
 }
 
 /// `Entity.saveWithoutId`: write the movement flags and the flags retained
@@ -726,6 +763,37 @@ fn conversion_time(m: &Mob) -> i32 {
         -1
     }
 }
+/// The freezing tracker's conversion time, same shape as [`conversion_time`].
+/// `ConversionTracker.addAdditionalSaveData`: the affliction time only while
+/// afflicted (`isInPowderSnow`, which a mob loaded and not yet ticked is not),
+/// else -1. Freeze-immune wear already holds the live counter at -1.
+fn freezing_time(m: &Mob) -> i32 {
+    if m.in_powder_snow {
+        m.extra.frostbite_time
+    } else {
+        -1
+    }
+}
+
+fn freezing_conversion_time(m: &Mob) -> i32 {
+    if m.extra.frostbite_conversion > 0 {
+        m.extra.frostbite_conversion - 1
+    } else {
+        -1
+    }
+}
+/// Both `ConversionTracker` tag pairs, for the zombie species that convert
+/// neither in water nor when freezing and so save neither tracker.
+fn remove_zombie_tracker_tags(map: &mut Compound) {
+    for key in [
+        "DrownedConversionTime",
+        "InWaterTime",
+        "FrostbiteConversionTime",
+        "FreezingTime",
+    ] {
+        map.remove(&key.into());
+    }
+}
 /// `BlockState.CODEC`: the block's name when the state is that block's
 /// default, `{id, properties}` for any other state.
 pub fn state_to_nbt(registry: &BlockRegistry, state: BlockStateId) -> Tag {
@@ -962,30 +1030,16 @@ pub fn mob_to_nbt(
     if m.extra.effects.is_empty() {
         remove_map(map, "active_effects");
     } else {
-        let effects = m.extra.effects.iter().map(|effect| {
-            let show_icon = effect.show_icon;
-            let (effect, duration, amplifier) = (effect.id, effect.duration, effect.amplifier);
-            let shown = !m.extra.hidden_effects.contains(&effect);
-            let ambient = m.extra.ambient_effects.contains(&effect);
-            let mut e = vec![("id", string(crate::brewing::namespaced(effect)))];
-            // The codec leaves out an amplifier of 0 (its default).
-            if amplifier != 0 {
-                e.push(("amplifier", Tag::Byte(amplifier.clamp(0, 255) as u8 as i8)));
-            }
-            e.push(("duration", Tag::Int(duration)));
-            if ambient {
-                e.push(("ambient", Tag::Byte(1)));
-            }
-            if !shown {
-                e.push(("show_particles", Tag::Byte(0)));
-            }
-            e.push(("show_icon", Tag::Byte(i8::from(show_icon))));
-            if let Some(hidden) = m.extra.effect_chains.iter().find(|e| e.id == effect) {
-                e.push(("hidden_effect", hidden_effect_nbt(hidden)));
-            }
-            Tag::compound(e)
-        });
-        put_map(map, "active_effects", Tag::List(effects.collect()));
+        put_map(
+            map,
+            "active_effects",
+            Tag::List(effects_nbt(
+                &m.extra.effects,
+                &m.extra.effect_chains,
+                &m.extra.hidden_effects,
+                &m.extra.ambient_effects,
+            )),
+        );
     }
     put_map(
         map,
@@ -1223,6 +1277,20 @@ pub fn mob_to_nbt(
             map.insert("Sitting".into(), Tag::Byte(i8::from(m.extra.sitting)));
             map.insert("CollarColor".into(), Tag::Byte(m.extra.color as i8));
         }
+        // `ItemBasedSteering.save` (26.4): the steerable's boost state, always
+        // written. `boosting` is the field vanilla keeps beside the synced
+        // total; Horizon's boost state is the pair (`counter`, `counter2`),
+        // boosting exactly while the total is positive.
+        "minecraft:pig" | "minecraft:strider" => {
+            map.insert(
+                "item_based_steering".into(),
+                Tag::compound([
+                    ("boosting", Tag::Byte(i8::from(m.extra.counter2 > 0))),
+                    ("boost_time", Tag::Int(m.extra.counter)),
+                    ("boost_time_total", Tag::Int(m.extra.counter2)),
+                ]),
+            );
+        }
         "minecraft:panda" => {
             use crate::mobs::panda::GENES;
             for (key, gene) in [
@@ -1359,6 +1427,9 @@ pub fn mob_to_nbt(
             map.insert("Xp".into(), Tag::Int(xp));
             put_offers(map, m);
             crate::mobs::zombie_villager::write_nbt(m, map);
+            // Converts neither in water nor when freezing: neither tracker
+            // is saved (see the drowned arm below).
+            remove_zombie_tracker_tags(map);
         }
         "minecraft:villager" => {
             map.insert("VillagerData".into(), villager_data(m));
@@ -1622,9 +1693,23 @@ pub fn mob_to_nbt(
             for (key, value) in [
                 ("DrownedConversionTime", conversion_time(m)),
                 ("InWaterTime", m.extra.counter),
+                ("FrostbiteConversionTime", freezing_conversion_time(m)),
+                ("FreezingTime", freezing_time(m)),
             ] {
                 map.insert(key.into(), Tag::Int(value));
             }
+        }
+        // Frostbite.convertsInWater is true (to a zombie), but it does not
+        // convert when freezing, so only its water tracker is saved.
+        "minecraft:frostbite" => {
+            for (key, value) in [
+                ("DrownedConversionTime", conversion_time(m)),
+                ("InWaterTime", m.extra.counter),
+            ] {
+                map.insert(key.into(), Tag::Int(value));
+            }
+            map.remove(&"FrostbiteConversionTime".into());
+            map.remove(&"FreezingTime".into());
         }
         "minecraft:skeleton" => {
             for (key, value) in [
@@ -1634,15 +1719,24 @@ pub fn mob_to_nbt(
                 map.insert(key.into(), Tag::Int(value));
             }
         }
-        // Drowned.convertsInWater is false, so its tracker never ticks: vanilla
-        // saves -1 for both.
+        // Drowned.convertsInWater is false: 26.4's
+        // Zombie.addAdditionalSaveData saves the drowning tracker only when
+        // the species converts in water, so a drowned saves no water tags at
+        // all (a loaded InWaterTime does not come back). Its freezing
+        // tracker is saved.
         "minecraft:drowned" => {
-            for (key, value) in [
-                ("DrownedConversionTime", Tag::Int(-1)),
-                ("InWaterTime", Tag::Int(-1)),
-            ] {
-                map.entry(key.into()).or_insert(value);
-            }
+            map.insert(
+                "FrostbiteConversionTime".into(),
+                Tag::Int(freezing_conversion_time(m)),
+            );
+            map.insert("FreezingTime".into(), Tag::Int(freezing_time(m)));
+            map.remove(&"DrownedConversionTime".into());
+            map.remove(&"InWaterTime".into());
+        }
+        // ZombifiedPiglin converts neither in water nor when freezing, so
+        // neither tracker is saved for it.
+        "minecraft:zombified_piglin" => {
+            remove_zombie_tracker_tags(map);
         }
         // Sheep.addAdditionalSaveData: its wool as it is now.
         "minecraft:sheep" => {
@@ -1678,14 +1772,9 @@ pub fn mob_to_nbt(
         );
         // ConversionTracker.addAdditionalSaveData reads isAfflicted at save
         // time. Zombie supplies its cached isEyeInFluid(WATER), even with NoAI.
-        if !m.fluids.eye_in_water {
+        // Only the species whose water tracker is saved (convertsInWater).
+        if !m.fluids.eye_in_water && matches!(m.species(), S::Zombie | S::Husk | S::Frostbite) {
             map.insert("InWaterTime".into(), Tag::Int(-1));
-        }
-        // ZombieVillager and ZombifiedPiglin save Zombie's tracker too; Horizon
-        // never starts their water conversion, so its time is -1.
-        if matches!(m.species(), S::ZombieVillager | S::ZombifiedPiglin) {
-            map.entry("DrownedConversionTime".into())
-                .or_insert(Tag::Int(-1));
         }
     }
     // Skeleton supplies its cached isInPowderSnow to the same isAfflicted check.
@@ -1696,6 +1785,7 @@ pub fn mob_to_nbt(
         id,
         "minecraft:zombie"
             | "minecraft:husk"
+            | "minecraft:frostbite"
             | "minecraft:drowned"
             | "minecraft:zombie_villager"
             | "minecraft:zombified_piglin"
@@ -1802,14 +1892,9 @@ pub fn mob_to_nbt(
         for slot in horizon_items::equipment::MAINHAND..=head {
             equipment[slot] = crate::mobs::finalize::item_stack(m, slot);
         }
-        // The captain's ominous banner keeps its patterns.
-        if equipment[head].as_ref().is_some_and(|banner| {
-            &*banner.item == crate::mobs::raider::BANNER
-                && banner.extra.is_none()
-                && crate::mobs::raider::is_raider(m.species())
-        }) {
-            equipment[head] = Some(crate::mobs::raider::ominous_banner());
-        }
+        // The head stack is saved as worn: a plain white banner a raider
+        // holds stays plain (a patrol leader wearing one is no captain, and
+        // saving must not make it one on reload).
         equipment.store(map);
         put_live_attributes(map, &m.extra.live);
     }
@@ -2370,9 +2455,27 @@ fn mob_from_nbt_at(
     m.extra.death_table_seed = number(tag.get("DeathLootTableSeed")).unwrap_or(0);
     refs::read_last_hurt_by(&mut m, tag);
     // `NeutralMob.readPersistentAngerSaveData`: the anger end time and the
-    // target come back with the mob.
+    // target come back with the mob. `anger_end_time` by `getLong` wins;
+    // absent, the legacy `AngerTime` by `getInt` is ticks remaining, turned
+    // into an end time by `setTimeToRemainAngry` once a clock is known (see
+    // `neutral_anger::finish_load_anger`); both absent, -1.
     if persistent_anger(m.species()) {
-        m.extra.anger_end = number(tag.get("anger_end_time")).unwrap_or(-1);
+        match number(tag.get("anger_end_time")) {
+            Some(end) => {
+                m.extra.anger_end = end;
+                m.extra.anger_time = None;
+            }
+            None => match tag.get("AngerTime").and_then(int_value) {
+                Some(remaining) => {
+                    m.extra.anger_end = -1;
+                    m.extra.anger_time = Some(i64::from(remaining));
+                }
+                None => {
+                    m.extra.anger_end = -1;
+                    m.extra.anger_time = None;
+                }
+            },
+        }
         // Anger at an entity other than the player is anger at a mob that may
         // not be resolved yet (`EntityReference`): kept as its UUID beside
         // the `Who::Mob(0)` sentinel, and still not `isAngryAtAllPlayers`.
@@ -2434,8 +2537,8 @@ fn mob_from_nbt_at(
     );
     m.extra.pick_up_loot = tag
         .get("CanPickUpLoot")
-        .and_then(int_value)
-        .map_or(piglin, |value| value as i8 != 0);
+        .and_then(byte_value)
+        .map_or(piglin, |value| value != 0);
     m.custom_name = custom_name(tag);
     m.custom_name_text = tag.get("CustomName").map(name_text);
     m.extra.left_handed = flag(tag, "LeftHanded");
@@ -2577,6 +2680,16 @@ fn mob_from_nbt_at(
         if flag(tag, "Saddle") && m.saddle_item().is_none() {
             m.set_saddle(Some(crate::items::ItemStack::new("minecraft:saddle", 1)));
         }
+        // `ItemBasedSteering.load` (26.4): the total only stands while
+        // boosting, so a resting steerable's saved total reads back as none.
+        if let Some(steering) = tag.get("item_based_steering") {
+            m.extra.counter = number(steering.get("boost_time")).unwrap_or(0) as i32;
+            m.extra.counter2 = if flag(steering, "boosting") {
+                number(steering.get("boost_time_total")).unwrap_or(0) as i32
+            } else {
+                0
+            };
+        }
     }
     if crate::mobs::equine::is_equine(m.species()) {
         m.extra.tame = flag(tag, "Tame");
@@ -2676,10 +2789,11 @@ fn mob_from_nbt_at(
         }
         crate::mobs::Species::Rabbit => {
             // Rabbit.Variant.byId: an unknown id is brown.
-            m.extra.variant = match number(tag.get("RabbitType")).unwrap_or(0) {
+            let variant = match number(tag.get("RabbitType")).unwrap_or(0) {
                 v @ (0..=5 | 99) => v as u8,
                 _ => 0,
             };
+            crate::mobs::rabbit::set_variant(&mut m, variant);
         }
         crate::mobs::Species::Goat => crate::mobs::goat::read_nbt(&mut m, tag),
         _ => {}
@@ -2942,8 +3056,8 @@ fn mob_from_nbt_at(
     if m.species() == crate::mobs::Species::SnowGolem {
         m.extra.sheared = !tag
             .get("Pumpkin")
-            .and_then(int_value)
-            .is_none_or(|value| value as i8 != 0);
+            .and_then(byte_value)
+            .is_none_or(|value| value != 0);
     }
     // Pufferfish.readAdditionalSaveData: `getIntOr("PuffState", 0)`, at most 2.
     if m.species() == crate::mobs::Species::Pufferfish {
@@ -3004,9 +3118,9 @@ fn mob_from_nbt_at(
     // affliction time (0 when absent) and starts a conversion from a saved time
     // other than -1, -1 stopping one (`setConverting(false)`).
     let tracker = match m.species() {
-        crate::mobs::Species::Zombie | crate::mobs::Species::Husk => {
-            Some(("InWaterTime", "DrownedConversionTime"))
-        }
+        crate::mobs::Species::Zombie
+        | crate::mobs::Species::Husk
+        | crate::mobs::Species::Frostbite => Some(("InWaterTime", "DrownedConversionTime")),
         crate::mobs::Species::Skeleton => Some(("FreezingTime", "StrayConversionTime")),
         _ => None,
     };
@@ -3016,6 +3130,16 @@ fn mob_from_nbt_at(
         // Any other time starts a conversion (`startConversion`), a negative
         // one spent on the next tick.
         m.extra.counter2 = if time == -1 { 0 } else { time.max(0) + 1 };
+    }
+    // The same tracker's freezing side for the zombies that convert in powder
+    // snow (not the Frostbite, which has convertsWhenFreezing false).
+    if matches!(
+        m.species(),
+        crate::mobs::Species::Zombie | crate::mobs::Species::Husk | crate::mobs::Species::Drowned
+    ) {
+        m.extra.frostbite_time = number(tag.get("FreezingTime")).unwrap_or(0) as i32;
+        let time = number(tag.get("FrostbiteConversionTime")).unwrap_or(-1) as i32;
+        m.extra.frostbite_conversion = if time == -1 { 0 } else { time.max(0) + 1 };
     }
     // SpellcasterIllager.readAdditionalSaveData: this is the same timer used
     // by casting goals and the existing customServerAiStep countdown.
@@ -3233,16 +3357,13 @@ pub fn entity_base_tag(
     .tag(raw)
 }
 
-/// `ItemEntity.readAdditionalSaveData`: `getShortOr` (floored, then narrowed) for three;
+/// `ItemEntity.readAdditionalSaveData`: `getShortOr` (NumericTag.shortValue:
+/// floats floor and saturate, integral tags wrap) for three;
 /// Owner and Thrower use the numeric UUID codec.
 pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemEntity> {
     let stack = item_from_nbt(tag.get("Item")?)?;
     let position = position(tag)?;
-    let short = |key, default| match tag.get(key) {
-        Some(Tag::Float(v)) => f32::from_bits(*v).floor() as i32 as i16,
-        Some(Tag::Double(v)) => f64::from_bits(*v).floor() as i32 as i16,
-        other => number(other).unwrap_or(default) as i16,
-    };
+    let short = |key, default| tag.get(key).and_then(short_value).unwrap_or(default);
     Some(ItemEntity {
         attachment_lifetime: Default::default(),
         rotation: rotation(tag),
@@ -3384,6 +3505,8 @@ pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
         // ExperienceOrb's followingPlayer is transient: never saved, so a
         // loaded orb starts without one.
         following: None,
+        // A loaded entity starts with `firstTick` set again.
+        first_tick: true,
         size_answer: None,
     };
     vec![orb]
@@ -3610,8 +3733,9 @@ fn put_projectile(tag: &mut Tag, p: &Projectile, owner: Option<[i32; 4]>) {
 
 /// The thrown item projectiles Horizon saves: each entity type's id is also
 /// the item it saves when none was loaded (`getDefaultItem`).
-const THROWABLE_ITEMS: [&str; 6] = [
+const THROWABLE_ITEMS: [&str; 7] = [
     "minecraft:snowball",
+    "minecraft:ice_ball",
     "minecraft:egg",
     "minecraft:ender_pearl",
     "minecraft:splash_potion",
@@ -3637,6 +3761,7 @@ pub fn throwable_kind(id: &str) -> Option<ProjectileKind> {
     }
     match id {
         "minecraft:snowball" => Some(ProjectileKind::Snowball),
+        "minecraft:ice_ball" => Some(ProjectileKind::IceBall),
         "minecraft:egg" => Some(ProjectileKind::Egg),
         "minecraft:ender_pearl" => Some(ProjectileKind::EnderPearl),
         // The entity type is the id; the `Item` read later may be another potion.
@@ -3662,6 +3787,7 @@ pub fn saved_with_chunk(p: &Projectile) -> bool {
         | ProjectileKind::BreezeWindCharge
         | ProjectileKind::WitherSkull { .. }
         | ProjectileKind::Snowball
+        | ProjectileKind::IceBall
         | ProjectileKind::Egg
         | ProjectileKind::EnderPearl
         | ProjectileKind::Potion(..)
@@ -4253,30 +4379,6 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
     if let Tag::Compound(map) = &mut tag {
         a.equipment.store(map);
     }
-    // LivingEntity.addAdditionalSaveData: `active_effects` only when there
-    // are any. (Hidden chains are not modeled on stands.)
-    if let Tag::Compound(map) = &mut tag {
-        if a.effects.is_empty() {
-            map.remove(&horizon_core::nbt::JavaString::from("active_effects"));
-        } else {
-            let effects = a.effects.iter().map(|effect| {
-                let mut e = vec![("id", string(crate::brewing::namespaced(effect.id)))];
-                if effect.amplifier != 0 {
-                    e.push((
-                        "amplifier",
-                        Tag::Byte(effect.amplifier.clamp(0, 255) as u8 as i8),
-                    ));
-                }
-                e.push(("duration", Tag::Int(effect.duration)));
-                if a.hidden_effects.contains(&effect.id) {
-                    e.push(("show_particles", Tag::Byte(0)));
-                }
-                e.push(("show_icon", Tag::Byte(i8::from(effect.show_icon))));
-                Tag::compound(e)
-            });
-            map.insert("active_effects".into(), Tag::List(effects.collect()));
-        }
-    }
     put(&mut tag, "DisabledSlots", Tag::Int(a.disabled_slots));
     for (key, value) in [
         ("Small", a.small),
@@ -4363,6 +4465,21 @@ pub fn armor_stand_to_nbt(a: &ArmorStand, uuid: [i32; 4], raw: Option<&Tag>) -> 
             ]));
         }
         put_live_attributes(map, &a.live);
+        // LivingEntity.addAdditionalSaveData (through ArmorStand's): the
+        // stand's active effects, only when there are any.
+        if a.effects.is_empty() {
+            map.remove(&horizon_core::nbt::JavaString::from("active_effects"));
+        } else {
+            map.insert(
+                "active_effects".into(),
+                Tag::List(effects_nbt(
+                    &a.effects,
+                    &a.effect_chains,
+                    &a.hidden_effects,
+                    &a.ambient_effects,
+                )),
+            );
+        }
     }
     tag
 }
@@ -4412,7 +4529,7 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
     }
     a.live.load(tag.get("attributes"), |_| true);
     // LivingEntity.readAdditionalSaveData: the saved `active_effects`, the
-    // last entry of an effect winning (hidden chains are not modeled).
+    // last entry of an effect winning (as the mob load reads them).
     if let Some(Tag::List(effects)) = tag.get("active_effects") {
         for e in effects {
             let Some(def) = text(e.get("id")).and_then(|id| crate::brewing::effect(&id)) else {
@@ -4421,14 +4538,24 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
             let effect = crate::brewing::namespaced(def.id);
             let duration = number(e.get("duration")).unwrap_or(0) as i32;
             let amplifier = saved_amplifier(e);
+            // Details.CODEC: `show_particles` defaults to true, `show_icon` to `show_particles`.
             let particles = number(e.get("show_particles")) != Some(0);
             let mut stored = crate::mobs::StoredEffect::new(effect, duration, amplifier);
             stored.show_icon = number(e.get("show_icon")).map_or(particles, |v| v != 0);
             a.effects.retain(|x| x.id != effect);
             a.effects.push(stored);
+            a.effect_chains.retain(|x| x.id != effect);
+            if let Some(hidden) = e.get("hidden_effect") {
+                a.effect_chains.push(hidden_effect_from_nbt(effect, hidden));
+            }
             a.hidden_effects.retain(|h| *h != effect);
             if !particles {
                 a.hidden_effects.push(effect);
+            }
+            // Details.CODEC: `ambient` defaults to false.
+            a.ambient_effects.retain(|h| *h != effect);
+            if number(e.get("ambient")).is_some_and(|v| v != 0) {
+                a.ambient_effects.push(effect);
             }
         }
     }
@@ -4892,10 +5019,11 @@ fn read_variant(m: &mut Mob, tag: &Tag) {
         S::Axolotl => m.extra.variant = ((int("Variant") as u32).min(5) % 5) as u8, // ZERO: lucy
         // Rabbit.Variant.LEGACY_CODEC: an unknown id is brown.
         S::Rabbit => {
-            m.extra.variant = match int("RabbitType") {
+            let variant = match int("RabbitType") {
                 v @ (0..=5 | 99) => v as u8,
                 _ => 0,
-            }
+            };
+            crate::mobs::rabbit::set_variant(m, variant);
         }
         S::Salmon => {
             m.extra.variant = text(tag.get("type"))
@@ -5087,7 +5215,11 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         }
         // Keep old Horizon buckets readable; the modern component below takes precedence.
         if let Some(v) = number(data.get("Variant")) {
-            m.extra.variant = v as u8;
+            if m.species() == crate::mobs::Species::Rabbit {
+                crate::mobs::rabbit::set_variant(m, v as u8);
+            } else {
+                m.extra.variant = v as u8;
+            }
         }
         if let Some(v) = float(data.get("Health")) {
             m.health = v as f32;
@@ -5198,10 +5330,17 @@ pub fn apply_item_components(m: &mut Mob, stack: &crate::items::ItemStack) {
         _ => (None, None),
     };
     if let Some(name) = variant.and_then(|id| text(components.other(id))) {
-        // As the network path (`remote_mob_data`): an entry this process has
-        // not added yet (a server's pack variant on a spawn egg's component)
-        // takes its index instead of falling back to the default.
-        m.extra.variant = crate::mobs::finalize::add_variant(species, &name);
+        if species == crate::mobs::Species::Rabbit {
+            // Rabbit.applyImplicitComponents: `setVariant` from the component,
+            // so an evil egg hatches the killer bunny kitted.
+            let variant = crate::mobs::finalize::variant_index(species, &name);
+            crate::mobs::rabbit::set_variant(m, variant);
+        } else {
+            // As the network path (`remote_mob_data`): an entry this process has
+            // not added yet (a server's pack variant on a spawn egg's component)
+            // takes its index instead of falling back to the default.
+            m.extra.variant = crate::mobs::finalize::add_variant(species, &name);
+        }
     }
     // Cat and Wolf.applyImplicitComponent also read the collar colour.
     if matches!(
@@ -5360,6 +5499,37 @@ mod mob_hidden_speed_tests {
             Some(&Tag::Int(200)),
             "real decoder must retain weaker duration without raw input"
         );
+    }
+    /// `ItemBasedSteering.save`/`load` (26.4): the steerable's boost state is
+    /// always saved, and the total only stands while boosting.
+    #[test]
+    fn pig_steering_boost_state_saves_and_loads() {
+        let boosting = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:pig",UUID:[I;202,0,0,1],Pos:[2.5d,200d,4.5d],item_based_steering:{boosting:1b,boost_time:37,boost_time_total:500}}"#).unwrap().0;
+        let m = mob_from_nbt(&boosting, &types(), 7, None).unwrap();
+        assert_eq!((m.extra.counter, m.extra.counter2), (37, 500));
+        let steering = saved(&m).get("item_based_steering").unwrap().clone();
+        assert_eq!(steering.get("boosting"), Some(&Tag::Byte(1)));
+        assert_eq!(steering.get("boost_time"), Some(&Tag::Int(37)));
+        assert_eq!(steering.get("boost_time_total"), Some(&Tag::Int(500)));
+        // Not boosting: the saved total is dropped on load, as vanilla's.
+        let resting = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:pig",UUID:[I;202,0,0,1],Pos:[2.5d,200d,4.5d],item_based_steering:{boosting:0b,boost_time:9,boost_time_total:500}}"#).unwrap().0;
+        let m = mob_from_nbt(&resting, &types(), 7, None).unwrap();
+        assert_eq!((m.extra.counter, m.extra.counter2), (9, 0));
+        let steering = saved(&m).get("item_based_steering").unwrap().clone();
+        assert_eq!(steering.get("boosting"), Some(&Tag::Byte(0)));
+        assert_eq!(steering.get("boost_time"), Some(&Tag::Int(9)));
+        assert_eq!(steering.get("boost_time_total"), Some(&Tag::Int(0)));
+        // Absent on load: saved with the resting defaults.
+        let plain = horizon_core::nbt::parse_snbt(
+            r#"{id:"minecraft:pig",UUID:[I;202,0,0,1],Pos:[2.5d,200d,4.5d]}"#,
+        )
+        .unwrap()
+        .0;
+        let m = mob_from_nbt(&plain, &types(), 7, None).unwrap();
+        let steering = saved(&m).get("item_based_steering").unwrap().clone();
+        assert_eq!(steering.get("boosting"), Some(&Tag::Byte(0)));
+        assert_eq!(steering.get("boost_time"), Some(&Tag::Int(0)));
+        assert_eq!(steering.get("boost_time_total"), Some(&Tag::Int(0)));
     }
     #[test]
     fn base_fields_save_with_their_vanilla_tag_types() {

@@ -326,7 +326,7 @@ fn build_region(seed: u64, scenario: &str, p: Palette) -> [[Chunk; 3]; 3] {
                     let blk = ((i * 5 + si) % 16) as u8;
                     *cell = (sky << 4) | blk;
                 }
-                std::sync::Arc::make_mut(&mut chunk.sections[si]).light = Light::Full(light);
+                std::sync::Arc::make_mut(&mut chunk.sections[si]).light = Light::full(&light);
             }
             for lz in 0..16 {
                 for lx in 0..16 {
@@ -453,6 +453,7 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
         leaf_culling: LeafCullingMode::Off,
         hidden_states: &[],
         part_tables: Default::default(),
+        model_data: &[],
     };
     let mut scratch = MeshScratch::default();
     let mut overall = 0xcbf2_9ce4_8422_2325u64;

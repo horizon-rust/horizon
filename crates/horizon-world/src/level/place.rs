@@ -63,6 +63,10 @@ pub enum PlaceOutcome {
     Placed { pos: BlockPos, state: BlockStateId },
     /// `InteractionResult.FAIL`.
     Failed,
+    /// `InteractionResult.FAIL` because `ScaffoldingBlockItem`'s walk stepped
+    /// above the build limit: vanilla tells a server player the limit
+    /// (`sendBuildLimitMessage(true, maxY)`) on the way. `limit` is that maxY.
+    FailedTooHigh { limit: i32 },
 }
 
 /// What a placement would write (`Behaviours::placement_preview`): the block,
@@ -545,7 +549,9 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 }
                 None
             }
-            Class::AmethystCluster => Some(table.set_dir(wl(default), p.facing, ctx.face)),
+            Class::AbstractCrystalCluster | Class::AmethystCluster => {
+                Some(table.set_dir(wl(default), p.facing, ctx.face))
+            }
             Class::Anvil => Some(table.set_dir(default, p.facing, clockwise(horizontal))),
             Class::BambooStalk => {
                 if self.fluid_at(pos).kind() != crate::fluid::FluidKind::Empty {
@@ -1303,6 +1309,29 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 let snowy = b.in_set(self.above_state(pos), &t.snow);
                 Some(table.set_bool(default, p.snowy, snowy))
             }
+            Class::Icicle => {
+                // `IcicleBlock.getStateForPlacement`: the speleothem state with
+                // ATTACHED set when this is a start position (a stalactite whose
+                // above neighbour is not the same block, or a stalagmite whose
+                // below neighbour is not), read at the clicked position.
+                let Some(state) = sup!() else {
+                    return Some(None);
+                };
+                let tip = table.dir(state, p.vertical_direction);
+                let with_dir = |dir: Direction| {
+                    b.hot_tags
+                        .speleothems
+                        .as_deref()
+                        .is_some_and(|tag| b.in_set(state, tag))
+                        && b.instance_of(state, Class::Speleothem)
+                        && tip == Some(dir)
+                };
+                let attached = (with_dir(Direction::Down)
+                    && !b.is_block(self.state(rel(pos, Direction::Up)), block))
+                    || (with_dir(Direction::Up)
+                        && !b.is_block(self.state(rel(pos, Direction::Down)), block));
+                Some(table.set_bool(state, p.attached, attached))
+            }
             Class::Speleothem => {
                 let Some(vertical) = ctx.nearest_looking_vertical() else {
                     return Some(None);
@@ -1700,6 +1729,16 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
                 "minecraft:block.dried_ghast.place"
             };
             self.sound(pos, &sound.into(), 1.0, 1.0);
+        } else if block == b.named.wither_skeleton_skull
+            || block == b.named.wither_skeleton_wall_skull
+        {
+            // WitherSkullBlock.setPlacedBy (WitherWallSkullBlock delegates to
+            // it): the caller checks the wither pattern at the placed skull.
+            self.emit(LevelEvent::BlockEvent {
+                pos,
+                state,
+                kind: "wither",
+            });
         } else if data.is(Class::PistonBase) {
             self.piston_check_if_extend(pos, state);
         } else if data.is(Class::TripWireHook) {
@@ -1832,7 +1871,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     pub(crate) fn place(&mut self, input: &PlaceContext) -> PlaceOutcome {
         let b = self.b;
         let Some((ctx, binding, state)) = self.placement(input) else {
-            return PlaceOutcome::Failed;
+            return if self.scaffolding_too_high {
+                PlaceOutcome::FailedTooHigh {
+                    limit: self.level.max_y() - 1,
+                }
+            } else {
+                PlaceOutcome::Failed
+            };
         };
         if !self.is_in_valid_bounds(ctx.pos) {
             return PlaceOutcome::Failed;
@@ -1871,7 +1916,7 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
     }
     /// `ScaffoldingBlockItem.updatePlacementContext`.
     fn scaffolding_update_context(
-        &self,
+        &mut self,
         ctx: &PlacementContext,
         block: BlockId,
     ) -> Option<PlacementContext> {
@@ -1899,6 +1944,13 @@ impl<L: LevelAccess + ?Sized> Sim<'_, L> {
         let mut placement = rel(pos, direction);
         while horizontal_distance < 7 {
             if !self.is_in_valid_bounds(placement) {
+                // `!level.isClientSide() && player instanceof ServerPlayer &&
+                // placementPos.getY() > maxY`: here only the height test is the
+                // walk's; the player half is the caller's (a dispenser or a
+                // mob places with no player to tell).
+                if !self.level.is_client_side() && placement.y >= self.level.max_y() {
+                    self.scaffolding_too_high = true;
+                }
                 break;
             }
             let replaced = self.state(placement);
@@ -2030,6 +2082,7 @@ impl Behaviours {
             ticks: &mut scratch_ticks,
             signal_ticks: Some(signal_ticks),
             wire_signal_off: std::cell::Cell::new(false),
+            scaffolding_too_high: false,
         };
         sim.state_for_placement(block, ctx)
     }
