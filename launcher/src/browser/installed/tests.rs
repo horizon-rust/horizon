@@ -153,16 +153,16 @@ fn a_missing_file_is_installed_again_at_the_same_version() {
     fake.add(project("pack", Kind::ResourcePack));
     fake.release("pack", "1", &[], b"pack body", false);
     let pack = fake.project("pack").unwrap();
-    let done = install(&fake, &pack, false, &home, NONE).unwrap();
+    let done = install(&fake, &pack, false, &home, None, false, NONE).unwrap();
     let file = home.join(&done[0].file);
     assert!(file.is_file());
     fs::remove_file(&file).unwrap();
-    let again = install(&fake, &pack, false, &home, NONE).unwrap();
+    let again = install(&fake, &pack, false, &home, None, false, NONE).unwrap();
     assert!(file.is_file(), "the deleted file comes back");
     assert_eq!(again[0].version, done[0].version);
     // Still there: the second call keeps the file as it is.
     fs::write(&file, b"the player's own bytes").unwrap();
-    let kept = install(&fake, &pack, false, &home, NONE).unwrap();
+    let kept = install(&fake, &pack, false, &home, None, false, NONE).unwrap();
     assert_eq!(kept[0].file, done[0].file);
     assert_eq!(fs::read(&file).unwrap(), b"the player's own bytes");
     fs::remove_dir_all(&home).unwrap();
@@ -178,7 +178,7 @@ fn installs_with_dependencies_then_updates_and_removes() {
     fake.release("addon", "1", &["base"], b"addon pack", false);
     let addon = fake.project("addon").unwrap();
 
-    let done = install(&fake, &addon, false, &home, NONE).unwrap();
+    let done = install(&fake, &addon, false, &home, None, false, NONE).unwrap();
     let files: Vec<&str> = done.iter().map(|e| e.file.as_str()).collect();
     assert_eq!(
         files,
@@ -195,7 +195,7 @@ fn installs_with_dependencies_then_updates_and_removes() {
     // A dependency whose file went missing is fetched again; one still there
     // is left alone (checked by the test above).
     fs::remove_file(home.join("resourcepacks/base-1.zip")).unwrap();
-    install(&fake, &addon, false, &home, NONE).unwrap();
+    install(&fake, &addon, false, &home, None, false, NONE).unwrap();
     assert!(home.join("resourcepacks/base-1.zip").is_file());
 
     // An update replaces the old file.
@@ -205,8 +205,11 @@ fn installs_with_dependencies_then_updates_and_removes() {
         .lookup("addon")
         .cloned()
         .unwrap();
-    assert_eq!(update_for(&fake, &entry).unwrap().unwrap().number, "2");
-    install(&fake, &addon, false, &home, NONE).unwrap();
+    assert_eq!(
+        update_for(&fake, &entry, None).unwrap().unwrap().number,
+        "2"
+    );
+    install(&fake, &addon, false, &home, None, true, NONE).unwrap();
     assert!(!home.join("resourcepacks/addon-1.zip").exists());
     assert_eq!(
         fs::read(home.join("resourcepacks/addon-2.zip")).unwrap(),
@@ -218,7 +221,7 @@ fn installs_with_dependencies_then_updates_and_removes() {
         .cloned()
         .unwrap();
     assert_eq!(entry.number, "2");
-    assert!(update_for(&fake, &entry).unwrap().is_none());
+    assert!(update_for(&fake, &entry, None).unwrap().is_none());
 
     let removed = remove(&home, "addon").unwrap();
     assert_eq!(removed.project, "addon");
@@ -245,7 +248,9 @@ fn resource_pack_update_reviews_the_version_it_will_install() {
     fake.add(project("pack", Kind::ResourcePack));
     fake.release("pack", "1", &[], b"original", false);
     let pack = fake.project("pack").unwrap();
-    let original = install(&fake, &pack, false, home, NONE).unwrap().remove(0);
+    let original = install(&fake, &pack, false, home, None, false, NONE)
+        .unwrap()
+        .remove(0);
 
     fake.add(project("dependency", Kind::ResourcePack));
     let mut java_mod = project("java-mod", Kind::Mod);
@@ -378,13 +383,24 @@ fn nothing_is_installed_when_a_check_fails() {
     fake.release("bad", "1", &[], b"tampered", true);
     fake.release("needs-mod", "1", &["sodium"], b"x", false);
 
-    let e = install(&fake, &fake.project("bad").unwrap(), false, &home, NONE).unwrap_err();
+    let e = install(
+        &fake,
+        &fake.project("bad").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap_err();
     assert!(e.contains("checksum doesn't match"), "{e}");
     let e = install(
         &fake,
         &fake.project("needs-mod").unwrap(),
         false,
         &home,
+        None,
+        false,
         NONE,
     )
     .unwrap_err();
@@ -398,7 +414,16 @@ fn nothing_is_installed_when_a_check_fails() {
     // The player's own file of the same name is never replaced.
     fs::create_dir_all(home.join("resourcepacks")).unwrap();
     fs::write(home.join("resourcepacks/good-1.zip"), b"mine").unwrap();
-    let e = install(&fake, &fake.project("good").unwrap(), false, &home, NONE).unwrap_err();
+    let e = install(
+        &fake,
+        &fake.project("good").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap_err();
     assert!(e.contains("wasn't installed by the browser"), "{e}");
     assert_eq!(
         fs::read(home.join("resourcepacks/good-1.zip")).unwrap(),
@@ -455,7 +480,16 @@ fn a_source_name_with_a_colon_is_saved_and_recorded_under_a_plain_name() {
     fake.add(project("tools", Kind::ResourcePack));
     fake.release("tools", "1", &[], b"pack", false);
     fake.name_newest("tools", "Tools: \"Extra\"?-1.zip");
-    let done = install(&fake, &fake.project("tools").unwrap(), false, &home, NONE).unwrap();
+    let done = install(
+        &fake,
+        &fake.project("tools").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap();
     assert_eq!(done[0].file, "resourcepacks/Tools- -Extra---1.zip");
     assert_eq!(fs::read(home.join(&done[0].file)).unwrap(), b"pack");
     assert_eq!(
@@ -509,7 +543,16 @@ fn java_mods_are_ported_turned_on_refused_on_clashes_and_removed() {
     fake.release("lib", "1", &[], &lib, false);
     fake.release("gem", "1", &[], &gem, false);
 
-    let done = install(&fake, &fake.project("ruby").unwrap(), false, &home, NONE).unwrap();
+    let done = install(
+        &fake,
+        &fake.project("ruby").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap();
     assert_eq!(done.len(), 1, "the library isn't installed");
     let entry = &done[0];
     assert_eq!(entry.file, "horizon-mods/ruby");
@@ -533,7 +576,16 @@ fn java_mods_are_ported_turned_on_refused_on_clashes_and_removed() {
         .join("mod-browser/checks-1/.downloads/ruby-1.zip")
         .exists());
 
-    let clash = install(&fake, &fake.project("gem").unwrap(), false, &home, NONE).unwrap_err();
+    let clash = install(
+        &fake,
+        &fake.project("gem").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap_err();
     assert!(clash.contains("shares its id or namespace"), "{clash}");
     assert!(!home.join("horizon-mods/gem").exists());
 
@@ -594,7 +646,16 @@ fn a_cached_refusal_of_a_hyphenated_id_is_checked_again() {
     let file = fake.versions.lock().unwrap()["ab"][0].files[0].clone();
     assert!(super::super::java::cached(&home, &file).is_none());
 
-    let done = install(&fake, &fake.project("ab").unwrap(), false, &home, NONE).unwrap();
+    let done = install(
+        &fake,
+        &fake.project("ab").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap();
     assert_eq!(done[0].file, "horizon-mods/a_b");
     assert_eq!(done[0].verdict.as_deref(), Some("Works"));
     assert!(home
@@ -645,7 +706,16 @@ fn a_hyphenated_id_that_another_installed_mod_has_is_refused() {
     let home = home("hyphen-clash");
     let (fake, _) = hyphenated_mod();
     backup_archive(&home);
-    let refused = install(&fake, &fake.project("ab").unwrap(), false, &home, NONE).unwrap_err();
+    let refused = install(
+        &fake,
+        &fake.project("ab").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap_err();
     assert!(
         refused.contains("Another mod already uses the id a_b"),
         "{refused}"
@@ -687,7 +757,16 @@ capabilities = [\"registries\"]
             .id,
         "a_b"
     );
-    let done = install(&fake, &fake.project("ab").unwrap(), false, &home, NONE).unwrap();
+    let done = install(
+        &fake,
+        &fake.project("ab").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap();
     assert_eq!(done[0].file, "horizon-mods/a_b");
     assert!(home.join("horizon-mods/a_b/horizon-mod.toml").is_file());
     assert!(!part.exists());
@@ -715,7 +794,16 @@ fn a_refused_install_installs_none_of_its_dependencies() {
     );
     fake.release("ab", "2", &["ruby"], &jar, false);
     backup_archive(&home);
-    let refused = install(&fake, &fake.project("ab").unwrap(), false, &home, NONE).unwrap_err();
+    let refused = install(
+        &fake,
+        &fake.project("ab").unwrap(),
+        false,
+        &home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap_err();
     assert!(
         refused.contains("Another mod already uses the id a_b"),
         "{refused}"
@@ -901,7 +989,9 @@ fn upgrade(home: &Path, same_name: bool) -> (Fake, Project, Entry) {
     let pack = project("pack", Kind::ResourcePack);
     fake.add(pack.clone());
     fake.release("pack", "1", &[], b"working", false);
-    let old = install(&fake, &pack, false, home, NONE).unwrap().remove(0);
+    let old = install(&fake, &pack, false, home, None, false, NONE)
+        .unwrap()
+        .remove(0);
     fake.release("pack", "2", &[], b"replacement", false);
     if same_name {
         fake.name_newest("pack", "pack-1.zip");
@@ -918,11 +1008,13 @@ fn failed_publication_or_replacement_restores_the_previous_install_and_allows_re
             let (fake, pack, old) = upgrade(home, same);
             let before = fs::read(home.join(MANIFEST)).unwrap();
             transaction::FAULT.set(Some(fault));
-            assert!(install(&fake, &pack, false, home, NONE).is_err());
+            assert!(install(&fake, &pack, false, home, None, false, NONE).is_err());
             assert_eq!(fs::read(home.join(&old.file)).unwrap(), b"working");
             assert!(!home.join("resourcepacks/pack-2.zip").exists());
             assert_eq!(fs::read(home.join(MANIFEST)).unwrap(), before);
-            let new = install(&fake, &pack, false, home, NONE).unwrap().remove(0);
+            let new = install(&fake, &pack, false, home, None, false, NONE)
+                .unwrap()
+                .remove(0);
             assert_eq!(fs::read(home.join(&new.file)).unwrap(), b"replacement");
             assert_eq!(Installed::load(home).unwrap().entries, [new]);
             assert_eq!(fs::read_dir(home.join("resourcepacks")).unwrap().count(), 1);
@@ -938,7 +1030,10 @@ fn interrupted_update_recovers_according_to_manifest_publication() {
             let home = dir.path();
             let (fake, pack, old) = upgrade(home, same);
             transaction::FAULT.set(Some(fault));
-            assert!(std::panic::catch_unwind(|| install(&fake, &pack, false, home, NONE)).is_err());
+            assert!(std::panic::catch_unwind(|| install(
+                &fake, &pack, false, home, None, false, NONE
+            ))
+            .is_err());
             recover_pending(home).unwrap();
             let entries = Installed::load(home).unwrap().entries;
             assert_eq!(entries.len(), 1);
@@ -963,7 +1058,9 @@ fn rollback_never_overwrites_a_file_added_during_an_interruption() {
     let home = dir.path();
     let (fake, pack, old) = upgrade(home, false);
     transaction::FAULT.set(Some("crash"));
-    assert!(std::panic::catch_unwind(|| install(&fake, &pack, false, home, NONE)).is_err());
+    assert!(
+        std::panic::catch_unwind(|| install(&fake, &pack, false, home, None, false, NONE)).is_err()
+    );
     let path = home.join(&old.file);
     fs::write(&path, b"mine").unwrap();
     assert!(Installed::load(home).is_err());
@@ -979,7 +1076,9 @@ fn rollback_restored_before_detach_is_recognised_on_retry() {
     let home = dir.path();
     let (fake, pack, old) = upgrade(home, true);
     transaction::FAULT.set(Some("crash"));
-    assert!(std::panic::catch_unwind(|| install(&fake, &pack, false, home, NONE)).is_err());
+    assert!(
+        std::panic::catch_unwind(|| install(&fake, &pack, false, home, None, false, NONE)).is_err()
+    );
     // A first rollback that restored the backup and died before detaching
     // the journal: the replacement was moved away and old-0 put back, but
     // pending (journal + unpublished manifest) is still there.
@@ -1145,14 +1244,14 @@ fn only_a_missing_manifest_allows_starting_from_an_empty_list() {
     for bad in ["{", r#"{"entries":[{}]}"#, "null"] {
         fs::write(&manifest, bad).unwrap();
         assert!(Installed::load(home).is_err());
-        assert!(install(&fake, &pack, false, home, NONE).is_err());
+        assert!(install(&fake, &pack, false, home, None, false, NONE).is_err());
         assert!(remove(home, "pack").is_err());
         assert_eq!(fs::read_to_string(&manifest).unwrap(), bad);
     }
     fs::remove_file(&manifest).unwrap();
     fs::create_dir(&manifest).unwrap();
     assert!(Installed::load(home).is_err());
-    assert!(install(&fake, &pack, false, home, NONE).is_err());
+    assert!(install(&fake, &pack, false, home, None, false, NONE).is_err());
     assert!(remove(home, "pack").is_err());
     assert!(manifest.is_dir());
     assert_eq!(fs::read(home.join(old.file)).unwrap(), b"working");
@@ -1163,7 +1262,16 @@ fn failed_port_removal_restores_the_folder_and_enabled_list_together() {
     let dir = tempfile::tempdir().unwrap();
     let home = dir.path();
     let (fake, _) = hyphenated_mod();
-    let entries = install(&fake, &fake.project("ab").unwrap(), false, home, NONE).unwrap();
+    let entries = install(
+        &fake,
+        &fake.project("ab").unwrap(),
+        false,
+        home,
+        None,
+        false,
+        NONE,
+    )
+    .unwrap();
     let package = home.join("horizon-mods/a_b/horizon-mod.toml");
     let before = fs::read(&package).unwrap();
     transaction::FAULT.set(Some("save"));
@@ -1182,14 +1290,14 @@ fn a_damaged_cached_port_cannot_replace_a_working_mod() {
     let home = dir.path();
     let (fake, jar) = hyphenated_mod();
     let project = fake.project("ab").unwrap();
-    let entries = install(&fake, &project, false, home, NONE).unwrap();
+    let entries = install(&fake, &project, false, home, None, false, NONE).unwrap();
     let path = home.join("horizon-mods/a_b/horizon-mod.toml");
     let before = fs::read(&path).unwrap();
     let hash = format!("{:x}", sha2::Sha512::digest(&jar));
     let cache = home.join("mod-browser/checks-1").join(&hash[..40]);
     fs::write(cache.join("carry/horizon-mod.toml"), "broken").unwrap();
     fake.release("ab", "2", &[], &jar, false);
-    assert!(install(&fake, &project, false, home, NONE).is_err());
+    assert!(install(&fake, &project, false, home, None, false, NONE).is_err());
     assert_eq!(fs::read(path).unwrap(), before);
     assert_eq!(Installed::load(home).unwrap().entries, entries);
 }
