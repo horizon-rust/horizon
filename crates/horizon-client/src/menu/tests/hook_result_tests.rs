@@ -167,6 +167,7 @@ fn partial_shift_click_drops_smithing_result_remainder() {
     bare_env(|base| {
         let mut menu = Menu::new(Kind::Smithing);
         menu.prepare_result_hook = true;
+        menu.item_smithed_hook = true;
         for slot in 4..40 {
             menu.set_slot(base, slot, Some(ItemStack::new("minecraft:dirt", 64)));
         }
@@ -180,6 +181,11 @@ fn partial_shift_click_drops_smithing_result_remainder() {
 
         assert_eq!(menu.slot(4), Some(&ItemStack::new("minecraft:emerald", 64)));
         assert_eq!(menu.dropped, [ItemStack::new("minecraft:emerald", 1)]);
+        assert_eq!(menu.item_smithed.len(), 1);
+        assert_eq!(
+            menu.item_smithed[0].1,
+            ItemStack::new("minecraft:emerald", 1)
+        );
         for slot in 0..3 {
             assert!(menu.slot(slot).is_none());
         }
