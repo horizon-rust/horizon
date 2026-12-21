@@ -2399,6 +2399,9 @@ trait SeededPipeline: Send + Sync {
     fn set_saved_starts(&self, source: Arc<SavedStructureStarts>);
     /// Trims the structure starts built from now on to the pieces `shaper` keeps.
     fn set_piece_filter(&self, shaper: Arc<dyn horizon_core::chunk_shape::ChunkShaper>);
+    /// Whether this level was built from `stem` under `seed` as `dimension`, with structures
+    /// and no region layout: the inputs of [`OverworldGenerator::for_dimension`].
+    fn built_as_default(&self, seed: i64, stem: &Value, dimension: &str) -> bool;
     /// Install optional random-spread seed selection before workers run.
     fn set_spread_seed(&self, selector: std::sync::Arc<dyn super::structure::start::SpreadSeed>);
     fn generate(
@@ -2637,6 +2640,15 @@ where
             manual_structures: std::sync::OnceLock::new(),
             old_world: std::sync::OnceLock::new(),
         })
+    }
+    fn built_as_default(&self, seed: i64, stem: &Value, dimension: &str) -> bool {
+        self.seed == seed
+            && self.recipe.get().is_some_and(|recipe| {
+                recipe.with_structures
+                    && recipe.regions.is_none()
+                    && recipe.dimension.as_deref() == Some(dimension)
+                    && recipe.stem == *stem
+            })
     }
     fn reseeded(&self, seed: i64) -> Option<Result<OverworldGenerator, GeneratorError>> {
         let recipe = self.recipe.get()?;
@@ -3631,6 +3643,27 @@ impl OverworldGenerator {
     ) -> Result<Self, GeneratorError> {
         Self::build(data, seed, preset, dimension, structures)
     }
+    /// The level stem of `dimension`: a data pack's, else the saved one, else the preset's.
+    fn level_stem(
+        data: &GeneratorData,
+        preset: &str,
+        dimension: &str,
+        saved_stem: Option<&Value>,
+    ) -> Result<Value, GeneratorError> {
+        let stem = if let Some(json) = data.dimensions.get(dimension) {
+            serde_json::from_str(json)?
+        } else if let Some(stem) = saved_stem {
+            stem.clone()
+        } else {
+            let preset_json: Value = serde_json::from_str(
+                data.world_presets
+                    .get(preset)
+                    .ok_or_else(|| resource(format!("missing world preset {preset}")))?,
+            )?;
+            preset_json["dimensions"][dimension].clone()
+        };
+        Ok(stem)
+    }
     fn build(
         data: Arc<GeneratorData>,
         seed: i64,
@@ -3652,18 +3685,7 @@ impl OverworldGenerator {
         saved_stem: Option<&Value>,
         regions: Option<Arc<RegionLayout>>,
     ) -> Result<Self, GeneratorError> {
-        let stem = if let Some(json) = data.dimensions.get(dimension) {
-            serde_json::from_str(json)?
-        } else if let Some(stem) = saved_stem {
-            stem.clone()
-        } else {
-            let preset_json: Value = serde_json::from_str(
-                data.world_presets
-                    .get(preset)
-                    .ok_or_else(|| resource(format!("missing world preset {preset}")))?,
-            )?;
-            preset_json["dimensions"][dimension].clone()
-        };
+        let stem = Self::level_stem(&data, preset, dimension, saved_stem)?;
         match stem["generator"]["type"].as_str() {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's or mod's level stem may be superflat too.
@@ -3814,6 +3836,23 @@ impl OverworldGenerator {
             noise_clamped: self.noise_clamped,
             chunk_shaper: self.chunk_shaper.clone(),
         }
+    }
+    /// A sibling when this generator is the level [`OverworldGenerator::for_dimension`] builds
+    /// for `preset` and `dimension` under `seed` (the stem a data pack or the preset gives, with
+    /// structures, no region layout, no mod terrain): the far terrain's generator then shares
+    /// this one's level instead of building its own. None for any other level (a saved stem
+    /// the preset does not give, a biome region layout, a superflat world, a mod's terrain,
+    /// another seed), which a generator built from scratch serves.
+    pub fn sibling_of_default_level(
+        &self,
+        seed: i64,
+        preset: &str,
+        dimension: &str,
+    ) -> Option<Self> {
+        let stem = Self::level_stem(self.data(), preset, dimension, None).ok()?;
+        self.pipeline
+            .built_as_default(seed, &stem, dimension)
+            .then(|| self.sibling())
     }
     /// The same level generated under `seed`, as a world made with that seed would: its own noise
     /// terrain, biomes, structures and features. None for a generator that cannot be built again

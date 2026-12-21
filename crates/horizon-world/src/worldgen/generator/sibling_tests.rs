@@ -247,3 +247,51 @@ fn siblings_share_caches_and_keep_their_structure_starts() {
     }
     assert!(with_starts > 0, "no structure start in the scanned area");
 }
+
+/// The generator a world generates with serves far decoration as a generator built apart
+/// does: a sibling of the default level is that level, and a level built any other way is none.
+#[test]
+#[ignore = "daily"]
+fn the_worlds_own_level_serves_far_decoration_as_a_separate_generator_does() {
+    let data = prepared_data();
+    for seed in SEEDS {
+        let reference: Vec<_> = ORIGINS
+            .iter()
+            .map(|&origin| batch(&mut generator(&data, seed).worker(), origin))
+            .collect();
+        let world = generator(&data, seed);
+        let far = world
+            .sibling_of_default_level(seed, "minecraft:normal", "minecraft:overworld")
+            .expect("the default level shares");
+        let mut worker = far.worker();
+        for (i, &origin) in ORIGINS.iter().enumerate() {
+            assert_eq!(
+                batch(&mut worker, origin),
+                reference[i],
+                "seed {seed} batch {origin:?}"
+            );
+        }
+        assert!(
+            world
+                .sibling_of_default_level(seed + 1, "minecraft:normal", "minecraft:overworld")
+                .is_none()
+        );
+        assert!(
+            world
+                .sibling_of_default_level(seed, "minecraft:normal", "minecraft:the_nether")
+                .is_none()
+        );
+        let bare = OverworldGenerator::for_world(
+            data.clone(),
+            seed,
+            "minecraft:normal",
+            "minecraft:overworld",
+            false,
+        )
+        .expect("without structures");
+        assert!(
+            bare.sibling_of_default_level(seed, "minecraft:normal", "minecraft:overworld")
+                .is_none()
+        );
+    }
+}

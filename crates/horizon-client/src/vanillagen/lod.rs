@@ -90,6 +90,16 @@ impl FarLevel {
     fn generator(&self, terrain: &VanillaTerrain) -> Result<OverworldGenerator, String> {
         self.template
             .get_or_init(|| {
+                // The world's own level when it is the one a far generator would build
+                // (about 200 MB of samplers and tables kept once), else one built apart.
+                if let Some(sibling) = terrain.generator.sibling_of_default_level(
+                    terrain.seed,
+                    &terrain.preset,
+                    &terrain.dimension,
+                ) {
+                    log::info!("far terrain: decoration shares the world's generator level");
+                    return Ok(sibling);
+                }
                 far_generator(terrain).map_err(|error| error.to_string())
             })
             .as_ref()
