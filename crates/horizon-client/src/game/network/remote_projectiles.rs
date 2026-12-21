@@ -104,6 +104,7 @@ fn projectile_kind(kind: &str) -> Option<ProjectileKind> {
             effect: None,
         },
         "minecraft:snowball" => ProjectileKind::Snowball,
+        "minecraft:ice_ball" => ProjectileKind::IceBall,
         "minecraft:egg" => ProjectileKind::Egg,
         "minecraft:ender_pearl" => ProjectileKind::EnderPearl,
         "minecraft:small_fireball" => ProjectileKind::SmallFireball,
@@ -428,6 +429,7 @@ impl Game<'_> {
         match kind {
             "minecraft:evoker_fangs" => self.insert_fangs(id, position, yaw, 0, 0),
             "minecraft:tnt" => self.tnts.push(super::tnt::PrimedTnt {
+                ticks: 0,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0, 0.0],
                 join: Default::default(),
@@ -438,14 +440,17 @@ impl Game<'_> {
                 velocity,
                 fuse: 80,
                 on_ground: false,
+                support: Default::default(),
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
                 in_water: false,
                 owner: None,
                 guest: None,
+                primer: None,
                 power: 4.0,
                 used_portal: false,
                 block_state: None,
+                size_answer: None,
             }),
             // FallingBlockEntity.recreateFromPacket: the block state is the data.
             "minecraft:falling_block" => self.falling.push(FallingBlock {
@@ -464,9 +469,11 @@ impl Game<'_> {
                 drop_item: false,
                 fall_distance: 0.0,
                 on_ground: false,
+                support: Default::default(),
                 stuck: Vec3::ZERO,
                 damage: Default::default(),
                 saved: None,
+                size_answer: None,
             }),
             "minecraft:trident" => {
                 let mut t = super::trident::ThrownTrident::remote(id, at, yaw, pitch);
@@ -572,6 +579,13 @@ impl Game<'_> {
         if self.rockets.iter().any(|r| r.id == id) {
             for (index, _, value) in values {
                 match (index, value) {
+                    // Entity.DATA_SHARED_FLAGS_ID's FLAG_ONFIRE, as a trident's:
+                    // the 0/1 fire state the next update replaces.
+                    (0, Value::Byte(flags)) => {
+                        if let Some(r) = self.rockets.iter_mut().find(|r| r.id == id) {
+                            r.fire_ticks = i32::from(flags & 1);
+                        }
+                    }
                     // FireworkRocketEntity.DATA_ID_FIREWORKS_ITEM: its
                     // explosions for `createFireworks`.
                     (8, Value::Item(stack)) => {
@@ -749,26 +763,33 @@ impl Game<'_> {
         }
     }
 
-    /// `Entity.getEyePosition` of a projectile's owner: this game's player or
-    /// another player the server sent.
-    fn remote_eye(&self, id: u32) -> Option<Vec3> {
+    /// `ThrownTrident.tick`'s return owner: `Entity.getEyePosition` of this
+    /// game's player, or of a mob the server sent with its bounding-box
+    /// width (the discard range for a non-player owner). Another player the
+    /// server sent is a `Player` there, so no discard either; its width is
+    /// the one its kind carries.
+    fn remote_return_owner(&self, id: u32) -> Option<horizon_gameplay::trident::ReturnOwner> {
         if self.remote_player_id() == Some(id) {
             let eye = self.eye_position()?;
-            return Some(Vec3::new(eye[0], eye[1], eye[2]));
+            return Some(horizon_gameplay::trident::ReturnOwner {
+                eye: Vec3::new(eye[0], eye[1], eye[2]),
+                width: None,
+            });
         }
         let m = self.mobs.iter().find(|m| m.id == id)?;
-        Some(Vec3::new(
-            m.position.x,
-            m.position.y + m.eye_height(),
-            m.position.z,
-        ))
+        Some(horizon_gameplay::trident::ReturnOwner {
+            eye: Vec3::new(m.position.x, m.position.y + m.eye_height(), m.position.z),
+            // A player the server sent returns it by pickup, like this
+            // game's own player; only a mob's owner discards it.
+            width: (m.kind.id != "minecraft:player").then(|| m.dims().0),
+        })
     }
 
     /// This client's own player's entity id on the server.
     fn remote_player_id(&self) -> Option<u32> {
         self.remote
             .as_ref()
-            .and_then(|r| u32::try_from(r.entity_id).ok())
+            .map(|r| u32::from_ne_bytes(r.entity_id.to_ne_bytes()))
     }
 
     /// `FireworkRocketEntity.tick` for the rockets attached to this client's
@@ -890,8 +911,16 @@ impl Game<'_> {
                 ProjectileKind::ShulkerBullet { .. } => remote_bullet_tick(p, &world),
                 _ => pearl_sparks.extend(remote_projectile_tick(p, &world)),
             });
+            let mut discarded = Vec::new();
             for t in &mut tridents {
-                t.remote_tick(&world, self.remote_eye(t.owner));
+                // `ThrownTrident.tick` on the client discards a returning
+                // trident at a mob owner's eye, as the server does.
+                if t.remote_tick(&world, self.remote_return_owner(t.owner)) {
+                    discarded.push(t.id);
+                }
+            }
+            if !discarded.is_empty() {
+                tridents.retain(|t| !discarded.contains(&t.id));
             }
         }
         drop(rain);
@@ -970,8 +999,16 @@ impl Game<'_> {
     }
 
     pub(super) fn remove_remote_projectile(&mut self, id: u32) {
-        self.tnts.retain(|t| t.id != id);
-        self.falling.retain(|f| f.id != id);
+        // One id, reached through the index instead of a full-list retain
+        // (the batched `RemoveEntities` path in `remove_entities` still
+        // filters both lists once per packet). The removal shifts the tail
+        // of its list; the index's next lookup validates and rebuilds.
+        if let Some(i) = self.tnt_index.find(&self.tnts, |t| t.id, id) {
+            self.tnts.remove(i);
+        }
+        if let Some(i) = self.falling_index.find(&self.falling, |f| f.id, id) {
+            self.falling.remove(i);
+        }
         self.crystals.retain(|c| c.id != id);
         self.remove_remote_small_projectiles(id);
     }
@@ -991,7 +1028,14 @@ impl Game<'_> {
     pub(super) fn clear_remote_projectiles(&mut self) {
         self.fangs.list.clear();
         self.tnts.clear();
+        self.tnt_index.clear();
         self.falling.clear();
+        self.falling_index.clear();
+        self.dropped_index.clear();
+        self.orb_index.clear();
+        // The cached falling models name this world's pack and atlas; the
+        // pack swap clears them too, and a fresh world starts them empty.
+        self.falling_vertices.get_mut().clear();
         self.creatures.projectiles.clear();
         self.tridents.clear();
         self.rockets.clear();

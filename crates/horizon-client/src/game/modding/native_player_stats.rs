@@ -92,7 +92,8 @@ impl Game<'_> {
     /// The most a stats file may be for `offline_player_statistics` to read it.
     const OFFLINE_STATS_LIMIT: u64 = 4 << 20;
 
-    /// The statistics file of the player `uuid` (`players/stats/<uuid>.json`), read strictly as
+    /// The statistics file of the player `uuid` (`players/stats/<uuid>.json`), upgraded as it is
+    /// read (`ServerStatsCounter.parse`, like `Stats::read`), read strictly as
     /// `player_set_statistics` takes a snapshot and written out as `player_statistics` does.
     pub(super) fn offline_player_statistics(&self, uuid: u128) -> Option<String> {
         if self.remote.is_some() {
@@ -106,7 +107,7 @@ impl Game<'_> {
         if std::fs::metadata(&path).ok()?.len() > Self::OFFLINE_STATS_LIMIT {
             return None;
         }
-        let json = serde_json::from_str(&std::fs::read_to_string(path).ok()?).ok()?;
+        let json = super::stats::read_stats_json(&path)?;
         serde_json::to_string(&Stats::from_snapshot(&json)?.to_json()).ok()
     }
     /// `ServerStatsCounter.parseLocal`'s counters of `json` in place of the player's own,
@@ -319,7 +320,23 @@ mod tests {
                 read["stats"].get("minecraft:mined").is_none(),
                 "empty types are left out"
             );
-            assert_eq!(read["DataVersion"], horizon_world::DATA_VERSION);
+            assert_eq!(read["DataVersion"], horizon_world::WORLD_DATA_VERSION);
+            // An older file is upgraded as it is read: 1.16.5's `play_one_minute` (2586) is
+            // 1.17's `play_time` (V2710).
+            std::fs::write(
+                &path,
+                r#"{"stats":{"minecraft:custom":{"minecraft:play_one_minute":40}},"DataVersion":2586}"#,
+            )
+            .unwrap();
+            let read: serde_json::Value =
+                serde_json::from_str(&game.offline_player_statistics(7).unwrap()).unwrap();
+            assert_eq!(read["stats"]["minecraft:custom"]["minecraft:play_time"], 40);
+            assert!(
+                read["stats"]["minecraft:custom"]
+                    .get("minecraft:play_one_minute")
+                    .is_none(),
+                "the old key is upgraded away: {read}"
+            );
             assert_eq!(game.offline_player_statistics(8), None, "another UUID");
             for bad in [
                 "not json",
@@ -354,7 +371,7 @@ mod tests {
             let read: serde_json::Value =
                 serde_json::from_str(&game.player_statistics(b).unwrap()).unwrap();
             assert_eq!(read["stats"]["minecraft:custom"]["minecraft:jump"], 7);
-            assert_eq!(read["DataVersion"], horizon_world::DATA_VERSION);
+            assert_eq!(read["DataVersion"], horizon_world::WORLD_DATA_VERSION);
             let json = r#"{"stats":{"minecraft:custom":{"minecraft:jump":9},"minecraft:killed":{"minecraft:zombie":1}},"DataVersion":4000}"#;
             assert!(game.player_set_statistics(b, json));
             assert_eq!(game.player_stat(b, StatType::Custom, "jump"), Some(9));

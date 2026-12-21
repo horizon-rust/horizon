@@ -11,6 +11,9 @@ mod tables;
 
 pub use delta::{DeltaCodec, DurableLoad, PreparedSave, SavePlan, SaveRecord};
 pub use native::ChunkCodec;
+pub use tables::{
+    BlockMap, MAX_MAP_BYTES, NameMap, TableResolver, TableSnapshots, table_snapshots,
+};
 
 const NATIVE_NONE: u8 = 0x40;
 const NATIVE_LZ4: u8 = 0x41;
@@ -20,6 +23,14 @@ const NBT_LZ4: u8 = 0x22;
 const NBT_NONE: u8 = 0x23;
 const MAX_BYTES: usize = 64 * 1024 * 1024;
 const DEFAULT_ZSTD_LEVEL: i32 = 1;
+
+/// Whether a record uses the native chunk frame rather than the NBT frame.
+pub fn is_native_record(record: &[u8]) -> bool {
+    matches!(
+        record.first(),
+        Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD)
+    )
+}
 
 thread_local! {
     static ZSTD_ENCODER: RefCell<CompressContext> = RefCell::new(
