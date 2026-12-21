@@ -858,8 +858,10 @@ impl Game<'_> {
             }
         }
         for ticket in loaded {
-            let footprint = TicketController::from_slot(ticket.controller)
-                .map_or(mod_api::TicketFootprint::Vanilla, TicketController::footprint);
+            let footprint = TicketController::from_slot(ticket.controller).map_or(
+                mod_api::TicketFootprint::Vanilla,
+                TicketController::footprint,
+            );
             self.streaming.set_mod_forced(ticket, footprint, true);
         }
     }

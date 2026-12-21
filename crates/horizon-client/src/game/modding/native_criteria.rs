@@ -203,8 +203,7 @@ fn passes(
         conditions,
         world,
         defaults: defaults.clone(),
-    })?
-        && adv::conditions(&conditions["player"], &player, world))
+    })? && adv::conditions(&conditions["player"], &player, world))
 }
 
 #[cfg(test)]
@@ -300,9 +299,24 @@ mod tests {
             stack: stack.clone(),
         };
         let c = criterion();
-        assert_eq!(passes(&c, &burning, &Plains, &Arc::new(std::collections::HashMap::new()), &pipe(&copper)), Ok(true));
         assert_eq!(
-            passes(&c, &calm, &Plains, &Arc::new(std::collections::HashMap::new()), &pipe(&copper)),
+            passes(
+                &c,
+                &burning,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &pipe(&copper)
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            passes(
+                &c,
+                &calm,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &pipe(&copper)
+            ),
             Ok(false),
             "the player predicate"
         );
@@ -312,7 +326,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            passes(&c, &burning, &Plains, &Arc::new(std::collections::HashMap::new()), &pipe(&one)),
+            passes(
+                &c,
+                &burning,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &pipe(&one)
+            ),
             Ok(false),
             "the item's count"
         );
@@ -322,7 +342,13 @@ mod tests {
         )
         .unwrap();
         assert_eq!(
-            passes(&c, &burning, &Plains, &Arc::new(std::collections::HashMap::new()), &pipe(&iron)),
+            passes(
+                &c,
+                &burning,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &pipe(&iron)
+            ),
             Ok(false),
             "the tag"
         );
@@ -331,8 +357,26 @@ mod tests {
             key: "filter",
             stack: iron,
         };
-        assert_eq!(passes(&c, &burning, &Plains, &Arc::new(std::collections::HashMap::new()), &any), Ok(true));
-        assert_eq!(passes(&Value::Null, &calm, &Plains, &Arc::new(std::collections::HashMap::new()), &any), Ok(true));
+        assert_eq!(
+            passes(
+                &c,
+                &burning,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &any
+            ),
+            Ok(true)
+        );
+        assert_eq!(
+            passes(
+                &Value::Null,
+                &calm,
+                &Plains,
+                &Arc::new(std::collections::HashMap::new()),
+                &any
+            ),
+            Ok(true)
+        );
         let context = NativeCriterion {
             conditions: &c,
             world: &Plains,

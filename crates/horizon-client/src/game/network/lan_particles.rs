@@ -13,7 +13,8 @@ use horizon_core::{
 use horizon_protocol::{
     entity_data::{
         LEGACY_AMBIENT_ENTITY_EFFECT_PARTICLE_ID, LEGACY_ENTITY_EFFECT_PARTICLE_ID,
-        MOD_PARTICLE_DATA_ID, MOD_PARTICLE_ID, Particle, ParticleData, PositionSource as NetworkPositionSource,
+        MOD_PARTICLE_DATA_ID, MOD_PARTICLE_ID, Particle, ParticleData,
+        PositionSource as NetworkPositionSource,
     },
     packets::play::{self, Clientbound as C},
 };
@@ -730,12 +731,20 @@ impl Game<'_> {
         // BlockPos.closerToCenterThan(at, 32), or 512 with `force`: from the centre of the
         // player's block.
         let reach = if force { 512.0 } else { 32.0 };
-        send_native_nearby(host, dimension, body, data_body, horizon_only, None, |position| {
-            let d: f64 = (0..3)
-                .map(|k| (position[k].floor() + 0.5 - at[k]).powi(2))
-                .sum();
-            d < reach * reach
-        });
+        send_native_nearby(
+            host,
+            dimension,
+            body,
+            data_body,
+            horizon_only,
+            None,
+            |position| {
+                let d: f64 = (0..3)
+                    .map(|k| (position[k].floor() + 0.5 - at[k]).powi(2))
+                    .sum();
+                d < reach * reach
+            },
+        );
     }
 
     /// Native sounds wait until the server host is available. An unknown

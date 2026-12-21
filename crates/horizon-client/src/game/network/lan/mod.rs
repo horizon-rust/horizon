@@ -3616,12 +3616,8 @@ impl Game<'_> {
         // world takes the default mode; a known one keeps its own unless the
         // server forces its mode, which spares the players who may change
         // their own (`getProfilePermissions` on an integrated server).
-        let forced = game_mode::forced_game_type(
-            &host.hub.config,
-            published,
-            self.level.hardcore,
-        )
-        .is_some();
+        let forced =
+            game_mode::forced_game_type(&host.hub.config, published, self.level.hardcore).is_some();
         let spares_operators = host.hub.config.integrated;
         let root = self.world_root.clone();
         let levels = host.hub.config.levels;
