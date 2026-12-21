@@ -76,10 +76,12 @@ pub fn far_thread_cap() -> Option<usize> {
 fn parse_far_thread_cap(value: Option<String>) -> Option<usize> {
     match value.as_deref().map(str::trim) {
         Some("off") | Some("0") => None,
-        Some(v) => v
-            .parse::<usize>()
-            .ok()
-            .or(cfg!(target_os = "android").then_some(2)),
+        Some(v) => match v.parse::<usize>() {
+            // "00" and "+0" are zero too: no cap.
+            Ok(0) => None,
+            Ok(n) => Some(n),
+            Err(_) => cfg!(target_os = "android").then_some(2),
+        },
         None => cfg!(target_os = "android").then_some(2),
     }
 }
@@ -1302,5 +1304,20 @@ mod low_end_platform_tests {
         assert!(super::physical_core_count().is_some_and(|c| c > 0));
         // `performance_cores()` returns `Some` on hybrid CPUs and `None` on homogeneous CPUs; either must not panic.
         let _ = super::performance_cores();
+    }
+}
+
+#[cfg(test)]
+mod far_thread_cap_tests {
+    #[test]
+    fn a_far_thread_cap_of_zero_however_written_is_no_cap() {
+        for zero in ["0", "00", "+0", " 0 ", "off"] {
+            assert_eq!(
+                super::parse_far_thread_cap(Some(zero.into())),
+                None,
+                "{zero:?}"
+            );
+        }
+        assert_eq!(super::parse_far_thread_cap(Some("3".into())), Some(3));
     }
 }
