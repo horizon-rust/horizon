@@ -195,6 +195,34 @@ impl LegacyRandom {
         }
     }
 
+    /// Up to `max` calls of `next_int_bound(bound)`, ending after the first that returns 0:
+    /// how many returned non-zero before it, or `None` when all `max` did. The same stream as
+    /// those calls; only zero is told apart, so no quotient is formed. `bound` is not a power
+    /// of two (those draw differently).
+    #[inline]
+    pub fn skip_nonzero_draws(&mut self, bound: u32, max: u64) -> Option<u64> {
+        debug_assert!(!bound.is_power_of_two() && bound < 1 << 31);
+        if max == 0 {
+            return None;
+        }
+        self.sync();
+        // Java redraws while `bits - value + bound - 1` overflows i32.
+        let limit = (1u32 << 31) - bound;
+        let mut draws = 0;
+        while draws < max {
+            let bits = self.stepped(31) as u32;
+            let value = bits % bound;
+            if bits - value > limit {
+                continue;
+            }
+            if value == 0 {
+                return Some(draws);
+            }
+            draws += 1;
+        }
+        None
+    }
+
     fn bits(&mut self, count: u32) -> i32 {
         self.sync();
         self.stepped(count)
@@ -422,6 +450,22 @@ pub const fn mix_stafford13(mut value: u64) -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn skipped_draws_are_next_int_bound_draws() {
+        use super::{LegacyRandom, RandomSource};
+        // 3 * 2^28 redraws a quarter of the time.
+        for bound in [3u32, 48, 3 << 28] {
+            let mut skipping = LegacyRandom::new(i64::from(bound));
+            let mut drawing = skipping.clone();
+            for max in (0..200).chain([5000]) {
+                let skipped = skipping.skip_nonzero_draws(bound, max);
+                let drawn = (0..max).find(|_| drawing.next_int_bound(bound as i32).unwrap() == 0);
+                assert_eq!(skipped, drawn, "bound {bound}, max {max}");
+                assert_eq!(skipping.state(), drawing.state());
+            }
+        }
+    }
+
     use super::*;
 
     #[test]

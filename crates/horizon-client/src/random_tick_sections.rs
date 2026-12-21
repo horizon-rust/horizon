@@ -185,15 +185,20 @@ pub struct RandomTickSections {
     /// chunk membership revision)` of the read: while both stand, they still have
     /// none. Apart from `chunks` so a chunk that does tick costs no extra read.
     empty: FxHashMap<(i32, i32), (u64, u64)>,
+    /// The list of ticking chunks (by its generation) whose every chunk was
+    /// [`Self::known_empty`] at these revisions.
+    empty_list: Option<(u64, (u64, u64))>,
 }
 impl RandomTickSections {
     pub fn clear(&mut self) {
         self.chunks.clear();
         self.empty.clear();
+        self.empty_list = None;
     }
     pub fn remove(&mut self, key: &(i32, i32)) {
         self.chunks.remove(key);
         self.empty.remove(key);
+        self.empty_list = None;
     }
     /// Each region's chunks' cached sections, moved out for the region's ticks.
     pub fn lend(
@@ -253,14 +258,25 @@ impl RandomTickSections {
     /// Take `key`'s cached sections out of the map for one chunk's random
     /// tick, so its sections are asked of the cursor ([`ChunkCursor`]) with
     /// no map lookup per section. [`Self::put_back`] returns it.
+    ///
+    /// The entry stays, empty, so the map is not rearranged twice a chunk.
     pub fn take_cursor(&mut self, key: (i32, i32)) -> ChunkCursor {
         ChunkCursor {
-            cached: self.chunks.remove(&key).unwrap_or_default(),
+            cached: self
+                .chunks
+                .get_mut(&key)
+                .map(std::mem::take)
+                .unwrap_or_default(),
         }
     }
     /// Return a [`Self::take_cursor`] cursor to the map.
     pub fn put_back(&mut self, key: (i32, i32), cursor: ChunkCursor) {
-        self.chunks.insert(key, cursor.cached);
+        match self.chunks.get_mut(&key) {
+            Some(cached) => *cached = cursor.cached,
+            None => {
+                self.chunks.insert(key, cursor.cached);
+            }
+        }
     }
     /// [`Self::put_back`] of a chunk read at `stamp`: when it has no randomly
     /// ticking section, [`Self::known_empty`] holds for `stamp`.
@@ -277,6 +293,17 @@ impl RandomTickSections {
     #[inline]
     pub fn known_empty(&self, key: (i32, i32), stamp: (u64, u64)) -> bool {
         !self.empty.is_empty() && self.empty.get(&key) == Some(&stamp)
+    }
+    /// Whether every chunk of the ticking list `list` was [`Self::known_empty`] at `stamp`.
+    #[inline]
+    pub fn known_all_empty(&self, list: u64, stamp: (u64, u64)) -> bool {
+        self.empty_list == Some((list, stamp))
+    }
+    /// Keep the answer of [`Self::known_all_empty`] for the list `keys` when it holds now.
+    pub fn note_all_empty(&mut self, list: u64, keys: &[(i32, i32)], stamp: (u64, u64)) {
+        if keys.iter().all(|&key| self.known_empty(key, stamp)) {
+            self.empty_list = Some((list, stamp));
+        }
     }
     /// The lowest ticking section of `chunk` ([`Self::get`]) from block
     /// `from_y` up: its minimum Y and its mask of the blocks a random tick can
