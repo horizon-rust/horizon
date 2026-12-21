@@ -339,7 +339,7 @@ impl<P: FluidPicker, F: PositionalRandom, B: AquiferBlockStates> NoiseBasedAquif
         let rz = qz.wrapping_sub(self.surface_low[1]);
         if rx >= 0 && rx < self.surface_size[0] && rz >= 0 && rz < self.surface_size[1] {
             return Ok(
-                self.surfaces[(rx as usize) * (self.surface_size[1] as usize) + (rz as usize)],
+                self.surfaces[(rx as usize) * (self.surface_size[1] as usize) + (rz as usize)]
             );
         }
         let sx = qx.wrapping_shl(2);
