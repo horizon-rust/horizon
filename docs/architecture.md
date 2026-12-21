@@ -72,7 +72,7 @@ command above to inspect the selection rather than relying on historical counts.
 | 40 | Explosions and TNT (31) | `G/entities/explosion.rs`, `G/entities/tnt.rs`, `G/blocks/nether_portal.rs`, `G/entities/vehicle_teleport.rs` | sulfur_portal_blast (calculator oracle; actual portal, `/tp` and mod cross-level arrivals, immediate item merges, transient TNT portal protection and disk reset); lan_e2e blast |
 
 Portal arrival regressions run with `python3 tools/test_sulfur_portal_blast_parity.py`
-and prepared 26.3 resources in `HORIZON_TEST_RESOURCES`. The harness supplies private
+and prepared 26.4 resources in `HORIZON_TEST_RESOURCES`. The harness supplies private
 game/XDG/launcher homes and serializes the gameplay tests. To use an already built
 gameplay test binary in an equivalently isolated directory, select
 `portal_arrival_effects_ --include-ignored --test-threads 1` (seven tests).
@@ -113,9 +113,9 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-core` | Simulation primitives: Java `Random`s, `jmath` (HotSpot-exact `Math`), positions, noise, density, paletted storage, `version.rs` (the pinned version) |
 | `horizon-simd` | Zero-dependency, Google Highway-inspired portable SIMD (`AVX-512F`, `AVX2`, `SSE4.1`, `SSE2`, `ARM64 NEON`, `WASM SIMD128`, `Scalar`) and FFTW3-style CPU wisdom dispatcher (`HORIZON_SIMD` env override), isolating `core::arch` intrinsics so engine crates keep `#![forbid(unsafe_code)]` |
 | `horizon-guest-stack` | Guest thread-stack reservations and executable startup, with no allocator dependency |
-| `horizon-protocol` | Network protocol 777: codecs, framing, encryption, `packets/{handshake,status,login,configuration,play}.rs`, `entity_data.rs` |
+| `horizon-protocol` | Network protocol 779: codecs, framing, encryption, `packets/{handshake,status,login,configuration,play}.rs`, `entity_data.rs` |
 | `horizon-assets` | Resource decoding: block-state and item models, baking, atlases |
-| `horizon-prepare` | Builds `.local/horizon-client/26.3` from the player's own Minecraft install (runs the Java exporters) |
+| `horizon-prepare` | Builds `.local/horizon-client/26.4.1` from the player's own Minecraft install (runs the Java exporters) |
 | `horizon-game-discovery` | Directory-derived `game/` module declarations for builds: area folders, `.game-area` markers, header cfg/visibility |
 | `horizon-server` | `horizon-server`: `server.toml`, CLI, supervisor of the headless game ([hosting.md](hosting.md)) |
 | `horizon-server-launch` | Shared dedicated-server configuration, install layout and engine commands for the supervisor and launcher |
@@ -150,7 +150,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-port-pack-cli` | The `horizon-port-pack` command (import, inventory, fetch, carry, report, check, events, port) with Horizon's download policy |
 | `horizon-optifine` | OptiFine-format pack files below every feature that reads them: `.properties`, the name/range/block matchers, paths and `optifine/` folders, and custom entity models (`cem/`: `.jem`/`.jpm` parsing and baking) |
 | `horizon-polytone` | Polytone-format pack files (`assets/*/polytone/`), read clean-room from the public wiki: targets, biome and dimension modifiers and their environment attribute layers (#11486) |
-| `horizon-pack-formats` | The OptiFine and Polytone glue on the engine's pack-format extension points (`horizon-client-render/src/pack_hooks.rs`): pack colours, emissive suffixes, custom skies, lightmap pictures, item durability bars and mob texture tables, installed by `horizon-mod-host` in `main_with` at startup, before any pack loads (platform; [layers.md](layers.md)) |
+| `horizon-pack-formats` | The OptiFine and Polytone glue on the engine's pack-format extension points (`horizon-client-render/src/pack_hooks.rs`): pack colours, emissive suffixes, custom skies, lightmap pictures, item durability bars, mob texture tables and creative tab modifiers, installed by `horizon-mod-host` in `main_with` at startup, before any pack loads (platform; [layers.md](layers.md)) |
 | `horizon-shader-api` | Horizon's own WGSL shader packs ([api/shaders.md](api/shaders.md)): `horizon-shaders.toml`, the `.hshader` package; shared by the game, the launcher and the registry |
 | `horizon-shaders` | Shader packs (the `shaders/` folder format), rebuilt clean-room from a written spec of the format; no wgpu |
 | `horizon-theme` | Design tokens and fonts for the launcher, the game's own menus and the website |
@@ -214,7 +214,7 @@ Other top-level folders: `tools/` (harnesses and dev scripts), `tests/` (Python 
 Single player, LAN guests and dedicated servers all run the server code, so a fix there serves all three. When you change how the server and its clients talk (packets, tracking, guests, the server thread itself), check it there:
 
 ```sh
-cargo run --profile fast -p horizon-game -- --resources .local/horizon-client/26.3 --world T                 # server thread
+cargo run --profile fast -p horizon-game -- --resources .local/horizon-client/26.4.1 --world T                 # server thread
 python3 tools/lan_e2e.py --check <name>                  # host on its server thread, guest is a server client
 python3 tools/parity.py dedicated_server server_entities server_player_damage
 ```
