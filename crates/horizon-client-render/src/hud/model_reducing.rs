@@ -92,13 +92,14 @@ impl HudAtlas {
         images: &mut Vec<PackedImage>,
         animated: &mut Vec<String>,
         extras: &HashSet<String>,
+        pinned: &HashSet<String>,
         max: u32,
     ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
-        match Self::layout(images, max) {
+        match Self::layout(images, pinned, max) {
             Err(e) if !extras.is_empty() => {
                 images.retain(|i| !extras.contains(&i.0));
                 animated.retain(|n| !extras.contains(n));
-                let layout = Self::layout(images, max)?;
+                let layout = Self::layout(images, pinned, max)?;
                 log::warn!("left out the custom item textures: {e}");
                 Ok(layout)
             }
@@ -112,10 +113,11 @@ impl HudAtlas {
         images: &mut [PackedImage],
         gui_sizes: &mut HashMap<String, (u32, u32)>,
         models: &HashSet<String>,
+        pinned: &HashSet<String>,
         max: u32,
     ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
         loop {
-            let error = match Self::layout(images, max) {
+            let error = match Self::layout(images, pinned, max) {
                 Ok(layout) => return Ok(layout),
                 Err(error) => error,
             };
@@ -149,6 +151,7 @@ impl HudAtlas {
         gui_sizes: &mut HashMap<String, (u32, u32)>,
         keep: &HashSet<String>,
         mods: &HashSet<String>,
+        pinned: &HashSet<String>,
         max: u32,
     ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
         let capped = |name: &str, pixels: &[u8]| {
@@ -165,7 +168,7 @@ impl HudAtlas {
             .max()
             .unwrap_or(0);
         loop {
-            let error = match Self::layout(images, max) {
+            let error = match Self::layout(images, pinned, max) {
                 Ok(layout) => return Ok(layout),
                 Err(error) => error,
             };
@@ -203,10 +206,11 @@ impl HudAtlas {
     pub(super) fn layout_reducing_hires(
         images: &mut [PackedImage],
         gui_sizes: &HashMap<String, (u32, u32)>,
+        pinned: &HashSet<String>,
         max: u32,
     ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
         loop {
-            let error = match Self::layout(images, max) {
+            let error = match Self::layout(images, pinned, max) {
                 Ok(layout) => return Ok(layout),
                 Err(error) => error,
             };

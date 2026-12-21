@@ -733,6 +733,11 @@ impl Sprites {
         self.minimum_size = self.native.iter().map(|n| n.0).min().unwrap_or(SPRITE_SIZE);
         let size = side_within_mipped(largest, layers, budget);
         if pixels {
+            let mut sizes: std::collections::BTreeMap<u32, u32> = Default::default();
+            for native in &self.native {
+                *sizes.entry(native.0).or_default() += 1;
+            }
+            log::info!("Horizon: block sprites by native size (px: layers): {sizes:?}");
             log::info!(
                 "Horizon: block sprites: {layers} layers at {size} px (largest {largest} px, budget {} MiB)",
                 budget >> 20
