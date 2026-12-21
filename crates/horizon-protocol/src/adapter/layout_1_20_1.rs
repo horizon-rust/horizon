@@ -143,6 +143,17 @@ mod tests {
         packet.varint(300);
         let split = split_join_game(&packet.data).unwrap();
 
+        // 764 still carries the hashed seed. The 26.4 login no longer does.
+        let mut prefix = Writer::new();
+        prefix.bytes(&[0, 0, 0, 42, 0, 2]);
+        prefix.string("minecraft:overworld");
+        prefix.string("test:world");
+        prefix.bytes(&[20, 8, 6, 0, 1, 0]);
+        prefix.string("test:type");
+        prefix.string("test:world");
+        prefix.i64(123);
+        assert!(split.login.starts_with(&prefix.data));
+
         let session = Session::new(ServerVersion::V1_20_2);
         let mut handshake = Writer::new();
         handshake.varint(0);
@@ -166,7 +177,6 @@ mod tests {
         assert_eq!(login.player_id, 42);
         assert_eq!(login.spawn.dimension_type, 1);
         assert_eq!(login.spawn.dimension, "test:world");
-        assert_eq!(login.spawn.seed, 123);
         assert!(!login.limited_crafting && login.show_death_screen);
         assert_eq!(login.spawn.portal_cooldown, 300);
         let death = login.spawn.last_death.unwrap();
