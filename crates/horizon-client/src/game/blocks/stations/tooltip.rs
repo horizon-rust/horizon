@@ -495,6 +495,17 @@ pub(super) fn draw_tooltip_box(
             return;
         }
     }
+    // `TooltipRenderUtil`: without a style, the default sprites, which resource packs
+    // replace. Colours a mod changed keep the fills.
+    if [background, border_top, border_bottom] == [0xf0100010, 0x505000ff, 0x5028007f] {
+        let sprites = [
+            "gui/sprites/tooltip/background",
+            "gui/sprites/tooltip/frame",
+        ];
+        if horizon_client::ui::tooltip_sprites(batch, atlas, sprites, [x, y, w, h]) {
+            return;
+        }
+    }
     let convert = |color: u32| {
         let [a, r, g, b] = color.to_be_bytes();
         rgba(r, g, b, a)

@@ -108,3 +108,47 @@ fn tooltip_box_uses_item_default_style_and_respects_patch_override_and_removal()
         assert!(rare_quads.iter().any(|&(uv, _)| in_sprite(uv, rect)));
     }
 }
+
+#[test]
+fn tooltip_box_without_a_style_draws_the_default_sprites_unless_colours_changed() {
+    let items = Items::for_tests(HashMap::new());
+    let mut atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+        std::path::PathBuf::from("/nonexistent/horizon-test-assets"),
+    ))
+    .unwrap();
+    let rects = [0.0, 0.5].map(|u0| Rect {
+        u0,
+        v0: 0.0,
+        u1: u0 + 0.125,
+        v1: 0.125,
+        w: 16,
+        h: 16,
+    });
+    for (part, rect) in ["background", "frame"].into_iter().zip(rects) {
+        atlas
+            .sprites
+            .insert(format!("gui/sprites/tooltip/{part}"), rect);
+    }
+    let in_sprite = |uv: [f32; 2]| {
+        rects
+            .iter()
+            .any(|r| (r.u0..=r.u1).contains(&uv[0]) && (r.v0..=r.v1).contains(&uv[1]))
+    };
+    let draw = |background: u32| {
+        let mut batch = HudBatch::scratch([320, 240]);
+        let stick = ItemStack::new("minecraft:stick", 1);
+        draw_tooltip_box(
+            &mut batch,
+            &atlas,
+            &items,
+            Some(&stick),
+            None,
+            [background, 0x505000ff, 0x5028007f],
+            [40.0, 30.0, 60.0, 8.0],
+        );
+        batch.vertices
+    };
+    assert!(draw(0xf0100010).iter().all(|v| in_sprite(v.uv)));
+    assert!(!draw(0xf0100010).is_empty());
+    assert!(draw(0xffff0000).iter().all(|v| !in_sprite(v.uv)));
+}
