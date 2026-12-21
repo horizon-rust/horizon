@@ -3859,6 +3859,8 @@ mod tests {
             {
                 let mut resources = None;
                 let mut game = open_game(&mut resources, &root, home.path(), &world);
+                game.native_lifecycle
+                    .begin_open(mod_api::Authority::IntegratedServer);
                 game.tick_world(true).unwrap();
                 if case == "controller" {
                     game.enter_level(Dim::Nether).unwrap();
@@ -3873,6 +3875,8 @@ mod tests {
             }
             let mut resources = None;
             let mut game = open_game(&mut resources, &root, home.path(), &world);
+            game.native_lifecycle
+                .begin_open(mod_api::Authority::IntegratedServer);
             assert_eq!(game.dim, Dim::Overworld);
             let nether = &game.levels.parked[&Dim::Nether];
             assert_eq!(
