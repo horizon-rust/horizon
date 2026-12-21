@@ -4677,6 +4677,23 @@ impl Streaming {
         }
         changed
     }
+    /// [`Self::set_transient_forced`]'s hold for a ticket that the loader block at `loader`
+    /// holds ([`crate::mod_chunk_tickets::CompactForced::loader`]). Released like any other.
+    pub fn hold_transient_loader(
+        &mut self,
+        ticket: crate::mod_chunk_tickets::TransientTicket,
+        footprint: crate::mod_chunk_tickets::TicketFootprint,
+        loader: [i32; 3],
+    ) -> bool {
+        let chunk = ticket.chunk;
+        let changed = self
+            .mod_tickets
+            .insert_transient_at(ticket, footprint, Some(loader));
+        if self.settle(chunk) {
+            self.rank_forced(chunk.0, chunk.1, chunk.0, chunk.1);
+        }
+        changed
+    }
     /// Bring `forced` and `compact_forced` in line with who holds `chunk`: true
     /// when it just became forced. The one writer of both sets, which are kept
     /// by stored chunk, as `commanded` is: a mod's ticket may be placed at any
@@ -4907,6 +4924,7 @@ fn compact_at_alias(
         all.also_vanilla |= compact.also_vanilla;
         all.compact_1x1 |= compact.compact_1x1;
         all.compact_3x3 |= compact.compact_3x3;
+        all.loader = all.loader.into_iter().chain(compact.loader).min();
     }
     if let Some(all) = &mut all {
         all.also_vanilla |= vanilla;

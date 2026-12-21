@@ -4073,6 +4073,11 @@ pub struct MobWorld<'a> {
     /// The level's world border, whose walls stop a mob's moves
     /// (`Entity.collectColliders`); None: nothing stops them there.
     pub border: Option<&'a horizon_core::geometry::border::BorderGeometry>,
+    /// The dedicated server's compact tickets, whose loader blocks stand in for a player in a
+    /// monster's spawn and despawn distance ([`MobWorld::loader_distance_sqr`]).
+    pub compact_tickets: Option<
+        &'a crate::fast_hash::FxHashMap<(i32, i32), crate::mod_chunk_tickets::CompactForced>,
+    >,
     pub section_writer: Option<living::section_writes::Observer>,
 }
 /// `MobEffectInstance.tickServer` for a content mod's effect: its
@@ -4109,6 +4114,25 @@ impl MobWorld<'_> {
     pub fn level_difficulty(&self) -> u8 {
         self.difficulty.id
     }
+    /// The squared distance from `pos` to the nearest loader block of a ticket whose 3×3 covers
+    /// it, measured as from a player standing on that block (its middle across, its bottom up).
+    /// None where no such ticket reaches. A loader is never a player: nothing targets it.
+    pub fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        let tickets = self.compact_tickets?;
+        let (x, z) = (pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
+        (x - 1..=x + 1)
+            .flat_map(|cx| (z - 1..=z + 1).map(move |cz| (cx, cz)))
+            .filter_map(|c| tickets.get(&c)?.loader)
+            .map(|[x, y, z]| {
+                pos.distance_squared(Vec3::new(
+                    f64::from(x) + 0.5,
+                    f64::from(y),
+                    f64::from(z) + 0.5,
+                ))
+            })
+            .reduce(f64::min)
+    }
+
     /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
     /// type tag `tag`, as the world's packs bind it.
     pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {

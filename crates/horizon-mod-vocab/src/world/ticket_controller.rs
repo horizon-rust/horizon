@@ -17,6 +17,11 @@ pub enum TicketFootprint {
     /// Compact 3×3 loader centered on each forced chunk:
     /// 3×3 (`±1`) `ENTITY_TICKING` and 5×5 (`±2`) `FULL` (loaded only),
     /// skipping the 5×5 `BLOCK_TICKING` ring.
+    /// On a dedicated server, a ticket of this kind that requests natural
+    /// spawning and has a loader block (its owner block, or the one given to
+    /// `chunk.set_transient_loader`) spawns up to 12 monsters per center with no
+    /// player near, by vanilla's placement rules and ranges from that block.
+    /// Player-covered chunks keep their usual spawning.
     Compact3x3,
 }
 
