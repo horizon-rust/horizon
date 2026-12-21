@@ -599,7 +599,6 @@ pub(super) fn take_modified_attribute_rows(
 /// The synchronous launch loads both phases; an ordinary launch returns the
 /// core bundle while the rest worker keeps loading. `launch_world`: the world
 /// the launch opens, whose data is preloaded meanwhile.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn load_resources(
     resolved: horizon_assets::resource_source::ResourceRoot,
     additional_data: Vec<Arc<horizon_client::datapack::DataPack>>,
@@ -660,7 +659,6 @@ fn persistent_registry_namespaces<'a>(
     horizon_client::save::level_mods::mod_namespaces(names)
 }
 
-#[allow(clippy::too_many_arguments)]
 pub(super) fn load_resources_with_source(
     mut resolved: horizon_assets::resource_source::ResourceRoot,
     additional_data: Vec<Arc<horizon_client::datapack::DataPack>>,
