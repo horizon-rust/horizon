@@ -250,11 +250,41 @@ struct Allocator {
 }
 
 #[derive(Serialize)]
+struct PressureReport {
+    /// `normal`, `tight` or `critical`.
+    level: &'static str,
+    /// The share of their size the retention caches keep.
+    scale: f64,
+    available_mb: Option<u64>,
+    total_mb: u64,
+    readings: u64,
+}
+
+impl PressureReport {
+    fn now() -> Self {
+        let status = horizon_threads::memory_budget::status();
+        Self {
+            level: match status.pressure {
+                horizon_threads::memory_budget::Pressure::Normal => "normal",
+                horizon_threads::memory_budget::Pressure::Tight => "tight",
+                horizon_threads::memory_budget::Pressure::Critical => "critical",
+            },
+            scale: status.pressure.scale(),
+            available_mb: status.available_mb,
+            total_mb: status.total_mb,
+            readings: status.readings,
+        }
+    }
+}
+
+#[derive(Serialize)]
 struct FarTiles {
     active: usize,
     cached: usize,
     kept: usize,
     kept_mb: f64,
+    /// Entries in each of the far terrain's collections (`Lod::collections`).
+    collections: Vec<(&'static str, usize)>,
 }
 
 #[derive(Serialize)]
@@ -322,6 +352,8 @@ pub(super) struct MemoryReport {
     light_queue: Option<Queue>,
     generation_queue: Option<Queue>,
     far_tiles: Option<FarTiles>,
+    /// How much memory is left and what the caches do about it (`horizon_threads::memory_budget`).
+    pressure: PressureReport,
     renderer: Option<Renderer>,
     /// A build with the `alloc-census` feature: the live heap by the
     /// startup step, span or pool job that allocated it, else its thread.
@@ -672,6 +704,7 @@ impl Game<'_> {
                 cached,
                 kept,
                 kept_mb: mb(kept_bytes),
+                collections: lod.collections(),
             };
             (tiles, kept_bytes)
         });
@@ -708,6 +741,7 @@ impl Game<'_> {
             light_queue: None,
             generation_queue: None,
             far_tiles: far.map(|f| f.0),
+            pressure: PressureReport::now(),
             renderer: renderer.map(|r| r.0),
             heap_by_tag_mb: horizon_threads::HEAP_CENSUS
                 .then(|| heap_tag_rows(horizon_threads::heap_census::census())),
