@@ -794,7 +794,17 @@ impl Game<'_> {
             }
             None => (self.yaw, self.pitch),
         };
-        let forward = glam::DVec3::from_array(view_vector(view_yaw, view_pitch));
+        // Not `view_vector`: its sine table has an exact zero cosine at pitch ±90,
+        // which would collapse these axes. Vanilla turns text by the camera's quaternion.
+        let (yaw, pitch) = (
+            f64::from(view_yaw).to_radians(),
+            f64::from(view_pitch).to_radians(),
+        );
+        let forward = glam::DVec3::new(
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        );
         let right = forward.cross(glam::DVec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         // A mod's roll (`native_camera_roll`) turns the camera's right and up about its forward,

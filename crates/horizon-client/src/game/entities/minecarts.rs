@@ -3934,14 +3934,8 @@ mod default_on_rails_tests {
             ..Keys::default()
         };
         let intent = cart_rider_intent(keys, 37.42);
-        // Platform f32 sin/cos differs from vanilla's 65536-entry Mth table at 37.42°.
-        let r = 37.42_f32.to_radians();
-        let (s, co) = (f64::from(r.sin()), f64::from(r.cos()));
-        let inv = 1.0 / 2.0_f64.sqrt();
-        let platform = [inv * co - inv * s, inv * co + inv * s];
-        assert_ne!(intent, platform);
-        assert!((intent[0] - platform[0]).abs() < 1e-4);
-        assert!((intent[1] - platform[1]).abs() < 1e-4);
+        // Vanilla's 65536-entry Mth table at 37.42°, worked out from its formula.
+        assert_eq!(intent, [0.13192018374812897, 0.9912603702316614]);
     }
 }
 

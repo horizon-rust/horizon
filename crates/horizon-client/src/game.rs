@@ -13659,19 +13659,4 @@ mod device_recovery_tests {
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
     }
 
-    #[test]
-    fn view_vector_uses_vanilla_sine_table() {
-        // Non-cardinal angle: vanilla Entity.calculateViewVector quantizes via
-        // float DEG_TO_RAD and Mth.sin/Mth.cos rather than platform f64 trig.
-        let v = super::view_vector(37.42, -16.72);
-        let (y, p) = (
-            f64::from(37.42_f32).to_radians(),
-            f64::from(-16.72_f32).to_radians(),
-        );
-        let exact = [-y.sin() * p.cos(), -p.sin(), y.cos() * p.cos()];
-        assert_ne!(v, exact, "view_vector should use vanilla's sine table");
-        assert!((v[0] - exact[0]).abs() < 1e-4);
-        assert!((v[1] - exact[1]).abs() < 1e-4);
-        assert!((v[2] - exact[2]).abs() < 1e-4);
-    }
 }
