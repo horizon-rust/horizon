@@ -67,38 +67,58 @@ fn missing_mod(
     }
 }
 
-/// `root` with a `RegistryNamespaces` record, as a world saved by this version writes.
+/// `root` with a `RegistryNamespaces` record and coverage for the saved mod ids, as a world
+/// saved by this version writes.
 fn root_with_registry(
     code: &[(&str, &str)],
     content: &[(&str, &str)],
     namespaces: &[&str],
     registry: &[&str],
 ) -> Tag {
+    let mut covered: Vec<&str> = code.iter().chain(content).map(|(id, _)| *id).collect();
+    covered.sort_unstable();
+    covered.dedup();
+    root_with_registry_mods(code, content, namespaces, registry, Some(&covered))
+}
+
+/// `root_with_registry` with the `RegistryMods` coverage given (or absent for an older
+/// build's tag).
+fn root_with_registry_mods(
+    code: &[(&str, &str)],
+    content: &[(&str, &str)],
+    namespaces: &[&str],
+    registry: &[&str],
+    registry_mods: Option<&[&str]>,
+) -> Tag {
+    let mut entries = vec![
+        (CONTENT_MODS, mods(content)),
+        (
+            BLOCK_NAMESPACES,
+            Tag::List(
+                namespaces
+                    .iter()
+                    .map(|n| Tag::String((*n).into()))
+                    .collect(),
+            ),
+        ),
+        (
+            REGISTRY_NAMESPACES,
+            Tag::List(registry.iter().map(|n| Tag::String((*n).into())).collect()),
+        ),
+    ];
+    if let Some(mods) = registry_mods {
+        entries.push((
+            REGISTRY_MODS,
+            Tag::List(mods.iter().map(|id| Tag::String((*id).into())).collect()),
+        ));
+    }
     Tag::compound([
         (
             "Data",
             Tag::compound([("LevelName", Tag::String("Test".into()))]),
         ),
         ("fml", Tag::compound([("LoadingModList", mods(code))])),
-        (
-            COMPOUND,
-            Tag::compound([
-                (CONTENT_MODS, mods(content)),
-                (
-                    BLOCK_NAMESPACES,
-                    Tag::List(
-                        namespaces
-                            .iter()
-                            .map(|n| Tag::String((*n).into()))
-                            .collect(),
-                    ),
-                ),
-                (
-                    REGISTRY_NAMESPACES,
-                    Tag::List(registry.iter().map(|n| Tag::String((*n).into())).collect()),
-                ),
-            ]),
-        ),
+        (COMPOUND, Tag::compound(entries)),
     ])
 }
 
@@ -277,13 +297,40 @@ fn worlds_without_the_records_are_checked_on_what_they_have() {
     );
 }
 
-/// A world saved with `RegistryNamespaces` counts a gone mod as a loss only when one of its
-/// namespaces registered persistent content; a HUD-only mod was recorded as code and content,
-/// but nothing in the world holds its ids.
+/// A world saved with `RegistryNamespaces` counts a gone mod as a loss only when the coverage
+/// record names it and none of its namespaces registered persistent content; a HUD-only mod
+/// was recorded as code and content, but nothing in the world holds its ids.
 #[test]
 fn hud_only_mods_are_no_loss_once_registry_namespaces_are_recorded() {
     let saved = root_with_registry(&[("hud", "1.0.0")], &[("hud", "1.0.0")], &[], &[]);
+    assert_eq!(
+        horizon_records(&saved).registry_mods,
+        Some(vec!["hud".into()])
+    );
     assert!(missing(&saved, &Loaded::default()).is_empty());
+}
+
+/// A save from a build that preserved a stale `RegistryNamespaces` without recording its
+/// coverage counts every saved mod as uncovered: a newly added registry-only mod is a loss even
+/// though its namespace is absent from the stale tag.
+#[test]
+fn missing_registry_coverage_counts_saved_mods_as_losses() {
+    let stale = root_with_registry_mods(&[("hud", "1.0.0")], &[("hud", "1.0.0")], &[], &[], None);
+    assert_eq!(
+        missing(&stale, &Loaded::default()),
+        vec![missing_mod("hud", "1.0.0", true, true, false, false)]
+    );
+    let uncovered = root_with_registry_mods(
+        &[("hud", "1.0.0"), ("added", "1.0.0")],
+        &[],
+        &[],
+        &[],
+        Some(&["hud"]),
+    );
+    assert_eq!(
+        missing(&uncovered, &Loaded::default()),
+        vec![missing_mod("added", "1.0.0", true, false, false, false)]
+    );
 }
 
 /// A namespace with entries in a persistent registry is still a loss, even when it registered
@@ -351,6 +398,7 @@ fn the_records_and_build_marker_round_trip() {
         Some(&[record("decor", "2.1.0")]),
         Some(&["decor".to_owned()]),
         Some(&["decor".to_owned()]),
+        Some(&["decor".to_owned()]),
         Some("0123abcd"),
     );
     assert_eq!(
@@ -359,6 +407,7 @@ fn the_records_and_build_marker_round_trip() {
             content_mods: Some(vec![record("decor", "2.1.0")]),
             block_namespaces: Some(vec!["decor".into()]),
             registry_namespaces: Some(vec!["decor".into()]),
+            registry_mods: Some(vec!["decor".into()]),
             build_commit: Some("0123abcd".into()),
         }
     );
@@ -367,10 +416,11 @@ fn the_records_and_build_marker_round_trip() {
         Some(&Tag::Int(7))
     );
     // Before startup says what is loaded, the lists stay; an unknown build drops the marker.
-    write_with(&mut data, None, None, None, None);
+    write_with(&mut data, None, None, None, None, None);
     let kept = horizon_records(&data);
     assert_eq!(kept.content_mods, Some(vec![record("decor", "2.1.0")]));
     assert_eq!(kept.registry_namespaces, Some(vec!["decor".into()]));
+    assert_eq!(kept.registry_mods, Some(vec!["decor".into()]));
     assert_eq!(kept.build_commit, None);
     let malformed = Tag::compound([(COMPOUND, Tag::compound([(BUILD_COMMIT, Tag::Int(3))]))]);
     assert_eq!(horizon_records(&malformed).build_commit, None);
@@ -393,19 +443,28 @@ fn an_empty_registry_record_is_kept_only_for_a_modded_world() {
         Some(&[record("hud", "1.0.0")]),
         Some(&[]),
         Some(&[]),
+        Some(&["hud".to_owned()]),
         None,
     );
-    assert_eq!(
-        horizon_records(&modded).registry_namespaces,
-        Some(Vec::new())
-    );
+    let records = horizon_records(&modded);
+    assert_eq!(records.registry_namespaces, Some(Vec::new()));
+    assert_eq!(records.registry_mods, Some(vec!["hud".into()]));
 
     let mut unmodded = Tag::compound([(
         "Data",
         Tag::compound([("LevelName", Tag::String("Test".into()))]),
     )]);
-    write_with(&mut unmodded, Some(&[]), Some(&[]), Some(&[]), None);
-    assert_eq!(horizon_records(&unmodded).registry_namespaces, None);
+    write_with(
+        &mut unmodded,
+        Some(&[]),
+        Some(&[]),
+        Some(&[]),
+        Some(&[]),
+        None,
+    );
+    let records = horizon_records(&unmodded);
+    assert_eq!(records.registry_namespaces, None);
+    assert_eq!(records.registry_mods, None);
 }
 
 /// Checking a world reads it and writes nothing: every byte of its level.dat stays.

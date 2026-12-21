@@ -5,12 +5,13 @@
 //! `level.dat`'s root `horizon` compound, beside `fml`, records the content mods the world was
 //! saved with (`ContentModList`, the same `{ModId, ModVersion}` compounds as
 //! `fml.LoadingModList`), the namespaces of the mod block states registered when it was saved
-//! (`BlockNamespaces`), the namespaces with entries in persistent registries (`RegistryNamespaces`),
-//! and the game commit that last saved it (`LastSavedCommit`). Before a world opens, [`problems`]
-//! names each saved mod that is no longer loaded or is loaded at another version, each saved block
-//! namespace that nothing registers now, and each saved persistent-registry namespace that nothing
-//! registers now: opening the world with a mod missing turns those blocks into air, or drops the
-//! items and entities they name, with what they hold, for good.
+//! (`BlockNamespaces`), the namespaces with entries in persistent registries (`RegistryNamespaces`)
+//! along with the saved mod ids those namespaces cover (`RegistryMods`), and the game commit that
+//! last saved it (`LastSavedCommit`). Before a world opens, [`problems`] names each saved mod that
+//! is no longer loaded or is loaded at another version, each saved block namespace that nothing
+//! registers now, and each saved persistent-registry namespace that nothing registers now: opening
+//! the world with a mod missing turns those blocks into air, or drops the items and entities they
+//! name, with what they hold, for good.
 use super::{Level, Tag, compound_or_empty, put, string, text};
 use std::{
     path::{Path, PathBuf},
@@ -160,8 +161,12 @@ pub const COMPOUND: &str = "horizon";
 const CONTENT_MODS: &str = "ContentModList";
 const BLOCK_NAMESPACES: &str = "BlockNamespaces";
 const REGISTRY_NAMESPACES: &str = "RegistryNamespaces";
-/// The namespaces of the mod entries in the persistent registries (items, entity types, block
-/// entities, fluids and mob effects) this process registers, once startup said which.
+/// The saved mod ids `RegistryNamespaces` was read from. An older build that kept a stale
+/// `RegistryNamespaces` while updating the saved mod lists could otherwise hide a newly added
+/// persistent registry-only mod; a saved mod absent from this list is counted as a loss.
+const REGISTRY_MODS: &str = "RegistryMods";
+/// The namespaces of mod entries in the persistent registries and data-driven world registry
+/// files this process registers, once startup said which.
 static REGISTRY_NAMESPACE_LIST: RwLock<Option<Vec<String>>> = RwLock::new(None);
 const BUILD_COMMIT: &str = "LastSavedCommit";
 
@@ -323,6 +328,9 @@ pub struct HorizonRecords {
     pub content_mods: Option<Vec<ModRecord>>,
     pub block_namespaces: Option<Vec<String>>,
     pub registry_namespaces: Option<Vec<String>>,
+    /// The saved mod ids whose content `registry_namespaces` covers. `None` for saves written
+    /// before the coverage record existed.
+    pub registry_mods: Option<Vec<String>>,
     /// The game commit that last saved the world. A malformed marker reads as none, with a log
     /// line.
     pub build_commit: Option<String>,
@@ -355,6 +363,10 @@ pub fn horizon_records(root: &Tag) -> HorizonRecords {
         ),
         _ => None,
     };
+    let registry_mods = match compound.get(REGISTRY_MODS) {
+        Some(Tag::List(mods)) => Some(mods.iter().filter_map(|id| text(Some(id))).collect()),
+        _ => None,
+    };
     let build_commit = match compound.get(BUILD_COMMIT) {
         None => None,
         Some(tag) => match text(Some(tag)) {
@@ -369,8 +381,25 @@ pub fn horizon_records(root: &Tag) -> HorizonRecords {
         content_mods,
         block_namespaces,
         registry_namespaces,
+        registry_mods,
         build_commit,
     }
+}
+
+/// The loaded code and content mod ids whose persistent-registry namespaces the current process
+/// covers, sorted and distinct; `None` before startup recorded the namespaces.
+fn covered_registry_mods() -> Option<Vec<String>> {
+    registry_namespaces().map(|_| {
+        let mut ids: Vec<String> = loaded()
+            .unwrap_or_default()
+            .into_iter()
+            .chain(content_mods().unwrap_or_default())
+            .map(|m| m.id)
+            .collect();
+        ids.sort();
+        ids.dedup();
+        ids
+    })
 }
 
 /// Puts what this process loaded into `root`'s `horizon` compound, keeping its other keys: the
@@ -378,11 +407,16 @@ pub fn horizon_records(root: &Tag) -> HorizonRecords {
 /// (left as they are before), and this build's commit (removed when the build does not know it,
 /// so the marker never names an earlier build than the last one to save).
 fn write_horizon(root: &mut Tag, had_saved_list: bool) {
+    let namespaces = block_namespaces();
+    let registries = registry_namespaces();
+    let registry_mods = covered_registry_mods();
+    let content = content_mods();
     write_with_preserved(
         root,
-        content_mods().as_deref(),
-        block_namespaces().as_deref(),
-        registry_namespaces().as_deref(),
+        content.as_deref(),
+        namespaces.as_deref(),
+        registries.as_deref(),
+        registry_mods.as_deref(),
         build_commit(),
         had_saved_list,
     );
@@ -396,6 +430,7 @@ fn write_with(
     content: Option<&[ModRecord]>,
     namespaces: Option<&[String]>,
     registries: Option<&[String]>,
+    registry_mods: Option<&[String]>,
     commit: Option<&str>,
 ) {
     let had_saved_list = saved(root).is_some();
@@ -404,6 +439,7 @@ fn write_with(
         content,
         namespaces,
         registries,
+        registry_mods,
         commit,
         had_saved_list,
     );
@@ -418,6 +454,7 @@ fn write_with_preserved(
     content: Option<&[ModRecord]>,
     namespaces: Option<&[String]>,
     registries: Option<&[String]>,
+    registry_mods: Option<&[String]>,
     commit: Option<&str>,
     had_saved_list: bool,
 ) {
@@ -450,12 +487,15 @@ fn write_with_preserved(
     if let Some(registries) = registries {
         // Keep an empty list when the world has any saved mod record: its presence tells a
         // world checked by this version from one saved before RegistryNamespaces existed.
+        // `RegistryMods` is written beside the namespaces it covers, so an older build's tag
+        // with namespaces but no coverage never hides a missing mod.
         let recorded_mods = had_saved_list
             || saved_code(root).is_some()
             || matches!(compound.get(CONTENT_MODS), Some(Tag::List(_)));
         if registries.is_empty() && !recorded_mods {
             if let Tag::Compound(map) = &mut compound {
                 map.remove(&REGISTRY_NAMESPACES.into());
+                map.remove(&REGISTRY_MODS.into());
             }
         } else {
             let list = registries.iter().map(|namespace| string(namespace));
@@ -464,6 +504,17 @@ fn write_with_preserved(
                 REGISTRY_NAMESPACES,
                 Tag::List(list.collect()),
             );
+            match registry_mods {
+                Some(mods) => {
+                    let ids = mods.iter().map(|id| string(id));
+                    put(&mut compound, REGISTRY_MODS, Tag::List(ids.collect()));
+                }
+                None => {
+                    if let Tag::Compound(map) = &mut compound {
+                        map.remove(&REGISTRY_MODS.into());
+                    }
+                }
+            }
         }
     }
     match commit {
@@ -544,8 +595,11 @@ impl MissingMod {
 
 /// Every saved mod that is no longer loaded and whose content opening the world would lose,
 /// plus every saved block or persistent-registry namespace nothing registers now, by id. A mod
-/// whose version changed is no loss here (`mod_mismatch` still hears it); a world saved before
-/// `RegistryNamespaces` was recorded keeps the check on every saved mod.
+/// whose version changed is no loss here (`mod_mismatch` still hears it). A save with
+/// `RegistryNamespaces` counts a gone mod as a loss when `RegistryMods` is absent, lacks its id
+/// (an older build kept a stale namespace list), or its id names a saved block or
+/// persistent-registry namespace; a world saved before `RegistryNamespaces` existed keeps the
+/// check on every saved mod.
 pub fn missing(root: &Tag, loaded: &Loaded) -> Vec<MissingMod> {
     let saved_code = saved_code(root).unwrap_or_default();
     let saved = horizon_records(root);
@@ -554,6 +608,7 @@ pub fn missing(root: &Tag, loaded: &Loaded) -> Vec<MissingMod> {
     let saved_registry = saved.registry_namespaces;
     let recorded_registry = saved_registry.is_some();
     let saved_registry = saved_registry.unwrap_or_default();
+    let coverage = saved.registry_mods;
     let mut missing: Vec<MissingMod> = Vec::new();
     // The entry for `id`, added with `version` when there is none yet.
     fn entry<'m>(missing: &'m mut Vec<MissingMod>, id: &str, version: &str) -> &'m mut MissingMod {
@@ -574,11 +629,15 @@ pub fn missing(root: &Tag, loaded: &Loaded) -> Vec<MissingMod> {
         };
         &mut missing[index]
     }
-    // Worlds saved with `RegistryNamespaces` count a gone mod as a loss only when its id is a
-    // namespace that had block states or persistent-registry entries; older saves keep the
-    // check on every saved mod.
+    // Worlds saved with `RegistryNamespaces` count a gone mod as a loss when its id is absent
+    // from the coverage record (including an older save with no coverage record at all), or
+    // when its id is a namespace that had block states or persistent-registry entries; older
+    // saves without `RegistryNamespaces` keep the check on every saved mod.
     let is_loss = |id: &str| {
         !recorded_registry
+            || !coverage
+                .as_ref()
+                .is_some_and(|mods| mods.iter().any(|mod_id| mod_id == id))
             || saved_registry.iter().any(|namespace| namespace == id)
             || saved_blocks.iter().any(|namespace| namespace == id)
     };
@@ -1009,7 +1068,7 @@ mod tests {
             Tag::compound([("LevelName", Tag::String("Vanilla".into()))]),
         )]);
         write_list(&mut root, &[]);
-        write_with(&mut root, Some(&[]), Some(&[]), Some(&[]), None);
+        write_with(&mut root, Some(&[]), Some(&[]), Some(&[]), Some(&[]), None);
         assert!(root.get("fml").is_none(), "unexpected fml tag: {root:?}");
         assert!(
             root.get(COMPOUND).is_none(),
@@ -1041,6 +1100,7 @@ mod tests {
         write_list(&mut with_populated, &[]);
         write_with_preserved(
             &mut with_populated,
+            Some(&[]),
             Some(&[]),
             Some(&[]),
             Some(&[]),
@@ -1082,6 +1142,7 @@ mod tests {
         write_list(&mut explicit_empty, &[]);
         write_with_preserved(
             &mut explicit_empty,
+            Some(&[]),
             Some(&[]),
             Some(&[]),
             Some(&[]),

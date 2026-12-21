@@ -2758,6 +2758,10 @@ fn a_content_mod_adding_only_a_variant_records_its_registry_namespace() {
                         .collect(),
                 ),
             ),
+            (
+                "RegistryMods",
+                Tag::List(vec![Tag::String("variant_mod".into())]),
+            ),
         ]),
     )]);
     assert_eq!(

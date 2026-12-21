@@ -249,7 +249,10 @@ mod tests {
                 ),
                 (
                     level_mods::COMPOUND,
-                    Tag::compound([("RegistryNamespaces", Tag::List(Vec::new()))]),
+                    Tag::compound([
+                        ("RegistryNamespaces", Tag::List(Vec::new())),
+                        ("RegistryMods", Tag::List(vec![Tag::String("gone".into())])),
+                    ]),
                 ),
             ]),
         )

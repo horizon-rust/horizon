@@ -304,6 +304,7 @@ mod tests {
                         "RegistryNamespaces",
                         Tag::List(vec![Tag::String("gone".into())]),
                     ),
+                    ("RegistryMods", Tag::List(vec![Tag::String("gone".into())])),
                 ]),
             )]),
         )
@@ -330,10 +331,8 @@ mod tests {
     #[ignore = "daily"]
     fn check_missing_mods_opens_a_world_without_persistent_content() {
         use horizon_core::nbt::Tag;
-        let dir = std::env::temp_dir().join(format!(
-            "horizon-dedicated-hud-mod-{}",
-            std::process::id()
-        ));
+        let dir =
+            std::env::temp_dir().join(format!("horizon-dedicated-hud-mod-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let hud = Tag::compound([
             ("ModId", Tag::String("hud".into())),
@@ -351,6 +350,7 @@ mod tests {
                     Tag::compound([
                         ("ContentModList", Tag::List(vec![hud])),
                         ("RegistryNamespaces", Tag::List(Vec::new())),
+                        ("RegistryMods", Tag::List(vec![Tag::String("hud".into())])),
                     ]),
                 ),
             ]),
