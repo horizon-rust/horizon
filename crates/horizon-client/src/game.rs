@@ -5706,6 +5706,13 @@ impl Game<'_> {
                             view.as_ref(),
                             reach,
                         ))
+                    // Sections the cave-culling graph cannot reach from the camera draw no
+                    // terrain, so a block entity in them is not seen either.
+                    && (block_entity_off_screen(reach, block.1)
+                        || self.occlusion.bypasses(self.entity_culling_mode())
+                        || !self.terrain_sections_occlude(entity_culling::block_entity_cull_bounds(
+                            block.0,
+                        )))
             })
             .map(|(block, _)| block)
     }
