@@ -297,7 +297,12 @@ pub(super) fn chain_cancellable(
     if let Some(why) = unmet(device, manifest, &stages, shared) {
         return Err(BuildError::Refused(why));
     }
-    let post_blocks = super::super::native_post::post_reads_blocks(&stages);
+    // The files whose passes read the blocks: a kept pass's own layout holds the grid only then,
+    // so a pass that doesn't read them keeps its texture slot for its kept textures.
+    let block_files: std::collections::HashSet<String> = (stages.iter())
+        .filter(|s| s.reads_blocks())
+        .map(|s| s.file.clone())
+        .collect();
     let (ordinary, computes) = split_stages(stages);
     let mut store = KeptStore::declared(kept, [1, 1]);
     // The ordinary passes' layouts first, so a pass's index is its index in the chain.
@@ -312,11 +317,11 @@ pub(super) fn chain_cancellable(
                 false => wgpu::ShaderStages::FRAGMENT,
             };
             let bindings = kept_bindings(manifest, entry);
+            let reads_blocks = block_files.contains(&entry.file);
             let mut entries: Vec<_> = (shared.iter())
-                .filter(|e| match before {
-                    true => before_world_binds(e),
-                    // The grid only where a pass of the chain reads it (`post_reads_blocks`).
-                    false => post_blocks || !super::super::native_post::is_block_binding(e.binding),
+                .filter(|e| {
+                    let grid = super::super::native_post::is_block_binding(e.binding);
+                    (!grid || reads_blocks) && (!before || before_world_binds(e))
                 })
                 .map(|e| wgpu::BindGroupLayoutEntry { visibility, ..*e })
                 .collect();
@@ -766,7 +771,12 @@ impl NativePost {
         .into_iter()
         .map(|(binding, resource)| wgpu::BindGroupEntry { binding, resource })
         .collect::<Vec<_>>();
-        entries.extend(self.block_group_entries());
+        // The grid where this pass's layout holds it (a pass that reads the blocks).
+        let grid = (k.passes[pass].entries.iter())
+            .any(|e| super::super::native_post::is_block_binding(e.binding));
+        if grid {
+            entries.extend(self.block_group_entries());
+        }
         entries.extend(super::pack_texture_group_entries(&self.textures));
         entries.extend(self::entries(&self.kept, Some(pass), parity));
         let layout =
@@ -1339,7 +1349,6 @@ pub(super) fn refusal(
     let ordinary: Vec<_> = manifest.post.iter().filter(|s| !s.compute).collect();
     let compute: Vec<_> = manifest.post.iter().filter(|s| s.compute).collect();
     let before: Vec<_> = kept.before_world.iter().collect();
-    let post_blocks = super::super::native_post::post_reads_blocks(stages);
     let mut next = [0; 3];
     for stage in stages {
         let (i, list, visibility) = match stage.kind {
@@ -1354,9 +1363,11 @@ pub(super) fn refusal(
         next[i] += 1;
         let why = |why: String| Some(format!("{}: {why}", stage.file));
         let mut entries: Vec<_> = (shared.iter())
-            .filter(|e| match stage.kind {
-                StageKind::BeforeWorld => before_world_binds(e),
-                _ => post_blocks || !super::super::native_post::is_block_binding(e.binding),
+            .filter(|e| {
+                // The grid only in a pass that reads it, as `chain_cancellable` lays it out.
+                let grid = super::super::native_post::is_block_binding(e.binding);
+                (!grid || stage.reads_blocks())
+                    && (stage.kind != StageKind::BeforeWorld || before_world_binds(e))
             })
             .map(|e| wgpu::BindGroupLayoutEntry { visibility, ..*e })
             .collect();

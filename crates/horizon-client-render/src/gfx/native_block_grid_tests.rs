@@ -104,6 +104,46 @@ fn passes_read_the_blocks_around_the_camera() {
     assert!(error.is_none(), "{error:?}");
 }
 
+/// After a world change, `block_at` reads air even in a cell that is inside the grid and whose
+/// texel still holds the old world's block: the guard, not the cell falling outside the grid.
+#[test]
+fn a_cleared_grid_reads_air_inside_it() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = device() else {
+        return;
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    // The camera at (0.5, 65.5, 0.5) puts the grid's corner at (-64, 0, -64), so the block at
+    // (0, 64, 0) is cell (64, 64, 64), named here without `block_cell`.
+    let post = "fn post(input: PostInput) -> vec4<f32> {\n    \
+                let b = block_at(vec3<i32>(64, 64, 64));\n    \
+                return vec4<f32>(f32(b.material) / 8.0, f32(r[0]) / 8.0, f32(b.filled), 1.0);\n}\n";
+    let files = [("w.wgsl", BEFORE_WORLD), ("p.wgsl", post)];
+    let (mut pack, _) = built(&device, &queue, None, MANIFEST, &files).unwrap();
+    let world = World::new(&device);
+    let mut chunk = Chunk::empty(0, 0);
+    chunk.set(0, 64, 0, 1);
+    let mut chunks = ChunkMap::default();
+    chunks.insert((0, 0), Arc::new(chunk));
+    let words: Arc<[u32]> = Arc::from([0, word((Fluid::Water, 4), false, 4)]);
+    let camera = glam::DVec3::new(0.5, 65.5, 0.5);
+    let grid = pack.frame.block_grid.as_mut().unwrap();
+    grid.set_words(words);
+    grid.update(&queue, camera, &chunks, (1, 1));
+    grid.settle(&queue);
+    grid.update(&queue, camera, &chunks, (1, 1));
+    let got = frame(&device, &queue, &world, &mut pack);
+    assert!(shows(got, [0.5, 0.5, 1.0]), "{got:?}");
+    // The old block's texel is still in the texture; the cell is still inside the grid.
+    let grid = pack.frame.block_grid.as_mut().unwrap();
+    grid.clear();
+    grid.update(&queue, camera, &ChunkMap::default(), (2, 2));
+    let got = frame(&device, &queue, &world, &mut pack);
+    assert!(shows(got, [0.0, 0.0, 0.0]), "{got:?}");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
 /// A pack whose `[[before_world]]` pass alone reads the blocks: its post passes' layouts don't
 /// spend a texture slot on the grid, and the chain still runs.
 #[test]
@@ -125,6 +165,37 @@ fn post_passes_that_name_no_block_bind_no_grid() {
     // The ordinary pass first, then the `[[before_world]]` one.
     assert!(!grid(&kept.passes[0].entries));
     assert!(grid(&kept.passes[1].entries));
+    let world = World::new(&device);
+    frame(&device, &queue, &world, &mut pack);
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+/// Two post passes with kept resources, one reading the blocks: only that one's layout spends a
+/// texture slot on the grid, so the other keeps its slots for its kept textures.
+#[test]
+fn only_the_post_pass_that_reads_blocks_binds_the_grid() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = device() else {
+        return;
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let manifest = format!("{MANIFEST}[[post]]\nfile = \"q.wgsl\"\nreads = [\"r\"]\n");
+    let plain = "fn post(input: PostInput) -> vec4<f32> { return input.color * f32(r[0]); }\n";
+    let files = [
+        ("w.wgsl", BEFORE_WORLD),
+        ("p.wgsl", POST),
+        ("q.wgsl", plain),
+    ];
+    let (mut pack, _) = built(&device, &queue, None, &manifest, &files).unwrap();
+    let grid = |entries: &[wgpu::BindGroupLayoutEntry]| {
+        (entries.iter()).any(|e| super::super::is_block_binding(e.binding))
+    };
+    let kept = pack.post.kept.as_ref().expect("r is kept");
+    // The ordinary passes in order, then the `[[before_world]]` one.
+    assert!(grid(&kept.passes[0].entries));
+    assert!(!grid(&kept.passes[1].entries));
+    assert!(grid(&kept.passes[2].entries));
     let world = World::new(&device);
     frame(&device, &queue, &world, &mut pack);
     let error = pollster::block_on(scope.pop());
