@@ -69,8 +69,17 @@ pub fn sound_source(event: &str) -> usize {
         // Monster's common hurt/death (e.g. Giant) and other shared sounds.
         "hostile",
     ];
-    if e == "block.potent_sulfur.noxious_gas" {
-        // PotentSulfurBlock.animateTick, its only caller, plays it as AMBIENT.
+    // PotentSulfurBlock.animateTick and FireworkParticles.Starter.tick use AMBIENT.
+    if matches!(
+        e,
+        "block.potent_sulfur.noxious_gas"
+            | "entity.firework_rocket.blast"
+            | "entity.firework_rocket.blast_far"
+            | "entity.firework_rocket.large_blast"
+            | "entity.firework_rocket.large_blast_far"
+            | "entity.firework_rocket.twinkle"
+            | "entity.firework_rocket.twinkle_far"
+    ) {
         index("ambient")
     } else if e == "item.bottle.fill_dragonbreath" {
         // BottleItem.use: SoundSource.NEUTRAL, even though the id starts with `item.`.
@@ -395,6 +404,26 @@ impl Settings {
     pub fn set_resource_packs(&mut self, ids: Vec<String>) {
         self.high_contrast = ids.iter().any(|id| id == "high_contrast");
         self.resource_packs = ids;
+    }
+
+    /// `Options.highContrast`: the built-in pack follows the option, in either
+    /// direction. Returns whether the selection changed.
+    pub fn sync_high_contrast_pack(&mut self) -> bool {
+        let on = self.resource_packs.iter().any(|id| id == "high_contrast");
+        if on == self.high_contrast {
+            return false;
+        }
+        self.resource_packs.retain(|id| id != "high_contrast");
+        if self.high_contrast {
+            self.resource_packs.push("high_contrast".into());
+        }
+        // The built-in pack is compatible: it never belongs on the
+        // incompatible list, in either direction of the switch.
+        let mut incompatible = self.file.list("incompatibleResourcePacks");
+        incompatible.retain(|id| id != "high_contrast");
+        self.file
+            .set("incompatibleResourcePacks", V::List(incompatible));
+        true
     }
 
     /// `Options.directionalAudio`: saved in the options file by the Sound page.
@@ -803,6 +832,12 @@ impl Settings {
             better_grass: self.better_grass,
             mods: self.mods.clone(),
             video_modes: self.video_modes.clone(),
+            startup_api: self.startup_api,
+            fullbright_held: self.fullbright_held,
+            shader_packs: self.shader_packs.clone(),
+            shader_options: self.shader_options.clone(),
+            running_pack: self.running_pack.clone(),
+            packs_override_leaves: self.packs_override_leaves,
             ..parsed
         };
         // Horizon's own bindings aren't in options.txt.
@@ -986,6 +1021,7 @@ pub enum Opt {
     MonochromeLogo,
     PanoramaSpeed,
     HideSplashTexts,
+    AllowModScreenReplacement,
     NarratorHotkey,
     RotateWithMinecarts,
     HighContrastBlockOutlines,
@@ -1003,6 +1039,11 @@ pub enum Opt {
     PadAdaptiveTriggers,
     PadLightbar,
     PadLookSensitivity,
+    /// The right stick as a compass: its angle turns the view at once and its
+    /// tilt pitches it (`flickstick`).
+    PadFlickStick,
+    /// How far a flick turns (`PadSettings::flick_stick_sensitivity`).
+    PadFlickStickSensitivity,
     PadPointerSpeed,
     PadScrollSpeed,
     PadRepeatDelay,
@@ -1139,6 +1180,27 @@ mod tests {
         }
         // An ordinary item event still follows the family rule.
         assert_eq!(sound_source("item.flintandsteel.use"), 7);
+    }
+
+    #[test]
+    fn firework_particle_sounds_use_ambient() {
+        for suffix in [
+            "blast",
+            "blast_far",
+            "large_blast",
+            "large_blast_far",
+            "twinkle",
+            "twinkle_far",
+        ] {
+            let event = format!("minecraft:entity.firework_rocket.{suffix}");
+            assert_eq!(SOUND_SOURCES[sound_source(&event)], "ambient", "{event}");
+        }
+        for event in [
+            "entity.firework_rocket.launch",
+            "entity.firework_rocket.shoot",
+        ] {
+            assert_eq!(SOUND_SOURCES[sound_source(event)], "neutral", "{event}");
+        }
     }
 
     /// `Monster.getSoundSource`: the verified families and inherited common sounds.
@@ -1299,9 +1361,9 @@ mod tests {
         // (#10092 put it between them) is not in the file.
         let out = Settings::default().serialize();
         assert!(!out.contains("emote"), "{out}");
-        assert!(out.contains(
-            "\nkey_key.friends:key.keyboard.o\nkey_key.socialInteractions:key.keyboard.p\n"
-        ));
+        assert!(
+            out.contains("\nkey_key.friends:key.keyboard.o\nkey_key.otherPlayers:key.keyboard.p\n")
+        );
         let mut s = Settings::default();
         s.keys.set("key.emote", "key.keyboard.g");
         assert!(!s.serialize().contains("emote"));
@@ -1452,6 +1514,35 @@ mod tests {
         assert!(s.high_contrast);
         let saved = Settings::parse(&s.serialize());
         assert!(saved.high_contrast);
+
+        // The option drives the pack, as the Accessibility switch does.
+        let mut s = Settings {
+            high_contrast: true,
+            ..Settings::default()
+        };
+        assert!(s.sync_high_contrast_pack());
+        assert_eq!(s.resource_packs, ["high_contrast"]);
+        s.high_contrast = false;
+        assert!(s.sync_high_contrast_pack());
+        assert!(s.resource_packs.is_empty());
+        assert!(!s.sync_high_contrast_pack());
+    }
+
+    #[test]
+    fn with_option_keeps_runtime_only_state() {
+        let s = Settings {
+            startup_api: crate::graphics::GraphicsApi::Vulkan,
+            fullbright_held: true,
+            running_pack: Some("shiny".into()),
+            packs_override_leaves: Some(true),
+            ..Settings::default()
+        };
+        let next = s.with_option("chatColors", "false").unwrap();
+        assert!(!next.chat_colors);
+        assert_eq!(next.startup_api, crate::graphics::GraphicsApi::Vulkan);
+        assert!(next.fullbright_held);
+        assert_eq!(next.running_pack.as_deref(), Some("shiny"));
+        assert_eq!(next.packs_override_leaves, Some(true));
     }
 
     /// A scaled slider's step survives a save: the typed `f32` (`step / k`) must

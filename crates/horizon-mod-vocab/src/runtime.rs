@@ -132,6 +132,15 @@ pub(crate) fn installed() -> Option<&'static Installed> {
     MODS.get()
 }
 
+/// Per-hook "some installed mod subscribes, or a mixin patched it" bits for the production
+/// `listened` fast path: set by `note_patched` at startup and by `install`, which the OnceLock
+/// admits exactly once per process, both before any tick runs. One relaxed load answers `listened` with no OnceLock read and no pointer chase
+/// through `Installed` into the subscriber starts. Tests keep the table lookup below: their
+/// thread-local installs can replace the list, which shared bits could not follow.
+#[cfg(not(any(test, feature = "testing")))]
+static LISTENED_BITS: [std::sync::atomic::AtomicBool; generated::HOOK_COUNT] =
+    [const { std::sync::atomic::AtomicBool::new(false) }; generated::HOOK_COUNT];
+
 /// Install the process-wide ordered list of mods.
 pub(crate) fn install(mods: Mods) -> &'static Installed {
     let installed = Installed::new(mods);
@@ -145,7 +154,14 @@ pub(crate) fn install(mods: Mods) -> &'static Installed {
     #[cfg(not(any(test, feature = "testing")))]
     {
         assert!(MODS.set(installed).is_ok(), "trait mods are installed once");
-        MODS.get().unwrap()
+        let installed = MODS.get().unwrap();
+        for hook in 0..generated::HOOK_COUNT {
+            // Only ever set: `note_patched` may have opened a patched hook's bit already.
+            if installed.subscribers.contains_any(hook) {
+                LISTENED_BITS[hook].store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+        }
+        installed
     }
 }
 
@@ -229,9 +245,11 @@ pub(crate) fn note_patched<'a>(targets: impl Iterator<Item = &'a str>) {
     });
     #[cfg(not(any(test, feature = "testing")))]
     let flags = PATCHED.get_or_init(fresh);
-    for (flag, hit) in flags.iter().zip(patched_hooks(&generated::HOOK_TARGETS, targets)) {
-        if hit {
-            flag.store(true, Ordering::Relaxed);
+    for (hook, hit) in patched_hooks(&generated::HOOK_TARGETS, targets).iter().enumerate() {
+        if *hit {
+            flags[hook].store(true, Ordering::Relaxed);
+            #[cfg(not(any(test, feature = "testing")))]
+            LISTENED_BITS[hook].store(true, Ordering::Relaxed);
         }
     }
 }
@@ -248,9 +266,16 @@ pub(crate) fn patched(hook: generated::HookId) -> bool {
         .is_some_and(|flags| flags[hook as usize].load(std::sync::atomic::Ordering::Relaxed))
 }
 
+#[inline]
 pub(crate) fn listened(hook: generated::HookId) -> bool {
-    patched(hook)
-        || installed().is_some_and(|installed| installed.subscribers.contains_any(hook as usize))
+    #[cfg(not(any(test, feature = "testing")))]
+    return LISTENED_BITS[hook as usize].load(std::sync::atomic::Ordering::Relaxed);
+    #[cfg(any(test, feature = "testing"))]
+    {
+        patched(hook)
+            || installed()
+                .is_some_and(|installed| installed.subscribers.contains_any(hook as usize))
+    }
 }
 
 pub(crate) fn listening_mods(hook: generated::HookId) -> Vec<&'static str> {
@@ -300,6 +325,11 @@ static MODS_SWITCHED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU6
 /// The count of mod switches so far.
 pub(crate) fn mods_switched() -> u64 {
     MODS_SWITCHED.load(std::sync::atomic::Ordering::Acquire)
+}
+
+/// Notify capability caches that a provider registration was disabled.
+pub(crate) fn bump_mods_switched() {
+    MODS_SWITCHED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
 }
 
 /// Whether an installed mod subscribes to an injected hook.
