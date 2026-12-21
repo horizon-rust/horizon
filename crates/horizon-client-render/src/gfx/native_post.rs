@@ -1405,6 +1405,19 @@ fn block_grid_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
     ]
 }
 
+/// Whether `binding` is one of `block_grid_entries`'.
+pub(super) fn is_block_binding(binding: u32) -> bool {
+    use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+    [BLOCK_IDS_BINDING, BLOCK_GRID_BINDING].contains(&binding)
+}
+
+/// Whether a pass of the post chain itself (a `[[post]]` entry, raster or compute) reads the
+/// blocks: its layouts hold `block_grid_entries` only then, so a pack whose `[[before_world]]`
+/// passes alone read them doesn't spend a texture slot of every post pass on the grid.
+pub(super) fn post_reads_blocks(stages: &[CheckedStage]) -> bool {
+    (stages.iter()).any(|s| s.kind != StageKind::BeforeWorld && s.reads_blocks())
+}
+
 impl NativePost {
     /// The group entries of `block_grid_entries`, where the pack reads the blocks.
     pub(super) fn block_group_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
@@ -1547,6 +1560,7 @@ impl NativePost {
         let targets = manifest.post_targets();
         let plan = plan(&kept::outputs(manifest, &targets, constants));
         let float = wgpu::TextureSampleType::Float { filterable: true };
+        let post_blocks = post_reads_blocks(&stages);
         let mut entries = vec![
             frame_entry(wgpu::ShaderStages::FRAGMENT),
             texture_entry(1, float),
@@ -1582,6 +1596,9 @@ impl NativePost {
             }));
         let (stages, kept) =
             kept::chain_cancellable(device, manifest, stages, &entries, constants, cancel)?;
+        // The `[[before_world]]` passes' layouts (in `kept`) take the grid from `entries`; the
+        // post chain's only where one of its passes reads it.
+        entries.retain(|e| post_blocks || !is_block_binding(e.binding));
         let layout = super::native_pack::checked(device, || {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Native shader pack post"),
@@ -1933,7 +1950,11 @@ impl NativePost {
                     },
                 ]);
             }
-            entries.extend(self.block_group_entries());
+            // The grid where this pass's layout holds it (`post_reads_blocks`).
+            let base = kept::pass(&self.kept, pass).map_or(&self.entries, |p| &p.entries);
+            if base.iter().any(|e| is_block_binding(e.binding)) {
+                entries.extend(self.block_group_entries());
+            }
             entries.extend(pack_texture_group_entries(&self.textures));
             // The pack's targets, a blank one in place of the one this pass writes.
             if let Some((_, views)) = &self.named {

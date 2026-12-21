@@ -1486,13 +1486,16 @@ impl Manifest {
             }
         }
         let solid_ids = raw.shadow.iter().any(|s| !s.solid_materials.is_empty());
-        if !raw.materials.is_empty() && raw.material.is_none() && !solid_ids && traced.is_none() {
-            return Err(err(
-                "materials are read by the material stage, `trace` and \
-                 shadow.solid_materials: give it a [material] or a [ray_tracing], or use \
-                 them there"
-                    .into(),
-            ));
+        if !raw.materials.is_empty()
+            && raw.material.is_none()
+            && !solid_ids
+            && traced.is_none()
+            && !raw.blocks
+        {
+            return Err(err("materials are read by the material stage, `trace`, \
+                 shadow.solid_materials and `block_at`: give it a [material], a [ray_tracing] \
+                 or blocks = true, or use them there"
+                .into()));
         }
         if raw.materials.len() > MAX_MATERIALS {
             return Err(err(format!(

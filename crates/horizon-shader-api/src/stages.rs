@@ -2303,7 +2303,8 @@ pub(crate) const BLOCK_NAMES: [&str; 10] = [
 const BLOCKS: &str = "\
 // The blocks around the camera, one texel a block (`blocks = true`): read them through `block_at`.
 @group(3) @binding(84) var block_ids: texture_3d<u32>;
-// Where `block_ids` lies: xyz its corner, camera-relative, in blocks; w the side of a cell (1).
+// Where `block_ids` lies: xyz its corner, camera-relative, in blocks; w the side of a cell (1), or 0
+// while it holds no blocks of the current world (every cell reads air then).
 @group(3) @binding(85) var<uniform> block_grid: vec4<f32>;
 // `GridBlock.fluid`: none, water, lava, another (a mod's).
 const BLOCK_FLUID_NONE: u32 = 0u;
@@ -2330,7 +2331,7 @@ fn block_corner(cell: vec3<i32>) -> vec3<f32> {
 }
 fn horizon_block_word(cell: vec3<i32>) -> u32 {
     let size = vec3<i32>(textureDimensions(block_ids));
-    if any(cell < vec3<i32>(0)) || any(cell >= size) {
+    if block_grid.w == 0.0 || any(cell < vec3<i32>(0)) || any(cell >= size) {
         return 0u;
     }
     return textureLoad(block_ids, cell, 0).r;

@@ -696,7 +696,8 @@ edit.
 - `var block_ids: texture_3d<u32>` (binding 84): one `r32uint` texel a block; read it through
   `block_at`.
 - `var<uniform> block_grid: vec4<f32>` (binding 85): xyz the grid's corner, camera-relative, in
-  blocks; w the side of a cell, 1.
+  blocks; w the side of a cell, 1, or 0 while the grid holds no blocks of the current world yet (after a world
+  change, until its first rebuild lands), when `block_at` reads air everywhere.
 - `struct GridBlock { material: u32, fluid: u32, fluid_level: u32, filled: bool }`: the pack's `[[materials]]`
   id of the block's model, as `RayHit.material` and `RayLight.material` report it (from one fixed model of the
   state, its first face whose sprite has an id), 0 for none; the fluid in it, a waterlogged block's included

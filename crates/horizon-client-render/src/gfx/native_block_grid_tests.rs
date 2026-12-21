@@ -93,6 +93,40 @@ fn passes_read_the_blocks_around_the_camera() {
     grid.update(&queue, camera, &chunks, (1, 1));
     let got = frame(&device, &queue, &world, &mut pack);
     assert!(shows(got, [0.5, 0.5, 1.0]), "{got:?}");
+    // Another world: the old world's texels stay in the texture until the new one's rebuild
+    // lands, but `block_at` reads air meanwhile.
+    let grid = pack.frame.block_grid.as_mut().unwrap();
+    grid.clear();
+    grid.update(&queue, camera, &ChunkMap::default(), (2, 2));
+    let got = frame(&device, &queue, &world, &mut pack);
+    assert!(shows(got, [0.0; 3]), "{got:?}");
+    let error = pollster::block_on(scope.pop());
+    assert!(error.is_none(), "{error:?}");
+}
+
+/// A pack whose `[[before_world]]` pass alone reads the blocks: its post passes' layouts don't
+/// spend a texture slot on the grid, and the chain still runs.
+#[test]
+fn post_passes_that_name_no_block_bind_no_grid() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some((_, device, queue)) = device() else {
+        return;
+    };
+    let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
+    let post = "fn post(input: PostInput) -> vec4<f32> { return vec4<f32>(f32(r[0]) / 8.0); }\n";
+    let files = [("w.wgsl", BEFORE_WORLD), ("p.wgsl", post)];
+    let (mut pack, _) = built(&device, &queue, None, MANIFEST, &files).unwrap();
+    assert!(pack.frame.block_grid.is_some());
+    let grid = |entries: &[wgpu::BindGroupLayoutEntry]| {
+        (entries.iter()).any(|e| super::super::is_block_binding(e.binding))
+    };
+    assert!(!grid(&pack.post.entries));
+    let kept = pack.post.kept.as_ref().expect("r is kept");
+    // The ordinary pass first, then the `[[before_world]]` one.
+    assert!(!grid(&kept.passes[0].entries));
+    assert!(grid(&kept.passes[1].entries));
+    let world = World::new(&device);
+    frame(&device, &queue, &world, &mut pack);
     let error = pollster::block_on(scope.pop());
     assert!(error.is_none(), "{error:?}");
 }

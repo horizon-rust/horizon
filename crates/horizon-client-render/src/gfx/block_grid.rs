@@ -27,7 +27,9 @@ const SECTIONS: usize = BLOCK_GRID as usize / 16;
 const BLOCK_REBUILDS: Duration = Duration::from_millis(100);
 /// The grid's texels.
 const TEXELS: usize = (BLOCK_GRID * BLOCK_GRID * BLOCK_GRID) as usize;
-/// Where the corner goes while the texture holds nothing yet: every cell lies outside.
+/// Where the corner goes while the texture holds nothing of this world yet: every cell lies
+/// outside, and the cell side (`w`) is 0, which `block_at` reads as air whatever the cell, so
+/// texels left from an earlier world never show.
 const NOWHERE: f32 = -1.0e9;
 
 /// A block state's texel: its `[[materials]]` id `material` (0 for none), the fluid in it with its
@@ -188,7 +190,7 @@ impl BlockGrid {
             device,
             &wgpu::util::BufferInitDescriptor {
                 label: Some("Native shader pack block grid"),
-                contents: bytemuck::cast_slice(&[NOWHERE, NOWHERE, NOWHERE, 1.0]),
+                contents: bytemuck::cast_slice(&[NOWHERE, NOWHERE, NOWHERE, 0.0]),
                 usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
             },
         );
@@ -249,8 +251,9 @@ impl BlockGrid {
         let corner = match self.shown {
             Some(shown) => (IVec3::from(shown).as_dvec3() - camera)
                 .as_vec3()
+                .extend(1.0)
                 .to_array(),
-            None => [NOWHERE; 3],
+            None => [NOWHERE, NOWHERE, NOWHERE, 0.0],
         };
         queue.write_buffer(&self.corner, 0, bytemuck::cast_slice(&corner));
     }

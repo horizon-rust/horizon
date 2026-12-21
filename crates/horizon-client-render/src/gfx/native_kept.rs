@@ -297,6 +297,7 @@ pub(super) fn chain_cancellable(
     if let Some(why) = unmet(device, manifest, &stages, shared) {
         return Err(BuildError::Refused(why));
     }
+    let post_blocks = super::super::native_post::post_reads_blocks(&stages);
     let (ordinary, computes) = split_stages(stages);
     let mut store = KeptStore::declared(kept, [1, 1]);
     // The ordinary passes' layouts first, so a pass's index is its index in the chain.
@@ -312,7 +313,11 @@ pub(super) fn chain_cancellable(
             };
             let bindings = kept_bindings(manifest, entry);
             let mut entries: Vec<_> = (shared.iter())
-                .filter(|e| !before || before_world_binds(e))
+                .filter(|e| match before {
+                    true => before_world_binds(e),
+                    // The grid only where a pass of the chain reads it (`post_reads_blocks`).
+                    false => post_blocks || !super::super::native_post::is_block_binding(e.binding),
+                })
                 .map(|e| wgpu::BindGroupLayoutEntry { visibility, ..*e })
                 .collect();
             entries.extend(layout_entries(kept, &bindings, visibility));
@@ -1334,6 +1339,7 @@ pub(super) fn refusal(
     let ordinary: Vec<_> = manifest.post.iter().filter(|s| !s.compute).collect();
     let compute: Vec<_> = manifest.post.iter().filter(|s| s.compute).collect();
     let before: Vec<_> = kept.before_world.iter().collect();
+    let post_blocks = super::super::native_post::post_reads_blocks(stages);
     let mut next = [0; 3];
     for stage in stages {
         let (i, list, visibility) = match stage.kind {
@@ -1348,7 +1354,10 @@ pub(super) fn refusal(
         next[i] += 1;
         let why = |why: String| Some(format!("{}: {why}", stage.file));
         let mut entries: Vec<_> = (shared.iter())
-            .filter(|e| stage.kind != StageKind::BeforeWorld || before_world_binds(e))
+            .filter(|e| match stage.kind {
+                StageKind::BeforeWorld => before_world_binds(e),
+                _ => post_blocks || !super::super::native_post::is_block_binding(e.binding),
+            })
             .map(|e| wgpu::BindGroupLayoutEntry { visibility, ..*e })
             .collect();
         entries.extend(layout_entries(
