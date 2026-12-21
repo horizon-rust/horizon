@@ -50,10 +50,11 @@ SCRIPT = [
         'cmd Alice tp @s 3000.5 100 3000.5',
         'cmd Alice scoreboard players set #ticks pearl_ticks 0',
     ]),
+    # The oracle records system chat; tellraw delivers markers as system messages.
     ('check', [
-        'cmd Alice execute if entity @e[tag=ticket-pearl,limit=1] run say PEARL_ALIVE',
-        'cmd Alice execute if score #ticks pearl_ticks matches 100.. run say PEARL_CHUNK_TICKED',
-        'cmd Alice execute unless score #ticks pearl_ticks matches 100.. run say PEARL_CHUNK_STOPPED',
+        'cmd Alice execute if entity @e[tag=ticket-pearl,limit=1] run tellraw @s {"text":"PEARL_ALIVE"}',
+        'cmd Alice execute if score #ticks pearl_ticks matches 100.. run tellraw @s {"text":"PEARL_CHUNK_TICKED"}',
+        'cmd Alice execute unless score #ticks pearl_ticks matches 100.. run tellraw @s {"text":"PEARL_CHUNK_STOPPED"}',
     ]),
 ]
 
