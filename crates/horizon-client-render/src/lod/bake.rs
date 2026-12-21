@@ -463,7 +463,14 @@ pub fn files_digest(root: &Path) -> String {
             if meta.is_dir() {
                 stack.push(path);
             } else {
-                let content: String = Sha256::digest(fs::read(&path).unwrap_or_default())
+                // Only a regular file is read: a FIFO would block the world's open, and a
+                // link to a device never ends.
+                let bytes = if fs::metadata(&path).is_ok_and(|m| m.is_file()) {
+                    fs::read(&path).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
+                let content: String = Sha256::digest(bytes)
                     .iter()
                     .map(|b| format!("{b:02x}"))
                     .collect();
