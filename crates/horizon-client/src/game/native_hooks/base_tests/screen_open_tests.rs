@@ -703,9 +703,8 @@ fn showing_the_title_can_open_the_replacement() {
         );
         game.title = None;
         let mut title = game.new_title(saves);
-        title.mode = horizon_client::title::Mode::Onboarding(
-            horizon_client::title::Onboarding::new(),
-        );
+        title.mode =
+            horizon_client::title::Mode::Onboarding(horizon_client::title::Onboarding::new());
         game.show_title(title);
         assert_eq!(game.screen, Screen::Playing);
         assert_eq!(game.mod_screen(), None);

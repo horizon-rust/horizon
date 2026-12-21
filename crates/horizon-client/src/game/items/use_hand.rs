@@ -276,7 +276,9 @@ impl Game<'_> {
                     && empty_template_ran
                     && branch == UseBranch::WithoutItem
                     && self.hand == Hand::Main
-                    && self.mod_menu_at((hit.pos[0], hit.pos[1], hit.pos[2])).is_some()
+                    && self
+                        .mod_menu_at((hit.pos[0], hit.pos[1], hit.pos[2]))
+                        .is_some()
                 {
                     self.open_block_effect_menu(hit.pos);
                     result = InteractionResult::Success;

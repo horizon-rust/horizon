@@ -2611,7 +2611,10 @@ pub(super) mod tests {
             assert_ne!(game.world.block(0, 64, 0), wheat, "the crop grew");
             assert!(!game.level_bone_meal(level, [5, 64, 5]), "stone");
             assert!(!game.level_bone_meal_flower(level, [5, 64, 5]), "stone");
-            assert!(!game.level_bone_meal_flower(level, [100_000, 64, 0]), "unloaded");
+            assert!(
+                !game.level_bone_meal_flower(level, [100_000, 64, 0]),
+                "unloaded"
+            );
             assert!(!game.level_bone_meal(level, [100_000, 64, 0]), "unloaded");
 
             let current = usize::from(game.world.chunks[&(0, 0)].biome(0, 64, 0));

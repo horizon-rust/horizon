@@ -1723,7 +1723,12 @@ impl Game<'_> {
         }
         let at = horizon_core::position::BlockPos::new(x, y, z);
         let [qx, qy, qz] = self.streaming.biome_zoom.quart_at_block(at).map(|q| q << 2);
-        Some(self.world.chunks.get(&(qx >> 4, qz >> 4))?.biome(qx, qy, qz))
+        Some(
+            self.world
+                .chunks
+                .get(&(qx >> 4, qz >> 4))?
+                .biome(qx, qy, qz),
+        )
     }
     /// The biome name at a block position, as `LevelReader.getBiome` zooms it.
     pub(in crate::game) fn biome_name_at_block(&self, p: [i32; 3]) -> Option<String> {

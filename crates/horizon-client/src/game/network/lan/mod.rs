@@ -4114,7 +4114,8 @@ impl Game<'_> {
     pub(super) fn lan_entity_event(&mut self, id: i32, event: i8, at: [f64; 3]) {
         if self.audio.capture.is_some() {
             let viewers = self.lan.as_ref().and_then(|host| {
-                host.hub.entity_event_viewers(id, || self.known_mob_uuid(id as u32))
+                host.hub
+                    .entity_event_viewers(id, || self.known_mob_uuid(id as u32))
             });
             self.lan_entity_events.push(super::QueuedEntityEvent {
                 packet: (id, event),

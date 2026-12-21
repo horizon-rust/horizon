@@ -232,8 +232,9 @@ impl<R, H: ResourceHandler<R>> ResourceHandler<R> for SingleIndex<H> {
         resource: &R,
         amount: u32,
     ) -> u32 {
-        self.at(index)
-            .map_or(0, |index| self.handler.insert(host, tx, index, resource, amount))
+        self.at(index).map_or(0, |index| {
+            self.handler.insert(host, tx, index, resource, amount)
+        })
     }
     fn extract(
         &self,
@@ -671,7 +672,8 @@ mod tests {
         let inner = Slots::new(vec![None, None]);
         let boxed: Box<dyn ResourceHandler<u32>> = Box::new(inner.clone());
         let insertion = InsertionOnly::new(boxed);
-        let inserted = host.transaction(|host, tx| Ok::<_, ()>(insertion.insert(host, tx, 0, &7, 5)));
+        let inserted =
+            host.transaction(|host, tx| Ok::<_, ()>(insertion.insert(host, tx, 0, &7, 5)));
         assert_eq!(inserted, Ok(5));
         assert_eq!(inner.amount(&mut host, 0), 5);
         let extracted = host.transaction(|host, tx| {
