@@ -1606,7 +1606,7 @@ impl Hub {
                 observed,
                 expected,
             },
-            Check::Ground => CheckEvidence::Generic { observed, expected },
+            Check::Ground | Check::Packets => CheckEvidence::Generic { observed, expected },
         };
         let (case_id, alert_decision) = if effective_mode.records_case() {
             let mut cases = ac.cases.lock().unwrap_or_else(PoisonError::into_inner);
