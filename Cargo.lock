@@ -3446,6 +3446,8 @@ dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
  "horizon-anticheat",
+ "horizon-chunk-codec",
+ "horizon-chunk-store",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -3462,6 +3464,7 @@ dependencies = [
  "toml",
  "ureq",
  "windows-sys 0.61.2",
+ "xxhash-rust",
  "zip",
 ]
 

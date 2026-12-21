@@ -26,10 +26,15 @@ use {
         nbt,
         nbt::{Limits, Tag},
         session_lock::SessionLock,
-        world_storage::{PRUNE_STAGING as STAGING, require_no_prune_transaction},
+        world_storage::{
+            NATIVE_LEVEL, NATIVE_STORE, PRUNE_STAGING as STAGING, is_own_native_store,
+            require_no_conversion_journal, require_no_dimension_conversion,
+            require_no_prune_transaction,
+        },
     },
 };
 
+mod native;
 mod transaction;
 
 const SECTOR: u64 = 4096;
@@ -283,10 +288,12 @@ struct Tally {
     before: [u64; 3],
 }
 
-/// The world's spawn chunk from level.dat (`spawn.pos` in 26.3, `SpawnX`/`SpawnZ` before), else 0 0.
-fn spawn_chunk(world: &Path) -> Chunk {
+/// The world's spawn chunk from level.dat (or level.horizon.dat for native worlds; `spawn.pos` in
+/// 26.3+, `SpawnX`/`SpawnZ` before), else 0 0.
+fn spawn_chunk(world: &Path, native: bool) -> Chunk {
     let read = || -> Option<Chunk> {
-        let bytes = fs::read(world.join("level.dat")).ok()?;
+        let level_file = if native { NATIVE_LEVEL } else { "level.dat" };
+        let bytes = fs::read(world.join(level_file)).ok()?;
         let bytes = horizon_platform::world::compression::Compression::Gzip
             .decode(&bytes, Limits::saved().max_bytes)
             .ok()?;
@@ -498,16 +505,17 @@ pub fn recover(world: &Path) -> Result<(), String> {
 }
 
 fn recover_locked(world: &Path) -> Result<(), String> {
-    horizon_platform::world::world_storage::require_no_conversion_journal(world)
-        .map_err(|e| format!("{e}; the world was not opened"))?;
+    require_no_conversion_journal(world).map_err(|e| format!("{e}; the world was not opened"))?;
     let native = horizon_platform::world::world_storage::is_native(world);
-    let folders = recovery_folders(world).map_err(|e| {
+    let folders = recovery_folders(world, native).map_err(|e| {
         format!(
             "Cannot discover pending chunk-prune recovery in {}: {e}; the world was not opened",
             world.display()
         )
     })?;
     for folder in folders {
+        require_no_dimension_conversion(&folder)
+            .map_err(|e| format!("{e}; the world was not opened"))?;
         let result = if native {
             require_no_prune_transaction(&folder)
         } else {
@@ -524,31 +532,62 @@ fn recover_locked(world: &Path) -> Result<(), String> {
 }
 
 /// Unlike the best-effort scan, recovery must not silently omit an unreadable dimension.
-fn recovery_folders(world: &Path) -> io::Result<Vec<PathBuf>> {
+fn recovery_folders(world: &Path, native: bool) -> io::Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for folder in [world.to_owned(), world.join("DIM-1"), world.join("DIM1")] {
         if folder.try_exists()? {
             out.push(folder);
         }
     }
-    let namespaces = match fs::read_dir(world.join("dimensions")) {
+    let dimensions_root = world.join("dimensions");
+    let namespaces = match fs::read_dir(&dimensions_root) {
         Ok(entries) => entries,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
         Err(e) => return Err(e),
     };
     for namespace in namespaces {
-        let namespace = namespace?.path();
-        if !namespace.metadata()?.is_dir() {
+        let entry = namespace?;
+        if !entry.file_type()?.is_dir() {
             continue;
         }
-        for entry in fs::read_dir(namespace)? {
-            let folder = entry?.path();
-            if folder.metadata()?.is_dir() {
-                out.push(folder);
-            }
-        }
+        collect_recovery_dimensions(&entry.path(), native, &mut out)?;
     }
     Ok(out)
+}
+
+fn collect_recovery_dimensions(dir: &Path, native: bool, out: &mut Vec<PathBuf>) -> io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let folder = entry.path();
+        let file_type = entry.file_type()?;
+        if !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name();
+        let name_str = name.to_str();
+        if matches!(
+            name_str,
+            Some(
+                "region"
+                    | "entities"
+                    | "poi"
+                    | ".horizon-prune"
+                    | ".horizon-prune-complete"
+                    | ".chunk-convert-to-native"
+                    | ".chunk-convert-to-anvil"
+                    | "chunks.anvil.backup"
+                    | "chunks.horizon.backup"
+            )
+        ) {
+            continue;
+        }
+        if name_str == Some(NATIVE_STORE) && is_own_native_store(&folder, native)? {
+            continue;
+        }
+        out.push(folder.clone());
+        collect_recovery_dimensions(&folder, native, out)?;
+    }
+    Ok(())
 }
 
 /// What a run found (and, deleting, did): the report's text.
@@ -557,27 +596,34 @@ pub struct Outcome {
     pub summary: String,
 }
 
-/// Scans the world and, with `delete`, prunes it. The game must not be running when `delete` is set.
+/// Scans the world and, with `delete`, prunes it. The game must not be running when `delete` is set
+/// (or during a dry run on native chunk storage).
 pub fn run(
     world: &Path,
     settings: &Settings,
     delete: bool,
     threads: usize,
 ) -> Result<Outcome, String> {
-    let _session = if delete && world.try_exists().map_err(|error| error.to_string())? {
+    let exists = world.try_exists().map_err(|error| error.to_string())?;
+    let native = horizon_platform::world::world_storage::is_native(world);
+    let _session = if exists && delete {
         Some(SessionLock::acquire(world).map_err(|error| error.to_string())?)
+    } else if exists && native {
+        SessionLock::acquire_existing(world).map_err(|error| error.to_string())?
     } else {
         None
     };
-    horizon_platform::world::world_storage::require_anvil(world, "prune world")
-        .map_err(|error| error.to_string())?;
+    require_no_conversion_journal(world).map_err(|error| error.to_string())?;
     if delete {
         recover_locked(world)?;
+    }
+    if native {
+        return native::run_native(world, settings, delete, threads);
     }
     let started = std::time::Instant::now();
     let mut notes = Vec::new();
     let keep = listed(world, &settings.keep_files, &mut notes)?;
-    let spawn = spawn_chunk(world);
+    let spawn = spawn_chunk(world, false);
     let mut dims: Vec<Dimension> = Vec::new();
     for (id, folder, center) in dimensions(world, spawn) {
         let files = region_files(&folder.join("region"));
@@ -921,19 +967,489 @@ pub(crate) mod tests {
         }
     }
 
-    #[test]
-    fn native_world_is_refused_by_prune_and_dry_run() {
-        let world = temp("native");
-        let marker = world.join(horizon_platform::world::world_storage::NATIVE_LEVEL);
-        fs::write(&marker, b"native").unwrap();
-        for delete in [false, true] {
-            let Err(error) = run(&world, &settings(0), delete, 1) else {
-                panic!("prune accepted a native world");
-            };
-            assert!(error.contains("native Horizon chunk storage"));
+    fn native_record(
+        c: Chunk,
+        ticks: Option<i64>,
+        stamp: u64,
+        delta: bool,
+        section_filler: usize,
+    ) -> Vec<u8> {
+        let mut entries: Vec<(&str, Tag)> = vec![
+            ("DataVersion", Tag::Int(4700)),
+            ("xPos", Tag::Int(c.0)),
+            ("zPos", Tag::Int(c.1)),
+            ("Status", Tag::String("minecraft:full".into())),
+            ("sections", Tag::List(Vec::new())),
+        ];
+        if let Some(t) = ticks {
+            entries.push(("InhabitedTime", Tag::Long(t)));
         }
-        assert_eq!(fs::read(&marker).unwrap(), b"native");
-        fs::remove_dir_all(&world).unwrap();
+        let rest_tag = NamedTag {
+            name: Default::default(),
+            tag: Tag::compound(entries),
+        };
+        let rest_bytes = nbt::write_named(&rest_tag, Limits::saved()).unwrap();
+        let flags = u8::from(delta) * 2;
+        let mut payload = vec![1u8, flags];
+        payload.extend(c.0.to_le_bytes());
+        payload.extend(c.1.to_le_bytes());
+        payload.extend(100u32.to_le_bytes()); // block states
+        payload.extend(stamp.to_le_bytes());
+        payload.extend(0u32.to_le_bytes()); // tail offset placeholder
+        payload.extend((-4i16).to_le_bytes()); // first section Y
+        payload.push(24u8); // section count
+        for hash in [1u64, 2u64, 3u64] {
+            payload.extend(hash.to_le_bytes());
+        }
+        if delta {
+            payload.extend_from_slice(&[0u8; 3]); // 24 sections -> 3-byte empty mask
+        }
+        payload.resize(payload.len() + section_filler, 0x5A);
+        let tail_offset = payload.len() as u32;
+        payload[22..26].copy_from_slice(&tail_offset.to_le_bytes());
+        payload.push(0); // 0 block ticks
+        payload.push(0); // 0 fluid ticks
+        payload.extend((rest_bytes.len() as u32).to_le_bytes());
+        payload.extend(rest_bytes);
+
+        let mut record = Vec::with_capacity(1 + payload.len() + 8);
+        record.push(0x40); // NATIVE_NONE
+        record.extend(payload);
+        let sum = xxhash_rust::xxh3::xxh3_64(&record);
+        record.extend(sum.to_le_bytes());
+        record
+    }
+
+    fn native_nbt_record(c: Chunk, ticks: Option<i64>) -> Vec<u8> {
+        let mut entries: Vec<(&str, Tag)> = vec![
+            ("DataVersion", Tag::Int(4700)),
+            ("xPos", Tag::Int(c.0)),
+            ("zPos", Tag::Int(c.1)),
+            ("Status", Tag::String("minecraft:surface".into())),
+        ];
+        if let Some(t) = ticks {
+            entries.push(("InhabitedTime", Tag::Long(t)));
+        }
+        let tag = NamedTag {
+            name: Default::default(),
+            tag: Tag::compound(entries),
+        };
+        horizon_chunk_codec::encode_tag(&tag, horizon_chunk_codec::Codec::default()).unwrap()
+    }
+
+    fn native_open(store_dir: &Path, read_only: bool) -> horizon_chunk_store::sector::SectorStore {
+        let vfs: std::sync::Arc<dyn horizon_chunk_store::vfs::Vfs> = std::sync::Arc::new(
+            horizon_chunk_store::vfs::RealVfs::new(horizon_chunk_store::vfs::SyncMode::Full),
+        );
+        horizon_chunk_store::sector::SectorStore::open(
+            vfs,
+            store_dir,
+            horizon_chunk_store::sector::SectorOptions {
+                commit_each_flush: true,
+                recover_whole_regions: true,
+                read_only,
+                ..horizon_chunk_store::sector::SectorOptions::default()
+            },
+        )
+        .unwrap()
+    }
+
+    fn native_level_dat_with_spawn(x: i32, z: i32) -> Vec<u8> {
+        let root = NamedTag {
+            name: Default::default(),
+            tag: Tag::compound([(
+                "Data",
+                Tag::compound([(
+                    "spawn",
+                    Tag::compound([("pos", Tag::IntArray(vec![x, 64, z]))]),
+                )]),
+            )]),
+        };
+        let bytes = nbt::write_named(&root, Limits::saved()).unwrap();
+        Compression::Gzip.encode(&bytes).unwrap()
+    }
+
+    pub(crate) fn native_world(name: &str) -> (PathBuf, PathBuf) {
+        use horizon_chunk_store::{KIND_ENTITIES, KIND_PART, KIND_POI, Key, RecordStore};
+        let dir = temp(name);
+        let world = dir.join("world");
+        let ow = world.join("dimensions/minecraft/overworld");
+        let store_dir = ow.join(NATIVE_STORE);
+        fs::create_dir_all(&store_dir).unwrap();
+        fs::write(world.join(NATIVE_LEVEL), native_level_dat_with_spawn(0, 0)).unwrap();
+
+        let store = native_open(&store_dir, false);
+        let mut records: Vec<(Key, Vec<u8>)> = vec![
+            // Kept (inhabited) and its ring of 8.
+            (
+                Key::chunk(70, 5),
+                native_record((70, 5), Some(50_000), 10, false, 128),
+            ),
+            // Base has 0, matching delta has 5000 -> kept by delta InhabitedTime!
+            (
+                Key::chunk(75, 5),
+                native_record((75, 5), Some(0), 20, false, 128),
+            ),
+            (
+                Key::new(KIND_PART, 75, 5),
+                native_record((75, 5), Some(5_000), 20, true, 64),
+            ),
+            // Base has 5000, stale delta (different stamp) has 0 -> kept by base!
+            (
+                Key::chunk(78, 5),
+                native_record((78, 5), Some(5_000), 30, false, 128),
+            ),
+            (
+                Key::new(KIND_PART, 78, 5),
+                native_record((78, 5), Some(0), 99, true, 64),
+            ),
+            // Base has 0, matching delta has 10 (< 1200) -> pruned (base, delta, entities, poi)!
+            (
+                Key::chunk(82, 5),
+                native_record((82, 5), Some(0), 40, false, 16_384),
+            ),
+            (
+                Key::new(KIND_PART, 82, 5),
+                native_record((82, 5), Some(10), 40, true, 8_192),
+            ),
+            (
+                Key::new(KIND_ENTITIES, 82, 5),
+                native_nbt_record((82, 5), Some(0)),
+            ),
+            (
+                Key::new(KIND_POI, 82, 5),
+                native_nbt_record((82, 5), Some(0)),
+            ),
+            // Proto chunk (NBT record) with 0 ticks -> pruned.
+            (Key::chunk(86, 5), native_nbt_record((86, 5), Some(0))),
+            // Unreadable chunk (corrupt bytes) -> kept, plus its ring neighbor (89, 5).
+            (Key::chunk(90, 5), vec![0x40, 1, 2, 3]),
+            (
+                Key::chunk(89, 5),
+                native_record((89, 5), Some(0), 50, false, 128),
+            ),
+            // Entities for kept chunk (70, 5) must stay.
+            (
+                Key::new(KIND_ENTITIES, 70, 5),
+                native_nbt_record((70, 5), Some(0)),
+            ),
+            // Spawn region: kept by spawn_radius.
+            (
+                Key::chunk(0, 0),
+                native_record((0, 0), Some(0), 60, false, 128),
+            ),
+            // Region r.5.5: solely barely-visited chunk -> emptied & shrunk.
+            (
+                Key::chunk(170, 170),
+                native_record((170, 170), Some(5), 70, false, 32_768),
+            ),
+            (
+                Key::new(KIND_ENTITIES, 170, 170),
+                native_nbt_record((170, 170), Some(0)),
+            ),
+        ];
+        for dx in -1..=1 {
+            for dz in -1..=1 {
+                if (dx, dz) != (0, 0) {
+                    let c = (70 + dx, 5 + dz);
+                    records.push((
+                        Key::chunk(c.0, c.1),
+                        native_record(c, Some(10), 100, false, 64),
+                    ));
+                }
+            }
+        }
+        let batch: Vec<_> = records
+            .iter()
+            .map(|(k, v)| (*k, Some(v.as_slice())))
+            .collect();
+        store.write(&batch).unwrap();
+        store.sync().unwrap();
+        store.close().unwrap();
+        (dir, ow)
+    }
+
+    #[test]
+    fn prunes_native_world_dry_run_and_delete_with_deltas_and_compaction() {
+        use horizon_chunk_store::{
+            KIND_CHUNK, KIND_ENTITIES, KIND_PART, KIND_POI, Key, RecordStore,
+        };
+        let (dir, ow) = native_world("native-prune");
+        let world = dir.join("world");
+        let store_dir = ow.join(NATIVE_STORE);
+        let r2_before = fs::read(store_dir.join("r.2.0.sr")).unwrap();
+        let r5_before = fs::read(store_dir.join("r.5.5.sr")).unwrap();
+        let commit_before = fs::read(store_dir.join("commit.sec")).unwrap();
+
+        // Dry run writes nothing and estimates deletions accurately.
+        let dry = run(&world, &settings(4), false, 2).unwrap();
+        assert_eq!(fs::read(store_dir.join("r.2.0.sr")).unwrap(), r2_before);
+        assert_eq!(fs::read(store_dir.join("r.5.5.sr")).unwrap(), r5_before);
+        assert_eq!(
+            fs::read(store_dir.join("commit.sec")).unwrap(),
+            commit_before
+        );
+        assert!(!world.join("session.lock").exists());
+        assert!(
+            dry.summary
+                .contains("Would delete (dry run) 3 of 17 chunks"),
+            "{}",
+            dry.report
+        );
+
+        // Delete prunes the 3 chunks, removes deltas/entities/poi, and compacts .sr files.
+        let done = run(&world, &settings(4), true, 2).unwrap();
+        assert!(
+            done.summary.starts_with("Deleted 3 of 17 chunks"),
+            "{}",
+            done.report
+        );
+
+        let r2_after = fs::metadata(store_dir.join("r.2.0.sr")).unwrap().len();
+        let r5_after = fs::metadata(store_dir.join("r.5.5.sr")).unwrap().len();
+        assert!(r2_after < r2_before.len() as u64, "r.2.0.sr should compact");
+        assert!(r5_after < r5_before.len() as u64, "r.5.5.sr should shrink");
+        assert_eq!(
+            r5_after,
+            horizon_chunk_store::sector::format::HEADER_BYTES + 256,
+            "emptied native region should truncate down to header + 1 index unit"
+        );
+
+        let store = native_open(&store_dir, true);
+        // Pruned chunks and all companion records are gone.
+        for kind in [KIND_CHUNK, KIND_PART, KIND_ENTITIES, KIND_POI] {
+            assert!(store.read(Key::new(kind, 82, 5)).unwrap().is_none());
+        }
+        assert!(store.read(Key::chunk(86, 5)).unwrap().is_none());
+        assert!(store.read(Key::chunk(170, 170)).unwrap().is_none());
+        assert!(
+            store
+                .read(Key::new(KIND_ENTITIES, 170, 170))
+                .unwrap()
+                .is_none()
+        );
+        // Kept chunks remain intact (inhabited, delta-inhabited, stale-delta, unreadable, ring, spawn).
+        assert!(store.read(Key::chunk(70, 5)).unwrap().is_some());
+        assert!(
+            store
+                .read(Key::new(KIND_ENTITIES, 70, 5))
+                .unwrap()
+                .is_some()
+        );
+        assert!(store.read(Key::chunk(75, 5)).unwrap().is_some());
+        assert!(store.read(Key::new(KIND_PART, 75, 5)).unwrap().is_some());
+        assert!(store.read(Key::chunk(78, 5)).unwrap().is_some());
+        assert!(store.read(Key::chunk(90, 5)).unwrap().is_some());
+        assert!(store.read(Key::chunk(89, 5)).unwrap().is_some());
+        assert!(store.read(Key::chunk(0, 0)).unwrap().is_some());
+        drop(store);
+
+        // Second run finds nothing more to delete.
+        let again = run(&world, &settings(4), true, 2).unwrap();
+        assert!(
+            again.summary.starts_with("Deleted 0 of 14 chunks"),
+            "{}",
+            again.report
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_prune_reads_spawn_from_level_horizon_dat_not_guard() {
+        use horizon_chunk_store::{Key, RecordStore};
+        let dir = temp("native-spawn-guard");
+        let world = dir.join("world");
+        let store_dir = world
+            .join("dimensions/minecraft/overworld")
+            .join(NATIVE_STORE);
+        fs::create_dir_all(&store_dir).unwrap();
+        // Real spawn is at block (1600, 0) -> chunk (100, 0); guard level.dat says (0, 0).
+        fs::write(world.join("level.dat"), native_level_dat_with_spawn(0, 0)).unwrap();
+        fs::write(
+            world.join(NATIVE_LEVEL),
+            native_level_dat_with_spawn(1600, 0),
+        )
+        .unwrap();
+        let store = native_open(&store_dir, false);
+        let c_origin = native_record((0, 0), Some(0), 1, false, 64);
+        let c_spawn = native_record((100, 0), Some(0), 2, false, 64);
+        store
+            .write(&[
+                (Key::chunk(0, 0), Some(c_origin.as_slice())),
+                (Key::chunk(100, 0), Some(c_spawn.as_slice())),
+            ])
+            .unwrap();
+        store.sync().unwrap();
+        store.close().unwrap();
+
+        let done = run(&world, &settings(2), true, 1).unwrap();
+        assert!(
+            done.summary.starts_with("Deleted 1 of 2 chunks"),
+            "{}",
+            done.report
+        );
+        let store = native_open(&store_dir, true);
+        assert!(store.read(Key::chunk(0, 0)).unwrap().is_none());
+        assert!(store.read(Key::chunk(100, 0)).unwrap().is_some());
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_prune_keeps_corrupt_delta_and_damaged_region_ring() {
+        use horizon_chunk_store::{KIND_PART, Key, RecordStore};
+        let dir = temp("native-corrupt");
+        let world = dir.join("world");
+        let store_dir = world
+            .join("dimensions/minecraft/overworld")
+            .join(NATIVE_STORE);
+        fs::create_dir_all(&store_dir).unwrap();
+        fs::write(world.join(NATIVE_LEVEL), native_level_dat_with_spawn(0, 0)).unwrap();
+
+        let store = native_open(&store_dir, false);
+        // Chunk (40, 5) has 0-tick base + corrupt delta -> must be kept as unreadable.
+        let base = native_record((40, 5), Some(0), 10, false, 64);
+        let corrupt_delta = vec![0x40, 0xff, 0xff];
+        // Chunk (63, 5) sits in r.1.0 right next to damaged region r.2.0 (chunk (64, 5)).
+        let border = native_record((63, 5), Some(0), 11, false, 64);
+        let far = native_record((50, 5), Some(0), 12, false, 64);
+        let damaged_target = native_record((64, 5), Some(0), 13, false, 64);
+        store
+            .write(&[
+                (Key::chunk(40, 5), Some(base.as_slice())),
+                (Key::new(KIND_PART, 40, 5), Some(corrupt_delta.as_slice())),
+                (Key::chunk(63, 5), Some(border.as_slice())),
+                (Key::chunk(50, 5), Some(far.as_slice())),
+                (Key::chunk(64, 5), Some(damaged_target.as_slice())),
+            ])
+            .unwrap();
+        store.sync().unwrap();
+        store.close().unwrap();
+        drop(store);
+
+        // Corrupt r.2.0.sr header completely so it fails to load.
+        let r2 = store_dir.join("r.2.0.sr");
+        let broken_bytes = vec![0u8; 4096];
+        fs::write(&r2, &broken_bytes).unwrap();
+
+        let done = run(&world, &settings(0), true, 1).unwrap();
+        assert!(
+            done.summary.contains("1 left as they were"),
+            "{}",
+            done.report
+        );
+        assert!(done.summary.contains("1 errors"), "{}", done.report);
+        assert_eq!(fs::read(&r2).unwrap(), broken_bytes);
+
+        let store = native_open(&store_dir, true);
+        assert!(
+            store.read(Key::chunk(40, 5)).unwrap().is_some(),
+            "corrupt delta kept"
+        );
+        assert!(
+            store.read(Key::chunk(63, 5)).unwrap().is_some(),
+            "ring of damaged region kept"
+        );
+        assert!(
+            store.read(Key::chunk(50, 5)).unwrap().is_none(),
+            "unrelated chunk pruned"
+        );
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn native_prune_refuses_open_world_conversion_journal_and_mixed_storage() {
+        let (dir, ow) = native_world("native-guards");
+        let world = dir.join("world");
+
+        // Open world: both dry-run and delete refuse when session.lock is held.
+        let session = SessionLock::acquire(&world).unwrap();
+        assert!(
+            matches!(run(&world, &settings(0), false, 1), Err(e) if e.contains("already open"))
+        );
+        assert!(matches!(run(&world, &settings(0), true, 1), Err(e) if e.contains("already open")));
+        drop(session);
+
+        // Per-dimension conversion journal blocks both dry-run and delete.
+        let dim_journal = ow.join(".chunk-convert-to-anvil");
+        fs::write(&dim_journal, b"anvil").unwrap();
+        assert!(run(&world, &settings(0), false, 1).is_err());
+        assert!(run(&world, &settings(0), true, 1).is_err());
+        fs::remove_file(&dim_journal).unwrap();
+
+        // Mixed Anvil/native folder blocks both dry-run and delete.
+        let mixed = ow.join("region");
+        fs::create_dir_all(&mixed).unwrap();
+        assert!(
+            matches!(run(&world, &settings(0), false, 1), Err(e) if e.contains("mixed Anvil and native"))
+        );
+        fs::remove_dir_all(&mixed).unwrap();
+
+        // Nested custom dimension and dimension named chunks.horizon both prune cleanly.
+        let nested_store = world
+            .join("dimensions/my_mod/chunks.horizon")
+            .join(NATIVE_STORE);
+        fs::create_dir_all(&nested_store).unwrap();
+        let store = native_open(&nested_store, false);
+        let rec = native_record((20, 20), Some(0), 1, false, 64);
+        use horizon_chunk_store::{Key, RecordStore};
+        store
+            .write(&[(Key::chunk(20, 20), Some(rec.as_slice()))])
+            .unwrap();
+        store.sync().unwrap();
+        store.close().unwrap();
+
+        let done = run(&world, &settings(4), true, 1).unwrap();
+        assert!(
+            done.report.contains("my_mod:chunks.horizon"),
+            "{}",
+            done.report
+        );
+        let reopened = native_open(&nested_store, true);
+        assert!(
+            reopened
+                .keys(horizon_chunk_store::KIND_CHUNK)
+                .unwrap()
+                .is_empty()
+        );
+
+        // Unclean SectorStore (missing clean commit): dry-run refuses without touching it,
+        // while delete recovers it cleanly and prunes.
+        let unclean_dir = temp("native-unclean");
+        let unclean_world = unclean_dir.join("world");
+        let unclean_store = unclean_world
+            .join("dimensions/minecraft/overworld")
+            .join(NATIVE_STORE);
+        fs::create_dir_all(&unclean_store).unwrap();
+        fs::write(
+            unclean_world.join(NATIVE_LEVEL),
+            native_level_dat_with_spawn(0, 0),
+        )
+        .unwrap();
+        {
+            let store = native_open(&unclean_store, false);
+            let rec = native_record((50, 50), Some(0), 1, false, 64);
+            store
+                .write(&[(Key::chunk(50, 50), Some(rec.as_slice()))])
+                .unwrap();
+            store.sync().unwrap();
+            // Simulate an unclean crash by removing commit.sec after closing.
+            store.close().unwrap();
+        }
+        fs::remove_file(unclean_store.join("commit.sec")).unwrap();
+        assert!(run(&unclean_world, &settings(0), false, 1).is_err());
+        assert!(
+            !unclean_store.join("commit.sec").exists(),
+            "dry-run must not modify unclean store"
+        );
+        let recovered = run(&unclean_world, &settings(0), true, 1).unwrap();
+        assert!(
+            recovered.summary.starts_with("Deleted 1 of 1 chunks"),
+            "{}",
+            recovered.report
+        );
+        assert!(unclean_store.join("commit.sec").is_file());
+        let _ = fs::remove_dir_all(unclean_dir);
+        let _ = fs::remove_dir_all(dir);
     }
 
     #[test]
@@ -1450,13 +1966,30 @@ pub(crate) mod tests {
             )]),
         };
         let bytes = nbt::write_named(&root, Limits::saved()).unwrap();
+        let gz = Compression::Gzip.encode(&bytes).unwrap();
+        fs::write(dir.join("level.dat"), &gz).unwrap();
+        assert_eq!(spawn_chunk(&dir, false), (81, -3));
+        assert_eq!(spawn_chunk(&dir.join("missing"), false), (0, 0));
+
+        // On native worlds, spawn comes from level.horizon.dat, not the level.dat guard.
+        let native_dir = temp("spawn-native");
+        let guard = NamedTag {
+            name: Default::default(),
+            tag: Tag::compound([(
+                "Data",
+                Tag::compound([("SpawnX", Tag::Int(0)), ("SpawnZ", Tag::Int(0))]),
+            )]),
+        };
         fs::write(
-            dir.join("level.dat"),
-            Compression::Gzip.encode(&bytes).unwrap(),
+            native_dir.join("level.dat"),
+            Compression::Gzip
+                .encode(&nbt::write_named(&guard, Limits::saved()).unwrap())
+                .unwrap(),
         )
         .unwrap();
-        assert_eq!(spawn_chunk(&dir), (81, -3));
-        assert_eq!(spawn_chunk(&dir.join("missing")), (0, 0));
+        fs::write(native_dir.join(NATIVE_LEVEL), &gz).unwrap();
+        assert_eq!(spawn_chunk(&native_dir, true), (81, -3));
         let _ = fs::remove_dir_all(dir);
+        let _ = fs::remove_dir_all(native_dir);
     }
 }

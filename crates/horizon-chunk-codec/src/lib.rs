@@ -5,12 +5,19 @@ use std::{borrow::Cow, cell::RefCell, io};
 use xxhash_rust::xxh3::xxh3_64;
 use zrip::{CompressContext, DecompressContext};
 
+#[cfg(feature = "chunk")]
 mod delta;
+#[cfg(feature = "chunk")]
 mod native;
+mod rest;
+#[cfg(feature = "chunk")]
 mod tables;
 
+#[cfg(feature = "chunk")]
 pub use delta::{DeltaCodec, DurableLoad, PreparedSave, SavePlan, SaveRecord};
+#[cfg(feature = "chunk")]
 pub use native::ChunkCodec;
+#[cfg(feature = "chunk")]
 pub use tables::{
     BlockMap, MAX_MAP_BYTES, NameMap, TableResolver, TableSnapshots, table_snapshots,
 };
@@ -180,7 +187,7 @@ pub fn read_tag_with_delta(base: &[u8], delta: Option<&[u8]>) -> io::Result<Name
         Some(&NATIVE_NONE | &NATIVE_LZ4 | &NATIVE_ZSTD) => {
             let base = native_payload(base)?;
             let delta = delta.map(native_payload).transpose()?;
-            native::rest(&base, delta.as_deref())
+            rest::rest(&base, delta.as_deref())
         }
         _ => read_nbt_record(base),
     }
@@ -214,5 +221,5 @@ fn native_payload(record: &[u8]) -> io::Result<Cow<'_, [u8]>> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "chunk"))]
 mod tests;
