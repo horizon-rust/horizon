@@ -162,6 +162,7 @@ impl PartialEq for TextFormatter {
 /// A single-line text field (`EditBox`).
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+// no wire: holds a display formatter closure; mod-side state, only TextFieldView crosses
 pub struct TextField {
     /// Where it is, `[x, y, width, height]` in GUI pixels (vanilla's are 20 high).
     pub rect: [f32; 4],
@@ -360,6 +361,7 @@ impl TextFieldLayout {
 /// A widget of a group.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+// no wire: holds TextField and its formatter closure; mod-side state
 pub enum Widget {
     /// A button.
     Button(Button),
@@ -391,6 +393,7 @@ fn over([x, y, w, h]: [f32; 4], [px, py]: [f32; 2]) -> bool {
 /// The widgets of one screen in focus order, and which one has the keyboard focus.
 #[derive(Clone, Debug, Default, PartialEq)]
 // exhaustive: every field is private; mods build it with `Widgets::new`
+// no wire: holds Widget; mod-side state
 pub struct Widgets {
     widgets: Vec<Widget>,
     focus: Option<usize>,
