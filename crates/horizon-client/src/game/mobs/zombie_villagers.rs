@@ -305,7 +305,6 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
     to.custom_name_text = from.custom_name_text.clone();
     to.name_visible = from.name_visible;
     to.invisible = from.invisible;
-    to.extra.pick_up_loot = from.extra.pick_up_loot;
     // ConversionType.convertCommon: the flags a converted mob keeps.
     to.extra.left_handed = from.extra.left_handed;
     to.no_ai = from.no_ai;
@@ -372,6 +371,9 @@ fn carry_over(from: &Mob, to: &mut Mob, copy_unfinalized_data: bool) {
 /// stays a baby for good).
 pub(super) fn convert_to_zombie_villager(from: &Mob, to: &mut Mob) {
     carry_over(from, to, true);
+    // Only the infection preserves `canPickUpLoot`: the cure's `ConversionParams`
+    // do not, so a cured villager keeps its constructor's true.
+    to.extra.pick_up_loot = from.extra.pick_up_loot;
     to.extra.age = if from.is_baby() { i32::MIN / 2 } else { 0 };
 }
 /// A cured zombie villager becomes a villager again, queasy for 10 seconds
@@ -684,7 +686,9 @@ mod tests {
         assert_eq!(zombie.extra.mount, Some(99));
         assert!(zombie.extra.passenger);
         let mut cured = mob(3, Species::Villager, "minecraft:villager");
+        zombie.extra.pick_up_loot = false;
         convert_to_villager(&zombie, &mut cured, true, &Enchantments::default());
+        assert!(cured.extra.pick_up_loot);
         assert!(cured.silent);
         assert!(cured.no_ai);
         assert!(cured.no_gravity);
