@@ -296,6 +296,54 @@ pub fn restore(dir: &Path, config: &Config, name: &str) -> Result<Option<PathBuf
     restore_at(dir, config, name, SystemTime::now())
 }
 
+fn regular_file_present(path: &Path, archive_name: &str, label: &str) -> Result<bool, String> {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => Ok(true),
+        Ok(_) => Err(format!("{archive_name}: {label} is not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+fn zip_regular_file_present(
+    zip: &mut ZipArchive<File>,
+    entry_name: &str,
+    archive_name: &str,
+) -> Result<bool, String> {
+    let Some(index) = zip.index_for_name(entry_name) else {
+        return Ok(false);
+    };
+    let entry = zip
+        .by_index(index)
+        .map_err(|e| format!("{archive_name}: {e}"))?;
+    if !entry.is_file() {
+        return Err(format!(
+            "{archive_name}: {entry_name} is not a regular file"
+        ));
+    }
+    Ok(true)
+}
+
+fn validate_world_markers(
+    name: &str,
+    world: &str,
+    has_anvil: bool,
+    has_native: bool,
+) -> Result<bool, String> {
+    match (has_anvil, has_native) {
+        (true, false) => Ok(false),
+        (false, true) => Ok(true),
+        (false, false) => Err(format!(
+            "{name} holds no world named {world:?} (no {world}/level.dat or {world}/{})",
+            world_storage::NATIVE_LEVEL
+        )),
+        (true, true) => Err(format!(
+            "{name} holds both {world}/level.dat and {world}/{} (ambiguous chunk format)",
+            world_storage::NATIVE_LEVEL
+        )),
+    }
+}
+
 /// [`restore`] with the move-aside's stamp from `now` (the tests pin it).
 fn restore_at(
     dir: &Path,
@@ -303,24 +351,51 @@ fn restore_at(
     name: &str,
     now: SystemTime,
 ) -> Result<Option<PathBuf>, String> {
+    let world = &config.world.name;
+    let current = dir.join(world);
+    if current.is_dir() {
+        // Fail fast before unpacking if a running game or standalone converter owns the world.
+        let session = SessionLock::acquire_existing(&current).map_err(|e| e.to_string())?;
+        drop(session);
+    }
     let zip_path = dir.join(DIR).join(name);
     let scratch = dir.join(".horizon/restore");
     let _ = std::fs::remove_dir_all(&scratch);
     std::fs::create_dir_all(&scratch).map_err(|e| e.to_string())?;
-    let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
-    ZipArchive::new(file)
-        .and_then(|mut z| z.extract(&scratch))
-        .map_err(|e| format!("{name}: {e}"))?;
-    let world = &config.world.name;
     let restored = scratch.join(world);
-    if !restored.join("level.dat").is_file() {
+    let unpacked = (|| {
+        let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
+        ZipArchive::new(file)
+            .and_then(|mut z| z.extract(&scratch))
+            .map_err(|e| format!("{name}: {e}"))?;
+        world_storage::require_no_conversion_journal(&restored).map_err(|e| e.to_string())?;
+        let has_anvil = regular_file_present(
+            &restored.join("level.dat"),
+            name,
+            &format!("{world}/level.dat"),
+        )?;
+        let has_native = regular_file_present(
+            &restored.join(world_storage::NATIVE_LEVEL),
+            name,
+            &format!("{world}/{}", world_storage::NATIVE_LEVEL),
+        )?;
+        validate_world_markers(name, world, has_anvil, has_native)?;
+        Ok(())
+    })();
+    if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&scratch);
-        return Err(format!(
-            "{name} holds no world named {world:?} (no {world}/level.dat)"
-        ));
+        return Err(e);
     }
-    let current = dir.join(world);
     let moved = if current.exists() {
+        if current.is_dir() {
+            // Re-check immediately before moving aside, then release the handle so Windows
+            // can rename the directory.
+            let session = SessionLock::acquire_existing(&current).map_err(|e| {
+                let _ = std::fs::remove_dir_all(&scratch);
+                e.to_string()
+            })?;
+            drop(session);
+        }
         let aside = dir.join(DIR).join(format!("replaced-{}", stamp(now)));
         let target = aside.join(world);
         // A second restore in the same second would rename onto the folder
@@ -332,9 +407,14 @@ fn restore_at(
                 target.display()
             ));
         }
-        std::fs::create_dir_all(&aside).map_err(|e| e.to_string())?;
-        std::fs::rename(&current, &target)
-            .map_err(|e| format!("moving the current world aside: {e}"))?;
+        std::fs::create_dir_all(&aside).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&scratch);
+            e.to_string()
+        })?;
+        std::fs::rename(&current, &target).map_err(|e| {
+            let _ = std::fs::remove_dir_all(&scratch);
+            format!("moving the current world aside: {e}")
+        })?;
         Some(target)
     } else {
         None
@@ -392,6 +472,12 @@ pub fn restore_dimension(
 ) -> Result<Option<PathBuf>, String> {
     let (id, folder) = dimension_folder(dimension)?;
     let world = &config.world.name;
+    let current_world = dir.join(world);
+    let _session = if current_world.is_dir() {
+        SessionLock::acquire_existing(&current_world).map_err(|e| e.to_string())?
+    } else {
+        None
+    };
     let prefix = format!("{world}/{folder}/");
     let zip_path = dir.join(DIR).join(name);
     let scratch = dir.join(".horizon/restore");
@@ -401,13 +487,22 @@ pub fn restore_dimension(
         let file = File::open(&zip_path).map_err(|e| format!("{}: {e}", zip_path.display()))?;
         let mut zip = ZipArchive::new(file).map_err(|e| format!("{name}: {e}"))?;
         use horizon_platform::world::world_storage::{
-            NATIVE_LEVEL, is_native, require_no_conversion_journal,
+            CONVERT_JOURNAL, NATIVE_LEVEL, is_native, require_no_conversion_journal,
         };
-        require_no_conversion_journal(&dir.join(world)).map_err(|e| e.to_string())?;
-        let native_backup = zip
-            .index_for_name(&format!("{world}/{NATIVE_LEVEL}"))
-            .is_some();
-        if native_backup != is_native(&dir.join(world)) {
+        require_no_conversion_journal(&current_world).map_err(|e| e.to_string())?;
+        if zip
+            .index_for_name(&format!("{world}/{CONVERT_JOURNAL}"))
+            .is_some()
+        {
+            return Err(format!(
+                "{name} holds an unfinished chunk storage conversion journal ({world}/{CONVERT_JOURNAL})"
+            ));
+        }
+        let has_anvil = zip_regular_file_present(&mut zip, &format!("{world}/level.dat"), name)?;
+        let has_native =
+            zip_regular_file_present(&mut zip, &format!("{world}/{NATIVE_LEVEL}"), name)?;
+        let native_backup = validate_world_markers(name, world, has_anvil, has_native)?;
+        if native_backup != is_native(&current_world) {
             return Err("Cannot restore one dimension across chunk formats; restore the whole world instead".into());
         }
         let mut files = 0;
@@ -422,6 +517,9 @@ pub fn restore_dimension(
             let out = scratch.join(&inner);
             if entry.is_dir() {
                 std::fs::create_dir_all(&out).map_err(|e| e.to_string())?;
+                continue;
+            }
+            if !entry.is_file() {
                 continue;
             }
             if let Some(parent) = out.parent() {
@@ -898,5 +996,191 @@ mod tests {
         }
         assert_eq!(prune(&dir, 0), vec![auto_name(later)]);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn write_zip(path: &Path, entries: &[(&str, &[u8])]) {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let file = File::create(path).unwrap();
+        let mut zip = ZipWriter::new(BufWriter::new(file));
+        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        for (name, bytes) in entries {
+            zip.start_file(*name, opts).unwrap();
+            zip.write_all(bytes).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn back_up_and_restore_native_world_and_switch_formats() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-backup-native-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config::default();
+        let world = dir.join("world");
+        let native_store = world.join("dimensions/minecraft/overworld/chunks.horizon");
+        std::fs::create_dir_all(&native_store).unwrap();
+        std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-before").unwrap();
+        std::fs::write(native_store.join("commit.sec"), b"commit-v1").unwrap();
+        std::fs::write(native_store.join("r.0.0.sr"), b"region-v1").unwrap();
+
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_000);
+        let native_zip = file_name(t, Some("native")).unwrap();
+        create(&dir, &config, &native_zip).unwrap();
+
+        // Modify the native world, then restore it cleanly.
+        std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-after").unwrap();
+        std::fs::write(native_store.join("r.0.0.sr"), b"region-v2").unwrap();
+        let moved = restore_at(&dir, &config, &native_zip, t).unwrap().unwrap();
+        assert_eq!(
+            std::fs::read(world.join(world_storage::NATIVE_LEVEL)).unwrap(),
+            b"native-before"
+        );
+        assert_eq!(
+            std::fs::read(native_store.join("r.0.0.sr")).unwrap(),
+            b"region-v1"
+        );
+        assert!(!world.join("level.dat").exists());
+        assert_eq!(
+            std::fs::read(moved.join(world_storage::NATIVE_LEVEL)).unwrap(),
+            b"native-after"
+        );
+
+        // Full-world restore can also replace an Anvil world with a native backup.
+        std::fs::remove_dir_all(&world).unwrap();
+        std::fs::create_dir_all(world.join("region")).unwrap();
+        std::fs::write(world.join("level.dat"), b"anvil-world").unwrap();
+        let moved2 = restore_at(
+            &dir,
+            &config,
+            &native_zip,
+            t + std::time::Duration::from_secs(1),
+        )
+        .unwrap()
+        .unwrap();
+        assert!(world_storage::is_native(&world));
+        assert!(!world.join("level.dat").exists());
+        assert_eq!(
+            std::fs::read(moved2.join("level.dat")).unwrap(),
+            b"anvil-world"
+        );
+        assert!(!dir.join(".horizon/restore").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_dimension_supports_native_and_rejects_mismatched_or_corrupt_backups() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-server-dim-native-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config::default();
+        let world = dir.join("world");
+        let ow = world.join("dimensions/minecraft/overworld/chunks.horizon/r.0.0.sr");
+        let nether = world.join("dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr");
+        for (file, bytes) in [(&ow, "ow-before"), (&nether, "nether-before")] {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, bytes).unwrap();
+        }
+        std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-level").unwrap();
+
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_100);
+        let native_zip = file_name(t, Some("native-dim")).unwrap();
+        create(&dir, &config, &native_zip).unwrap();
+
+        std::fs::write(&ow, "ow-after").unwrap();
+        std::fs::write(&nether, "nether-after").unwrap();
+        let moved = restore_dimension(&dir, &config, &native_zip, "the_nether")
+            .unwrap()
+            .unwrap();
+        assert_eq!(std::fs::read(&nether).unwrap(), b"nether-before");
+        assert_eq!(std::fs::read(&ow).unwrap(), b"ow-after");
+        assert_eq!(
+            std::fs::read(moved.join("chunks.horizon/r.0.0.sr")).unwrap(),
+            b"nether-after"
+        );
+
+        // Anvil backup cannot restore one dimension into a native world.
+        let anvil_zip = file_name(t, Some("anvil-only")).unwrap();
+        write_zip(
+            &dir.join(DIR).join(&anvil_zip),
+            &[
+                ("world/level.dat", b"anvil"),
+                (
+                    "world/dimensions/minecraft/the_nether/region/r.0.0.mca",
+                    b"mca",
+                ),
+            ],
+        );
+        let err = restore_dimension(&dir, &config, &anvil_zip, "the_nether").unwrap_err();
+        assert!(err.contains("across chunk formats"), "{err}");
+
+        // Ambiguous backup (both level.dat and level.horizon.dat) is refused for both restores.
+        let mixed_zip = file_name(t, Some("mixed")).unwrap();
+        write_zip(
+            &dir.join(DIR).join(&mixed_zip),
+            &[
+                ("world/level.dat", b"anvil"),
+                (&format!("world/{}", world_storage::NATIVE_LEVEL), b"native"),
+                (
+                    "world/dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr",
+                    b"sr",
+                ),
+            ],
+        );
+        assert!(restore_at(&dir, &config, &mixed_zip, t).is_err());
+        assert!(restore_dimension(&dir, &config, &mixed_zip, "the_nether").is_err());
+
+        // Backup holding a conversion journal is refused for both restores.
+        let journal_zip = file_name(t, Some("journal")).unwrap();
+        write_zip(
+            &dir.join(DIR).join(&journal_zip),
+            &[
+                (&format!("world/{}", world_storage::NATIVE_LEVEL), b"native"),
+                (
+                    &format!("world/{}", world_storage::CONVERT_JOURNAL),
+                    b"native\n",
+                ),
+                (
+                    "world/dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr",
+                    b"sr",
+                ),
+            ],
+        );
+        assert!(restore_at(&dir, &config, &journal_zip, t).is_err());
+        assert!(restore_dimension(&dir, &config, &journal_zip, "the_nether").is_err());
+        assert!(!dir.join(".horizon/restore").exists());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn restore_refuses_an_open_world_under_session_lock() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-restore-lock-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        let config = Config::default();
+        let world = dir.join("world");
+        let nether = world.join("dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr");
+        std::fs::create_dir_all(nether.parent().unwrap()).unwrap();
+        std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"before").unwrap();
+        std::fs::write(&nether, b"nether-before").unwrap();
+
+        let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_200);
+        let name = file_name(t, Some("locked")).unwrap();
+        create(&dir, &config, &name).unwrap();
+
+        let session = SessionLock::acquire(&world).unwrap();
+        let err_full = restore_at(&dir, &config, &name, t).unwrap_err();
+        assert!(err_full.contains("already open"), "{err_full}");
+        let err_dim = restore_dimension(&dir, &config, &name, "the_nether").unwrap_err();
+        assert!(err_dim.contains("already open"), "{err_dim}");
+        assert!(!dir.join(".horizon/restore").exists());
+        drop(session);
+
+        // Once the lock is released, restore succeeds.
+        assert!(restore_at(&dir, &config, &name, t).unwrap().is_some());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
