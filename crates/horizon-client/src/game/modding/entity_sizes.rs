@@ -77,6 +77,7 @@ pub(in crate::game) fn projectile_vanilla_dims(kind: &ProjectileKind) -> [f32; 3
     match kind {
         ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. } => [0.5, 0.5, 0.13],
         ProjectileKind::Snowball
+        | ProjectileKind::IceBall
         | ProjectileKind::Egg
         | ProjectileKind::EnderPearl
         | ProjectileKind::LlamaSpit
@@ -1018,10 +1019,8 @@ mod tests {
                 spawn: play::SpawnInfo {
                     dimension_type: 0,
                     dimension: "minecraft:overworld".into(),
-                    seed: 1,
                     game_type: 0,
                     previous_game_type: None,
-                    debug: false,
                     flat: false,
                     last_death: None,
                     portal_cooldown: 0,

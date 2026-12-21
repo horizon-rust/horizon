@@ -1792,6 +1792,7 @@ pub(crate) fn connect_menu_test(
                     properties: vec![],
                 },
                 session: 1,
+                options: 0,
             })
             .encode(),
         )
@@ -1865,10 +1866,8 @@ fn dimension_transition_screen_is_selected_at_entry_drawn_and_dropped() {
                 let mut spawn = horizon_protocol::packets::play::SpawnInfo {
                     dimension_type: 0,
                     dimension: "transition_test:a".into(),
-                    seed: 0,
                     game_type: 0,
                     previous_game_type: None,
-                    debug: false,
                     flat: true,
                     last_death: None,
                     portal_cooldown: 0,
@@ -1910,10 +1909,8 @@ pub(crate) fn spawn_menu_test(
     let spawn = SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: 0,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: true,
         last_death: None,
         portal_cooldown: 0,
@@ -2846,10 +2843,8 @@ fn client_handles_reach_a_custom_level() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "test:pocket".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3006,10 +3001,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: Some(play::GlobalPos {
                 dimension: "minecraft:the_nether".into(),
@@ -3245,10 +3238,8 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
         let mut spawn = play::SpawnInfo {
             dimension_type: 1,
             dimension: "minecraft:the_end".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3461,10 +3452,8 @@ fn client_camera_entity_returns_to_player_after_removal() {
         let mut spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 3,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3606,10 +3595,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
             &SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 0,
                 game_type: 3,
                 previous_game_type: None,
-                debug: false,
                 flat: true,
                 last_death: None,
                 portal_cooldown: 0,
@@ -3792,10 +3779,8 @@ fn add_entity_spawns_a_known_but_unlisted_player() {
             &SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 0,
                 game_type: 3,
                 previous_game_type: None,
-                debug: false,
                 flat: true,
                 last_death: None,
                 portal_cooldown: 0,
@@ -3875,10 +3860,8 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4026,10 +4009,8 @@ fn client_epochs_follow_level_replacement_and_logout() {
         let mut spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4129,10 +4110,8 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4449,6 +4428,7 @@ fn tracking_emitters_follow_the_packet_target() {
         path: play::PositionPath::Linear(moved),
         yaw: 0.0,
         pitch: 0.0,
+        head_yaw: 0.0,
         on_ground: true,
     }))
     .unwrap();
@@ -4961,6 +4941,7 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         path: play::PositionPath::Linear([12.0, 67.0, -4.0]),
         yaw: 45.0,
         pitch: 0.0,
+        head_yaw: 45.0,
         on_ground: true,
     }))
     .unwrap();
@@ -5216,10 +5197,8 @@ fn a_standalone_replay_resolves_the_recorded_world_clock() {
     let spawn = play::SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: 1,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: false,
         last_death: None,
         portal_cooldown: 0,
@@ -5692,10 +5671,8 @@ fn look_at_turns_to_a_boats_live_anchor_and_snaps_the_old_look() {
             spawn: play::SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 1,
                 game_type: 0,
                 previous_game_type: None,
-                debug: false,
                 flat: false,
                 last_death: None,
                 portal_cooldown: 0,
@@ -6982,10 +6959,8 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             spawn: play::SpawnInfo {
                 dimension_type: 1,
                 dimension: "minecraft:the_nether".into(),
-                seed: 123,
                 game_type: 0,
                 previous_game_type: None,
-                debug: false,
                 flat: false,
                 last_death: None,
                 portal_cooldown: 0,
@@ -7558,10 +7533,8 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         let spawn = play::SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,

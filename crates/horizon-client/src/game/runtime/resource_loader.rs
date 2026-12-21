@@ -124,7 +124,7 @@ impl GameCpuResources {
                 };
                 if !server {
                     let modifiers =
-                        horizon_client::polytone_creative_tabs::TabModifier::read_all(root);
+                        horizon_client::pack_hooks::formats().creative_tab_modifiers(root);
                     creative.set_pack_modifiers(modifiers);
                 }
                 Ok::<_, String>(creative)

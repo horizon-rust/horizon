@@ -246,6 +246,7 @@ pub const FLUIDS: CapabilityKey<dyn ResourceHandler<FluidResource>> = Capability
             .and_then(|backend| backend.fluid_tank_count(at))
             .map(|_| Box::new(GameFluids(at)) as Box<dyn ResourceHandler<FluidResource>>)
     }),
+    fallback: None,
     handler: PhantomData,
 };
 
@@ -321,6 +322,7 @@ pub const ITEM_FLUIDS: ItemCapabilityKey<dyn ResourceHandler<FluidResource>> = I
             empty,
         }) as Box<dyn ResourceHandler<FluidResource>>)
     }),
+    fallback: None,
     handler: PhantomData,
 };
 

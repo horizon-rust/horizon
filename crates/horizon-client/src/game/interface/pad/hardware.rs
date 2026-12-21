@@ -15,6 +15,7 @@ use std::time::{Duration, Instant};
 
 mod face_buttons;
 mod hid_layout;
+mod joycon_pair;
 mod sdl_row;
 mod trigger_effects;
 mod triggers;
@@ -489,8 +490,12 @@ impl Pads {
             use gilrs::EventType as E;
             // The furthest each stick of the active pad leant between the events, which a read
             // after them all misses (`Pads::peaks`).
-            if matches!(event, E::AxisChanged(..)) && self.devices.active == Some(id) {
-                keep_peaks(&mut self.peaks, sticks_of(&gilrs.gamepad(id)));
+            if matches!(event, E::AxisChanged(..))
+                && let Some(cur) = self.devices.active
+                && joycon_pair::same_pair(cur, id, gilrs)
+            {
+                let state = state_for_id(gilrs, cur);
+                keep_peaks(&mut self.peaks, [state.left, state.right]);
             }
             match event {
                 E::Connected => {
@@ -516,13 +521,20 @@ impl Pads {
                     self.devices.known.retain(|known| *known != id);
                     self.played.gone(id);
                     self.devices.heard.retain(|heard| *heard != id);
+                    let was_active_pair = self
+                        .devices
+                        .active
+                        .is_some_and(|cur| joycon_pair::same_pair(cur, id, gilrs));
                     self.connections.push(Connection::Disconnected {
-                        active: self.devices.active == Some(id),
+                        active: was_active_pair,
                     });
-                    if self.devices.active == Some(id) {
+                    if was_active_pair {
                         self.devices.active = None;
                         // It may be back under its id before this read ends.
                         self.seen = gamepad::Seen::broken();
+                        self.menu.armed = None;
+                        self.radial.cancel();
+                        self.menu.stop_craft();
                     }
                     if let Some(output) = &self.devices.output {
                         output.scan();
@@ -536,18 +548,27 @@ impl Pads {
                 _ => {}
             }
             if touched(&event, &gilrs.gamepad(id)) {
-                self.devices.active = Some(id);
+                let same_logical = self
+                    .devices
+                    .active
+                    .is_some_and(|cur| joycon_pair::same_pair(cur, id, gilrs));
+                if !same_logical {
+                    self.devices.active = Some(id);
+                }
                 log_first_input(&mut self.devices.heard, id, &gilrs.gamepad(id));
             }
-            if self.devices.active != Some(id) {
+            let Some(cur) = self.devices.active else {
+                continue;
+            };
+            if !joycon_pair::same_pair(cur, id, gilrs) {
                 continue;
             }
-            if active != Some(id) {
+            if active != Some(cur) {
                 // It took over from another pad.
                 self.seen = gamepad::Seen::broken();
             }
             if moves(&event) {
-                self.seen.see(&state_of(&gilrs.gamepad(id)));
+                self.seen.see(&state_for_id(gilrs, cur));
             }
         }
         // A pad gilrs lists but never feeds events to is read through the registered
@@ -643,7 +664,9 @@ impl Pads {
             .active
             .and_then(|id| xbox_target(gilrs, id))
             .unwrap_or(xbox::Target::ANY);
-        state_of(&pad)
+        self.devices
+            .active
+            .map_or_else(PadState::default, |id| state_for_id(gilrs, id))
     }
 }
 
@@ -736,6 +759,21 @@ fn device_of(pad: &gilrs::Gamepad) -> Device {
         vendor: pad.vendor_id(),
         product: pad.product_id(),
     }
+}
+
+/// The state for `id`, merging both halves when `id` is part of a split Joy-Con pair.
+fn state_for_id(gilrs: &gilrs::Gilrs, id: PadId) -> PadState {
+    if let Some((left_id, right_id)) = joycon_pair::pair_ids(id, gilrs) {
+        let left = gilrs.gamepad(left_id);
+        let right = gilrs.gamepad(right_id);
+        return joycon_pair::merge(
+            &state_of(&left),
+            &state_of(&right),
+            sdl_row::uses_sideways_joycon_row(&left),
+            sdl_row::uses_sideways_joycon_row(&right),
+        );
+    }
+    state_of(&gilrs.gamepad(id))
 }
 
 /// A pad's buttons, sticks and triggers now.
@@ -1069,8 +1107,8 @@ impl PadRouter {
     pub(in crate::game) fn state(&self, id: PadId) -> PadState {
         self.gilrs
             .as_ref()
-            .and_then(|g| g.connected_gamepad(id))
-            .map_or_else(PadState::default, |pad| state_of(&pad))
+            .filter(|g| g.connected_gamepad(id).is_some())
+            .map_or_else(PadState::default, |g| state_for_id(g, id))
     }
 
     /// Its glyphs (Xbox, PlayStation, Nintendo), as `read` finds them for the active pad.

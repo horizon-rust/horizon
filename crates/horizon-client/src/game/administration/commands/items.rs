@@ -1138,6 +1138,34 @@ impl Game<'_> {
                 &[&"Item cannot be both damageable and stackable"],
             ));
         }
+        // validateStrict: a broken stack (its clamped damage reaching the
+        // effective maximum) is malformed. `isDamageableItem` also needs the
+        // damage and max_damage components and no unbreakable.
+        let max_damage = horizon_world::datafix::dynamic::as_int(
+            components.get(&"minecraft:max_damage".to_owned()),
+            0,
+        );
+        let unbreakable = components
+            .get(&"minecraft:unbreakable".to_owned())
+            .is_some()
+            || stack
+                .data()
+                .is_some_and(|data| data.other("minecraft:unbreakable").is_some());
+        if max_damage > 0
+            && !unbreakable
+            && components.get(&"minecraft:damage".to_owned()).is_some()
+        {
+            let clamped = stack.damage.min(max_damage as u32);
+            if clamped >= max_damage as u32 {
+                return Err(err(
+                    "arguments.item.malformed",
+                    &[&format!(
+                        "Item stack damage {clamped} was equal to or greater than maximum: {max_damage}"
+                    )],
+                ));
+            }
+        }
+
         // ItemStack.validateComponents' contained-stack rules, after the
         // damageable rule: an over-size child in the container, the bundle
         // contents (or an overflowing bundle weight), or the charged
@@ -1602,14 +1630,16 @@ impl Game<'_> {
                     );
                     continue;
                 }
-                if !self.select_slot(candidate, &mut selected, true) {
+                // 26.4 `modifyItems`: a TrackingSlotSelector over the slot
+                // source's collection visits empty slots too, and
+                // CountingModifier counts every successful set.
+                if !self.select_slot(candidate, &mut selected, false) {
                     continue;
                 }
                 let slot = &candidate.slot;
-                // SlotSelector.NON_EMPTY_SLOTS
-                let Some(current) = self.slot_get(slot) else {
-                    continue;
-                };
+                let current = self
+                    .slot_get(slot)
+                    .unwrap_or_else(|| ItemStack::new("minecraft:air", 0));
                 let new = self.apply_item_modifier(
                     modifier,
                     Some(current.clone()),
