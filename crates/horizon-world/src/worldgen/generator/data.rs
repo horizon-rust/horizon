@@ -445,6 +445,29 @@ impl GeneratorData {
         source_json: &str,
         source: &ResolvedBiomeSource,
     ) -> Result<Option<Arc<super::super::generator_decoration::Decoration>>, GeneratorError> {
+        {
+            use std::hash::{Hash, Hasher};
+            let mut hasher = std::collections::hash_map::DefaultHasher::new();
+            source_json.hash(&mut hasher);
+            log::info!(
+                "Horizon: decoration for biome source {:08x} ({} bytes): {}",
+                hasher.finish() as u32,
+                source_json.len(),
+                if matches!(source, ResolvedBiomeSource::Mapped(..)) {
+                    "mapped, built for this world only"
+                } else if self
+                    .decorations
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .iter()
+                    .any(|(k, slot)| k == source_json && slot.get().is_some())
+                {
+                    "shared, already built"
+                } else {
+                    "shared, built now (or by another thread)"
+                }
+            );
+        }
         // A configured mapper declares its possible additions when the level opens.
         if matches!(source, ResolvedBiomeSource::Mapped(..)) {
             return super::super::generator_decoration::Decoration::new(self, source)

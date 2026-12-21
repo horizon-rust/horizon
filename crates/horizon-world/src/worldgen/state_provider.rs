@@ -133,13 +133,13 @@ impl<'r> StateProviderBindings<'r> {
     }
     fn rotations(&self) -> Result<Rotations, DecodeError> {
         self.rotations
-            .get_or_init(|| rotation_table(self.registry))
+            .get_or_init(|| shared_rotation_table(self.registry))
             .clone()
             .map_err(DecodeError::Registry)
     }
     pub(crate) fn properties(&self) -> Result<Arc<StateProperties>, DecodeError> {
         self.properties
-            .get_or_init(|| StateProperties::build(self.registry, &self.integers).map(Arc::new))
+            .get_or_init(|| shared_state_properties(self.registry, &self.integers))
             .clone()
             .map_err(DecodeError::Registry)
     }
@@ -545,6 +545,61 @@ impl BlockStateProvider {
 /// tags fit well within it): content mods' blocks join the shared tags
 /// (`mineable/pickaxe` takes every stone block of a pack).
 pub(crate) const MAX_TAG_BLOCKS: usize = 1 << 20;
+
+/// A registry's identity for the tables built from all of its states (over a million on a modded
+/// registry): where it lives, its size and a sample of its states. The world's preload and the
+/// world's generator build their bindings over the same registry, and each used to build these
+/// tables itself, a few seconds each on a handheld. A registry that is dropped and another made at
+/// its address would need the same size and the same sampled states to be taken for it.
+fn registry_identity(registry: &BlockRegistry) -> (usize, usize, u64) {
+    use std::hash::{Hash, Hasher};
+    let len = registry.len();
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    let step = (len / 251).max(1);
+    for index in (0..len).step_by(step) {
+        if let Some(state) = registry.state(BlockStateId(index as u32)) {
+            state.name.hash(&mut hasher);
+            state.properties.hash(&mut hasher);
+        }
+    }
+    (std::ptr::from_ref(registry) as usize, len, hasher.finish())
+}
+
+type SharedSlot<T> = Arc<OnceLock<Result<T, String>>>;
+type SharedTables<K, T> = std::sync::Mutex<Vec<(K, SharedSlot<T>)>>;
+
+/// The slot of `key` in `tables` (the last few kept): the first caller fills it, a caller that
+/// arrives meanwhile waits for that build.
+fn shared_slot<K: PartialEq, T>(tables: &SharedTables<K, T>, key: K) -> SharedSlot<T> {
+    let mut tables = tables.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, slot)) = tables.iter().find(|(k, _)| *k == key) {
+        return slot.clone();
+    }
+    if tables.len() >= 4 {
+        tables.remove(0);
+    }
+    let slot: SharedSlot<T> = Arc::new(OnceLock::new());
+    tables.push((key, slot.clone()));
+    slot
+}
+
+fn shared_rotation_table(registry: &BlockRegistry) -> Result<Rotations, String> {
+    static TABLES: SharedTables<(usize, usize, u64), Rotations> = std::sync::Mutex::new(Vec::new());
+    shared_slot(&TABLES, registry_identity(registry))
+        .get_or_init(|| rotation_table(registry))
+        .clone()
+}
+
+fn shared_state_properties(
+    registry: &BlockRegistry,
+    integers: &BTreeSet<(String, String)>,
+) -> Result<Arc<StateProperties>, String> {
+    type Key = ((usize, usize, u64), BTreeSet<(String, String)>);
+    static TABLES: SharedTables<Key, Arc<StateProperties>> = std::sync::Mutex::new(Vec::new());
+    shared_slot(&TABLES, (registry_identity(registry), integers.clone()))
+        .get_or_init(|| StateProperties::build(registry, integers).map(Arc::new))
+        .clone()
+}
 
 /// Bind the pinned registry's full-axis/full-facing/horizontal-facing property
 /// families. A five-way facing or two-axis property is a different property and
