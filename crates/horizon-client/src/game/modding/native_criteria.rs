@@ -52,8 +52,16 @@ impl CriterionContext for NativeCriterion<'_> {
         if id.path().is_empty() {
             return false;
         }
+        let predicate = &self.conditions[key];
+        // A list holds ids and tags only; `id_matches` would pass a null in it.
+        if predicate
+            .as_array()
+            .is_some_and(|list| list.iter().any(|x| !x.is_string()))
+        {
+            return false;
+        }
         adv::id_matches(
-            &self.conditions[key],
+            predicate,
             "entity_type",
             &id.to_string(),
             self.world,
@@ -416,6 +424,8 @@ mod tests {
             "custom_tag": "#c:bosses",
             "list": ["minecraft:cow", "#c:bosses"],
             "empty_list": [],
+            "null_list": [null],
+            "empty_namespace": ":zombie",
             "bad_shape": {"type": "minecraft:zombie"},
             "player": [{
                 "condition": "minecraft:entity_properties",
@@ -448,6 +458,8 @@ mod tests {
         assert!(context.entity_type("list", "mymod:iron_titan"));
         assert!(!context.entity_type("list", "minecraft:pig"));
         assert!(!context.entity_type("empty_list", "minecraft:cow"));
+        assert!(!context.entity_type("null_list", "minecraft:cow"));
+        assert!(context.entity_type("empty_namespace", "minecraft:zombie"));
 
         // Missing key and absent conditions pass; invalid ids and non-predicate shapes fail.
         assert!(context.entity_type("missing", "minecraft:pig"));
