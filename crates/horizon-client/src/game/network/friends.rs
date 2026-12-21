@@ -223,7 +223,7 @@ impl Game<'_> {
                 announce = false;
                 sharing.notice = Some(lang::get_or(
                     "horizon.friends.atyha_failed",
-                    "Couldn't start Atyha sharing. Stop sharing to try again or use standard sharing.",
+                    "Couldn't start P2P sharing. Stop sharing to try again or use standard sharing.",
                 ));
                 continue;
             };
@@ -366,10 +366,10 @@ impl Game<'_> {
                 } else if s.code.is_some() {
                     lang::get_or(
                         "horizon.friends.atyha_ready",
-                        "Atyha sharing is ready. Keep this invite private.",
+                        "P2P sharing is ready. Keep this invite private.",
                     )
                 } else {
-                    lang::get_or("horizon.friends.atyha_pending", "Starting Atyha sharing…")
+                    lang::get_or("horizon.friends.atyha_pending", "Starting P2P sharing…")
                 },
                 reachable: false,
                 guests,

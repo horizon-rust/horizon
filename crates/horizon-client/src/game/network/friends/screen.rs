@@ -187,7 +187,7 @@ fn layout(
                 x: cx + 4.0,
                 y: y + 8.0,
                 w: 150.0,
-                label: tr("horizon.friends.start_atyha", "Share via Atyha"),
+                label: tr("horizon.friends.start_atyha", "Share via P2P"),
                 action: Action::ShareAtyha,
                 active: view.shown,
             });
