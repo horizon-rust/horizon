@@ -573,15 +573,20 @@ fn unreadable_mod_tickets_file_is_kept_aside_before_save() {
     let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
     let path = save.mod_tickets_path();
     fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let existing = path.with_extension("dat.corrupt");
+    fs::write(&existing, b"older corrupt").unwrap();
     fs::write(&path, b"not valid nbt").unwrap();
 
     save.save_mod_tickets(&ModTickets::default(), |_| Some("test:active"))
         .unwrap();
 
+    assert_eq!(fs::read(&existing).unwrap(), b"older corrupt");
     assert_eq!(
-        fs::read(path.with_extension("dat.corrupt")).unwrap(),
+        fs::read(path.with_extension("dat.corrupt.1")).unwrap(),
         b"not valid nbt"
     );
+    assert!(path.exists());
+    assert!(try_read_dat(&path).is_ok());
     assert!(save.load_mod_tickets(|_| Some(0)).is_empty());
 }
 

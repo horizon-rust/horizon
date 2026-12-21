@@ -4267,13 +4267,51 @@ impl SaveDir {
             return Ok(());
         }
         if let Err(DatIssue::Unreadable(why)) = try_read_dat(&path) {
-            let aside = path.with_extension("dat.corrupt");
+            let mut reserved = None;
+            for n in 0u32.. {
+                let candidate = if n == 0 {
+                    path.with_extension("dat.corrupt")
+                } else {
+                    path.with_extension(format!("dat.corrupt.{n}"))
+                };
+                match fs::OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&candidate)
+                {
+                    Ok(out) => {
+                        reserved = Some((candidate, out));
+                        break;
+                    }
+                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                    Err(e) => {
+                        return Err(std::io::Error::new(
+                            e.kind(),
+                            format!(
+                                "{}: {why}; could not create {}: {e}",
+                                path.display(),
+                                candidate.display()
+                            ),
+                        ));
+                    }
+                }
+            }
+            let Some((aside, mut out)) = reserved else {
+                return Err(std::io::Error::other(format!(
+                    "{}: {why}; could not reserve a recovery file",
+                    path.display()
+                )));
+            };
+            let mut src = fs::File::open(&path)?;
+            std::io::copy(&mut src, &mut out)?;
+            out.sync_all()?;
+            drop(out);
+            drop(src);
             log::warn!(
                 "{}: {why}; the file is kept as {} before the tickets are saved",
                 path.display(),
                 aside.display()
             );
-            fs::rename(&path, &aside)?;
         }
         write_dat(
             &path,
