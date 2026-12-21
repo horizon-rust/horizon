@@ -13658,5 +13658,4 @@ mod device_recovery_tests {
         assert_eq!(calls, vec![GraphicsApi::Dx12, GraphicsApi::Dx12]);
         assert_eq!(sleeps, vec![Duration::from_millis(10)]);
     }
-
 }
