@@ -567,6 +567,25 @@ fn absent_controller_tickets_survive_reopen_and_save() {
 }
 
 #[test]
+fn unreadable_mod_tickets_file_is_kept_aside_before_save() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let path = save.mod_tickets_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"not valid nbt").unwrap();
+
+    save.save_mod_tickets(&ModTickets::default(), |_| Some("test:active"))
+        .unwrap();
+
+    assert_eq!(
+        fs::read(path.with_extension("dat.corrupt")).unwrap(),
+        b"not valid nbt"
+    );
+    assert!(save.load_mod_tickets(|_| Some(0)).is_empty());
+}
+
+#[test]
 fn saved_preset_editor_stems_supply_shapes_and_facts_below_pack_stems() {
     use super::*;
     use horizon_world::worldgen::overrides::{DIMENSIONS, WorldgenOverrides};

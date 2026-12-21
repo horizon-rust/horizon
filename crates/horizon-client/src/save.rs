@@ -4266,6 +4266,15 @@ impl SaveDir {
         if list.is_empty() && !path.exists() {
             return Ok(());
         }
+        if let Err(DatIssue::Unreadable(why)) = try_read_dat(&path) {
+            let aside = path.with_extension("dat.corrupt");
+            log::warn!(
+                "{}: {why}; the file is kept as {} before the tickets are saved",
+                path.display(),
+                aside.display()
+            );
+            fs::rename(&path, &aside)?;
+        }
         write_dat(
             &path,
             Tag::compound([
