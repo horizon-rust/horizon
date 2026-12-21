@@ -2133,10 +2133,14 @@ impl Game<'_> {
     /// `PrepareSpawnTask.Ready.keepAlive` at the final placement. A held proxy login gets
     /// its ticket only when the transfer commits, at the position it imported.
     pub(in crate::game) fn keep_player_spawn_loaded(&mut self, conn: u32) {
+        let rule = self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::SPECTATORS_GENERATE_CHUNKS);
         let Some(g) = self.lan.as_ref().and_then(|host| host.hub.guest(conn)) else {
             return;
         };
-        if !g.placed {
+        if !g.placed || !super::game_mode::loads_chunks(rule, g.spectator()) {
             return;
         }
         let dim = Dim::from_name(g.dimension);
