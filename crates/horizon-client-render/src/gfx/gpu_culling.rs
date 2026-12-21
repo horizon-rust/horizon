@@ -4285,7 +4285,11 @@ struct Quad {
         for src in [
             with_subgroups(include_str!("gpu_culling.wgsl"), false),
             with_subgroups(
-                &[include_str!("gpu_culling.wgsl"), include_str!("gpu_occlusion.wgsl")].concat(),
+                &[
+                    include_str!("gpu_culling.wgsl"),
+                    include_str!("gpu_occlusion.wgsl"),
+                ]
+                .concat(),
                 false,
             ),
         ] {
@@ -4305,7 +4309,11 @@ struct Quad {
         for src in [
             with_subgroups(include_str!("gpu_culling.wgsl"), true),
             with_subgroups(
-                &[include_str!("gpu_culling.wgsl"), include_str!("gpu_occlusion.wgsl")].concat(),
+                &[
+                    include_str!("gpu_culling.wgsl"),
+                    include_str!("gpu_occlusion.wgsl"),
+                ]
+                .concat(),
                 true,
             ),
         ] {

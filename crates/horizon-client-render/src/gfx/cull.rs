@@ -3281,7 +3281,14 @@ struct Rect {
             }
             cull.bind_depth(&device, &depth);
             let mut encoder = device.create_command_encoder(&Default::default());
-            cull.upload(&device, &mut uploads, &mut encoder, &phase2, &origins, &globals);
+            cull.upload(
+                &device,
+                &mut uploads,
+                &mut encoder,
+                &phase2,
+                &origins,
+                &globals,
+            );
             cull.test_pass(&mut encoder, None);
             uploads.finish(&encoder);
             queue.submit([encoder.finish()]);
