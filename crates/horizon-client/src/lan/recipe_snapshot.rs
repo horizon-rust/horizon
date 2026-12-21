@@ -7,11 +7,13 @@
 //! The sources stay authoritative: a missing, stale or corrupt snapshot, a
 //! failed write, or inputs that can't be fingerprinted all use the normal
 //! build. The key covers everything the build reads:
-//! - the build itself (the executable's path, length and modification time);
-//! - the installed mods with their versions. A code mod (native or wasm) runs
-//!   its own code during the load (registered serializers, load conditions),
-//!   which a version string doesn't pin, so with one installed the snapshot is
-//!   never read or written;
+//! - the build itself (the engine image's path, length and modification time);
+//! - the installed mods with their versions. A code mod runs its own code
+//!   during the load (registered serializers, load conditions), which a
+//!   version string doesn't pin. Each installed code mod therefore also adds
+//!   the SHA-256 its native library was verified against (`code_identity`):
+//!   the same hashes are the same code. A code mod with no such hash (a wasm
+//!   mod) keeps the snapshot from being read or written;
 //! - the load's conditions (enabled packages, feature flags) and the world's
 //!   data packs' files (`PackOverlay`);
 //! - the resource root: the contents of its top-level files up to 256 KB and of
@@ -33,8 +35,54 @@ use std::{
 };
 
 const MAGIC: &[u8; 8] = b"HZNETRC\0";
-const VERSION: u32 = 1;
-const FILE_NAME: &str = "network-recipes-v1.bin";
+const VERSION: u32 = 2;
+/// A snapshot is one file per key (`network-recipes-v2-<8 bytes of the key>.bin`): a start asks for
+/// the copy with no packs (the server's data, read beside the world's preparation) and for the
+/// world's own, which differ, and each must find its file again at the next start.
+const FILE_PREFIX: &str = "network-recipes-v2-";
+/// Snapshots kept besides the one just written.
+const KEPT: usize = 4;
+
+fn file_name(key: &[u8; 32]) -> String {
+    let mut name = String::from(FILE_PREFIX);
+    for byte in &key[..8] {
+        name += &format!("{byte:02x}");
+    }
+    name + ".bin"
+}
+
+/// Whether `dir` holds any snapshot (the first start of a build holds none).
+fn has_snapshot(dir: &Path) -> bool {
+    fs::read_dir(dir).is_ok_and(|entries| {
+        entries.flatten().any(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(FILE_PREFIX) && name.ends_with(".bin")
+        })
+    })
+}
+
+/// Remove the snapshots beyond the newest [`KEPT`] and the leftovers of an old format.
+fn prune(dir: &Path) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut snapshots = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == "network-recipes-v1.bin" {
+            let _ = fs::remove_file(entry.path());
+        } else if name.starts_with(FILE_PREFIX) && name.ends_with(".bin") {
+            let modified = entry.metadata().and_then(|m| m.modified()).ok();
+            snapshots.push((modified, entry.path()));
+        }
+    }
+    snapshots.sort_by(|a, b| b.0.cmp(&a.0));
+    for (_, path) in snapshots.into_iter().skip(KEPT) {
+        let _ = fs::remove_file(path);
+    }
+}
 const HEADER: usize = 8 + 4 + 32 + 32;
 /// A top-level file up to this size is keyed by its contents, a bigger one
 /// (the block facts and behaviours, the models, the packed data) by its
@@ -179,7 +227,7 @@ fn network_recipes_built(
             key(resources, overlay, defaults, sources, damage)
         })
     };
-    let (built, key) = if dir.join(FILE_NAME).is_file() {
+    let (built, key) = if has_snapshot(&dir) {
         let key = key_of(&damage);
         if let Some(key) = &key
             && let Some(found) = startup::time("sync.network_recipes.snapshot", || load(&dir, key))
@@ -248,17 +296,24 @@ fn key_with(
     if overlay.conditions.has_registered() {
         return None;
     }
-    if !in_memory && !mod_api::__private::mods().is_empty() {
-        return None;
-    }
     let mods = mod_api::__private::loaded_mods();
-    if !in_memory
-        && mods
+    // A copy that leaves the process is only as good as the code that answered for it: every
+    // installed code mod must have a verified library, whose hash joins the key.
+    let code = if in_memory {
+        None
+    } else {
+        let mut ids: Vec<String> = mods
             .iter()
-            .any(|package| package.kind() == mod_api::PackageKind::Code)
-    {
-        return None;
-    }
+            .filter(|package| package.kind() == mod_api::PackageKind::Code)
+            .map(|package| package.id().to_owned())
+            .collect();
+        ids.extend(mod_api::__private::installed_code_ids().map(str::to_owned));
+        if ids.is_empty() {
+            None
+        } else {
+            Some(crate::code_identity::digest_of(ids.iter().map(String::as_str))?)
+        }
+    };
     let mut h = Hashing(Sha256::new());
     let mut marks = String::new();
     let mut mark = |h: &Hashing, part: &str| {
@@ -269,9 +324,13 @@ fn key_with(
     };
     h.str("horizon network recipes 1");
     h.str(env!("CARGO_PKG_VERSION"));
-    let exe = std::env::current_exe().ok()?;
+    let exe = crate::mod_content::engine_image().ok()?;
     h.str(&exe.to_string_lossy());
     h.stamp(&fs::metadata(&exe).ok()?);
+    if let Some(code) = code {
+        h.str("code");
+        h.0.update(code);
+    }
     for package in mods.iter() {
         h.str(package.id());
         h.str(package.version());
@@ -475,7 +534,7 @@ fn decode(body: &[u8]) -> Option<NetworkRecipes> {
 }
 
 fn load(dir: &Path, key: &[u8; 32]) -> Option<NetworkRecipes> {
-    let path = dir.join(FILE_NAME);
+    let path = dir.join(file_name(key));
     if fs::metadata(&path).ok()?.len() > MAX_FILE_BYTES {
         return None;
     }
@@ -498,10 +557,11 @@ fn load(dir: &Path, key: &[u8; 32]) -> Option<NetworkRecipes> {
 fn write(dir: &Path, key: &[u8; 32], body: &[u8]) -> io::Result<()> {
     fs::create_dir_all(dir)?;
     let tmp = dir.join(format!(
-        "{FILE_NAME}.tmp-{}-{:?}",
+        "{FILE_PREFIX}tmp-{}-{:?}",
         std::process::id(),
         std::thread::current().id()
     ));
+    let target = dir.join(file_name(key));
     let result = (|| {
         let mut file = fs::File::create(&tmp)?;
         file.write_all(MAGIC)?;
@@ -510,10 +570,12 @@ fn write(dir: &Path, key: &[u8; 32], body: &[u8]) -> io::Result<()> {
         file.write_all(&Sha256::digest(body))?;
         file.write_all(body)?;
         file.sync_all()?;
-        fs::rename(&tmp, dir.join(FILE_NAME))
+        fs::rename(&tmp, &target)
     })();
     if result.is_err() {
         let _ = fs::remove_file(&tmp);
+    } else {
+        prune(dir);
     }
     result
 }
@@ -549,10 +611,7 @@ mod tests {
         TEST_DIR.with_borrow_mut(|dir| *dir = Some(cache.clone()));
         let load = || SyncData::load(&root, none, &defaults, &sources).unwrap();
         let fresh = load();
-        assert!(
-            cache.join(FILE_NAME).exists(),
-            "the fresh build stored a snapshot"
-        );
+        assert!(has_snapshot(&cache), "the fresh build stored a snapshot");
         assert_eq!(TEST_HITS.get(), 0);
         let from_snapshot = load();
         assert_eq!(TEST_HITS.get(), 1, "the second load read the snapshot");
@@ -612,5 +671,37 @@ mod tests {
         assert_eq!(fresh.recipes, again.recipes);
         TEST_MEMO.set(false);
         *MEMO.lock().unwrap() = None;
+    }
+
+    /// Each key has its own file, so the copies of different inputs (no packs, the world's
+    /// packs) don't replace each other, and only the newest [`KEPT`] files stay.
+    #[test]
+    fn each_key_has_its_own_file_and_the_oldest_are_pruned() {
+        let dir = std::env::temp_dir().join(format!("horizon-snapshot-files-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!has_snapshot(&dir));
+        let recipes: NetworkRecipes = (
+            BTreeMap::from([("a:b".to_owned(), "{}".into())]),
+            HashMap::from([("g".to_owned(), 0)]),
+        );
+        let body = encode(&recipes);
+        let keys: Vec<[u8; 32]> = (0..KEPT as u8 + 2).map(|n| [n + 1; 32]).collect();
+        assert_ne!(file_name(&keys[0]), file_name(&keys[1]));
+        for (i, key) in keys.iter().enumerate() {
+            write(&dir, key, &body).unwrap();
+            // The modification times of a fast test can tie: space them.
+            let when = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000 + i as u64);
+            fs::File::options().write(true).open(dir.join(file_name(key))).unwrap().set_modified(when).unwrap();
+        }
+        assert!(has_snapshot(&dir));
+        // The newest KEPT stay and load; the oldest are gone. (The last write pruned before its own
+        // file was dated, so only check the ones that must survive.)
+        let newest = keys.last().unwrap();
+        assert_eq!(load(&dir, newest), Some(recipes.clone()));
+        assert!(load(&dir, &keys[0]).is_none(), "the oldest was pruned");
+        assert!(load(&dir, &[9; 32]).is_none(), "another key finds nothing");
+        let count = fs::read_dir(&dir).unwrap().flatten().count();
+        assert!(count <= KEPT + 1, "{count} files");
+        let _ = fs::remove_dir_all(&dir);
     }
 }

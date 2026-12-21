@@ -137,6 +137,8 @@ fn hash_one(folder: &Path, library: &Library) -> Result<(), String> {
             library.id, library.file, library.sha256
         ));
     }
+    // What a cache that outlives the process may take as this mod's code (see `code_identity`).
+    horizon_client::code_identity::record(&library.id, &actual);
     Ok(())
 }
 

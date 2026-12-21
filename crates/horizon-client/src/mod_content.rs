@@ -4381,7 +4381,7 @@ pub fn check_jars(
 /// root. A desktop build is its executable. On Android the executable is the system's
 /// `app_process`, the same for every build of the app, so the engine is the shared library that
 /// holds this code, found in the process's memory map.
-fn engine_image() -> Result<PathBuf> {
+pub(crate) fn engine_image() -> Result<PathBuf> {
     #[cfg(target_os = "android")]
     if let Some(image) = fs::read_to_string("/proc/self/maps")
         .ok()
