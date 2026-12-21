@@ -296,6 +296,66 @@ pub fn restore(dir: &Path, config: &Config, name: &str) -> Result<Option<PathBuf
     restore_at(dir, config, name, SystemTime::now())
 }
 
+const NATIVE_GUARD_SERIES: &str = "horizon:native";
+const NATIVE_GUARD_VERSION: i32 = 0;
+const MAX_LEVEL_DAT_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LevelDatKind {
+    /// Gzipped NBT matching `save::is_native_guard` (`Data.version == 0`,
+    /// `Data.Version.Series == "horizon:native"`).
+    NativeGuard,
+    /// Gzipped NBT that is not a native guard (real Anvil `level.dat` metadata).
+    Anvil,
+    /// Non-NBT or oversized bytes (keeps synthetic test fixtures working).
+    Opaque,
+}
+
+fn classify_level_dat(bytes: &[u8]) -> LevelDatKind {
+    use horizon_platform::world::{compression::Compression, nbt};
+    if bytes.len() > MAX_LEVEL_DAT_BYTES {
+        return LevelDatKind::Opaque;
+    }
+    let Ok(decoded) = Compression::Gzip.decode(bytes, MAX_LEVEL_DAT_BYTES) else {
+        return LevelDatKind::Opaque;
+    };
+    let Ok((named, _)) = nbt::read_named(&decoded, nbt::Limits::saved()) else {
+        return LevelDatKind::Opaque;
+    };
+    let is_guard = named.tag.get("Data").is_some_and(|data| {
+        data.get("version") == Some(&nbt::Tag::Int(NATIVE_GUARD_VERSION))
+            && matches!(
+                data.get("Version").and_then(|v| v.get("Series")),
+                Some(nbt::Tag::String(series)) if series.to_string_lossy() == NATIVE_GUARD_SERIES
+            )
+    });
+    if is_guard {
+        LevelDatKind::NativeGuard
+    } else {
+        LevelDatKind::Anvil
+    }
+}
+
+fn read_regular_file_prefix(
+    path: &Path,
+    archive_name: &str,
+    label: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_file() => {}
+        Ok(_) => return Err(format!("{archive_name}: {label} is not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    }
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut bytes = Vec::new();
+    file.take((MAX_LEVEL_DAT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(Some(bytes))
+}
+
 fn regular_file_present(path: &Path, archive_name: &str, label: &str) -> Result<bool, String> {
     match std::fs::symlink_metadata(path) {
         Ok(m) if m.file_type().is_file() => Ok(true),
@@ -303,6 +363,31 @@ fn regular_file_present(path: &Path, archive_name: &str, label: &str) -> Result<
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
         Err(e) => Err(format!("{}: {e}", path.display())),
     }
+}
+
+fn zip_read_regular_file_prefix(
+    zip: &mut ZipArchive<File>,
+    entry_name: &str,
+    archive_name: &str,
+) -> Result<Option<Vec<u8>>, String> {
+    use std::io::Read;
+    let Some(index) = zip.index_for_name(entry_name) else {
+        return Ok(None);
+    };
+    let entry = zip
+        .by_index(index)
+        .map_err(|e| format!("{archive_name}: {e}"))?;
+    if !entry.is_file() {
+        return Err(format!(
+            "{archive_name}: {entry_name} is not a regular file"
+        ));
+    }
+    let mut bytes = Vec::new();
+    entry
+        .take((MAX_LEVEL_DAT_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("{archive_name}: {e}"))?;
+    Ok(Some(bytes))
 }
 
 fn zip_regular_file_present(
@@ -327,18 +412,22 @@ fn zip_regular_file_present(
 fn validate_world_markers(
     name: &str,
     world: &str,
-    has_anvil: bool,
+    level_dat: Option<LevelDatKind>,
     has_native: bool,
 ) -> Result<bool, String> {
-    match (has_anvil, has_native) {
-        (true, false) => Ok(false),
-        (false, true) => Ok(true),
-        (false, false) => Err(format!(
+    match (level_dat, has_native) {
+        (None, false) => Err(format!(
             "{name} holds no world named {world:?} (no {world}/level.dat or {world}/{})",
             world_storage::NATIVE_LEVEL
         )),
-        (true, true) => Err(format!(
-            "{name} holds both {world}/level.dat and {world}/{} (ambiguous chunk format)",
+        (Some(LevelDatKind::NativeGuard), false) => Err(format!(
+            "{name} holds a native {world}/level.dat guard without {world}/{}",
+            world_storage::NATIVE_LEVEL
+        )),
+        (Some(LevelDatKind::Anvil | LevelDatKind::Opaque), false) => Ok(false),
+        (None | Some(LevelDatKind::NativeGuard | LevelDatKind::Opaque), true) => Ok(true),
+        (Some(LevelDatKind::Anvil), true) => Err(format!(
+            "{name} holds both Anvil {world}/level.dat and {world}/{} (ambiguous chunk format)",
             world_storage::NATIVE_LEVEL
         )),
     }
@@ -369,17 +458,19 @@ fn restore_at(
             .and_then(|mut z| z.extract(&scratch))
             .map_err(|e| format!("{name}: {e}"))?;
         world_storage::require_no_conversion_journal(&restored).map_err(|e| e.to_string())?;
-        let has_anvil = regular_file_present(
+        let level_dat = read_regular_file_prefix(
             &restored.join("level.dat"),
             name,
             &format!("{world}/level.dat"),
-        )?;
+        )?
+        .as_deref()
+        .map(classify_level_dat);
         let has_native = regular_file_present(
             &restored.join(world_storage::NATIVE_LEVEL),
             name,
             &format!("{world}/{}", world_storage::NATIVE_LEVEL),
         )?;
-        validate_world_markers(name, world, has_anvil, has_native)?;
+        validate_world_markers(name, world, level_dat, has_native)?;
         Ok(())
     })();
     if let Err(e) = unpacked {
@@ -498,10 +589,13 @@ pub fn restore_dimension(
                 "{name} holds an unfinished chunk storage conversion journal ({world}/{CONVERT_JOURNAL})"
             ));
         }
-        let has_anvil = zip_regular_file_present(&mut zip, &format!("{world}/level.dat"), name)?;
+        let level_dat =
+            zip_read_regular_file_prefix(&mut zip, &format!("{world}/level.dat"), name)?
+                .as_deref()
+                .map(classify_level_dat);
         let has_native =
             zip_regular_file_present(&mut zip, &format!("{world}/{NATIVE_LEVEL}"), name)?;
-        let native_backup = validate_world_markers(name, world, has_anvil, has_native)?;
+        let native_backup = validate_world_markers(name, world, level_dat, has_native)?;
         if native_backup != is_native(&current_world) {
             return Err("Cannot restore one dimension across chunk formats; restore the whole world instead".into());
         }
@@ -1010,6 +1104,33 @@ mod tests {
         zip.finish().unwrap();
     }
 
+    fn level_dat_nbt(version: i32, series: &str) -> Vec<u8> {
+        use horizon_platform::world::{compression::Compression, nbt};
+        let root = nbt::NamedTag {
+            name: Default::default(),
+            tag: nbt::Tag::compound([(
+                "Data",
+                nbt::Tag::compound([
+                    ("version", nbt::Tag::Int(version)),
+                    (
+                        "Version",
+                        nbt::Tag::compound([("Series", nbt::Tag::String(series.into()))]),
+                    ),
+                ]),
+            )]),
+        };
+        let raw = nbt::write_named(&root, nbt::Limits::saved()).unwrap();
+        Compression::Gzip.encode(&raw).unwrap()
+    }
+
+    fn native_guard_bytes() -> Vec<u8> {
+        level_dat_nbt(NATIVE_GUARD_VERSION, NATIVE_GUARD_SERIES)
+    }
+
+    fn anvil_level_bytes() -> Vec<u8> {
+        level_dat_nbt(19133, "main")
+    }
+
     #[test]
     fn back_up_and_restore_native_world_and_switch_formats() {
         let dir = std::env::temp_dir().join(format!(
@@ -1021,6 +1142,9 @@ mod tests {
         let world = dir.join("world");
         let native_store = world.join("dimensions/minecraft/overworld/chunks.horizon");
         std::fs::create_dir_all(&native_store).unwrap();
+        let guard = native_guard_bytes();
+        // A valid native world carries both level.horizon.dat and the level.dat guard.
+        std::fs::write(world.join("level.dat"), &guard).unwrap();
         std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-before").unwrap();
         std::fs::write(native_store.join("commit.sec"), b"commit-v1").unwrap();
         std::fs::write(native_store.join("r.0.0.sr"), b"region-v1").unwrap();
@@ -1029,10 +1153,11 @@ mod tests {
         let native_zip = file_name(t, Some("native")).unwrap();
         create(&dir, &config, &native_zip).unwrap();
 
-        // Modify the native world, then restore it cleanly.
+        // Modify the native world, then restore it cleanly (preserving both files).
         std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-after").unwrap();
         std::fs::write(native_store.join("r.0.0.sr"), b"region-v2").unwrap();
         let moved = restore_at(&dir, &config, &native_zip, t).unwrap().unwrap();
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
         assert_eq!(
             std::fs::read(world.join(world_storage::NATIVE_LEVEL)).unwrap(),
             b"native-before"
@@ -1041,7 +1166,6 @@ mod tests {
             std::fs::read(native_store.join("r.0.0.sr")).unwrap(),
             b"region-v1"
         );
-        assert!(!world.join("level.dat").exists());
         assert_eq!(
             std::fs::read(moved.join(world_storage::NATIVE_LEVEL)).unwrap(),
             b"native-after"
@@ -1050,7 +1174,8 @@ mod tests {
         // Full-world restore can also replace an Anvil world with a native backup.
         std::fs::remove_dir_all(&world).unwrap();
         std::fs::create_dir_all(world.join("region")).unwrap();
-        std::fs::write(world.join("level.dat"), b"anvil-world").unwrap();
+        let anvil_dat = anvil_level_bytes();
+        std::fs::write(world.join("level.dat"), &anvil_dat).unwrap();
         let moved2 = restore_at(
             &dir,
             &config,
@@ -1060,11 +1185,30 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(world_storage::is_native(&world));
-        assert!(!world.join("level.dat").exists());
-        assert_eq!(
-            std::fs::read(moved2.join("level.dat")).unwrap(),
-            b"anvil-world"
+        assert_eq!(std::fs::read(world.join("level.dat")).unwrap(), guard);
+        assert_eq!(std::fs::read(moved2.join("level.dat")).unwrap(), anvil_dat);
+
+        // A minimal native backup without level.dat also restores.
+        let native_only_zip = file_name(t, Some("native-only")).unwrap();
+        write_zip(
+            &dir.join(DIR).join(&native_only_zip),
+            &[(
+                &format!("world/{}", world_storage::NATIVE_LEVEL),
+                b"native-minimal",
+            )],
         );
+        restore_at(
+            &dir,
+            &config,
+            &native_only_zip,
+            t + std::time::Duration::from_secs(2),
+        )
+        .unwrap();
+        assert_eq!(
+            std::fs::read(world.join(world_storage::NATIVE_LEVEL)).unwrap(),
+            b"native-minimal"
+        );
+        assert!(!world.join("level.dat").exists());
         assert!(!dir.join(".horizon/restore").exists());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1082,6 +1226,8 @@ mod tests {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, bytes).unwrap();
         }
+        let guard = native_guard_bytes();
+        std::fs::write(world.join("level.dat"), &guard).unwrap();
         std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"native-level").unwrap();
 
         let t = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_792_000_100);
@@ -1101,11 +1247,12 @@ mod tests {
         );
 
         // Anvil backup cannot restore one dimension into a native world.
+        let anvil_dat = anvil_level_bytes();
         let anvil_zip = file_name(t, Some("anvil-only")).unwrap();
         write_zip(
             &dir.join(DIR).join(&anvil_zip),
             &[
-                ("world/level.dat", b"anvil"),
+                ("world/level.dat", &anvil_dat),
                 (
                     "world/dimensions/minecraft/the_nether/region/r.0.0.mca",
                     b"mca",
@@ -1115,12 +1262,12 @@ mod tests {
         let err = restore_dimension(&dir, &config, &anvil_zip, "the_nether").unwrap_err();
         assert!(err.contains("across chunk formats"), "{err}");
 
-        // Ambiguous backup (both level.dat and level.horizon.dat) is refused for both restores.
+        // Ambiguous backup (real Anvil level.dat + level.horizon.dat) is refused for both restores.
         let mixed_zip = file_name(t, Some("mixed")).unwrap();
         write_zip(
             &dir.join(DIR).join(&mixed_zip),
             &[
-                ("world/level.dat", b"anvil"),
+                ("world/level.dat", &anvil_dat),
                 (&format!("world/{}", world_storage::NATIVE_LEVEL), b"native"),
                 (
                     "world/dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr",
@@ -1131,11 +1278,27 @@ mod tests {
         assert!(restore_at(&dir, &config, &mixed_zip, t).is_err());
         assert!(restore_dimension(&dir, &config, &mixed_zip, "the_nether").is_err());
 
+        // Orphan native level.dat guard without level.horizon.dat is refused for both restores.
+        let orphan_guard_zip = file_name(t, Some("orphan-guard")).unwrap();
+        write_zip(
+            &dir.join(DIR).join(&orphan_guard_zip),
+            &[
+                ("world/level.dat", &guard),
+                (
+                    "world/dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr",
+                    b"sr",
+                ),
+            ],
+        );
+        assert!(restore_at(&dir, &config, &orphan_guard_zip, t).is_err());
+        assert!(restore_dimension(&dir, &config, &orphan_guard_zip, "the_nether").is_err());
+
         // Backup holding a conversion journal is refused for both restores.
         let journal_zip = file_name(t, Some("journal")).unwrap();
         write_zip(
             &dir.join(DIR).join(&journal_zip),
             &[
+                ("world/level.dat", &guard),
                 (&format!("world/{}", world_storage::NATIVE_LEVEL), b"native"),
                 (
                     &format!("world/{}", world_storage::CONVERT_JOURNAL),
@@ -1164,6 +1327,7 @@ mod tests {
         let world = dir.join("world");
         let nether = world.join("dimensions/minecraft/the_nether/chunks.horizon/r.0.0.sr");
         std::fs::create_dir_all(nether.parent().unwrap()).unwrap();
+        std::fs::write(world.join("level.dat"), native_guard_bytes()).unwrap();
         std::fs::write(world.join(world_storage::NATIVE_LEVEL), b"before").unwrap();
         std::fs::write(&nether, b"nether-before").unwrap();
 
