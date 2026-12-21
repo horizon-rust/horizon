@@ -3522,7 +3522,7 @@ impl Streaming {
             &mut changed,
         );
         Self::mark_light_changes(world, &changed);
-        Self::relight_beside_unlit(world, &changed);
+        Self::relight_beside_unlit(world, &changed, &positions);
         if !self.light_snapshots.is_empty() {
             for p in positions {
                 self.light_edit_sequence += 1;
@@ -3571,7 +3571,7 @@ impl Streaming {
                 &mut changed,
             );
             Self::mark_light_changes(world, &changed);
-            Self::relight_beside_unlit(world, &changed);
+            Self::relight_beside_unlit(world, &changed, &positions);
         }
         let oldest = self.light_snapshots.values().copied().min();
         match oldest {
@@ -3579,10 +3579,14 @@ impl Streaming {
             None => self.light_log.clear(),
         }
     }
-    /// A column whose light an edit changed beside a column not lit yet gets
-    /// a full light job ([`crate::light::beside_unlit`]).
-    fn relight_beside_unlit(world: &mut World, changed: &LightChanges) {
-        let columns = crate::light::beside_unlit(changed, |x, z| {
+    /// Full light jobs for the columns around an edit whose light reaches a
+    /// column not lit yet ([`crate::light::beside_unlit`]).
+    fn relight_beside_unlit(
+        world: &mut World,
+        changed: &LightChanges,
+        positions: &[(i32, i32, i32)],
+    ) {
+        let columns = crate::light::beside_unlit(changed, positions, |x, z| {
             world.chunks.get(&(x, z)).is_some_and(|c| !c.lit)
         });
         world.dirty_light.extend(columns);
