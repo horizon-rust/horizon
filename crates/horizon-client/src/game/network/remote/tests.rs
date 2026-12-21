@@ -1200,6 +1200,116 @@ fn split_chat_send_dispatches_after_combined() {
     });
 }
 
+/// With only the split send hook listened to, unchanged and edited
+/// messages reach the server and a cancel sends nothing, so the combined
+/// listener above cannot mask a missing split gate.
+#[test]
+#[ignore = "daily"]
+fn split_chat_send_only_listener_reaches_server() {
+    use super::super::{
+        execution_role::ExecutionRole, native_client_session::tests::logged_client,
+        native_entity_refs::tests::with_game,
+    };
+    use horizon_protocol::packets::{Empty, configuration as cfg, login, play::Serverbound as S};
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    struct SendOnly;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for SendOnly {
+        fn client_chat_send(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatSendEvent<'_>,
+        ) -> mod_api::Flow {
+            SEEN.lock()
+                .unwrap()
+                .push((event.original_message.to_string(), event.message.clone()));
+            if event.message.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} split", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::testing::with_mods(
+        vec![mod_api::ModEntry::new(
+            "test-chat-send-split-only",
+            Box::new(SendOnly),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                game.options.execution_role = ExecutionRole::Client;
+                let mut server =
+                    horizon_protocol::connection::Connection::local(logged_client(game));
+                server
+                    .reader
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                server.recv().unwrap(); // Intention.
+                server.recv().unwrap(); // Hello.
+                server
+                    .send(
+                        &login::Clientbound::LoginFinished(login::LoginFinished {
+                            profile: login::GameProfile {
+                                uuid: 42,
+                                name: "ChatSendSplitOnlyTest".into(),
+                                properties: vec![],
+                            },
+                            session: 1,
+                            options: 0,
+                        })
+                        .encode(),
+                    )
+                    .unwrap();
+                let (id, payload) = server.recv().unwrap();
+                assert!(matches!(
+                    login::Serverbound::decode(id, &payload).unwrap(),
+                    login::Serverbound::LoginAcknowledged(_)
+                ));
+                server.recv().unwrap(); // Brand.
+                server.recv().unwrap(); // Client information.
+                server
+                    .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
+                    .unwrap();
+                let (id, payload) = server.recv().unwrap();
+                assert!(matches!(
+                    cfg::Serverbound::decode(id, &payload).unwrap(),
+                    cfg::Serverbound::FinishConfiguration(_)
+                ));
+
+                game.send_chat_from_screen("hello");
+                game.send_chat_from_screen("edit me");
+                game.send_chat_from_screen("drop this");
+                // A FIFO punch fences the chat packets ahead of it.
+                game.send(S::Punch(Empty));
+                let mut sent = Vec::new();
+                loop {
+                    let (id, payload) = server.recv().unwrap();
+                    match S::decode(id, &payload).unwrap() {
+                        S::Chat(chat) => sent.push(chat.message),
+                        S::Punch(_) => break,
+                        _ => {}
+                    }
+                }
+                assert_eq!(sent, ["hello", "edit me split"]);
+                assert_eq!(
+                    *SEEN.lock().unwrap(),
+                    [
+                        ("hello".into(), "hello".into()),
+                        ("edit me".into(), "edit me".into()),
+                        ("drop this".into(), "drop this".into()),
+                    ],
+                    "original stays as typed, cancel sends nothing"
+                );
+            });
+        },
+    );
+}
+
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
 /// line's `<Name>` is matched against the player list's discovered names, and a hidden
 /// player's line is dropped even after their player-list entry is gone.
