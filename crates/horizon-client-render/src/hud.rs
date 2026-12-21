@@ -1398,19 +1398,21 @@ impl HudAtlas {
         loop {
             let wide_enough = images.iter().all(|i| i.1 < width);
             if wide_enough {
-                // The skyline first: it fills the room beside a tall image that a shelf
-                // leaves empty (one 64x6400 animation strip made the tallest shelf 6400
-                // rows high for a single row of sprites, and a full pack's atlas
-                // 8192x15360 where 8192x9216 holds it). The shelves stay as the fallback.
-                let (placements, glyph_region) = Self::skyline(images, width);
-                if glyph_region + GLYPH_ROWS <= max {
+                // The skyline fills the room beside a tall image that a shelf leaves
+                // empty (one 64x6400 animation strip made the tallest shelf 6400 rows
+                // high for a single row of sprites, and a full pack's atlas 8192x15360
+                // where 8192x9216 holds it), but some sets of sizes stack lower on
+                // shelves: the shortest layout that fits, the skyline on a tie.
+                let best = [
+                    Self::skyline(images, width),
+                    Self::shelves(images, width, false),
+                    Self::shelves(images, width, true),
+                ]
+                .into_iter()
+                .filter(|(_, glyph_region)| glyph_region + GLYPH_ROWS <= max)
+                .min_by_key(|&(_, glyph_region)| glyph_region);
+                if let Some((placements, glyph_region)) = best {
                     return Ok((width, placements, glyph_region));
-                }
-                for first_fit in [false, true] {
-                    let (placements, glyph_region) = Self::shelves(images, width, first_fit);
-                    if glyph_region + GLYPH_ROWS <= max {
-                        return Ok((width, placements, glyph_region));
-                    }
                 }
             }
             if width >= max {
@@ -7179,6 +7181,7 @@ texture=wide",
         assert_eq!(texel(tw - 1, th - 1), quarters[3]);
     }
     fn assert_inside(images: &[PackedImage], width: u32, placements: &[(u32, u32)], free: u32) {
+        assert_eq!(placements.len(), images.len(), "one placement per image");
         for ((_, w, h, _), (x, y)) in images.iter().zip(placements) {
             assert!(
                 x + w <= width && y + h < free,
