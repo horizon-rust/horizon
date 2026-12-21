@@ -3,6 +3,7 @@
 //! declares a flat record schema once at startup; the game decodes every
 //! entry against it, so a decoder never runs mod code and a native and a wasm
 //! mod see the same bounds. See `docs/design/mod-api/mod-datapack-registries.md`.
+use crate::text::{Text, json as text_json};
 use horizon_core::identifier::Identifier;
 use serde_json::Value;
 
@@ -70,6 +71,13 @@ pub enum DatapackFieldKind {
         /// of the source file (ids are normalized before this is measured).
         max_len: u32,
     },
+    /// A vanilla text component (`ComponentSerialization.CODEC`), preserving
+    /// translations, arguments, styles and children, of at most `max_len` bytes
+    /// in its compact JSON representation.
+    RichText {
+        /// The most bytes of the decoded component's compact JSON accepted.
+        max_len: u32,
+    },
 }
 
 /// A decoded field value. Ids and references are `Text`, normalised to
@@ -91,6 +99,8 @@ pub enum DatapackValue {
     List(Vec<DatapackValue>),
     /// A [`DatapackFieldKind::Object`]: `(field name, value)` in schema order.
     Object(Vec<(String, DatapackValue)>),
+    /// A [`DatapackFieldKind::RichText`]: a structured text component tree.
+    RichText(Box<Text>),
 }
 
 /// One field of a registry's entry record.
@@ -257,7 +267,7 @@ impl DatapackFieldKind {
             Self::Bool | Self::Identifier => true,
             Self::Int { min, max } => min <= max,
             Self::Float { min, max } => finite_bounds(*min, *max),
-            Self::Text { max_len } => *max_len > 0,
+            Self::Text { max_len } | Self::RichText { max_len } => *max_len > 0,
             Self::Reference { registry } => valid_namespaced(registry),
             Self::List { element, max_len } => *max_len > 0 && element.check_at(depth + 1),
             Self::Object { fields, max_len } => {
@@ -294,6 +304,10 @@ impl DatapackFieldKind {
                     })
                     && object_json_len(values) <= *max_len as usize
             }
+            (Self::RichText { max_len }, DatapackValue::RichText(text)) => {
+                text.validate_depth().is_ok()
+                    && text_json::compact_json_len(text) <= *max_len as usize
+            }
             _ => false,
         }
     }
@@ -307,6 +321,7 @@ impl DatapackFieldKind {
             Self::Identifier | Self::Reference { .. } => "identifier string",
             Self::List { .. } => "array",
             Self::Object { .. } => "object",
+            Self::RichText { .. } => "text component",
         }
     }
 }
@@ -326,6 +341,7 @@ fn to_json(value: &DatapackValue) -> Value {
                 .map(|(name, value)| (name.clone(), to_json(value)))
                 .collect(),
         ),
+        DatapackValue::RichText(text) => text_json::to_json_value(text).unwrap_or(Value::Null),
     }
 }
 
@@ -608,6 +624,13 @@ fn decode_kind(
                 return Err(too_long());
             }
             Ok(value)
+        }
+        DatapackFieldKind::RichText { max_len } => {
+            let text = text_json::from_json_value(json).ok_or_else(wrong)?;
+            if text_json::compact_json_len(&text) > *max_len as usize {
+                return Err(too_long());
+            }
+            Ok(DatapackValue::RichText(Box::new(text)))
         }
     }
 }
@@ -1216,5 +1239,178 @@ mod tests {
             assert_eq!(tag(out.bytes()), index as u32);
             assert_eq!(Reader::decode::<DatapackValue>(out.bytes()), Ok(value));
         }
+        assert_eq!(tag_of(&DatapackFieldKind::RichText { max_len: 64 }), 8);
+        assert_eq!(
+            tag_of(&DatapackValue::RichText(Box::new(Text::translate(
+                "spell.example.fire",
+                vec![],
+            )))),
+            6
+        );
+    }
+
+    fn tag_of<T: crate::wire::Wire + PartialEq + std::fmt::Debug>(value: &T) -> u32 {
+        use crate::wire::{Reader, Writer};
+        let mut out = Writer::new();
+        out.put(value);
+        assert_eq!(out.error(), None);
+        assert_eq!(Reader::decode::<T>(out.bytes()).as_ref(), Ok(value));
+        Reader::new(out.bytes()).take::<u32>().expect("variant tag")
+    }
+
+    #[test]
+    fn rich_text_fields_preserve_translations_and_styles() {
+        use crate::text::{TextClick, TextContent, TextHover, TextStyle};
+
+        let decl = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:spell".into(),
+            fields: vec![
+                DatapackField::required("name", DatapackFieldKind::RichText { max_len: 512 }),
+                DatapackField::with_default(
+                    "lore",
+                    DatapackFieldKind::List {
+                        element: Box::new(DatapackFieldKind::RichText { max_len: 256 }),
+                        max_len: 4,
+                    },
+                    DatapackValue::List(vec![DatapackValue::RichText(Box::new(Text::translate(
+                        "spell.example.default_lore",
+                        vec![],
+                    )))]),
+                ),
+            ],
+            sync: DatapackRegistrySync::Optional,
+        };
+        assert_eq!(check_schema(&decl.fields), Ok(()));
+
+        // Translatable component with styled argument, fallback, style, hover, and extra child.
+        let entry = decl
+            .decode_entry(
+                r##"{
+                    "name": {
+                        "translate": "spell.example.fire",
+                        "fallback": "Fire %s",
+                        "with": [{"text": "III", "color": "gold"}, 42],
+                        "bold": true,
+                        "color": "#ff5500",
+                        "hover_event": {"action": "show_text", "value": {"translate": "spell.example.tip"}},
+                        "click_event": {"action": "copy_to_clipboard", "value": "fire"},
+                        "extra": ["!"]
+                    }
+                }"##,
+            )
+            .expect("rich text entry decodes");
+
+        let Some(DatapackValue::RichText(name)) = entry.get("name") else {
+            panic!("expected RichText value");
+        };
+        assert_eq!(
+            name.content,
+            TextContent::Translatable {
+                key: "spell.example.fire".into(),
+                fallback: Some("Fire %s".into()),
+                arguments: vec![
+                    Text::literal("III").with_style(TextStyle {
+                        color: Some("gold".into()),
+                        ..TextStyle::default()
+                    }),
+                    Text::literal("42"),
+                ],
+            }
+        );
+        assert_eq!(name.style.bold, Some(true));
+        assert_eq!(name.style.color.as_deref(), Some("#ff5500"));
+        assert_eq!(
+            name.style.click,
+            Some(TextClick::CopyToClipboard("fire".into()))
+        );
+        assert_eq!(
+            name.style.hover,
+            Some(TextHover::Text(Box::new(Text::translate(
+                "spell.example.tip",
+                vec![],
+            ))))
+        );
+        assert_eq!(name.children, vec![Text::literal("!")]);
+        assert_eq!(
+            entry.get("lore"),
+            Some(&DatapackValue::List(vec![DatapackValue::RichText(
+                Box::new(Text::translate("spell.example.default_lore", vec![]))
+            )]))
+        );
+
+        // Plain string and array forms also decode into structured Text.
+        let plain = decl
+            .decode_entry(r#"{"name": "Spark", "lore": [[{"text": "A ", "italic": true}, {"translate": "spell.example.b"}]]}"#)
+            .expect("plain and array forms decode");
+        assert_eq!(
+            plain.get("name"),
+            Some(&DatapackValue::RichText(Box::new(Text::literal("Spark"))))
+        );
+        assert_eq!(
+            plain.get("lore"),
+            Some(&DatapackValue::List(vec![DatapackValue::RichText(
+                Box::new(
+                    Text::literal("A ")
+                        .with_style(TextStyle {
+                            italic: Some(true),
+                            ..TextStyle::default()
+                        })
+                        .append(Text::translate("spell.example.b", vec![]))
+                )
+            )]))
+        );
+    }
+
+    #[test]
+    fn rich_text_fields_enforce_validity_and_bounds() {
+        let decl = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:spell".into(),
+            fields: vec![DatapackField::required(
+                "name",
+                DatapackFieldKind::RichText { max_len: 16 },
+            )],
+            sync: DatapackRegistrySync::ServerOnly,
+        };
+        for bad in [
+            r#"{"name": 123}"#,
+            r#"{"name": []}"#,
+            r#"{"name": {}}"#,
+            r#"{"name": {"text": 7}}"#,
+            r#"{"name": {"text": "x", "color": "chartreuse"}}"#,
+            r#"{"name": {"text": "x", "click_event": {"action": "open_file", "path": "/etc/passwd"}}}"#,
+        ] {
+            assert_eq!(
+                decl.decode_entry(bad).unwrap_err(),
+                DatapackDecodeError::WrongType {
+                    field: "name".into(),
+                    expected: "text component",
+                },
+                "expected refusal for {bad}"
+            );
+        }
+        assert_eq!(
+            decl.decode_entry(r#"{"name": {"translate": "a.very.long.key"}}"#)
+                .unwrap_err(),
+            DatapackDecodeError::TooLong {
+                field: "name".into()
+            }
+        );
+        assert_eq!(
+            check_schema(&[DatapackField::required(
+                "name",
+                DatapackFieldKind::RichText { max_len: 0 },
+            )]),
+            Err(DatapackRegistrationError::InvalidFieldKind)
+        );
+        assert_eq!(
+            check_schema(&[DatapackField::with_default(
+                "name",
+                DatapackFieldKind::RichText { max_len: 8 },
+                DatapackValue::RichText(Box::new(Text::translate("too.long.key", vec![]))),
+            )]),
+            Err(DatapackRegistrationError::InvalidDefault)
+        );
     }
 }
