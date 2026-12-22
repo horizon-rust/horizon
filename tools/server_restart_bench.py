@@ -254,6 +254,28 @@ def copy_world(source, target):
     (target / "session.lock").unlink(missing_ok=True)
 
 
+def host_cpu():
+    """(all CPU ticks, those stolen by the hypervisor) since boot."""
+    with open("/proc/stat") as f:
+        ticks = [int(v) for v in f.readline().split()[1:9]]
+    return sum(ticks), ticks[7]
+
+
+def process_cpu(pid):
+    """CPU seconds a process has used, all threads; 0 once it is gone."""
+    try:
+        with open(f"/proc/{pid}/stat") as f:
+            fields = f.read().rsplit(")", 1)[1].split()
+    except OSError:
+        return 0.0
+    return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+
+def cpu_model():
+    with open("/proc/cpuinfo") as f:
+        return next((line.split(":", 1)[1].strip() for line in f if line.startswith("model name")), "unknown")
+
+
 def drop_caches():
     subprocess.run("sync; echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null", shell=True, check=True)
 
@@ -442,6 +464,7 @@ def run_once(args, binary, folder, out, label):
             if args.cold:
                 drop_caches()
             trigger = time.time()
+            stat0 = host_cpu()
             if args.countdown:
                 server.console("restart")
                 restart = None
@@ -457,7 +480,14 @@ def run_once(args, binary, folder, out, label):
                            args.timeout, server.process)
             done2, answered2 = server.wait_up(port, new["spawned"], args.timeout)
             limit = max(0.0, answered2 + args.rejoin_limit - time.time())
+            sampled, used = time.time(), (process_cpu(new["pid"]), process_cpu(bots.process.pid))
             bots.wait_all(lambda: len(bots.returned(t0)), limit, server)
+            span = time.time() - sampled
+            if span > 0:  # cores busy while the bots came back
+                result["rejoin_cores"] = {"server": (process_cpu(new["pid"]) - used[0]) / span,
+                                          "bots": (process_cpu(bots.process.pid) - used[1]) / span}
+            stat1 = host_cpu()
+            result["steal_pct"] = 100 * (stat1[1] - stat0[1]) / max(1, stat1[0] - stat0[0])
             # A bot that dropped again leaves the count.
             time.sleep(3)
             back = bots.returned(t0)
@@ -512,8 +542,9 @@ def run_once(args, binary, folder, out, label):
 def spread_line(values):
     values = sorted(values)
     quartile = lambda q: values[min(len(values) - 1, int(q * (len(values) - 1) + 0.5))]
-    return (f"{statistics.median(values):8.0f}  [{values[0]:.0f}..{values[-1]:.0f}]"
-            f" iqr {quartile(0.25):.0f}..{quartile(0.75):.0f}")
+    d = 1 if values[-1] < 20 else 0  # cores and percentages need a decimal
+    return (f"{statistics.median(values):8.{d}f}  [{values[0]:.{d}f}..{values[-1]:.{d}f}]"
+            f" iqr {quartile(0.25):.{d}f}..{quartile(0.75):.{d}f}")
 
 
 def summarize(results, labels, floor):
@@ -529,6 +560,9 @@ def summarize(results, labels, floor):
                  ("old: the game's drop", lambda r: r.get("game_drop_ms")),
                  ("old: drop (in process)", lambda r: r.get("drop_ms")),
                  ("old: teardown after main", lambda r: r.get("teardown_ms")),
+                 ("cores busy during rejoin, server", lambda r: r.get("rejoin_cores", {}).get("server")),
+                 ("cores busy during rejoin, bots", lambda r: r.get("rejoin_cores", {}).get("bots")),
+                 ("CPU time stolen, % (restart)", lambda r: r.get("steal_pct")),
                  ("peak RSS MB, old", lambda r: r["rss_mb"]["old"]),
                  ("peak RSS MB, new", lambda r: r["rss_mb"]["new"])]
     else:
@@ -540,7 +574,8 @@ def summarize(results, labels, floor):
             print(f"{label}: {sum(r['complete'] for r in runs)}/{len(runs)} runs complete"
                   " (rejoin and downtime count only those)")
     for title, get in rows:
-        print(f"-- {title} (ms, median [min..max])")
+        unit = "" if "cores" in title or "%" in title or "count" in title or "MB" in title else "ms, "
+        print(f"-- {title} ({unit}median [min..max])")
         for label in labels:
             values = [get(r) for r in results if r["bin"] == label and get(r) is not None]
             if values:
@@ -631,6 +666,7 @@ def main():
         make_world(args, bins[0], work / "make", out)
         return
     labels = [b.name for b in bins]
+    print(f"host: {os.cpu_count()} x {cpu_model()}", flush=True)
     folders = [work / f"server-{label}" for label in labels]
     # One start per binary first fills its `.horizon-cache`, as a server that has run before has it.
     for binary, folder, label in zip(bins, folders, labels):
@@ -650,6 +686,9 @@ def main():
             results.append(result)
             (out / "results.json").write_text(json.dumps(results))
             shown = {k: round(v) for k, v in {**result["startup"], **result.get("phases", {})}.items()}
+            if "steal_pct" in result:
+                shown["steal%"] = round(result["steal_pct"], 1)
+                shown.update({f"{k}_cores": round(v, 1) for k, v in result.get("rejoin_cores", {}).items()})
             if "back" in result:
                 shown["back"] = f"{result['back']}/{args.bots}"
                 shown.update({k: round(v) for k, v in result.get("rejoin_bots", {}).items()})
