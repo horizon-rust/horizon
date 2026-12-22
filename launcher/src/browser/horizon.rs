@@ -1804,6 +1804,16 @@ pub fn update_for(home: &Path, entry: &installed::Entry) -> Result<Option<Versio
     update_from(&l.index, &l.files, home, entry)
 }
 
+/// Whether the registry has a newer version of `entry` than the installed one, by the index already
+/// read: with nothing to update to, that one doesn't fit the game.
+pub fn newer_listed(entry: &installed::Entry) -> bool {
+    known_index().is_some_and(|index| {
+        let p = index.project(&entry.project);
+        p.and_then(|p| p.versions.iter().position(|v| v.version == entry.version))
+            .is_some_and(|at| at > 0)
+    })
+}
+
 /// [`update_for`] from `index`.
 fn update_from(
     index: &Index,

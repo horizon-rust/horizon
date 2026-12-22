@@ -5,7 +5,8 @@
 //!
 //! - a game folder inside a modpack's profile: the pack pins its mods by SHA-256 and updates as a
 //!   whole, when the player asks;
-//! - code mods, which update only when the player asks;
+//! - code mods, which update only when the player asks: a newer version the game loads is named,
+//!   and nothing is said when the installed one is the newest it loads;
 //! - a data pack: it lives in a world, not in the browser's list;
 //! - a version for another Minecraft than the one installed, and anything older than what is installed.
 //!
@@ -511,7 +512,31 @@ fn run_until(
             continue;
         };
         let p = index.project(&entry.project).expect("decide found it");
-        match update(index, files, p, v, &entry, home, progress) {
+        let better = || better(index, files, p, &entry, home);
+        let update = |v| update(index, files, p, v, &entry, home, progress);
+        let mut target = v;
+        // Whether a code mod fits the game is asked first: it is only ever announced.
+        let code = runs_code(home, &entry);
+        if code {
+            match better() {
+                Better::None => continue,
+                Better::Newer(v) => target = v,
+                Better::Unknown => {}
+            }
+        }
+        let mut done = update(target);
+        if done.is_err() && !code {
+            match better() {
+                Better::None => continue,
+                Better::Newer(v) if v.version != target.version => {
+                    target = v;
+                    done = update(target);
+                }
+                _ => {}
+            }
+        }
+        let v = target;
+        match done {
             Ok(None) => {
                 report.updated.push(format!("{} {}", p.name, v.version));
             }
@@ -523,6 +548,44 @@ fn run_until(
         }
     }
     report
+}
+
+/// What there is to update an installed mod to, when its newest version can't be taken as it is.
+enum Better<'a> {
+    /// The installed version is the newest one the game loads: nothing to do, nothing to say.
+    None,
+    /// The newest version that the game loads.
+    Newer(&'a index::Version),
+    /// The game doesn't load the installed one either, or that can't be told: said as it is.
+    Unknown,
+}
+
+fn better<'a>(
+    index: &Index,
+    files: &Files,
+    p: &'a index::Project,
+    entry: &installed::Entry,
+    home: &Path,
+) -> Better<'a> {
+    let at = |version: &str| p.versions.iter().position(|v| v.version == version);
+    match super::update_from(index, files, home, entry) {
+        Ok(None) => Better::None,
+        Ok(Some(v)) => match (at(&v.id), at(&entry.version)) {
+            (Some(next), Some(now)) if next < now => Better::Newer(&p.versions[next]),
+            _ => Better::Unknown,
+        },
+        Err(_) => Better::Unknown,
+    }
+}
+
+/// Whether the installed `entry` is a mod with WebAssembly code.
+fn runs_code(home: &Path, entry: &installed::Entry) -> bool {
+    entry.file.ends_with(".hmod")
+        && entry
+            .path(home)
+            .filter(|path| path.is_file())
+            .and_then(|path| horizon_platform::mod_package::Package::read(&path).ok())
+            .is_some_and(|package| package.manifest.wasm.is_some())
 }
 
 /// Updates `entry` to `v`; Some(why) when it waits for the player instead.

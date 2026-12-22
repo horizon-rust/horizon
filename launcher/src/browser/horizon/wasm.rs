@@ -434,6 +434,35 @@ built_with = "test"
     }
 
     #[test]
+    fn automatic_updates_only_report_what_the_player_can_act_on() {
+        use crate::browser::horizon::auto::{run_with, Context, Report};
+        let dir = tempfile::tempdir().unwrap();
+        let index = registry(dir.path());
+        let p = &index.projects[0];
+        let home = dir.path().join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let run = || {
+            let ctx = Context { in_pack: false };
+            run_with(&index, &Files::LOCAL, &home, &ctx, &|_, _| {})
+        };
+        on_build(dir.path(), OLD, || {
+            install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+            // 2.0.0 is for a newer game and 1.0.0 runs: nothing is wrong.
+            assert_eq!(run(), Report::default());
+        });
+        on_build(dir.path(), NEW, || {
+            let report = run();
+            assert!(report.failed.is_empty(), "{report:?}");
+            assert!(report.held[0].contains("2.0.0 waits for you"), "{report:?}");
+            // A download that breaks is a real failure.
+            fs::write(dir.path().join(&p.versions[0].file.name), b"corrupt").unwrap();
+            assert_eq!(run().failed.len(), 1);
+        });
+        let entries = installed::Installed::load(&home).unwrap().entries;
+        assert_eq!(entries[0].version, "1.0.0");
+    }
+
+    #[test]
     fn a_refused_version_never_falls_back_to_one_the_game_cannot_be_compared_with() {
         let dir = tempfile::tempdir().unwrap();
         let mut index = registry(dir.path());

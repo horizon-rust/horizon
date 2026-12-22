@@ -2153,5 +2153,6 @@
   "Hide compiler output": "隐藏编译器输出",
   "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
   "Show compiler output": "显示编译器输出",
-  "Waiting for compiler output…": "正在等待编译器输出…"
+  "Waiting for compiler output…": "正在等待编译器输出…",
+  "{mod} {version}: the newest version for this build is installed.": "{mod} {version}：已安装适合此构建的最新版本。"
 }
