@@ -133,6 +133,17 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
             .name;
         super::native_block_entity_refs::save_without_metadata(self.world, key, block_entity, block)
     }
+    fn block_entity_data_at(&self, pos: [i32; 3]) -> Option<mod_api::Compound> {
+        let [x, y, z] = pos;
+        let block = &self
+            .game
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(x, y, z))?
+            .name;
+        super::native_block_entity_refs::block_entity_data_at(self.world, block, pos)
+    }
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
@@ -434,7 +445,8 @@ impl Game<'_> {
         let world = self.native_level_read_world(level)?;
         // A 26.4 server's columns hold a biome per block, zoomed already: the block's, or for the noise
         // biome its quart cell's centre block (`chunk::noise_biomes_of`).
-        if let Some(chunk) = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4))
+        let chunk_here = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4));
+        if let Some(chunk) = chunk_here
             && chunk.block_biomes()
         {
             let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
@@ -448,6 +460,16 @@ impl Game<'_> {
             } else {
                 self.levels.parked_streaming_of(level.dimension_id())?
             };
+            if let Some(chunk) = chunk_here
+                && horizon_core::biome::BiomeZoom::stays_in_column(block_pos(pos))
+                && let Some(biome) = chunk.uniform_zoomed_biome_y(
+                    pos[1],
+                    world.shape.min_y,
+                    world.shape.max_y() - 1,
+                )
+            {
+                return Some(biome);
+            }
             streaming.biome_zoom.quart_at_block(block_pos(pos))
         } else {
             pos.map(|v| v >> 2)
@@ -520,6 +542,43 @@ impl Game<'_> {
     ) -> Option<mod_api::BiomeProperties> {
         self.native_level_read_world(level)?;
         world_biomes!(self).properties(biome)
+    }
+
+    /// `Biome.getHeightAdjustedTemperature` for the zoomed biome at `pos` using the level's sea level.
+    pub(super) fn level_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
+        let biome = self.native_biome_index(level, pos, true)?;
+        let sea_level = crate::game::Dim::sea_level_of_id(level.dimension_id());
+        Some(
+            world_biomes!(self)
+                .get(biome)
+                .temperature_at(block_pos(pos), sea_level),
+        )
+    }
+
+    /// `Biome.getPrecipitationAt` for the zoomed biome at `pos` using the level's sea level.
+    pub(super) fn level_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<mod_api::BiomePrecipitation> {
+        let biome = self.native_biome_index(level, pos, true)?;
+        let sea_level = crate::game::Dim::sea_level_of_id(level.dimension_id());
+        Some(
+            match world_biomes!(self)
+                .get(biome)
+                .precipitation_at(block_pos(pos), sea_level)
+            {
+                horizon_world::worldgen::biome_temperature::Precipitation::None => {
+                    mod_api::BiomePrecipitation::None
+                }
+                horizon_world::worldgen::biome_temperature::Precipitation::Rain => {
+                    mod_api::BiomePrecipitation::Rain
+                }
+                horizon_world::worldgen::biome_temperature::Precipitation::Snow => {
+                    mod_api::BiomePrecipitation::Snow
+                }
+            },
+        )
     }
 
     /// `ServerLevel.getLogicalHeight`: the dimension's logical height, not its build height.
