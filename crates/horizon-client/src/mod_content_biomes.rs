@@ -708,6 +708,13 @@ struct Climate {
 enum Selector {
     Generic(Value),
     Climate(Climate),
+    /// A code-declared modifier's selector (`horizon:biome_selector`, rendered by
+    /// `BiomeModifier::json`): inclusions and exclusions by id or tag, or every biome.
+    BiomeSelector {
+        include: Vec<String>,
+        exclude: Vec<String>,
+        all: bool,
+    },
     Or(Vec<Selector>),
     And(Vec<Selector>),
     Not(Box<Selector>),
@@ -735,6 +742,27 @@ impl Selector {
                     }
                 }
                 Ok(Self::Climate(climate))
+            }
+            Some("horizon:biome_selector") if allow_climate => {
+                let names = |key: &str| -> std::result::Result<Vec<String>, String> {
+                    match object.get(key) {
+                        None => Ok(Vec::new()),
+                        Some(Value::Array(list)) => list
+                            .iter()
+                            .map(|v| {
+                                v.as_str().map(str::to_owned).ok_or_else(|| {
+                                    format!("biome selector {key}: not a name")
+                                })
+                            })
+                            .collect(),
+                        Some(_) => Err(format!("biome selector {key}: not a list")),
+                    }
+                };
+                Ok(Self::BiomeSelector {
+                    include: names("include")?,
+                    exclude: names("exclude")?,
+                    all: matches!(object.get("all"), Some(Value::Bool(true))),
+                })
             }
             Some("neoforge:or" | "or" | "neoforge:and" | "and")
                 if object.get("values").is_some_and(Value::is_array) =>
@@ -769,6 +797,16 @@ impl Selector {
         registry: &Registry<'_>,
         biomes: Option<&J>,
     ) -> std::result::Result<Vec<String>, String> {
+        self.resolve_with_warnings(registry, biomes, &mut Vec::new())
+    }
+
+    /// `resolve`, with the names a biome selector skipped named in `warnings`.
+    fn resolve_with_warnings(
+        &self,
+        registry: &Registry<'_>,
+        biomes: Option<&J>,
+        warnings: &mut Vec<String>,
+    ) -> std::result::Result<Vec<String>, String> {
         match self {
             Self::Generic(set) => registry.resolve_leaf(set),
             Self::Climate(climate) => {
@@ -802,30 +840,57 @@ impl Selector {
             Self::Or(values) => {
                 let mut out = Vec::new();
                 for value in values {
-                    extend(&mut out, value.resolve(registry, biomes)?);
+                    extend(&mut out, value.resolve_with_warnings(registry, biomes, warnings)?);
                 }
                 Ok(out)
             }
             Self::And(values) => {
                 let mut values = values.iter();
                 let mut out = match values.next() {
-                    Some(value) => value.resolve(registry, biomes)?,
+                    Some(value) => value.resolve_with_warnings(registry, biomes, warnings)?,
                     None => Vec::new(),
                 };
                 for value in values {
-                    let ids = value.resolve(registry, biomes)?;
+                    let ids = value.resolve_with_warnings(registry, biomes, warnings)?;
                     out.retain(|id| ids.contains(id));
                 }
                 Ok(out)
             }
             Self::Not(value) => {
-                let excluded = value.resolve(registry, biomes)?;
+                let excluded = value.resolve_with_warnings(registry, biomes, warnings)?;
                 Ok(registry
                     .ids
                     .iter()
                     .filter(|id| !excluded.contains(id))
                     .cloned()
                     .collect())
+            }
+            Self::BiomeSelector {
+                include,
+                exclude,
+                all,
+            } => {
+                // One name at a time, so a biome or tag the world lacks skips only
+                // itself: an inclusion is named in `warnings`, an exclusion of an
+                // absent biome is already true and stays silent.
+                let named = |names: &[String], warn: bool, warnings: &mut Vec<String>| {
+                    let mut out = Vec::new();
+                    for name in names {
+                        match registry.resolve(&Value::String(name.clone())) {
+                            Ok(ids) => extend(&mut out, ids),
+                            Err(e) if warn => warnings.push(format!("{e}: skipped")),
+                            Err(_) => {}
+                        }
+                    }
+                    out
+                };
+                let mut out = named(include, true, warnings);
+                if *all {
+                    extend(&mut out, registry.ids.iter().cloned());
+                }
+                let excluded = named(exclude, false, warnings);
+                out.retain(|id| !excluded.contains(id));
+                Ok(out)
             }
         }
     }
@@ -858,9 +923,10 @@ pub(super) fn apply(
     let mut changed: BTreeMap<String, J> = BTreeMap::new();
     for m in adds.chain(removes).chain(modifies) {
         let at = |e: String| format!("{}: {e}", m.name);
+        let mut selector_warnings = Vec::new();
         let resolved: std::result::Result<(Vec<String>, Vec<String>), String> = m
             .biomes
-            .resolve(biome_reg, Some(biomes))
+            .resolve_with_warnings(biome_reg, Some(biomes), &mut selector_warnings)
             .and_then(|targets| {
                 let ids = match &m.action {
                     Action::AddFeatures { features, .. }
@@ -884,6 +950,7 @@ pub(super) fn apply(
                 };
                 Ok((targets, ids))
             });
+        warnings.extend(selector_warnings.into_iter().map(&at));
         let (targets, ids) = match resolved {
             Ok(both) => both,
             Err(e) => {
@@ -891,6 +958,9 @@ pub(super) fn apply(
                 continue;
             }
         };
+        if targets.is_empty() && matches!(m.biomes, Selector::BiomeSelector { .. }) {
+            warnings.push(at("biome selector resolved empty: applied to no biome".into()));
+        }
         if matches!(&m.action, Action::AddSpawns(s) if s.is_empty()) {
             continue;
         }

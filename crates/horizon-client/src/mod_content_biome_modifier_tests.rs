@@ -749,3 +749,83 @@ fn biome_modifiers_take_one_biome_or_a_list() {
     );
     let _ = fs::remove_dir_all(&scratch);
 }
+
+/// A code-declared selector renders as a `horizon:biome_selector` biomes object and
+/// resolves against the final biomes and tags: tag inclusion reaches biomes no list
+/// named, exclusion wins, a biome matched twice is edited once, and names the world
+/// lacks skip only themselves (an absent exclusion is inert).
+#[test]
+fn biome_selector_include_exclude_and_missing_names() {
+    let base = biome_base("biome-selector");
+    let scratch = base.parent().unwrap().to_owned();
+    let m = zinc_mod(
+        &scratch.join("zinc"),
+        &[(
+            "select",
+            r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
+                "step":"underground_ores",
+                "biomes":{"type":"horizon:biome_selector",
+                    "include":["#minecraft:is_overworld","minecraft:plains",
+                        "minecraft:missing","#minecraft:no_tag"],
+                    "exclude":["minecraft:desert","minecraft:also_missing"],
+                    "all":false}}"##,
+        )],
+    );
+    let out = scratch.join("out");
+    build_fixture(&base, Path::new(""), &[m], &out).unwrap();
+    let features = biome_features(&out);
+    assert_eq!(
+        features["minecraft:plains"][6],
+        serde_json::json!(["minecraft:ore_coal", "zinc:ore_zinc"])
+    );
+    assert_eq!(
+        features["minecraft:desert"][0],
+        serde_json::json!(["minecraft:fossil"])
+    );
+    assert_eq!(
+        features["minecraft:nether_wastes"][6],
+        serde_json::json!(["minecraft:ore_coal"])
+    );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// `all` matches every biome and a tag exclusion still wins over it; a selector
+/// matching nothing applies nowhere and does not fail the build.
+#[test]
+fn biome_selector_all_and_empty_resolution() {
+    let base = biome_base("biome-selector-all");
+    let scratch = base.parent().unwrap().to_owned();
+    let m = zinc_mod(
+        &scratch.join("zinc"),
+        &[
+            (
+                "everywhere",
+                r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
+                    "step":"underground_ores",
+                    "biomes":{"type":"horizon:biome_selector","include":[],
+                        "exclude":["#minecraft:is_plains_like"],"all":true}}"##,
+            ),
+            (
+                "nowhere",
+                r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
+                    "step":"underground_ores",
+                    "biomes":{"type":"horizon:biome_selector",
+                        "include":["minecraft:missing"],"exclude":[],"all":false}}"##,
+            ),
+        ],
+    );
+    let out = scratch.join("out");
+    build_fixture(&base, Path::new(""), &[m], &out).unwrap();
+    let features = biome_features(&out);
+    assert_eq!(
+        features["minecraft:plains"][6],
+        serde_json::json!(["minecraft:ore_coal"])
+    );
+    assert_eq!(
+        features["minecraft:nether_wastes"][6],
+        serde_json::json!(["minecraft:ore_coal", "zinc:ore_zinc"])
+    );
+    let desert = features["minecraft:desert"].as_array().unwrap();
+    assert_eq!(desert[6], serde_json::json!(["zinc:ore_zinc"]));
+    fs::remove_dir_all(&scratch).unwrap();
+}
