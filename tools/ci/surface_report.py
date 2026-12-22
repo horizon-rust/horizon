@@ -118,9 +118,18 @@ def _tool_argv(tool: str | os.PathLike[str] | Sequence[str]) -> list[str]:
     return [str(part) for part in tool]
 
 
+def fetch_commit(sha: str, run_git=git) -> None:
+    """Have the commit `sha` here. One that is here already is not fetched: a fetch with a depth makes a full
+    checkout shallow, and `previous_sdk` then finds no published SDK behind the base."""
+    try:
+        run_git("cat-file", "-e", f"{sha}^{{commit}}")
+    except subprocess.CalledProcessError:
+        run_git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+
+
 def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, work: Path) -> tuple[Path, Path]:
     """Export the surface and calls boundary of a published SDK for PR note validation."""
-    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+    fetch_commit(sha)
     archive = work / "historical-source.tar"
     source = work / "historical-source"
     source.mkdir()
@@ -137,7 +146,7 @@ def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, w
 
 
 def unpack(sha: str, into: Path) -> None:
-    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+    fetch_commit(sha)
     archive = subprocess.Popen(["git", "archive", sha, "crates", "tools/layering"], cwd=ROOT, stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(into)], stdin=archive.stdout, check=True)
     if archive.wait() != 0:

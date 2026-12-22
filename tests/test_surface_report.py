@@ -513,6 +513,49 @@ class MainTests(unittest.TestCase):
                 commit()
                 self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other"), name)
 
+    def test_a_grown_type_is_compared_with_the_last_sdk_in_a_full_clone(self):
+        with tempfile.TemporaryDirectory() as directory:
+            origin, clone = Path(directory) / "origin", Path(directory) / "clone"
+
+            def git(*args, cwd=clone):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                      cwd=cwd, check=True, capture_output=True, text=True).stdout
+
+            def commit(line):
+                source = origin / "crates/horizon-mod-vocab/src/lib.rs"
+                source.parent.mkdir(parents=True, exist_ok=True)
+                source.write_text(line)
+                git("add", "-A", cwd=origin)
+                git("commit", "-q", "--no-verify", "-m", "x", cwd=origin)
+                return git("rev-parse", "HEAD", cwd=origin).strip()
+
+            origin.mkdir()
+            git("init", "-q", "-b", "main", cwd=origin)
+            git("config", "uploadpack.allowAnySHA1InWant", "true", cwd=origin)
+            (origin / "tools/layering").mkdir(parents=True)
+            (origin / "tools/layering/a").write_text("a")
+            sdk = commit("pub a: u32,\n")
+            git("tag", f"sdk-{sdk}", cwd=origin)
+            base = commit("pub a: u32,\n// One more.\n")
+            commit("pub a: u32,\n#[wire(since = 4, absent = 0)]\npub b: u32,\n")
+            # By its address, as a clone by path ignores the depth of a fetch.
+            git("clone", "-q", origin.as_uri(), str(clone), cwd=directory)
+
+            seen = []
+            code, out, _ = self.run_main(
+                ROOT=clone, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
+                historical_surface=lambda tool, sha, work: (surface_report.fetch_commit(sha), seen.append(sha)),
+                report=lambda *a: (0, "Surface: additive\n"))
+            self.assertEqual((code, seen), (0, [sdk]), out)
+            self.assertEqual(git("rev-parse", "--is-shallow-repository").strip(), "false")
+
+            # A checkout without the commit fetches it.
+            shallow = Path(directory) / "shallow"
+            git("clone", "-q", "--depth", "1", origin.as_uri(), str(shallow), cwd=directory)
+            with mock.patch.object(surface_report, "ROOT", shallow):
+                surface_report.fetch_commit(base)
+            self.assertEqual(git("cat-file", "-t", base, cwd=shallow).strip(), "commit")
+
     def test_a_warning_leads_the_report_and_is_annotated(self):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),
