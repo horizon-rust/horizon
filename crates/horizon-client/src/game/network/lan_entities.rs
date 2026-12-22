@@ -707,6 +707,14 @@ fn general_row_meta(
     if row.custom_name_visible {
         meta.push((3, serializer::BOOLEAN, Value::Bool(true)));
     }
+    // An override is never taken back, so it needs no default.
+    if let Some(pickable) = row.pickable_override {
+        meta.push((
+            horizon_protocol::general_entity::PICKABLE_DATA,
+            serializer::BOOLEAN,
+            Value::Bool(pickable),
+        ));
+    }
     defaults.push((2, serializer::OPTIONAL_COMPONENT, Value::OptText(None)));
     defaults.push((3, serializer::BOOLEAN, Value::Bool(false)));
 }

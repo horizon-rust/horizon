@@ -266,7 +266,9 @@ impl Game<'_> {
                 .shown_iter()
                 .filter(|row| {
                     row.id > 0
-                        && catalog.pickable(row.type_slot)
+                        && row
+                            .pickable
+                            .unwrap_or_else(|| catalog.pickable(row.type_slot))
                         && !self.same_camera_vehicle_chain(row.id as u32)
                 })
                 .filter_map(|row| {
@@ -939,11 +941,15 @@ mod frame_pick_tests {
 
                 with_game(|game| {
                     // Place player at (0.5, 64.0, 0.5) looking along +Z (yaw = 0, pitch = 0).
-                    if let Some(player) = game.player.as_mut() {
-                        player.position = Vec3::new(0.5, 64.0, 0.5);
-                        player.yaw = 0.0;
-                        player.pitch = 0.0;
-                    }
+                    game.player = Some(
+                        horizon_client::motion::PlayerMotion::new(
+                            game.motion,
+                            Vec3::new(0.5, 64.0, 0.5),
+                        )
+                        .unwrap(),
+                    );
+                    game.yaw = 0.0;
+                    game.pitch = 0.0;
                     let make_row = |id: u32, slot: usize, z: f64| GeneralRow {
                         id,
                         uuid: [id as i32, 0, 0, 1],
