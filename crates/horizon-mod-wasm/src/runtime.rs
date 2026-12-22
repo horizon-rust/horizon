@@ -1190,8 +1190,9 @@ impl WasmMod {
         }
     }
     /// Why the game does not call export `id`, which it changed since the mod was built. A trait
-    /// that lists what it subscribes to was asked before ([`Self::refuse_changed`]), so the mod
-    /// has no such callback. Any other trait's callback is one the mod gave: it stops the mod.
+    /// that lists what it subscribes to was asked before ([`Self::refuse_changed`]), which a mod
+    /// always answers ([`crate::calls::check`]), so the mod has no such callback. Any other trait's
+    /// callback is one the mod gave: it stops the mod.
     fn changed_export(&self, id: u32) -> String {
         let name = EXPORT_NAMES.get(&id).unwrap_or(&OUTSIDE_GUEST.export);
         let why = format!(
