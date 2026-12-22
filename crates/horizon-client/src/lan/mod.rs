@@ -953,6 +953,19 @@ impl Shared {
                 "contact".to_owned(),
                 Json::String(self.config.status_contact_details.clone()),
             ));
+            // Vanilla's stringUtf8(32767) counts UTF-16 units: a contact that
+            // pushes the whole answer past it would make every ping unreadable,
+            // so it is dropped (logged once) and the rest still answers. This
+            // covers status_for's plain and fallback answers too, which render
+            // through here.
+            let encoded = Json::Object(status.clone()).compact();
+            if encoded.encode_utf16().count() > STATUS_ANSWER_LIMIT {
+                static CONTACT_TOO_LONG: AtomicBool = AtomicBool::new(false);
+                if !CONTACT_TOO_LONG.swap(true, Ordering::Relaxed) {
+                    log::warn!("[lan] status-contact-details too long; omitting contact");
+                }
+                status.pop();
+            }
         }
         Json::Object(status).compact()
     }
@@ -3097,12 +3110,30 @@ mod tests {
             status_contact_details: "say \"hi\"\nthen bye".into(),
             ..NetConfig::loopback(0, "Contacted".into(), 20)
         };
-        let lan =
-            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         let json = lan.shared.status_json();
         assert!(
             json.contains("\"contact\":\"say \\\"hi\\\"\\nthen bye\""),
             "contact is escaped into the status JSON: {json}"
+        );
+
+        let config = NetConfig {
+            status_contact_details: "a".repeat(32_768),
+            ..NetConfig::loopback(0, "Huge".into(), 20)
+        };
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let json = lan.shared.status_json();
+        assert!(
+            !json.contains("\"contact\""),
+            "an oversized contact is omitted"
+        );
+        assert!(
+            json.encode_utf16().count() <= STATUS_ANSWER_LIMIT,
+            "the answer stays within the status string limit"
+        );
+        assert!(
+            json.contains("Huge"),
+            "the rest of the answer survives: {json}"
         );
     }
 
@@ -3124,12 +3155,9 @@ mod tests {
         let modern_status = |address: &str, port: u16| -> Result<String, String> {
             use horizon_protocol::packets::{Empty, handshake, status};
 
-            let mut c = horizon_protocol::connection::Connection::connect(
-                "127.0.0.1",
-                port,
-                timeout,
-            )
-            .map_err(|error| error.to_string())?;
+            let mut c =
+                horizon_protocol::connection::Connection::connect("127.0.0.1", port, timeout)
+                    .map_err(|error| error.to_string())?;
             c.reader
                 .set_read_timeout(Some(timeout))
                 .map_err(|error| error.to_string())?;
@@ -3157,21 +3185,30 @@ mod tests {
             enable_legacy_status: false,
             ..NetConfig::loopback(0, "Modern".into(), 20)
         };
-        let lan =
-            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         let address = format!("127.0.0.1:{}", lan.port);
-        assert_eq!(legacy_reads_empty(&address), 0, "the legacy ping gets no reply");
+        assert_eq!(
+            legacy_reads_empty(&address),
+            0,
+            "the legacy ping gets no reply"
+        );
         let json = modern_status(&address, lan.port).unwrap();
-        assert!(json.contains("Modern"), "modern status still answers: {json}");
+        assert!(
+            json.contains("Modern"),
+            "modern status still answers: {json}"
+        );
 
         let config = NetConfig {
             enable_status: false,
             ..NetConfig::loopback(0, "Quiet".into(), 20)
         };
-        let lan =
-            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let lan = Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
         let address = format!("127.0.0.1:{}", lan.port);
-        assert_eq!(legacy_reads_empty(&address), 0, "the legacy ping gets no reply");
+        assert_eq!(
+            legacy_reads_empty(&address),
+            0,
+            "the legacy ping gets no reply"
+        );
         assert!(
             modern_status(&address, lan.port).is_err(),
             "modern status is silenced too"
