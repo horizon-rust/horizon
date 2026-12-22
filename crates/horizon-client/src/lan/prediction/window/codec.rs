@@ -251,6 +251,7 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
         water_breathing,
         breath_of_the_nautilus,
         protection,
+        active_effects,
     } = status;
     for v in [jump_boost, levitation, resistance] {
         w.opt(*v, W::i32);
@@ -271,6 +272,15 @@ pub fn put_status(w: &mut W, status: &StatusFlags) {
     for (name, v) in protection {
         w.str(name);
         w.f32(*v);
+    }
+    w.len(active_effects.len());
+    for e in active_effects {
+        w.opt(e.registry_index.map(|i| i as u32), W::u32);
+        w.i32(e.duration);
+        w.i32(e.amplifier);
+        w.bool(e.ambient);
+        w.bool(e.visible);
+        w.bool(e.show_icon);
     }
 }
 
@@ -296,6 +306,24 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
     for _ in 0..r.count()? {
         protection.push((r.str()?, r.f32()?));
     }
+    let mut active_effects = Vec::new();
+    for _ in 0..r.count()? {
+        let registry_index = r.opt(R::u32)?;
+        let duration = r.i32()?;
+        let amplifier = r.i32()?;
+        let ambient = r.bool()?;
+        let visible = r.bool()?;
+        let show_icon = r.bool()?;
+        if let Some(def) =
+            registry_index.and_then(|i| horizon_client_core::potions::effect_by_index(i as usize))
+        {
+            let mut effect = crate::effects::EffectInstance::from_def(def, duration, amplifier);
+            effect.ambient = ambient;
+            effect.visible = visible;
+            effect.show_icon = show_icon;
+            active_effects.push(effect);
+        }
+    }
     Ok(StatusFlags {
         jump_boost,
         slow_falling,
@@ -309,6 +337,7 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
         water_breathing,
         breath_of_the_nautilus,
         protection,
+        active_effects,
     })
 }
 

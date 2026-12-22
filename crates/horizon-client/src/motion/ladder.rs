@@ -100,10 +100,12 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
     }
     fn speed(&mut self) -> Result<f32> {
         let mut speed = self.player.attribute("minecraft:movement_speed")? as f32;
+        let view = crate::health::LiveEntityView::player(self.player, None);
         native_living_speed(
             self.loop_context,
             self.player.entity_id as u32,
             "minecraft:player",
+            &view,
             &mut speed,
         );
         Ok(speed)
@@ -117,10 +119,12 @@ impl LivingAirWorld for MotionWorld<'_, '_, '_> {
         } else {
             0.02
         };
+        let view = crate::health::LiveEntityView::player(self.player, None);
         native_living_flying_speed(
             self.loop_context,
             self.player.entity_id as u32,
             "minecraft:player",
+            &view,
             &mut speed,
         );
         Ok(speed)
