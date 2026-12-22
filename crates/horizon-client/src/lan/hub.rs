@@ -4938,6 +4938,12 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
+            ring.serve(g.conn);
+            // The columns not sent yet that the next batches need are looked for, unless the view
+            // filled this one.
+            let window = ring.window(if near.len() < budget { budget } else { 0 });
+            let looks = super::far::LOOKS.max(2 * window);
+            let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
             // Offsets from the retry point keep both ranges disjoint across a wrap.
@@ -4950,11 +4956,15 @@ impl Hub {
             let revisit = if g.far_retry_deferred {
                 0
             } else {
-                forward.min(super::far::LOOKS / 2)
+                forward.min(looks / 2)
             };
             let mut next = 0;
-            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
-                if left == 0 {
+            // Where the scan stood when the batch filled: the cursor goes no further for
+            // what is only read ahead.
+            let mut filled = (left == 0).then_some(0);
+            for offset in (0..revisit).chain(forward..len).take(looks) {
+                // A batch with quota left scans on whatever is waiting.
+                if left == 0 && pending >= window {
                     break;
                 }
                 if next < offset {
@@ -4966,6 +4976,7 @@ impl Hub {
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
+                ring.ahead = left == 0;
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
@@ -4973,9 +4984,10 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > super::far::LOOKS {
+                        if len > looks || window > 0 {
                             retry.get_or_insert(idx);
                         }
+                        pending += 1;
                         continue;
                     }
                     _ => match if let Some(rules) = &rules {
@@ -4986,20 +4998,30 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS {
+                            if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
+                            pending += 1;
                             continue;
                         }
                     },
                 };
+                if left == 0 {
+                    // Read ahead: it waits for the next batch, which starts here.
+                    retry.get_or_insert(idx);
+                    pending += 1;
+                    continue;
+                }
                 left -= 1;
+                if left == 0 {
+                    filled = Some(next);
+                }
                 far.push((idx, column));
             }
             if next < forward {
                 retry.get_or_insert((start + next) % len);
             }
-            cursor = (start + next.max(forward)) % len.max(1);
+            cursor = (start + filled.unwrap_or(next).max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
@@ -5935,9 +5957,14 @@ impl Hub {
                 if now.1.to_bits() != g.sent_air.1.to_bits() {
                     values.push((17, serializer::FLOAT, Value::Float(now.1)));
                 }
+                // Entity.DATA_NO_GRAVITY_ID (5): the player's own client stops falling too.
+                if m.no_gravity != g.sent_no_gravity {
+                    values.push((5, serializer::BOOLEAN, Value::Bool(m.no_gravity)));
+                }
                 if !values.is_empty() {
                     g.sent_air = now;
                     g.sent_frozen = frozen;
+                    g.sent_no_gravity = m.no_gravity;
                     g.send(&C::SetEntityData(play::SetEntityData {
                         id: g.entity_id,
                         values,
@@ -8588,6 +8615,7 @@ impl Hub {
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
             g.sent_frozen = 0;
+            g.sent_no_gravity = false;
             // Respawn KEEP_ALL_DATA copies the old player's tracked values,
             // including shared flags. Preserve the publication baseline so a
             // flag cleared after the level change is still sent to that client.

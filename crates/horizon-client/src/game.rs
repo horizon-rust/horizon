@@ -1519,6 +1519,7 @@ struct Game<'a> {
     level: Level,
     /// Must precede session_lock: dropping the writer drains writes while the world is locked.
     player_autosaves: horizon_client::lan::playerdata::Autosaves,
+    pending_autosave_notification: bool,
     /// The autosave's `level.dat` write: its tag is built on the tick, the file is compressed
     /// and written on this writer. Must precede session_lock, for the same reason as the
     /// player autosaves.
@@ -6794,6 +6795,10 @@ impl Game<'_> {
             log::warn!("Horizon: an autosave's level.dat did not reach the disk: {error}");
         }
         self.world_writes.clear_error();
+        // Every write is finished: a failed guest file or a deferred "saved" of this world must
+        // not carry into the next one.
+        self.player_autosaves = Default::default();
+        self.pending_autosave_notification = false;
         self.session_lock = None;
         self.clear_world_parts();
         self.world_adopted = false;
@@ -8190,6 +8195,13 @@ impl Game<'_> {
                     );
                 } else {
                     map.remove(&"invulnerable_time".into());
+                }
+                // Entity.saveWithoutId writes NoGravity only while set, so the
+                // /data and nbt= selectors see the live flag (as the player file).
+                if p.no_gravity {
+                    map.insert("NoGravity".into(), horizon_core::nbt::Tag::Byte(1));
+                } else {
+                    map.remove(&"NoGravity".into());
                 }
                 // LivingEntity.addAdditionalSaveData: AttributeMap.pack.
                 map.insert("attributes".into(), p.saved_attributes());
@@ -11940,6 +11952,7 @@ impl<'a> Game<'a> {
             pending_provenance_saves: Vec::new(),
             level,
             player_autosaves: Default::default(),
+            pending_autosave_notification: false,
             world_writes: Default::default(),
             session_lock: None,
             world_adopted: false,
