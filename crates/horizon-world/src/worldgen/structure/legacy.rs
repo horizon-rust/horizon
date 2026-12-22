@@ -364,6 +364,14 @@ pub trait LegacyPiece: std::fmt::Debug + Send + Sync {
     fn placed_bounding_box(&self) -> BoundingBox {
         self.bounding_box()
     }
+    /// Whether placement can move this piece's box off `bounding_box()`
+    /// (a shipwreck, ocean ruin or igloo settling on the terrain): its
+    /// handler is fixed when the piece is made, so this never changes.
+    /// Readers that test placed boxes wholesale may skip the scan only
+    /// for pieces that cannot settle.
+    fn settles(&self) -> bool {
+        false
+    }
     /// Cached terrain override for a mod piece; vanilla pieces use their structure's rule.
     fn beardifier(&self) -> Option<horizon_core::density::RigidPiece> {
         None
@@ -543,7 +551,6 @@ impl PieceFrame {
             < c.world
                 .height(HeightmapType::OceanFloorWg, pos[0], pos[2])?)
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_box(
         &self,
         c: &mut PieceContext<'_>,
@@ -595,7 +602,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn generate_maybe_box(
         &self,
         c: &mut PieceContext<'_>,
@@ -629,7 +635,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn maybe_block(
         &self,
         c: &mut PieceContext<'_>,
@@ -644,7 +649,6 @@ impl PieceFrame {
         }
         Ok(())
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn upper_half_sphere(
         &self,
         c: &mut PieceContext<'_>,
@@ -719,7 +723,6 @@ impl PieceFrame {
         let pos = self.world_pos(x, y, z);
         create_chest(c, pos, table, None)
     }
-    #[allow(clippy::too_many_arguments)]
     pub fn create_dispenser(
         &self,
         c: &mut PieceContext<'_>,
@@ -939,7 +942,6 @@ pub enum TemplateHandler {
     Plain,
 }
 impl TemplatePiece {
-    #[allow(clippy::too_many_arguments)]
     pub fn new(
         type_name: &'static str,
         template_name: &str,
