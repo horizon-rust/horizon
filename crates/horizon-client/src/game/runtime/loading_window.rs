@@ -415,6 +415,13 @@ pub(super) fn start_game<'a>(
     }
     if game.options.execution_role == execution_role::ExecutionRole::DedicatedServer {
         let result = game.run_dedicated();
+        // Everything is saved and only the exit is left: dropping the game still runs
+        // every destructor, but freeing its gigabytes first is wasted time. A failed
+        // stop keeps the ordinary teardown.
+        #[cfg(target_os = "linux")]
+        if result.is_ok() {
+            horizon_threads::heap_sample::stop_freeing();
+        }
         game.native_game_shutting_down();
         result?;
         return Ok(None);
