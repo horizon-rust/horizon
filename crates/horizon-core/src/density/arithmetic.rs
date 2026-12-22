@@ -490,6 +490,21 @@ impl BinaryOp {
             }
         }
     }
+    /// The unary operation with the same bulk result, bit for bit, for a constant right operand.
+    /// None for the operations without one and for non-finite constants, whose NaN payload
+    /// depends on the order of the operands.
+    fn with_right(self, right: f32) -> Option<UnaryOp> {
+        if !right.is_finite() {
+            return None;
+        }
+        match self {
+            Self::Add => Some(UnaryOp::Add(right)),
+            Self::Multiply => Some(UnaryOp::Multiply(right)),
+            Self::Minimum { .. } => Some(UnaryOp::Minimum(right)),
+            Self::Maximum { .. } => Some(UnaryOp::Maximum(right)),
+            Self::Subtract | Self::Divide => None,
+        }
+    }
     fn apply_bulk(self, buffer: &mut [f32], right: &[f32]) {
         if buffer.len().min(right.len()) < 8 {
             for (left, &r) in buffer.iter_mut().zip(right) {
@@ -561,11 +576,7 @@ impl DensitySampler for BinarySampler {
         // Vanilla reads a volume-sized temporary through every output index.
         // Restrict this API to the valid equal-size case before invoking children.
         self.left.sample_volume(context, buffer, volume)?;
-        context.with_buffer(volume.size(), |context, right| {
-            self.right.sample_volume(context, right, volume)?;
-            self.operation.apply_bulk(buffer, right);
-            Ok(())
-        })
+        self.apply_right(context, buffer, volume, None)
     }
     fn sample_needed(
         &self,
@@ -576,8 +587,25 @@ impl DensitySampler for BinarySampler {
     ) -> Result<(), SampleError> {
         check_exact_buffer(buffer, volume)?;
         self.left.sample_needed(context, buffer, volume, needed)?;
+        self.apply_right(context, buffer, volume, Some(needed))
+    }
+}
+impl BinarySampler {
+    /// Combines the left operand's values in `buffer` with the right operand.
+    fn apply_right(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+        needed: Option<&[u64]>,
+    ) -> Result<(), SampleError> {
+        let uniform = self.right.uniform_value(context, volume);
+        if let Some(operation) = uniform.and_then(|right| self.operation.with_right(right)) {
+            operation.apply_bulk(buffer);
+            return Ok(());
+        }
         context.with_buffer(volume.size(), |context, right| {
-            self.right.sample_needed(context, right, volume, needed)?;
+            sample_with(&*self.right, context, right, volume, needed)?;
             self.operation.apply_bulk(buffer, right);
             Ok(())
         })

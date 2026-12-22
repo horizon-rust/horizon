@@ -122,6 +122,12 @@ impl DensitySampler for ContextBoundSampler {
             None => self.fallback.sample_value(context, position),
         }
     }
+    fn uniform_value(&self, context: &SamplerContext, volume: DensityVolume) -> Option<f32> {
+        context.fields.samplers[self.field as usize]
+            .as_ref()
+            .unwrap_or(&self.fallback)
+            .uniform_value(context, volume)
+    }
     fn sample_volume(
         &self,
         context: &mut SamplerContext,

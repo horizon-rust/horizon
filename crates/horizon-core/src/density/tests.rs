@@ -2026,3 +2026,157 @@ fn stale_pooled_buffers_do_not_change_sampled_volumes() {
         assert_same_bits(&actual, &expected, format_args!("{sizes:?}"));
     }
 }
+
+/// A branch or right operand known to be one value gives the bits that sampling it gives, in
+/// the values and in what a failure leaves behind.
+#[test]
+fn uniform_operands_match_sampled_ones_bit_for_bit() {
+    /// One value per Y, or a failure after writing them.
+    #[derive(Debug)]
+    struct Column(Vec<f32>, bool);
+    impl DensitySampler for Column {
+        fn sample_value(&self, _: &mut SamplerContext, p: [i32; 3]) -> Result<f32, SampleError> {
+            Ok(self.0[p[1] as usize % self.0.len()])
+        }
+        fn sample_volume(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+        ) -> Result<(), SampleError> {
+            visit(volume, |index, position| {
+                buffer[index] = self.sample_value(context, position)?;
+                Ok(())
+            })?;
+            if self.1 {
+                return Err(SampleError::ZeroGradientPeriod);
+            }
+            Ok(())
+        }
+    }
+    /// Hides `uniform_value`, so the value is sampled into a buffer.
+    #[derive(Debug)]
+    struct Sampled(Arc<dyn DensitySampler>);
+    impl DensitySampler for Sampled {
+        fn sample_value(&self, c: &mut SamplerContext, p: [i32; 3]) -> Result<f32, SampleError> {
+            self.0.sample_value(c, p)
+        }
+        fn sample_volume(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+        ) -> Result<(), SampleError> {
+            self.0.sample_volume(context, buffer, volume)
+        }
+    }
+    let edges = [
+        0.0,
+        -0.0,
+        f32::from_bits(1),
+        -1.0,
+        1.5,
+        f32::INFINITY,
+        f32::NEG_INFINITY,
+        f32::NAN,
+        f32::from_bits(0xffc0_1234),
+        -0.25,
+        1.0e30,
+    ];
+    let column = |step: usize, fails: bool| -> Arc<dyn DensitySampler> {
+        let values = (0..edges.len() * step).map(|y| edges[y / step]).collect();
+        Arc::new(Column(values, fails))
+    };
+    let far = StructureBounds::new([1000; 3], [1010; 3]);
+    let mut uniform: Vec<Arc<dyn DensitySampler>> = vec![
+        Arc::new(ContextBoundSampler::new(WorldField::Beardifier)),
+        Arc::new(ContextBoundSampler::new(WorldField::BlendAlpha)),
+        Arc::new(Beardifier::default()),
+        Arc::new(Beardifier::new(Vec::new(), Vec::new(), far)),
+    ];
+    uniform.extend(edges.map(|value| Arc::new(ConstantSampler(value)) as Arc<dyn DensitySampler>));
+    let mut context = SamplerContext::default();
+    let mut compare = |known: &dyn DensitySampler, sampled: &dyn DensitySampler, case: &str| {
+        for sizes in [[1, 1, 1], [1, 7, 1], [2, 49, 3], [2, 64, 1], [3, 131, 2]] {
+            let volume = DensityVolume::new(sizes, [0; 3], [1; 3]).unwrap();
+            let (mut actual, mut expected) = (vec![19.0; volume.size()], vec![19.0; volume.size()]);
+            assert_eq!(
+                known.sample_volume(&mut context, &mut actual, volume),
+                sampled.sample_volume(&mut context, &mut expected, volume),
+                "{case} {sizes:?}"
+            );
+            assert_same_bits(&actual, &expected, format_args!("{case} {sizes:?}"));
+        }
+    };
+    for value in uniform {
+        assert!(
+            value
+                .uniform_value(
+                    &SamplerContext::default(),
+                    DensityVolume::new([4; 3], [0; 3], [1; 3]).unwrap()
+                )
+                .is_some()
+        );
+        let hidden: Arc<dyn DensitySampler> = Arc::new(Sampled(value.clone()));
+        for operation in [
+            BinaryOp::Add,
+            BinaryOp::Subtract,
+            BinaryOp::Multiply,
+            BinaryOp::Divide,
+            BinaryOp::Minimum {
+                right_min: f32::NEG_INFINITY,
+            },
+            BinaryOp::Maximum {
+                right_max: f32::INFINITY,
+            },
+        ] {
+            let sampler = |right: &Arc<dyn DensitySampler>| BinarySampler {
+                left: column(1, false),
+                right: right.clone(),
+                operation,
+            };
+            compare(
+                &sampler(&value),
+                &sampler(&hidden),
+                &format!("{operation:?} {value:?}"),
+            );
+        }
+        // Selectors that start in range and out of it, stay on one side, and are never in range.
+        for (min, max) in [
+            (-1.0, 1.5),
+            (0.5, 2.0),
+            (f32::NEG_INFINITY, 1.0e38),
+            (0.0, 0.0),
+        ] {
+            for fails in [false, true] {
+                let sampler = |uniform: &Arc<dyn DensitySampler>, inside: bool| {
+                    let sampled = column(3, fails);
+                    let (when_in_range, when_out_of_range) = if inside {
+                        (uniform.clone(), sampled)
+                    } else {
+                        (sampled, uniform.clone())
+                    };
+                    RangeChoiceSampler {
+                        input: column(1, false),
+                        min_inclusive: min,
+                        max_exclusive: max,
+                        when_in_range,
+                        when_out_of_range,
+                    }
+                };
+                for inside in [false, true] {
+                    compare(
+                        &sampler(&value, inside),
+                        &sampler(&hidden, inside),
+                        &format!("[{min}, {max}) {inside} {fails} {value:?}"),
+                    );
+                }
+            }
+        }
+    }
+    // Where a structure reaches the volume, the density varies and is sampled.
+    let near = StructureBounds::new([3; 3], [9; 3]);
+    let volume = DensityVolume::new([4; 3], [0; 3], [1; 3]).unwrap();
+    let beardifier = Beardifier::new(Vec::new(), Vec::new(), near);
+    assert_eq!(beardifier.uniform_value(&context, volume), None);
+}

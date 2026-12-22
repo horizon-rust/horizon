@@ -43,6 +43,48 @@ horizon_simd::kernel! {
 }
 
 horizon_simd::kernel! {
+    /// [`range_choice_simd`] with one constant branch: `value` replaces `buffer[i]` where
+    /// `min <= input[i] < max` equals `when_in_range`.
+    fn range_choice_constant_simd<'a, S: Simd>(
+        s: S,
+        min: f32,
+        max: f32,
+        value: f32,
+        when_in_range: bool,
+        buffer: &'a mut [f32],
+        input: &'a [f32],
+    ) {
+        let n = S::F32_LANES;
+        let len = buffer.len().min(input.len());
+        let buffer = &mut buffer[..len];
+        let input = &input[..len];
+        let vmin = F32::splat(s, min);
+        let vmax = F32::splat(s, max);
+        let constant = F32::splat(s, value);
+        let mut buf_chunks = buffer.chunks_exact_mut(n);
+        for (bufc, inpc) in (&mut buf_chunks).zip(input.chunks_exact(n)) {
+            let inp = F32::load(s, inpc);
+            let in_range = inp.ge(vmin) & inp.lt(vmax);
+            let kept = F32::load(s, bufc);
+            if when_in_range {
+                in_range.select(constant, kept).store(bufc);
+            } else {
+                in_range.select(kept, constant).store(bufc);
+            }
+        }
+        for (slot, &inp) in buf_chunks
+            .into_remainder()
+            .iter_mut()
+            .zip(input.chunks_exact(n).remainder())
+        {
+            if (inp >= min && inp < max) == when_in_range {
+                *slot = value;
+            }
+        }
+    }
+}
+
+horizon_simd::kernel! {
     /// Vectorized `LerpSampler` bulk blend preserving exact `alpha == 0.0 -> first` and
     /// `alpha == 1.0 -> second` short-circuits and strict non-FMA `a + alpha * (b - a)`.
     fn lerp_const_const_simd<'a, S: Simd>(s: S, buffer: &'a mut [f32], a: f32, b: f32) {
@@ -204,6 +246,20 @@ impl RangeChoiceSampler {
             outside,
         );
     }
+
+    /// [`Self::choose`] for a constant branch: writes `value` over `buffer` where `input`
+    /// selects that branch.
+    fn choose_constant(&self, buffer: &mut [f32], input: &[f32], value: f32, when_in_range: bool) {
+        range_choice_constant_simd(
+            super::arithmetic::density_bulk_isa(),
+            self.min_inclusive,
+            self.max_exclusive,
+            value,
+            when_in_range,
+            buffer,
+            input,
+        );
+    }
 }
 impl DensitySampler for RangeChoiceSampler {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
@@ -297,8 +353,27 @@ impl RangeChoiceSampler {
             } else {
                 (&self.when_out_of_range, &self.when_in_range)
             };
-            sample_with(&**first, context, buffer, volume, needed)?;
             let use_other = |value| self.contains(value) != inside;
+            if let Some(value) = first.uniform_value(context, volume) {
+                if !input.iter().copied().any(use_other) {
+                    buffer.fill(value);
+                    return Ok(());
+                }
+                let mask = needed_where(input, volume, needed, use_other);
+                let sampled = sample_with(&**other, context, buffer, volume, mask.as_deref());
+                if sampled.is_err() {
+                    // The first branch is the output's content when the other one fails.
+                    buffer.fill(value);
+                    return sampled;
+                }
+                self.choose_constant(buffer, input, value, inside);
+                return Ok(());
+            }
+            sample_with(&**first, context, buffer, volume, needed)?;
+            if let Some(value) = other.uniform_value(context, volume) {
+                self.choose_constant(buffer, input, value, !inside);
+                return Ok(());
+            }
             if !input.iter().copied().any(use_other) {
                 return Ok(());
             }
@@ -806,6 +881,37 @@ mod simd_tests {
                     assert!(g.is_nan(), "range_choice idx={i} isa={isa:?}");
                 } else {
                     assert_eq!(g.to_bits(), e.to_bits(), "range_choice idx={i} isa={isa:?}");
+                }
+            }
+        }
+
+        // The same choice with a constant for either branch, down to the NaN payload.
+        for constant in [-0.0, 7.5, f32::INFINITY, f32::from_bits(0xffc0_1234)] {
+            for when_in_range in [false, true] {
+                let expected: Vec<u32> = (firsts.iter().zip(&alphas))
+                    .map(|(&kept, &inp)| {
+                        let in_range = (0.0..1.0).contains(&inp);
+                        let chosen = if in_range == when_in_range {
+                            constant
+                        } else {
+                            kept
+                        };
+                        chosen.to_bits()
+                    })
+                    .collect();
+                for isa in Isa::supported_list() {
+                    let mut got = firsts.clone();
+                    range_choice_constant_simd(
+                        isa,
+                        0.0,
+                        1.0,
+                        constant,
+                        when_in_range,
+                        &mut got,
+                        &alphas,
+                    );
+                    let got: Vec<u32> = got.iter().map(|value| value.to_bits()).collect();
+                    assert_eq!(got, expected, "{constant} {when_in_range} isa={isa:?}");
                 }
             }
         }

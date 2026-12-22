@@ -511,6 +511,12 @@ impl DensitySampler for Beardifier {
             },
         )
     }
+    fn uniform_value(&self, _: &SamplerContext, volume: DensityVolume) -> Option<f32> {
+        let reached = self
+            .affected
+            .is_some_and(|bounds| bounds.intersects(volume.minimum(), volume.maximum()));
+        (!reached).then_some(0.)
+    }
     fn sample_volume(
         &self,
         _: &mut SamplerContext,

@@ -529,6 +529,13 @@ pub trait DensitySampler: std::fmt::Debug + Send + Sync {
         })
     }
 
+    /// The one value (bit for bit) that `sample_volume` writes everywhere in `volume`, when
+    /// that is known without sampling and sampling it has no other effect. A caller can then
+    /// use the value itself instead of a buffer filled with it.
+    fn uniform_value(&self, _context: &SamplerContext, _volume: DensityVolume) -> Option<f32> {
+        None
+    }
+
     /// [`Self::sample_volume`] for a caller that reads only the Ys set in `needed`: bit `y` of
     /// `needed[column]`, X/Z columns in buffer order. The other values may differ.
     fn sample_needed(
@@ -744,6 +751,9 @@ impl DensitySampler for ConstantSampler {
     }
     fn sample_value(&self, _: &mut SamplerContext, _: [i32; 3]) -> Result<f32, SampleError> {
         Ok(self.0)
+    }
+    fn uniform_value(&self, _: &SamplerContext, _: DensityVolume) -> Option<f32> {
+        Some(self.0)
     }
     fn sample_volume(
         &self,
