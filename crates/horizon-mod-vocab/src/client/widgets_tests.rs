@@ -506,3 +506,22 @@ fn text_field_formatter_masks_view_without_altering_storage_editing_or_copying()
     widgets.draw(&mut draw, &host, [0.0, 0.0]).unwrap();
     assert_eq!(draw.fields[0].value, "hu!nter2");
 }
+
+#[test]
+fn text_field_formatter_keeps_character_positions_and_fullness() {
+    let host = Fake::default();
+    let mut widgets = Widgets::new();
+    let id = widgets.add_text_field(
+        TextField::new([10.0, 10.0, 100.0, 20.0], 2).with_formatter(|_, _| "*".into()),
+    );
+    let mut draw = Recorder::default();
+    // One emoji fills two UTF-16 units, its mask only one: still drawn as full.
+    widgets.text_field_mut(id).unwrap().set_value("\u{1F600}");
+    widgets.draw(&mut draw, &host, [0.0, 0.0]).unwrap();
+    assert_eq!(draw.fields[0].value, "*");
+    assert_eq!(draw.fields[0].max_length, 1);
+
+    // A formatter answering too few characters is filled out to the stored count.
+    widgets.text_field_mut(id).unwrap().set_value("ab");
+    assert_eq!(widgets.text_field(id).unwrap().formatted_value(), "**");
+}

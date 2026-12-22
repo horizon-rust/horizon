@@ -220,6 +220,10 @@ impl TextField {
     /// `EditBox.setFormatter`: sets a display-only transform applied to the drawn and narrated
     /// text (for example, masking passwords with `*`). Storage ([`Self::value`], [`Self::edit`]),
     /// editing, and clipboard shortcuts keep the real text.
+    ///
+    /// The cursor, selection, scroll and clicks count characters, so the formatter must answer
+    /// one character for each one it is given. A longer answer is cut to that length and a
+    /// shorter one is filled out with `*`.
     pub fn set_formatter(
         &mut self,
         formatter: impl Fn(&str, usize) -> String + Send + Sync + 'static,
@@ -246,7 +250,11 @@ impl TextField {
     /// the stored value verbatim.
     pub fn formatted_value(&self) -> String {
         match &self.formatter {
-            Some(formatter) => (formatter.0)(&self.edit.value, 0),
+            Some(formatter) => (formatter.0)(&self.edit.value, 0)
+                .chars()
+                .chain(std::iter::repeat('*'))
+                .take(char_len(&self.edit.value))
+                .collect(),
             None => self.edit.value.clone(),
         }
     }
@@ -284,12 +292,21 @@ impl TextField {
 
     /// What the game draws.
     fn view(&self, focused: bool, now: u64) -> TextFieldView {
+        let value = self.formatted_value();
+        // The game tells a full field (a bar for its caret) from the drawn text's UTF-16
+        // length, so move the limit to match whether the stored text fills the field.
+        let shown = utf16_len(&value);
+        let max_length = if utf16_len(&self.edit.value) >= self.edit.max_length {
+            self.edit.max_length.min(shown)
+        } else {
+            self.edit.max_length.max(shown + 1)
+        };
         TextFieldView {
             rect: self.rect,
-            value: self.formatted_value(),
+            value,
             cursor: self.edit.cursor,
             highlight: self.edit.highlight,
-            max_length: self.edit.max_length,
+            max_length,
             scroll: self.scroll,
             focused,
             caret_shown: focused
