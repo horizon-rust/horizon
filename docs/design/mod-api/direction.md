@@ -26,8 +26,8 @@ editing match arms.
 
 Once an SDK is published, its functions, hooks and types keep their shape. Something new gets a name of its own:
 
-- **A function or hook** keeps its arguments and its answer. One that needs more is a second one beside it, and the
-  game calls the one the mod has.
+- **A function or hook** keeps its arguments and its answer. One that needs more is a second one beside it. A
+  mod can have both, to support older games too: then the game calls the newer one only.
 - **A closure or trait method the mod writes** keeps its arguments, as the mod's source names them.
 - **A struct mods write as a literal** gets no new field, not even one with a default: a literal that lists every field
   stops compiling. A new call or a type of its own carries the value. A type mods only read can be `#[non_exhaustive]`
