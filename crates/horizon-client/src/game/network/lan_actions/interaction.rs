@@ -1615,6 +1615,9 @@ impl Game<'_> {
                     });
                     return Ok(!packet_reach);
                 }
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
         }
