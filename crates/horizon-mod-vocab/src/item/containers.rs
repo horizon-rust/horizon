@@ -211,6 +211,7 @@ impl std::ops::DerefMut for ModBlockEntity {
 // exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
 // breaks them all: give it a call of its own, as `block_container_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
+#[wire(via = crate::wire::published::ModContainer)]
 pub struct ModContainer {
     pub slots: usize,
     pub faces: [Vec<usize>; 6],
@@ -271,6 +272,7 @@ pub struct ModFluidTanks {
 // exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
 // breaks them all: give it a call of its own, as `block_energy_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
+#[wire(via = crate::wire::published::ModEnergyBuffer)]
 pub struct ModEnergyBuffer {
     pub capacity: i32,
     /// The most one insert moves; 0 takes none.

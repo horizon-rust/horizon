@@ -1530,6 +1530,9 @@ mod revision_tests;
 #[cfg(test)]
 mod depth_tests;
 mod json_tree;
+// hidden: the generated host glue calls it.
+#[doc(hidden)]
+pub mod published;
 mod tag_tree;
 mod text_tree;
 pub(crate) mod wire_handlers;
