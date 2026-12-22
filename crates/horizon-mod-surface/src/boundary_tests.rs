@@ -203,6 +203,14 @@ fn a_type_that_grows_after_an_sdk_needs_a_new_wire_revision() {
         late(published(), with(Some(4), "s2", &["s1"])),
         ["mod_api::Place"]
     );
+    // A type the call gained may sort before the grown one.
+    let mut gained = with(Some(4), "s2", &["s1"]);
+    let first = super::Owned {
+        path: "mod_api::Item".into(),
+        ..gained.calls[0].owned[0].clone()
+    };
+    gained.calls[0].owned.insert(0, first);
+    assert_eq!(late(published(), gained), ["mod_api::Place"]);
     assert_eq!(late(published(), with(Some(5), "s2", &["s1"])), [""; 0]);
     assert_eq!(late(published(), published()), [""; 0]);
     assert_eq!(

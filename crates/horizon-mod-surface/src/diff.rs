@@ -907,7 +907,10 @@ impl Diff {
     pub fn undeclared(&self) -> impl Iterator<Item = &Change> {
         self.changes.iter().filter(|c| {
             c.class == Class::Breaking
-                && !(c.notes.iter()).any(|note| !c.refuses_wasm || note.refuses_wasm.is_some())
+                && !(c.notes.iter()).any(|note| {
+                    let why = note.refuses_wasm.as_deref();
+                    !c.refuses_wasm || why.is_some_and(|why| !why.trim().is_empty())
+                })
         })
     }
 

@@ -202,8 +202,12 @@ pub fn grown_in_a_published_revision(published: &Boundary, new: &Boundary) -> BT
     let calls: BTreeMap<_, _> = new.calls.iter().map(|call| (&call.key, call)).collect();
     (published.calls.iter())
         .filter_map(|was| Some((was, *calls.get(&was.key)?)))
-        .flat_map(|(was, now)| was.owned.iter().zip(&now.owned))
-        .filter(|(was, now)| was.path == now.path && was.shape != now.shape && now.takes(was))
+        // By path: a type the call gained may sort before one it had.
+        .flat_map(|(was, now)| {
+            (was.owned.iter())
+                .filter_map(|was| Some((was, now.owned.iter().find(|now| now.path == was.path)?)))
+        })
+        .filter(|(was, now)| was.shape != now.shape && now.takes(was))
         .map(|(was, _)| was.path.clone())
         .collect()
 }
