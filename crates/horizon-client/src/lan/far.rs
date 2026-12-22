@@ -4,6 +4,8 @@
 //! positions stay (the player's `sent_chunks`). Bodies sent are kept a while for players walking back. A
 //! brake pulls the ring in while ticks run long and lets it out slowly once they are short again.
 
+mod spare;
+
 use super::{
     brake::{Brake, Pace},
     chunks::ChunkEncoder,
@@ -20,9 +22,14 @@ use std::{
 
 /// Saved chunks being read at once, all players together.
 const ASKED: usize = 32;
+/// ...and for a player alone in their ring (a region of their own) while the server has time to
+/// spare: the most a client takes in a tick (64), and as many again read ahead.
+const ALONE_ASKED: usize = 128;
 /// Far chunks a player's batch looks at before resuming at the next entry on its next tick.
 /// Waiting or missing chunks cannot block the rest of the ring.
 pub const LOOKS: usize = 2 * ASKED;
+/// The same while reading ahead: the reads asked for, and as many already in.
+pub const ALONE_LOOKS: usize = 2 * ALONE_ASKED;
 /// The bodies kept for players coming back: this many bytes, this long.
 const KEPT_BYTES: usize = 96 << 20;
 /// ...and no more than this many bodies, whatever their size.
@@ -96,6 +103,9 @@ pub struct Far {
     /// `max_view_distance`.
     pub max: i32,
     brake: Reach,
+    spare: spare::Spare,
+    /// The reads that may be asked for now: [`ASKED`], or [`ALONE_ASKED`].
+    depth: usize,
     levels: Vec<Level>,
     /// The level in place (`set_level`).
     here: Option<usize>,
@@ -172,6 +182,8 @@ impl Far {
         }
         Self {
             read_one: read_one.clone(),
+            spare: spare::Spare::default(),
+            depth: ASKED,
             max,
             brake: Reach {
                 limit: max,
@@ -194,6 +206,16 @@ impl Far {
     /// threads and keeps its own bodies.
     pub fn sibling(&self) -> Self {
         Self::start(self.max, self.read_one.clone())
+    }
+
+    /// Before a player's batch: `alone`, the ring has no other player and this one has nothing
+    /// left inside the view distance. While the server also has time to spare, more is read at once
+    /// and ahead of the client: how many chunks not sent yet its batch looks for, when it takes
+    /// `quota` now. None otherwise, the batch stopping at its quota.
+    pub fn read_ahead(&mut self, alone: bool, quota: usize) -> Option<usize> {
+        let ahead = alone && self.spare.has_time();
+        self.depth = if ahead { ALONE_ASKED } else { ASKED };
+        ahead.then(|| (2 * quota).min(ALONE_ASKED))
     }
 
     /// How far the ring reaches now, the brake's: from the view distance up to `max`.
@@ -306,7 +328,7 @@ impl Far {
             }
             None => {}
         }
-        if self.asked.contains_key(&key) || self.asked.len() >= ASKED {
+        if self.asked.contains_key(&key) || self.asked.len() >= self.depth {
             return Saved::Waiting;
         }
         let source = self.levels[level].source.clone();
@@ -331,6 +353,7 @@ impl Far {
 
     /// Takes in what the readers have read.
     pub fn poll(&mut self) {
+        self.spare.sample();
         while let Ok((key, body)) = self.done.try_recv() {
             let Some(stale) = self.asked.remove(&key) else {
                 continue;
@@ -466,6 +489,7 @@ impl Far {
     /// Once a second, with the average tick (`Brake::step`); what was kept too long is let go.
     pub fn brake(&mut self, mspt: f64, view: i32) {
         self.brake.step(mspt, view, self.max);
+        self.spare.tick(mspt);
         while self
             .order
             .front()
@@ -640,6 +664,34 @@ mod tests {
         }
         assert!(far.levels[0].bodies.is_empty());
         assert!(matches!(read(&mut far, 6, 0), Saved::Body(_)));
+    }
+
+    /// A player alone, on a server with time to spare, is read for ahead of their quota and past
+    /// the usual reads at once; anyone else is not.
+    #[test]
+    fn a_player_alone_on_an_idle_server_is_read_further_ahead() {
+        let gate = Arc::new(Mutex::new(()));
+        let held = gate.lock().unwrap();
+        let reader = gate.clone();
+        let mut far = far_reading(Arc::new(move |_: &Source, _, _| {
+            drop(reader.lock());
+            None
+        }));
+        let ask = |far: &mut Far| {
+            for x in 0..1000 {
+                let _ = far.saved(x, 0);
+            }
+            far.asked.len()
+        };
+        far.spare = spare::Spare::idle();
+        assert_eq!(far.read_ahead(false, 10), None);
+        assert_eq!(ask(&mut far), ASKED);
+        assert_eq!(far.read_ahead(true, 10), Some(20));
+        assert_eq!(ask(&mut far), ALONE_ASKED);
+        // Ticks run long: as before.
+        far.spare.tick(60.0);
+        assert_eq!(far.read_ahead(true, 10), None);
+        drop(held);
     }
 
     /// The count limit evicts the oldest bodies, and entries a rewrite leaves behind are swept in

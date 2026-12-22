@@ -304,6 +304,9 @@ average tick goes over 50 ms, the ring pulls in by two chunks a second, never in
 30 s of ticks under 45 ms, it grows back by one chunk every 5 s. What it sent is kept in memory for 5
 minutes (96 MB at most), so a player walking back isn't sent the save again.
 
+A player who is alone in their region, with nothing left to get inside `view_distance`, is read for faster
+while the server has time to spare (on Linux: ticks under 45 ms and two CPUs' worth of time idle).
+
 ### Other levels a mod shows a player: `max_viewed_*`
 
 A server mod (a portal mod, for example) can ask for areas of chunks in other levels for one player

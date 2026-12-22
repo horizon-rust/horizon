@@ -4820,6 +4820,7 @@ impl Hub {
             .filter(|(_, c)| terrain_ready(c))
             .take(near_take)
             .collect();
+        let alone = self.guests.len() == 1 && g.chunk_queue.is_empty();
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
         let mut retry = None;
@@ -4827,6 +4828,10 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
+            // A player alone, on a server with time to spare: read ahead of their quota.
+            let lead = ring.read_ahead(alone, budget);
+            let looks = lead.map_or(super::far::LOOKS, |_| super::far::ALONE_LOOKS);
+            let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
             // Offsets from the retry point keep both ranges disjoint across a wrap.
@@ -4839,11 +4844,11 @@ impl Hub {
             let revisit = if g.far_retry_deferred {
                 0
             } else {
-                forward.min(super::far::LOOKS / 2)
+                forward.min(looks / 2)
             };
             let mut next = 0;
-            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
-                if left == 0 {
+            for offset in (0..revisit).chain(forward..len).take(looks) {
+                if lead.map_or(left == 0, |lead| pending >= lead) {
                     break;
                 }
                 if next < offset {
@@ -4862,9 +4867,10 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > super::far::LOOKS {
+                        if len > looks {
                             retry.get_or_insert(idx);
                         }
+                        pending += 1;
                         continue;
                     }
                     _ => match if let Some(rules) = &rules {
@@ -4875,13 +4881,22 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS {
+                            if len > looks {
                                 retry.get_or_insert(idx);
                             }
+                            pending += 1;
                             continue;
                         }
                     },
                 };
+                if left == 0 {
+                    // Read ahead: it waits for the next batch.
+                    if len > looks {
+                        retry.get_or_insert(idx);
+                    }
+                    pending += 1;
+                    continue;
+                }
                 left -= 1;
                 far.push((idx, column));
             }
