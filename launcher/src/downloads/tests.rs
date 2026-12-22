@@ -1211,6 +1211,9 @@ fn cached_client_rebuilds_when_certificate_contents_change() {
             crate::proxy::announce(None, None);
         }
     }
+    let _lock = crate::proxy::TLS_TEST_LOCK
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     // Always restore the global TLS setting, even if the test panics.
     let _restore = Restore;
 

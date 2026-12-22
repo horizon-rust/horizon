@@ -344,8 +344,6 @@
   "Export…": "导出…",
   "Extra arguments for the game, passed through as-is (quotes group a word with spaces). Applies the next time the game starts.": "游戏的额外启动参数，按原样透传（引号用于包含空格的词组）。将在游戏下次启动时生效。",
   "Fabric mods run here too": "Fabric 模组也能在这里运行",
-  "Failed to parse custom certificate as PEM or DER": "无法将自定义证书解析为 PEM 或 DER",
-  "Failed to read custom cert: {error}": "无法读取自定义证书：{error}",
   "Feb {day}": "2月{day}日",
   "Feral's gamemoderun: CPU and scheduler tuned while you play.": "Feral 的 gamemoderun：在游戏时优化 CPU 和调度器。",
   "Filter installed": "筛选已安装",

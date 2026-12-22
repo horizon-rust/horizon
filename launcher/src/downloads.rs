@@ -20,7 +20,7 @@
 //! targets must use HTTPS. Retry-After delays are capped at 60 seconds. Each destination
 //! directory is swept once before use for stale or mismatched partials (and legacy partials
 //! whose owning process has exited).
-use crate::i18n::{tr, trf};
+use crate::i18n::tr;
 use futures_util::{stream, StreamExt};
 use reqwest::{header, Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -1493,27 +1493,11 @@ fn build_client(
         .redirect(reqwest::redirect::Policy::none())
         .no_proxy();
 
-    if let Some(path_str) = cert_path {
-        let cert_bytes = std::fs::read(path_str).map_err(|e| {
-            Failure::permanent(trf(
-                "Failed to read custom cert: {error}",
-                &[("error", &e.to_string())],
-            ))
-        })?;
-
-        // Use the same strict parsing path as proxy.rs: only certificates that
-        // RootCertStore::add accepts (valid CAs) are added. A fullchain PEM with a leaf
-        // certificate before the CA no longer fails the reqwest builder.
-        let certs = crate::proxy::parse_certs(&cert_bytes);
-        if certs.is_empty() {
-            return Err(Failure::permanent(tr(
-                "Failed to parse custom certificate as PEM or DER",
-            )));
-        }
-
-        for der in certs {
-            let der_bytes: &[u8] = der.as_ref();
-            if let Ok(cert) = reqwest::Certificate::from_der(der_bytes) {
+    // A certificate that has gone missing or bad leaves the default roots, as for the ureq
+    // agents (`proxy.rs`); Settings shows what is wrong with it.
+    if let Some(bytes) = cert_path.and_then(|path| std::fs::read(path).ok()) {
+        for der in crate::proxy::parse_certs(&bytes) {
+            if let Ok(cert) = reqwest::Certificate::from_der(&der) {
                 builder = builder.add_root_certificate(cert);
             }
         }

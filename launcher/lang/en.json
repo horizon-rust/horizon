@@ -430,8 +430,6 @@
   "Extra arguments for the game, passed through as-is (quotes group a word with spaces). Applies the next time the game starts.": "Extra arguments for the game, passed through as-is (quotes group a word with spaces). Applies the next time the game starts.",
   "Fabric mods run here too": "Fabric mods run here too",
   "Failed": "Failed",
-  "Failed to parse custom certificate as PEM or DER": "Failed to parse custom certificate as PEM or DER",
-  "Failed to read custom cert: {error}": "Failed to read custom cert: {error}",
   "Falling leaves at dusk": "Falling leaves at dusk",
   "Features": "Features",
   "Features that use optional Java mods may be missing in Horizon.": "Features that use optional Java mods may be missing in Horizon.",

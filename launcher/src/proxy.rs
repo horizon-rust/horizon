@@ -325,6 +325,10 @@ pub fn cert_for_programs() -> Option<String> {
     cert_config()
 }
 
+/// Held by the tests that change the TLS setting, which the whole test binary shares.
+#[cfg(test)]
+pub(crate) static TLS_TEST_LOCK: Mutex<()> = Mutex::new(());
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -546,5 +550,68 @@ v+c=
         }
         let _ = std::fs::remove_file(&cert_path);
         let _ = std::fs::remove_dir(&dir);
+    }
+
+    /// One TLS connection after another on the loopback, each answered with an empty 200, by a
+    /// server whose certificate only `tests/tls/ca.pem` vouches for.
+    fn private_issuer_server() -> String {
+        use std::io::{Read, Write};
+        let chain = rustls_pemfile::certs(&mut &include_bytes!("../tests/tls/leaf.pem")[..])
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let key =
+            rustls_pemfile::private_key(&mut &include_bytes!("../tests/tls/leaf-key.pem")[..])
+                .unwrap()
+                .unwrap();
+        let config = Arc::new(
+            rustls::ServerConfig::builder_with_provider(Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(chain, key)
+            .unwrap(),
+        );
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!(
+            "https://127.0.0.1:{}/",
+            listener.local_addr().unwrap().port()
+        );
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let connection = rustls::ServerConnection::new(config.clone()).unwrap();
+                let mut tls = rustls::StreamOwned::new(connection, socket);
+                // A client that refuses the certificate ends the handshake here.
+                if tls.read(&mut [0; 4096]).is_ok() {
+                    let _ = tls.write_all(
+                        b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    );
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                }
+            }
+        });
+        url
+    }
+
+    /// Through a kept agent, so that changing only the certificate must also drop the old one.
+    #[test]
+    fn a_private_issuer_is_trusted_only_once_its_certificate_is_set() {
+        let _lock = TLS_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let url = private_issuer_server();
+        let get = || {
+            let response = horizon_port_pack::net::agent(&url).get(&url).call();
+            response.map(|r| r.status()).map_err(drop)
+        };
+        let ca = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/tls/ca.pem");
+
+        announce(None, None);
+        assert!(get().is_err(), "the default roots must refuse it");
+        announce(None, Some(ca.to_owned()));
+        let trusted = get();
+        announce(None, None);
+        assert_eq!(trusted, Ok(200));
+        assert!(get().is_err(), "removing the certificate must take effect");
     }
 }
