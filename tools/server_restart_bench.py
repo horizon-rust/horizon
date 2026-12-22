@@ -29,6 +29,7 @@ from pathlib import Path
 import resource
 import select
 import shutil
+import signal
 import socket
 import statistics
 import struct
@@ -293,6 +294,13 @@ class Server:
                 self.process.kill()
                 self.process.wait()
                 print("warning: the server had to be killed", file=sys.stderr)
+        # A killed supervisor can leave its game saving into the folder the next run clears.
+        for game in self.watcher.games:
+            if game["exited"] is None:
+                try:
+                    wait_for("the game to exit", lambda: game["exited"], 60)
+                except RuntimeError:
+                    os.kill(game["pid"], signal.SIGKILL)
         self.watcher.done = True
 
 
@@ -314,26 +322,32 @@ class Bots:
                 e = json.loads(line)
                 yield e["event"], e["bot"], e["unix_ms"] / 1000
 
-    def all_ready_at(self, since, need_lost=False):
-        """When every bot came to be in play, or None. With `need_lost`, each must first have left play."""
-        ready, lost, full = set(), set(), None
-        for what, bot, at in sorted(self.events(), key=lambda e: e[2]):
-            if what == "ready":
-                if at >= since and (not need_lost or bot in lost):
-                    ready.add(bot)
-                    if len(ready) == self.n and full is None:
-                        full = at
-            else:
-                if at >= since:
-                    lost.add(bot)
-                ready.discard(bot)
-                full = None
-        return full
+    def in_play(self, until=float("inf")):
+        """The bots in play (at `until`)."""
+        last = {bot: what for what, bot, at in sorted(self.events(), key=lambda e: e[2]) if at <= until}
+        return {bot for bot, what in last.items() if what == "ready"}
 
-    def missing(self):
-        """The bots not in play now."""
-        last = {bot: what for what, bot, _ in self.events()}
-        return [bot for bot in range(self.n) if last.get(bot) != "ready"]
+    def returned(self, since):
+        """{bot: when it came back to play} for the bots in play now that were out of play at or after `since`."""
+        out = set(range(self.n)) - self.in_play(since)
+        back = {}
+        for what, bot, at in sorted(self.events(), key=lambda e: e[2]):
+            if at < since:
+                continue
+            if what == "lost":
+                out.add(bot)
+                back.pop(bot, None)
+            elif bot in out:
+                back.setdefault(bot, at)
+        return back
+
+    def wait_all(self, count, limit, server):
+        """Waits until `count()` reaches every bot, at most `limit` seconds: a stuck bot is given up on."""
+        end = time.time() + limit
+        while count() < self.n and time.time() < end:
+            if server.process.poll() is not None:
+                raise RuntimeError("the server ended while the bots joined")
+            time.sleep(0.05)
 
     def stop(self):
         if self.process.poll() is None:
@@ -414,10 +428,8 @@ def run_once(args, binary, folder, out, label):
         if not args.startup_only:
             bots = Bots(binary, port, args, out, label)
             joined = time.time()
-            try:
-                wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.2)
-            except RuntimeError as e:
-                raise RuntimeError(f"{e}; not in play: {bots.missing()}") from e
+            bots.wait_all(lambda: len(bots.in_play()), args.rejoin_limit, server)
+            result["joined"] = len(bots.in_play())
             if not args.world:
                 spread_bots(server, bots, args)
             time.sleep(args.settle)
@@ -441,16 +453,27 @@ def run_once(args, binary, folder, out, label):
             new = wait_for("the new process", lambda: server.watcher.games[1] if len(server.watcher.games) > 1 else None,
                            args.timeout, server.process)
             done2, answered2 = server.wait_up(port, new["spawned"], args.timeout)
-            back = wait_for("every bot back in play", lambda: bots.all_ready_at(t0, need_lost=True), args.timeout,
-                            server.process, 0.05)
-            # A bot that dropped again would have cleared it.
+            limit = max(0.0, answered2 + args.rejoin_limit - time.time())
+            bots.wait_all(lambda: len(bots.returned(t0)), limit, server)
+            # A bot that dropped again leaves the count.
             time.sleep(3)
-            back = bots.all_ready_at(t0, need_lost=True) or back
+            back = bots.returned(t0)
             if restart:
                 restart.wait(60)
-            times = [t0, old["exited"], new["spawned"], done2, answered2, back]
+            # Per bot, from the status answer. A run with a bot missing has no `rejoin` or `downtime`.
+            waits = sorted((at - answered2) * 1000 for at in back.values())
+            result["back"] = len(waits)
+            result["complete"] = len(waits) == args.bots
+            if waits:
+                rank = lambda q: waits[max(0, math.ceil(q * len(waits)) - 1)]
+                result["rejoin_bots"] = {"p50": rank(0.5), "p95": rank(0.95), "last": waits[-1]}
+            last = max(back.values(), default=answered2)
+            times = [t0, old["exited"], new["spawned"], done2, answered2, last]
             result["phases"] = {name: (b - a) * 1000 for name, a, b in zip(PHASES, times, times[1:])}
-            result["phases"]["downtime"] = (back - t0) * 1000
+            if result["complete"]:
+                result["phases"]["downtime"] = (last - t0) * 1000
+            else:
+                del result["phases"]["rejoin"]
             stopping = server.output.first("Stopping server", trigger)
             result["trigger_to_stopping_ms"] = (stopping - trigger) * 1000 if stopping else None
             windows = dict(zip(PHASES, zip(times, times[1:])))
@@ -493,7 +516,10 @@ def summarize(results, labels, floor):
             ("startup: launch→Done", lambda r: r["startup"]["launch_to_done"]),
             ("startup: launch→status", lambda r: r["startup"]["launch_to_status"])]
     if any("phases" in r for r in results):
-        rows += [(name, lambda r, name=name: r["phases"][name]) for name in PHASES]
+        rows += [(name, lambda r, name=name: r["phases"].get(name)) for name in PHASES]
+        rows += [("bots back (a count)", lambda r: r["back"])]
+        rows += [(f"per bot, status→back: {k}", lambda r, k=k: r.get("rejoin_bots", {}).get(k))
+                 for k in ("p50", "p95", "last")]
         rows += [("trigger→Stopping server", lambda r: r.get("trigger_to_stopping_ms")),
                  ("old: drop (in process)", lambda r: r.get("drop_ms")),
                  ("old: teardown after main", lambda r: r.get("teardown_ms")),
@@ -502,6 +528,11 @@ def summarize(results, labels, floor):
     else:
         rows += [("peak RSS MB", lambda r: r["rss_mb"]["old"])]
     medians = {}
+    for label in labels:
+        runs = [r for r in results if r["bin"] == label and "complete" in r]
+        if runs:
+            print(f"{label}: {sum(r['complete'] for r in runs)}/{len(runs)} runs complete"
+                  " (rejoin and downtime count only those)")
     for title, get in rows:
         print(f"-- {title} (ms, median [min..max])")
         for label in labels:
@@ -545,12 +576,12 @@ def make_world(args, binary, folder, out):
             server.wait_up(port, server.launched, args.timeout)
             extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
             bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
-            joined = time.time()
-            wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
+            wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout, server.process, 0.5)
             spread_bots(server, bots, args)
             time.sleep(seconds)
             if behaviour == "idle":
-                wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
+                wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout,
+                         server.process, 0.5)
         finally:
             if bots:
                 bots.stop()
@@ -575,6 +606,8 @@ def main():
     ap.add_argument("--join-every", type=float, default=0.1)
     ap.add_argument("--settle", type=float, default=20, help="seconds between every bot in play and the restart")
     ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--rejoin-limit", type=float, default=120,
+                    help="seconds a bot has to be back in play before it is given up on (the run is incomplete)")
     ap.add_argument("--floor", type=float, default=20, help="hide steps shorter than this (ms)")
     ap.add_argument("--work", default="~/restart-bench", help="scratch folder; --out defaults inside it")
     ap.add_argument("--out", help="logs, traces and results.json")
@@ -611,6 +644,11 @@ def main():
             results.append(result)
             (out / "results.json").write_text(json.dumps(results))
             shown = {k: round(v) for k, v in {**result["startup"], **result.get("phases", {})}.items()}
+            if "back" in result:
+                shown["back"] = f"{result['back']}/{args.bots}"
+                shown.update({k: round(v) for k, v in result.get("rejoin_bots", {}).items()})
+                if not result["complete"]:
+                    shown["INCOMPLETE"] = True
             print(f"{label} run {run + 1}: {json.dumps(shown)} rss {result['rss_mb']}", flush=True)
     summarize(results, labels, args.floor)
     print(f"results: {out}")
