@@ -173,6 +173,8 @@ fn floor(
 }
 
 #[test]
+// The two resolvers themselves are compared: there is no move for a mod to hook.
+#[allow(clippy::disallowed_methods)]
 fn a_move_over_level_ground_matches_the_collected_colliders() {
     crate::mobs::world::with_built_test_world(&[], floor(7), |w, _| {
         let mut random = LegacyRandom::new(11);
