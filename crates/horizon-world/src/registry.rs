@@ -45,9 +45,15 @@ pub struct BlockRegistry {
 // asset loading. Slots are not reclaimed when a registry is dropped.
 static SAVED_STATE_SLOTS: AtomicUsize = AtomicUsize::new(0);
 
+const MAX_SAVED_STATES: usize = 8192;
+
+fn saved_state_slots_left() -> bool {
+    SAVED_STATE_SLOTS.load(Ordering::Relaxed) < MAX_SAVED_STATES
+}
+
 fn reserve_saved_state_slot() -> bool {
     let mut count = SAVED_STATE_SLOTS.load(Ordering::Relaxed);
-    while count < 8192 {
+    while count < MAX_SAVED_STATES {
         match SAVED_STATE_SLOTS.compare_exchange_weak(
             count,
             count + 1,
@@ -841,6 +847,7 @@ mod tests {
                 );
             }
         }
+        assert_eq!(registry.saved_states.len(), 3);
         std::thread::scope(|scope| {
             for _ in 0..4 {
                 scope.spawn(|| {

@@ -2,7 +2,9 @@
 //! worker reads it for every palette entry, so a lookup writes no shared
 //! memory: behind a lock, the readers' count moved one cache line between all
 //! the workers' cores.
-use super::{BlockStateId, release_saved_state_slot, reserve_saved_state_slot};
+use super::{
+    BlockStateId, release_saved_state_slot, reserve_saved_state_slot, saved_state_slots_left,
+};
 use horizon_core::{fast_hash::FxHasher, nbt::Tag};
 use std::{
     hash::{BuildHasher, BuildHasherDefault},
@@ -41,6 +43,10 @@ impl SavedStates {
 
     /// Retains `id` for `tag`, unless it is there or no more may be retained.
     pub(super) fn insert(&self, tag: &Tag, id: Option<BlockStateId>) {
+        // Nothing is ever given back, so a full budget leaves a table empty for good.
+        if self.0.get().is_none() && !saved_state_slots_left() {
+            return;
+        }
         let slots = self
             .0
             .get_or_init(|| std::iter::repeat_with(OnceLock::new).take(SLOTS).collect());
