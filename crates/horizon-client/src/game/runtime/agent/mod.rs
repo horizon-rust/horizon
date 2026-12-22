@@ -524,7 +524,6 @@ impl Game<'_> {
             Screen::DebugOptions => "debug-options",
             Screen::Mod => "mod",
             Screen::HudEditor => "hud-editor",
-            Screen::Studio => "studio",
             Screen::Overlay(_) => self.overlay_control_name().unwrap_or("overlay"),
         }
     }
@@ -749,6 +748,7 @@ impl Game<'_> {
             Mode::Optimize { world } => {
                 json!({ "mode": "optimize-world", "folder": world.folder, "name": world.name })
             }
+            Mode::GraphicsApi(_) => json!({ "mode": "graphics-api" }),
             Mode::LowDiskSpace { world } => {
                 json!({ "mode": "low-disk-space", "folder": world.folder, "name": world.name })
             }
