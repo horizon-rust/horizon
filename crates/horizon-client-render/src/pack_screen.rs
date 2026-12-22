@@ -1155,8 +1155,10 @@ impl PackScreen {
             dy,
             0,
         );
-        let hovered =
-            self.browser.is_none() && self.search.contains(f64::from(mouse.0), f64::from(mouse.1));
+        // AbstractWidget.isHovered: only while the mouse was used last.
+        let hovered = self.mouse_input
+            && self.browser.is_none()
+            && self.search.contains(f64::from(mouse.0), f64::from(mouse.1));
         self.search
             .draw_hovered(&mut out, m, blink_ms, None, hovered);
         for side in 0..2 {
