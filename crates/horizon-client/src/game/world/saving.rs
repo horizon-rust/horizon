@@ -886,10 +886,14 @@ impl Game<'_> {
             self.world.modified.autosaved(&keys, Instant::now());
         }
         if let Err(error) = self.save_entities_with(false, terminal_shutdown) {
-            if error.is::<super::persist::LimboEntityReadError>() {
-                partial_error = Some(error);
-            } else {
+            if !error.is::<super::persist::LimboEntityReadError>() {
                 return Err(error);
+            }
+            // The ticket error comes first: an idle close handles it.
+            if partial_error.is_some() {
+                log::warn!("Horizon: the save also failed to read limbo entities: {error}");
+            } else {
+                partial_error = Some(error);
             }
         }
         if !region {

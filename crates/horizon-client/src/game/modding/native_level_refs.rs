@@ -3845,9 +3845,8 @@ mod tests {
                     _ => (Dim::Nether, Dim::Overworld),
                 };
                 let back = game.dim;
-                let world = std::env::temp_dir()
-                    .join(format!("horizon-lazy-tickets-{}", std::process::id()));
-                let _ = std::fs::remove_dir_all(&world);
+                let world_dir = tempfile::tempdir().unwrap();
+                let world = world_dir.path().to_path_buf();
                 game.world_root = world.clone();
                 // An unregistered controller alone must not open its dimension.
                 let mod_save = horizon_client::save::SaveDir::new(
@@ -3925,7 +3924,6 @@ mod tests {
                     [absent]
                 );
                 game.enter_level(back).unwrap();
-                let _ = std::fs::remove_dir_all(&world);
             });
         });
     }
