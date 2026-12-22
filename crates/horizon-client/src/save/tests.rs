@@ -1522,7 +1522,9 @@ fn chunk_assets() -> Option<(crate::assets::Assets, Biomes)> {
 
 #[test]
 fn chunk_attachments_survive_save_and_load() {
-    use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
+    use horizon_mod_runtime::attachments::{
+        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
+    };
     let Some((assets, biomes)) = chunk_assets() else {
         return;
     };

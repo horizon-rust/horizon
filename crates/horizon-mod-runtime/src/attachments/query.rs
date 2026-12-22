@@ -2,7 +2,7 @@
 use std::{fmt, hash::Hash, slice, sync::Arc};
 
 use super::{
-    AttachmentError, AttachmentSyncAudience, AttachmentType,
+    AttachmentError, AttachmentType,
     index::{AttachmentIndex, AttachmentOwner, AttachmentRow, AttachmentSnapshot},
 };
 
@@ -171,7 +171,9 @@ impl<H: Copy + Eq + Hash, T> AttachmentRowRef<'_, H, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{AttachmentCodec, AttachmentEntry, AttachmentPolicy, Decoded};
+    use crate::attachments::{
+        AttachmentCodec, AttachmentEntry, AttachmentPolicy, AttachmentSyncAudience, Decoded,
+    };
     use horizon_core::nbt::{Compound, Tag};
     use std::sync::{
         Mutex,

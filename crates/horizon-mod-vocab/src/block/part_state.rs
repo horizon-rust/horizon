@@ -486,7 +486,10 @@ mod tests {
                 false => None,
             },
             copy_on_death,
-            sync,
+            sync: match sync {
+                true => crate::AttachmentSyncAudience::AllTracking,
+                false => crate::AttachmentSyncAudience::NotSynced,
+            },
         }
     }
 
