@@ -750,9 +750,9 @@ impl Selector {
                         Some(Value::Array(list)) => list
                             .iter()
                             .map(|v| {
-                                v.as_str().map(str::to_owned).ok_or_else(|| {
-                                    format!("biome selector {key}: not a name")
-                                })
+                                v.as_str()
+                                    .map(str::to_owned)
+                                    .ok_or_else(|| format!("biome selector {key}: not a name"))
                             })
                             .collect(),
                         Some(_) => Err(format!("biome selector {key}: not a list")),
@@ -840,7 +840,10 @@ impl Selector {
             Self::Or(values) => {
                 let mut out = Vec::new();
                 for value in values {
-                    extend(&mut out, value.resolve_with_warnings(registry, biomes, warnings)?);
+                    extend(
+                        &mut out,
+                        value.resolve_with_warnings(registry, biomes, warnings)?,
+                    );
                 }
                 Ok(out)
             }
@@ -959,7 +962,9 @@ pub(super) fn apply(
             }
         };
         if targets.is_empty() && matches!(m.biomes, Selector::BiomeSelector { .. }) {
-            warnings.push(at("biome selector resolved empty: applied to no biome".into()));
+            warnings.push(at(
+                "biome selector resolved empty: applied to no biome".into(),
+            ));
         }
         if matches!(&m.action, Action::AddSpawns(s) if s.is_empty()) {
             continue;
