@@ -1390,7 +1390,8 @@ writes plains. A mod biome appears in the world only where a dimension's biome s
 namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `density_function/`, `world_preset/` and
 `multi_noise_biome_source_parameter_list/` (its `preset` is `overworld` or `nether`), `data/<ns>/dimension/` and
 `data/<ns>/dimension_type/`. `material_rule/`, `material_condition/` and `block_state_provider/` are not read from
-mods: write surface rules inside the noise settings. A preset appears under
+mods, and the noise settings' `material_rule` must be the name of one of the game's rules, such as
+`minecraft:overworld`, not an inline object. A preset appears under
 "World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
 below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. Terrain under `minecraft` is not read from mods, since it would
 change ordinary worlds; ship that as a world data pack. Terrain in a mod's jar under another enabled mod's namespace
