@@ -1317,6 +1317,35 @@ impl Launcher {
         });
     }
 
+    /// Checks the registry mod `project`, opened from another one's page, as its search would
+    /// have: without an answer its page offers nothing.
+    pub(super) fn check_opened(&self, project: &Project) {
+        let m = &self.mods;
+        let check = project.source == SourceId::Horizon && project.kind == PackKind::Mod;
+        if !check || m.about.contains_key(&project.id) {
+            return;
+        }
+        let (tx, id) = (m.tx.clone(), project.id.clone());
+        let discovery = Arc::downgrade(&m.discovery);
+        let instance = self.selected_instance().cloned();
+        std::thread::spawn(move || {
+            let instance = instance.unwrap_or_else(horizon_launcher::instances::selected);
+            let _game = horizon_launcher::game_shader_api::for_home(&instance.home);
+            let browser = horizon::fit::Browser::new(Some(&instance)).ok();
+            let about = browser.as_ref().and_then(|b| b.about(&id, false));
+            let gap = about.as_ref().is_some_and(|a| a.checking);
+            let _ = tx.send(Event::About(discovery.clone(), id.clone(), about));
+            if let Some(browser) = browser.filter(|_| gap && discovery.strong_count() > 0) {
+                browser.prepare();
+                let _ = tx.send(Event::About(
+                    discovery,
+                    id.clone(),
+                    browser.about(&id, true),
+                ));
+            }
+        });
+    }
+
     /// Reads the registry's index again when something installed came from it, and turns off
     /// what it took down since (`horizon::turn_off_revoked`).
     fn mods_taken_down(&mut self) {
@@ -1953,11 +1982,20 @@ impl Launcher {
                                     return Err(tr("Installation canceled.").into());
                                 }
                             }
-                            let done = installed::install(&*source, &p, everything, &home, &progress)?;
-                            if back.is_some() {
+                            if let Some((_, number)) = &back {
+                                // Only to the version the player said yes to.
+                                let refusal = |old: &installed::Entry, to: &str| {
+                                    (old.project != p.id || to != number)
+                                        .then(|| horizon::only_older(old, to))
+                                };
+                                let done = installed::install_forward(
+                                    &*source, &p, everything, &home, &refusal, &progress,
+                                )?;
                                 let _ = tx.send(Event::UpdateApplied(home.clone(), key));
+                                Ok(done)
+                            } else {
+                                installed::install(&*source, &p, everything, &home, &progress)
                             }
-                            Ok(done)
                         }
                     }?;
                     let (main, deps) = split_installed_names(&done, &p.id);

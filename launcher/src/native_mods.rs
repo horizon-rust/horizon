@@ -21,6 +21,7 @@ mod api_route;
 mod planning;
 pub use planning::{routes, update_check, UpdateCheck};
 mod crates;
+mod culprit;
 mod diagnostics;
 mod internals;
 mod internals_sync;
@@ -1528,7 +1529,9 @@ fn run_checked_inner(
             }
             line(&text);
             blocked |= rust_toolchain::blocked_by_app_control(&text);
-            if text.starts_with("error") && errors.len() < 4 {
+            // Cargo names each crate that didn't compile: all of them count ([`culprit`]).
+            let named = text.starts_with(culprit::DID_NOT_COMPILE);
+            if named || (text.starts_with("error") && errors.len() < 4) {
                 errors.push(text.clone());
             }
             if tail.len() == 12 {
@@ -1665,44 +1668,6 @@ pub fn failure(what: &str, status: &str, errors: &[String], tail: &[String]) -> 
 pub fn compile_failed_mod<'a>(error: &str, ids: &'a [String]) -> Option<&'a String> {
     ids.iter()
         .find(|id| error.contains(&format!("{} failed (", compiling_mod(id))))
-}
-
-/// The mods `error` stops a build for among those made for another build: the one `refused` before
-/// compiling or the one it names. Else, of those only tried (`untested`), all when compiling the
-/// mods together failed, and the ones with crates of their own (`registry`) when those can't be
-/// locked together. A mod that may not fit never costs the player the mods that do.
-fn failed_mods(
-    error: &str,
-    fitted: &[String],
-    untested: &[String],
-    refused: Option<&str>,
-    registry: &[String],
-    mods: &[Bundle],
-) -> Vec<String> {
-    let named = compile_failed_mod(error, fitted)
-        .or_else(|| compile_failed_mod(error, untested))
-        .or_else(|| {
-            let named = refused.or_else(|| mod_id_from_file(error));
-            untested.iter().find(|id| Some(id.as_str()) == named)
-        });
-    if let Some(id) = named {
-        return vec![id.clone()];
-    }
-    if error.starts_with("Cargo.lock:") {
-        let own = untested.iter().filter(|id| registry.contains(id));
-        return own.cloned().collect();
-    }
-    let all: Vec<String> = mods.iter().map(|b| b.manifest.id.clone()).collect();
-    let compiling = [
-        "Compiling ",
-        tr("Compiling the patch library"),
-        tr("Compiling registry mod libraries"),
-    ];
-    let together = compiling.iter().any(|step| error.contains(step)) && error.contains(" failed (");
-    match together && compile_failed_mod(error, &all).is_none() {
-        true => untested.to_vec(),
-        false => Vec::new(),
-    }
 }
 
 /// The mod among `ids` whose build script or features stopped the build `error` describes, and
@@ -2765,13 +2730,7 @@ fn pipeline(
     let shown = sdk
         .as_ref()
         .map_or_else(|| sdk_cache::shown(&revision, None), |sdk| sdk.shown());
-    let blame_on = |e: String, refused: Option<&str>| -> Failed {
-        let registry: Vec<String> = projects
-            .iter()
-            .filter(|project| prebuilt::registry_dependency(project))
-            .map(|project| project.bundle.manifest.id.clone())
-            .collect();
-        let failed = failed_mods(&e, &fitted, &untested, refused, &registry, &mods);
+    let blame_on = |e: String, failed: Vec<String>| -> Failed {
         let left: Vec<LeftOut> = mods
             .iter()
             .filter(|b| failed.contains(&b.manifest.id))
@@ -2805,7 +2764,30 @@ fn pipeline(
             grouped: false,
         }
     };
-    let blame = |e: String| blame_on(e, None);
+    // Mods in the order they compile, for telling which one stopped it.
+    let suspects: Vec<culprit::Mod<'_>> = resolution
+        .order
+        .iter()
+        .map(|&index| {
+            let id = mods[index].manifest.id.as_str();
+            let place = |id: &str| {
+                let mut order = resolution.order.iter();
+                order.position(|&other| mods[other].manifest.id == id)
+            };
+            let untested = untested.iter().any(|m| m == id);
+            culprit::Mod {
+                id,
+                package: &projects[index].package,
+                blameable: untested || fitted.iter().any(|m| m == id),
+                untested,
+                needs: declared[index]
+                    .iter()
+                    .filter(|dependency| !dependency.optional)
+                    .filter_map(|dependency| place(&dependency.id))
+                    .collect(),
+            }
+        })
+        .collect();
     let mixins = newest(
         &mods,
         "horizon-mixins",
@@ -2829,7 +2811,12 @@ fn pipeline(
         &requested,
     )?;
     if let Some(reason) = prebuilt::refusal(&projects, &declared) {
-        return Err(blame_on(reason.to_string(), reason.mod_id()));
+        let refused = suspects
+            .iter()
+            .filter(|m| m.blameable && Some(m.id) == reason.mod_id())
+            .map(|m| m.id.to_owned())
+            .collect();
+        return Err(blame_on(reason.to_string(), refused));
     }
     // Reuse only after the current policy, fit and consent checks. The version covers every
     // requested mod, but isolation can change which of them the executable actually contains.
@@ -2972,33 +2959,71 @@ fn pipeline(
         append_log(&trf(
             "Native mods route: {route}.",
             &[("route", route.name())],
-        ))
-        .map_err(blame)?;
-        let (binary, libraries) = prebuilt::compile(
-            &rust,
-            game,
-            &root().join("prebuilt-build"),
-            folder,
-            route,
-            &projects,
-            &declared,
-            &resolution,
-            options.registry_consent,
-            options.diagnostics,
-            &|report| {
-                let step = Step::Timings(report);
-                let _ = append_log(&step.label());
-                progress(step);
-            },
-            &|id, done, total| {
-                progress(Step::Mod {
-                    id: id.to_owned(),
-                    done,
-                    total,
-                })
-            },
-        )
-        .map_err(blame)?;
+        ))?;
+        let compile = |projects: &[api::Project<'_>],
+                       declared: &[Vec<dependencies::Dependency>],
+                       resolution: &dependencies::Resolution| {
+            prebuilt::compile(
+                &rust,
+                game,
+                &root().join("prebuilt-build"),
+                folder,
+                route,
+                projects,
+                declared,
+                resolution,
+                options.registry_consent,
+                options.diagnostics,
+                &|report| {
+                    let step = Step::Timings(report);
+                    let _ = append_log(&step.label());
+                    progress(step);
+                },
+                &|id, done, total| {
+                    progress(Step::Mod {
+                        id: id.to_owned(),
+                        done,
+                        total,
+                    })
+                },
+            )
+        };
+        // Some of the mods, given as places in `resolution.order`, on the same route and into
+        // the same folders, so that only what changed compiles again.
+        let compile_some = |places: &[usize]| -> Result<(), String> {
+            check_cancelled()?;
+            let chosen: Vec<usize> = places.iter().map(|&at| resolution.order[at]).collect();
+            let names: Vec<&str> = places.iter().map(|&at| suspects[at].id).collect();
+            append_log(&format!(
+                "Finding the mod that stops the build: trying [{}]",
+                names.join(", ")
+            ))?;
+            let projects = chosen
+                .iter()
+                .map(|&index| api::Project::read(&mods[index]))
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|error| error.to_string())?;
+            let declared: Vec<_> = chosen.iter().map(|&i| declared[i].clone()).collect();
+            let resolution = dependencies::Resolution {
+                order: (0..chosen.len()).collect(),
+                warnings: Vec::new(),
+            };
+            let built = compile(&projects, &declared, &resolution).map(drop);
+            if let Err(error) = &built {
+                append_log(&format!("That build failed too: {error}"))?;
+            }
+            built
+        };
+        let (binary, libraries) = match compile(&projects, &declared, &resolution) {
+            Ok(built) => built,
+            // A server export leaves nothing out.
+            Err(error) if target == Target::Server => return Err(error.into()),
+            Err(error) => {
+                let failed = culprit::find(&error, &suspects, compile_some);
+                check_cancelled()?;
+                return Err(blame_on(error, failed));
+            }
+        };
         // The whole step; the tool's own build and the function replacement have their lines.
         append_log(&trf(
             "Mods compiled against the prebuilt game in {seconds} s",
@@ -3006,8 +3031,7 @@ fn pipeline(
                 "seconds",
                 &format!("{:.1}", compiling.elapsed().as_secs_f64()),
             )],
-        ))
-        .map_err(blame)?;
+        ))?;
         check_cancelled()?;
         progress(Step::Install);
         let installing = std::time::Instant::now();
@@ -3249,6 +3273,19 @@ pub fn build_then<R>(
         // once, rather than first judging the unprotected source folder for a route preview.
         check_cancelled()?;
         let profile = profile.unwrap_or_default();
+        // Leaving a mod out builds again: the player isn't asked about the same crates twice.
+        let approved = std::cell::RefCell::new(Vec::<RegistryInventory>::new());
+        let registry_consent = |inventory: &RegistryInventory| {
+            let known = approved
+                .borrow()
+                .iter()
+                .any(|asked| asked.covers(inventory));
+            let yes = known || registry_consent(inventory);
+            if yes && !known {
+                approved.borrow_mut().push(inventory.clone());
+            }
+            yes
+        };
         let built = isolated(
             |skip| {
                 pipeline(
@@ -7403,44 +7440,6 @@ mod tests {
         assert_eq!(compile_failed_mod(&error, &ids), Some(&ids[1]));
         let game = failure("Compiling the game", "exit status: 101", &[], &[]);
         assert_eq!(compile_failed_mod(&game, &ids), None);
-    }
-
-    #[test]
-    fn only_the_mods_that_may_not_fit_are_left_out_when_no_single_one_is_to_blame() {
-        let id = |id: &str| id.to_owned();
-        let root = dir("failed-mods");
-        let mods: Vec<Bundle> = ["fits", "tried", "also_tried"]
-            .map(|id| {
-                let dir = root.join(id);
-                write_bundle(&dir, id, "");
-                bundle_in(&dir).unwrap().unwrap()
-            })
-            .into();
-        let untested = [id("tried"), id("also_tried")];
-        let failed = |step: &str, refused: Option<&str>| {
-            let error = failure(step, "exit status: 101", &["error: no".into()], &[]);
-            failed_mods(&error, &[id("fits")], &untested, refused, &[], &mods)
-        };
-        assert_eq!(failed(&compiling_mod("tried"), None), ["tried"]);
-        assert_eq!(failed(&compiling_mod("fits"), None), ["fits"]);
-        // Compiled as one: which of the two it was isn't known, but not the one that fits.
-        assert_eq!(failed("Compiling the game", None), untested);
-        assert_eq!(failed("Refused", Some("also_tried")), ["also_tried"]);
-        assert!(failed("Refused", Some("fits")).is_empty());
-        // Its own Cargo.toml is refused.
-        let file = "/n/mods.incoming/tried/Cargo.toml: [workspace] is refused";
-        assert_eq!(
-            failed_mods(file, &[], &untested, None, &[], &mods),
-            ["tried"]
-        );
-        // Their crates can't be locked together with the game's: only those that bring some.
-        let lock = "Cargo.lock: game or pinned package log moved or changed its dependency graph";
-        let registry = [id("fits"), id("tried")];
-        let failed_lock = failed_mods(lock, &[id("fits")], &untested, None, &registry, &mods);
-        assert_eq!(failed_lock, ["tried"]);
-        // Nothing the mods did.
-        assert!(failed("Downloading the SDK", None).is_empty());
-        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

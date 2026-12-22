@@ -704,46 +704,21 @@ pub fn install(
         }
         Ok(())
     };
-    if !offer.native() {
-        let unchanged = || {
-            let (lock, current) = crate::instances::lock_selected()?;
-            check_fit(&current).map(|()| lock)
-        };
-        return install_planned(
-            &loaded.index,
-            &loaded.files,
-            p,
-            home,
-            false,
-            unchanged,
-            progress,
-        );
+    if offer.native() {
+        check_fit(&instance)?;
     }
-    check_fit(&instance)?;
-    // Check before any original-jar download without holding instances.lock across network I/O,
-    // then lock the instances store right before publishing so pin changes stay serialized with
-    // the file, settings and receipt commit.
-    let mut store = None;
-    install_version_before_publish(
-        Install {
-            index: &loaded.index,
-            files: &loaded.files,
-            project: p,
-            version: v,
-        },
-        home,
-        |_| {
-            check_fit(&crate::instances::selected())?;
-            Ok(Some(true))
-        },
-        || {
-            let (lock, current) = crate::instances::lock_selected()?;
-            store = Some(lock);
-            check_fit(&current)
-        },
-        progress,
-    )
-    .map(|entry| vec![entry])
+    // Checked again right before publishing, with the instances store locked so that pin changes
+    // stay serialized with the file, settings and receipt commit.
+    let unchanged = || {
+        let (lock, current) = crate::instances::lock_selected()?;
+        check_fit(&current).map(|()| lock)
+    };
+    let pick = Pick {
+        exact: offer.native().then_some(v),
+        back: None,
+    };
+    let (index, files) = (&loaded.index, &loaded.files);
+    install_planned(index, files, p, home, pick, unchanged, progress)
 }
 
 #[cfg(test)]

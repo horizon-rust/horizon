@@ -2164,6 +2164,7 @@
   "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "为 {made_for} 制作。它可能需要针对此游戏更新：构建时会尝试它，失败则将其排除。",
   "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} 可能需要更新：构建时会尝试它，失败则将其关闭。",
   "Installs {version}, the newest version that may work with this game": "将安装 {version}，这是可能适用于此游戏的最新版本",
+  "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: going back can lose what the newer version added to your worlds. To go back anyway: {command}": "{mod} {installed} 与此 Horizon 版本不兼容。{version} 兼容，但版本更旧：回退可能会丢失较新版本添加到你的世界中的内容。仍要回退：{command}",
   "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: install it from the Mods page if you want to go back.": "{mod} {installed} 与此 Horizon 版本不兼容。{version} 兼容，但版本更旧：如需回退，请从模组页面安装。",
   "{mod}'s file was changed by hand, so it is kept. Remove the mod first to install another version.": "{mod} 的文件已被手动更改，因此予以保留。要安装其他版本，请先移除该模组。",
   "Couldn't check whether {mod} fits this Horizon version. Try again when you are online.": "无法检查 {mod} 是否适用于此 Horizon 版本。请联网后重试。",
