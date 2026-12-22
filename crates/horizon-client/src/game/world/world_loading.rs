@@ -706,6 +706,12 @@ pub(super) fn preload_launch_world(
             // Not behind the server: the world's opening waits for it.
             let _step = startup::step("world.preload");
             let started = std::time::Instant::now();
+            // Refused at its opening, so not read through its links here either. On this
+            // thread, so walking a large world costs the start nothing.
+            if horizon_client::title::world_management::validate_world_folder(&world_root).is_err()
+            {
+                return;
+            }
             // Errors are left for the world opening to report. The world's
             // flags from its level.dat: the feature packs a flag forces on.
             let enabled_features = horizon_client::save::Level::read(&world_root)

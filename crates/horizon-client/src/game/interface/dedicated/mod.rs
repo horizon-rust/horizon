@@ -573,10 +573,11 @@ fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
 
 /// The world the dedicated server is about to open, for the data preload beside the resource
-/// load: `None` for a new world, whose packs and generator are not written yet.
+/// load: `None` for a new world, whose packs and generator are not written yet, and in safe
+/// mode, which reads none of the world's packs.
 pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
     let setup = SETUP.get()?.lock().ok()?;
-    let setup = setup.as_ref()?;
+    let setup = setup.as_ref().filter(|setup| !setup.safe_mode)?;
     let dir = std::env::current_dir()
         .ok()?
         .join(&setup.universe)
