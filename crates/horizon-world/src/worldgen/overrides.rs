@@ -226,14 +226,16 @@ impl LevelHeight {
             has_ceiling: v["has_ceiling"].as_bool().unwrap_or(false),
         })
     }
-    /// The JSON of a type that is not vanilla's, the Overworld's range
-    /// standing in for a field it leaves out (`ModDimension`).
-    fn of_added(json: &str) -> Option<Self> {
+    /// The JSON of type `id`. The Overworld's range stands in for a field
+    /// that a type which is not vanilla's leaves out (`ModDimension`).
+    fn type_json(id: &str, json: &str) -> Option<Value> {
         let mut ty: Value = serde_json::from_str(json).ok()?;
-        let fields = ty.as_object_mut()?;
-        fields.entry("min_y").or_insert_with(|| (-64).into());
-        fields.entry("height").or_insert_with(|| 384.into());
-        Self::of_json(&ty)
+        if !id.starts_with("minecraft:") {
+            let fields = ty.as_object_mut()?;
+            fields.entry("min_y").or_insert_with(|| (-64).into());
+            fields.entry("height").or_insert_with(|| 384.into());
+        }
+        Some(ty)
     }
     /// A level stem's `type` (a dimension type id, or one inline), with the
     /// packs' `types` over the vanilla ones.
@@ -244,8 +246,7 @@ impl LevelHeight {
                 Self::of_type(&format!("minecraft:{id}").into(), types)
             }
             Value::String(id) => match types.get(id) {
-                Some(json) if !id.starts_with("minecraft:") => Self::of_added(json),
-                Some(json) => Self::of_json(&serde_json::from_str(json).ok()?),
+                Some(json) => Self::of_json(&Self::type_json(id, json)?),
                 None => Self::vanilla(id),
             },
             inline @ Value::Object(_) => Self::of_json(inline),
@@ -508,16 +509,20 @@ impl WorldgenOverrides {
         };
         LevelHeight::of_type(&ty, types)
     }
-    /// Whether `level`'s dimension type is there and gives a build range, as the generator checks
-    /// before it builds a level (`check_dimension_type`).
-    pub fn check_level_type(&self, level: &str) -> Result<(), super::generator::GeneratorError> {
+    /// The `type` of `level`'s stem, refused when it is gone or gives no build range, as the
+    /// generator refuses it before it builds a level (`checked_height`).
+    pub fn checked_level_type(
+        &self,
+        level: &str,
+    ) -> Result<Value, super::generator::GeneratorError> {
         let none = BTreeMap::new();
         let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
         let Some(stem) = self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) else {
-            return Ok(());
+            return Ok(level.into());
         };
-        let stem: Value = serde_json::from_str(stem)?;
-        super::generator::check_dimension_type(types, &stem["type"])
+        let ty = serde_json::from_str::<Value>(stem)?["type"].clone();
+        super::generator::checked_height(types, &ty)?;
+        Ok(ty)
     }
     /// The id and JSON of the dimension type a mod or a pack gave `level`, resolved as `level_height`
     /// does: None when the level takes a vanilla type no pack changed.
@@ -529,10 +534,7 @@ impl WorldgenOverrides {
             None => Value::String(level.to_owned()),
         };
         match &ty {
-            Value::String(id) => Some((
-                id.clone(),
-                serde_json::from_str::<Value>(types.get(id)?).ok()?,
-            )),
+            Value::String(id) => Some((id.clone(), LevelHeight::type_json(id, types.get(id)?)?)),
             inline @ Value::Object(_) => Some((level.to_owned(), inline.clone())),
             _ => None,
         }
@@ -1251,6 +1253,21 @@ mod level_facts_tests {
             sea_level: None,
         });
         assert!(o.level_facts("test:bad").unwrap().is_err());
+    }
+
+    #[test]
+    fn a_type_without_its_whole_range_keeps_its_other_facts() {
+        let mut o = WorldgenOverrides::default();
+        o.add_mod_dimension(&ModDimension {
+            id: "test:tall".into(),
+            stem: r#"{"type":"test:tall"}"#.into(),
+            dimension_type: r#"{"height":512,"coordinate_scale":2}"#.into(),
+            sea_level: None,
+        });
+        let facts = o.level_facts("test:tall").unwrap().unwrap();
+        assert_eq!((facts.height.min_y, facts.height.height), (-64, 512));
+        assert_eq!(facts.coordinate_scale, 2.0);
+        assert_eq!(o.checked_level_type("test:tall").unwrap(), "test:tall");
     }
 
     /// A filter hides the terrain a content mod put in a prepared bundle, not

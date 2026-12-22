@@ -3096,6 +3096,7 @@ fn density_needs(mods: &[(String, Terrain)]) -> Vec<BTreeSet<usize>> {
 /// The noises and density functions of each mod (`mods`, lowest first) that
 /// decode over vanilla's. The world decodes all of them when it starts, so a
 /// mod with one it can't read is left out of both. One mod may name another's.
+/// Of a mod's entries with the same id, the last is its own (`load_layers`).
 fn decodable_densities(
     base: &Path,
     mods: Vec<(String, Terrain)>,
@@ -3108,6 +3109,13 @@ fn decodable_densities(
         Ok(serde_json::from_slice(&fs::read(base.join(name))?)?)
     };
     let vanilla = (bundle(NOISES)?, bundle(DENSITIES)?);
+    let mods: Vec<(String, Terrain)> = mods
+        .into_iter()
+        .map(|(id, entries)| {
+            let last: BTreeMap<_, _> = entries.into_iter().map(|(b, i, t)| ((b, i), t)).collect();
+            (id, last.into_iter().map(|((b, i), t)| (b, i, t)).collect())
+        })
+        .collect();
     // What vanilla's and the mods `taken` marks fail to decode with.
     let refusal = |taken: &[bool]| {
         let (mut noises, mut densities) = vanilla.clone();

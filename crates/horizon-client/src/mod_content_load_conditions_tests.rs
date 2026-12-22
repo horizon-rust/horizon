@@ -544,9 +544,10 @@ fn a_malformed_density_function_leaves_out_all_of_its_mods() {
     );
 }
 
-/// Another mod's file of the same id doesn't hide the malformed one.
+/// Another mod's file of the same id doesn't hide the malformed one, but the mod's own, over
+/// its jar's, does.
 #[test]
-fn a_mod_with_a_malformed_density_function_stays_out_when_another_has_its_id() {
+fn a_malformed_density_function_is_replaced_only_by_its_own_mod() {
     let entry = |id: &str, text: &str| (DENSITIES, id.to_owned(), text.to_owned());
     let scratch = tempfile::tempdir().unwrap();
     fs::create_dir_all(scratch.path().join("worldgen")).unwrap();
@@ -558,7 +559,10 @@ fn a_mod_with_a_malformed_density_function_stays_out_when_another_has_its_id() {
             "broken".to_owned(),
             vec![entry("shared:x", ""), entry("broken:good", "2.0")],
         ),
-        ("alpha".to_owned(), vec![entry("shared:x", "1.0")]),
+        (
+            "alpha".to_owned(),
+            vec![entry("shared:x", ""), entry("shared:x", "1.0")],
+        ),
     ];
     let mut warnings = Vec::new();
     let taken = decodable_densities(scratch.path(), mods, &mut warnings).unwrap();

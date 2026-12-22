@@ -114,25 +114,25 @@ impl GeneratorError {
         }
     }
 }
-/// A dimension type that is gone with its mod, or unusable, must not give the
-/// level another build height: its saved chunks would be cut to it. A vanilla
-/// type that a pack breaks keeps vanilla's.
-pub(super) fn check_dimension_type(
+/// The build range of a level stem's `type`. One that is gone with its mod, or
+/// unusable, must not give the level another build height: its saved chunks would
+/// be cut to it. A vanilla type that a pack breaks keeps vanilla's.
+pub(super) fn checked_height(
     types: &BTreeMap<String, String>,
     ty: &Value,
-) -> Result<(), GeneratorError> {
-    if overrides::LevelHeight::of_type(ty, types).is_some() {
-        return Ok(());
+) -> Result<overrides::LevelHeight, GeneratorError> {
+    if let Some(height) = overrides::LevelHeight::of_type(ty, types) {
+        return Ok(height);
     }
     let id = match ty {
         // An id without a namespace is vanilla's.
         Value::String(id) if !id.contains(':') => format!("minecraft:{id}"),
         Value::String(id) => id.clone(),
         Value::Object(_) => return Err(GeneratorError::BuildRange("(inline)".to_owned())),
-        _ => return Ok(()),
+        _ => return Err(GeneratorError::BuildRange(ty.to_string())),
     };
-    if overrides::LevelHeight::vanilla(&id).is_some() {
-        Ok(())
+    if let Some(height) = overrides::LevelHeight::vanilla(&id) {
+        Ok(height)
     } else if types.contains_key(&id) {
         Err(GeneratorError::BuildRange(id))
     } else {
@@ -3783,7 +3783,7 @@ impl OverworldGenerator {
             )?;
             preset_json["dimensions"][dimension].clone()
         };
-        check_dimension_type(&data.dimension_types, &stem["type"])?;
+        checked_height(&data.dimension_types, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's or mod's level stem may be superflat too.
@@ -3832,11 +3832,10 @@ impl OverworldGenerator {
         dimension: Option<&str>,
     ) -> Result<Self, GeneratorError> {
         let generator = &stem["generator"];
-        check_dimension_type(&data.dimension_types, &stem["type"])?;
         // The level's build range: its dimension type's, a data pack's
         // over the vanilla one.
-        let level = overrides::LevelHeight::of_type(&stem["type"], &data.dimension_types)
-            .map(|h| (h.min_y, h.height));
+        let height = checked_height(&data.dimension_types, &stem["type"])?;
+        let level = Some((height.min_y, height.height));
         let mut settings_json: Value = match &generator["settings"] {
             Value::String(name) => serde_json::from_str(
                 data.settings
@@ -8865,15 +8864,17 @@ mod missing_resource_tests {
             ("litho:bad".to_owned(), r#"{"height":500}"#.to_owned()),
             ("minecraft:overworld".to_owned(), "{}".to_owned()),
         ]);
-        let check = |ty: Value| check_dimension_type(&types, &ty);
-        for ty in [
-            Value::from("litho:tall"),
-            "minecraft:overworld".into(),
-            "minecraft:the_end".into(),
-            "overworld".into(),
-            serde_json::json!({"min_y": 0, "height": 256}),
+        let check = |ty: Value| checked_height(&types, &ty);
+        for (ty, range) in [
+            (Value::from("litho:tall"), (-64, 512)),
+            // A pack broke this one.
+            ("minecraft:overworld".into(), (-64, 384)),
+            ("minecraft:the_end".into(), (0, 256)),
+            ("overworld".into(), (-64, 384)),
+            (serde_json::json!({"min_y": 0, "height": 256}), (0, 256)),
         ] {
-            assert!(check(ty.clone()).is_ok(), "{ty}");
+            let height = check(ty.clone()).unwrap();
+            assert_eq!((height.min_y, height.height), range, "{ty}");
         }
         for ty in ["litho:gone", "minecraft:gone"] {
             assert!(matches!(
@@ -8884,6 +8885,9 @@ mod missing_resource_tests {
         for ty in [
             Value::from("litho:bad"),
             serde_json::json!({"min_y": 0, "height": 250}),
+            Value::Null,
+            7.into(),
+            serde_json::json!([]),
         ] {
             assert!(matches!(check(ty), Err(GeneratorError::BuildRange(_))));
         }
