@@ -71,6 +71,11 @@ pub(super) fn game_tag() -> Option<String> {
     target.tag.clone()
 }
 
+/// Whether mods can be compared with the build the running operation is for.
+pub(super) fn comparable() -> bool {
+    crate::game_shader_api::wasm_target().is_some_and(|target| target.game().is_some())
+}
+
 struct Game {
     build: String,
     pins: HashMap<String, File>,
@@ -308,8 +313,13 @@ pub(super) fn unverified(package: &Package, path: &Path) -> Result<bool, String>
         .is_some_and(|game| sdk.is_none_or(|sdk| !game.pins.contains_key(&sdk))))
 }
 
+/// Why a mod is left out that can never be compared with the game's build.
+pub(super) fn not_comparable() -> &'static str {
+    tr("it can't be compared with this build")
+}
+
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::browser::horizon::{
         install_from, install_planned, install_version, installable, project_of,
@@ -320,9 +330,9 @@ mod tests {
     use horizon_release_sign::dist::Tag;
 
     /// Refuses a mod by all it imports.
-    const OLD: &str = "1111111111111111111111111111111111111111";
+    pub(in super::super) const OLD: &str = "1111111111111111111111111111111111111111";
     /// Loads a mod by the calls it uses.
-    const NEW: &str = "2222222222222222222222222222222222222222";
+    pub(in super::super) const NEW: &str = "2222222222222222222222222222222222222222";
 
     fn game(cache: &Path, build: &str) -> Game {
         let file = |name: &str, data: &[u8]| File {
@@ -369,7 +379,7 @@ mod tests {
         Game::new(&releases, "selected", None, cache.to_owned()).unwrap()
     }
 
-    fn on_build(dir: &Path, build: &str, run: impl FnOnce()) {
+    pub(in super::super) fn on_build(dir: &Path, build: &str, run: impl FnOnce()) {
         crate::game_shader_api::tests::with_game(&[], || {
             let target = crate::game_shader_api::wasm_target().unwrap();
             assert!(target.game.set(Some(game(dir, build))).is_ok());
@@ -377,7 +387,7 @@ mod tests {
         });
     }
 
-    fn registry(dir: &Path) -> index::Index {
+    pub(in super::super) fn registry(dir: &Path) -> index::Index {
         registry_with_internals(dir, false)
     }
 
@@ -385,7 +395,7 @@ mod tests {
         registry_of(dir, internals, [("2.0.0", NEW), ("1.0.0", OLD)])
     }
 
-    fn registry_of<const N: usize>(
+    pub(in super::super) fn registry_of<const N: usize>(
         dir: &Path,
         internals: bool,
         versions: [(&str, &str); N],
@@ -536,7 +546,15 @@ built_with = "test"
         let install = |publish: Result<(), String>| {
             let p = &index.projects[0];
             let check = || publish.clone();
-            install_planned(&index, &Files::LOCAL, p, &home, false, check, &|_, _| {})
+            install_planned(
+                &index,
+                &Files::LOCAL,
+                p,
+                &home,
+                crate::browser::horizon::Pick::default(),
+                check,
+                &|_, _| {},
+            )
         };
         on_build(dir.path(), OLD, || {
             assert_eq!(install(Err("changed".into())).unwrap_err(), "changed");
@@ -857,6 +875,7 @@ built_with = "test"
                 folder: folder.path(),
                 progress: &|_, _| {},
                 paths: HashMap::new(),
+                unanswered: Default::default(),
             });
             planner
                 .choose(

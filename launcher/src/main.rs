@@ -52,6 +52,7 @@ mod glass_toast;
 mod glass_ui;
 mod glass_versions;
 mod glide;
+mod held_update_dialog;
 mod home;
 mod home_tabs;
 mod import_page;
@@ -377,7 +378,7 @@ struct Launcher {
     storage_revoke_error: Option<String>,
     /// The build asked for (its base and back-up choice) while the permission question is open:
     /// Allow resumes it, not a plain build.
-    native_consent_build: Option<(Option<String>, bool)>,
+    native_consent_build: Option<(Option<String>, native_mods::BackUp)>,
     disk_for: Vec<String>,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
@@ -397,6 +398,8 @@ struct Launcher {
     build_import_focus: FocusHandle,
     build_import_cancel_focus: FocusHandle,
     build_import_trust_focus: FocusHandle,
+    /// Instances held back from a newer build their mods don't load on (`held_update_dialog`).
+    held: held_update_dialog::Held,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
     /// failed, and the warning before a build while it is open, with the mods it names.
     native_step: Option<String>,
@@ -430,11 +433,11 @@ struct Launcher {
     /// The last build asked for (its instance id, its base when one was given or resolved,
     /// and its back-up choice): Install for missing build tools resumes that build, not
     /// the instance and version now selected.
-    native_failed_request: Option<(String, Option<String>, bool)>,
+    native_failed_request: Option<(String, Option<String>, native_mods::BackUp)>,
     /// The build-tools installation under way (`install_tools_button`): the build it resumes
     /// when it ends. A build started meanwhile clears it, so its end then applies nothing
     /// over that build.
-    native_tools_install: Option<(String, Option<String>, bool)>,
+    native_tools_install: Option<(String, Option<String>, native_mods::BackUp)>,
     /// The native mods the build under way (or the last one) was given (`native_build.rs`).
     native_built_mods: Vec<String>,
     /// Where truncating texts were laid out, for their full-text hover labels (`glass_ui::cut`).
@@ -1156,6 +1159,7 @@ mod tests {
             group: None,
             version: None,
             channel: Channel::Nightly,
+            held: Default::default(),
             native_profile: Default::default(),
             played: Duration::ZERO,
             last_played: None,

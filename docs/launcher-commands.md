@@ -547,6 +547,7 @@ Keep an instance on one installed Horizon version, or "latest" to follow updates
 
 - `INSTANCE`
 - `VERSION`
+- `--without-failed`: With "latest": when a mod's version that fits the new build can't be installed, go on without that mod instead of staying
 
 MCP: `instance_version`.
 
@@ -932,6 +933,7 @@ Install a pack and what it needs into an instance, by its id or slug (checksums 
 - `--world`: Install the project's data pack into this world of the instance (its name or folder)
 - `--instance`: The instance (default: the selected one)
 - `--everything`: Allow a version made for another Minecraft version
+- `--go-back`: Allow replacing an installed mod of Horizon's registry by an older version, when only that one fits this Horizon version (worlds can lose what the newer one added)
 - `--source` (modrinth, curseforge, horizon)
 
 MCP: `mods_install`.
