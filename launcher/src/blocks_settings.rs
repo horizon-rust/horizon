@@ -582,7 +582,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -657,7 +657,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -737,7 +737,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
