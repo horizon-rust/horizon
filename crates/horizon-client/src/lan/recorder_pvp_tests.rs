@@ -760,6 +760,74 @@ fn a_death_respects_alerts_only_and_the_incident_limit() {
 }
 
 #[test]
+fn the_incident_limit_goes_with_a_player_to_another_region() {
+    let (send, _recv) = std::sync::mpsc::sync_channel(16);
+    let mut settings = config();
+    settings.alerts_only = true;
+    let server = Recorder::with_sender(settings, send);
+    let (mut from, mut to) = (server.for_region(), server.for_region());
+    from.rings.insert(1, fighting_ring(1));
+    from.flag(1, "prediction", 5.0, 5.0, true, false, 100, true);
+    assert!(from.rings[&1].open.is_some());
+    to.rings.insert(1, fighting_ring(1));
+    to.flag(1, "prediction", 5.0, 5.0, true, false, 200, true);
+    assert!(to.rings[&1].open.is_none());
+}
+
+#[test]
+fn a_quiet_flag_opens_no_window_for_a_new_combatant() {
+    let (send, _recv) = std::sync::mpsc::sync_channel(16);
+    let mut settings = config();
+    settings.alerts_only = true;
+    let mut r = Recorder::with_sender(settings, send);
+    r.rings.insert(1, fighting_ring(1));
+    r.rings.insert(2, fighting_ring(2));
+    r.flag(1, "prediction", 5.0, 5.0, true, false, 10, true);
+    r.note_hit(1, 20, player(2));
+    r.flag(1, "prediction", 1.0, 6.0, true, false, 30, false);
+    assert!(r.rings[&2].open.is_none());
+    r.flag(1, "prediction", 5.0, 11.0, true, false, 40, true);
+    assert!(r.rings[&2].open.is_some());
+}
+
+/// A player hidden from the recorded one is in none of its combat snapshots.
+#[test]
+fn combat_snapshots_leave_out_a_player_the_recorded_one_cannot_see() {
+    use crate::lan::hub::tests::{add_alice, hub_with_a_guest};
+    let at = [2.5, 70.0, 3.5_f64 + 1.0 / 1024.0];
+    for hidden in [true, false] {
+        let (mut hub, _rx) = hub_with_a_guest();
+        let _alice = add_alice(&mut hub);
+        let dir = tempfile_dir("snapshot");
+        let mut settings = horizon_anticheat::Config {
+            log: String::new(),
+            ..Default::default()
+        };
+        settings.recorder.enabled = true;
+        settings.recorder.dir = dir.to_string_lossy().into_owned();
+        hub.set_anticheat(settings);
+        hub.guests
+            .update(0, |g| (g.placed, g.position) = (true, [0.5, 70.0, 0.5]));
+        hub.guests
+            .update(1, |g| (g.placed, g.position) = (true, at));
+        if hidden {
+            hub.set_hidden(2, Some(4));
+        }
+        let conn = hub.guests[0].conn;
+        let recorder = hub.anticheat.as_mut().unwrap().recorder.as_mut().unwrap();
+        recorder.rings.insert(conn, fighting_ring(1));
+        hub.record_nearby_combatants(&[]);
+        let recorder = hub.anticheat.as_ref().unwrap().recorder.as_ref().unwrap();
+        let data = &recorder.rings[&conn].segments[0].data;
+        let held = [at[2].to_le_bytes(), at[2].to_be_bytes()]
+            .iter()
+            .any(|part| data.windows(8).any(|w| w == part));
+        assert_eq!(held, !hidden);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+#[test]
 fn sealed_windows_waiting_to_be_written_are_bounded() {
     let mut ring = fighting_ring(1);
     for k in 0..50 {

@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Server ticks a second.
@@ -165,7 +165,6 @@ struct Ring {
     attributes: Vec<u8>,
     turns: u64,
     open: Option<Open>,
-    last_incident: Option<u64>,
     /// Windows whose player left the level they were in, with that level: made with its blocks
     /// at the next tick's end.
     sealed: Vec<(String, Open)>,
@@ -277,7 +276,6 @@ impl Ring {
             attributes: Vec::new(),
             turns: 0,
             open: None,
-            last_incident: None,
             sealed: Vec::new(),
             dropped: 0,
             replayed: false,
@@ -369,18 +367,20 @@ impl Ring {
     }
 
     /// Whether an incident may open or extend a window at `tick`: one new incident window per
-    /// player-minute, noted here. An open window always goes on.
-    fn may_open(&mut self, tick: u64) -> bool {
+    /// player-minute, noted here in `incidents` (by player, so it goes with them to another
+    /// region). An open window always goes on.
+    fn may_open(&self, tick: u64, incidents: &Incidents) -> bool {
         if self.open.is_some() {
             return true;
         }
-        if self
-            .last_incident
-            .is_some_and(|last| tick.saturating_sub(last) < 60 * TICKS)
+        let mut incidents = incidents.lock().unwrap_or_else(PoisonError::into_inner);
+        if incidents
+            .get(&self.uuid)
+            .is_some_and(|last| tick.saturating_sub(*last) < 60 * TICKS)
         {
             return false;
         }
-        self.last_incident = Some(tick);
+        incidents.insert(self.uuid, tick);
         true
     }
 
@@ -751,6 +751,9 @@ pub struct PvpDeath<'a> {
     pub nearby_conns: &'a [u32],
 }
 
+/// Each player's last incident window's tick, by UUID.
+type Incidents = Arc<Mutex<FxHashMap<u128, u64>>>;
+
 /// The recorder (one per server, in [`super::anticheat::Anticheat`]).
 pub struct Recorder {
     config: RecorderConfig,
@@ -785,6 +788,8 @@ pub struct Recorder {
     made: Option<u64>,
     /// The tick the load markers were last pruned at.
     pruned: u64,
+    /// When each player's last incident window opened, shared by the server's recorders.
+    incidents: Incidents,
     spare: Spare,
     /// Something of its own went wrong, or the server stopped: it records nothing more.
     broken: bool,
@@ -856,6 +861,7 @@ impl Recorder {
             flags_cut: 0,
             made: None,
             pruned: 0,
+            incidents: Incidents::default(),
             spare: Spare::default(),
             broken: false,
         }
@@ -869,6 +875,7 @@ impl Recorder {
             .map(Arc::downgrade)
             .or_else(|| self.region_writer.clone());
         region.broken = self.broken || region.region_writer.is_none();
+        region.incidents = Arc::clone(&self.incidents);
         region
     }
 
@@ -1449,7 +1456,7 @@ impl Recorder {
         }
         for c in involved {
             if let Some(ring) = self.rings.get_mut(&c)
-                && ring.may_open(tick)
+                && ring.may_open(tick, &self.incidents)
             {
                 ring.trigger_with(
                     "pvp_death",
@@ -1508,7 +1515,7 @@ impl Recorder {
             if self.config.alerts_only
                 && ring.open.is_none()
                 && !kick
-                && (!alert || !ring.may_open(tick))
+                && (!alert || !ring.may_open(tick, &self.incidents))
             {
                 return;
             }
@@ -1570,7 +1577,9 @@ impl Recorder {
             for c in co_conns {
                 let limited = self.config.alerts_only;
                 if let Some(ring) = self.rings.get_mut(&c)
-                    && (!limited || ring.may_open(tick))
+                    && (!limited
+                        || ring.open.is_some()
+                        || ((alert || kick) && ring.may_open(tick, &self.incidents)))
                 {
                     ring.trigger_with(
                         "pvp_flag",
@@ -1685,6 +1694,10 @@ impl Recorder {
         }
         if tick.abs_diff(self.pruned) >= TICKS {
             self.lost.retain(|_, at| *at >= oldest);
+            self.incidents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .retain(|_, at| tick.saturating_sub(*at) < 60 * TICKS);
             self.pruned = tick;
         }
     }
