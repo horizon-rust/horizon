@@ -740,13 +740,13 @@ fn a_carried_mod_ticket_released_between_saves_is_gone() {
         [mod_ticket(0)]
     );
     let save = open();
-    assert!(save.mod_tickets_unread());
+    assert_eq!(save.carries_mod_tickets(), None);
     let mut tickets = mod_tickets(&[]);
     tickets.track_released();
     tickets.insert(mod_ticket(0));
     tickets.remove(&mod_ticket(0));
     save.save_mod_tickets(&tickets, mod_controller_id).unwrap();
-    assert!(!save.mod_tickets_unread());
+    assert_eq!(save.carries_mod_tickets(), Some(false));
     assert!(open().load_mod_tickets(mod_controller_slot).is_empty());
 }
 

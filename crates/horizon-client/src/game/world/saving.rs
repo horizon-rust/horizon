@@ -246,6 +246,12 @@ impl Game<'_> {
             super::persist::TicketSaveError(format!("{}: {error}", self.dim.id())).into()
         })
     }
+    /// Drop the history of released mod tickets a save has taken in.
+    fn forget_saved_ticket_releases(&mut self) {
+        if let Some(carried) = self.save.carries_mod_tickets() {
+            self.streaming.forget_released_mod_tickets(carried);
+        }
+    }
     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
         if quit {
             self.cancel_export_on_quit();
@@ -784,6 +790,7 @@ impl Game<'_> {
         if !region {
             self.save_border();
             partial_error = self.save_chunk_tickets().err();
+            self.forget_saved_ticket_releases();
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {

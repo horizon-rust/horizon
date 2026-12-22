@@ -109,6 +109,14 @@ impl ModTickets {
     pub fn track_released(&mut self) {
         self.released.get_or_insert_default();
     }
+    /// A save has read the file and dropped the released tickets from what it carries: their
+    /// history goes, and tracking stops with nothing `carried` left to release.
+    pub fn forget_released(&mut self, carried: bool) {
+        self.released = self.released.take().filter(|_| carried);
+        if let Some(released) = &mut self.released {
+            released.clear();
+        }
+    }
     /// The tickets released since [`Self::track_released`].
     pub fn released(&self) -> impl Iterator<Item = &ModTicket> {
         self.released.iter().flatten()
@@ -250,6 +258,25 @@ mod tests {
         assert!(tickets.remove(&ticket(1, a, (0, 0))));
         assert!(!tickets.holds((0, 0)));
         assert_eq!(tickets.chunks().count(), 0);
+    }
+
+    #[test]
+    fn released_tickets_are_kept_until_a_save_takes_them() {
+        let mut tickets = ModTickets::default();
+        let release = |tickets: &mut ModTickets, x| {
+            let held = ticket(0, TicketOwner::Entity(1), (x, 0));
+            tickets.insert(held.clone());
+            tickets.remove(&held);
+            tickets.released().count()
+        };
+        assert_eq!(release(&mut tickets, 0), 0);
+        tickets.track_released();
+        assert_eq!(release(&mut tickets, 1), 1);
+        assert_eq!(release(&mut tickets, 2), 2);
+        tickets.forget_released(true);
+        assert_eq!(release(&mut tickets, 3), 1);
+        tickets.forget_released(false);
+        assert_eq!(release(&mut tickets, 4), 0);
     }
 
     #[test]

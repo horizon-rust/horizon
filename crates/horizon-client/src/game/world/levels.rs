@@ -2343,9 +2343,22 @@ impl Game<'_> {
         let saved = self.save_level_queued();
         // Whatever the save did, the level in place is the one before.
         self.enter_level(back)?;
-        saved?;
+        let tickets_failed = match saved {
+            Err(error) if error.is::<super::persist::TicketSaveError>() => {
+                log::error!("{error}; the level stays open and its next close tries again");
+                true
+            }
+            saved => {
+                saved?;
+                false
+            }
+        };
         if let Some(p) = self.levels.parked.get_mut(&dim) {
-            p.closing = true;
+            if tickets_failed {
+                p.not_closing();
+            } else {
+                p.closing = true;
+            }
         }
         Ok(())
     }
@@ -3546,6 +3559,37 @@ mod tests {
             stone,
             "the chunk on disk is not the one the level held"
         );
+        unload_extra(&mut game, extra);
+    }
+
+    /// A ticket file that can't be written keeps its idle level open and the server running.
+    #[test]
+    #[ignore = "daily"]
+    fn an_idle_level_whose_tickets_cannot_be_saved_stays_open() {
+        if isolated_level_case() {
+            return;
+        }
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap())
+            .join("idle-level-tickets");
+        let _ = std::fs::remove_dir_all(&home);
+        let world = home.join("saves/idle-level-tickets");
+        let mut resources = None;
+        let mut game = open_game(&mut resources, &root, &home, &world);
+        let extra = idle_level(&mut game, "idle:tickets");
+        // A folder in the file's place can be neither read nor set aside.
+        let file = horizon_client::save::dimension_dir(&world, extra.id())
+            .join("data/horizon/mod_chunk_tickets.dat");
+        std::fs::create_dir_all(&file).unwrap();
+        game.levels.parked_mut(extra).unwrap().idle = IDLE_TICKS - 1;
+        game.close_idle_levels().unwrap();
+        let parked = &game.levels.parked[&extra];
+        assert!(!parked.closing && parked.idle == 0);
+        // Once the file can be written, the level closes.
+        std::fs::remove_dir(&file).unwrap();
+        game.levels.parked_mut(extra).unwrap().idle = IDLE_TICKS - 1;
+        game.close_idle_levels().unwrap();
+        assert!(game.levels.parked[&extra].closing);
         unload_extra(&mut game, extra);
     }
 

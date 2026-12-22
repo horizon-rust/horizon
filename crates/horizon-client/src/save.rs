@@ -4227,11 +4227,13 @@ impl SaveDir {
             }
         }
     }
-    /// Whether the saved mod tickets have not been read, by a load or by a save since.
-    pub fn mod_tickets_unread(&self) -> bool {
+    /// Whether saves carry records of tickets the level doesn't hold; None while the saved mod
+    /// tickets have not been read, by a load or by a save since.
+    pub fn carries_mod_tickets(&self) -> Option<bool> {
         (self.inactive_mod_tickets.lock())
             .unwrap_or_else(|e| e.into_inner())
-            .is_none()
+            .as_ref()
+            .map(|carried| !carried.is_empty())
     }
     /// The tickets of the saved `records`. Each is saved under its controller's id;
     /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
