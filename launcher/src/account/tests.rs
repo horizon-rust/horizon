@@ -1138,9 +1138,14 @@ fn a_split_secret_folds_into_one_item() {
         items: Mutex::default(),
         room: 99,
     };
-    let secret = "s".repeat(2 * PIECE + 1);
+    let secret = format!("{{\"refresh_token\":\"{}\"}}", "s".repeat(2 * PIECE));
     set_pieces(&items, UUID, &secret).unwrap();
     assert_eq!(items.items.lock().unwrap().len(), 3);
+    // Without its last piece it isn't written over the others: another launcher is at work on it.
+    let last = items.items.lock().unwrap().remove(&piece_key(UUID, 2));
+    get_item(&items, UUID).unwrap();
+    assert_eq!(items.items.lock().unwrap().len(), 2);
+    items.write(&piece_key(UUID, 2), &last.unwrap()).unwrap();
     // The first read answers the whole secret and leaves a single item behind.
     assert_eq!(get_item(&items, UUID).unwrap(), Some(secret.clone()));
     assert_eq!(items.items.lock().unwrap().len(), 1);
@@ -1151,6 +1156,70 @@ fn a_split_secret_folds_into_one_item() {
     assert_eq!(get_item(&items, UUID).unwrap(), Some("short".into()));
     delete_item(&items, UUID).unwrap();
     assert_eq!(get_item(&items, UUID).unwrap(), None);
+}
+
+/// The first reader to reach the last piece gives the other reader half a second to
+/// finish, which it can't while this one holds the lock.
+struct Interleaved {
+    items: FullItems,
+    waited: std::sync::atomic::AtomicBool,
+    finished: (Mutex<bool>, std::sync::Condvar),
+}
+impl Items for Interleaved {
+    fn read(&self, key: &str) -> Result<Option<String>, String> {
+        if key == piece_key(UUID, 2) && !self.waited.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let (finished, told) = &self.finished;
+            let _ = told
+                .wait_timeout_while(
+                    finished.lock().unwrap(),
+                    Duration::from_millis(500),
+                    |finished| !*finished,
+                )
+                .unwrap();
+        }
+        self.items.read(key)
+    }
+    fn write(&self, key: &str, piece: &str) -> Result<(), String> {
+        self.items.write(key, piece)
+    }
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        self.items.remove(key)
+    }
+}
+impl SeenItems for Interleaved {
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        self.items.holds(key)
+    }
+}
+
+#[test]
+fn two_readers_at_the_start_both_get_a_split_sign_in_whole() {
+    let items = Interleaved {
+        items: FullItems {
+            items: Mutex::default(),
+            room: 99,
+        },
+        waited: false.into(),
+        finished: Default::default(),
+    };
+    let secret = format!("{{\"refresh_token\":\"{}\"}}", "s".repeat(2 * PIECE));
+    set_pieces(&items.items, UUID, &secret).unwrap();
+    std::thread::scope(|readers| {
+        for _ in 0..2 {
+            readers.spawn(|| {
+                let read = get_item(&items, UUID).unwrap();
+                *items.finished.0.lock().unwrap() = true;
+                items.finished.1.notify_all();
+                assert!(read.as_ref() == Some(&secret), "a sign-in cut short");
+            });
+        }
+    });
+    assert!(
+        items.items.read(UUID).unwrap() == Some(secret),
+        "kept cut short"
+    );
+    assert_eq!(items.items.items.lock().unwrap().len(), 1);
 }
 
 /// Items that answer `left` removals, then refuse them, as a keychain denying a delete does.

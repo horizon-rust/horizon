@@ -1681,8 +1681,23 @@ trait SeenItems: Items {
     fn holds(&self, key: &str) -> Result<bool, String>;
 }
 
+/// Held for the whole of each read, write and removal of a secret, which take several items: a read
+/// beside another thread's write would otherwise find some of the old pieces, or, on macOS, put
+/// them back over the new secret. It is this process's; for another launcher see [`fold`].
+#[cfg(any(target_os = "macos", target_os = "windows", test))]
+fn lock_items() -> std::sync::MutexGuard<'static, ()> {
+    static ITEMS: Mutex<()> = Mutex::new(());
+    ITEMS.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 #[cfg(any(target_os = "windows", test))]
 fn get_pieces(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
+    let _items = lock_items();
+    read_pieces(items, key)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn read_pieces(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
     let Some(mut secret) = items.read(key)? else {
         return Ok(None);
     };
@@ -1697,14 +1712,15 @@ fn get_pieces(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
 
 #[cfg(any(target_os = "windows", test))]
 fn set_pieces(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> {
-    let before = get_pieces(items, key).ok().flatten();
+    let _items = lock_items();
+    let before = read_pieces(items, key).ok().flatten();
     let pieces = split_secret(secret);
     for (n, piece) in pieces.iter().enumerate() {
         if let Err(e) = items.write(&piece_key(key, n), piece) {
             // New pieces before old ones read back as no secret at all (the account would be
             // signed out at the next start): the old secret goes back, which fit before.
             if n > 0 {
-                let _ = delete_pieces(items, key);
+                let _ = remove_pieces(items, key);
                 if let Some(before) = &before {
                     for (n, piece) in split_secret(before).iter().enumerate() {
                         let _ = items.write(&piece_key(key, n), piece);
@@ -1722,7 +1738,7 @@ fn set_pieces(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> 
             Err(e) => {
                 // Some leftovers are already gone, some are still there: the old secret goes back
                 // whole, as on a refused write above.
-                let _ = delete_pieces(items, key);
+                let _ = remove_pieces(items, key);
                 if let Some(before) = &before {
                     for (n, piece) in split_secret(before).iter().enumerate() {
                         let _ = items.write(&piece_key(key, n), piece);
@@ -1735,8 +1751,14 @@ fn set_pieces(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> 
     Ok(())
 }
 
-#[cfg(any(target_os = "windows", test))]
+#[cfg(target_os = "windows")]
 fn delete_pieces(items: &dyn Items, key: &str) -> Result<(), String> {
+    let _items = lock_items();
+    remove_pieces(items, key)
+}
+
+#[cfg(any(target_os = "windows", test))]
+fn remove_pieces(items: &dyn Items, key: &str) -> Result<(), String> {
     for n in 0.. {
         if !items.remove(&piece_key(key, n))? {
             break;
@@ -1757,10 +1779,11 @@ fn spare_key(key: &str) -> String {
 /// With no item, the spare [`set_item`] left is the secret.
 #[cfg(any(target_os = "macos", test))]
 fn get_item(items: &dyn SeenItems, key: &str) -> Result<Option<String>, String> {
+    let _items = lock_items();
     let Some(mut secret) = items.read(key)? else {
         return match items.read(&spare_key(key))? {
             Some(secret) => Ok(Some(secret)),
-            // Another thread may have finished making the item between the two reads.
+            // Another launcher may have finished making the item between the two reads.
             None => items.read(key),
         };
     };
@@ -1775,9 +1798,19 @@ fn get_item(items: &dyn SeenItems, key: &str) -> Result<Option<String>, String> 
         }
     }
     if split {
-        let _ = set_item(items, key, &secret);
+        fold(items, key, &secret);
     }
     Ok(Some(secret))
+}
+
+/// Puts a secret read from pieces into the one item. Not when it isn't whole: another launcher
+/// process may have removed the last pieces between two reads. Only sign-ins were ever long enough
+/// to split, and they are JSON objects, which don't parse with their end missing.
+#[cfg(any(target_os = "macos", test))]
+fn fold(items: &dyn SeenItems, key: &str, secret: &str) {
+    if serde_json::from_str::<serde::de::IgnoredAny>(secret).is_ok() {
+        let _ = remake_item(items, key, secret);
+    }
 }
 
 /// Makes `key`'s item anew with `secret`, without the `key.1`, `key.2`, ... pieces an older, split
@@ -1792,6 +1825,12 @@ fn get_item(items: &dyn SeenItems, key: &str) -> Result<Option<String>, String> 
 /// is whole and [`get_item`] finds it. An error means the old secret is still the one kept.
 #[cfg(any(target_os = "macos", test))]
 fn set_item(items: &dyn SeenItems, key: &str, secret: &str) -> Result<(), String> {
+    let _items = lock_items();
+    remake_item(items, key, secret)
+}
+
+#[cfg(any(target_os = "macos", test))]
+fn remake_item(items: &dyn SeenItems, key: &str, secret: &str) -> Result<(), String> {
     let spare = spare_key(key);
     let held = items.holds(key)?;
     if held {
@@ -1828,6 +1867,7 @@ fn remove_rest(items: &dyn SeenItems, key: &str) -> Result<(), String> {
 /// Removes `key`'s secret. The spare first: with the item gone it would be read as the secret.
 #[cfg(any(target_os = "macos", test))]
 fn delete_item(items: &dyn SeenItems, key: &str) -> Result<(), String> {
+    let _items = lock_items();
     items.remove(&spare_key(key))?;
     items.remove(key)?;
     remove_rest(items, key)
