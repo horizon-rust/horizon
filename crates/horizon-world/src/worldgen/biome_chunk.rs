@@ -64,15 +64,20 @@ impl<T: Clone + PartialEq> BlockBiomeSection<T> {
             };
             *slot = id as u8;
         }
+        Self::from_indices(palette, &indices)
+    }
+    /// A section from its distinct biomes, each held by some block, and the
+    /// index of each block's biome.
+    fn from_indices(mut palette: Vec<T>, indices: &[u8; 4096]) -> Self {
         if palette.len() == 1 {
             return Self::Uniform(palette.swap_remove(0));
         }
         palette.shrink_to_fit();
         let indices = match palette.len() {
-            2 => pack_indices::<1>(&indices),
-            3..=4 => pack_indices::<2>(&indices),
-            5..=16 => pack_indices::<4>(&indices),
-            _ => Box::from(indices),
+            2 => pack_indices::<1>(indices),
+            3..=4 => pack_indices::<2>(indices),
+            5..=16 => pack_indices::<4>(indices),
+            _ => Box::from(indices.as_slice()),
         };
         Self::Paletted(palette, indices)
     }
@@ -425,27 +430,45 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
             continue;
         }
 
-        let mut sec: Box<[T; 4096]> = Box::new(std::array::from_fn(|_| first.clone()));
+        // The section's 6x6x6 corners as indices into their distinct biomes.
+        let mut palette: Vec<T> = Vec::new();
+        let mut corner_ids = [0u8; 6 * 6 * 6];
+        for (column, ids) in corner_ids.chunks_exact_mut(6).enumerate() {
+            let start = column * y_size + qy_base;
+            for (id, value) in ids.iter_mut().zip(&noise[start..start + 6]) {
+                let known = palette.iter().position(|known| known == value);
+                *id = known.unwrap_or_else(|| {
+                    palette.push(value.clone());
+                    palette.len() - 1
+                }) as u8;
+            }
+        }
+        let corner_id = |x: usize, y: usize, z: usize| corner_ids[(x * 6 + z) * 6 + y];
+
+        let mut blocks = [0u8; 4096];
+        // Which corner biomes some block got: a corner can lose every block.
+        let mut held = [false; 256];
         for (cy_cell, &(ly0, ly1)) in CELL_SPAN.iter().enumerate() {
             let cy = qy_base + cy_cell;
             for (cz_cell, &(lz0, lz1)) in CELL_SPAN.iter().enumerate() {
+                // Every row of these cells as if none were mixed.
+                let row_ids: [u8; 16] =
+                    std::array::from_fn(|lx| corner_id((lx + 2) / 4, cy_cell, cz_cell));
+                for ly in ly0..ly1 {
+                    for lz in lz0..lz1 {
+                        let row = (ly << 8) | (lz << 4);
+                        blocks[row..row + 16].copy_from_slice(&row_ids);
+                    }
+                }
                 for (cx_cell, &(lx0, lx1)) in CELL_SPAN.iter().enumerate() {
-                    let corners: [&T; 8] = std::array::from_fn(|corner| {
+                    let corners: [u8; 8] = std::array::from_fn(|corner| {
                         let ox = (corner >> 2) & 1;
                         let oy = (corner >> 1) & 1;
                         let oz = corner & 1;
-                        &noise[idx(cx_cell + ox, cy + oy, cz_cell + oz)]
+                        corner_id(cx_cell + ox, cy_cell + oy, cz_cell + oz)
                     });
-                    if corners[1..].iter().all(|c| *c == corners[0]) {
-                        let value = corners[0];
-                        for ly in ly0..ly1 {
-                            for lz in lz0..lz1 {
-                                let row = (ly << 8) | (lz << 4);
-                                for lx in lx0..lx1 {
-                                    sec[row | lx] = value.clone();
-                                }
-                            }
-                        }
+                    if corners == [corners[0]; 8] {
+                        held[usize::from(corners[0])] = true;
                         continue;
                     }
                     let corner_fiddles: [[f64; 3]; 8] = std::array::from_fn(|corner| {
@@ -484,14 +507,30 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
                                         selected = corner;
                                     }
                                 }
-                                sec[row | lx] = corners[selected].clone();
+                                blocks[row | lx] = corners[selected];
+                                held[usize::from(corners[selected])] = true;
                             }
                         }
                     }
                 }
             }
         }
-        sections.push(BlockBiomeSection::from_dense(sec));
+        if held[..palette.len()].contains(&false) {
+            // Drop the biomes no block got and close the gaps they leave.
+            let mut moved = [0u8; 256];
+            let mut kept = Vec::with_capacity(palette.len());
+            for (id, value) in palette.into_iter().enumerate() {
+                if held[id] {
+                    moved[id] = kept.len() as u8;
+                    kept.push(value);
+                }
+            }
+            palette = kept;
+            for block in &mut blocks {
+                *block = moved[usize::from(*block)];
+            }
+        }
+        sections.push(BlockBiomeSection::from_indices(palette, &blocks));
     }
 
     Ok(BlockBiomeChunk {
@@ -807,6 +846,62 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Each baked section against one compacted from the biome of every block,
+    /// zoomed on its own: the same blocks, in the same form and size, also when
+    /// a corner's biome gets no block and must not count as present.
+    #[test]
+    fn baked_sections_equal_sections_compacted_from_every_block() {
+        let (min_y, height) = (-16, 32);
+        let mut lone_corner = [0, 0];
+        for seed in 0..12i64 {
+            let pos = ChunkPos::new(seed as i32 * 5 - 20, 9 - seed as i32 * 3);
+            let seed = seed.wrapping_mul(0x5851_f42d_4c95_7f2d);
+            let corner = [pos.x * 4 - 1, (min_y >> 2) - 1, pos.z * 4 - 1];
+            let patterns: [&dyn Fn([i32; 3]) -> u32; 4] = [
+                &|q: [i32; 3]| u32::from(q[0] + q[1] > corner[0] + corner[1] + 5),
+                // One biome but for the first corner, of the first section.
+                &|q: [i32; 3]| u32::from(q == corner),
+                &|q: [i32; 3]| (q[0] * 31 + q[1] * 17 + q[2] * 13).rem_euclid(5) as u32,
+                // Every quart its own biome.
+                &|q: [i32; 3]| {
+                    let [x, y, z] = std::array::from_fn(|i| (q[i] - corner[i]) as u32);
+                    (x * 6 + z) * 64 + y
+                },
+            ];
+            for (pattern, quart_biome) in patterns.into_iter().enumerate() {
+                let baked = bake_block_biomes(pos, min_y, height, seed, quart_biome).unwrap();
+                let zoom = BiomeZoom::new(seed);
+                for (index, section) in baked.sections.iter().enumerate() {
+                    let blocks: Box<[u32; 4096]> = Box::new(std::array::from_fn(|i| {
+                        let i = i as i32;
+                        let block = BlockPos::new(
+                            pos.x * 16 + (i & 15),
+                            min_y + index as i32 * 16 + (i >> 8),
+                            pos.z * 16 + ((i >> 4) & 15),
+                        );
+                        quart_biome(zoom.quart_at_block(block))
+                    }));
+                    assert!(
+                        (0..4096).all(|i| *section.get(i) == blocks[i]),
+                        "pattern {pattern}, section {index}, {pos:?}"
+                    );
+                    let expected = BlockBiomeSection::from_dense(blocks);
+                    let uniform = matches!(expected, BlockBiomeSection::Uniform(_));
+                    assert_eq!(matches!(section, BlockBiomeSection::Uniform(_)), uniform);
+                    assert_eq!(section.heap_bytes(), expected.heap_bytes());
+                    if (pattern, index) == (1, 0) {
+                        lone_corner[usize::from(uniform)] += 1;
+                    }
+                }
+            }
+        }
+        // The lone corner got blocks in some chunks and none in others.
+        assert!(
+            lone_corner.iter().all(|&count| count > 0),
+            "{lone_corner:?}"
+        );
     }
 
     #[test]
