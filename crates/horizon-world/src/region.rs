@@ -27,6 +27,9 @@ const SECTOR: usize = 4096;
 const ZERO_PAD: [u8; SECTOR] = [0; SECTOR];
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
+/// The `.mcc` removals one handle tries before it lists its folder to learn
+/// which of them have a file: a few cost less than a listing.
+const REMOVALS_BEFORE_LISTING: u32 = 16;
 /// Chunk size for a positioned payload read below.
 const READ_CHUNK_BYTES: usize = 64 * 1024;
 
@@ -260,6 +263,12 @@ pub struct RegionFile {
     /// written inline or cleared since the last `sync`, and any whose removal
     /// failed after a header that no longer names it was written.
     pending_removals: Vec<usize>,
+    /// The slots known to have no `c.X.Z.mcc` in the folder, one bit each:
+    /// their removal is done already.
+    without_external: [u64; 16],
+    /// How many removals this handle has tried, its one listing of the folder
+    /// counted too ([`REMOVALS_BEFORE_LISTING`]).
+    removals_tried: u32,
 }
 
 /// The region files and folders `open_writable` created whose names their
@@ -327,6 +336,37 @@ fn position(region: ChunkPos, index: usize) -> ChunkPos {
 }
 fn external_path(directory: &Path, chunk: ChunkPos) -> PathBuf {
     directory.join(format!("c.{}.{}.mcc", chunk.x, chunk.z))
+}
+
+/// The slots of `region` with no `c.X.Z.mcc` in `directory`, one bit each. A
+/// name counts whatever its case and whatever it names (a folder too).
+fn slots_without_external(directory: &Path, region: ChunkPos) -> io::Result<[u64; 16]> {
+    let directory = if directory.as_os_str().is_empty() {
+        Path::new(".")
+    } else {
+        directory
+    };
+    let mut absent = [u64::MAX; 16];
+    for entry in fs::read_dir(directory)? {
+        let name = entry?.file_name();
+        let Some(chunk) = name.to_str().and_then(position_from_external_name) else {
+            continue;
+        };
+        if let Ok(i) = slot(region, chunk) {
+            absent[i / 64] &= !(1u64 << (i % 64));
+        }
+    }
+    Ok(absent)
+}
+/// The chunk of a `c.X.Z.mcc` file name.
+fn position_from_external_name(name: &str) -> Option<ChunkPos> {
+    let mut parts = name.split('.');
+    let mut next = || parts.next();
+    let (c, x, z, mcc) = (next()?, next()?, next()?, next()?);
+    if next().is_some() || !c.eq_ignore_ascii_case("c") || !mcc.eq_ignore_ascii_case("mcc") {
+        return None;
+    }
+    Some(ChunkPos::new(x.parse().ok()?, z.parse().ok()?))
 }
 
 fn write_region_header(
@@ -679,6 +719,8 @@ impl RegionFile {
             pending_free: Vec::new(),
             overlaps: false,
             pending_removals: Vec::new(),
+            without_external: [0; 16],
+            removals_tried: 0,
         };
         region.mark_used();
         let left = uncommitted().get(&region.path).cloned();
@@ -826,6 +868,7 @@ impl RegionFile {
                 return Err(e);
             }
             temporary = Some(path);
+            self.without_external[i / 64] &= !(1u64 << (i % 64));
         }
         // The sectors first, then the `.mcc`: until the rename the chunk's
         // stub in memory still names the `.mcc` it had, so a step that fails
@@ -1164,10 +1207,28 @@ impl RegionFile {
     /// The `.mcc` files that no chunk the file's header names uses any more
     /// removed. One that can't be removed stays queued, with those after it,
     /// for the next `sync` or `flush` to retry.
+    ///
+    /// Vanilla tries the removal at every inline write, as the last stub can't
+    /// tell: a crash between a `.mcc`'s rename and the header, or between the
+    /// header and the removal, leaves a file no stub names. So the folder is
+    /// asked: once it is listed, a slot with no file there needs no removal
+    /// until this handle writes one.
     fn remove_unused_externals(&mut self) -> io::Result<()> {
         let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
         while let Some(&i) = self.pending_removals.first() {
-            remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+            let (word, bit) = (i / 64, 1u64 << (i % 64));
+            if self.without_external[word] & bit == 0
+                && self.removals_tried == REMOVALS_BEFORE_LISTING
+                && let Ok(absent) = slots_without_external(&directory, self.position)
+            {
+                self.without_external = absent;
+                self.removals_tried += 1;
+            }
+            if self.without_external[word] & bit == 0 {
+                self.removals_tried = self.removals_tried.saturating_add(1);
+                remove_if_exists(&external_path(&directory, position(self.position, i)))?;
+                self.without_external[word] |= bit;
+            }
             self.pending_removals.remove(0);
         }
         Ok(())
