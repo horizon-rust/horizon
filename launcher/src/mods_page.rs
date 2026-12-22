@@ -123,8 +123,8 @@ fn go_back_question(old: &installed::Entry, number: &str) -> String {
     )
 }
 
-/// Installs with `put`, which stops where a mod would go back to an older version (the one asked
-/// for, or a library it needs): `ask` decides about each, and only what the player agreed to is
+/// Installs with `put`, which stops where a mod would go back to an older version: `ask`
+/// decides about each, and only what the player agreed to is
 /// replaced. `offered` is the step back that was asked for, known before anything is downloaded.
 fn install_asking(
     offered: Option<(&installed::Entry, &str)>,
@@ -3449,17 +3449,17 @@ mod tests {
     }
 
     #[test]
-    fn a_library_only_goes_back_to_the_version_the_player_agreed_to() {
-        let library = horizon_entry("library", "2.0.0");
+    fn a_mod_only_goes_back_to_the_version_the_player_agreed_to() {
+        let app = horizon_entry("app", "2.0.0");
         let run = |yes: bool| {
             let asked = std::cell::RefCell::new(Vec::new());
             let ask = |old: &installed::Entry, to: &str| {
                 asked.borrow_mut().push(go_back_question(old, to));
                 yes
             };
-            let done = install_asking(None, &ask, &|refusal| match refusal(&library, "1.4.0") {
+            let done = install_asking(None, &ask, &|refusal| match refusal(&app, "1.4.0") {
                 Some(why) => Err(why),
-                None => Ok(vec![horizon_entry("library", "1.4.0")]),
+                None => Ok(vec![horizon_entry("app", "1.4.0")]),
             });
             let asked = asked.into_inner();
             assert_eq!(asked.len(), 1);

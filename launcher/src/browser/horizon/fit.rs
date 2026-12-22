@@ -664,8 +664,8 @@ impl Browser {
 /// Re-resolve the instance and revalidate the offer against the current verified index before
 /// installation. Never silently substitute another release, build or a different kind of mod.
 /// A content mod's own file decides whether this build loads it: when it can't, the newest
-/// older release that can is installed. `refusal` is asked before an installed mod, such as a
-/// library it needs, is replaced by an older version of it.
+/// older release that can is installed. `refusal` is asked before an installed mod
+/// is replaced by an older version of it.
 pub fn install(
     offer: &Offer,
     home: &Path,

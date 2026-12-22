@@ -402,21 +402,20 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
         .join("coords_hud.hmod")
         .exists());
     select(first);
-    // A newer library than it takes is only replaced once the player says so.
-    let newest = project_of(&index, &index.projects[1]).unwrap();
-    installed::install(&Registry, &newest, true, home, &|_, _| {}).unwrap();
-    let error = install(&offer, home, &never, &|_, _| {}).unwrap_err();
-    assert!(
-        error.contains("0.5.0") && error.contains("0.4.0"),
-        "{error}"
-    );
-    let entries = installed::Installed::load(home).unwrap().entries;
-    assert_eq!((entries.len(), entries[0].version.as_str()), (1, "0.5.0"));
     let installed = install(&offer, home, &|_, _| None, &|_, _| {}).unwrap();
     // With the library it needs, before it.
     let names: Vec<_> = installed.iter().map(|e| e.project.as_str()).collect();
     assert_eq!(names, ["hud_library", ID]);
     assert!(installed.iter().all(|e| home.join(&e.file).is_file()));
+    // A newer library than it takes is never replaced for it: only for the library itself can the
+    // player go back.
+    let newest = project_of(&index, &index.projects[1]).unwrap();
+    installed::install(&Registry, &newest, true, home, &|_, _| {}).unwrap();
+    let error = install(&offer, home, &|_, _| None, &|_, _| {}).unwrap_err();
+    assert!(error.contains("0.5.0") && error.contains("^0.4"), "{error}");
+    let entries = installed::Installed::load(home).unwrap().entries;
+    let library = entries.iter().find(|e| e.project == "hud_library");
+    assert_eq!(library.unwrap().version, "0.5.0");
     assert_eq!(instances::selected().version.as_deref(), Some(first));
 }
 
