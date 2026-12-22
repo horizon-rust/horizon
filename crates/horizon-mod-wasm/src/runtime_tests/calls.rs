@@ -274,6 +274,38 @@ fn a_changed_export_is_never_called() {
     })
 }
 
+/// A hook that crosses under another name than its Rust one is told apart by that name: the game
+/// calls neither one the mod has in another form nor one it lacks.
+#[test]
+fn a_renamed_export_is_known_changed_or_missing_by_its_wire_name() {
+    let game = crate::calls::of_core(*mod_api::wire::LAYOUT).unwrap();
+    let uses = ["BookScreen::add_text"].iter().collect();
+    let table: Vec<_> = (mod_api::call_layouts().into_iter())
+        .map(|(key, hash, export)| (key.to_owned(), hash, export))
+        .collect();
+    for (owner, rust, wire) in [
+        ("BlockPart", "neighbor_changed", "neighbor_changed_v1"),
+        ("BlockPart", "neighbor_changed_v2", "neighbor_changed"),
+        ("ItemPart", "use_animation", "use_animation_v1"),
+        ("ItemPart", "use_animation_v2", "use_animation"),
+    ] {
+        let id = crate::boundary::export_id(owner, rust).unwrap();
+        let key = format!("{owner}::{wire}");
+        let at = table.iter().position(|(call, ..)| *call == key).unwrap();
+        let older = |table: &[(String, u64, bool)]| {
+            let none = Default::default();
+            let older = crate::calls::check(game, table, &none, &Default::default(), Some(&uses));
+            let older = older.unwrap();
+            (older.changed, older.missing)
+        };
+        let mut other = table.clone();
+        other[at].1 ^= 1;
+        assert_eq!(older(&other), (vec![id], vec![]), "{key} changed");
+        other.remove(at);
+        assert_eq!(older(&other), (vec![], vec![id]), "{key} missing");
+    }
+}
+
 /// Without the answer to what a part subscribes to, every callback of the part would be off with
 /// nothing said: the mod is refused, used or not.
 #[test]

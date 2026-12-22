@@ -476,7 +476,7 @@ pub(super) fn generate(
         .filter(|m| super::exports().contains(&m.owner))
     {
         let id = super::names::export_id(m.owner, m.wire_name());
-        writeln!(code, "({id}, {:?}),", format!("{}::{}", m.owner, m.name)).unwrap();
+        writeln!(code, "({id}, {:?}),", super::names::key(m, false)).unwrap();
     }
     for abi in super::prepared::describe(&surface.methods, prepared_hooks)? {
         for entry in abi.entries {
