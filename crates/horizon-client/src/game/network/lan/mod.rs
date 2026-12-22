@@ -309,6 +309,7 @@ impl LanHost {
         }
         self.broken.append(&mut r.broken);
         self.commands.append(&mut r.commands);
+        self.deferred_commands.append(&mut r.deferred_commands);
         self.quiet.extend(r.quiet.drain(..));
         self.ender_pearls.append(&mut r.ender_pearls);
     }
