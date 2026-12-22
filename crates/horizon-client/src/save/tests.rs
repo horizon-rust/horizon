@@ -712,6 +712,44 @@ fn a_carried_mod_ticket_asked_for_again_goes_when_released() {
     assert!(open().load_mod_tickets(mod_controller_slot).is_empty());
 }
 
+/// Neither a release between two saves nor a record saved without
+/// `natural_spawning` hides that the mod owned the carried ticket.
+#[test]
+fn a_carried_mod_ticket_released_between_saves_is_gone() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let record = Tag::compound([
+        ("controller", Tag::String("test:first".into())),
+        (
+            "owner",
+            Tag::compound([("block", Tag::IntArray(vec![0, 64, 0]))]),
+        ),
+        ("chunk_pos", Tag::IntArray(vec![4, 5])),
+    ]);
+    write_dat(
+        &open().mod_tickets_path(),
+        Tag::compound([(
+            "data",
+            Tag::compound([("tickets", Tag::List(vec![record]))]),
+        )]),
+    )
+    .unwrap();
+    assert_eq!(
+        open().load_mod_tickets(mod_controller_slot),
+        [mod_ticket(0)]
+    );
+    let save = open();
+    assert!(save.mod_tickets_unread());
+    let mut tickets = mod_tickets(&[]);
+    tickets.track_released();
+    tickets.insert(mod_ticket(0));
+    tickets.remove(&mod_ticket(0));
+    save.save_mod_tickets(&tickets, mod_controller_id).unwrap();
+    assert!(!save.mod_tickets_unread());
+    assert!(open().load_mod_tickets(mod_controller_slot).is_empty());
+}
+
 #[test]
 fn a_failed_replacement_puts_the_saved_file_back() {
     use super::*;

@@ -7,7 +7,7 @@ pub use mod_api::TicketFootprint;
 pub use mod_api::world::mod_chunk_tickets::{
     ControllerTickets, ModTicket, TicketOwner, TicketSet, TicketValidation,
 };
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 /// Compact-footprint ticket summary for a forced chunk that has at least one compact ticket.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -65,6 +65,8 @@ pub struct ModTickets {
     loaded: Vec<ModTicket>,
     /// Per chunk: active ticket counts by footprint and natural-spawning flag.
     per_chunk: HashMap<(i32, i32), ChunkCounts>,
+    /// The tickets released since `track_released`; `None` before it.
+    released: Option<BTreeSet<ModTicket>>,
 }
 
 impl ModTickets {
@@ -97,7 +99,19 @@ impl ModTickets {
             return false;
         };
         self.uncount(ticket.chunk, footprint, ticket.natural_spawning);
+        if let Some(released) = &mut self.released {
+            released.insert(ticket.clone());
+        }
         true
+    }
+    /// Remember what is released from now on: the level's saved tickets did
+    /// not read, so a later save may find these among them.
+    pub fn track_released(&mut self) {
+        self.released.get_or_insert_default();
+    }
+    /// The tickets released since [`Self::track_released`].
+    pub fn released(&self) -> impl Iterator<Item = &ModTicket> {
+        self.released.iter().flatten()
     }
     /// Hold a runtime-only `ticket` with [`TicketFootprint::Vanilla`]: true when it was new.
     pub fn insert_transient(&mut self, ticket: TransientTicket) -> bool {

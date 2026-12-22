@@ -4227,6 +4227,12 @@ impl SaveDir {
             }
         }
     }
+    /// Whether the saved mod tickets have not been read, by a load or by a save since.
+    pub fn mod_tickets_unread(&self) -> bool {
+        (self.inactive_mod_tickets.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .is_none()
+    }
     /// The tickets of the saved `records`. Each is saved under its controller's id;
     /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
     /// any other id (a mod that is gone) is excluded from the runtime with a warning and
@@ -4314,8 +4320,22 @@ impl SaveDir {
         };
         if let Some(inactive) = inactive.as_mut() {
             // A mod that asked for a carried ticket again owns it: releasing it drops it.
-            let live: HashSet<&Tag> = list.iter().collect();
-            inactive.retain(|record| !live.contains(record));
+            if !inactive.is_empty() {
+                let owned: HashSet<(String, ModTicket)> = tickets
+                    .to_save()
+                    .chain(tickets.released())
+                    .filter_map(|t| {
+                        let ticket = ModTicket {
+                            controller: 0,
+                            ..t.clone()
+                        };
+                        Some((id_of(t.controller)?.to_owned(), ticket))
+                    })
+                    .collect();
+                inactive.retain(|record| {
+                    mod_ticket_from_nbt(record).is_none_or(|ticket| !owned.contains(&ticket))
+                });
+            }
             list.extend_from_slice(inactive);
         }
         // An empty list replaces a lone `_old` file too, or its tickets would come back.

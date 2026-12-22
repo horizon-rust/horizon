@@ -1699,6 +1699,9 @@ pub(super) fn make_streaming(
             None => save.load_mod_tickets(slot_of),
         },
     );
+    if save.mod_tickets_unread() {
+        streaming.track_released_mod_tickets();
+    }
     streaming.radius = if options.execution_role.is_dedicated_server() {
         -1
     } else {
