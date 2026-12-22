@@ -686,16 +686,29 @@ impl Index {
         game: &str,
         served: &[impl AsRef<str>],
     ) -> Option<MissingDependency> {
+        self.missing_dependency_by(project, v, &|p, v| {
+            self.version_own_installable_for(p, v, game, served)
+        })
+    }
+
+    /// [`Index::missing_dependency`] where `fits` says whether a build itself can be installed,
+    /// its dependencies aside: an installer passes the check it installs by, so that a listing
+    /// never promises what it then refuses.
+    pub fn missing_dependency_by(
+        &self,
+        project: &Project,
+        v: &Version,
+        fits: &dyn Fn(&Project, &Version) -> bool,
+    ) -> Option<MissingDependency> {
         let mut walk = Walk::default();
-        self.missing_dependency_inner(project, v, game, served, &mut walk)
+        self.missing_dependency_inner(project, v, fits, &mut walk)
     }
 
     fn missing_dependency_inner<'a>(
         &'a self,
         project: &'a Project,
         v: &Version,
-        game: &str,
-        served: &[impl AsRef<str>],
+        fits: &dyn Fn(&Project, &Version) -> bool,
         walk: &mut Walk<'a>,
     ) -> Option<MissingDependency> {
         if !matches!(project.kind, Kind::Mod | Kind::NativeMod) {
@@ -747,10 +760,8 @@ impl Index {
                 dep.versions.iter().any(|w| {
                     w.version == r.version
                         && w.file.sha256 == r.sha256
-                        && self.version_own_installable_for(dep, w, game, served)
-                        && self
-                            .missing_dependency_inner(dep, w, game, served, walk)
-                            .is_none()
+                        && fits(dep, w)
+                        && self.missing_dependency_inner(dep, w, fits, walk).is_none()
                 })
             } else {
                 let want = if r.version.is_empty() {
@@ -762,14 +773,12 @@ impl Index {
                 match want {
                     Err(_) => false,
                     Ok(want) => dep.versions.iter().any(|w| {
-                        self.version_own_installable_for(dep, w, game, served)
+                        fits(dep, w)
                             && want.as_ref().is_none_or(|req| {
                                 crate::dependencies::parse_version(&w.version)
                                     .is_ok_and(|ver| req.matches(&ver))
                             })
-                            && self
-                                .missing_dependency_inner(dep, w, game, served, walk)
-                                .is_none()
+                            && self.missing_dependency_inner(dep, w, fits, walk).is_none()
                     }),
                 }
             };

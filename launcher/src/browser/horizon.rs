@@ -511,12 +511,19 @@ fn missing_dependency_for(
     p: &index::Project,
     v: &index::Version,
 ) -> Option<index::MissingDependency> {
-    match p.kind {
-        index::Kind::Shader => {
-            index.missing_dependency_for(p, v, GAME, &crate::game_shader_api::served())
-        }
-        _ => index.missing_dependency(p, v, GAME),
-    }
+    index.missing_dependency_by(p, v, &|p, v| fits(index, p, v))
+}
+
+/// Whether the installed game may get `v` of `p`, its dependencies aside: made for this game, not
+/// taken down, asking for no capability this launcher doesn't know, built with a mod SDK the
+/// game's own fits and (a shader pack) for a shader API line it serves. What the browser offers
+/// and the installer takes both go by it.
+fn fits(index: &Index, p: &index::Project, v: &index::Version) -> bool {
+    v.targets(&p.kind, GAME)
+        && index.revoked(&p.id, &v.file.sha256).is_none()
+        && unsupported_capabilities(&v.capabilities).is_none()
+        && wasm::listed(v).is_none()
+        && !needs_other_shader_api(p, v)
 }
 
 fn missing_dependency_message(dep: &index::MissingDependency) -> String {
@@ -546,13 +553,10 @@ fn needs_other_shader_api(p: &index::Project, v: &index::Version) -> bool {
 fn installable<'a>(index: &Index, p: &'a index::Project) -> Option<&'a index::Version> {
     match p.kind {
         index::Kind::Shader => index.installable_for(p, GAME, &crate::game_shader_api::served()),
-        index::Kind::Mod => p.versions.iter().find(|v| {
-            v.targets(&p.kind, GAME)
-                && v.capabilities.unknown().is_empty()
-                && index.revoked(&p.id, &v.file.sha256).is_none()
-                && wasm::listed(v).is_none()
-                && missing_dependency_for(index, p, v).is_none()
-        }),
+        index::Kind::Mod | index::Kind::NativeMod => p
+            .versions
+            .iter()
+            .find(|v| fits(index, p, v) && missing_dependency_for(index, p, v).is_none()),
         _ => index.installable(p, GAME),
     }
 }
@@ -610,7 +614,7 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
         (v.capabilities.unknown().is_empty()
             && index.revoked(&p.id, &v.file.sha256).is_none()
             && !needs_other_shader_api(p, v)
-            && v.wasm_incompatible().is_none())
+            && wasm::listed(v).is_none())
         .then(|| missing_dependency_for(index, p, v))
         .flatten()
     }) {
@@ -1420,15 +1424,9 @@ impl<'a> InstallPlanner<'a> {
         }
     }
 
-    /// Whether `v` of `p` is one this launcher may install now: for this game, not taken
-    /// down, asking for no capability it doesn't know and (a shader pack) for a shader API
-    /// line the installed game serves (as [`newest`] picks).
+    /// Whether `v` of `p` is one this launcher may install now ([`fits`]).
     fn installable_now(&self, p: &index::Project, v: &index::Version) -> bool {
-        v.targets(&p.kind, GAME)
-            && self.index.revoked(&p.id, &v.file.sha256).is_none()
-            && unsupported_capabilities(&v.capabilities).is_none()
-            && wasm::listed(v).is_none()
-            && !needs_other_shader_api(p, v)
+        fits(self.index, p, v)
     }
 
     /// Try only eligible versions, keeping an installed dependency when it still fits.
@@ -1859,8 +1857,9 @@ fn install_from(
 
 /// The version updating mod `entry` of game folder `home` would install, when it is another one.
 /// An installed build the game refuses gets the newest version that fits, even an older one: only
-/// ever offered, as [`auto`] goes forward alone. A file changed by hand and a modpack's own mods
-/// are never moved back.
+/// ever offered, as [`auto`] goes forward alone. One it still runs is never moved back, though an
+/// install would pass over it (its dependency was taken down), nor is a file changed by hand or a
+/// modpack's own mod.
 pub fn update_for(home: &Path, entry: &installed::Entry) -> Result<Option<Version>, String> {
     let l = loaded()?;
     update_from(&l.index, &l.files, home, entry)
@@ -1882,6 +1881,8 @@ fn update_from(
         v.filter(|v| v.version != entry.version)
             .map(|v| version_of(index, p, v))
     };
+    let version = horizon_platform::mod_package::dependencies::parse_version;
+    let older = |v: &index::Version| matches!((version(&v.version), version(&entry.version)), (Ok(v), Ok(now)) if v < now);
     let installed = installed::Installed::load(home)?;
     let mut planner = InstallPlanner::new(index, home, &installed);
     // Only a plain file is read: a pipe in its place would block here.
@@ -1890,15 +1891,20 @@ fn update_from(
         && fs::symlink_metadata(home.join(&entry.file)).is_ok_and(|m| m.is_file());
     let current = plain.then(|| planner.installed_satisfying(p, None));
     let Some(current) = current.flatten() else {
-        return Ok(other(listed));
+        return Ok(other(
+            listed.filter(|v| p.kind != index::Kind::Mod || !older(v)),
+        ));
     };
     // What an install would choose: whether a version fits shows only in its own file. Asked once
     // for this game, file and offered versions, as the Mods page checks each time it opens.
     static CHOSEN: Mutex<BTreeMap<[String; 4], String>> = Mutex::new(BTreeMap::new());
     let chosen = || CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
-    let list = p.versions.iter().map(|v| v.file.sha256.as_str());
-    let list = list.filter(|sha256| index.revoked(&p.id, sha256).is_none());
-    let list = index::sha256(list.collect::<String>().as_bytes());
+    let list = p.versions.iter().filter(|v| {
+        index.revoked(&p.id, &v.file.sha256).is_none()
+            && missing_dependency_for(index, p, v).is_none()
+    });
+    let list = list.map(|v| v.file.sha256.as_str()).collect::<String>();
+    let list = index::sha256(list.as_bytes());
     let key = wasm::game_tag().map(|tag| [tag, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known
@@ -1907,15 +1913,20 @@ fn update_from(
     {
         return Ok(other(Some(v)));
     }
-    if listed.is_some_and(|v| v.version == current.version) {
+    // Whether the game runs the installed build, whatever became of its dependencies in the index.
+    let allowed = planner.installable_now(p, current);
+    let runs = || -> Result<bool, String> {
         let path = home.join(&entry.file);
-        let package = horizon_platform::mod_package::Package::read(&path)?;
-        if package_refusal(p, current, &package, &path)?.is_none() {
-            if let Some(key) = key {
-                chosen().insert(key, current.version.clone());
-            }
-            return Ok(None);
+        Ok(allowed && {
+            let package = horizon_platform::mod_package::Package::read(&path)?;
+            package_refusal(p, current, &package, &path)?.is_none()
+        })
+    };
+    if listed.is_none_or(|v| v.version == current.version || older(v)) && runs()? {
+        if let Some(key) = key {
+            chosen().insert(key, current.version.clone());
         }
+        return Ok(None);
     }
     // Outside the game folder: without its lock, an install could clear a staging folder in it.
     let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
@@ -1929,6 +1940,10 @@ fn update_from(
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
         Err(_) if listed.is_some_and(|v| v.version != current.version) => return Ok(other(listed)),
         v => v?,
+    };
+    let v = match v {
+        Some(v) if older(v) && runs()? => Some(current),
+        v => v,
     };
     if let (Some(key), Some(v)) = (key, v) {
         chosen().insert(key, v.version.clone());

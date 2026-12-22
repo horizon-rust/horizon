@@ -3366,6 +3366,126 @@ fn plan_install_accepts_dependency_targeting_previous_game() {
     let _ = fs::remove_dir_all(&home);
 }
 
+#[test]
+fn update_never_offers_an_older_version_in_place_of_one_that_still_runs() {
+    let dir = scratch("update-older");
+    let home = dir.join("home");
+    fs::create_dir_all(&home).unwrap();
+    let mut index = sample();
+    let mut template = index.project("coords_hud").unwrap().clone();
+    template.key = None;
+    template.versions.truncate(1);
+    let version = |id: &str, version: &str, dependencies: Vec<index::Requirement>| {
+        let mut manifest = format!(
+            "id = \"{id}\"\nname = \"{id}\"\nversion = \"{version}\"\napi = \"{}\"\ncapabilities = [\"registries\"]\n",
+            horizon_platform::mod_package::manifest::API
+        );
+        if !dependencies.is_empty() {
+            manifest.push_str("[dependencies]\n");
+        }
+        for d in &dependencies {
+            manifest.push_str(&format!("{} = \"{}\"\n", d.id, d.version));
+        }
+        let bytes = horizon_platform::mod_package::Package::write_files(&manifest, &[]).unwrap();
+        let path = dir.join(format!("{id}-{version}.hmod"));
+        fs::write(&path, &bytes).unwrap();
+        let mut v = template.versions[0].clone();
+        v.version = version.into();
+        v.api = horizon_platform::mod_package::manifest::API.into();
+        v.side = Some(mod_vocab::Side::Client);
+        v.capabilities = vec![horizon_platform::mod_package::Capability::Registries].into();
+        v.game = GAME.into();
+        v.requires.clear();
+        v.dependencies = dependencies;
+        v.wasm = None;
+        v.file = index::File {
+            name: format!("{id}-{version}.hmod"),
+            url: format!("file://{}", path.display()),
+            size: bytes.len() as u64,
+            sha256: index::sha256(&bytes),
+            signature: None,
+        };
+        v
+    };
+    let needs = |id: &str| {
+        vec![index::Requirement {
+            id: id.into(),
+            version: "^1".into(),
+            sha256: String::new(),
+        }]
+    };
+    let project = |id: &str, versions: Vec<index::Version>| {
+        let mut p = template.clone();
+        p.id = id.into();
+        p.name = id.into();
+        p.versions = versions;
+        p
+    };
+    index.projects = vec![
+        project(
+            "app",
+            vec![
+                version("app", "2.0.0", needs("core")),
+                version("app", "1.0.0", vec![]),
+            ],
+        ),
+        project("core", vec![version("core", "1.0.0", vec![])]),
+    ];
+    let app = project_of(&index, &index.projects[0]).unwrap();
+    install_from(&index, &Files::LOCAL, &app, &home, &|_, _| {}).unwrap();
+    let entry = installed::Installed::load(&home)
+        .unwrap()
+        .find(SourceId::Horizon, "app")
+        .unwrap()
+        .clone();
+    assert_eq!(entry.version, "2.0.0");
+    let offer = |index: &Index| {
+        update_from(index, &Files::LOCAL, &home, &entry)
+            .unwrap()
+            .map(|v| v.number)
+    };
+    assert_eq!(offer(&index), None);
+
+    // Its dependency was taken down: a new install takes 1.0.0, but 2.0.0 still runs here.
+    let taken_down = |index: &Index, id: &str, version: usize| index::Revoked {
+        id: id.into(),
+        sha256: Some(
+            index.project(id).unwrap().versions[version]
+                .file
+                .sha256
+                .clone(),
+        ),
+        reason: "broken".into(),
+        date: "2026-12-22".into(),
+    };
+    let revoked = taken_down(&index, "core", 0);
+    index.revoked.push(revoked);
+    assert_eq!(
+        installable(&index, &index.projects[0]).unwrap().version,
+        "1.0.0"
+    );
+    assert_eq!(offer(&index), None);
+    // Nor in place of a file changed by hand.
+    let file = home.join(&entry.file);
+    let ours = fs::read(&file).unwrap();
+    fs::write(&file, b"changed by hand").unwrap();
+    assert_eq!(offer(&index), None);
+    fs::write(&file, ours).unwrap();
+
+    // A newer one is still offered.
+    let mut newer = index.clone();
+    newer.projects[0]
+        .versions
+        .insert(0, version("app", "3.0.0", vec![]));
+    assert_eq!(offer(&newer).as_deref(), Some("3.0.0"));
+
+    // The installed build itself was taken down: the one that works stands in for it.
+    let revoked = taken_down(&index, "app", 0);
+    index.revoked.push(revoked);
+    assert_eq!(offer(&index).as_deref(), Some("1.0.0"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
 pub(super) fn wasm_importing(import: &str) -> Vec<u8> {
     let mut out = vec![0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
     let mut section = |id: u8, body: &[u8]| {
