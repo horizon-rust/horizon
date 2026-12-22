@@ -7,6 +7,7 @@ use crate::menu::{Input, Kind};
 /// still hands over all of it: vanilla awards `min(amount, count)` = 2 for
 /// four planks, not 4.
 #[test]
+#[ignore = "daily"]
 fn a_secondary_click_counts_only_the_amount_it_asked_for() {
     with_menu(Kind::Crafting, |env, menu| {
         menu.creative = false;
@@ -25,6 +26,7 @@ fn a_secondary_click_counts_only_the_amount_it_asked_for() {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_number_key_take_counts_the_whole_result() {
     with_menu(Kind::Crafting, |env, menu| {
         menu.creative = false;
