@@ -1567,9 +1567,12 @@ impl<W> GeneratorWorkers<W> {
     /// had a job on it for [`IDLE_RELEASE`]: one quiet region must not take the buffers
     /// from under the busy ones.
     fn release_idle(&self, worker: usize, release: impl FnOnce(&mut W)) {
-        // Held: a job is running on it.
-        let Ok(mut slot) = self.slots[worker % self.slots.len()].try_lock() else {
-            return;
+        let mut slot = match self.slots[worker % self.slots.len()].try_lock() {
+            Ok(slot) => slot,
+            // A job that panicked while holding it, which `with` recovers from too.
+            Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+            // A job is running on it.
+            Err(TryLockError::WouldBlock) => return,
         };
         if let Some((state, used)) = slot.as_mut()
             && used.elapsed() >= IDLE_RELEASE
