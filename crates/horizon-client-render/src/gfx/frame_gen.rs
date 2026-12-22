@@ -365,6 +365,7 @@ impl FrameGen {
                         | wgpu::TextureUsages::TEXTURE_BINDING
                         | wgpu::TextureUsages::COPY_SRC,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             let interpolation = interpolation::Interpolation::new(device, size);
@@ -406,7 +407,6 @@ impl FrameGen {
     /// Draw the made frame's world onto `generated`. `peak`: on the float frame, the
     /// display's peak in paper whites (`OpticalFlow::dispatch`). Returns false when there is
     /// no made frame (the first after a reset): `generated` then holds this frame's world.
-    #[allow(clippy::too_many_arguments)]
     pub fn generate(
         &mut self,
         device: &wgpu::Device,
@@ -686,6 +686,7 @@ fn frame(device: &wgpu::Device, config: &wgpu::SurfaceConfiguration) -> wgpu::Te
             | wgpu::TextureUsages::COPY_SRC
             | wgpu::TextureUsages::COPY_DST,
         view_formats: &config.view_formats,
+        texture_binding_view_dimension: None,
     })
 }
 

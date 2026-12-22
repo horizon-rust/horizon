@@ -182,6 +182,7 @@ impl PackAtlas {
                 | wgpu::TextureUsages::COPY_DST
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let atlas = Self {
@@ -200,7 +201,6 @@ impl PackAtlas {
     /// Every layer of `arrays` at its own size (`native`, its side before the arrays scaled it up
     /// to `sprite`), placed as vanilla's `Stitcher` places them with the padding of the Mipmap
     /// Levels option and the anisotropy bit; `None` when they don't fit the device.
-    #[allow(clippy::too_many_arguments)]
     pub fn stitched(
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -272,7 +272,6 @@ impl PackAtlas {
         ))
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn with_rects(
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
@@ -301,6 +300,7 @@ impl PackAtlas {
                 | wgpu::TextureUsages::COPY_SRC
                 | wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1123,6 +1123,7 @@ void main() {{
                         format: wgpu::TextureFormat::Rgba8Unorm,
                         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     },
                     wgpu::util::TextureDataOrder::LayerMajor,
                     &pixels,
@@ -1208,6 +1209,7 @@ void main() {{
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             },
             wgpu::util::TextureDataOrder::LayerMajor,
             &data,
@@ -1334,6 +1336,7 @@ void main() {{
                     format: wgpu::TextureFormat::Rgba8Unorm,
                     usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
                 wgpu::util::TextureDataOrder::LayerMajor,
                 &pixels,
@@ -1440,6 +1443,7 @@ void main() {{
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let view = texture.create_view(&Default::default());
         let mut atlas = PackAtlas {
