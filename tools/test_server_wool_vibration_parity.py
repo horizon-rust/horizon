@@ -298,6 +298,9 @@ def run_side(label, server_command, client_command, build, world):
             try:
                 send('join Alice')
                 server.wait_for(r'Alice joined the game', timeout=120)
+                # The entity cases keep Alice 30 blocks off, far enough for mobs to spawn in the arena and be heard.
+                server.console('gamerule spawn_mobs false')
+                server.console('gamerule spawn_monsters false')
                 wait_ticks(server, 40)
                 for lines in CASES.values():
                     for line in lines:
