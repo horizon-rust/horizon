@@ -1143,6 +1143,7 @@ impl Launcher {
                 ),
                 // Made for another build: it fits this one, and the build compiles it as usual.
                 Route::Fits { line } => ("tick-02", pal.success, tr("Fits this game").into(), line.clone()),
+                Route::Untested { line } => ("information-circle", pal.accent, native_mods::fit::untested().into(), line.clone()),
                 // It stays installed; the build leaves it out and says so.
                 Route::Unfit {
                     headline,

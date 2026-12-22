@@ -1667,6 +1667,34 @@ pub fn compile_failed_mod<'a>(error: &str, ids: &'a [String]) -> Option<&'a Stri
         .find(|id| error.contains(&format!("{} failed (", compiling_mod(id))))
 }
 
+/// The mods `error` stops a build for among those made for another build: the one it names, else,
+/// when compiling them all together failed, every one that was only tried (`untested`), so that
+/// a mod that may not fit never costs the player the mods that do.
+fn failed_mods(
+    error: &str,
+    fitted: &[String],
+    untested: &[String],
+    mods: &[Bundle],
+) -> Vec<String> {
+    let named = compile_failed_mod(error, fitted)
+        .or_else(|| compile_failed_mod(error, untested))
+        .or_else(|| refused_mod(error, untested).map(|(id, _)| id));
+    if let Some(id) = named {
+        return vec![id.clone()];
+    }
+    let all: Vec<String> = mods.iter().map(|b| b.manifest.id.clone()).collect();
+    let compiling = [
+        "Compiling ",
+        tr("Compiling the patch library"),
+        tr("Compiling registry mod libraries"),
+    ];
+    let together = compiling.iter().any(|step| error.contains(step)) && error.contains(" failed (");
+    match together && compile_failed_mod(error, &all).is_none() {
+        true => untested.to_vec(),
+        false => Vec::new(),
+    }
+}
+
 /// The mod among `ids` whose build script or features stopped the build `error` describes, and
 /// why: `error` holds that refusal word for word (the build log keeps it).
 pub fn refused_mod<'a>(error: &str, ids: &'a [String]) -> Option<(&'a String, Refusal)> {
@@ -2617,6 +2645,7 @@ fn pipeline(
     timed("native.sdk", checking)?;
     let judging = std::time::Instant::now();
     let mut fitted: Vec<String> = Vec::new();
+    let mut untested: Vec<String> = Vec::new();
     if let Some(sdk) = &sdk {
         progress(Step::Checking(projects.len()));
         let verdicts = judge_all(&projects, sdk, &sdk_base).map_err(|r| r.to_string())?;
@@ -2625,6 +2654,13 @@ fn pipeline(
             match verdict {
                 fit::Verdict::MadeFor => {}
                 fit::Verdict::Fits { .. } => fitted.push(id),
+                fit::Verdict::Untested { ref misfits, .. } => {
+                    append_log(&format!("{id}: {}", fit::line(&id, &verdict, &sdk.shown())))?;
+                    for misfit in misfits {
+                        append_log(&format!("{id}: {}", fit::change(misfit)))?;
+                    }
+                    untested.push(id);
+                }
                 unfit => unusable.push((id, unfit)),
             }
         }
@@ -2710,8 +2746,8 @@ fn pipeline(
         timed("native.jars", preparing)?;
     }
     let pinning = std::time::Instant::now();
-    // A mod made for another build that fits this one and still doesn't compile is switched off
-    // here, and the others build: the compile is the final check.
+    // A mod made for another build that doesn't compile on this one is switched off here, and the
+    // others build: the compile is the final check.
     // Switching it off follows the world rules like any other switch-off: when worlds were saved
     // with it (or with a mod that needs it), the build stops unless the player chose to back
     // them up.
@@ -2720,29 +2756,37 @@ fn pipeline(
         .as_ref()
         .map_or_else(|| sdk_cache::shown(&revision, None), |sdk| sdk.shown());
     let blame = |e: String| -> Failed {
-        let failed = fitted.iter().find_map(|id| {
-            let bundle = mods.iter().find(|b| &b.manifest.id == id)?;
-            e.contains(&format!("{} failed", compiling_mod(id)))
-                .then(|| LeftOut::new(bundle, isolate::Why::DidNotBuild))
-        });
-        let Some(left) = failed else {
+        let failed = failed_mods(&e, &fitted, &untested, &mods);
+        let left: Vec<LeftOut> = mods
+            .iter()
+            .filter(|b| failed.contains(&b.manifest.id))
+            .map(|b| LeftOut::new(b, isolate::Why::DidNotBuild))
+            .collect();
+        if left.is_empty() {
             return Failed::Other(e);
-        };
+        }
         if let Some(home) = worlds {
             let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
                 .iter()
                 .zip(&declared)
                 .map(|(b, d)| (b, d.as_slice()))
                 .collect();
-            let going = isolate::with_dependents(std::slice::from_ref(&left), &pairs);
+            let going = isolate::with_dependents(&left, &pairs);
             if let Err(stop) = guard_worlds(home, &going, &[], &shown, back_up, progress) {
                 return stop;
             }
         }
         Failed::Mods {
-            error: format!("{}\n\n{e}", fit::did_not_build(&left.id)),
-            left: vec![left],
-            compiling: true,
+            error: format!(
+                "{}\n\n{e}",
+                left.iter()
+                    .map(LeftOut::label)
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ),
+            // Every mod that is only tried may fail; one that fits failing is the exception.
+            compiling: left.iter().any(|l| fitted.contains(&l.id)),
+            left,
             grouped: false,
         }
     };
@@ -2769,7 +2813,7 @@ fn pipeline(
         &requested,
     )?;
     if let Some(reason) = prebuilt::refusal(&projects, &declared) {
-        return Err(reason.to_string().into());
+        return Err(blame(reason.to_string()));
     }
     // Reuse only after the current policy, fit and consent checks. The version covers every
     // requested mod, but isolation can change which of them the executable actually contains.

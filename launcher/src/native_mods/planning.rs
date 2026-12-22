@@ -89,6 +89,16 @@ pub(super) fn classify(folder: &Path, base: Option<&str>) -> Result<Routes, Fail
                     fit::Verdict::Fits { .. } => Route::Fits {
                         line: fit::line(&id, &verdict, &shown),
                     },
+                    fit::Verdict::Untested { misfits, .. } => Route::Untested {
+                        line: match misfits.as_slice() {
+                            [] => fit::line(&id, &verdict, &shown),
+                            changed => format!(
+                                "{}\n{}",
+                                fit::line(&id, &verdict, &shown),
+                                fit::changes(changed)
+                            ),
+                        },
+                    },
                     _ => {
                         let mut route = fit::unfit_route(&id, &verdict, &shown);
                         // The preview never writes the build log, so the
@@ -189,6 +199,11 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
         .collect();
     let left = isolate::with_dependents(&unfit, &pairs);
     let ids: Vec<String> = left.iter().map(|l| l.id.clone()).collect();
+    let untested: Vec<String> = verdicts
+        .iter()
+        .filter(|(id, v)| matches!(v, fit::Verdict::Untested { .. }) && !ids.contains(id))
+        .map(|(id, _)| id.clone())
+        .collect();
     let all = crate::worlds::list(home);
     let worlds = crate::worlds::saved_with(&all, &ids)
         .into_iter()
@@ -196,7 +211,7 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
         .collect();
     Ok(UpdateCheck {
         to: to.to_owned(),
-        summary: fit::update_summary(&shown, found.len(), &left),
+        summary: fit::update_summary(&shown, found.len(), &left, &untested),
         worlds,
     })
 }

@@ -1867,10 +1867,10 @@
   "{mod} doesn't fit this game.": "{mod} doesn't fit this game.",
   "{mod} doesn't fit {build}.": "{mod} doesn't fit {build}.",
   "{mod} fits this game.": "{mod} fits this game.",
-  "{mod} looked compatible with this game but didn't build the last time. This is for {mod}'s author to fix.": "{mod} looked compatible with this game but didn't build the last time. This is for {mod}'s author to fix.",
-  "{mod} looked compatible with this game but didn't build. It stays on until you choose under Native mod build; this is for {mod}'s author to fix.": "{mod} looked compatible with this game but didn't build. It stays on until you choose under Native mod build; this is for {mod}'s author to fix.",
-  "{mod} looked compatible with this game but didn't build. This is for {mod}'s author to fix; the mod is switched off here. Details were saved to the build log.": "{mod} looked compatible with this game but didn't build. This is for {mod}'s author to fix; the mod is switched off here. Details were saved to the build log.",
-  "{mod} looked compatible with {build} but didn't build.": "{mod} looked compatible with {build} but didn't build.",
+  "{mod} didn't build on this game the last time. Ask its author for an update.": "{mod} didn't build on this game the last time. Ask its author for an update.",
+  "{mod} didn't build on this game. It stays on until you choose under Native mod build. Ask its author for an update.": "{mod} didn't build on this game. It stays on until you choose under Native mod build. Ask its author for an update.",
+  "{mod} didn't build on this game, so it is switched off here. Ask its author for an update. Details were saved to the build log.": "{mod} didn't build on this game, so it is switched off here. Ask its author for an update. Details were saved to the build log.",
+  "{mod} didn't build on {build}.": "{mod} didn't build on {build}.",
   "{mod} uses game internals and needs an update for Minecraft {game}.": "{mod} uses game internals and needs an update for Minecraft {game}.",
   "{mod} uses {count} game internals: {paths}": "{mod} uses {count} game internals: {paths}",
   "{mod} works on another version only.": "{mod} works on another version only.",
@@ -2043,5 +2043,9 @@
   "Waiting for compiler output…": "Waiting for compiler output…",
   "No version of {mod} fits {build}.": "No version of {mod} fits {build}.",
   "Ask its author for an update made for this game.": "Ask its author for an update made for this game.",
-  "Installs {version}, the newest version that fits this game": "Installs {version}, the newest version that fits this game"
+  "Installs {version}, the newest version that fits this game": "Installs {version}, the newest version that fits this game",
+  "Not tested with this game": "Not tested with this game",
+  "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.",
+  "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} may need an update: the build tries it, and switches it off if that fails.",
+  "Installs {version}, the newest version that may work with this game": "Installs {version}, the newest version that may work with this game"
 }

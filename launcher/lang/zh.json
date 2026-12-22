@@ -1974,10 +1974,10 @@
   "{mod} doesn't fit this game.": "{mod} 与此游戏不兼容。",
   "{mod} doesn't fit {build}.": "{mod} 与 {build} 不兼容。",
   "{mod} fits this game.": "{mod} 兼容此游戏。",
-  "{mod} looked compatible with this game but didn't build the last time. This is for {mod}'s author to fix.": "{mod} 看似兼容此游戏，但上次构建失败。这是 {mod} 作者需要修复的问题。",
-  "{mod} looked compatible with this game but didn't build. It stays on until you choose under Native mod build; this is for {mod}'s author to fix.": "{mod} 看似兼容此游戏，但构建失败。在您通过“原生模组构建”作出选择前它保持开启；这是 {mod} 作者需要修复的问题。",
-  "{mod} looked compatible with this game but didn't build. This is for {mod}'s author to fix; the mod is switched off here. Details were saved to the build log.": "{mod} 看似兼容此游戏，但构建失败。这是 {mod} 作者需要修复的问题；此模组在此处已被关闭。详情已保存到构建日志。",
-  "{mod} looked compatible with {build} but didn't build.": "{mod} 看似兼容 {build}，但构建失败。",
+  "{mod} didn't build on this game the last time. Ask its author for an update.": "{mod} 上次无法为此游戏构建。请向其作者请求更新。",
+  "{mod} didn't build on this game. It stays on until you choose under Native mod build. Ask its author for an update.": "{mod} 无法为此游戏构建。在你于“原生模组构建”中作出选择之前，它会保持开启。请向其作者请求更新。",
+  "{mod} didn't build on this game, so it is switched off here. Ask its author for an update. Details were saved to the build log.": "{mod} 无法为此游戏构建，因此已在此处关闭。请向其作者请求更新。详情已保存到构建日志。",
+  "{mod} didn't build on {build}.": "{mod} 无法为 {build} 构建。",
   "{mod} works on another version only.": "{mod} 仅适用于其他版本。",
   "{mod}'s package doesn't say what it uses, so it works on {made_for} only.": "{mod} 的包没有说明它使用什么，因此仅适用于 {made_for}。",
   "{mod}'s package was made by an older tool and doesn't say what it uses, so it works on {made_for} only. Its author can rebuild it with the current mod tools.": "{mod} 的包由较旧的工具制作，没有说明它使用什么，因此仅适用于 {made_for}。作者可以用当前模组工具重新构建它。",
@@ -2156,5 +2156,9 @@
   "Waiting for compiler output…": "正在等待编译器输出…",
   "No version of {mod} fits {build}.": "{mod} 没有适合 {build} 的版本。",
   "Ask its author for an update made for this game.": "请作者发布一个为此游戏制作的更新。",
-  "Installs {version}, the newest version that fits this game": "将安装 {version}，这是适合此游戏的最新版本"
+  "Installs {version}, the newest version that fits this game": "将安装 {version}，这是适合此游戏的最新版本",
+  "Not tested with this game": "未在此游戏中测试",
+  "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "为 {made_for} 制作。它可能需要针对此游戏更新：构建时会尝试它，失败则将其排除。",
+  "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} 可能需要更新：构建时会尝试它，失败则将其关闭。",
+  "Installs {version}, the newest version that may work with this game": "将安装 {version}，这是可能适用于此游戏的最新版本"
 }

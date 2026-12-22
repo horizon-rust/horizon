@@ -1428,8 +1428,10 @@ impl<'a> InstallPlanner<'a> {
         }
     }
 
-    /// The first of `offered`, native releases of `p`, that fits the game played. With no build
-    /// to compare them with (offline, a developer build), the one made for it, else the first.
+    /// The first of `offered`, native releases of `p`, that fits the game played, else the first
+    /// that only a build can tell about; never an older one than an installed one of those. With
+    /// no build to compare them with (offline, a developer build), the one made for it, else the
+    /// first.
     fn choose_native<'w>(
         &mut self,
         p: &index::Project,
@@ -1442,14 +1444,24 @@ impl<'a> InstallPlanner<'a> {
             return Ok(first);
         };
         let mut refused = false;
+        let mut untested = None;
         for v in fit::compared(offered) {
             match fit::fits(p, v, build, || self.checked_file(p, v))? {
-                Some(true) => return Ok(Some(v)),
-                Some(false) => refused = true,
+                Some(fit::Verdict::Fits) => return Ok(Some(v)),
+                Some(fit::Verdict::Untested) => {
+                    untested.get_or_insert(v);
+                    if self
+                        .installed_satisfying(p, None)
+                        .is_some_and(|installed| installed.version == v.version)
+                    {
+                        return Ok(untested);
+                    }
+                }
+                Some(_) => refused = true,
                 None => break,
             }
         }
-        match fit::exact(offered, build) {
+        match fit::exact(offered, build).or(untested) {
             Some(v) => Ok(Some(v)),
             None if refused => Err(fit::none_fits(p, newest, build)),
             None => Ok(first),
