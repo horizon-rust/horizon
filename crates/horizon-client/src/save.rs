@@ -6299,6 +6299,10 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
 /// An unreadable `.dat` renamed to an unused `.dat.corrupt` name beside it. Nothing is copied,
 /// so its size doesn't matter and a failure leaves no partial file.
 fn set_aside(path: &Path, why: &str) -> Result<()> {
+    // Only a file can be a damaged save; anything else at its name is left alone.
+    if !path.is_file() {
+        return Err(format!("{}: {why}; it is not a file", path.display()).into());
+    }
     let aside = (0u32..)
         .map(|n| match n {
             0 => path.with_extension("dat.corrupt"),
