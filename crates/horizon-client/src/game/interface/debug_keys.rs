@@ -5,6 +5,7 @@ use super::{Game, Screen};
 use horizon_client::{
     Result,
     command::args::GameMode,
+    debug_entries::Status,
     debug_keys::{CrashNotice, DebugAction, DebugHost, KeyAction, OpenScreen},
     debug_layout::{Displayer, Fact, Group},
     debug_overlay,
@@ -69,6 +70,12 @@ impl DebugHost for Host<'_, '_> {
 
 impl Game<'_> {
     /// `DebugScreenEntryList.setOverlayVisible`: rebuild on each visibility transition.
+    /// `DebugScreenOverlay.showLightmapTexture`.
+    fn lightmap_shown(&self) -> bool {
+        self.debug_entries
+            .enabled("lightmap_texture", self.debug, self.reduced_debug_info())
+    }
+
     fn set_debug_overlay(&mut self, visible: bool) {
         if self.debug != visible {
             self.debug = visible;
@@ -312,7 +319,11 @@ impl Game<'_> {
                     if remote { "Bandwidth + Ping" } else { "Ping" },
                     c.network
                 ),
-                chart("key.debug.lightmapTexture", "Lightmap", c.lightmap),
+                chart(
+                    "key.debug.lightmapTexture",
+                    "Lightmap",
+                    self.lightmap_shown()
+                ),
             ),
             format!("To edit: press {}", key("key.debug.debugOptions")),
         ]
@@ -333,7 +344,7 @@ impl Game<'_> {
             self.debug_columns.borrow_mut().clear();
             // Nothing reads the server's lines now: it stops computing them each tick.
             if let Some(server) = &self.integrated {
-                server.request_debug(None);
+                server.request_debug(None, false);
             }
             return;
         }
@@ -388,15 +399,6 @@ impl Game<'_> {
                 scale, scale,
             )]));
             draws.extend(charts);
-            if self.debug_charts.lightmap
-                && let Some(r) = &self.renderer
-            {
-                draws.extend(horizon_client::debug_chart::lightmap(
-                    &r.lightmap_pixels,
-                    width,
-                    height,
-                ));
-            }
             draws.push(hud_layout::GuiDraw::Pop);
         }
         hud_layout::paint(batch, atlas, &draws);
@@ -807,9 +809,17 @@ impl Game<'_> {
                 true
             }
             DebugAction::LightmapTexture => {
-                let mut visible = self.debug;
-                self.debug_charts.toggle_lightmap(&mut visible);
-                self.set_debug_overlay(visible);
+                // `DebugScreenOverlay.toggleLightmapTexture`.
+                let enable = !self.lightmap_shown();
+                let status = if enable {
+                    Status::InOverlay
+                } else {
+                    Status::Never
+                };
+                self.debug_entries.set_status("lightmap_texture", status);
+                if enable {
+                    self.set_debug_overlay(true);
+                }
                 true
             }
             // Other title submenus still need their own interruption/close policy.
@@ -1729,7 +1739,7 @@ mod tests {
         // Client pass: box, slab, eye slab, view arrow (12+12+12+5).
         // Server pass: the same plus the delta arrow (41+5).
         let g = draw(true, true);
-        assert_eq!(g.lines.len(), 41 + 46);
+        assert_eq!(g.lines.len(), 41 + 49);
         assert_eq!(g.lines[0].color, WHITE);
         assert_eq!(g.lines[41].color, 0xFF00_FF00, "-16711936 server box");
         let delta = g.lines[41 + 41];
