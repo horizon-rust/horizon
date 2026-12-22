@@ -274,7 +274,10 @@ impl<R, H: ResourceHandler<R>> ResourceHandler<R> for SingleIndex<H> {
 
 /// Several handlers as one: indices concatenated in declaration order, as Fabric's
 /// `CombinedStorage` composes storages. Reads and writes route to the part owning the
-/// index; the any-walks visit parts in declaration order.
+/// index; the any-walks visit parts in declaration order. The combined size saturates
+/// at `usize::MAX`: when the parts' sizes sum past it, indexed access is truncated at
+/// that cap and slots past it are not reachable by index through this handler, so keep
+/// the total at or below `usize::MAX` when every slot must be index-addressable.
 // no wire: a mod-side handler, invoked where it was built; never crosses the boundary.
 // exhaustive: its fields are private, so mods cannot build or destructure it
 #[derive(Clone)]
@@ -299,11 +302,16 @@ impl<H> CombinedResourceHandler<H> {
     }
     /// The part owning `index` and the index inside it, from the parts' current sizes:
     /// no offsets are cached, so a part that changed size since the last call routes by
-    /// its size now. A part of size 0 owns no index.
+    /// its size now. A part of size 0 owns no index. Routing stops at the same cap
+    /// `size` saturates at: index `usize::MAX` owns nothing, even when the parts hold
+    /// more slots past it.
     fn locate<R>(&self, host: &mut dyn ServerHost, index: usize) -> Option<(&H, usize)>
     where
         H: ResourceHandler<R>,
     {
+        if index == usize::MAX {
+            return None;
+        }
         let mut rest = index;
         for handler in &self.handlers {
             let size = handler.size(host);
@@ -1041,5 +1049,142 @@ mod tests {
         assert_eq!(indices, vec![0, 1, 2]);
         let amounts: Vec<u32> = views.iter().map(|view| view.amount(&mut host)).collect();
         assert_eq!(amounts, vec![2, 10, 6]);
+    }
+
+    #[test]
+    fn combined_size_saturates_and_index_routing_stops_at_the_cap() {
+        let mut host = FakeHost::new();
+
+        // A minimal huge handler that reports near-maximum size and holds one item at its last index.
+        struct NearMaxHandler {
+            size: usize,
+            resource: u32,
+            amount: Cell<u32>,
+        }
+
+        impl ResourceHandler<u32> for NearMaxHandler {
+            fn size(&self, _host: &mut dyn ServerHost) -> usize {
+                self.size
+            }
+            fn resource(&self, _host: &mut dyn ServerHost, index: usize) -> Option<u32> {
+                (index == self.size - 1).then_some(self.resource)
+            }
+            fn amount(&self, _host: &mut dyn ServerHost, index: usize) -> u32 {
+                if index == self.size - 1 {
+                    self.amount.get()
+                } else {
+                    0
+                }
+            }
+            fn capacity(&self, _host: &mut dyn ServerHost, index: usize, _resource: &u32) -> u32 {
+                if index < self.size { 10 } else { 0 }
+            }
+            fn is_valid(&self, _host: &mut dyn ServerHost, index: usize, resource: &u32) -> bool {
+                index == self.size - 1 && *resource == self.resource
+            }
+            fn insert(
+                &self,
+                _host: &mut dyn ServerHost,
+                _tx: &Transaction,
+                index: usize,
+                resource: &u32,
+                amount: u32,
+            ) -> u32 {
+                if index == self.size - 1 && *resource == self.resource {
+                    let went = amount.min(10u32.saturating_sub(self.amount.get()));
+                    self.amount.set(self.amount.get() + went);
+                    went
+                } else {
+                    0
+                }
+            }
+            fn extract(
+                &self,
+                _host: &mut dyn ServerHost,
+                _tx: &Transaction,
+                index: usize,
+                resource: &u32,
+                amount: u32,
+            ) -> u32 {
+                if index == self.size - 1 && *resource == self.resource {
+                    let came = amount.min(self.amount.get());
+                    self.amount.set(self.amount.get() - came);
+                    came
+                } else {
+                    0
+                }
+            }
+            fn insert_any(
+                &self,
+                host: &mut dyn ServerHost,
+                tx: &Transaction,
+                resource: &u32,
+                amount: u32,
+            ) -> u32 {
+                self.insert(host, tx, self.size - 1, resource, amount)
+            }
+            fn extract_any(
+                &self,
+                host: &mut dyn ServerHost,
+                tx: &Transaction,
+                resource: &u32,
+                amount: u32,
+            ) -> u32 {
+                self.extract(host, tx, self.size - 1, resource, amount)
+            }
+        }
+
+        let huge = NearMaxHandler {
+            size: usize::MAX - 1,
+            resource: 7,
+            amount: Cell::new(5),
+        };
+        let second = Slots::new(vec![Some((7, 3)), Some((8, 4))]);
+        let combined: CombinedResourceHandler<Box<dyn ResourceHandler<u32>>> =
+            CombinedResourceHandler::new(vec![Box::new(huge), Box::new(second.clone())]);
+        let check = second.clone();
+
+        // combined.size() saturates at usize::MAX
+        assert_eq!(combined.size(&mut host), usize::MAX);
+
+        // index usize::MAX - 2 routes to the huge part's last index (usize::MAX - 2)
+        assert_eq!(combined.resource(&mut host, usize::MAX - 2), Some(7));
+        assert_eq!(combined.amount(&mut host, usize::MAX - 2), 5);
+
+        // Indexed insert at usize::MAX - 2 moves the amount
+        let inserted = host
+            .transaction(|host, tx| Ok::<_, ()>(combined.insert(host, tx, usize::MAX - 2, &7, 3)));
+        assert_eq!(inserted, Ok(3));
+        assert_eq!(combined.amount(&mut host, usize::MAX - 2), 8);
+
+        // index usize::MAX - 1 routes to the second part's slot 0
+        assert_eq!(combined.resource(&mut host, usize::MAX - 1), Some(7));
+        assert_eq!(combined.amount(&mut host, usize::MAX - 1), 3);
+
+        // Indexed insert at usize::MAX - 1 lands there
+        let inserted = host
+            .transaction(|host, tx| Ok::<_, ()>(combined.insert(host, tx, usize::MAX - 1, &7, 2)));
+        assert_eq!(inserted, Ok(2));
+        assert_eq!(combined.amount(&mut host, usize::MAX - 1), 5);
+
+        // Index usize::MAX answers empty
+        assert_eq!(combined.resource(&mut host, usize::MAX), None);
+        assert_eq!(combined.amount(&mut host, usize::MAX), 0);
+        assert_eq!(combined.capacity(&mut host, usize::MAX, &7), 0);
+        assert!(!combined.is_valid(&mut host, usize::MAX, &7));
+        assert_eq!(combined.backing(&mut host, usize::MAX), None);
+
+        // Indexed insert at usize::MAX does nothing
+        let inserted =
+            host.transaction(|host, tx| Ok::<_, ()>(combined.insert(host, tx, usize::MAX, &7, 5)));
+        assert_eq!(inserted, Ok(0));
+
+        // Indexed extract at usize::MAX returns 0
+        let extracted =
+            host.transaction(|host, tx| Ok::<_, ()>(combined.extract(host, tx, usize::MAX, &7, 3)));
+        assert_eq!(extracted, Ok(0));
+
+        // Second part's slot 1, past the cap, is untouched.
+        assert_eq!(check.amounts(), vec![5, 4]);
     }
 }
