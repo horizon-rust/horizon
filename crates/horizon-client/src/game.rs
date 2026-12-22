@@ -11471,6 +11471,7 @@ impl Game<'_> {
                             self.native_client_pause_change_post(paused);
                         }
                     }
+                    self.service_integrated_lod_eviction();
                     if let Some(server) = &self.integrated {
                         server.set_paused(self.pause);
                         server.set_distances(

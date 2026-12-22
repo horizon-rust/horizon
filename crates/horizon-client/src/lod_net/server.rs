@@ -373,10 +373,10 @@ impl Seat {
         };
         // Replies waiting for room may have it now.
         self.drain(&mut player, &service);
-        drop(player);
         if let Some(job) = job {
             service.push(job, now);
         }
+        drop(player);
         Handled::Ok
     }
 
