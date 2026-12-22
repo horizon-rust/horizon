@@ -19,7 +19,8 @@ impl Pending {
 /// An update to `base` whose mods change with it. `after` holds the native mods as they are then:
 /// what is built and allowed; the instance's own change once the build is there.
 pub(super) struct Along {
-    instance: String,
+    /// As it was when Update was pressed.
+    instance: instances::Instance,
     base: String,
     check: held_update::Check,
     after: std::sync::Arc<held_update::NativeAfter>,
@@ -65,7 +66,7 @@ impl Launcher {
                     _ if stopped => this.native_done = Some(tr(native_mods::CANCELLED).into()),
                     Ok(after) => {
                         this.native_along = Some(Along {
-                            instance: instance.id.clone(),
+                            instance: instance.clone(),
                             base: to.clone(),
                             check,
                             after: after.into(),
@@ -88,7 +89,7 @@ impl Launcher {
     /// The update a build of instance `id` on `base` is, when its mods change with it.
     fn along(&self, id: &str, base: Option<&str>) -> Option<&Along> {
         let along = self.native_along.as_ref()?;
-        (along.instance == id && base == Some(along.base.as_str())).then_some(along)
+        (along.instance.id == id && base == Some(along.base.as_str())).then_some(along)
     }
 
     /// The game folder whose native mods a build of `instance` on `base` takes.
@@ -104,15 +105,12 @@ impl Launcher {
     /// Goes on with the build the permission question was about.
     pub(super) fn build_native_allowed(&mut self) {
         let (base, back_up) = self.native_consent_build.take().unwrap_or_default();
-        // An update got its mods first: another instance can have been selected since.
-        let updated = self
-            .native_along
-            .as_ref()
-            .map(|along| along.instance.clone());
-        let instance = updated
-            .filter(|id| self.along(id, base.as_deref()).is_some())
-            .and_then(|id| instances::find_id(&id).ok());
-        self.build_native_for(instance.unwrap_or_else(instances::selected), base, back_up);
+        // An update got its mods first, for the instance as it was then: another one can have been
+        // selected since, and a change of this one is refused below.
+        let along = (self.native_along.as_ref())
+            .filter(|along| base.as_deref() == Some(along.base.as_str()));
+        let instance = along.map_or_else(instances::selected, |along| along.instance.clone());
+        self.build_native_for(instance, base, back_up);
     }
 
     /// Records why a build failed. A mod's own compile failure reads as plain words with a way
@@ -161,6 +159,15 @@ impl Launcher {
             self.native_along = None;
         }
         self.native_failed_request = Some((instance.id.clone(), base.clone(), back_up.clone()));
+        let along = self.along(&instance.id, base.as_deref());
+        if let Some(Err(error)) = along.map(|along| held_update::unchanged(&along.instance)) {
+            self.native_along = None;
+            *self.mods.native_update.borrow_mut() = None;
+            self.native_for = Some(instance.id.clone());
+            self.native_log_preflight(&error);
+            self.native_error = Some(error);
+            return;
+        }
         // A mod that cannot be read has no digest to consent to: asking would loop (allow
         // records nothing for it, the next ask names it again). Report it for repair, as a
         // build that reached staging always did, and ask about the rest next time.
@@ -346,7 +353,7 @@ impl Launcher {
         // instance is selected by the time it ends.
         let home = self.native_home(&instance, Some(&base));
         let along = self.along(&instance.id, Some(&base));
-        let along = along.map(|along| (along.check.clone(), along.after.clone()));
+        let along = along.map(|a| (a.instance.clone(), a.check.clone(), a.after.clone()));
         self.native_built_mods = native_status::enabled(&home)
             .into_iter()
             .map(|(id, ..)| id)
@@ -373,10 +380,8 @@ impl Launcher {
             native_mods::deliver_once(
                 |deliver| {
                     let agreed = back_up.clone();
-                    let switch = along.as_ref().map(|(check, after)| {
-                        |built: &str| {
-                            held_update::switch_native(&instance, check, after, &agreed, built)
-                        }
+                    let switch = along.as_ref().map(|(was, check, after)| {
+                        |built: &str| held_update::switch_native(was, check, after, &agreed, built)
                     });
                     native_mods::build_then(
                         &base,

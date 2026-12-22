@@ -221,6 +221,23 @@ fn let_go(id: &str, on: &str, to: &str, without: Option<Vec<String>>) -> Result<
     .map(|_| moved)
 }
 
+/// Refuses an update of `was` once another version or channel was chosen for it, or it is gone.
+pub fn unchanged(was: &Instance) -> Result<(), String> {
+    let now = instances::find_id(&was.id)?;
+    let same = now.home == was.home
+        && now.version == was.version
+        && now.channel == was.channel
+        && now.held.on == was.held.on;
+    same.then_some(()).ok_or_else(|| other_version(was))
+}
+
+fn other_version(instance: &Instance) -> String {
+    trf(
+        "The version of {instance} was changed meanwhile, so nothing was updated.",
+        &[("instance", &instance.name)],
+    )
+}
+
 /// `instance` plays native build `built` from now on. False, and nothing changes, when the player
 /// chose another version or channel since.
 pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, String> {
@@ -238,22 +255,20 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
 /// Takes back [`let_go`] or [`play_native`]: the instance plays what it did, unless the player
 /// chose a version since.
 fn go_back(id: &str, started: &Started) -> Result<(), String> {
-    let mut ours = started.build.is_none();
+    // In one write: a crash can't leave the old version without its hold.
+    instances::edit(id, |meta| take_back(meta, started)).map(|_| ())
+}
+
+fn take_back(meta: &mut instances::Meta, started: &Started) {
     if let Some((from, built)) = &started.build {
-        instances::edit(id, |meta| {
-            ours = meta.version.as_ref() == Some(built);
-            if ours {
-                meta.version = from.clone();
-            }
-        })?;
-    }
-    // On its own: a change of the version ends the hold.
-    instances::edit(id, |meta| {
-        if ours && meta.version.is_none() && meta.held.on != started.held.on {
-            meta.held = started.held.clone();
+        if meta.version.as_ref() != Some(built) {
+            return;
         }
-    })
-    .map(|_| ())
+        meta.version = from.clone();
+    }
+    if meta.version.is_none() && meta.held.on != started.held.on {
+        meta.held = started.held.clone();
+    }
 }
 
 /// Moves the instance to the build whose mods are in place, should that not have been kept, unless
@@ -511,24 +526,17 @@ fn carry_out(
             without: check.mods.unfit.iter().map(left).collect(),
         }),
     };
-    let other_version = || {
-        NotInstalled::Stopped(trf(
-            "The version of {instance} was changed meanwhile, so nothing was updated.",
-            &[("instance", &instance.name)],
-        ))
-    };
     let moved = std::cell::Cell::new(false);
     // Under the folder's lock, right before the first file changes.
     let before = |mods: &Mods| {
-        let now = instances::find_id(id).map_err(NotInstalled::Stopped)?;
-        let same = match goal {
-            Goal::Held => now.held.on.as_deref() == Some(check.on.as_str()),
-            Goal::Native { .. } => {
-                now.version == instance.version && now.channel == instance.channel
+        match goal {
+            Goal::Held => {
+                let now = instances::find_id(id).map_err(NotInstalled::Stopped)?;
+                if now.held.on.as_deref() != Some(check.on.as_str()) {
+                    return Err(NotInstalled::Stopped(other_version(instance)));
+                }
             }
-        };
-        if !same {
-            return Err(other_version());
+            Goal::Native { .. } => unchanged(instance).map_err(NotInstalled::Stopped)?,
         }
         if let Goal::Native {
             built, mods: of, ..
@@ -572,7 +580,7 @@ fn carry_out(
         // One that failed can be saved all the same.
         moved.set(!matches!(went, Ok(false)));
         went.map_err(NotInstalled::Stopped)?;
-        moved.get().then_some(()).ok_or_else(other_version)
+        (moved.get().then_some(())).ok_or_else(|| NotInstalled::Stopped(other_version(instance)))
     };
     let done = install(home, &check.mods, &before);
     let back = match moved.get() && done.is_err() {

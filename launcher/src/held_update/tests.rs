@@ -785,3 +785,61 @@ fn a_native_build_and_its_mods_come_together_or_not_at_all() {
     assert!(!record.exists());
     assert_eq!(fs::read_dir(modded.join("backups")).unwrap().count(), 2);
 }
+
+/// A rollback is one write, so a crash can't leave an instance on Latest without its hold.
+#[test]
+fn one_edit_brings_back_the_version_and_its_hold() {
+    let Some(root) = own_home("one_edit_brings_back_the_version_and_its_hold") else {
+        return;
+    };
+    two_instances(&root);
+    let hold = instances::Held {
+        on: Some(NOV_21.into()),
+        stayed: Some(NOV_22.into()),
+        without: vec!["ores 1.0".into()],
+    };
+    let started = Started {
+        held: hold.clone(),
+        mods: Vec::new(),
+        build: Some((None, "native-new".into())),
+        then: None,
+    };
+    instances::edit("modded", |meta| meta.version = Some("native-new".into())).unwrap();
+    // As the one edit of a rollback does it, whatever comes after.
+    let now = instances::edit("modded", |meta| take_back(meta, &started)).unwrap();
+    assert_eq!((now.version, now.held), (None, hold));
+    // A choice of the player's still ends the hold.
+    let now = instances::edit("modded", |meta| meta.version = Some(NOV_21.into())).unwrap();
+    assert_eq!(now.held.on, None);
+}
+
+/// While the permission question is open, the instance can be moved, put on another channel or
+/// deleted: the update it was asked for is then refused.
+#[test]
+fn an_update_is_only_for_the_instance_as_it_was() {
+    let Some(root) = own_home("an_update_is_only_for_the_instance_as_it_was") else {
+        return;
+    };
+    two_instances(&root);
+    instances::edit("modded", |meta| meta.version = Some("native-old".into())).unwrap();
+    let was = instances::find("modded").unwrap();
+    assert_eq!(unchanged(&was), Ok(()));
+    instances::edit("modded", |meta| meta.name = Some("Renamed".into())).unwrap();
+    assert_eq!(
+        unchanged(&was),
+        Ok(()),
+        "a new name changes nothing it plays"
+    );
+
+    instances::edit("modded", |meta| meta.version = Some(NOV_21.into())).unwrap();
+    assert!(unchanged(&was).is_err());
+    instances::edit("modded", |meta| meta.version = was.version.clone()).unwrap();
+    assert_eq!(was.channel, instances::Channel::Nightly);
+    let other = instances::Channel::Stable;
+    instances::edit("modded", |meta| meta.channel = Some(other)).unwrap();
+    assert!(unchanged(&was).is_err());
+    instances::edit("modded", |meta| meta.channel = Some(was.channel)).unwrap();
+    assert_eq!(unchanged(&was), Ok(()));
+    fs::remove_dir_all(&was.home).unwrap();
+    assert!(unchanged(&was).is_err());
+}

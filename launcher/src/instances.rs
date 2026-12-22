@@ -2173,9 +2173,12 @@ fn edit_checked_in(
     let removed = removed_name(&store).map(String::from);
     let meta = store.instances.entry(instance.id.clone()).or_default();
     let before = (meta.version.clone(), meta.channel.unwrap_or_default());
+    let held = meta.held.on.clone();
     change(meta)?;
-    // Choosing what it plays ends a hold on what it played.
-    if (&meta.version, meta.channel.unwrap_or_default()) != (&before.0, before.1) {
+    // Choosing what it plays ends a hold on what it played, unless the change sets its own.
+    if (&meta.version, meta.channel.unwrap_or_default()) != (&before.0, before.1)
+        && meta.held.on == held
+    {
         meta.held.on = None;
     }
     meta.name = meta.name.take().map(|n| n.trim().to_string());
