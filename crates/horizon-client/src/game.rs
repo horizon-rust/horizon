@@ -794,6 +794,10 @@ struct WorldRest {
     recipes: Arc<Recipes>,
     transformers: horizon_client::block_transform::Transformers,
     mob_types: HashMap<String, Arc<MobType>>,
+    spawn_mob_types: horizon_client::fast_hash::FxHashMap<
+        String,
+        horizon_client::mobs::spawn_selection::MobType,
+    >,
     mob_data: horizon_client::mobs::MobData,
     providers: Providers,
     block_entity_render: BlockEntityRenderer,
@@ -5436,6 +5440,7 @@ impl Game<'_> {
         }
         // ChunkMap still ticks while /tick freeze holds block/entity ticks.
         if !running {
+            self.answer_region_claims();
             span("save_chunks_eagerly", || self.save_chunks_eagerly());
         }
         self.begin_ordered_ticks();

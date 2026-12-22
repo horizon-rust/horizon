@@ -274,6 +274,7 @@ file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
 surface_material = true    # optional, default false: `set_surface` packs smoothness, reflectance, porosity, emission, data and the id into the surface target, and the stage gets `set_surface_material`
 surface_albedo = true      # optional, default false: terrain (and, under `[entity] surface`, entities) writes the albedo/light/ao target the post's `albedo_at` reads; terrain draws single-sampled
+translucent_surface = true # optional, default false: the frontmost translucent terrain (water, glass, ice) also writes a surface layer, which post and compute passes read through `translucent_surface_at`
 
 [entity]                   # optional: the colour of entities, block entities, items and particles
 file = "entity.wgsl"
@@ -351,6 +352,17 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   layer and a warning in the log. An animated sprite gives the one frame its layer shows when the pack is built.
   On OpenGL one name or a multiple of six gives one more, empty layer, so count the names, not `textureNumLayers`.
   `filter = "linear"` also blends mip levels (a PNG has one). Packs without such an entry are unchanged.
+- 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_surface = true` (off by default) adds a
+  surface layer for the frontmost translucent terrain (water, stained glass, ice): the material's translucent
+  fragments also store their `set_surface` values and depth, laid out as the solid terrain's are. Post and compute
+  passes read it through `translucent_surface_at(texel)` (`scene_translucent_surface`, binding 84), `present` where
+  translucent terrain is the frontmost thing in `scene_depth`, which then holds its depth. So a post pass can light
+  and denoise water and glass once, where the material pays for every overlapping layer. A device without
+  independent blending refuses a pack that sets the key; a pack without it is built as before (#25549).
+- 2026-12-20: API 0.2 (change, experimental; an older 0.2 build refuses a pack past 128 options): a pack may declare
+  1024 options (was 128), room for a port of a full Iris ray-traced pack, whose camera and lens presets, colour
+  grading and cloud styles take about 810 (#25547). Every pack that passed still passes, unchanged; the 32 option
+  pages of up to 64 items each still bound what the menu lists.
 - 2026-12-20: API 0.2 (addition, experimental; an older 0.2 build refuses the key): a `[[resource]]` buffer may name
   a `file`, a `.bin` path in the pack of exactly `buffer` bytes, raw and little-endian as WGSL reads them. The buffer
   holds it when it is made and again whenever its `keep` clears it, in place of zeros, so a pack ships a noise volume,

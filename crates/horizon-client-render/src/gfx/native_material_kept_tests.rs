@@ -207,6 +207,7 @@ pub(super) fn frame(
             &world.depth,
             &pack.frame.surface_view,
             &pack.frame.albedo_view,
+            &pack.frame.translucent_surface_view,
         );
         (pack.post).run(device, &mut encoder, targets, &view, [4, 4], None, scene);
     }
