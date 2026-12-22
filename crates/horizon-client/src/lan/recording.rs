@@ -106,10 +106,13 @@ impl Hub {
 
     /// Whether the anticheat flag-window recorder is active on this hub.
     pub fn recorder_active(&self) -> bool {
-        self.anticheat
-            .as_deref()
-            .and_then(|ac| ac.recorder.as_deref())
-            .is_some_and(|r| r.recording())
+        // The rings are fed by the movement replay: with it off there are none.
+        self.recording()
+            && self
+                .anticheat
+                .as_deref()
+                .and_then(|ac| ac.recorder.as_deref())
+                .is_some_and(|r| r.recording())
     }
 
     /// Records a server-timed PvP / crystal combat event on `conn`'s rolling ring.
@@ -127,6 +130,43 @@ impl Hub {
             .and_then(|ac| ac.recorder.as_deref_mut())
         {
             recorder.combat_event(conn, tick, kind, focus_block, other);
+        }
+    }
+
+    /// An attack the anticheat dropped before the game saw it.
+    pub(super) fn record_rejected_attack(&mut self, i: usize, target: i32) {
+        if !self.recorder_active() {
+            return;
+        }
+        let g = &self.guests[i];
+        let victim = self.guests.iter().find(|o| o.entity_id == target);
+        let kind = CombatEventKind::Attack {
+            target_id: target,
+            target_uuid: victim.map(|v| v.uuid),
+            target_kind: if victim.is_some() {
+                "rejected:minecraft:player".to_owned()
+            } else {
+                "rejected".to_owned()
+            },
+            target_pos: victim.map(|v| v.position),
+            attacker_pos: g.position,
+            yaw: g.yaw,
+            pitch: g.pitch,
+            jab: false,
+        };
+        let conn = g.conn;
+        self.record_combat_event(conn, kind, None, None);
+    }
+
+    /// Guest `conn` hit `victim`.
+    pub fn record_hit(&mut self, conn: u32, victim: Participant) {
+        let tick = self.ticks;
+        if let Some(recorder) = self
+            .anticheat
+            .as_deref_mut()
+            .and_then(|ac| ac.recorder.as_deref_mut())
+        {
+            recorder.note_hit(conn, tick, victim);
         }
     }
 

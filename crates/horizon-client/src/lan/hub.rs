@@ -6464,6 +6464,8 @@ impl Hub {
                     if !self.anticheat_attack(i, p.id, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
+                    } else {
+                        self.record_rejected_attack(i, p.id);
                     }
                 }
                 S::Punch(p) => {

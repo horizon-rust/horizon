@@ -618,3 +618,41 @@ fn v12_pvp_overhead_and_storage_measurement() {
         assert!(sz < 256 * 1024, "unexpectedly large PvP window: {sz} bytes");
     }
 }
+
+#[test]
+fn only_a_hit_counts_as_pvp_and_a_linking_death_joins_two_fights() {
+    let dim = "minecraft:overworld";
+    let (send, _recv) = std::sync::mpsc::sync_channel(16);
+    let mut r = Recorder::with_sender(config(), send);
+    for conn in 1..=3u32 {
+        let mut ring = Ring::new(u128::from(conn), "Player", dim);
+        ring.keyframe(keyframe(0, 10), false);
+        r.rings.insert(conn, ring);
+    }
+    let who = |conn: u32| Participant {
+        uuid: u128::from(conn),
+        name: "Player".into(),
+        entity_id: conn as i32,
+    };
+    // An attack attempt names a combatant, but nobody was hit.
+    r.note_combatant(1, 10, who(2));
+    assert!(!r.has_recent_pvp(1, 10));
+    r.note_hit(1, 10, who(2));
+    assert!(r.has_recent_pvp(1, 10));
+
+    for (conn, id) in [(1, 7), (2, 7), (3, 9)] {
+        r.rings.get_mut(&conn).unwrap().trigger_with(
+            "pvp_death",
+            10,
+            &config(),
+            None,
+            Some(id),
+            &[],
+        );
+    }
+    let joined = r.join_fights(&[3, 1]);
+    for conn in 1..=3 {
+        let open = r.rings[&conn].open.as_ref().unwrap();
+        assert_eq!(open.fight_id, Some(joined), "conn {conn}");
+    }
+}

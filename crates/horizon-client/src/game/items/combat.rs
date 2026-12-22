@@ -40,6 +40,9 @@ struct PendingAttacker {
     item: Option<Text>,
     living: bool,
     credit: bool,
+    /// The hit's direct entity (the arrow or crystal), for the combat recording: read
+    /// while its attack is in place, which it no longer is when the hit is drained.
+    direct: Option<u32>,
 }
 
 /// `LivingEntity.lastHurtByPlayer`: a reference that survives a disconnect.
@@ -586,13 +589,23 @@ impl Game<'_> {
         item: Option<Text>,
     ) {
         self.combat.mark();
+        let direct = self.hit_direct_entity();
         self.combat.pending.push(PendingAttacker {
             damage_type: damage_type.to_owned(),
             attacker: (id, name),
             item,
             living: true,
             credit: true,
+            direct,
         });
+    }
+    fn hit_direct_entity(&self) -> Option<u32> {
+        self.combat
+            .attack
+            .direct
+            .and_then(|d| u32::try_from(d).ok())
+            .filter(|&d| d != 0)
+            .or(self.combat.explosion_direct)
     }
     /// A non-living or already removed cause remains in the damage source,
     /// but cannot resolve as an EntityReference for kill credit.
@@ -605,12 +618,14 @@ impl Game<'_> {
         living: bool,
     ) {
         self.combat.mark();
+        let direct = self.hit_direct_entity();
         self.combat.pending.push(PendingAttacker {
             damage_type: damage_type.to_owned(),
             attacker: (id, name),
             item,
             living,
             credit: false,
+            direct,
         });
     }
     /// The `DamageSource.directEntity` of the next `damage_type` damage when
@@ -820,7 +835,7 @@ impl Game<'_> {
                 }
                 _ => continue,
             };
-            let (attacker, item, living, credit) = self
+            let (attacker, item, living, credit, direct_id) = self
                 .combat
                 .pending
                 .iter()
@@ -831,9 +846,10 @@ impl Game<'_> {
                         item,
                         living,
                         credit,
+                        direct,
                         ..
                     } = self.combat.pending.remove(i);
-                    (Some(attacker), item, living, credit)
+                    (Some(attacker), item, living, credit, direct)
                 })
                 .unwrap_or_default();
             let direct = match attacker {
@@ -881,7 +897,6 @@ impl Game<'_> {
                     .as_ref()
                     .map_or([0.0; 3], |p| [p.position.x, p.position.y, p.position.z]);
                 let attacker_id = attacker.as_ref().map(|(id, _)| *id as i32);
-                let direct_id = self.combat.explosion_direct;
                 let mut attacker_uuid = attacker.as_ref().and_then(|(id, _)| {
                     self.persist.uuid_of(*id).map(|u| {
                         (u128::from(u[0] as u32) << 96)
@@ -950,7 +965,7 @@ impl Game<'_> {
                     if let (Some((attacker_conn, _, _)), Some(vp)) = (attacker_guest, victim_part)
                         && attacker_conn != victim_conn
                     {
-                        host.hub.record_note_combatant(attacker_conn, vp);
+                        host.hub.record_hit(attacker_conn, vp);
                     }
                 }
             }
@@ -1753,6 +1768,7 @@ mod noted_tests {
                 item: None,
                 living: true,
                 credit: true,
+                direct: None,
             });
         };
         arrow(&mut c, 1);

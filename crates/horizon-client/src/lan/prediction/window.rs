@@ -554,6 +554,8 @@ pub enum CombatEventKind {
     Attack {
         target_id: i32,
         target_uuid: Option<u128>,
+        /// The target's entity type; `rejected` or `rejected:<type>` where the anticheat
+        /// dropped the attack.
         target_kind: String,
         target_pos: Option<[f64; 3]>,
         attacker_pos: [f64; 3],

@@ -122,6 +122,8 @@ struct Segment {
     /// Combat focus blocks (crystal place/detonate, PvP attacks) whose surrounding combat box
     /// is included in the window's block snapshot.
     combat_points: Vec<(u64, u64, [i32; 3])>,
+    /// The sequence of the last combat entry: block changes are kept up to it.
+    tail: u64,
     /// A turn's body went farther in a tick than its way is followed, or its collisions looked
     /// through more than a window's box holds: its blocks aren't all known.
     gap: bool,
@@ -178,6 +180,9 @@ struct Ring {
     last_equip: Option<[Option<(String, u16)>; 5]>,
     /// Server tick of the most recent combat event on this ring.
     last_combat_tick: Option<u64>,
+    /// Server tick of the most recent hit between players or crystal action: an attack
+    /// attempt or other damage is not one.
+    last_pvp_tick: Option<u64>,
     /// Server tick of the most recent nearby-combatants snapshot on this ring.
     last_combatants_tick: Option<u64>,
     /// Recent involved players `(last_tick, participant)` for PvP-death participant fan-out.
@@ -276,6 +281,7 @@ impl Ring {
             last_vitals: None,
             last_equip: None,
             last_combat_tick: None,
+            last_pvp_tick: None,
             last_combatants_tick: None,
             recent_combatants: Vec::new(),
         }
@@ -332,6 +338,7 @@ impl Ring {
             turns: Vec::new(),
             supports: Vec::new(),
             combat_points: Vec::new(),
+            tail: 0,
             gap: false,
         });
     }
@@ -490,6 +497,13 @@ impl Ring {
         }
     }
 
+    fn push_combat(&mut self, seq: u64, bytes: &[u8]) {
+        if let Some(s) = self.segments.back_mut() {
+            s.tail = seq;
+        }
+        self.push_excuse(bytes);
+    }
+
     fn push_excuse(&mut self, bytes: &[u8]) {
         if let Some(s) = self.segments.back_mut() {
             s.data.extend_from_slice(bytes);
@@ -558,9 +572,10 @@ impl Ring {
         if open.fight_id.is_none() && fight_id.is_some() {
             open.fight_id = fight_id;
         }
+        // The incident's own players first: a full header drops the others.
         if !participants.is_empty() || fight_id.is_some() || recent.len() > 1 {
-            merge_participants(&mut open.participants, &recent);
             merge_participants(&mut open.participants, participants);
+            merge_participants(&mut open.participants, &recent);
         }
         let Some(flag) = flag else {
             return true;
@@ -629,6 +644,7 @@ impl Ring {
                 path.extend(at.map(|p| (seq, tick, p)));
                 last = seq;
             }
+            last = last.max(s.tail);
         }
         (!path.is_empty()).then_some(Taken {
             keyframe,
@@ -1093,11 +1109,19 @@ impl Recorder {
         if ring.segments.is_empty() {
             return;
         }
+        let pvp = match &kind {
+            CombatEventKind::CrystalPlace { .. } | CombatEventKind::CrystalDetonate { .. } => true,
+            CombatEventKind::Damage { .. } => other_participant.is_some(),
+            _ => false,
+        };
         let ev = CombatEvent { seq, tick, kind };
         self.spare.bytes.0.clear();
         window::put_combat_event(&mut self.spare.bytes, &ev);
-        ring.push_excuse(&self.spare.bytes.0);
+        ring.push_combat(seq, &self.spare.bytes.0);
         ring.last_combat_tick = Some(tick);
+        if pvp {
+            ring.last_pvp_tick = Some(tick);
+        }
         if let Some(cell) = focus_block {
             ring.combat_point(seq, tick, cell);
         }
@@ -1116,6 +1140,14 @@ impl Recorder {
         if let Some(ring) = self.rings.get_mut(&conn) {
             ring.note_combatant(tick, other);
         }
+    }
+
+    /// `conn` hit another player: what a death soon after is put down to.
+    pub fn note_hit(&mut self, conn: u32, tick: u64, victim: Participant) {
+        if let Some(ring) = self.rings.get_mut(&conn) {
+            ring.last_pvp_tick = Some(tick);
+        }
+        self.note_combatant(conn, tick, victim);
     }
 
     /// Records a deduplicated health / absorption change on `conn`'s rolling ring.
@@ -1148,7 +1180,7 @@ impl Recorder {
                 };
                 self.spare.bytes.0.clear();
                 window::put_combat_event(&mut self.spare.bytes, &ev);
-                ring.push_excuse(&self.spare.bytes.0);
+                ring.push_combat(seq, &self.spare.bytes.0);
                 self.seq += 1;
                 self.bound(conn, tick);
             }
@@ -1212,7 +1244,7 @@ impl Recorder {
                 };
                 self.spare.bytes.0.clear();
                 window::put_combat_event(&mut self.spare.bytes, &ev);
-                ring.push_excuse(&self.spare.bytes.0);
+                ring.push_combat(seq, &self.spare.bytes.0);
                 self.seq += 1;
                 any_changed = true;
             }
@@ -1278,7 +1310,7 @@ impl Recorder {
         };
         self.spare.bytes.0.clear();
         window::put_combatants(&mut self.spare.bytes, &snap);
-        ring.push_excuse(&self.spare.bytes.0);
+        ring.push_combat(seq, &self.spare.bytes.0);
         ring.last_combatants_tick = Some(tick);
         self.seq += 1;
         self.bound(conn, tick);
@@ -1293,8 +1325,7 @@ impl Recorder {
             return false;
         };
         let cutoff = tick.saturating_sub(COMBAT_RECENT_TICKS);
-        ring.recent_combatants.iter().any(|(t, _)| *t >= cutoff)
-            || ring.last_combat_tick.is_some_and(|t| t >= cutoff)
+        ring.last_pvp_tick.is_some_and(|t| t >= cutoff)
     }
 
     /// Records a PvP/crystal death and persists overlapping windows for victim + involved players.
@@ -1339,25 +1370,23 @@ impl Recorder {
             None => return,
         };
         let mut involved: Vec<u32> = vec![victim_conn];
+        // The killer keeps a place however many others there are.
+        involved.extend(self.rings.iter().find_map(|(&c, ring)| {
+            (c != victim_conn && ring.dim == victim_dim && killer_uuid == Some(ring.uuid))
+                .then_some(c)
+        }));
         for (&c, ring) in &self.rings {
             if involved.len() >= MAX_PARTICIPANTS {
                 break;
             }
-            if involved.contains(&c) {
+            if involved.contains(&c) || ring.dim != victim_dim {
                 continue;
             }
-            let is_killer = killer_uuid.is_some_and(|u| u == ring.uuid);
-            let is_recent = recent_uuids.contains(&ring.uuid);
-            let is_nearby = nearby_conns.contains(&c) && ring.dim == victim_dim;
-            if is_killer || is_recent || is_nearby {
+            if recent_uuids.contains(&ring.uuid) || nearby_conns.contains(&c) {
                 involved.push(c);
             }
         }
-        let fight_id = involved
-            .iter()
-            .filter_map(|c| self.rings.get(c)?.open.as_ref()?.fight_id)
-            .next()
-            .unwrap_or_else(next_fight_id);
+        let fight_id = self.join_fights(&involved);
         let mut participants: Vec<Participant> = Vec::new();
         for &c in &involved {
             if let Some(ring) = self.rings.get(&c) {
@@ -1384,6 +1413,26 @@ impl Recorder {
             }
             self.bound(c, tick);
         }
+    }
+
+    /// One fight id for `conns`: open windows under another id join it, so that an
+    /// incident which links two fights still groups all their files.
+    fn join_fights(&mut self, conns: &[u32]) -> u64 {
+        let ids: Vec<u64> = conns
+            .iter()
+            .filter_map(|c| self.rings.get(c)?.open.as_ref()?.fight_id)
+            .collect();
+        let Some(&id) = ids.first() else {
+            return next_fight_id();
+        };
+        for ring in self.rings.values_mut() {
+            if let Some(open) = ring.open.as_mut()
+                && open.fight_id.is_some_and(|other| ids.contains(&other))
+            {
+                open.fight_id = Some(id);
+            }
+        }
+        id
     }
 
     /// The anticheat flagged guest `conn` (`Hub::flag_to`): a window opens, or the open one goes on.
@@ -1435,16 +1484,16 @@ impl Recorder {
         let mut co_conns: Vec<u32> = Vec::new();
         let mut fight_id = existing_fight_id;
         if should_fanout {
+            let dim = self.rings.get(&conn).map(|r| r.dim.clone());
             for (&c, ring) in &self.rings {
-                if c != conn && co_uuids.contains(&ring.uuid) {
-                    if fight_id.is_none() {
-                        fight_id = ring.open.as_ref().and_then(|o| o.fight_id);
-                    }
+                if c != conn && co_uuids.contains(&ring.uuid) && dim.as_ref() == Some(&ring.dim) {
                     co_conns.push(c);
                 }
             }
-            if !co_conns.is_empty() && fight_id.is_none() {
-                fight_id = Some(next_fight_id());
+            if !co_conns.is_empty() {
+                let mut joined = vec![conn];
+                joined.extend_from_slice(&co_conns);
+                fight_id = Some(self.join_fights(&joined));
             }
         }
         let flag = Flag {
@@ -1777,6 +1826,7 @@ impl Recorder {
         // Combat focus blocks (crystal placement/detonation, PvP attacks): include a wider box
         // around each focus point for obsidian/anchor/blast-occlusion reconstruction.
         let mut combat_cells: FxHashSet<[i32; 3]> = FxHashSet::default();
+        let mut combat_cut = false;
         'combat: for &(seq, tick, c) in combat_points.iter().rev() {
             if cut.is_some_and(|ct| tick < ct) {
                 break;
@@ -1795,6 +1845,7 @@ impl Recorder {
             for x in c[0] - COMBAT_ACROSS..=c[0] + COMBAT_ACROSS {
                 for z in c[2] - COMBAT_ACROSS..=c[2] + COMBAT_ACROSS {
                     if blocks + (COMBAT_BELOW + COMBAT_ABOVE + 1) as usize > BOX_BLOCKS {
+                        combat_cut = true;
                         break 'combat;
                     }
                     let ys = columns.entry([x, z]).or_default();
@@ -1823,7 +1874,7 @@ impl Recorder {
                 None => complete = false,
             }
         }
-        complete &= !gap;
+        complete &= !gap && !combat_cut;
         complete &= self
             .writes_lost
             .get(usize::from(d))
@@ -2125,7 +2176,7 @@ impl Store {
 
     /// `bytes` as the file `name` (`name-1` and so on where a window has it), unless the disk
     /// (`free`: the bytes free there; unknown counts as too few where a reserve is asked) or the
-    /// day's quota says no. When `max_total` would be exceeded, oldest `.acw` files are evicted.
+    /// day's quota says no. Past `max_total`, the oldest `.acw` files are then evicted.
     pub fn save(
         &mut self,
         name: &str,
@@ -2155,35 +2206,6 @@ impl Store {
         if self.written + len > self.per_day {
             return Err(Refused::Quota);
         }
-        // Hard directory storage cap: evict oldest `.acw` files until the new file fits.
-        let mut total = if self.max_total > 0 {
-            let cur = self
-                .total_bytes
-                .get()
-                .unwrap_or_else(|| self.files().map(|f| f.2).sum());
-            if cur + len > self.max_total {
-                let mut files: Vec<_> = self.files().collect();
-                files.sort_by_key(|(_, at, _)| *at);
-                let mut exact: u64 = files.iter().map(|f| f.2).sum();
-                for (path, _, size) in files {
-                    if exact + len <= self.max_total {
-                        break;
-                    }
-                    if std::fs::remove_file(&path).is_ok() {
-                        exact = exact.saturating_sub(size);
-                    }
-                }
-                self.total_bytes.set(Some(exact));
-                if exact + len > self.max_total {
-                    return Err(Refused::Quota);
-                }
-                exact
-            } else {
-                cur
-            }
-        } else {
-            0
-        };
         // Written under a name no other write has, then published under one no window has. A
         // partial file of that name is another write's: a fresh name, and that one left alone.
         let mut created = None;
@@ -2213,11 +2235,34 @@ impl Store {
         let _ = std::fs::remove_file(&part);
         let path = published.map_err(|_| Refused::Io)?;
         self.written += len;
-        if self.max_total > 0 {
-            total += len;
-            self.total_bytes.set(Some(total));
-        }
+        self.evict(&path, len);
         Ok(path)
+    }
+
+    /// Deletes the oldest windows until the directory is within `max_total`, `saved` (just
+    /// published, `len` bytes) kept: nothing goes before its replacement is on disk.
+    fn evict(&self, saved: &Path, len: u64) {
+        if self.max_total == 0 {
+            return;
+        }
+        if let Some(total) = self.total_bytes.get()
+            && total + len <= self.max_total
+        {
+            self.total_bytes.set(Some(total + len));
+            return;
+        }
+        let mut files: Vec<_> = self.files().collect();
+        files.sort_by_key(|(_, at, _)| *at);
+        let mut total: u64 = files.iter().map(|f| f.2).sum();
+        for (path, _, size) in files {
+            if total <= self.max_total {
+                break;
+            }
+            if path != saved && std::fs::remove_file(&path).is_ok() {
+                total = total.saturating_sub(size);
+            }
+        }
+        self.total_bytes.set(Some(total));
     }
 
     /// `part` linked as `name`, or, where that is taken, as `name` with `-1`, `-2`… before its

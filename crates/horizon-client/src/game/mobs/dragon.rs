@@ -1701,6 +1701,16 @@ impl Game<'_> {
     }
     /// The players in the level the dragon sees (`level.players()`): the
     /// window's own, then every guest in the level.
+    /// The window's own player, as a combat recording names them; nothing on a dedicated server.
+    fn recorded_host(&self) -> (Option<u128>, Option<i32>) {
+        let uuid = self
+            .level
+            .player_uuid
+            .map(horizon_client::lan::playerdata::ints_uuid);
+        let entity = uuid.and(self.player.as_ref()).map(|p| p.entity_id);
+        (uuid, entity)
+    }
+
     pub(super) fn fight_players(&self) -> Vec<FightPlayer> {
         let mut out = Vec::new();
         if let Some(p) = self.player.as_ref() {
@@ -1929,6 +1939,7 @@ impl Game<'_> {
                 Some(FightWho::Guest(conn)) => Some(conn),
                 _ => None,
             };
+            let (host_uuid, host_entity) = self.recorded_host();
             if let Some(host) = self.lan.as_mut() {
                 let (actor_uuid, actor_entity, actor_part) = actor_conn
                     .and_then(|conn| host.hub.guest(conn))
@@ -1944,6 +1955,11 @@ impl Game<'_> {
                         )
                     })
                     .unwrap_or((None, None, None));
+                let (actor_uuid, actor_entity) = if by == Some(FightWho::Host) {
+                    (host_uuid, host_entity)
+                } else {
+                    (actor_uuid, actor_entity)
+                };
                 let dim = host.hub.config.dimension.clone();
                 let targets: Vec<u32> = host
                     .hub
@@ -4866,6 +4882,7 @@ impl Game<'_> {
         if self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
             let cpos = [at.x, at.y, at.z];
             let placer_conn = self.lan_acting;
+            let (host_uuid, host_entity) = self.recorded_host();
             if let Some(host) = self.lan.as_mut() {
                 let (placer_uuid, placer_entity, placer_part) = placer_conn
                     .and_then(|conn| host.hub.guest(conn))
@@ -4881,6 +4898,11 @@ impl Game<'_> {
                         )
                     })
                     .unwrap_or((None, None, None));
+                let (placer_uuid, placer_entity) = if placer_conn.is_none() {
+                    (host_uuid, host_entity)
+                } else {
+                    (placer_uuid, placer_entity)
+                };
                 let dim = host.hub.config.dimension.clone();
                 let targets: Vec<u32> = host
                     .hub
