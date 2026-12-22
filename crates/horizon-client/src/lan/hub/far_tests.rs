@@ -395,8 +395,9 @@ fn a_busy_server_sends_no_one_more_than_64_columns_a_tick() {
     for &at in &columns {
         lit(&mut world, at);
     }
-    for (readers, sent) in [(3, 100), (2, 64)] {
-        hub.far.as_mut().unwrap().allow(readers);
+    hub.guests.update(0, |g| g.brand = "horizon".into());
+    for (spare, sent) in [(true, 100), (false, 64)] {
+        hub.far.as_mut().unwrap().set_spare(spare);
         hub.guests.update(0, |g| {
             g.chunks_per_tick = 100.0;
             g.batch_quota = 0.0;
@@ -405,6 +406,6 @@ fn a_busy_server_sends_no_one_more_than_64_columns_a_tick() {
             g.far_queue = columns.clone();
         });
         let batch = hub.next_batch(0, &world, None).expect("columns to send");
-        assert_eq!(batch.far.len(), sent, "{readers} readers");
+        assert_eq!(batch.far.len(), sent, "time to spare: {spare}");
     }
 }

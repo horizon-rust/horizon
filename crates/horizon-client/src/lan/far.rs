@@ -173,10 +173,9 @@ impl Far {
         self.pool.spare()
     }
 
-    /// The readers allowed, for a test of a server with time to spare or without.
     #[cfg(test)]
-    pub fn allow(&self, readers: usize) {
-        self.pool.allow(readers);
+    pub fn set_spare(&self, spare: bool) {
+        self.pool.set_spare(spare);
     }
 
     /// How far the ring reaches now, the brake's: from the view distance up to `max`.
