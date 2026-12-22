@@ -1,7 +1,8 @@
 //! Engine-owned tag reads passed only while evaluating custom loot kinds.
 
 /// Authoritative tag reads without a game or registry borrow.
-/// Registry names are vanilla directory names (`item`, `block`, `fluid`).
+/// Registry names are vanilla directory names (`item`, `block`, `fluid`, `entity_type`,
+/// `block_entity_type`).
 pub trait LootTags {
     /// Members of one tag in its resolved order. Unknown tags are empty.
     fn members(&self, registry: &str, tag: &str) -> Vec<String>;
@@ -33,6 +34,14 @@ impl LootTags for super::LootData {
         self.tag(registry, tag)
     }
     fn tag_names(&self, registry: &str) -> Option<Vec<String>> {
+        // Without the registry export that binds tag members, the new type
+        // lookups cannot tell a real type from an absent one: report them as
+        // unavailable instead of exposing unfiltered members.
+        if matches!(registry, "entity_type" | "block_entity_type")
+            && !self.frozen_tag_registries.contains(registry)
+        {
+            return None;
+        }
         Some(self.tag_names_of(registry))
     }
     fn damage_type_in_tag(&self, damage_type: &str, tag: &str) -> Option<bool> {
@@ -70,14 +79,16 @@ pub(super) fn bind(
     root: &std::path::Path,
     overlay: &super::PackOverlay,
     binding: &super::holder_sets::Binding,
-) -> std::io::Result<Bound> {
+) -> std::io::Result<(Bound, HashSet<&'static str>)> {
     let mut ids = crate::tag_layers::frozen_registry_ids(
         root,
         &[
             "block",
             "fluid",
             "entity_type",
+            "block_entity_type",
             "damage_type",
+            "villager_type",
             "worldgen/structure",
             "potion",
         ],
@@ -111,7 +122,9 @@ pub(super) fn bind(
         "enchantment",
         "instrument",
         "entity_type",
+        "block_entity_type",
         "damage_type",
+        "villager_type",
         "worldgen/biome",
         "worldgen/structure",
         "loot_table",
@@ -135,7 +148,7 @@ pub(super) fn bind(
         })?;
         bound.insert(kind, bound_layers(tags));
     }
-    Ok(bound)
+    Ok((bound, ids.into_keys().collect()))
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ pub use loot_tags::LootTags;
 use serde_json::Value;
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs, io,
     path::Path,
     sync::{Arc, Mutex, Weak},
@@ -454,6 +454,8 @@ pub struct LootData {
     primary_answers: crate::enchantment_answers::EnchantmentAnswerTable,
     /// Bound members in insertion order, by registry and tag id.
     tags: loot_tags::Bound,
+    /// The registries whose export bound their tags' members.
+    frozen_tag_registries: HashSet<&'static str>,
     /// Frozen registry and resolved tag membership for this load.
     damage_types: Option<crate::damage_source::Catalog>,
     /// Smelting recipes in recipe id order: (ingredient, result, result count).
@@ -486,6 +488,13 @@ pub struct LootEntity {
     pub frog_variant: Option<String>,
     /// A chicken's variant id (`minecraft:warm`).
     pub chicken_variant: Option<String>,
+    /// `Entity.get(CUSTOM_DATA)`: the entity's `data` compound. `None` is an
+    /// unprojected capture (the predicate fails closed there); an empty
+    /// compound is real absence.
+    pub custom_data: Option<Tag>,
+    /// `Entity.get(VILLAGER_VARIANT)` for a villager or zombie villager, as
+    /// the registry id a `minecraft:villager/variant` predicate tests.
+    pub villager_variant: Option<String>,
     /// A charged creeper (`Creeper.isPowered`).
     pub powered: bool,
     /// `Entity.position()` (`Entity.getX/getY/getZ`): the origin
@@ -1869,7 +1878,7 @@ impl LootData {
             })
             .collect();
         let binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
-        let tags = loot_tags::bind(root, overlay, &binding)?;
+        let (tags, frozen_tag_registries) = loot_tags::bind(root, overlay, &binding)?;
         let mut recipes = HashMap::new();
         load_kind(&all, "recipe", &mut recipes, overlay)?;
         overlay_map(overlay, "recipe", &mut recipes);
@@ -1896,6 +1905,7 @@ impl LootData {
             support_answers: Default::default(),
             primary_answers: Default::default(),
             tags,
+            frozen_tag_registries,
             damage_types,
             smelting,
         };
@@ -5798,7 +5808,7 @@ mod native_kinds_tests {
                 {"type": "minecraft:generic.attack_damage", "id": "minecraft:default_damage", "amount": 3.0, "operation": "add_value", "slot": "mainhand"}]}}"#,
         )
         .unwrap();
-        let roll = |name: &str, replace: Option<bool>| {
+        let roll = |replace: Option<bool>| {
             let replace = match replace {
                 Some(replace) => format!(r#""replace":{replace},"#),
                 None => String::new(),
@@ -5820,7 +5830,6 @@ mod native_kinds_tests {
                 .find(|(k, _)| k == "minecraft:attribute_modifiers")
                 .and_then(|(_, v)| v.clone())
                 .expect("attribute_modifiers");
-            let _ = name;
             attribute_rows_from_tag(&tag)
                 .iter()
                 .map(|(id, attribute, _, amount, _)| (id.clone(), attribute.clone(), *amount))
@@ -5828,7 +5837,7 @@ mod native_kinds_tests {
         };
         // Omitted `replace` defaults to true: only the addition.
         assert_eq!(
-            roll("omitted", None),
+            roll(None),
             [(
                 "minecraft:default_step".to_string(),
                 "minecraft:generic.step_height".to_string(),
@@ -5838,7 +5847,7 @@ mod native_kinds_tests {
         // `replace: false` seeds from the type defaults: the other
         // default stays, the matching id is replaced by the addition.
         assert_eq!(
-            roll("seeded", Some(false)),
+            roll(Some(false)),
             [
                 (
                     "minecraft:default_damage".to_string(),
@@ -7581,6 +7590,46 @@ impl LootData {
             "minecraft:type_specific/player" => {
                 e.kind == "minecraft:player" && v.as_object().is_some_and(|o| o.is_empty())
             }
+            // `EntityPartialComponentsPredicate.matches`: every listed
+            // component predicate must hold against what `Entity.get`
+            // supplies — `CUSTOM_NAME`, `CUSTOM_DATA`, and
+            // `VILLAGER_VARIANT` on villagers. The rest name item
+            // components, which `Entity.get` answers null for, so they
+            // fail; an unprojected capture fails closed the same way.
+            "minecraft:predicates" => v.as_object().into_iter().flatten().all(|(c, want)| {
+                match c.as_str() {
+                    // No registered predicate type: `Type.CODEC` resolves
+                    // `custom_name` through its data-component-type arm to
+                    // an `AnyValueType` on `CUSTOM_NAME`, whose codec is
+                    // `MapCodec.unitCodec` — any map parses (contents
+                    // dropped), a non-map is a parse error — and
+                    // `AnyValue.matches` is presence only. So any map
+                    // matches a named entity; a non-map never does.
+                    "minecraft:custom_name" => {
+                        want.as_object().is_some() && e.custom_name.is_some()
+                    }
+                    "minecraft:custom_data" => {
+                        let data = match &e.custom_data {
+                            Some(Tag::Compound(c)) => Some(c),
+                            _ => None,
+                        };
+                        e.custom_data.is_some() && custom_data_matches(want, data)
+                    }
+                    "minecraft:villager/variant" => {
+                        e.villager_variant.as_ref().is_some_and(|variant| {
+                            // A bare id names the `minecraft` namespace.
+                            data.holder_set("villager_type", want).iter().any(|id| {
+                                if id.contains(':') {
+                                    id == variant
+                                } else {
+                                    format!("minecraft:{id}") == *variant
+                                }
+                            })
+                        })
+                    }
+                    _ => false,
+                }
+            }),
             "minecraft:vehicle" => self.entity_matches_at(v, e.vehicle.as_deref(), place),
             _ => false,
         })
@@ -7939,5 +7988,68 @@ mod entity_place_tests {
         far.fluid = Some("minecraft:empty".to_owned());
         assert!(!data.entity_matches_at(&wants_empty, Some(&player), Some(&far)));
         assert!(!data.entity_matches_at(&wants_empty, Some(&player), None));
+    }
+
+    /// `EntityPartialComponentsPredicate.matches` in a loot entity
+    /// condition: `custom_name` is an `AnyValue` — the unit codec takes
+    /// any map (contents dropped) and rejects a non-map, and matching is
+    /// presence only; `custom_data` the typed subset, and
+    /// `villager/variant` the holder set; an unnamed entity, a non-map
+    /// name value, a mismatch, and an item component all fail.
+    #[test]
+    fn predicates_read_custom_name_custom_data_and_villager_variant() {
+        let data = data("partials");
+        let ask = |p: &Value, e: &LootEntity| data.entity_matches_at(p, Some(e), None);
+        let named = |inner: Value| serde_json::json!({"minecraft:predicates": inner});
+        let mut zombie = placed_entity("minecraft:zombie");
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:custom_name": {}})),
+            &zombie
+        ));
+        zombie.custom_name = Some(Tag::String("Bob".into()));
+        assert!(ask(
+            &named(serde_json::json!({"minecraft:custom_name": {}})),
+            &zombie
+        ));
+        assert!(ask(
+            &named(serde_json::json!({"minecraft:custom_name": {"text": "Alice"}})),
+            &zombie
+        ));
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:custom_name": "Bob"})),
+            &zombie
+        ));
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:custom_name": ["Bob"]})),
+            &zombie
+        ));
+        zombie.custom_data = Some(horizon_core::nbt::parse_snbt("{h:1b}").unwrap().0);
+        assert!(ask(
+            &named(serde_json::json!({"minecraft:custom_data": "{h:1b}"})),
+            &zombie
+        ));
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:custom_data": "{h:2b}"})),
+            &zombie
+        ));
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:damage": {"damage": {"min": 0}}})),
+            &zombie
+        ));
+        let mut villager = placed_entity("minecraft:villager");
+        villager.villager_variant = Some("minecraft:taiga".to_owned());
+        assert!(ask(
+            &named(serde_json::json!({"minecraft:villager/variant": "minecraft:taiga"})),
+            &villager
+        ));
+        // A bare variant id names the `minecraft` namespace.
+        assert!(ask(
+            &named(serde_json::json!({"minecraft:villager/variant": "taiga"})),
+            &villager
+        ));
+        assert!(!ask(
+            &named(serde_json::json!({"minecraft:villager/variant": "minecraft:desert"})),
+            &villager
+        ));
     }
 }

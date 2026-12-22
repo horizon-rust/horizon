@@ -197,6 +197,11 @@ pub fn frozen_registry_ids<'a>(
         by_registry: HashMap<String, &'a serde_json::value::RawValue>,
     }
     #[derive(serde::Deserialize)]
+    struct Registry {
+        #[serde(default)]
+        entries: HashMap<String, serde::de::IgnoredAny>,
+    }
+    #[derive(serde::Deserialize)]
     struct Ids {
         ids: Vec<String>,
     }
@@ -227,6 +232,20 @@ pub fn frozen_registry_ids<'a>(
             .inspect_err(|e| log::warn!("Horizon: entity-types.json is unreadable: {e}"))
     {
         result.insert("entity_type", rows.into_keys().map(qualify).collect());
+    }
+    // `registries.json` holds content mods' block entity types too.
+    if let Ok(bytes) = fs::read(root.join("registries.json"))
+        && let Ok(mut rows) = serde_json::from_slice::<HashMap<String, Registry>>(&bytes)
+            .inspect_err(|e| log::warn!("Horizon: registries.json is unreadable: {e}"))
+    {
+        for &kind in kinds {
+            if matches!(kind, "entity_type" | "block_entity_type")
+                && !result.contains_key(kind)
+                && let Some(registry) = rows.remove(&format!("minecraft:{kind}"))
+            {
+                result.insert(kind, registry.entries.into_keys().map(qualify).collect());
+            }
+        }
     }
     if result.len() == kinds.len() {
         return result;
