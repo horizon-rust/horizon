@@ -721,8 +721,6 @@ impl Launcher {
             .log_box()
             .h(px(320.))
             .p(px(10.))
-            .border_2()
-            .border_color(t.outline)
             .bg(t.well)
             .children(empty.map(|note| div().text_color(t.muted).child(note)))
             .children(lines.into_iter().skip(shown).map(|line| {
@@ -1000,8 +998,6 @@ impl Launcher {
             .items_center()
             .h(px(32.))
             .px(px(12.))
-            .border_b_1()
-            .border_color(white(0.08))
             .child(
                 div()
                     .flex_1()
@@ -1056,8 +1052,6 @@ impl Launcher {
             .rounded(px(12.))
             .overflow_hidden()
             .bg(gpui::black().opacity(0.42))
-            .border_1()
-            .border_color(white(0.12))
             .child(bar)
             .child(log);
         Some(body.children(status).child(terminal))
