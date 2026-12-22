@@ -170,6 +170,11 @@ pub(super) struct InstanceMods {
     /// One pending redraw scheduled for the end of the settle window; dropped when the
     /// instance switches, the fingerprint moves again, or a read begins.
     settle_wake: Option<gpui::Task<()>>,
+    /// The WebAssembly mods the instance's game refuses to load, by file, with why.
+    pub(super) refused: HashMap<String, String>,
+    /// The files and the version [`refused`](Self::refused) is about, or is being found out for.
+    refused_for: Option<(String, String)>,
+    refused_check: Option<gpui::Task<()>>,
 }
 
 /// How long the native-file fingerprint must stay unchanged before a rescan starts: file
@@ -645,6 +650,9 @@ impl Launcher {
         let now = Instant::now();
         m.observe_fingerprint(fingerprint, now);
         if m.fresh || m.reading || m.failed.is_some() {
+            if m.fresh && !java_instance {
+                self.check_wasm_mods(home, cx);
+            }
             return;
         }
         if let Some(remaining) = m.settle_remaining(now) {
@@ -709,6 +717,42 @@ impl Launcher {
             });
         });
         self.instance_mods.reader = Some(reader);
+    }
+
+    /// Finds out which of the listed WebAssembly mods the instance's game refuses to load, once
+    /// per change of their files or of the game.
+    fn check_wasm_mods(&mut self, home: PathBuf, cx: &mut Context<Self>) {
+        let Some(version) = self.selected().cloned() else {
+            return;
+        };
+        let m = &mut self.instance_mods;
+        let about = (m.fingerprint.clone(), version.clone());
+        if m.refused_for.as_ref() == Some(&about) {
+            return;
+        }
+        m.refused_for = Some(about);
+        let files: Vec<String> = m
+            .list
+            .iter()
+            .filter(|row| !row.missing && row.native_id().is_none() && row.file.ends_with(".hmod"))
+            .map(|row| row.file.clone())
+            .collect();
+        if files.is_empty() {
+            m.refused.clear();
+            m.refused_check = None;
+            return;
+        }
+        let task = cx
+            .background_executor()
+            .spawn(async move { horizon::wasm::refused(&version, &home, &files) });
+        // Dropping an older check cancels its delivery.
+        m.refused_check = Some(cx.spawn(async move |this, cx| {
+            let refused = task.await;
+            let _ = this.update(cx, |this, cx| {
+                this.instance_mods.refused = refused;
+                cx.notify();
+            });
+        }));
     }
 
     /// Asks Modrinth, in one request, for the icons of `ids` it hasn't been asked for.

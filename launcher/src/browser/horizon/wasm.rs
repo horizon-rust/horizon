@@ -187,18 +187,50 @@ pub(super) fn listed(v: &index::Version) -> Option<String> {
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
 pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<String>, String> {
+    inspect_on(
+        crate::game_shader_api::wasm_target().as_deref(),
+        package,
+        path,
+    )
+}
+
+/// As [`inspect`], for the game `target` instead of the one the running operation picks for.
+fn inspect_on(
+    target: Option<&Target>,
+    package: &Package,
+    path: &Path,
+) -> Result<Option<String>, String> {
     let Some(wasm) = index::Wasm::inspect(package, path)? else {
         return Ok(None);
     };
     if let Some(why) = wasm.incompatible() {
         return Ok(Some(incompatible_wasm(&why)));
     }
-    if let (Some(sdk), Some(target)) = (wasm.sdk, crate::game_shader_api::wasm_target()) {
+    if let (Some(sdk), Some(target)) = (wasm.sdk, target) {
         if let Some(game) = target.game() {
             return game.mismatch(&sdk, Some((package, path)));
         }
     }
     Ok(None)
+}
+
+/// Of the WebAssembly mods `files` in the game folder `home`, those installed version `version`
+/// refuses to load, with why: what an install of them would say. A file that can't be read or
+/// checked now is left out. Workers only: it can fetch two small files per SDK, once.
+pub fn refused(version: &str, home: &Path, files: &[String]) -> HashMap<String, String> {
+    refused_on(&Target::new(Some(version.to_owned())), home, files)
+}
+
+fn refused_on(target: &Target, home: &Path, files: &[String]) -> HashMap<String, String> {
+    let why = |file: &String| {
+        let path = home.join(file);
+        let package = Package::read(&path).ok()?;
+        inspect_on(Some(target), &package, &path).ok()?
+    };
+    files
+        .iter()
+        .filter_map(|file| Some((file.clone(), why(file)?)))
+        .collect()
 }
 
 /// Whether the game's SDK description is published and the package's is not, so nothing shows
@@ -381,6 +413,29 @@ built_with = "test"
                 p.versions[1].file.sha256
             );
         });
+    }
+
+    #[test]
+    fn installed_files_are_checked_for_the_version_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        registry(dir.path());
+        fs::write(dir.path().join("broken.hmod"), "broken").unwrap();
+        let names = ["2.0.0", "1.0.0"].map(|v| format!("coords_hud-{v}.hmod"));
+        let files = [
+            names[0].clone(),
+            names[1].clone(),
+            "broken.hmod".into(),
+            "gone.hmod".into(),
+        ];
+        for (build, unfit) in [(OLD, &names[0]), (NEW, &names[1])] {
+            let target = Target::default();
+            assert!(target.game.set(Some(game(dir.path(), build))).is_ok());
+            let refused = refused_on(&target, dir.path(), &files);
+            assert_eq!(refused.keys().collect::<Vec<_>>(), [unfit]);
+            assert!(refused[unfit].contains(&build[..7]), "{refused:?}");
+        }
+        // Without a release to compare with, nothing is known.
+        assert!(refused_on(&Target::default(), dir.path(), &files).is_empty());
     }
 
     #[test]
