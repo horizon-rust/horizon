@@ -208,7 +208,8 @@ impl std::ops::DerefMut for ModBlockEntity {
 /// from (`canTakeItemThroughFace`); and the vanilla menu that shows its
 /// slots when the block is used, if any (`MOD_MENUS`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+// exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
+// breaks them all: give it a call of its own, as `block_storage_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModContainer {
     pub slots: usize,
@@ -216,14 +217,6 @@ pub struct ModContainer {
     pub inputs: Vec<usize>,
     pub outputs: Vec<usize>,
     pub menu: Option<String>,
-    /// The block-state property `faces` turn with (`facing`, `horizontal_facing`, a mod's own
-    /// direction-valued property), or none for faces fixed to the world. When set, the faces
-    /// are written for the block facing north, the reference blockstate model rotations use,
-    /// and each state reads them turned as its model would be: `east`, `south` and `west` by
-    /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
-    /// the block's states don't all have, or with a value that isn't a direction, keeps the
-    /// declaration with its faces fixed to the world, with a warning.
-    pub facing: Option<String>,
 }
 
 impl ModContainer {
@@ -259,7 +252,8 @@ pub struct ModFluidTanks {
     /// and inserts nothing. Contents already in the tank stay drainable.
     pub filters: Vec<Vec<String>>,
     /// The block-state property `faces` turn with (`facing`, `horizontal_facing`, a mod's own
-    /// direction-valued property), or none for faces fixed to the world. When set, the faces
+    /// direction-valued property), or none for the block's own
+    /// (`Registrar::block_storage_facing`). When set, the faces
     /// are written for the block facing north, the reference blockstate model rotations use,
     /// and each state reads them turned as its model would be: `east`, `south` and `west` by
     /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
@@ -273,7 +267,8 @@ pub struct ModFluidTanks {
 /// The amount is not here: it lives in the entity's saved compound, under
 /// `energy`, so it survives restarts and the block's own tick reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-// exhaustive: the game builds it with a literal; mods only read it
+// exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
+// breaks them all: give it a call of its own, as `block_storage_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModEnergyBuffer {
     pub capacity: i32,
@@ -285,15 +280,6 @@ pub struct ModEnergyBuffer {
     pub insert_faces: [bool; 6],
     /// The faces a drain may leave by.
     pub extract_faces: [bool; 6],
-    /// The block-state property `insert_faces` and `extract_faces` turn with (`facing`,
-    /// `horizontal_facing`, a mod's own direction-valued property), or none for faces fixed
-    /// to the world. When set, they are written for the block facing north, the reference
-    /// blockstate model rotations use, and each state reads them turned as its model would
-    /// be: `east`, `south` and `west` by `y` 90, 180 and 270, `up` and `down` by `x` 270 and
-    /// 90 (vanilla's observer). A property the block's states don't all have, or with a value
-    /// that isn't a direction, keeps the declaration with its faces fixed to the world, with a
-    /// warning.
-    pub facing: Option<String>,
 }
 
 #[cfg(test)]

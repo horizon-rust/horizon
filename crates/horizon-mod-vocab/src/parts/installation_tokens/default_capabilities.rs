@@ -27,6 +27,13 @@ pub fn block_container_keeps_contents(block: &str) -> bool {
         block,
     )
 }
+/// The block-state property this block's storage faces turn with, if a mod named one.
+pub fn block_storage_facing(block: &str) -> Option<String> {
+    crate::parts::DefaultCapabilitiesCapabilityProviders::block_storage_facing(
+        &crate::InstalledProviders,
+        block,
+    )
+}
 /// Run only this item's registered dynamic callbacks at the normal runtime lookup moment.
 pub fn item_container_slots(host: &dyn crate::Host, item: &str) -> Option<u32> {
     let table = host.capability_providers();

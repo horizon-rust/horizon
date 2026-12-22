@@ -77,6 +77,7 @@ mod tests {
             r.block_container(&machine, Default::default());
             r.block_container(&chest, Default::default());
             r.block_container_keeps_contents(&machine);
+            r.block_storage_facing(&machine, "facing");
         }
     }
 
@@ -87,12 +88,16 @@ mod tests {
         crate::__private::install(mods.clone());
         crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
         let keeps = mod_vocab::__private::parts_installation::block_container_keeps_contents;
+        let facing = mod_vocab::__private::parts_installation::block_storage_facing;
+        assert_eq!(facing("keeper:machine").as_deref(), Some("facing"));
+        assert_eq!(facing("keeper:chest"), None);
         // Only the block the mod named keeps its stacks; its other container scatters.
         assert!(keeps("keeper:machine"));
         assert!(!keeps("keeper:chest"));
         // A switched-off mod keeps nothing: the game scatters the stacks again.
         assert!(crate::__private::set_mod_enabled("keeper", false));
         assert!(!keeps("keeper:machine"));
+        assert_eq!(facing("keeper:machine"), None);
         assert!(crate::__private::set_mod_enabled("keeper", true));
         assert!(keeps("keeper:machine"));
     }

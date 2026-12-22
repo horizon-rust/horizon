@@ -70,6 +70,11 @@ impl DefaultCapabilitiesRegistrar for PartRegistrar {
     fn block_container_keeps_contents(&mut self, block: &crate::BlockKey) {
         self.default_block(block, (), |parts| &mut parts.kept_block_containers);
     }
+    fn block_storage_facing(&mut self, block: &crate::BlockKey, property: &str) {
+        self.default_block(block, property.to_owned(), |parts| {
+            &mut parts.block_storage_facings
+        });
+    }
     fn register_item_container(
         &mut self,
         item: &crate::ItemKey,

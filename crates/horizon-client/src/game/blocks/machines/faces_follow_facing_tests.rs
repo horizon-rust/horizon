@@ -27,7 +27,7 @@ use mod_api::{
 use std::sync::Arc;
 
 const MACHINE: &str = "faces_test:machine";
-/// Declares `facing: "facing"` but has no such property: its tables stay, unturned.
+/// Turns with `facing` but has no such property: its tables stay, unturned.
 const UNTURNABLE: &str = "faces_test:unturnable";
 const SIDES: [&str; 6] = ["down", "up", "north", "south", "west", "east"];
 
@@ -60,6 +60,7 @@ impl Hooks for Machine {
         r.block_entity_type("machine").blocks(&[MACHINE, UNTURNABLE]).build();
         for block in [MACHINE, UNTURNABLE] {
             let key = r.block_key(block);
+            r.block_storage_facing(&key, "facing");
             r.block_container(
                 &key,
                 ModContainer {
@@ -68,7 +69,6 @@ impl Hooks for Machine {
                     inputs: vec![0, 2],
                     outputs: vec![1],
                     menu: None,
-                    facing: Some("facing".into()),
                 },
             );
             let mut tanks = ModFluidTanks::default();
@@ -76,7 +76,6 @@ impl Hooks for Machine {
             tanks.faces = north_table(vec![0], vec![1], vec![2]);
             tanks.inputs = vec![0, 1, 2];
             tanks.outputs = vec![0, 1, 2];
-            tanks.facing = Some("facing".into());
             r.block_fluids(&key, tanks);
             r.block_energy(
                 &key,
@@ -86,7 +85,6 @@ impl Hooks for Machine {
                     max_extract: 100,
                     insert_faces: north_table(true, false, false),
                     extract_faces: north_table(false, true, false),
-                    facing: Some("facing".into()),
                 },
             );
         }

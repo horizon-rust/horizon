@@ -64,8 +64,8 @@ The three block-storage declarations accept mod blocks only, not `minecraft` blo
 type supplies its default storage. Item-container declarations may target vanilla items too, and
 their callbacks run in registration order until one returns `Some`.
 Each block-storage declaration's faces (`faces`, or energy's `insert_faces` and `extract_faces`) are
-fixed to the world unless its `facing` names a direction-valued state property of the block
-(`facing`, `horizontal_facing`, a mod's own). Then the faces are written for the block facing north
+fixed to the world unless `r.block_storage_facing(&block, "facing")` names a direction-valued state property of
+the block (`facing`, `horizontal_facing`, a mod's own). Then the faces are written for the block facing north
 and each state reads them turned as a blockstate turns a north-facing model: `east`, `south` and `west`
 by `y` 90, 180 and 270, `up` by `x` 270 and `down` by `x` 90, as vanilla's observer. A machine whose
 input is on its front and output on its back declares them on north and south once. A block whose
