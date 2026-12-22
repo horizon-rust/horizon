@@ -62,3 +62,18 @@ pub struct Screen {
     /// the book is refused with a diagnostic while the menu remains usable.
     pub recipe_book_toggle: Option<[f32; 2]>,
 }
+
+/// Which moment of one open screen instance a `screen_instance` event
+/// reports. The event's token identifies the instance; this says whether
+/// it initialized (an open or a resize) or was removed (closed or
+/// replaced, once, with the opening token).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub enum ScreenInstancePhase {
+    /// The instance initialized: it opened, or the open screen resized
+    /// and initialized again under the same token.
+    Initialized,
+    /// The instance was removed: it closed or another screen replaced
+    /// it. Fires once per token, before the next `Initialized`.
+    Removed,
+}

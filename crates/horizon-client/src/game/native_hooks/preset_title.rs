@@ -35,6 +35,7 @@ impl Game<'_> {
                 self.screen_state.observed = self.observed_now();
                 let view = self.screen_change_view(Screen::Mod);
                 self.native_screen_init_post(&view);
+                self.screen_instance_initialized(&view);
                 return;
             }
             Some(Answered {

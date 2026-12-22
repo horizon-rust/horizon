@@ -241,6 +241,7 @@ impl Game<'_> {
     fn screen_hooks_heard(&self) -> bool {
         (mod_api::__private::listened(mod_api::HookId::ScreenOpening)
             || mod_api::__private::listened(mod_api::HookId::ScreenClosing)
+            || mod_api::__private::listened(mod_api::HookId::ScreenInstance)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPre)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPost)
             || mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2))
@@ -495,6 +496,7 @@ impl Game<'_> {
                 .is_none_or(|a| a.answer != ScreenOpening::Cancel)
         {
             self.native_screen_closing(current);
+            self.screen_instance_removed(current);
         }
         outcome
     }
@@ -906,6 +908,64 @@ impl Game<'_> {
         self.run_screen_init_post(&observed.view());
     }
 
+    /// Announces one initialization dispatch of `screen` to
+    /// `screen_instance`: the open instance keeps its token across
+    /// resizes and menu swaps under the same screen id, a different
+    /// screen id first removes the instance it replaces (an overlay
+    /// over a screen, a change the closing path did not announce), and
+    /// a fresh open takes the next token, never a reused one. The
+    /// `playing` null screen is not an instance.
+    pub(super) fn screen_instance_initialized(&self, screen: &ScreenView<'_>) {
+        if screen.id == "playing" {
+            return;
+        }
+        let (token, removed) = {
+            let mut current = self.screen_state.screen_instance.borrow_mut();
+            match &mut *current {
+                Some((token, snapshot)) if snapshot.id == screen.id => {
+                    *snapshot = self.observe_view(*screen);
+                    (*token, None)
+                }
+                _ => {
+                    let removed = current.take();
+                    let mut token = self.screen_state.next_screen_instance.get().wrapping_add(1);
+                    if token == 0 {
+                        token = 1;
+                    }
+                    self.screen_state.next_screen_instance.set(token);
+                    *current = Some((token, self.observe_view(*screen)));
+                    (token, removed)
+                }
+            }
+        };
+        if let Some((old_token, old)) = removed {
+            self.native_screen_instance(
+                old_token,
+                &old.view(),
+                mod_api::ScreenInstancePhase::Removed,
+            );
+        }
+        self.native_screen_instance(token, screen, mod_api::ScreenInstancePhase::Initialized);
+    }
+
+    /// Announces the removal of the open instance `screen` closes, once,
+    /// with its opening token. A closing screen that is not the tracked
+    /// instance (it never initialized, or an overlay replaced it and its
+    /// removal already fired) fires nothing, so `Initialized` and
+    /// `Removed` stay balanced per token.
+    fn screen_instance_removed(&self, screen: &ScreenView<'_>) {
+        let removed = {
+            let mut current = self.screen_state.screen_instance.borrow_mut();
+            match &*current {
+                Some((_, snapshot)) if snapshot.id == screen.id => current.take(),
+                _ => None,
+            }
+        };
+        if let Some((token, _)) = removed {
+            self.native_screen_instance(token, screen, mod_api::ScreenInstancePhase::Removed);
+        }
+    }
+
     /// Fires `screen_init_pre`, then `screen_init_post` with the screen's
     /// built controls in registration order, applying any removals until
     /// the next re-init.
@@ -913,6 +973,7 @@ impl Game<'_> {
         self.screen_state.build.clear_drawn_widgets();
         self.native_screen_init_pre(screen);
         self.native_screen_init_post(screen);
+        self.screen_instance_initialized(screen);
         if !mod_api::__private::listened(mod_api::HookId::ScreenInitPostV2) {
             return;
         }

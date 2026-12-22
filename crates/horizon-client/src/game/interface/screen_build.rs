@@ -308,6 +308,14 @@ pub(super) struct ScreenState {
     /// Control ids removed by `screen_init_post` listeners for the current
     /// in-game screen initialization; cleared on every re-init.
     pub(super) removed_children: std::collections::HashSet<String>,
+    /// The open screen instance `screen_instance` last announced: its
+    /// opaque token and the snapshot it initialized with, so `Removed`
+    /// can fire once with the opening token. Interior mutability because
+    /// `screen_change` announces closing from `&self`.
+    pub(super) screen_instance: std::cell::RefCell<Option<(u64, ObservedScreen)>>,
+    /// The last `screen_instance` token issued; the next is one more,
+    /// skipping zero, so tokens are never reused within a session.
+    pub(super) next_screen_instance: std::cell::Cell<u64>,
 }
 
 /// One frame's `RenderInventoryMobEffects` answer and what it was taken for.

@@ -1,0 +1,3 @@
+horizon-client game::native_hooks::base::screen_open_tests::screen_instance_token_survives_resize_and_changes_on_reopen lib daily resources
+horizon-client game::native_hooks::base::screen_open_tests::screen_instance_covers_title_appear_and_hide lib daily resources
+horizon-client game::native_hooks::base::screen_open_tests::screen_instance_covers_overlay_over_a_screen lib daily resources

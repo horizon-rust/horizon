@@ -2096,3 +2096,192 @@ fn screen_widgets_route_clicks_to_their_owner() {
         assert_eq!(alpha_clicks.load(Ordering::Relaxed), 0);
     });
 }
+
+/// Records `screen_instance` as `init <id> <token>` / `removed <id> <token>`.
+struct InstanceProbe(Arc<Mutex<Vec<String>>>);
+#[mod_api::__subscriptions]
+impl Hooks for InstanceProbe {
+    fn screen_instance(
+        &self,
+        _host: &dyn ClientHost,
+        event: &mut mod_api::ScreenInstanceEvent<'_>,
+    ) {
+        let phase = match event.phase {
+            mod_api::ScreenInstancePhase::Initialized => "init",
+            _ => "removed",
+        };
+        self.0
+            .lock()
+            .unwrap()
+            .push(format!("{phase} {} {}", event.screen.id, event.token));
+    }
+}
+
+fn instance_log() -> (Arc<Mutex<Vec<String>>>, Arc<[ModEntry]>) {
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![ModEntry::new(
+        "instances",
+        Box::new(InstanceProbe(log.clone())),
+    )]
+    .into();
+    (log, mods)
+}
+
+fn parse_instance_log(lines: Vec<String>) -> Vec<(String, String, u64)> {
+    lines
+        .into_iter()
+        .map(|line| {
+            let mut fields = line.split_whitespace();
+            let phase = fields.next().unwrap().to_owned();
+            let id = fields.next().unwrap().to_owned();
+            let token = fields.next().unwrap().parse::<u64>().unwrap();
+            (phase, id, token)
+        })
+        .collect()
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_token_survives_resize_and_changes_on_reopen() {
+    let (log, mods) = instance_log();
+    with_game_of(mods, |game| {
+        game.set_screen(Screen::Inventory);
+        game.observe_change(observed("inventory", false));
+        let first = parse_instance_log(take(&log));
+        assert_eq!(first.len(), 1);
+        assert_eq!((first[0].0.as_str(), first[0].1.as_str()), ("init", "inventory"));
+        let a = first[0].2;
+
+        let mut resized = observed("inventory", false);
+        resized.as_mut().unwrap().rect = [0.0, 0.0, 800.0, 600.0];
+        game.observe_change(resized);
+        let after_resize = parse_instance_log(take(&log));
+        assert_eq!(after_resize.len(), 1);
+        assert_eq!(
+            (after_resize[0].0.as_str(), after_resize[0].1.as_str()),
+            ("init", "inventory")
+        );
+        assert_eq!(after_resize[0].2, a);
+
+        game.set_screen(Screen::Playing);
+        let removed = parse_instance_log(take(&log));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(
+            (removed[0].0.as_str(), removed[0].1.as_str()),
+            ("removed", "inventory")
+        );
+        assert_eq!(removed[0].2, a);
+
+        game.set_screen(Screen::Inventory);
+        game.observe_change(observed("inventory", false));
+        let reopened = parse_instance_log(take(&log));
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(
+            (reopened[0].0.as_str(), reopened[0].1.as_str()),
+            ("init", "inventory")
+        );
+        let b = reopened[0].2;
+        assert_ne!(b, a);
+
+        game.set_screen(Screen::Paused);
+        game.observe_change(observed("paused", false));
+        let replaced = parse_instance_log(take(&log));
+        assert_eq!(replaced.len(), 2);
+        assert_eq!(
+            (replaced[0].0.as_str(), replaced[0].1.as_str()),
+            ("removed", "inventory")
+        );
+        assert_eq!(replaced[0].2, b);
+        assert_eq!(
+            (replaced[1].0.as_str(), replaced[1].1.as_str()),
+            ("init", "paused")
+        );
+        let c = replaced[1].2;
+        assert_ne!(c, b);
+        assert_ne!(c, a);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_covers_title_appear_and_hide() {
+    let (log, mods) = instance_log();
+    with_game_of(mods, |game| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = None;
+        game.show_title(game.new_title(saves.clone()));
+        let shown = parse_instance_log(take(&log));
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].0.as_str(), shown[0].1.as_str()), ("init", "title"));
+        let a = shown[0].2;
+        game.observe_screen();
+        assert!(take(&log).is_empty());
+
+        game.hide_title();
+        let hidden = parse_instance_log(take(&log));
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(
+            (hidden[0].0.as_str(), hidden[0].1.as_str()),
+            ("removed", "title")
+        );
+        assert_eq!(hidden[0].2, a);
+        game.observe_screen();
+        assert!(take(&log).is_empty());
+
+        game.show_title(game.new_title(saves));
+        let reshown = parse_instance_log(take(&log));
+        assert_eq!(reshown.len(), 1);
+        assert_eq!(
+            (reshown[0].0.as_str(), reshown[0].1.as_str()),
+            ("init", "title")
+        );
+        assert_ne!(reshown[0].2, a);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_covers_overlay_over_a_screen() {
+    let (log, mods) = instance_log();
+    with_game_of(mods, |game| {
+        game.set_screen(Screen::Inventory);
+        game.observe_change(observed("inventory", false));
+        let base = parse_instance_log(take(&log));
+        assert_eq!(base.len(), 1);
+        assert_eq!((base[0].0.as_str(), base[0].1.as_str()), ("init", "inventory"));
+        let a = base[0].2;
+
+        game.open_sign_editor((0, 64, 0), true);
+        let opened = parse_instance_log(take(&log));
+        assert_eq!(opened.len(), 2);
+        assert_eq!(
+            (opened[0].0.as_str(), opened[0].1.as_str()),
+            ("removed", "inventory")
+        );
+        assert_eq!(opened[0].2, a);
+        assert_eq!(
+            (opened[1].0.as_str(), opened[1].1.as_str()),
+            ("init", "sign_editor")
+        );
+        let b = opened[1].2;
+        game.observe_screen();
+        assert!(take(&log).is_empty());
+
+        game.sign_edit = None;
+        game.observe_screen();
+        let closed = parse_instance_log(take(&log));
+        assert_eq!(closed.len(), 2);
+        assert_eq!(
+            (closed[0].0.as_str(), closed[0].1.as_str()),
+            ("removed", "sign_editor")
+        );
+        assert_eq!(closed[0].2, b);
+        assert_eq!(
+            (closed[1].0.as_str(), closed[1].1.as_str()),
+            ("init", "inventory")
+        );
+        let c = closed[1].2;
+        assert_ne!(c, a);
+        assert_ne!(c, b);
+    });
+}
