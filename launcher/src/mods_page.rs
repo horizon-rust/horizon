@@ -44,6 +44,8 @@ mod glass_mods;
 pub(super) enum Event {
     /// A search's answer, for the search it was (stale answers are dropped) at that offset.
     Found(u64, usize, Result<browser::SearchPage, String>),
+    /// The game's description arrived after that search went without it: the page is asked again.
+    Described(u64, usize),
     Progress(String, f32),
     Done(Result<String, String>, bool),
     ConfirmPack {
@@ -1013,6 +1015,7 @@ impl Launcher {
     ) -> bool {
         let mut changed = false;
         let mut next_page = None;
+        let mut described = None;
         let mut to_check = Vec::new();
         let mut loaded = Vec::new();
         let mut done = false;
@@ -1061,6 +1064,11 @@ impl Launcher {
                     }
                 }
                 Event::Found(..) => {}
+                Event::Described(search, offset) => {
+                    if search == m.search && !m.searching {
+                        described = Some(offset);
+                    }
+                }
                 Event::Progress(line, f) => {
                     if let Some(busy) = &mut m.busy {
                         busy.1 = line;
@@ -1190,7 +1198,7 @@ impl Launcher {
                 }
             }
         }
-        if let Some(offset) = next_page {
+        if let Some(offset) = next_page.or(described) {
             self.fetch_mods_page(offset);
         }
         self.mods_check(to_check);
@@ -1259,6 +1267,9 @@ impl Launcher {
             if let Some(i) = &instance {
                 query.for_instance(source, i);
             }
+            let undescribed = (source == SourceId::Horizon)
+                .then(horizon::wasm::undescribed)
+                .flatten();
             let result = browser::source(source)
                 .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
                 .and_then(|s| s.search_page(&query));
@@ -1273,10 +1284,17 @@ impl Launcher {
                 }
                 _ => Vec::new(),
             };
-            if tx.send(Event::Found(search, offset, result)).is_err()
-                || ids.is_empty()
-                || discovery.strong_count() == 0
-            {
+            let sent = tx.send(Event::Found(search, offset, result)).is_ok();
+            if let Some(version) = undescribed.filter(|_| sent) {
+                // Beside the page, which neither waits for it nor fails with it.
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    if horizon::wasm::describe(&version) {
+                        let _ = tx.send(Event::Described(search, offset));
+                    }
+                });
+            }
+            if !sent || ids.is_empty() || discovery.strong_count() == 0 {
                 return;
             }
             let browser = horizon::fit::Browser::new(
