@@ -3695,8 +3695,7 @@ impl Game<'_> {
                         // waited for before the placement.
                         let missing = self.spawn_area_missing(feet);
                         if !missing.is_empty() {
-                            self.spawn_wait
-                                .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
+                            self.wait_for_join_chunks(missing);
                             self.pending_spawns.push((
                                 conn,
                                 state,
@@ -3711,7 +3710,7 @@ impl Game<'_> {
                         feet
                     }
                     Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
+                        self.wait_for_join_chunks([chunk]);
                         self.pending_spawns.push((
                             conn,
                             state,
@@ -3740,13 +3739,10 @@ impl Game<'_> {
                 .filter(|g| super::Dim::from_name(g.dimension) == super::Dim::Overworld)
                 .map(|g| g.position);
             if let Some(feet) = saved
-                && !self.spawn_area_missing(feet).is_empty()
+                && let missing = self.spawn_area_missing(feet)
+                && !missing.is_empty()
             {
-                self.spawn_wait.extend(
-                    self.spawn_area_missing(feet)
-                        .into_iter()
-                        .map(|chunk| (super::Dim::Overworld, chunk)),
-                );
+                self.wait_for_join_chunks(missing);
                 self.pending_spawns.push((
                     conn,
                     None,
@@ -3760,6 +3756,20 @@ impl Game<'_> {
             }
         }
         self.finish_guest_joined(conn, entities);
+    }
+
+    /// Keeps the Overworld `chunks` a pending join waits for loading. The server's streamer leaves a resident
+    /// region's ground alone, so a wait on any of it has `tick_world_regions` bring the regions home.
+    fn wait_for_join_chunks(&mut self, chunks: impl IntoIterator<Item = (i32, i32)>) {
+        for chunk in chunks {
+            let dim = super::Dim::Overworld;
+            self.regions.join_waits |= self
+                .regions
+                .resident
+                .get(&dim)
+                .is_some_and(|set| !set.shared.server_owns(chunk));
+            self.spawn_wait.push((dim, chunk));
+        }
     }
 
     /// A new player's feet and facing at the world spawn: false when the
@@ -3894,7 +3904,7 @@ impl Game<'_> {
                 None => match self.server_player_spawn(spawn, &mut state) {
                     Ok(feet) => feet,
                     Err(chunk) => {
-                        self.spawn_wait.push((super::Dim::Overworld, chunk));
+                        self.wait_for_join_chunks([chunk]);
                         self.pending_spawns
                             .push((conn, state, entities, spawn, renamed, None, false));
                         continue;
@@ -3903,8 +3913,7 @@ impl Game<'_> {
             };
             let missing = self.spawn_area_missing(feet);
             if !missing.is_empty() {
-                self.spawn_wait
-                    .extend(missing.into_iter().map(|chunk| (super::Dim::Overworld, chunk)));
+                self.wait_for_join_chunks(missing);
                 self.pending_spawns
                     .push((conn, state, entities, spawn, renamed, Some(feet), returning));
                 continue;

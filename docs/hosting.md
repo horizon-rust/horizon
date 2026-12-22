@@ -1333,6 +1333,10 @@ tick before they do. A region lights the chunks at the edge of its ground with e
 it doesn't own, and lights them again once that ground arrives. If the neighbouring ground stays another region's,
 the edge keeps that approximate light: a known limitation, by design.
 
+**Joins.** A player is placed once the ground round their place is loaded. When that wait reaches ground a region loaded
+itself, which the server thread's streamer may not hold, the level's regions come home, and it splits again once every
+waiting join is placed.
+
 **Level data.**
 
 - **The scoreboard, teams, custom boss bars and command storage** are the global tick's. A region changes its own

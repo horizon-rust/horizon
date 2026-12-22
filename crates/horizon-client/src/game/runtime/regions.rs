@@ -421,6 +421,9 @@ pub(super) struct RegionState {
     /// A player came to or left this region game during its tick (a hand-off): the server's thread is told its
     /// connections.
     pub(super) conns_dirty: bool,
+    /// A join waits, or waited, on ground a resident region owns: the level stays whole until no join is pending
+    /// ([`Game::wait_for_join_chunks`]).
+    pub(super) join_waits: bool,
     /// The tick a command run again first ran in, while it is.
     pub(super) deferred_since: Option<u64>,
     /// Who typed the command this game now runs for another region (game/administration/commands/
@@ -1961,6 +1964,18 @@ impl Game<'_> {
         }
         let dim = self.dim;
         let entered = std::time::Instant::now();
+        // Only a region's own streamer loads its ground, so a join waiting there would wait for ever: the level's
+        // regions come home, and it splits again once the waiting joins are placed.
+        if dim == super::Dim::Overworld && self.regions.join_waits {
+            if !self.pending_spawns.is_empty() {
+                if self.level_has_residents(dim) {
+                    self.regions.prof.landed_because("a join");
+                }
+                self.land_level_residents();
+                return Ok(());
+            }
+            self.regions.join_waits = false;
+        }
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.regions.prof.note_resident();
             // What the server's own tick left in ground a resident region owns goes to that region, and the chunks
