@@ -84,6 +84,9 @@ impl Notes {
     }
 }
 
+/// The most images one text shows, so a description can't hold up the shared image queue.
+const MAX_IMAGES: usize = 32;
+
 fn parse(source: &str) -> Vec<Block> {
     let mut blocks = Vec::new();
     let (mut text, mut spans) = (String::new(), Vec::new());
@@ -94,6 +97,10 @@ fn parse(source: &str) -> Vec<Block> {
     let mut code: Option<String> = None;
     let mut table: Option<Vec<Row>> = None;
     let mut image: Option<(String, String)> = None;
+    // Images inside the open image's alt text.
+    let mut nested = 0;
+    // An HTML block arrives a line at a time, and a tag or a comment can span lines.
+    let mut html_block: Option<String> = None;
     let flush = |blocks: &mut Vec<Block>,
                  text: &mut String,
                  spans: &mut Vec<_>,
@@ -222,8 +229,13 @@ fn parse(source: &str) -> Vec<Block> {
                 blocks.push(Block::Code(code.take().unwrap_or_default()))
             }
             Event::Start(Tag::Image { dest_url, .. }) => {
-                image = Some((dest_url.into_string(), String::new()));
+                if image.is_some() {
+                    nested += 1;
+                } else {
+                    image = Some((dest_url.into_string(), String::new()));
+                }
             }
+            Event::End(TagEnd::Image) if nested > 0 => nested -= 1,
             Event::End(TagEnd::Image) => {
                 if let Some((url, alt)) = image.take() {
                     let url = url.trim().to_owned();
@@ -239,7 +251,7 @@ fn parse(source: &str) -> Vec<Block> {
                             &mut spans,
                             &mut open,
                             &mut item,
-                            None,
+                            heading,
                         );
                         blocks.push(Block::Image { url, alt });
                     }
@@ -291,9 +303,19 @@ fn parse(source: &str) -> Vec<Block> {
                     text.push('\n');
                 }
             }
-            Event::Html(html) | Event::InlineHtml(html)
+            Event::Start(Tag::HtmlBlock) => html_block = Some(String::new()),
+            Event::Html(html) if html_block.is_some() => {
+                if let Some(buffer) = &mut html_block {
+                    buffer.push_str(&html);
+                }
+            }
+            event @ (Event::End(TagEnd::HtmlBlock) | Event::InlineHtml(_))
                 if table.is_none() && image.is_none() && code.is_none() =>
             {
+                let html = match event {
+                    Event::InlineHtml(html) => html.into_string(),
+                    _ => html_block.take().unwrap_or_default(),
+                };
                 let imgs = extract_html_images(&html);
                 if !imgs.is_empty() {
                     flush(
@@ -302,7 +324,7 @@ fn parse(source: &str) -> Vec<Block> {
                         &mut spans,
                         &mut open,
                         &mut item,
-                        None,
+                        heading,
                     );
                     for (url, alt) in imgs {
                         blocks.push(Block::Image { url, alt });
@@ -364,6 +386,11 @@ fn parse(source: &str) -> Vec<Block> {
         &mut item,
         None,
     );
+    let mut images = 0;
+    blocks.retain(|block| {
+        images += usize::from(matches!(block, Block::Image { .. }));
+        !matches!(block, Block::Image { .. }) || images <= MAX_IMAGES
+    });
     blocks
 }
 
@@ -812,6 +839,42 @@ mod tests {
                 "code <img src=\"https://cdn.modrinth.com/code.png\">",
             ]
         );
+    }
+
+    /// An image inside another's alt text is part of that text, not an image of its own.
+    #[test]
+    fn a_nested_image_stays_in_the_outer_alt_text() {
+        let md = "![outer ![inner](https://cdn.modrinth.com/i.png) tail](https://cdn.modrinth.com/o.png)";
+        assert_eq!(
+            shown(&parse(md)),
+            ["image https://cdn.modrinth.com/o.png | outer inner tail"]
+        );
+    }
+
+    /// Both halves of a heading split by an image are headings.
+    #[test]
+    fn an_image_in_a_heading_keeps_both_halves_headings() {
+        for image in ["![S](x.png)", "<img src=x.png alt=S>"] {
+            assert_eq!(
+                shown(&parse(&format!("# Before {image} after"))),
+                ["heading 1 Before ", "image x.png | S", "heading 1  after"]
+            );
+        }
+    }
+
+    /// A comment or a tag spanning lines of an HTML block is read whole.
+    #[test]
+    fn html_comments_and_tags_can_span_lines() {
+        let md =
+            "<!--\n<img src=hidden.png>\n-->\n\n<p>\n<img\n src=\"a.png\"\n alt=\"A\">\n</p>\n";
+        assert_eq!(shown(&parse(md)), ["image a.png | A"]);
+    }
+
+    /// Images past the limit are left out, so they are never asked for.
+    #[test]
+    fn images_are_limited() {
+        let md = "![a](a.png)\n\n".repeat(MAX_IMAGES + 1);
+        assert_eq!(parse(&md).len(), MAX_IMAGES);
     }
 
     /// An image inside a table cell keeps its alt text in the cell instead of breaking the table.
