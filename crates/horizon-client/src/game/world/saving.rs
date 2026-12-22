@@ -1,7 +1,7 @@
 //! The save screen freezes simulation, but keeps pumping window events while
 //! snapshots are prepared in small batches and the region workers drain.
 use super::{ClientQuit, Game, loading_frame};
-use horizon_client::{Result, hud::HudBatch, text::Text};
+use horizon_client::{Result, fast_hash::FxHashSet, hud::HudBatch, text::Text};
 use mod_api::{ClosingSaveOperation, ClosingSaveStage};
 use std::{
     collections::{HashSet, VecDeque},
@@ -20,6 +20,19 @@ pub(super) struct ClosingSave {
     stage: Stage,
     disconnect_reason: Option<Text>,
 }
+/// Snapshots of the `owed` columns are saved as not lit. The level's own chunks are left as
+/// they are.
+fn unlit(
+    chunks: &mut [std::sync::Arc<horizon_client::chunk::Chunk>],
+    owed: &FxHashSet<(i32, i32)>,
+) {
+    for chunk in chunks {
+        if chunk.lit && owed.contains(&(chunk.x, chunk.z)) {
+            std::sync::Arc::make_mut(chunk).lit = false;
+        }
+    }
+}
+
 impl ClosingSave {
     pub(super) fn disconnecting(&self) -> bool {
         self.disconnect_reason.is_some()
@@ -360,14 +373,15 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// Light a draining save couldn't work out is saved as not correct (no `isLightOn`), so
-    /// loading lights the chunk again. The level's own chunk is left as it is.
-    fn mark_owed_light(&self, chunks: &mut [std::sync::Arc<horizon_client::chunk::Chunk>]) {
-        for chunk in chunks {
-            if chunk.lit && self.streaming.owes_light(&self.world, (chunk.x, chunk.z)) {
-                std::sync::Arc::make_mut(chunk).lit = false;
-            }
+    /// The columns whose light is behind their blocks (`Streaming::owed_light`), marked to be
+    /// saved: a draining save writes them without `isLightOn`, so loading lights them again.
+    /// Nothing is lit here: blocks reach the disk without waiting for light.
+    fn mark_owed_light(&mut self) -> FxHashSet<(i32, i32)> {
+        let owed = self.streaming.owed_light(&self.world);
+        for &key in &owed {
+            self.world.mark_dirty(key);
         }
+        owed
     }
 
     /// `true` means the window can exit. The session lock stays in Game until
@@ -416,6 +430,7 @@ impl Game<'_> {
                                 if self.streaming.submit_protos(protos) {
                                     self.sync_dirty_tick_chunks();
                                     self.restore_failed_chunks();
+                                    self.mark_owed_light();
                                     save.stage = Stage::Chunks(
                                         self.world.modified.iter().copied().collect(),
                                     );
@@ -428,11 +443,12 @@ impl Game<'_> {
                 }
                 Stage::Chunks(keys) => {
                     let poi_claims = self.poi_claim_snapshot();
+                    let owed = self.streaming.owed_light(&self.world);
                     let started = Instant::now();
                     for _ in 0..SNAPSHOTS_PER_FRAME {
                         let Some(&key) = keys.front() else { break };
                         let mut chunks = self.with_entities(self.world.chunks.get(&key));
-                        self.mark_owed_light(&mut chunks);
+                        unlit(&mut chunks, &owed);
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
@@ -814,6 +830,11 @@ impl Game<'_> {
         }
         self.sync_dirty_tick_chunks();
         self.restore_failed_chunks();
+        let owed = if drain {
+            self.mark_owed_light()
+        } else {
+            FxHashSet::default()
+        };
         let keys: Vec<_> = self.world.modified.iter().copied().collect();
         let census = self.collect_chunk_provenance(keys.iter().copied());
         // The level's attachments stay with the server's game (`World::lend` leaves them).
@@ -824,9 +845,7 @@ impl Game<'_> {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         let mut chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
-        if drain {
-            self.mark_owed_light(&mut chunks);
-        }
+        unlit(&mut chunks, &owed);
         self.native_full_chunk_snapshots(&chunks);
         let poi_claims = self.poi_claim_snapshot();
         if !self.region_write_allowed() {
