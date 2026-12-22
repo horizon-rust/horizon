@@ -1406,6 +1406,28 @@ impl Game<'_> {
             .chat
             .remove_keyed(&self.gui.atlas, owner, tag, focused)
     }
+    /// `ChatComponent.clearMessages`, as a mod asks for it.
+    pub(super) fn clear_chat(&mut self, clear_sent: bool) {
+        if clear_sent {
+            self.ui.chat.clear_with_history();
+        } else {
+            self.ui.chat.clear();
+        }
+    }
+    /// The game's own clear of the chat: a `client_chat_clear` listener may
+    /// keep it.
+    pub(super) fn clear_chat_unless_kept(&mut self, clear_sent: bool) {
+        let mut cancel = false;
+        if mod_api::__private::listened(mod_api::HookId::ClientChatClear) {
+            self.native_client_chat_clear(mod_api::__private::ClientChatClearCall {
+                clear_sent,
+                cancel: &mut cancel,
+            });
+        }
+        if !cancel {
+            self.clear_chat(clear_sent);
+        }
+    }
     /// A player's chat line on the window's own chat: a guest's message on
     /// the server's own chat (`HostEvent::Chat`). `ChatListener`
     /// checks `canReceivePlayerMessages` for these, so Commands Only and
@@ -2516,7 +2538,7 @@ impl Game<'_> {
         let clock = self.level_clock_name(self.dim);
         self.world.day_time = self.switch_clock(&clock);
         self.sync_hub_clocks();
-        self.ui.chat.clear();
+        self.clear_chat_unless_kept(false);
         self.build_registries();
         self.load_scoreboard();
         // `ServerClockManager.init`: one instance per registered world clock,
