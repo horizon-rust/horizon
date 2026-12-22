@@ -103,6 +103,18 @@ pub enum DatapackValue {
     RichText(Box<Text>),
 }
 
+impl DatapackValue {
+    /// The compact component JSON of a [`DatapackValue::RichText`], for the
+    /// vanilla codec parity probe.
+    #[doc(hidden)]
+    pub fn rich_text_json(&self) -> Option<String> {
+        match self {
+            Self::RichText(text) => text_json::to_json_value(text).map(|json| json.to_string()),
+            _ => None,
+        }
+    }
+}
+
 /// One field of a registry's entry record.
 #[derive(Clone, Debug, PartialEq)]
 // exhaustive: a field is its name, kind and default; a mod builds it directly
@@ -305,8 +317,13 @@ impl DatapackFieldKind {
                     && object_json_len(values) <= *max_len as usize
             }
             (Self::RichText { max_len }, DatapackValue::RichText(text)) => {
-                text.validate_depth().is_ok()
-                    && text_json::compact_json_len(text) <= *max_len as usize
+                // Held to the rules a decoded file is: its compact JSON must
+                // decode as a component.
+                text.validate().is_ok()
+                    && text_json::to_json_value(text).is_some_and(|json| {
+                        text_json::from_json_value(&json).is_some()
+                            && json.to_string().len() <= *max_len as usize
+                    })
             }
             _ => false,
         }
@@ -1319,7 +1336,7 @@ mod tests {
             }
         );
         assert_eq!(name.style.bold, Some(true));
-        assert_eq!(name.style.color.as_deref(), Some("#ff5500"));
+        assert_eq!(name.style.color.as_deref(), Some("#FF5500"));
         assert_eq!(
             name.style.click,
             Some(TextClick::CopyToClipboard("fire".into()))
@@ -1360,6 +1377,50 @@ mod tests {
                 )
             )]))
         );
+    }
+
+    #[test]
+    fn rich_text_values_round_trip_and_directly_built_ones_are_checked() {
+        use crate::text::{TextProfile, TextProfileProperty, TextStyle};
+        let kind = DatapackFieldKind::RichText { max_len: 4096 };
+        let value = |text: Text| DatapackValue::RichText(Box::new(text));
+        let decl = DatapackRegistryDeclaration {
+            mod_id: "example".into(),
+            key: "example:spell".into(),
+            fields: vec![DatapackField::required("name", kind.clone())],
+            sync: DatapackRegistrySync::ServerOnly,
+        };
+        // A property map with more values than the record list holds.
+        let json = format!(
+            r#"{{"name":{{"player":{{"name":"a","properties":{{"k":[{}]}}}}}}}}"#,
+            vec![r#""v""#; 17].join(",")
+        );
+        let entry = decl.decode_entry(&json).expect("property map decodes");
+        assert!(kind.accepts(entry.get("name").expect("name")));
+
+        let styled = Text::literal("x").with_style(TextStyle {
+            color: Some("chartreuse".into()),
+            ..TextStyle::default()
+        });
+        assert!(!kind.accepts(&value(styled)));
+        let signed = Text {
+            content: crate::text::TextContent::Object(crate::text::TextObject::Player {
+                profile: TextProfile {
+                    name: Some("a".into()),
+                    properties: vec![TextProfileProperty {
+                        name: "n".into(),
+                        value: "v".into(),
+                        signature: Some("s".repeat(1025)),
+                        metadata: horizon_core::nbt::Tag::Compound(Default::default()),
+                    }],
+                    ..TextProfile::default()
+                },
+                hat: true,
+                fallback: None,
+            }),
+            ..Text::literal("")
+        };
+        assert!(!kind.accepts(&value(signed)));
     }
 
     #[test]

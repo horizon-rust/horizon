@@ -8,6 +8,7 @@ use super::{
 };
 use horizon_core::{identifier::Identifier, json_nbt, nbt::Tag, text::parse_java_uuid};
 use serde_json::{Map, Number, Value};
+use std::cell::OnceCell;
 
 /// Content kinds in the order vanilla's `ComponentSerialization.CODEC` tries them without `type`.
 const KINDS: [&str; 7] = [
@@ -42,7 +43,9 @@ const NAMED_COLORS: [&str; 16] = [
 /// Decodes one JSON value as a vanilla text component, returning `None` when the JSON is not a
 /// valid component or exceeds [`MAX_TEXT_DEPTH`].
 pub(crate) fn from_json_value(value: &Value) -> Option<Text> {
-    decode_component(value, 1)
+    // `validate` holds the payload limits (profile properties, NBT depth) every
+    // `Text` must meet to cross the mod boundary.
+    decode_component(value, 1).filter(|text| text.validate().is_ok())
 }
 
 /// Encodes a [`Text`] component tree to its compact vanilla JSON representation.
@@ -80,12 +83,30 @@ fn decode_component(value: &Value, depth: usize) -> Option<Text> {
     }
 }
 
+/// An object's `separator`, decoded at most once however many content kinds read
+/// it: decoding it again per kind is exponential in the nesting depth.
+type Separator = OnceCell<Option<Option<Box<Text>>>>;
+
+fn decode_separator(
+    fields: &Map<String, Value>,
+    depth: usize,
+    cache: &Separator,
+) -> Option<Option<Box<Text>>> {
+    cache
+        .get_or_init(|| match present(fields, "separator") {
+            Some(sep) => decode_component(sep, depth + 1).map(|text| Some(Box::new(text))),
+            None => Some(None),
+        })
+        .clone()
+}
+
 fn decode_object(fields: &Map<String, Value>, depth: usize) -> Option<Text> {
+    let separator = Separator::new();
     let content = match fields.get("type") {
         None | Some(Value::Null) => KINDS
             .iter()
-            .find_map(|kind| decode_content(kind, fields, depth))?,
-        Some(Value::String(kind)) => decode_content(kind, fields, depth)?,
+            .find_map(|kind| decode_content(kind, fields, depth, &separator))?,
+        Some(Value::String(kind)) => decode_content(kind, fields, depth, &separator)?,
         Some(_) => return None,
     };
     let style = decode_style(fields, depth)?;
@@ -105,7 +126,12 @@ fn decode_object(fields: &Map<String, Value>, depth: usize) -> Option<Text> {
     })
 }
 
-fn decode_content(kind: &str, fields: &Map<String, Value>, depth: usize) -> Option<TextContent> {
+fn decode_content(
+    kind: &str,
+    fields: &Map<String, Value>,
+    depth: usize,
+    separator: &Separator,
+) -> Option<TextContent> {
     let string = |key: &str| fields.get(key).and_then(Value::as_str);
     match kind {
         "text" => Some(TextContent::Literal(string("text")?.to_owned())),
@@ -146,10 +172,7 @@ fn decode_content(kind: &str, fields: &Map<String, Value>, depth: usize) -> Opti
         }
         "selector" => {
             let pattern = string("selector")?.to_owned();
-            let separator = match present(fields, "separator") {
-                Some(sep) => Some(Box::new(decode_component(sep, depth + 1)?)),
-                None => None,
-            };
+            let separator = decode_separator(fields, depth, separator)?;
             Some(TextContent::Selector { pattern, separator })
         }
         "nbt" => {
@@ -161,14 +184,12 @@ fn decode_content(kind: &str, fields: &Map<String, Value>, depth: usize) -> Opti
                     .into_iter()
                     .find_map(|kind| decode_nbt_source(kind, fields))?,
             };
-            let interpret = match present(fields, "interpret") {
-                Some(v) => v.as_bool()?,
-                None => false,
-            };
-            let separator = match present(fields, "separator") {
-                Some(sep) => Some(Box::new(decode_component(sep, depth + 1)?)),
-                None => None,
-            };
+            // `NbtContents` drops an invalid `interpret` or separator, while
+            // `SelectorContents` refuses the latter.
+            let interpret = present(fields, "interpret")
+                .and_then(Value::as_bool)
+                .unwrap_or(false);
+            let separator = decode_separator(fields, depth, separator).flatten();
             Some(TextContent::Nbt {
                 path,
                 interpret,
@@ -318,11 +339,7 @@ fn decode_profile(value: &Value) -> Option<TextProfile> {
 fn decode_style(fields: &Map<String, Value>, depth: usize) -> Option<TextStyle> {
     let mut style = TextStyle::default();
     if let Some(v) = present(fields, "color") {
-        let color = v.as_str()?;
-        if !is_valid_color(color) {
-            return None;
-        }
-        style.color = Some(color.to_owned());
+        style.color = Some(decode_color(v.as_str()?)?);
     }
     if let Some(v) = present(fields, "shadow_color") {
         style.shadow_color = Some(decode_shadow_color(v)?);
@@ -346,9 +363,7 @@ fn decode_style(fields: &Map<String, Value>, depth: usize) -> Option<TextStyle> 
         style.insertion = Some(v.as_str()?.to_owned());
     }
     if let Some(v) = present(fields, "font") {
-        let font = v.as_str()?;
-        Identifier::parse(font).ok()?;
-        style.font = Some(font.to_owned());
+        style.font = Some(Identifier::parse(v.as_str()?).ok()?.to_string());
     }
     if let Some(v) = present(fields, "click_event") {
         style.click = Some(decode_click(v.as_object()?)?);
@@ -359,12 +374,16 @@ fn decode_style(fields: &Map<String, Value>, depth: usize) -> Option<TextStyle> 
     Some(style)
 }
 
-fn is_valid_color(color: &str) -> bool {
+/// `TextColor.parseColor` and `serialize`: a name, or `Integer.parseInt(rest, 16)`
+/// kept in 0..=0xFFFFFF and written back as six upper-case digits.
+fn decode_color(color: &str) -> Option<String> {
     if NAMED_COLORS.contains(&color) {
-        return true;
+        return Some(color.to_owned());
     }
-    let bytes = color.as_bytes();
-    bytes.len() == 7 && bytes[0] == b'#' && bytes[1..].iter().all(u8::is_ascii_hexdigit)
+    let rgb = i64::from_str_radix(color.strip_prefix('#')?, 16).ok()?;
+    (0..=0xFF_FFFF)
+        .contains(&rgb)
+        .then(|| format!("#{rgb:06X}"))
 }
 
 fn decode_shadow_color(value: &Value) -> Option<u32> {
@@ -379,8 +398,9 @@ fn decode_shadow_color(value: &Value) -> Option<u32> {
         return None;
     }
     let channel = |v: &Value| -> Option<u32> {
-        let f = v.as_f64().filter(|f| f.is_finite() && (0.0..=1.0).contains(f))?;
-        Some((f * 255.0).round() as u32)
+        // `ARGB.as8BitChannel` floors the float channel times 255.
+        let f = v.as_f64()? as f32;
+        (f.is_finite() && (0.0..=1.0).contains(&f)).then_some((f * 255.0).floor() as u32)
     };
     let r = channel(&array[0])?;
     let g = channel(&array[1])?;
@@ -497,15 +517,12 @@ fn decode_uuid(value: &Value) -> Option<[u64; 2]> {
     }
 }
 
-fn format_uuid([hi, lo]: [u64; 2]) -> String {
-    format!(
-        "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
-        (hi >> 32) as u32,
-        (hi >> 16) as u16,
-        hi as u16,
-        (lo >> 48) as u16,
-        lo & 0xffff_ffff_ffff
-    )
+/// `UUIDUtil.CODEC`: four signed ints, most significant first.
+fn encode_uuid([hi, lo]: [u64; 2]) -> Value {
+    [(hi >> 32) as i32, hi as i32, (lo >> 32) as i32, lo as i32]
+        .into_iter()
+        .map(Value::from)
+        .collect()
 }
 
 fn encode_component(text: &Text, depth: usize) -> Option<Value> {
@@ -588,7 +605,6 @@ fn encode_component(text: &Text, depth: usize) -> Option<Value> {
                 hat,
                 fallback,
             } => {
-                map.insert("object".into(), Value::String("player".into()));
                 map.insert("player".into(), encode_profile(profile)?);
                 if !hat {
                     map.insert("hat".into(), Value::Bool(false));
@@ -602,7 +618,6 @@ fn encode_component(text: &Text, depth: usize) -> Option<Value> {
                 sprite,
                 fallback,
             } => {
-                map.insert("object".into(), Value::String("atlas".into()));
                 if atlas != "minecraft:blocks" {
                     map.insert("atlas".into(), Value::String(atlas.clone()));
                 }
@@ -632,22 +647,33 @@ fn encode_component(text: &Text, depth: usize) -> Option<Value> {
 }
 
 fn encode_profile(profile: &TextProfile) -> Option<Value> {
-    let no_meta = matches!(&profile.metadata, Tag::Compound(c) if c.is_empty());
-    if let Some(name) = &profile.name
-        && profile.id.is_none()
-        && profile.properties.is_empty()
-        && no_meta
-    {
-        return Some(Value::String(name.clone()));
-    }
     let mut map = Map::new();
     if let Some(name) = &profile.name {
         map.insert("name".into(), Value::String(name.clone()));
     }
     if let Some(id) = profile.id {
-        map.insert("id".into(), Value::String(format_uuid(id)));
+        map.insert("id".into(), encode_uuid(id));
     }
     if !profile.properties.is_empty() {
+        // Records hold at most 16 bounded properties; a larger unsigned
+        // property map only round-trips in its map form.
+        let use_map = profile.properties.iter().all(|p| p.signature.is_none())
+            && (profile.properties.len() > 16
+                || profile.properties.iter().any(|p| {
+                    p.name.encode_utf16().count() > 64 || p.value.encode_utf16().count() > 32767
+                }));
+        if use_map {
+            let mut by_name = Map::new();
+            for p in &profile.properties {
+                by_name
+                    .entry(p.name.clone())
+                    .or_insert_with(|| Value::Array(Vec::new()))
+                    .as_array_mut()?
+                    .push(Value::String(p.value.clone()));
+            }
+            map.insert("properties".into(), Value::Object(by_name));
+            return Some(Value::Object(map));
+        }
         let mut props = Vec::with_capacity(profile.properties.len());
         for p in &profile.properties {
             let mut obj = Map::new();
@@ -752,7 +778,7 @@ fn encode_style(style: &TextStyle, map: &mut Map<String, Value>, depth: usize) -
             TextHover::Entity { kind, id, name } => {
                 ev.insert("action".into(), Value::String("show_entity".into()));
                 ev.insert("id".into(), Value::String(kind.clone()));
-                ev.insert("uuid".into(), Value::String(format_uuid(*id)));
+                ev.insert("uuid".into(), encode_uuid(*id));
                 if let Some(n) = name {
                     ev.insert("name".into(), encode_component(n, depth + 1)?);
                 }
