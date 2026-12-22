@@ -46,11 +46,14 @@ static DISCONNECTING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Waits, up to `limit`, until every connection told to disconnect has written
 /// its disconnect to its socket (or closed): a server's stop must not end before
-/// the message is on its way.
-pub fn wait_for_disconnects(limit: Duration) {
+/// the message is on its way. Returns whether none is left.
+pub fn wait_for_disconnects(limit: Duration) -> bool {
     let (count, closed) = &DISCONNECTING;
     let count = count.lock().unwrap_or_else(PoisonError::into_inner);
-    drop(closed.wait_timeout_while(count, limit, |count| *count > 0));
+    let (count, _) = closed
+        .wait_timeout_while(count, limit, |count| *count > 0)
+        .unwrap_or_else(PoisonError::into_inner);
+    *count == 0
 }
 
 /// The play state's side of a connection (conn.rs's `PlayConn`).
@@ -147,6 +150,12 @@ pub(super) struct Outbox {
     /// The reader is this process: if it stopped reading, that would be a bug of its own.
     capped: bool,
     worker: Arc<Worker>,
+}
+/// An outbox no thread ever took is gone with its disconnect unsent.
+impl Drop for Outbox {
+    fn drop(&mut self) {
+        self.disconnect_sent();
+    }
 }
 impl Outbox {
     #[cfg(any(test, feature = "test-payload-probe"))]
