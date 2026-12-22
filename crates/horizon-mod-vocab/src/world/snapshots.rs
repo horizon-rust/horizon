@@ -39,8 +39,16 @@ pub struct PlacementContext {
     pub hit: [f64; 3],
     /// Whether the click originated inside the block's shape.
     pub inside: bool,
-    /// Whether the placement comes from a player or a directional placer.
+    /// Whether the placement comes from a player or a directional placer. Change it with
+    /// [`Self::set_source`], so that the three fields below follow.
     pub source: PlacementSource,
+    /// The yaw of [`Self::source`] in degrees; for a directional placer, that of its direction
+    /// (`DirectionalPlaceContext.getRotation`). The game reads `source` only.
+    pub yaw: f32,
+    /// The pitch of [`Self::source`] in degrees; 0 for a directional placer.
+    pub pitch: f32,
+    /// Whether [`Self::source`] is a player with secondary use active.
+    pub sneaking: bool,
     /// The resolved item in the placing hand; `None` for an empty hand.
     pub item: Option<ItemKey>,
     /// Whether the clicked block itself is replaced.
@@ -62,6 +70,9 @@ impl PlacementContext {
                 pitch: 0.0,
                 sneaking: false,
             },
+            yaw: 0.0,
+            pitch: 0.0,
+            sneaking: false,
             item,
             replace_clicked: false,
         }
@@ -75,20 +86,38 @@ impl PlacementContext {
         face: Direction,
         item: Option<ItemKey>,
     ) -> Self {
-        Self {
-            pos,
-            hit_pos: pos,
-            face,
+        let mut context = Self {
             hit: [
                 f64::from(pos.x) + 0.5,
                 f64::from(pos.y),
                 f64::from(pos.z) + 0.5,
             ],
-            inside: false,
-            source: PlacementSource::Directional { direction },
-            item,
-            replace_clicked: false,
-        }
+            ..Self::new(pos, face, item)
+        };
+        context.set_source(PlacementSource::Directional { direction });
+        context
+    }
+
+    /// Makes `source` the placer, with its view angles and secondary use.
+    pub fn set_source(&mut self, source: PlacementSource) {
+        self.source = source;
+        (self.yaw, self.pitch, self.sneaking) = match source {
+            PlacementSource::Player {
+                yaw,
+                pitch,
+                sneaking,
+            } => (yaw, pitch, sneaking),
+            PlacementSource::Directional { direction } => {
+                let yaw = match direction {
+                    Direction::South => 0.0,
+                    Direction::West => 90.0,
+                    Direction::North => 180.0,
+                    Direction::East => 270.0,
+                    Direction::Up | Direction::Down => -90.0,
+                };
+                (yaw, 0.0, false)
+            }
+        };
     }
 }
 

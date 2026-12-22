@@ -32,6 +32,9 @@ impl Hooks for Literals {
                 extract_faces: [false; 6],
             },
         );
+        r.block_part(press, Parts26);
+        let cup = r.item_key("old:cup");
+        r.item_part(cup, Parts26);
         assert!(r.is_block_capability_registered(&ITEMS, &press));
         assert!(r.is_block_capability_registered(&ENERGY, &press));
     }
@@ -94,4 +97,61 @@ fn providers_that_return_their_handler_answer_a_lookup() {
     assert_eq!(size(9, None), Some(27), "the game answers first");
     assert_eq!(size(3, Some(Direction::Up)), Some(5));
     assert_eq!(size(3, None), None);
+}
+
+/// Attached to a block and an item: part methods with the hosts they had, and the flat fields of a placement.
+struct Parts26;
+#[mod_api::horizon_part]
+impl BlockPart for Parts26 {
+    fn neighbor_changed(
+        &self,
+        level: &mut dyn crate::LevelTicksHost,
+        event: &mut crate::NeighborChangedEvent,
+    ) {
+        let pos = [event.pos.x, event.pos.y, event.pos.z];
+        if level.has_neighbor_signal(pos) {
+            level.schedule_block_tick(pos, event.state.block(), 2);
+        }
+    }
+    fn state_for_placement(
+        &self,
+        _: &dyn crate::LevelHost,
+        event: &mut crate::StateForPlacementEvent,
+    ) -> Option<Option<crate::BlockState>> {
+        let (yaw, pitch) = (event.context.yaw, event.context.pitch);
+        (event.context.sneaking && yaw + pitch > 0.0).then_some(None)
+    }
+}
+#[mod_api::horizon_part]
+impl crate::ItemPart for Parts26 {
+    fn use_animation(&self, _: &dyn crate::ClientHost, event: &mut crate::UseAnimationEvent<'_>) {
+        *event.animation = crate::UseAnimation::Drink;
+    }
+}
+
+/// The game sets a placement's source; the flat fields repeat it, a dispenser's as
+/// `DirectionalPlaceContext.getRotation` gives them.
+#[test]
+fn a_placements_flat_fields_follow_its_source() {
+    use crate::{BlockPos, PlacementContext, PlacementSource};
+    let pos = BlockPos::new(0, 0, 0);
+    let mut context = PlacementContext::new(pos, Direction::Up, None);
+    context.set_source(PlacementSource::Player {
+        yaw: 90.0,
+        pitch: -30.0,
+        sneaking: true,
+    });
+    let flat = |c: &PlacementContext| (c.yaw, c.pitch, c.sneaking);
+    assert_eq!(flat(&context), (90.0, -30.0, true));
+    for (direction, yaw) in [
+        (Direction::South, 0.0),
+        (Direction::West, 90.0),
+        (Direction::North, 180.0),
+        (Direction::East, 270.0),
+        (Direction::Up, -90.0),
+        (Direction::Down, -90.0),
+    ] {
+        let placed = PlacementContext::directional(pos, direction, Direction::Up, None);
+        assert_eq!(flat(&placed), (yaw, 0.0, false));
+    }
 }
