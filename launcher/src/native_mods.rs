@@ -4749,7 +4749,7 @@ mod tests {
             }],
             &[],
             build,
-            false,
+            &BackUp::Ask,
             &|_| {},
         ) else {
             panic!("a world saved with the mod must stop the build");
@@ -4943,7 +4943,7 @@ mod tests {
             ],
             &[],
             "nightly-2026-11-20 (9a8b7c6)",
-            false,
+            &BackUp::Ask,
             &|_| {},
         );
         let Err(Failed::Worlds(stake)) = stopped else {
@@ -6866,7 +6866,7 @@ mod tests {
         let instance = instances::selected();
         let base = "v0.0.0-captured-base";
         let waiting = Waiting {
-            snapshot: Snapshot::of(&instance, None, base.into(), false, true),
+            snapshot: Snapshot::of(&instance, None, base.into(), BackUp::Ask, true),
             needs: base.into(),
             started: true,
         };
