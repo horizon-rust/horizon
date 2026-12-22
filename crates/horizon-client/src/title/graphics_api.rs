@@ -143,7 +143,7 @@ impl Title {
             x,
             y,
             w: 150.0,
-            label: label.into(),
+            label,
             label_key: None,
             enabled: true,
             id,
