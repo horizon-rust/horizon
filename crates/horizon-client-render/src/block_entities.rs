@@ -1226,10 +1226,15 @@ impl BlockEntities {
     }
     /// Wakes the hoppers a block entity at `pos` can reach: the one below reads
     /// it, and one beside may be fed by it (a feeder reads the receiver's
-    /// `tickedGameTime`, so the receiver must keep ticking).
+    /// `tickedGameTime`, so the receiver must keep ticking). Positions wrap: a
+    /// server's menu with no block is kept at `i32::MIN`, which has no neighbour.
     fn wake_neighbours(&mut self, pos: &Pos) {
         for (dx, dy, dz) in [(0, -1, 0), (1, 0, 0), (-1, 0, 0), (0, 0, 1), (0, 0, -1)] {
-            self.wake(&(pos.0 + dx, pos.1 + dy, pos.2 + dz));
+            self.wake(&(
+                pos.0.wrapping_add(dx),
+                pos.1.wrapping_add(dy),
+                pos.2.wrapping_add(dz),
+            ));
         }
     }
     fn replace_taken(&mut self, pos: Pos) {
@@ -2267,6 +2272,19 @@ mod tests {
         assert!(b.is_asleep(&kept));
         b.retain(|_, _| true);
         assert!(!b.is_asleep(&kept));
+    }
+
+    /// `remote/menus.rs` keeps the menu of a server that no clicked block holds at this position.
+    #[test]
+    fn a_block_entity_at_the_edge_of_the_positions_wakes_no_one() {
+        let (none, asleep) = ((i32::MIN, 0, 0), (1, 64, 1));
+        let mut b = level();
+        b.insert(asleep, hopper());
+        b.sleep(asleep);
+        b.insert(none, hopper());
+        assert!(b.get(&none).is_some());
+        b.remove(&none);
+        assert!(b.get(&none).is_none() && b.is_asleep(&asleep));
     }
 
     fn near(b: &BlockEntities, x: f64, z: f64, radius: f64) -> Vec<Pos> {
