@@ -1,5 +1,8 @@
 //! Load-owned type bindings for the game's default providers.
 use super::*;
+#[cfg(test)]
+#[path = "default_capabilities/old_source_tests.rs"]
+mod old_source_tests;
 
 impl PartRegistrar {
     fn resolve_mod_block(&mut self, block: &crate::BlockKey) -> Option<String> {
