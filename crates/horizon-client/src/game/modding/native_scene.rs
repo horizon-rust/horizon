@@ -158,6 +158,142 @@ fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
     })
 }
 
+struct SceneWorldKeyBlock {
+    pos: [i32; 3],
+    state: horizon_world::registry::BlockStateId,
+    light: Option<[u8; 2]>,
+    entity: Option<mod_api::SceneBlockEntity>,
+}
+
+struct PreparedSceneWorld {
+    key: Vec<SceneWorldKeyBlock>,
+    world: World,
+    lights: std::collections::HashMap<(i32, i32, i32), u8>,
+    pot_sherds: std::collections::HashMap<(i32, i32, i32), [Option<String>; 4]>,
+}
+
+#[derive(Default)]
+pub(super) struct SceneWorldCache {
+    prepared: Option<std::rc::Rc<PreparedSceneWorld>>,
+}
+
+impl SceneWorldCache {
+    pub(super) fn clear(&mut self) {
+        self.prepared = None;
+    }
+
+    fn get_or_build(
+        &mut self,
+        air: horizon_world::registry::BlockStateId,
+        facts: &horizon_client::blocks::BlockFacts,
+        blocks: &SceneBlocks<'_, '_>,
+    ) -> std::rc::Rc<PreparedSceneWorld> {
+        let matches = self
+            .prepared
+            .as_ref()
+            .is_some_and(|prepared| prepared.matches(blocks));
+        if !matches {
+            self.prepared = Some(std::rc::Rc::new(PreparedSceneWorld::build(
+                air, facts, blocks,
+            )));
+        }
+        self.prepared
+            .as_ref()
+            .expect("scene world cache was just prepared")
+            .clone()
+    }
+}
+
+impl PreparedSceneWorld {
+    fn entity_key(entity: Option<&mod_api::SceneBlockEntity>) -> Option<mod_api::SceneBlockEntity> {
+        entity.and_then(|entity| {
+            (entity.id.namespace() == "minecraft").then(|| (*entity).clone())
+        })
+    }
+
+    fn matches(&self, blocks: &SceneBlocks<'_, '_>) -> bool {
+        self.key.len() == blocks.cells.len()
+            && self.key.iter().zip(blocks.cells).all(|(cached, block)| {
+                let entity = block
+                    .entity
+                    .filter(|entity| entity.id.namespace() == "minecraft");
+                cached.pos == block.pos
+                    && cached.state == block.state
+                    && cached.light == block.light
+                    && cached.entity.as_ref() == entity
+            })
+    }
+
+    fn build(
+        air: horizon_world::registry::BlockStateId,
+        facts: &horizon_client::blocks::BlockFacts,
+        blocks: &SceneBlocks<'_, '_>,
+    ) -> Self {
+        let mut world = World::new(air, 0);
+        let mut section_lights =
+            std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
+        let mut lights = std::collections::HashMap::new();
+        let mut pot_sherds = std::collections::HashMap::new();
+        let mut key = Vec::with_capacity(blocks.cells.len());
+        for (block, _, _) in blocks.iter() {
+            key.push(SceneWorldKeyBlock {
+                pos: block.pos,
+                state: block.state,
+                light: block.light,
+                entity: Self::entity_key(block.entity),
+            });
+            let at = (block.pos[0] >> 4, block.pos[2] >> 4);
+            if world.chunks.get(&at).is_none() {
+                world.chunks.insert(
+                    at,
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(at.0, at.1)),
+                );
+            }
+            let _ = world.set_stored(block.pos[0], block.pos[1], block.pos[2], block.state);
+            let scene_light = block
+                .light
+                .map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15));
+            lights.insert((block.pos[0], block.pos[1], block.pos[2]), scene_light);
+            if let Some(chunk) = world.chunks.get(&at)
+                && let Some(section) = chunk.section_index(block.pos[1])
+            {
+                let lights = section_lights.entry((at, section)).or_insert_with(|| {
+                    Box::new(std::array::from_fn(|i| chunk.sections[section].light.get(i)))
+                });
+                lights[horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2])] =
+                    scene_light;
+            }
+            if let Some(seed) = block.entity
+                && seed.id.namespace() == "minecraft"
+            {
+                let name = &*facts.get(block.state).name;
+                let pos = (block.pos[0], block.pos[1], block.pos[2]);
+                let entity = scene_vanilla_block_entity(seed, block.pos, name)
+                    .or_else(|| BlockEntity::for_block(name));
+                if name == "minecraft:decorated_pot" {
+                    pot_sherds.insert(pos, scene_pot_sherds(seed));
+                }
+                if let Some(entity) = entity {
+                    world.block_entities.insert(pos, entity);
+                }
+            }
+        }
+        for ((at, section), lights) in section_lights {
+            let _ = world.chunks.mutate_chunk(at, |chunk| {
+                let chunk = std::sync::Arc::make_mut(chunk);
+                std::sync::Arc::make_mut(&mut chunk.sections[section]).light =
+                    horizon_client::chunk::Light::from_slice(&lights);
+            });
+        }
+        Self {
+            key,
+            world,
+            lights,
+            pot_sherds,
+        }
+    }
+}
+
 /// A scene-local block entity renderer context. The renderer reads only this world and these
 /// callbacks, so a GUI scene never reaches into the client's live block entities or animation maps.
 fn scene_block_entity_context<'a>(
@@ -597,64 +733,30 @@ impl Game<'_> {
         let mut quads = Vec::new();
         let (tick, partial, kept) = animation.unwrap_or((0, 0.0, &[]));
         let mut kept = kept.iter().peekable();
-        let mut scene_world = World::new(self.res.facts().air, 0);
-        let mut scene_lights = std::collections::HashMap::new();
-        let mut section_lights =
-            std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
-        let mut pot_sherds = std::collections::HashMap::new();
-        // Only the built-in renderers read this world: most scenes skip building it.
+        // Only the built-in renderers read this world: most scenes skip building it. The
+        // cache owns the decoded data so repeated draws of an unchanged scene do not rebuild it.
         let vanilla = blocks.iter().any(|(block, _, _)| {
             block
                 .entity
                 .is_some_and(|entity| entity.id.namespace() == "minecraft")
         });
-        for (block, _, _) in blocks.iter().filter(|_| vanilla) {
-            let at = (block.pos[0] >> 4, block.pos[2] >> 4);
-            if scene_world.chunks.get(&at).is_none() {
-                scene_world.chunks.insert(
-                    at,
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(at.0, at.1)),
-                );
-            }
-            let _ = scene_world.set_stored(block.pos[0], block.pos[1], block.pos[2], block.state);
-            let scene_light = block
-                .light
-                .map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15));
-            scene_lights.insert((block.pos[0], block.pos[1], block.pos[2]), scene_light);
-            if let Some(chunk) = scene_world.chunks.get(&at)
-                && let Some(section) = chunk.section_index(block.pos[1])
-            {
-                let lights = section_lights.entry((at, section)).or_insert_with(|| {
-                    Box::new(std::array::from_fn(|i| chunk.sections[section].light.get(i)))
-                });
-                lights[horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2])] =
-                    scene_light;
-            }
-            if let Some(seed) = block.entity {
-                let name = &*self.res.facts().get(block.state).name;
-                if seed.id.namespace() == "minecraft" {
-                    let pos = (block.pos[0], block.pos[1], block.pos[2]);
-                    let entity = scene_vanilla_block_entity(seed, block.pos, name)
-                        .or_else(|| BlockEntity::for_block(name));
-                    if name == "minecraft:decorated_pot" {
-                        pot_sherds.insert(pos, scene_pot_sherds(seed));
-                    }
-                    if let Some(entity) = entity {
-                        scene_world.block_entities.insert(pos, entity);
-                    }
-                }
-            }
-        }
-        for ((at, section), lights) in section_lights {
-            let _ = scene_world.chunks.mutate_chunk(at, |chunk| {
-                let chunk = std::sync::Arc::make_mut(chunk);
-                std::sync::Arc::make_mut(&mut chunk.sections[section]).light =
-                    horizon_client::chunk::Light::from_slice(&lights);
-            });
-        }
+        let prepared = if vanilla {
+            Some(
+                self.scene_world_cache
+                    .borrow_mut()
+                    .get_or_build(self.res.facts().air, self.res.facts(), blocks),
+            )
+        } else {
+            None
+        };
+        let scene_world = prepared.as_ref().map(|prepared| &prepared.world);
         let anim = |pos: [i32; 3], kind: horizon_client::block_entity_render::AnimKind| {
+            let prepared = prepared
+                .as_ref()
+                .expect("vanilla scene world is required for block entities");
             let sherds = if kind == horizon_client::block_entity_render::AnimKind::DecoratedPot {
-                pot_sherds
+                prepared
+                    .pot_sherds
                     .get(&(pos[0], pos[1], pos[2]))
                     .cloned()
                     .unwrap_or_default()
@@ -667,13 +769,20 @@ impl Game<'_> {
             }
         };
         let lid = |_| 0.0;
-        let sign = |pos: [i32; 3]| match scene_world.block_entities.get(&(pos[0], pos[1], pos[2])) {
+        let sign = |pos: [i32; 3]| match scene_world
+            .expect("vanilla scene world is required for signs")
+            .block_entities
+            .get(&(pos[0], pos[1], pos[2]))
+        {
             Some(BlockEntity::Sign(sign)) => Some(sign),
             _ => None,
         };
         let banner = |pos: [i32; 3], visit: &mut dyn FnMut(&str, u32)| {
+            let Some(world) = scene_world else {
+                return;
+            };
             let Some(BlockEntity::Banner(banner)) =
-                scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
+                world.block_entities.get(&(pos[0], pos[1], pos[2]))
             else {
                 return;
             };
@@ -683,8 +792,11 @@ impl Game<'_> {
             }
         };
         let skull = |pos: [i32; 3]| {
+            let Some(world) = scene_world else {
+                return None;
+            };
             let Some(BlockEntity::Skull(skull)) =
-                scene_world.block_entities.get(&(pos[0], pos[1], pos[2]))
+                world.block_entities.get(&(pos[0], pos[1], pos[2]))
             else {
                 return None;
             };
@@ -784,7 +896,7 @@ impl Game<'_> {
                     });
                     let vanilla_scene = scene_block_entity_context(
                         self,
-                        &scene_world,
+                        scene_world.expect("vanilla scene world is required for block entities"),
                         DVec3::new(
                             f64::from(local_camera.x),
                             f64::from(local_camera.y),
@@ -800,7 +912,10 @@ impl Game<'_> {
                         &glyph,
                     );
                     let mut vertices = Vec::new();
-                    let packed = scene_lights
+                    let packed = prepared
+                        .as_ref()
+                        .expect("vanilla scene world is required for block entities")
+                        .lights
                         .get(&(block.pos[0], block.pos[1], block.pos[2]))
                         .copied()
                         .unwrap_or(0xFF);
