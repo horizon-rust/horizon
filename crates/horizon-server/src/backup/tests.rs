@@ -200,6 +200,8 @@ fn back_up_and_restore() {
     let name = file_name(t, None).unwrap();
     create(&dir, &config, &name).unwrap();
     assert_eq!(list(&dir).len(), 1);
+    let mut archive = ZipArchive::new(File::open(dir.join(DIR).join(&name)).unwrap()).unwrap();
+    assert!(archive.by_name("world/session.lock").is_err());
     // The world changes, then the backup comes back.
     std::fs::write(world.join("level.dat"), b"after").unwrap();
     let moved = restore(&dir, &config, &find(&dir, &name[..10]).unwrap())
@@ -210,7 +212,9 @@ fn back_up_and_restore() {
         std::fs::read(world.join("region/r.0.0.mca")).unwrap().len(),
         10_000
     );
-    assert!(!world.join("session.lock").exists());
+    assert!(world.join("session.lock").exists());
+    assert!(!SessionLock::is_locked(&world));
+    assert!(!moved.join("session.lock").exists());
     assert_eq!(std::fs::read(moved.join("level.dat")).unwrap(), b"after");
     // Only automatic backups are pruned.
     for i in 0..3 {
@@ -584,7 +588,8 @@ fn back_up_and_restore_native_world_and_switch_formats() {
         .is_none()
     );
     assert!(world_storage::is_native(&world));
-    assert!(!world.join("session.lock").exists());
+    assert!(world.join("session.lock").exists());
+    assert!(!SessionLock::is_locked(&world));
     assert!(!dir.join(".horizon/restore").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }
@@ -839,7 +844,7 @@ fn restore_keeps_session_lock_across_both_replacement_phases_and_rolls_back() {
     .unwrap()
     .unwrap();
     assert!(saw_before && saw_after);
-    assert!(!world.join("session.lock").exists());
+    assert!(world.join("session.lock").exists());
     assert!(!SessionLock::is_locked(&world));
     assert_eq!(
         std::fs::read(world.join(world_storage::NATIVE_LEVEL)).unwrap(),
@@ -851,6 +856,14 @@ fn restore_keeps_session_lock_across_both_replacement_phases_and_rolls_back() {
     );
     // After restore completes, the world can be opened cleanly again.
     drop(SessionLock::acquire(&world).unwrap());
+
+    // Keep the exact same `session.lock` inode in place across restore/rollback on Unix
+    // so concurrent openers can never lock an unlinked vs. recreated lock file.
+    #[cfg(unix)]
+    let lock_inode_before = {
+        use std::os::unix::fs::MetadataExt;
+        std::fs::metadata(world.join("session.lock")).unwrap().ino()
+    };
 
     // If installing a restored entry fails mid-swap, all displaced entries roll back cleanly
     // under the lock without losing the current world.
@@ -876,7 +889,14 @@ fn restore_keeps_session_lock_across_both_replacement_phases_and_rolls_back() {
         std::fs::read(world.join(world_storage::NATIVE_LEVEL)).unwrap(),
         b"current-kept"
     );
+    assert!(world.join("session.lock").exists());
     assert!(!SessionLock::is_locked(&world));
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let lock_inode_after = std::fs::metadata(world.join("session.lock")).unwrap().ino();
+        assert_eq!(lock_inode_after, lock_inode_before);
+    }
     assert!(!dir.join(".horizon/restore").exists());
     std::fs::remove_dir_all(&dir).unwrap();
 }

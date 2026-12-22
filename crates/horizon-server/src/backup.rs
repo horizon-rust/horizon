@@ -346,17 +346,11 @@ fn zip_entry_is_regular_file(entry: &zip::read::ZipFile<'_, File>) -> bool {
     }
 }
 
-fn lock_existing_world_tracked(world: &Path) -> Result<(SessionLock, bool), String> {
-    match SessionLock::acquire_existing(world).map_err(|e| e.to_string())? {
-        Some(lock) => Ok((lock, false)),
-        None => SessionLock::acquire(world)
-            .map(|lock| (lock, true))
-            .map_err(|e| e.to_string()),
-    }
-}
-
 fn lock_existing_world(world: &Path) -> Result<SessionLock, String> {
-    lock_existing_world_tracked(world).map(|(lock, _)| lock)
+    match SessionLock::acquire_existing(world).map_err(|e| e.to_string())? {
+        Some(lock) => Ok(lock),
+        None => SessionLock::acquire(world).map_err(|e| e.to_string()),
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -366,10 +360,8 @@ enum RestorePhase {
 }
 
 struct RestoreLock {
-    current: PathBuf,
-    session: SessionLock,
+    _session: SessionLock,
     created_world: bool,
-    created_lock: bool,
 }
 
 impl RestoreLock {
@@ -389,12 +381,10 @@ impl RestoreLock {
             }
             Err(e) => return Err(e.to_string()),
         };
-        match lock_existing_world_tracked(current) {
-            Ok((session, created_lock)) => Ok(Self {
-                current: current.to_path_buf(),
-                session,
+        match lock_existing_world(current) {
+            Ok(session) => Ok(Self {
+                _session: session,
                 created_world,
-                created_lock,
             }),
             Err(e) => {
                 if created_world {
@@ -402,16 +392,6 @@ impl RestoreLock {
                 }
                 Err(e)
             }
-        }
-    }
-
-    fn finish(self, restored_ok: bool) {
-        if restored_ok || self.created_lock {
-            let _ = std::fs::remove_file(self.current.join("session.lock"));
-        }
-        drop(self.session);
-        if !restored_ok && self.created_world {
-            let _ = std::fs::remove_dir(&self.current);
         }
     }
 }
@@ -637,10 +617,16 @@ fn restore_at_with_hook(
 ) -> Result<Option<PathBuf>, String> {
     let world = &config.world.name;
     let current = dir.join(world);
-    // Keep `current/session.lock` exclusively held across unpacking and both replacement phases on
-    // every platform (including Windows, where renaming a directory containing an open handle is
-    // forbidden, whereas renaming sibling entries inside the locked directory stays exclusive).
-    let lock = RestoreLock::acquire(&current)?;
+    // Keep `current/session.lock` exclusively held across both replacement phases on every
+    // platform (including Windows, where sibling entry renames inside the locked directory remain
+    // allowed) and never unlink `session.lock` on release so POSIX openers cannot race across
+    // unlinked vs. recreated lock inodes. If `current` does not exist yet, validate and unpack
+    // first so an invalid backup does not create an empty world directory.
+    let mut lock = if current.exists() {
+        Some(RestoreLock::acquire(&current)?)
+    } else {
+        None
+    };
     let zip_path = dir.join(DIR).join(name);
     let scratch = dir.join(".horizon/restore");
     let _ = std::fs::remove_dir_all(&scratch);
@@ -656,24 +642,24 @@ fn restore_at_with_hook(
     })();
     if let Err(e) = unpacked {
         let _ = std::fs::remove_dir_all(&scratch);
-        lock.finish(false);
         return Err(e);
     }
+    let lock = match lock.take() {
+        Some(lock) => lock,
+        None => match RestoreLock::acquire(&current) {
+            Ok(lock) => lock,
+            Err(e) => {
+                let _ = std::fs::remove_dir_all(&scratch);
+                return Err(e);
+            }
+        },
+    };
     let aside = dir.join(DIR).join(format!("replaced-{}", stamp(now)));
     let target = aside.join(world);
     let move_aside = (!lock.created_world).then_some((aside.as_path(), target.as_path()));
     let swapped = swap_world_entries(&current, &restored, move_aside, on_phase);
     let _ = std::fs::remove_dir_all(&scratch);
-    match swapped {
-        Ok(()) => {
-            lock.finish(true);
-            Ok(move_aside.map(|(_, target)| target.to_path_buf()))
-        }
-        Err(e) => {
-            lock.finish(false);
-            Err(e)
-        }
-    }
+    swapped.map(|()| move_aside.map(|(_, target)| target.to_path_buf()))
 }
 
 /// A dimension id (`minecraft:the_nether`, or `the_nether` for `minecraft:`) as the id and its folder in the
