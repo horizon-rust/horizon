@@ -1,5 +1,5 @@
 //! `blocks = true` (#25548): a `[[before_world]]` pass and a post pass read the blocks around the
-//! camera through `block_at`, as the renderer binds them (bindings 84 and 85), from a grid the
+//! camera through `block_at`, as the renderer binds them (bindings 85 and 86), from a grid the
 //! game feeds (`BlockGrid::update`), and a pack whose files name none has no grid.
 use super::super::super::native_pack::NativePack;
 use super::material_tests::{built, device};
@@ -46,6 +46,7 @@ fn frame(
         &world.depth,
         &pack.frame.surface_view,
         &pack.frame.albedo_view,
+        &pack.frame.translucent_surface_view,
     );
     (pack.post).run(device, &mut encoder, targets, &view, [4, 4], None, None);
     let buffer = crate::gfx::copy_frame(device, &mut encoder, &world.screen, [4, 4]);
