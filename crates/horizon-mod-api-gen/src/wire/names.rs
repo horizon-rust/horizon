@@ -24,6 +24,13 @@ pub(super) fn fnv(text: &str) -> u64 {
     hash
 }
 
+impl Method {
+    /// Its name on the wire: its Rust one, but for a hook a published SDK had under another.
+    pub(super) fn wire_name(&self) -> &str {
+        self.wire.as_deref().unwrap_or(&self.name)
+    }
+}
+
 /// `ty` written by what crosses, never by the generator's numbering of types, which an added
 /// type shifts. A type that borrows is written out with its generated shape.
 fn canon(types: &Types<'_>, ty: &Ty, out: &mut String, seen: &mut Vec<usize>) {
@@ -153,6 +160,10 @@ pub(super) fn carried(types: &Types<'_>, m: &Method) -> String {
     }
     text.push_str("->");
     canon(types, &m.ret, &mut text, &mut seen);
+    if let Some(wire) = &m.wire {
+        // Its event goes by the published name as well.
+        text = text.replace(&crate::event_type(&m.name), &crate::event_type(wire));
+    }
     text
 }
 
@@ -219,8 +230,7 @@ fn checks_with<'a>(
         }
     }
     for checked in frame_accessor_of(m, dropped).into_iter().chain([m]) {
-        let level = level(checked);
-        write!(text, "{}:{level:?};", checked.name).unwrap();
+        write!(text, "{}:{:?};", checked.wire_name(), level(checked)).unwrap();
     }
     text
 }
@@ -268,7 +278,8 @@ fn narrower_signatures(
 /// The call's key in [`layouts`] and in its import name: `owner::name`, with `held-` before a
 /// method the mod calls on a handler another mod gave the game.
 pub(super) fn key(m: &Method, held: bool) -> String {
-    format!("{}{}::{}", if held { "held-" } else { "" }, m.owner, m.name)
+    let held = if held { "held-" } else { "" };
+    format!("{held}{}::{}", m.owner, m.wire_name())
 }
 
 /// The wasm import (module `horizon`) a guest calls `m` through.
@@ -286,7 +297,7 @@ pub(super) fn export_id(owner: &str, name: &str) -> u32 {
 pub(super) fn check_names(methods: &[Method]) -> Result<(), String> {
     let mut seen = std::collections::HashMap::new();
     for m in methods.iter().filter(|m| exports().contains(&m.owner)) {
-        let id = export_id(m.owner, &m.name);
+        let id = export_id(m.owner, m.wire_name());
         if let Some(other) = seen.insert(id, key(m, false))
             && other != key(m, false)
         {
@@ -473,7 +484,7 @@ pub(super) fn calls(
             }
             found.sort_by(|a, b| types.defs[*a].rust.cmp(&types.defs[*b].rust));
             let signature = checked_signature(types, m, methods, dropped);
-            let id = export_id(m.owner, &m.name);
+            let id = export_id(m.owner, m.wire_name());
             let signature = if export {
                 export_hash(signature, id)
             } else {
@@ -602,6 +613,7 @@ mod tests {
             owner,
             via: None,
             name: name.to_owned(),
+            wire: None,
             access: None,
             receiver: Some(false),
             params: vec![("value".to_owned(), param)],
@@ -644,7 +656,7 @@ mod tests {
             methods
                 .iter()
                 .filter(|m| exports().contains(&m.owner))
-                .map(|m| (key(m, false), export_id(m.owner, &m.name)))
+                .map(|m| (key(m, false), export_id(m.owner, m.wire_name())))
                 .collect()
         };
         let position = |methods: &[Method], name: &str| methods.iter().position(|m| m.name == name);
