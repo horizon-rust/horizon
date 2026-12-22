@@ -231,14 +231,23 @@ impl Game<'_> {
 
 impl Game<'_> {
     /// Save the level's chunk tickets: `/forceload`'s in vanilla's `chunk_tickets.dat`, the
-    /// mods' in Horizon's own `mod_chunk_tickets.dat`.
+    /// mods' in Horizon's own `mod_chunk_tickets.dat`. Either that fails to write is logged and
+    /// leaves its file as it was: the chunks are still saved.
     pub(super) fn save_chunk_tickets(&self) -> Result<()> {
         self.save
             .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets())?;
-        self.save
+        if let Err(error) = self
+            .save
             .save_mod_tickets(self.streaming.mod_tickets(), |slot| {
                 mod_api::TicketController::from_slot(slot).map(|c| c.id())
             })
+        {
+            log::error!(
+                "could not save the mod chunk tickets of {}: {error}",
+                self.dim.id()
+            );
+        }
+        Ok(())
     }
     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
         if quit {

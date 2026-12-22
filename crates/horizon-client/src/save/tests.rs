@@ -479,7 +479,10 @@ fn only_registered_controllers_can_open_a_dimension() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
     let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
-    assert!(!save.startup_mod_tickets(|_| true).0);
+    assert_eq!(
+        save.startup_mod_tickets(|_| true),
+        (false, Some(Vec::new()))
+    );
     let mut tickets = ModTickets::default();
     tickets.insert(ModTicket {
         controller: 0,
@@ -506,7 +509,7 @@ fn only_registered_controllers_can_open_a_dimension() {
         ]),
     )
     .unwrap();
-    assert_eq!(save.startup_mod_tickets(|_| true), (false, Vec::new()));
+    assert!(!save.startup_mod_tickets(|_| true).0);
 }
 
 #[test]
@@ -537,8 +540,8 @@ fn absent_controller_tickets_survive_reopen_and_save() {
         })
         .unwrap();
 
-    // Simulate idle-close and reopen with a fresh SaveDir that never calls
-    // keep_inactive_mod_tickets. Dropping the active ticket removes only the
+    // Simulate idle-close and reopen with a fresh SaveDir.
+    // Dropping the active ticket removes only the
     // registered controller's entry; saving twice must not duplicate or lose
     // the absent controller's record.
     let reopened = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
@@ -564,6 +567,147 @@ fn absent_controller_tickets_survive_reopen_and_save() {
         check.load_mod_tickets(|id| (id == "test:absent").then_some(1)),
         [absent]
     );
+}
+
+/// A mod ticket of controller slot `controller`, held by a block of its own.
+fn mod_ticket(controller: u32) -> super::ModTicket {
+    super::ModTicket {
+        controller,
+        owner: super::TicketOwner::Block([controller as i32, 64, 0]),
+        chunk: (4, 5),
+        natural_spawning: false,
+    }
+}
+fn mod_tickets(controllers: &[u32]) -> super::ModTickets {
+    let mut tickets = super::ModTickets::default();
+    for &controller in controllers {
+        tickets.insert(mod_ticket(controller));
+    }
+    tickets
+}
+const MOD_CONTROLLERS: [&str; 2] = ["test:first", "test:second"];
+fn mod_controller_id(slot: u32) -> Option<&'static str> {
+    MOD_CONTROLLERS.get(slot as usize).copied()
+}
+fn mod_controller_slot(id: &str) -> Option<u32> {
+    (0..)
+        .zip(MOD_CONTROLLERS)
+        .find_map(|(slot, known)| (known == id).then_some(slot))
+}
+
+#[test]
+fn mod_tickets_left_only_in_the_old_file_load_and_stay_released() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let save = open();
+    save.save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    // A crash between the two renames of a save.
+    let path = save.mod_tickets_path();
+    fs::rename(&path, path.with_extension("dat_old")).unwrap();
+
+    assert!(open().startup_mod_tickets(|id| id == "test:first").0);
+    let reopened = open();
+    assert_eq!(
+        reopened.load_mod_tickets(mod_controller_slot),
+        [mod_ticket(0)]
+    );
+    // The mod releases it: the old file must not bring it back.
+    reopened
+        .save_mod_tickets(&mod_tickets(&[]), mod_controller_id)
+        .unwrap();
+    assert!(open().load_mod_tickets(mod_controller_slot).is_empty());
+}
+
+#[test]
+fn mod_tickets_that_did_not_load_survive_a_save_once_they_read() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let first = open();
+    first
+        .save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    let path = first.mod_tickets_path();
+    let good = fs::read(&path).unwrap();
+    // A folder in the file's place doesn't read on any system.
+    fs::remove_file(&path).unwrap();
+    fs::create_dir(&path).unwrap();
+    let save = open();
+    assert_eq!(save.startup_mod_tickets(|_| true), (false, None));
+    assert!(save.load_mod_tickets(mod_controller_slot).is_empty());
+    fs::remove_dir(&path).unwrap();
+    fs::write(&path, good).unwrap();
+
+    save.save_mod_tickets(&mod_tickets(&[1]), mod_controller_id)
+        .unwrap();
+    let mut saved = open().load_mod_tickets(mod_controller_slot);
+    saved.sort();
+    assert_eq!(saved, [mod_ticket(0), mod_ticket(1)]);
+    // A ticket of this session still goes when it is released.
+    save.save_mod_tickets(&mod_tickets(&[]), mod_controller_id)
+        .unwrap();
+    assert_eq!(
+        open().load_mod_tickets(mod_controller_slot),
+        [mod_ticket(0)]
+    );
+}
+
+#[test]
+fn an_opening_level_takes_the_mod_tickets_the_startup_scan_read() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let first = open();
+    first
+        .save_mod_tickets(&mod_tickets(&[0, 1]), mod_controller_id)
+        .unwrap();
+    let only_first = |id: &str| (id == "test:first").then_some(0);
+    let (active, records) = open().startup_mod_tickets(|id| only_first(id).is_some());
+    assert!(active);
+    // The file stops reading before the level opens.
+    fs::write(first.mod_tickets_path(), b"not valid nbt").unwrap();
+    let opened = open();
+    assert_eq!(
+        opened.adopt_mod_tickets(&records.unwrap(), only_first),
+        [mod_ticket(0)]
+    );
+    opened
+        .save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    let mut saved = open().load_mod_tickets(mod_controller_slot);
+    saved.sort();
+    assert_eq!(saved, [mod_ticket(0), mod_ticket(1)]);
+}
+
+#[test]
+fn a_failed_mod_ticket_save_leaves_the_file_and_nothing_else() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let path = save.mod_tickets_path();
+    // A folder where the new file is staged makes the save fail.
+    let staged = path.with_extension("dat_new");
+    fs::create_dir_all(&staged).unwrap();
+    fs::write(&path, b"not valid nbt").unwrap();
+    for _ in 0..2 {
+        assert!(
+            save.save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+                .is_err()
+        );
+    }
+    assert_eq!(fs::read(&path).unwrap(), b"not valid nbt");
+    assert_eq!(fs::read_dir(path.parent().unwrap()).unwrap().count(), 2);
+
+    fs::remove_dir(&staged).unwrap();
+    save.save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    assert_eq!(
+        fs::read(path.with_extension("dat.corrupt")).unwrap(),
+        b"not valid nbt"
+    );
+    assert_eq!(save.load_mod_tickets(mod_controller_slot), [mod_ticket(0)]);
 }
 
 #[test]

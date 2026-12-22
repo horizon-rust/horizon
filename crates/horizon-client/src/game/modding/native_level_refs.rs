@@ -3860,7 +3860,13 @@ mod tests {
                     horizon_client::save::dimension_dir(world.path(), dim.id()),
                     dim.shape(),
                 );
-                save.save_chunk_tickets(&std::collections::HashSet::from([(1, 2)]), &[])
+                // A built-in level with portal tickets is skipped like any other.
+                let portal = horizon_client::ticket_levels::PortalTicket {
+                    chunk: (1, 2),
+                    level: 30,
+                    ticks_left: 300,
+                };
+                save.save_chunk_tickets(&std::collections::HashSet::from([(1, 2)]), &[portal])
                     .unwrap();
                 if dim == Dim::Nether {
                     let journal = horizon_world::world_storage::DIMENSION_CONVERT_JOURNALS[0];

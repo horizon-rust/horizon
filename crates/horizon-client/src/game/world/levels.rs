@@ -590,6 +590,9 @@ pub(super) struct Levels {
     /// The levels a mod asked to have saved (`level_request_save`), each once, saved at the start
     /// of the next server tick.
     requested_saves: Vec<Dim>,
+    /// The mod ticket records `open_saved_portal_levels` read for the level it is opening, which
+    /// takes them instead of reading the file again.
+    startup_mod_tickets: Option<(Dim, Vec<horizon_core::nbt::Tag>)>,
     /// The levels mods opened while the server runs, and the requests waiting to be applied.
     pub(super) runtime: super::runtime_levels::RuntimeTable,
 }
@@ -1014,6 +1017,9 @@ impl Game<'_> {
             generate.as_ref(),
             Some(&self.save),
             self.level.world_gen_settings.as_ref(),
+            (self.levels.startup_mod_tickets.as_ref())
+                .filter(|(level, _)| *level == dim)
+                .map(|(_, records)| records.as_slice()),
         )?;
         save.install_profession_snapshot(self.stations().professions.clone());
         self.share_emergency(&streaming);
@@ -1124,23 +1130,22 @@ impl Game<'_> {
                 horizon_client::save::dimension_dir(&self.world_root, dim.id()),
                 self.level_shapes.get(dim.id()),
             );
-            let portal = !save.load_portal_tickets().is_empty();
-            // Built-in levels with portal tickets were already required at startup.
-            if portal && !matches!(dim, Dim::Extra(_)) {
-                self.enter_level(dim)?;
-            } else {
-                let (active, inactive) =
-                    save.startup_mod_tickets(|id| mod_api::TicketController::from_id(id).is_some());
-                if !portal && !active && save.load_forced_chunks().is_empty() {
-                    continue;
-                }
-                // Opening can fail only before the swap. Leave this level on disk
-                // for a later retry without blocking healthy levels.
-                if let Err(error) = self.enter_level(dim) {
-                    log::error!("could not open {} for saved tickets: {error}", dim.id());
-                    continue;
-                }
-                self.save.keep_inactive_mod_tickets(inactive);
+            let (active, records) =
+                save.startup_mod_tickets(|id| mod_api::TicketController::from_id(id).is_some());
+            if !active
+                && save.load_portal_tickets().is_empty()
+                && save.load_forced_chunks().is_empty()
+            {
+                continue;
+            }
+            self.levels.startup_mod_tickets = records.map(|records| (dim, records));
+            let opened = self.enter_level(dim);
+            self.levels.startup_mod_tickets = None;
+            // Opening can fail only before the swap. Leave this level on disk
+            // for a later retry without blocking healthy levels.
+            if let Err(error) = opened {
+                log::error!("could not open {} for saved tickets: {error}", dim.id());
+                continue;
             }
             self.enter_level(back)?;
         }

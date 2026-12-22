@@ -3771,7 +3771,8 @@ pub struct SaveDir {
     /// Set by `Persistent` before the first load.
     pub tables: OnceLock<Arc<SaveTables>>,
     /// Absent mods' saved records kept on disk across opens and saves; they
-    /// never enter the level's active or validated set.
+    /// never enter the level's active or validated set. Unset until the saved
+    /// file has been read, so a failed read is not taken for no tickets.
     inactive_mod_tickets: OnceLock<Vec<Tag>>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
@@ -4181,22 +4182,53 @@ impl SaveDir {
         write_saved_data(&self.root, "chunk_tickets", data);
         Ok(())
     }
-    /// The chunk tickets of mods (`data/horizon/mod_chunk_tickets.dat`), kept
+    /// The saved records of the mods' chunk tickets (`data/horizon/mod_chunk_tickets.dat`), kept
     /// out of vanilla's `chunk_tickets.dat` because vanilla decodes its ticket
-    /// types through a registry. Each is saved under its controller's id;
-    /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
-    /// any other id (a mod that is gone, or a file from before controllers) is
-    /// excluded from the runtime with a warning, and one that doesn't read is skipped.
+    /// types through a registry. None were saved when there is no file; one that is there
+    /// but doesn't read is an error, with its path, and never an empty list.
+    fn read_mod_tickets(&self) -> std::result::Result<Vec<Tag>, (PathBuf, String)> {
+        let path = self.mod_tickets_path();
+        // A crash between the renames of `put_in_place` leaves the `_old` file alone.
+        for path in [path.clone(), path.with_extension("dat_old")] {
+            match try_read_dat(&path) {
+                Err(DatIssue::Missing) => {}
+                Err(DatIssue::Unreadable(why)) => return Err((path, why)),
+                Ok(root) => {
+                    return match root.get("data").and_then(|data| data.get("tickets")) {
+                        Some(Tag::List(tickets)) => Ok(tickets.clone()),
+                        _ => Err((path, "no ticket list".to_owned())),
+                    };
+                }
+            }
+        }
+        Ok(Vec::new())
+    }
+    /// The saved chunk tickets of mods, as [`Self::adopt_mod_tickets`] takes them from the file.
+    /// A file that doesn't read gives none, with an error in the log; the next save keeps it.
     pub fn load_mod_tickets(&self, slot_of: impl Fn(&str) -> Option<u32>) -> Vec<ModTicket> {
-        let Some(root) = read_dat(&self.mod_tickets_path()) else {
-            return Vec::new();
-        };
-        let Some(Tag::List(tickets)) = root.get("data").and_then(|data| data.get("tickets")) else {
-            return Vec::new();
-        };
-        let mut dropped = std::collections::BTreeSet::new();
+        match self.read_mod_tickets() {
+            Ok(records) => self.adopt_mod_tickets(&records, slot_of),
+            Err((path, why)) => {
+                log::error!(
+                    "{}: {why}; the saved mod chunk tickets of this level are not active",
+                    path.display()
+                );
+                Vec::new()
+            }
+        }
+    }
+    /// The tickets of the saved `records`. Each is saved under its controller's id;
+    /// `slot_of` gives the slot of an id a loaded mod registered. A ticket of
+    /// any other id (a mod that is gone) is excluded from the runtime with a warning and
+    /// kept in the file, and one that doesn't read is skipped.
+    pub fn adopt_mod_tickets(
+        &self,
+        records: &[Tag],
+        slot_of: impl Fn(&str) -> Option<u32>,
+    ) -> Vec<ModTicket> {
+        let mut absent = std::collections::BTreeSet::new();
         let mut inactive = Vec::new();
-        let loaded = tickets
+        let loaded = records
             .iter()
             .filter_map(|tag| {
                 let Some((controller, ticket)) = mod_ticket_from_nbt(tag) else {
@@ -4204,7 +4236,7 @@ impl SaveDir {
                     return None;
                 };
                 let Some(slot) = slot_of(&controller) else {
-                    dropped.insert(controller);
+                    absent.insert(controller);
                     inactive.push(tag.clone());
                     return None;
                 };
@@ -4215,41 +4247,38 @@ impl SaveDir {
             })
             .collect();
         self.inactive_mod_tickets.get_or_init(|| inactive);
-        for controller in dropped {
+        for controller in absent {
             log::warn!(
                 "Skipping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
             );
         }
         loaded
     }
-    /// Whether a registered controller requests this level, and the other
-    /// controllers' records to carry through if startup opens it automatically.
-    pub fn startup_mod_tickets(&self, has_controller: impl Fn(&str) -> bool) -> (bool, Vec<Tag>) {
-        let Some(root) = read_dat(&self.mod_tickets_path()) else {
-            return Default::default();
-        };
-        let Some(Tag::List(tickets)) = root.get("data").and_then(|data| data.get("tickets")) else {
-            return Default::default();
-        };
-        let mut active = false;
-        let mut inactive = Vec::new();
-        for tag in tickets {
-            if let Some((controller, _)) = mod_ticket_from_nbt(tag) {
-                if has_controller(&controller) {
-                    active = true;
-                } else {
-                    inactive.push(tag.clone());
-                }
+    /// Whether a registered controller requests this level, and the records read, for the
+    /// opening level to adopt. No records when the file didn't read: the opening reads it again.
+    pub fn startup_mod_tickets(
+        &self,
+        has_controller: impl Fn(&str) -> bool,
+    ) -> (bool, Option<Vec<Tag>>) {
+        match self.read_mod_tickets() {
+            Ok(records) => {
+                let active = records
+                    .iter()
+                    .filter_map(mod_ticket_from_nbt)
+                    .any(|(controller, _)| has_controller(&controller));
+                (active, Some(records))
+            }
+            Err((path, why)) => {
+                log::error!(
+                    "{}: {why}; its mod chunk tickets can't open their level",
+                    path.display()
+                );
+                (false, None)
             }
         }
-        (active, inactive)
-    }
-    /// Install the startup scan's inactive records once on the opened save.
-    pub fn keep_inactive_mod_tickets(&self, tickets: Vec<Tag>) {
-        self.inactive_mod_tickets.get_or_init(|| tickets);
     }
     /// Save the tickets of mods under their controllers' ids (`id_of` gives the id of a slot);
-    /// nothing while there are none and never were.
+    /// nothing while there are none and never were. A failed save leaves the saved file as it was.
     pub fn save_mod_tickets(
         &self,
         tickets: &ModTickets,
@@ -4260,68 +4289,45 @@ impl SaveDir {
             .to_save()
             .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
             .collect();
+        // Records this level never loaded (its read failed) are carried through once the file
+        // reads; a file that still doesn't is set aside below.
+        let mut unreadable = None;
+        if self.inactive_mod_tickets.get().is_none() {
+            match self.read_mod_tickets() {
+                Ok(mut records) => {
+                    records.retain(|record| !list.contains(record));
+                    self.inactive_mod_tickets.get_or_init(|| records);
+                }
+                Err(issue) => unreadable = Some(issue),
+            }
+        }
         if let Some(inactive) = self.inactive_mod_tickets.get() {
             list.extend_from_slice(inactive);
         }
-        if list.is_empty() && !path.exists() {
+        // An empty list replaces a lone `_old` file too, or its tickets would come back.
+        if list.is_empty() && !path.exists() && !path.with_extension("dat_old").exists() {
             return Ok(());
         }
-        if let Err(DatIssue::Unreadable(why)) = try_read_dat(&path) {
-            let mut reserved = None;
-            for n in 0u32.. {
-                let candidate = if n == 0 {
-                    path.with_extension("dat.corrupt")
-                } else {
-                    path.with_extension(format!("dat.corrupt.{n}"))
-                };
-                match fs::OpenOptions::new()
-                    .write(true)
-                    .create_new(true)
-                    .open(&candidate)
-                {
-                    Ok(out) => {
-                        reserved = Some((candidate, out));
-                        break;
-                    }
-                    Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-                    Err(e) => {
-                        return Err(std::io::Error::new(
-                            e.kind(),
-                            format!(
-                                "{}: {why}; could not create {}: {e}",
-                                path.display(),
-                                candidate.display()
-                            ),
-                        )
-                        .into());
-                    }
-                }
-            }
-            let Some((aside, mut out)) = reserved else {
-                return Err(std::io::Error::other(format!(
-                    "{}: {why}; could not reserve a recovery file",
-                    path.display()
-                ))
-                .into());
-            };
-            let mut src = fs::File::open(&path)?;
-            std::io::copy(&mut src, &mut out)?;
-            out.sync_all()?;
-            drop(out);
-            drop(src);
-            log::warn!(
-                "{}: {why}; the file is kept as {} before the tickets are saved",
-                path.display(),
-                aside.display()
-            );
-        }
-        write_dat(
+        // Staged first: tickets that can't be written leave the saved file in place.
+        let temporary = stage_dat(
             &path,
             Tag::compound([
                 ("data", Tag::compound([("tickets", Tag::List(list))])),
                 ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
             ]),
-        )
+            false,
+        )?;
+        let placed = match &unreadable {
+            Some((bad, why)) => set_aside(bad, why),
+            None => Ok(()),
+        }
+        .and_then(|()| put_in_place(&path, &temporary));
+        if placed.is_err() {
+            let _ = fs::remove_file(&temporary);
+        } else {
+            self.inactive_mod_tickets.get_or_init(Vec::new);
+        }
+        placed
     }
     fn mod_tickets_path(&self) -> PathBuf {
         self.root
@@ -6270,6 +6276,25 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
     // link at `path` itself, as vanilla's `Util.safeReplaceFile` does.
     horizon_core::no_follow::write(&temporary, &compressed, durable)?;
     Ok(temporary)
+}
+
+/// An unreadable `.dat` renamed to an unused `.dat.corrupt` name beside it. Nothing is copied,
+/// so its size doesn't matter and a failure leaves no partial file.
+fn set_aside(path: &Path, why: &str) -> Result<()> {
+    let aside = (0u32..)
+        .map(|n| match n {
+            0 => path.with_extension("dat.corrupt"),
+            _ => path.with_extension(format!("dat.corrupt.{n}")),
+        })
+        .find(|candidate| fs::symlink_metadata(candidate).is_err())
+        .ok_or("no unused name for an unreadable file")?;
+    fs::rename(path, &aside).map_err(|e| format!("{}: {why}; {e}", path.display()))?;
+    log::warn!(
+        "{}: {why}; the file is kept as {}",
+        path.display(),
+        aside.display()
+    );
+    Ok(())
 }
 
 /// The staged `temporary` renamed to `path`, the file it replaces kept as `_old`.
