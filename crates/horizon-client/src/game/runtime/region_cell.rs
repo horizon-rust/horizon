@@ -89,9 +89,6 @@ pub(super) struct CellState {
     game: Option<Box<Game<'static>>>,
     /// Its thread is in a tick, since then.
     ticking: Option<Instant>,
-    /// Its thread holds the game between two ticks to take in loaded chunks ([`Game::pump_region_chunks`]): a
-    /// moment only, so [`RegionCell::take`] waits for it instead of finding the region in a tick.
-    pumping: bool,
     /// The server's thread waits for the game: the region parks after its tick and starts no other until given it
     /// back.
     pub(super) wanted: bool,
@@ -182,13 +179,6 @@ impl RegionCell {
             }
             if st.retired || !st.thread {
                 return Ok(None);
-            }
-            if st.pumping {
-                st = self
-                    .wake
-                    .wait(st)
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                continue;
             }
             match wait {
                 None => return Ok(None),
@@ -421,7 +411,6 @@ impl RegionCell {
         let Some(mut w) = st.game.take_if(|w| w.streaming.has_results()) else {
             return st;
         };
-        st.pumping = true;
         st.ticking = Some(Instant::now());
         drop(st);
         block_states.sync(w.pack.assets.registry);
@@ -433,7 +422,6 @@ impl RegionCell {
         .unwrap_or_else(|_| Err("a region thread panicked".to_owned()));
         drop(scope);
         let mut st = self.lock();
-        st.pumping = false;
         st.ticking = None;
         if let Err(e) = result {
             st.failed = Some(e);
@@ -461,6 +449,7 @@ impl RegionCell {
         let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
         let mut block_states = BlockStateScope::enter();
         horizon_threads::release_if_asked();
+        let mut pumped = Instant::now();
         loop {
             let (mut w, work, due_at) = {
                 let mut st = self.lock();
@@ -475,8 +464,11 @@ impl RegionCell {
                             Some(at) if at > now => {
                                 let loading =
                                     st.game.as_ref().is_some_and(|w| w.streaming.busy());
+                                // A notification may wake the wait early: passes stay a period apart.
                                 let most = if loading {
                                     PUMP_PERIOD
+                                        .saturating_sub(pumped.elapsed())
+                                        .max(Duration::from_millis(1))
                                 } else {
                                     horizon_threads::RELEASE_POLL
                                 };
@@ -485,7 +477,8 @@ impl RegionCell {
                                     .wait_timeout(st, (at - now).min(most))
                                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                                     .0;
-                                if loading && Instant::now() < at {
+                                if loading && pumped.elapsed() >= PUMP_PERIOD && Instant::now() < at {
+                                    pumped = Instant::now();
                                     st = self.pump(st, &mut block_states);
                                 }
                             }
