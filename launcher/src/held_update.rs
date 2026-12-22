@@ -185,17 +185,13 @@ fn nothing_new(i: &Instance, mods: &Mods) -> bool {
     mods.fitting.is_empty() && mods.unfit.iter().all(|m| i.held.without.contains(&left(m)))
 }
 
-/// Ends the hold for a move from `on` to `to`, `without` these mods. A build installed since the
-/// check wasn't checked: the instance is then held on `to`. False, and nothing changes, when the
+/// Moves the hold from `on` to `to`, `without` these mods. The instance stays held on `to`: a newer
+/// build, even one being installed right now, wasn't checked. False, and nothing changes, when the
 /// player chose another version or channel meanwhile.
 fn let_go(id: &str, on: &str, to: &str, without: Option<Vec<String>>) -> Result<bool, String> {
-    let selected = backend::Settings::load().selected;
-    let installed = backend::installed_checked()?;
-    if !installed.iter().any(|t| t == to) {
+    if !backend::installed_checked()?.iter().any(|t| t == to) {
         return Err(backend::version_gone(to));
     }
-    let channel = instances::find(id)?.channel;
-    let newest = nightly::latest_for(channel, &installed, selected.as_deref());
     let mut moved = false;
     instances::edit(id, |meta| {
         // Any such choice ends the hold.
@@ -203,7 +199,7 @@ fn let_go(id: &str, on: &str, to: &str, without: Option<Vec<String>>) -> Result<
             return;
         }
         moved = true;
-        meta.held.on = newest.filter(|n| n != to).map(|_| to.to_owned());
+        meta.held.on = Some(to.to_owned());
         meta.held.stayed = None;
         if let Some(without) = without {
             meta.held.without = without;

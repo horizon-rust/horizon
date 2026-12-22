@@ -574,3 +574,25 @@ fn the_removed_default_is_held_back_when_it_returns() {
     let asked = waiting.iter().find(|w| w.id == "horizon").unwrap();
     assert!(matches!(asked.state, State::Ask(_)));
 }
+
+/// A build that arrives while an instance moves to the one before it wasn't checked with its mods.
+#[test]
+fn a_build_installed_while_an_instance_moves_is_asked_about() {
+    let Some(root) = own_home("a_build_installed_while_an_instance_moves_is_asked_about") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    // The next build's last look at the instances comes before the move is saved, and the build
+    // itself after it.
+    before_install(NOV_23).unwrap();
+    assert_eq!(settle_with(|_, _| Ok(Mods::default())), []);
+    assert_eq!(plays("modded"), NOV_22);
+    let dir = backend::version_dir(NOV_23);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(backend::COMPLETE), "").unwrap();
+    assert_eq!(plays("plain"), NOV_23);
+    assert_eq!(plays("modded"), NOV_22);
+    let waiting = settle_with(|_, _| Ok(mods(vec![], vec![unfit("ores")])));
+    assert!(matches!(waiting[0].state, State::Ask(_)));
+}
