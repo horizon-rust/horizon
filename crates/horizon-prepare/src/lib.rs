@@ -1415,13 +1415,15 @@ fn extract_member(client: &mut Jar, name: &str, target: &Path) -> Result<(), Str
 }
 
 fn datagen_reports_missing(root: &Path) -> bool {
-    let biome_parameters = json_files(&root.join("biome-parameters")).unwrap_or_default();
-    biome_parameters.is_empty()
-        || ["items.json", "registries.json", "commands.json"]
-            .iter()
-            .map(|name| root.join(name))
-            .chain(biome_parameters)
-            .any(|path| !reusable_export(&path))
+    [
+        "items.json",
+        "registries.json",
+        "commands.json",
+        "biome-parameters/overworld.json",
+        "biome-parameters/nether.json",
+    ]
+    .iter()
+    .any(|name| !reusable_export(&root.join(name)))
 }
 
 /// The registry and command reports are kept beside the other files, where the game reads them when
@@ -1799,11 +1801,13 @@ mod tests {
             "{\"components\":{\"minecraft:max_stack_size\":64}}",
         )
         .unwrap();
-        write_text(
-            &reports.join("biome_parameters/minecraft/overworld.json"),
-            "{}",
-        )
-        .unwrap();
+        for table in ["overworld.json", "nether.json"] {
+            write_text(
+                &reports.join("biome_parameters/minecraft").join(table),
+                "{}",
+            )
+            .unwrap();
+        }
         install_datagen_reports(&root, &reports).unwrap();
         assert!(!datagen_reports_missing(&root));
         for name in ["registries.json", "commands.json"] {
@@ -1817,18 +1821,19 @@ mod tests {
             .get("minecraft:stone")
             .is_some());
         assert!(root.join("biome-parameters/overworld.json").is_file());
-        for name in ["registries.json", "commands.json", "items.json"] {
-            fs::remove_file(root.join(name)).unwrap();
-            assert!(datagen_reports_missing(&root), "{name}");
-            install_datagen_reports(&root, &reports).unwrap();
-        }
-        // A power cut can leave a file at its full length, all zero bytes.
+        // An extra file that can't be read is no reason to run the generator again.
+        write(&root.join("biome-parameters/backup.json"), b"").unwrap();
         for name in [
             "registries.json",
             "commands.json",
             "items.json",
             "biome-parameters/overworld.json",
+            "biome-parameters/nether.json",
         ] {
+            fs::remove_file(root.join(name)).unwrap();
+            assert!(datagen_reports_missing(&root), "{name}");
+            install_datagen_reports(&root, &reports).unwrap();
+            // A power cut can leave a file at its full length, all zero bytes.
             write(&root.join(name), &[0; 64]).unwrap();
             assert!(datagen_reports_missing(&root), "{name}");
             install_datagen_reports(&root, &reports).unwrap();
