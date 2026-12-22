@@ -531,9 +531,29 @@ impl Mods {
                 .is_some_and(|query| query.text.is_empty() && !query.everything)
     }
 
-    fn start_search(&mut self, keep: bool) {
+    /// Drops what the running check found and whatever it still sends.
+    fn forget_offers(&mut self) {
         self.discovery = Arc::default();
         self.about.clear();
+    }
+
+    /// The game's description arrived: the listed rows, and the check still running, were judged
+    /// without it.
+    fn judge_again(&mut self) {
+        self.forget_offers();
+        self.results_list.reset();
+    }
+
+    /// One project's answer from the check started as `search`; a replaced check's is dropped.
+    fn found_about(&mut self, search: &Weak<()>, id: String, about: Option<horizon::fit::About>) {
+        if search.upgrade().is_some() {
+            self.about.insert(id, about);
+            self.results_list.reset();
+        }
+    }
+
+    fn start_search(&mut self, keep: bool) {
+        self.forget_offers();
         let query = self.new_query();
         self.page = 0;
         self.auto_scan = true;
@@ -595,9 +615,8 @@ impl Mods {
     }
 
     fn reset_search(&mut self) {
-        self.discovery = Arc::default();
+        self.forget_offers();
         self.asked = false;
-        self.about.clear();
         self.browse.open = None;
         self.world_picker_open = false;
         self.picked = None;
@@ -1154,12 +1173,7 @@ impl Launcher {
                     m.results_list.reset();
                 }
                 Event::Loaded(l) => loaded.push(l),
-                Event::About(search, id, about) => {
-                    if search.upgrade().is_some() {
-                        m.about.insert(id, about);
-                        m.results_list.reset();
-                    }
-                }
+                Event::About(search, id, about) => m.found_about(&search, id, about),
                 Event::AutoUpdated(lines) => {
                     if !lines.is_empty() {
                         m.report = Some(lines.join("\n"));
@@ -1197,6 +1211,9 @@ impl Launcher {
                     self.mods_open(p);
                 }
             }
+        }
+        if described.is_some() {
+            self.mods.judge_again();
         }
         if let Some(offset) = next_page.or(described) {
             self.fetch_mods_page(offset);
@@ -3605,6 +3622,28 @@ mod tests {
             mods.set_target(Some("other".into()), None, None);
             assert!(old.upgrade().is_none());
             assert!(mods.checking(&p));
+        });
+    }
+
+    #[gpui::test]
+    fn a_check_from_before_the_games_description_cannot_replace_the_new_offers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut mods = Mods::new(cx);
+            let p = project(PackKind::Mod, SourceId::Horizon);
+            mods.results.push(p.clone());
+            let slow = Arc::downgrade(&mods.discovery);
+            mods.found_about(&slow, p.id.clone(), None);
+            assert!(!mods.checking(&p));
+
+            mods.judge_again();
+            assert!(mods.checking(&p), "the old answer is gone");
+            mods.found_about(&slow, p.id.clone(), None);
+            assert!(mods.checking(&p), "and the old check can't bring it back");
+            let new = Arc::downgrade(&mods.discovery);
+            mods.found_about(&new, p.id.clone(), None);
+            assert!(!mods.checking(&p));
         });
     }
 
