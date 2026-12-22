@@ -395,6 +395,8 @@ pub struct PackScreen {
     confirm: Option<Confirm>,
     /// The selection changed since the screen opened.
     pub changed: bool,
+    /// `Minecraft.getLastInputType().isMouse()`: a hovered entry is boxed then.
+    pub mouse_input: bool,
     /// The packs' icons by their [`icon_texture`], and the browser's.
     pub icons: HashMap<String, Arc<[u8]>>,
     /// Horizon's own Add button and its Modrinth list, when the player has
@@ -563,6 +565,7 @@ impl PackScreen {
             browser_focus: false,
             icon_slots: Default::default(),
             changed: false,
+            mouse_input: false,
         };
         s.reposition(m);
         s.populate(None);
@@ -1689,8 +1692,11 @@ impl PackScreen {
             if e.y + e.height < l.y || e.y > l.bottom() {
                 continue;
             }
-            if l.selected == Some(i) {
-                let color = if l.focused { -1 } else { -8355712 };
+            // AbstractSelectionList.extractItem: the selected entry's box, else the
+            // hovered one's while the mouse was used last.
+            let selected = l.selected == Some(i);
+            if selected || (self.mouse_input && hovered == Some(i)) {
+                let color = if selected && l.focused { -1 } else { -8355712 };
                 d::fill(out, left, e.y, left + w, e.y + e.height, color);
                 d::fill(
                     out,
