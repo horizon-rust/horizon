@@ -134,6 +134,9 @@ struct Counters {
     /// Stands in for a file system that refuses to set a file's length.
     #[cfg(test)]
     set_len_error: Mutex<Option<std::io::ErrorKind>>,
+    /// Stands in for a disk with room for this many bytes of one stream.
+    #[cfg(test)]
+    disk_room: Mutex<Option<u64>>,
 }
 #[derive(Clone, Debug)]
 pub struct Progress {
@@ -569,6 +572,19 @@ impl Downloader {
                         if expected.is_some_and(|n| received + chunk.len() as u64 > n) {
                             return Err(Failure::range("Response exceeds expected length"));
                         }
+                        #[cfg(test)]
+                        {
+                            let room = *self.metrics.counters.disk_room.lock().unwrap();
+                            if let Some(room) = room.filter(|&r| received + chunk.len() as u64 > r)
+                            {
+                                writer
+                                    .write_all(&chunk[..(room - received) as usize])
+                                    .await?;
+                                return Err(
+                                    std::io::Error::from(std::io::ErrorKind::StorageFull).into()
+                                );
+                            }
+                        }
                         writer.write_all(&chunk).await?;
                         if let Some(hash) = &mut hasher {
                             hash.update(&chunk);
@@ -921,18 +937,6 @@ impl Downloader {
             if !parent_is_dir {
                 fs::create_dir_all(parent).await?;
             }
-            // A large file that can't fit is refused before (more of) it downloads. This is only
-            // an early, friendly message: parallel downloads aren't reserved for and compressing
-            // file systems aren't guessed at. The disk's own full error stays the backstop.
-            if let Some(size) = artifact.size.filter(|&size| size >= self.config.threshold) {
-                let (folder, data) = (parent.to_path_buf(), partial.data.clone());
-                let fits = tokio::task::spawn_blocking(move || has_room(&folder, &data, size))
-                    .await
-                    .map_err(|e| Failure::permanent(e.to_string()))?;
-                if !fits {
-                    return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
-                }
-            }
             let streaming = self
                 .transfer(artifact, &partial, cancel, saved_meta)
                 .await?;
@@ -1004,10 +1008,16 @@ impl Downloader {
                     format!(
                         "{} ({}: {})",
                         trf(
-                            "Not enough disk space: {path} needs {size} MB. Free some space and try again.",
+                            "Not enough disk space in {folder}: {size} MB more is needed. Free some space and try again.",
                             &[
-                                ("path", &artifact.path.display().to_string()),
-                                ("size", &size.div_ceil(1 << 20).to_string()),
+                                (
+                                    "folder",
+                                    &artifact.path.parent().unwrap_or(Path::new(".")).display().to_string(),
+                                ),
+                                (
+                                    "size",
+                                    &still_needed(artifact, size).div_ceil(1 << 20).to_string(),
+                                ),
                             ],
                         ),
                         artifact.url,
@@ -1636,18 +1646,18 @@ impl Drop for BatchPending {
     }
 }
 
-/// Whether `folder`'s file system has room for what `partial` still lacks of `size` bytes.
-/// True when it can't say.
-fn has_room(folder: &Path, partial: &Path, size: u64) -> bool {
+/// How much of `artifact`'s `size` bytes its partial file does not hold yet: an estimate, for
+/// the full-disk message.
+fn still_needed(artifact: &Artifact, size: u64) -> u64 {
+    let folder = artifact.path.parent().unwrap_or(Path::new("."));
+    let partial = PartialPaths::for_artifact(folder, artifact).data;
     // A pre-sized partial is sparse: count the blocks it has, not its length.
     #[cfg(unix)]
     let held =
         std::fs::metadata(partial).map_or(0, |m| std::os::unix::fs::MetadataExt::blocks(&m) * 512);
     #[cfg(not(unix))]
     let held = std::fs::metadata(partial).map_or(0, |m| m.len());
-    fs4::statvfs(folder).map_or(true, |disk| {
-        disk.total_space() == 0 || disk.available_space().saturating_add(held) >= size
-    })
+    size.saturating_sub(held)
 }
 #[cfg(test)]
 #[path = "downloads/tests.rs"]
