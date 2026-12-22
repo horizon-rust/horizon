@@ -9,7 +9,8 @@ use std::cell::RefCell;
 
 /// [`crate::ModContainer`] with the `facing` the SDK of c666da0ce8 had in it. A block's facing is
 /// [`DefaultCapabilitiesRegistrar::block_container_facing`] now, so a mod of today sends none.
-#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
+// exhaustive: it stays as a published SDK had it
 pub struct ModContainer {
     pub slots: usize,
     pub faces: [Vec<usize>; 6],
@@ -48,7 +49,8 @@ impl From<ModContainer> for crate::ModContainer {
 
 /// [`crate::ModEnergyBuffer`] with the `facing` the SDK of c666da0ce8 had in it, now
 /// [`DefaultCapabilitiesRegistrar::block_energy_facing`].
-#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
+// exhaustive: it stays as a published SDK had it
 pub struct ModEnergyBuffer {
     pub capacity: i32,
     pub max_insert: i32,
@@ -131,14 +133,17 @@ pub fn capability_providers_block_energy(
 }
 
 /// One slot of a [`Screen`] as the SDK of c666da0ce8 had it.
-#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
+// exhaustive: it stays as a published SDK had it
 pub struct ScreenSlot {
     pub position: [f32; 2],
     pub no_item_icon: Option<String>,
 }
 
 /// A [`ScreenSlot`] from wire revision 3 on; the SDKs before sent the position alone.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
+// no wire: written by hand below, as it crosses in two forms.
+// exhaustive: it stays as the published SDKs had it
 pub struct ScreenSlotOrPosition(pub ScreenSlot);
 
 impl Wire for ScreenSlotOrPosition {
@@ -172,7 +177,8 @@ impl Wire for ScreenSlotOrPosition {
 
 /// [`crate::Screen`] with the slot icons and equipment slots the SDK of c666da0ce8 had in it, now
 /// [`crate::ScreenExtras`].
-#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
+// exhaustive: it stays as a published SDK had it
 pub struct Screen {
     pub width: f32,
     pub height: f32,
