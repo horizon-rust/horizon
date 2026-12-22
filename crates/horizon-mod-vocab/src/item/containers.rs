@@ -209,7 +209,7 @@ impl std::ops::DerefMut for ModBlockEntity {
 /// slots when the block is used, if any (`MOD_MENUS`).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
-// breaks them all: give it a call of its own, as `block_storage_facing` is
+// breaks them all: give it a call of its own, as `block_container_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModContainer {
     pub slots: usize,
@@ -252,8 +252,7 @@ pub struct ModFluidTanks {
     /// and inserts nothing. Contents already in the tank stay drainable.
     pub filters: Vec<Vec<String>>,
     /// The block-state property `faces` turn with (`facing`, `horizontal_facing`, a mod's own
-    /// direction-valued property), or none for the block's own
-    /// (`Registrar::block_storage_facing`). When set, the faces
+    /// direction-valued property), or none for faces fixed to the world. When set, the faces
     /// are written for the block facing north, the reference blockstate model rotations use,
     /// and each state reads them turned as its model would be: `east`, `south` and `west` by
     /// `y` 90, 180 and 270, `up` and `down` by `x` 270 and 90 (vanilla's observer). A property
@@ -268,7 +267,7 @@ pub struct ModFluidTanks {
 /// `energy`, so it survives restarts and the block's own tick reads it.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 // exhaustive: mods build it with a literal, most without `..Default::default()`, so a new field
-// breaks them all: give it a call of its own, as `block_storage_facing` is
+// breaks them all: give it a call of its own, as `block_energy_facing` is
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ModEnergyBuffer {
     pub capacity: i32,
