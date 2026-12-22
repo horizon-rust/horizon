@@ -735,6 +735,8 @@ impl Launcher {
             return;
         }
         m.refused_for = Some(about);
+        // What was found out is about other files or another game.
+        m.refused.clear();
         let files: Vec<String> = m
             .list
             .iter()
@@ -742,7 +744,6 @@ impl Launcher {
             .map(|row| row.file.clone())
             .collect();
         if files.is_empty() {
-            m.refused.clear();
             m.refused_check = None;
             return;
         }

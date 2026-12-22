@@ -62,6 +62,8 @@ struct Game {
     bases: Vec<String>,
     cache: PathBuf,
     loaded: RefCell<HashMap<String, Option<Rc<Boundary>>>>,
+    /// Descriptions that couldn't be fetched, with why: not asked for again in this operation.
+    failed: RefCell<HashMap<String, String>>,
 }
 
 impl Game {
@@ -95,6 +97,7 @@ impl Game {
             bases: releases.bases.clone(),
             cache,
             loaded: RefCell::default(),
+            failed: RefCell::default(),
         })
     }
 
@@ -115,6 +118,9 @@ impl Game {
             .and_then(|_| fs::read(&path).ok())
             .filter(|b| valid(b));
         if bytes.is_none() && fetch {
+            if let Some(why) = self.failed.borrow().get(id) {
+                return Err(why.clone());
+            }
             let error = || tr("Could not verify the mod SDK for this game. Try again.").to_string();
             let body = crate::dist::small_from(
                 &self.bases,
@@ -122,8 +128,11 @@ impl Game {
                 "calls.json",
                 pin.size,
                 |b| valid(b).then_some(()).ok_or_else(error),
-            )?
-            .ok_or_else(error)?;
+            )
+            .and_then(|body| body.ok_or_else(error))
+            .inspect_err(|why| {
+                self.failed.borrow_mut().insert(id.to_owned(), why.clone());
+            })?;
             if fs::create_dir_all(&self.cache).is_ok() {
                 let _ = installed::write_atomic(&self.cache, "calls-", ".tmp", &path, &body);
             }
@@ -454,6 +463,14 @@ built_with = "test"
             assert_eq!(refused.keys().collect::<Vec<_>>(), [unfit]);
             assert!(refused[unfit].contains(&build[..7]), "{refused:?}");
         }
+        // A description that can't be fetched leaves the answer open.
+        let target = Target::default();
+        assert!(target.game.set(Some(game(dir.path(), OLD))).is_ok());
+        for pin in target.game().unwrap().pins.values() {
+            fs::remove_file(dir.path().join(&pin.sha256)).unwrap();
+        }
+        let unfetched = refused_on(&target, dir.path(), &files);
+        assert!(unfetched.open && unfetched.files.is_empty());
         // Without a release to compare with, nothing is known yet.
         let unknown = refused_on(&Target::default(), dir.path(), &files);
         assert!(unknown.open && unknown.files.is_empty());
