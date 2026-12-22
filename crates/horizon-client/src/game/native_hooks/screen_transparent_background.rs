@@ -44,6 +44,27 @@ impl Game<'_> {
         batch.blur_at = batch.vertices.len() as u32;
         self.screen_blur_requested.set(true);
     }
+    /// [`mod_api::DrawContext::blur_region`]: a rounded rectangle of `batch` that blurs what was
+    /// drawn before it (`HudBatch::blur_region`). API @API:screen_transparent_background@.
+    pub(in crate::game) fn native_blur_region(
+        &self,
+        batch: &mut HudBatch,
+        rect: [f32; 4],
+        corner_radius: f32,
+        strength: Option<f32>,
+    ) -> bool {
+        let strength = strength.unwrap_or_else(|| self.menu_blur_radius());
+        let finite = |v: f32| v.is_finite();
+        let [x, y, w, h] = rect;
+        if !(rect.into_iter().all(finite) && finite(x + w) && finite(y + h))
+            || !(finite(corner_radius) && finite(strength))
+            || !(w > 0.0 && h > 0.0 && strength >= 1.0)
+        {
+            return false;
+        }
+        batch.blur_region(rect, corner_radius, strength.min(64.0));
+        true
+    }
     /// `Screen.extractMenuBackground`: draws the tiled menu background (32x32) across `rect`
     /// (`[x, y, w, h]` in GUI pixels). If `in_world` is true, uses the dark translucent
     /// texture (`gui/inworld_menu_background`); otherwise uses the opaque dirt-like

@@ -163,6 +163,29 @@ vanilla's corner arguments: `top` stays on the `y0` edge and `bottom` on the `y1
 - **Cost.** One quad on the GUI batch, as `fill`; nothing is drawn or kept when a mod doesn't call it.
 - **Wire layout.** `GuiDraw` gained the `FillGradient` variant: rebuild wasm mods against the new SDK.
 
+## Frosted panels
+
+`DrawContext::blur_region(rect, corner_radius, strength)` blurs what the frame drew before the call inside a
+rounded rectangle, the world included, and leaves the rest of the screen sharp. It works in HUD overlays and in
+screens. Draw the panel's tint and text after it:
+
+```rust
+let card = [8.0, 8.0, 120.0, 48.0];
+event.batch.blur_region(card, 6.0, Some(8.0));
+event.batch.fill(card, 0x4000_0000);
+```
+
+- **Strength.** The blur's reach in framebuffer pixels, up to 64, as `menuBackgroundBlurriness` counts it.
+  `None` takes the player's setting, so nothing blurs with their menu blur off; a number is used as given.
+  The call answers `false` when nothing blurs.
+- **Order.** Each call blurs what is under it at that point, so a later panel frosts an earlier one where they
+  overlap. A tint drawn with square corners over rounded ones shows past them: keep the radius small, or draw
+  the tint in the same shape.
+- **Pose and clip.** As `fill`: it follows the current translation and the hook call's clip (`push_clip`).
+  It is not an op of a `gui_paint` buffer.
+- **Cost.** A copy and six passes over the rectangle and three strengths around it, per panel, each frame.
+  Frame generation stays off while one is on screen, as under the menu blur.
+
 ## Player faces
 
 In a `gui_paint` buffer, `GuiDraw::PlayerFace { uuid, x, y, size, hat, flip, color }` draws a player's skin face

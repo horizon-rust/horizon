@@ -13,6 +13,8 @@ translucent gradient. Returning `Flow::Cancel` suppresses that gradient, not the
 screen's contents. Its `batch` is a `DrawContext`: custom drawing survives
 cancellation. `ClientHost::apply_screen_blur()` requests the normal menu blur
 at most once per frame; `menu_blur_radius()` reads the configured radius.
+`DrawContext::blur_region(rect, corner_radius, strength)` blurs only a rounded
+rectangle of what was drawn before it, for frosted panels in screens and HUD overlays.
 `DrawContext::draw_menu_background` and `tiled_sprite` draw menu textures through
 the same atlas. The whole-screen `screen_render_pre` remains a separate moment.
 
