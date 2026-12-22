@@ -762,19 +762,27 @@ fn biome_selector_include_exclude_and_missing_names() {
     let out = scratch.join("out");
     build_fixture(&base, &base.join("jars"), &[m], &out).unwrap();
     let packs = horizon_world::worldgen::overrides::WorldgenOverrides::default();
-    let declared = [["zinc".to_owned(), "data/zinc/neoforge/biome_modifier/select.json".to_owned(), r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
+    let declared = [[
+        "zinc".to_owned(),
+        "data/zinc/neoforge/biome_modifier/select.json".to_owned(),
+        r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
         "step":"underground_ores",
         "biomes":{"type":"horizon:biome_selector",
             "include":["#minecraft:is_overworld","minecraft:plains",
                 "minecraft:missing","#minecraft:no_tag"],
             "exclude":["minecraft:desert","minecraft:also_missing"],
-            "all":false}}"##.to_owned()]];
+            "all":false}}"##
+            .to_owned(),
+    ]];
     let after = biome_modifiers_over_packs(&out, &packs, &declared).unwrap();
     let after = after.unwrap();
     let features = |id: &str| -> Option<serde_json::Value> {
-        after.entries("biomes").find(|(i, _)| *i == id).map(|(_, text)| {
-            serde_json::from_str::<serde_json::Value>(text).unwrap()["features"].clone()
-        })
+        after
+            .entries("biomes")
+            .find(|(i, _)| *i == id)
+            .map(|(_, text)| {
+                serde_json::from_str::<serde_json::Value>(text).unwrap()["features"].clone()
+            })
     };
     assert_eq!(
         features("minecraft:plains").unwrap()[6],
@@ -802,7 +810,8 @@ fn biome_selector_all_and_empty_resolution() {
             r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
                 "step":"underground_ores",
                 "biomes":{"type":"horizon:biome_selector","include":[],
-                    "exclude":["#minecraft:is_plains_like"],"all":true}}"##.to_owned(),
+                    "exclude":["#minecraft:is_plains_like"],"all":true}}"##
+                .to_owned(),
         ],
         [
             "zinc".to_owned(),
@@ -810,15 +819,19 @@ fn biome_selector_all_and_empty_resolution() {
             r##"{"type":"neoforge:add_features","features":"zinc:ore_zinc",
                 "step":"underground_ores",
                 "biomes":{"type":"horizon:biome_selector",
-                    "include":["minecraft:missing"],"exclude":[],"all":false}}"##.to_owned(),
+                    "include":["minecraft:missing"],"exclude":[],"all":false}}"##
+                .to_owned(),
         ],
     ];
     let after = biome_modifiers_over_packs(&out, &packs, &declared).unwrap();
     let after = after.unwrap();
     let features = |id: &str| -> Option<serde_json::Value> {
-        after.entries("biomes").find(|(i, _)| *i == id).map(|(_, text)| {
-            serde_json::from_str::<serde_json::Value>(text).unwrap()["features"].clone()
-        })
+        after
+            .entries("biomes")
+            .find(|(i, _)| *i == id)
+            .map(|(_, text)| {
+                serde_json::from_str::<serde_json::Value>(text).unwrap()["features"].clone()
+            })
     };
     assert!(features("minecraft:plains").is_none());
     assert_eq!(
@@ -869,11 +882,16 @@ fn biome_selector_add_spawns_applies_once() {
     let out = scratch.join("out");
     build_fixture(&base, &base.join("jars"), &[m], &out).unwrap();
     let packs = horizon_world::worldgen::overrides::WorldgenOverrides::default();
-    let declared = [["zinc".to_owned(), "data/zinc/neoforge/biome_modifier/spawns.json".to_owned(), r##"{"type":"neoforge:add_spawns",
+    let declared = [[
+        "zinc".to_owned(),
+        "data/zinc/neoforge/biome_modifier/spawns.json".to_owned(),
+        r##"{"type":"neoforge:add_spawns",
         "biomes":{"type":"horizon:biome_selector",
             "include":["#minecraft:is_overworld","minecraft:plains"],
             "exclude":[],"all":false},
-        "spawners":[{"type":"minecraft:zombie","weight":10,"minCount":1,"maxCount":2}]}"##.to_owned()]];
+        "spawners":[{"type":"minecraft:zombie","weight":10,"minCount":1,"maxCount":2}]}"##
+            .to_owned(),
+    ]];
     let after = biome_modifiers_over_packs(&out, &packs, &declared).unwrap();
     let after = after.unwrap();
     let text = after

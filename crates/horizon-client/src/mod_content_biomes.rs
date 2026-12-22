@@ -810,7 +810,11 @@ impl Selector {
             }
             Some("neoforge:not" | "not") if object.contains_key("value") => {
                 let value = object.remove("value").unwrap();
-                Ok(Self::Not(Box::new(Self::read(value, allow_climate, allow_selector)?)))
+                Ok(Self::Not(Box::new(Self::read(
+                    value,
+                    allow_climate,
+                    allow_selector,
+                )?)))
             }
             _ => Ok(Self::Generic(set)),
         }
@@ -1483,9 +1487,11 @@ mod removal_cycles {
             exclude: vec!["#test:broken".into()],
             all: true,
         };
-        assert!(selector
-            .resolve_with_warnings(&registry, None, &mut Vec::new())
-            .is_err());
+        assert!(
+            selector
+                .resolve_with_warnings(&registry, None, &mut Vec::new())
+                .is_err()
+        );
         assert!(selector.resolve(&registry, None).is_err());
     }
 

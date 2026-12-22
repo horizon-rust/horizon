@@ -3295,7 +3295,12 @@ pub fn biome_modifiers_over_packs(
         modifiers.extend(biomes::Modifier::read(m, file, text, &mut warnings)?);
     }
     for [m, file, text] in declared {
-        modifiers.extend(biomes::Modifier::read_declared(m, file, text, &mut warnings)?);
+        modifiers.extend(biomes::Modifier::read_declared(
+            m,
+            file,
+            text,
+            &mut warnings,
+        )?);
     }
     // What the generator reads without the modifiers over the packs.
     let packed = packs.apply("biomes", read(BIOMES)?);
