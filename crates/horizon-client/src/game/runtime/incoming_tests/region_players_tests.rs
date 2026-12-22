@@ -442,9 +442,9 @@ fn the_lists_logins_respawns_difficulty_and_spectators_cross_regions_and_levels_
     });
 }
 
-/// A join that waits on ground a region loaded itself: only the region's streamer loads it, so the regions come
-/// home for the wait and split again after. A player who logged out there, and one new to the world whose spawn
-/// another region holds by then, both get into play at their places.
+/// A join that waits on ground a region loaded itself, which only that region's streamer loads. A player who logged
+/// out there gets into play once the region has it, with no region coming home; one new to the world, whose spawn
+/// search reaches a region's ground, gets into play too.
 #[test]
 #[ignore = "daily"]
 fn a_join_waiting_on_a_regions_ground_gets_into_play() {
@@ -494,6 +494,7 @@ fn a_join_waiting_on_a_regions_ground_gets_into_play() {
 
         let charlie = join_bot(&mut game, port, "Charlie");
         until(&mut game, "Charlie back in play", 120, |g| {
+            assert_eq!(regions_of(g, Dim::Overworld), 2, "no region came home");
             find(g, "Charlie").is_some_and(|h| h.region.is_some() && h.position == there)
                 && charlie.position().is_some()
         });

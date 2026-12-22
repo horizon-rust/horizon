@@ -1335,9 +1335,9 @@ tick before they do. A region lights the chunks at the edge of its ground with e
 it doesn't own, and lights them again once that ground arrives. If the neighbouring ground stays another region's,
 the edge keeps that approximate light: a known limitation, by design.
 
-**Joins.** A player is placed once the ground round their place is loaded. When that wait reaches ground a region loaded
-itself, which the server thread's streamer may not hold, the level's regions come home, and it splits again once every
-waiting join is placed.
+**Joins.** A player is placed once the ground round their place is loaded. The part a region holds is loaded by that
+region, which the server thread asks between its ticks. A new player's spawn search reads the blocks itself, so one
+that reaches a region's ground brings the level's regions home until it is over.
 
 **Level data.**
 

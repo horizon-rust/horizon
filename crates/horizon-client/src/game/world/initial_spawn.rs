@@ -502,7 +502,10 @@ impl Game<'_> {
         for dz in -3..=3 {
             for dx in -3..=3 {
                 let key = (cx + dx, cz + dz);
-                if !self.streaming.is_lit(key.0, key.1) && !self.world.chunks.contains_key(&key) {
+                if !self.streaming.is_lit(key.0, key.1)
+                    && !self.world.chunks.contains_key(&key)
+                    && !self.regions.join_ready.contains(&key)
+                {
                     missing.push(key);
                 }
             }
