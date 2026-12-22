@@ -479,7 +479,7 @@ pub(super) fn calls(
             } else {
                 signature
             };
-            let before = Grown::of(m).map(|grown| {
+            let before = Grown::of(types, m).map(|grown| {
                 let checks = access_checks(m, methods, dropped);
                 let was = fnv(&carried_before(types, m, grown));
                 let was = export_hash(fnv(&format!("{was:016x}:{checks}")), id);

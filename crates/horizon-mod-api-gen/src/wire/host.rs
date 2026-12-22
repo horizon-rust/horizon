@@ -917,7 +917,7 @@ impl Cx {
                 } else {
                     None
                 };
-                let grown = Grown::of(m);
+                let grown = Grown::of(types, m);
                 let (mut setup, mut put, mut take, mut apply) =
                     (String::new(), String::new(), String::new(), String::new());
                 let mut backs = vec!["answer".to_string()];

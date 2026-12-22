@@ -36,11 +36,12 @@ impl Grown {
         }
     }
 
-    /// What the event of hook `m` got, if anything.
-    pub(super) fn of(m: &Method) -> Option<&'static Self> {
-        GROWN
-            .iter()
+    /// What the event of hook `m` got, if anything. The API gate also reads the sources of older
+    /// SDKs, whose events have none of it yet.
+    pub(super) fn of(types: &Types<'_>, m: &Method) -> Option<&'static Self> {
+        (GROWN.iter())
             .find(|grown| m.owner == "Hooks" && m.name == grown.hook)
+            .filter(|grown| !grown.found(types, m).1.is_empty())
     }
 
     pub(super) fn adds(&self, field: &str) -> bool {
@@ -49,6 +50,17 @@ impl Grown {
 
     /// The definition of `m`'s event, and the fields it got.
     pub(super) fn event<'t>(&self, types: &'t Types<'_>, m: &Method) -> (usize, Vec<&'t Field>) {
+        let (event, added) = self.found(types, m);
+        assert_eq!(
+            added.len(),
+            self.added.len(),
+            "{}'s added fields",
+            self.hook
+        );
+        (event, added)
+    }
+
+    fn found<'t>(&self, types: &'t Types<'_>, m: &Method) -> (usize, Vec<&'t Field>) {
         let event = m.params.iter().find_map(|(_, ty)| match ty {
             Ty::Ref(inner, _) => match **inner {
                 Ty::Named(def) => Some(def),
@@ -58,13 +70,9 @@ impl Grown {
         });
         let event = event.unwrap_or_else(|| panic!("{} has no event", self.hook));
         let fields = types.defs[event].borrowed.fields().unwrap_or_default();
-        let added: Vec<_> = fields.iter().filter(|f| self.adds(&f.rust)).collect();
-        assert_eq!(
-            added.len(),
-            self.added.len(),
-            "{}'s added fields",
-            self.hook
-        );
-        (event, added)
+        (
+            event,
+            fields.iter().filter(|f| self.adds(&f.rust)).collect(),
+        )
     }
 }
