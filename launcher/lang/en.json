@@ -1977,6 +1977,8 @@
   "Required by {mods}. Click again to remove.": "Required by {mods}. Click again to remove.",
   "Required by {mods}. Removing it may break them.": "Required by {mods}. Removing it may break them.",
   "Required dependencies are installed automatically.": "Required dependencies are installed automatically.",
+  "Requires {dep}, which has no installable build for Minecraft {game}.": "Requires {dep}, which has no installable build for Minecraft {game}.",
+  "Requires {dep} {version}, which has no installable build for Minecraft {game}.": "Requires {dep} {version}, which has no installable build for Minecraft {game}.",
   "needed by another mod": "needed by another mod",
   "{dep} is required at conflicting versions ({first} and {second}).": "{dep} is required at conflicting versions ({first} and {second}).",
   "{pack} needs {dep} {version}, which isn't in Horizon's registry.": "{pack} needs {dep} {version}, which isn't in Horizon's registry.",
@@ -2047,5 +2049,13 @@
   "Not tested with this game": "Not tested with this game",
   "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.",
   "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} may need an update: the build tries it, and switches it off if that fails.",
-  "Installs {version}, the newest version that may work with this game": "Installs {version}, the newest version that may work with this game"
+  "Installs {version}, the newest version that may work with this game": "Installs {version}, the newest version that may work with this game",
+  "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: install it from the Mods page if you want to go back.": "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: install it from the Mods page if you want to go back.",
+  "{mod}'s file was changed by hand, so it is kept. Remove the mod first to install another version.": "{mod}'s file was changed by hand, so it is kept. Remove the mod first to install another version.",
+  "Couldn't check whether {mod} fits this Horizon version. Try again when you are online.": "Couldn't check whether {mod} fits this Horizon version. Try again when you are online.",
+  "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.": "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.",
+  "Install {version} for this Horizon version": "Install {version} for this Horizon version",
+  "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.": "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
+  "Go back": "Go back",
+  "Update this instance, or ask its author for an update made for this game.": "Update this instance, or ask its author for an update made for this game."
 }

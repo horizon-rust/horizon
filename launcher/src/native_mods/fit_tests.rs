@@ -478,11 +478,11 @@ fn mods_made_for_a_newer_build_tell_the_player_to_update_the_instance() {
 fn an_update_says_how_many_mods_fit_and_which_will_be_switched_off() {
     let build = "nightly-2026-11-20 (9a8b7c6)";
     assert_eq!(
-        update_summary(build, 1, &[]),
+        update_summary(build, 1, &[], &[]),
         "Move to nightly-2026-11-20 (9a8b7c6)? Your native mod fits it."
     );
     assert_eq!(
-        update_summary(build, 4, &[]),
+        update_summary(build, 4, &[], &[]),
         "Move to nightly-2026-11-20 (9a8b7c6)? All 4 of your native mods fit it."
     );
     let misfit = Verdict::DoesNotFit {
@@ -499,7 +499,7 @@ fn an_update_says_how_many_mods_fit_and_which_will_be_switched_off() {
         why: update_why(&misfit),
     }];
     assert_eq!(
-        update_summary(build, 4, &off),
+        update_summary(build, 4, &off, &[]),
         "Move to nightly-2026-11-20 (9a8b7c6)? 3 of your 4 native mods fit it.\nGreeter does \
          not: the hook player_logged_in (changed). It will be switched off until its author makes a version that fits."
     );
@@ -524,7 +524,7 @@ fn an_update_that_is_still_too_old_directs_the_player_to_the_mods_build() {
         why: update_why(&verdict),
     }];
     assert_eq!(
-        update_summary("the Nov 20 update", 1, &off),
+        update_summary("the Nov 20 update", 1, &off, &[]),
         "Move to the Nov 20 update? 0 of your 1 native mods fit it.\nGreeter does not: it uses the game's internals. It will be switched off. To use it, update this instance to the version it was made for."
     );
 }
@@ -546,7 +546,7 @@ fn update_preview_follows_dependencies_to_the_root_exclusion() {
         version: "1.0".into(),
         why,
     });
-    let summary = update_summary("the Nov 20 update", off.len(), &off);
+    let summary = update_summary("the Nov 20 update", off.len(), &off, &[]);
     for (id, reason) in [
         ("addon", "it needs bridge, which doesn't fit"),
         ("bridge", "it needs core, which doesn't fit"),

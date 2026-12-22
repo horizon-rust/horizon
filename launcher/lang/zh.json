@@ -2148,6 +2148,8 @@
   "Could not verify the mod SDK for this game. Try again.": "无法验证此游戏版本的模组 SDK。请重试。",
   "This mod is incompatible with Horizon {build}.": "此模组与 Horizon {build} 不兼容。",
   "{mod} {version} cannot be installed for this game.": "无法为此游戏版本安装 {mod} {version}。",
+  "Requires {dep}, which has no installable build for Minecraft {game}.": "需要 {dep}，但它没有适用于 Minecraft {game} 的可安装版本。",
+  "Requires {dep} {version}, which has no installable build for Minecraft {game}.": "需要 {dep} {version}，但它没有适用于 Minecraft {game} 的可安装版本。",
   "Build log is not a regular file.": "构建日志不是常规文件。",
   "Build log path is outside the build folder.": "构建日志路径位于构建文件夹之外。",
   "Hide compiler output": "隐藏编译器输出",
@@ -2160,5 +2162,13 @@
   "Not tested with this game": "未在此游戏中测试",
   "Made for {made_for}. It may need an update for this game: the build tries it, and leaves it out if that fails.": "为 {made_for} 制作。它可能需要针对此游戏更新：构建时会尝试它，失败则将其排除。",
   "{mod} may need an update: the build tries it, and switches it off if that fails.": "{mod} 可能需要更新：构建时会尝试它，失败则将其关闭。",
-  "Installs {version}, the newest version that may work with this game": "将安装 {version}，这是可能适用于此游戏的最新版本"
+  "Installs {version}, the newest version that may work with this game": "将安装 {version}，这是可能适用于此游戏的最新版本",
+  "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: install it from the Mods page if you want to go back.": "{mod} {installed} 与此 Horizon 版本不兼容。{version} 兼容，但版本更旧：如需回退，请从模组页面安装。",
+  "{mod}'s file was changed by hand, so it is kept. Remove the mod first to install another version.": "{mod} 的文件已被手动更改，因此予以保留。要安装其他版本，请先移除该模组。",
+  "Couldn't check whether {mod} fits this Horizon version. Try again when you are online.": "无法检查 {mod} 是否适用于此 Horizon 版本。请联网后重试。",
+  "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.": "{mod} 最新的 {count} 个版本均不适用于 {build}。未检查更旧的版本。",
+  "Install {version} for this Horizon version": "为此 Horizon 版本安装 {version}",
+  "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.": "要将 {mod} 从 {installed} 回退到 {version} 吗？这可能会丢失 {installed} 添加到你的世界中的内容，例如其方块和物品。",
+  "Go back": "回退",
+  "Update this instance, or ask its author for an update made for this game.": "更新此实例，或请作者发布一个为此游戏制作的更新。"
 }

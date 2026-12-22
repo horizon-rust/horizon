@@ -17,7 +17,7 @@ pub(crate) struct LocalFit {
     surface: RefCell<Option<Rc<mod_surface::Surface>>>,
     game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
     /// The mods, by id and version, that didn't compile in the native build played.
-    pub(super) not_built: Vec<(String, String)>,
+    pub(crate) not_built: Vec<(String, String)>,
 }
 
 impl LocalFit {

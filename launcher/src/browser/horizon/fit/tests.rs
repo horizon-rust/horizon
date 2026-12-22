@@ -459,9 +459,16 @@ fn installing_and_updating_take_the_newest_release_that_fits_the_game() {
         assert_eq!(install().unwrap()[0].version, "6.3.0");
         assert_eq!(offer().unwrap(), None);
     });
-    // And back: the installed one doesn't fit any more, an older one does.
+    // And back: the installed one doesn't fit any more, an older one does. It is on offer, but
+    // an update never goes back to it: only an install the player asked for does.
     on_build(dir.path(), "old", || {
         assert_eq!(offer().unwrap().as_deref(), Some("6.2.0"));
+        assert!(goes_back(&entry(), "6.2.0") && !goes_back(&entry(), "6.4.0"));
+        let p = &index.projects[0];
+        let error = install_planned(&index, &Files::LOCAL, p, &home, true, || Ok(()), &|_, _| {});
+        assert!(error.unwrap_err().contains("6.2.0 does, but it is older"));
+        assert_eq!(entry().version, "6.3.0");
+        assert_eq!(install().unwrap()[0].version, "6.2.0");
     });
     on_build(dir.path(), "neither", || assert!(offer().is_err()));
 }
@@ -485,10 +492,104 @@ fn a_damaged_download_or_an_unknown_build_never_falls_back() {
             .is_empty());
     });
     fs::write(&newest, bytes).unwrap();
-    // No SDK to compare with: the build decides about the newest, as before.
+    // No SDK to compare with: nothing is installed unchecked, as the Mods page offers nothing.
     crate::game_shader_api::tests::with_game(&[], || {
-        assert_eq!(install().unwrap()[0].version, "7.1.0");
+        let error = install().unwrap_err();
+        assert!(error.starts_with("Couldn't check whether"), "{error}");
+        assert!(installed::Installed::load(&home)
+            .unwrap()
+            .entries
+            .is_empty());
+        // A version the player names is still theirs to install.
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
     });
+}
+
+#[test]
+fn an_unreadable_or_unknown_release_is_neither_a_misfit_nor_a_reason_to_go_back() {
+    let dir = tempfile::tempdir().unwrap();
+    // The newest can't be read, and an older one is made for this very build.
+    let mut index = releases(dir.path(), &[("3.1.0", "gone"), ("3.0.0", "gone")]);
+    index.projects[0].versions[1].api = format!("native-1/{PLAYED}/{MIXINS}");
+    fs::write(dir.path().join("3.1.0.hmod"), "damaged").unwrap();
+    let build = || LocalFit::for_registry_test(dir.path(), PLAYED, "here");
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert!(about.offer.is_none() && about.verdict == Verdict::Unchecked);
+    // The newest doesn't fit, and an older one doesn't say.
+    let mut index = releases(dir.path(), &[("2.1.0", "gone")]);
+    let silent = native_table(dir.path(), "2.0.0", None).projects.remove(0);
+    index.projects[0]
+        .versions
+        .extend(silent.versions.into_iter().take(1));
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert_eq!(about.verdict, Verdict::Unchecked);
+    // Neither does: the page says so, and what to do.
+    let index = releases(dir.path(), &[("1.1.0", "gone"), ("1.0.0", "gone")]);
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert_eq!(about.verdict, Verdict::Incompatible);
+    let said = about.lines.last().unwrap();
+    assert!(said.starts_with("No version of "), "{said}");
+}
+
+#[test]
+fn a_native_mod_changed_by_hand_is_never_replaced() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = releases(dir.path(), &[("5.1.0", "same"), ("5.0.0", "same")]);
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let p = &index.projects[0];
+    let item = project_of(&index, p).unwrap();
+    on_build(dir.path(), "same", || {
+        let old =
+            install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+        let file = home.join(&old.file);
+        // The player's own build of the same mod.
+        let theirs = dir.path().join("theirs");
+        fs::create_dir_all(&theirs).unwrap();
+        native(&theirs, "5.0.5", "same");
+        fs::copy(theirs.join("5.0.5.hmod"), &file).unwrap();
+        let before = fs::read(&file).unwrap();
+        assert_eq!(
+            update_from(&index, &Files::LOCAL, &home, &old)
+                .unwrap()
+                .map(|v| v.number),
+            None
+        );
+        let error = install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {}).unwrap_err();
+        assert!(error.contains("changed by hand"), "{error}");
+        assert_eq!(fs::read(&file).unwrap(), before);
+    });
+}
+
+#[test]
+fn a_release_past_the_bound_leaves_the_answer_open() {
+    let dir = tempfile::tempdir().unwrap();
+    let names: Vec<String> = (0..=MOST_COMPARED)
+        .rev()
+        .map(|n| format!("4.{n}.0"))
+        .collect();
+    let mut list: Vec<_> = names.iter().map(|name| (name.as_str(), "gone")).collect();
+    list.last_mut().unwrap().1 = "here";
+    let index = releases(dir.path(), &list);
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let item = project_of(&index, &index.projects[0]).unwrap();
+    let mut query = Query::new("", Kind::Mod);
+    query.plays = Some(crate::native_fit::Plays {
+        revision: PLAYED.into(),
+    });
+    on_build(dir.path(), "here", || {
+        let error = install_from(&index, &Files::LOCAL, &item, &home, &|_, _| {}).unwrap_err();
+        assert!(error.contains("Older ones weren't checked"), "{error}");
+        assert!(!search(&index, &query).is_empty());
+    });
+    let page = browser(
+        index,
+        LocalFit::for_registry_test(dir.path(), PLAYED, "here"),
+    );
+    let about = page.about(ID, true).unwrap();
+    assert_eq!(about.verdict, Verdict::Unchecked);
 }
 
 #[test]
