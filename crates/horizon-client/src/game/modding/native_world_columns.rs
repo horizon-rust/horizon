@@ -3,6 +3,7 @@
 use super::Game;
 use super::block_edits::{MAX_COLUMNS, loaded_columns};
 use horizon_client::streaming::ChunkGenerator;
+use horizon_world::worldgen::terrain::TerrainBlockStates;
 use mod_api::{LodTileFootprint, SurfaceColumn, TerrainColumn};
 
 /// The most columns one `terrain_surface` call asks about: each is a noise sample on the server tick.
