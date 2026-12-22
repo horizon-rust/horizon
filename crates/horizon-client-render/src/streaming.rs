@@ -1381,6 +1381,8 @@ pub struct Streaming {
     /// The level's chunk alias (`horizon_core::chunk_alias`), taken from its chunk map at each
     /// update: the areas are then moved to their stored chunks (`ChunkMap::canonical`).
     alias: LevelAlias,
+    /// `alias`, shared with far terrain's samplers (`lod_source`).
+    lod_alias: Arc<std::sync::Mutex<LevelAlias>>,
     /// The view distance around `center`; below 0, no area there (a dedicated
     /// server nobody is on).
     pub radius: i32,
@@ -1778,10 +1780,16 @@ impl<W> GeneratorWorkers<W> {
 }
 /// What a pool worker keeps for one streamer between its jobs: the face visibility table and its occlusion
 /// cache (like vanilla's per-thread cache: cloning it per job copied every
-/// state and face shape), the mesher's scratch, and the chunk lighting scratch.
+/// state and face shape), and the mesher's scratch.
 struct WorkerLocal {
     faces: Faces,
     mesh_scratch: MeshScratch,
+}
+/// What a pool worker keeps between its jobs for every streamer sharing it (one, and its forks):
+/// the generator's worker and the chunk lighting scratch. A server's regions are each a fork, so
+/// one of these per streamer would be one per region.
+struct PoolWorker<W> {
+    generator: W,
     light_scratch: Option<LightScratch>,
 }
 /// A streamer's jobs, run by the process's shared pool (`horizon_threads::jobs`).
@@ -1790,7 +1798,7 @@ struct Jobs<G: ChunkGenerator> {
     generator: Arc<G>,
     light: Arc<LightTables>,
     locals: PerWorker<WorkerLocal>,
-    workers: Arc<GeneratorWorkers<G::Worker>>,
+    workers: Arc<GeneratorWorkers<PoolWorker<G::Worker>>>,
 }
 impl<G: ChunkGenerator> Source for Jobs<G> {
     fn next(&self) -> Option<Rank> {
@@ -1883,14 +1891,16 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 WorkerLocal {
                     faces: None,
                     mesh_scratch: MeshScratch::default(),
-                    light_scratch: None,
                 }
             },
             |local| {
                 self.workers.with(
                     worker,
-                    || self.generator.worker(),
-                    |generator| self.run_job(job.job, generator, local),
+                    || PoolWorker {
+                        generator: self.generator.worker(),
+                        light_scratch: None,
+                    },
+                    |shared| self.run_job(job.job, shared, local),
                 )
             },
         );
@@ -1916,14 +1926,15 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
     fn idle(&self, worker: usize) {
         // A server nobody is on, a client standing still: free the
-        // generator's buffers (and the mesher's face cache and scratch,
-        // and the lighting scratch) until the next job needs them.
-        self.workers
-            .release_idle(worker, |generator| self.generator.idle(generator));
+        // generator's buffers and the lighting scratch (and the mesher's
+        // face cache and scratch) until the next job needs them.
+        self.workers.release_idle(worker, |shared| {
+            self.generator.idle(&mut shared.generator);
+            shared.light_scratch = None;
+        });
         self.locals.with_existing(worker, |local| {
             local.faces = None;
             local.mesh_scratch = MeshScratch::default();
-            local.light_scratch = None;
         });
     }
     fn all_idle(&self) {
@@ -1935,12 +1946,20 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
 }
 impl<G: ChunkGenerator> Jobs<G> {
-    fn run_job(&self, job: Job, worker: &mut G::Worker, local: &mut WorkerLocal) -> Option<Done> {
+    fn run_job(
+        &self,
+        job: Job,
+        shared_worker: &mut PoolWorker<G::Worker>,
+        local: &mut WorkerLocal,
+    ) -> Option<Done> {
         let (generator, shared, light) = (&self.generator, &self.shared, &self.light);
+        let PoolWorker {
+            generator: worker,
+            light_scratch,
+        } = shared_worker;
         let WorkerLocal {
             faces,
             mesh_scratch,
-            light_scratch,
         } = local;
         let done = match job {
             Job::Generate(x, z, read) => match generator.load(x, z) {
@@ -2053,6 +2072,7 @@ pub struct WorkerContext {
     /// The client `BlockPart` answers the mesher reads (`Mesher::part_tables`); empty for none.
     pub part_tables: Arc<crate::mesher::part_tables::PartTables>,
 }
+mod alias_lod;
 mod bounded;
 mod dynamic_emission;
 mod queue_census;
@@ -2107,7 +2127,7 @@ impl Streaming {
         generator: Arc<G>,
         context: Arc<WorkerContext>,
         threads: usize,
-        generator_workers: Arc<GeneratorWorkers<G::Worker>>,
+        generator_workers: Arc<GeneratorWorkers<PoolWorker<G::Worker>>>,
     ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(BinaryHeap::new()),
@@ -2220,6 +2240,7 @@ impl Streaming {
             sequence: 0,
             center: (0, 0),
             alias: LevelAlias::default(),
+            lod_alias: Default::default(),
             radius: 8,
             forced: HashSet::new(),
             compact_forced: FxHashMap::default(),
@@ -2308,6 +2329,7 @@ impl Streaming {
         s.remote = self.remote;
         // A region's streamer keeps its columns by the level's alias, as this one does.
         s.alias = self.alias.clone();
+        s.lod_alias = self.lod_alias.clone();
         s
     }
     /// A lightweight paused placeholder streamer with no generator worker state, proto chunks, or light views:
@@ -2375,9 +2397,14 @@ impl Streaming {
         }
         unfinished
     }
-    /// Shares generation resources, but gives distant work its own worker state.
+    /// Shares generation resources, but gives distant work its own worker state. Far terrain
+    /// from this level's generator and saves; with a chunk alias, asked of each column's stored
+    /// column (`alias_lod`).
     pub fn lod_source(&self) -> Arc<dyn LodSource> {
-        self.saves.clone()
+        Arc::new(alias_lod::AliasLodSource {
+            inner: self.saves.clone(),
+            alias: self.lod_alias.clone(),
+        })
     }
     /// Resource packs reloaded (`LevelExtractor.allChanged`): mesh with the new
     /// models and sprites, and rebuild every loaded section. Meshes in flight
@@ -3034,7 +3061,10 @@ impl Streaming {
 
     /// Start planning, yielding before any late-generated column is saved.
     pub fn begin_plan_update(&mut self, world: &mut World) -> PlanStep {
-        self.alias = world.chunks.alias().clone();
+        if !self.alias.same(world.chunks.alias()) {
+            self.alias = world.chunks.alias().clone();
+            *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = self.alias.clone();
+        }
         let mut hz_laps = crate::spans::laps();
         world.mesh_reads_two_above = self
             .shared

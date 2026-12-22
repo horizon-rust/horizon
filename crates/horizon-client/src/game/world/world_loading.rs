@@ -402,6 +402,9 @@ impl WorldRequest {
             &level.enabled_features,
             &pack.additional_data,
         );
+        let alias = horizon_core::chunk_alias::LevelAlias::new(
+            super::chunk_alias::level_chunk_alias_for(dim.id(), level.seed),
+        );
         let (mut streaming, save, locator, generator_type) = make_streaming(
             res,
             pack,
@@ -419,6 +422,7 @@ impl WorldRequest {
             biomes.clone(),
             None,
             None,
+            &alias,
             level.world_gen_settings.as_ref(),
         )?;
         drop(streaming_step);
@@ -430,7 +434,7 @@ impl WorldRequest {
         let mut world = Game::world_for_mods(res.facts().air, level.seed);
         world.attachments = save.load_attachments();
         world.shape = shape;
-        world.set_alias(streaming.alias().clone());
+        world.set_alias(alias);
         world.generator_type = Some(generator_type);
         world.fast_lava = horizon_world::dimension_type::DimensionFacts::of_level(
             horizon_core::LevelKey::parse(dim.id()).unwrap_or(horizon_core::LevelKey::OVERWORLD),
@@ -1317,6 +1321,8 @@ pub(super) fn make_streaming(
     biomes: Arc<Biomes>,
     runtime: Option<&super::runtime_levels::Generate>,
     same_world: Option<&SaveDir>,
+    // The level's chunk alias, asked of the hook once per level open and given to the world too.
+    alias: &horizon_core::chunk_alias::LevelAlias,
     gen_settings: Option<&horizon_core::nbt::Tag>,
 ) -> Result<(
     Streaming,
@@ -1514,6 +1520,7 @@ pub(super) fn make_streaming(
         if automatic_structures {
             inner.search_rings_behind();
         }
+        inner.set_alias(alias.clone());
         keep_structure_references(&inner, world_root, dim, &save);
         locator = Some(inner.clone());
         (
@@ -1597,6 +1604,7 @@ pub(super) fn make_streaming(
                 register_sea_level(inner.sea_level());
                 let inner = Arc::new(inner);
                 inner.load_structure_mobs_behind();
+                inner.set_alias(alias.clone());
                 keep_structure_references(&inner, world_root, dim, &save);
                 locator = Some(inner.clone());
                 Streaming::new(
@@ -1695,6 +1703,7 @@ pub(super) fn make_streaming(
             }));
             inner.set_old_world(old);
         }
+        inner.set_alias(alias.clone());
         keep_structure_references(&inner, world_root, dim, &save);
         locator = Some(inner.clone());
         (
@@ -1711,11 +1720,8 @@ pub(super) fn make_streaming(
             generator_type,
         )
     };
-    // The level's alias, asked once here: the forced chunks below are kept by stored chunk, and
-    // the level's world takes the same alias from its streaming.
-    streaming.set_alias(horizon_core::chunk_alias::LevelAlias::new(
-        super::chunk_alias::level_chunk_alias_for(dim.id(), seed),
-    ));
+    // The forced chunks below are kept by stored chunk.
+    streaming.set_alias(alias.clone());
     streaming.load_forced(
         save.load_forced_chunks(),
         save.load_mod_tickets(|id| mod_api::TicketController::from_id(id).map(|c| c.slot())),
@@ -1758,6 +1764,29 @@ fn level_light(level: &str, shape: horizon_client::chunk::LevelShape) -> (bool, 
         shape.sky_light,
         facts.cardinal_light == CardinalLight::Nether,
     )
+}
+
+#[cfg(test)]
+fn integrated_world_resources() -> (Loaded, Options, Settings) {
+    let resources = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+    let settings = Settings::default();
+    let loaded = load_resources(
+        horizon_assets::resource_source::ResourceRoot::directory(resources.clone()),
+        Vec::new(),
+        None,
+        &resources,
+        &settings,
+        Instant::now(),
+        false,
+        execution_role::ExecutionRole::IntegratedServer,
+        &Progress::new(),
+        &mut |_, _| unreachable!(),
+    )
+    .unwrap();
+    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+    options.resources = resources;
+    options.execution_role = execution_role::ExecutionRole::IntegratedServer;
+    (loaded, options, settings)
 }
 
 #[cfg(test)]
@@ -2480,24 +2509,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn create_world_unselected_packs_stay_disabled_in_level_dat() {
-        let resources = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(resources.clone()),
-            Vec::new(),
-            None,
-            &resources,
-            &settings,
-            Instant::now(),
-            false,
-            execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = resources.clone();
-        options.execution_role = execution_role::ExecutionRole::IntegratedServer;
+        let (loaded, options, settings) = integrated_world_resources();
         let scratch = tempfile::tempdir().unwrap();
         let save_root = scratch.path().join("world");
         // The Create World folder with a selected and an unselected pack, as
@@ -2569,24 +2581,7 @@ mod unused_feature_startup_tests {
     #[test]
     #[ignore = "daily"]
     fn actual_world_prepare_rejects_unused_invalid_feature() {
-        let resources = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(resources.clone()),
-            Vec::new(),
-            None,
-            &resources,
-            &settings,
-            Instant::now(),
-            false,
-            execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = resources;
-        options.execution_role = execution_role::ExecutionRole::IntegratedServer;
+        let (loaded, options, settings) = integrated_world_resources();
         for (case, height) in [("valid", 0), ("invalid", -1)] {
             let root = std::env::current_dir().unwrap().join(case);
             let pack = root.join("datapacks/h259");
@@ -2679,24 +2674,7 @@ mod unused_feature_preservation_tests {
     #[test]
     #[ignore = "daily"]
     fn startup_leaf_preservation_other_id_and_unrelated_feature() {
-        let resources = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(resources.clone()),
-            Vec::new(),
-            None,
-            &resources,
-            &settings,
-            Instant::now(),
-            false,
-            execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = resources;
-        options.execution_role = execution_role::ExecutionRole::IntegratedServer;
+        let (loaded, options, settings) = integrated_world_resources();
         let root = std::env::current_dir().unwrap().join("preservation");
         let pack = root.join("datapacks/h259");
         let entries = pack.join("data/controls/worldgen/feature");
