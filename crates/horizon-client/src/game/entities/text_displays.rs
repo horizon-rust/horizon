@@ -56,6 +56,26 @@ pub(super) struct RemoteTextDisplay {
     pub(super) vehicle: Option<u32>,
     /// `Entity.DATA_CUSTOM_NAME` synced by the server.
     pub(super) custom_name: Option<horizon_client::text::Text>,
+    /// When the level took it in, among the displays: `ClientLevel.entitiesForRendering`
+    /// keeps entities in the order they were added (`EntityLookup`'s linked map), and that is
+    /// the order they draw in.
+    spawned: u64,
+}
+
+/// The order displays were added in (`RemoteTextDisplay::spawned`).
+static SPAWNED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// `displays` that pass `keep` in the order the level took them in, as vanilla draws its
+/// entities. A server's GUI made of displays draws a translucent card over the panel spawned
+/// before it; in the map's own order, which changes as displays come and go, the card could
+/// draw first and hide the panel behind it from the depth test.
+fn in_spawn_order(
+    displays: &mut std::collections::HashMap<i32, RemoteTextDisplay>,
+    keep: impl Fn(&RemoteTextDisplay) -> bool,
+) -> Vec<(&i32, &mut RemoteTextDisplay)> {
+    let mut order: Vec<_> = displays.iter_mut().filter(|(_, d)| keep(d)).collect();
+    order.sort_unstable_by_key(|(_, d)| d.spawned);
+    order
 }
 
 /// `Display.RENDER_STATE_IDS` and `TextDisplay.TEXT_RENDER_STATE_IDS`: the
@@ -92,6 +112,7 @@ impl RemoteTextDisplay {
             lines: None,
             vehicle: None,
             custom_name: None,
+            spawned: SPAWNED.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
         }
     }
     /// `Camera.alignWithEntity`'s view of a display, a server cutscene's
@@ -329,7 +350,7 @@ impl Game<'_> {
                 "minecraft:item_display"
             };
             self.mark_entity(out.len(), kind);
-            for (id, display) in displays.iter_mut().filter(|(_, d)| d.shows == shows) {
+            for (id, display) in in_spawn_order(&mut displays, |d| d.shows == shows) {
                 display.last_progress = display.progress(partial as f32);
                 let d = display.shown.blend(&display.from, display.last_progress);
                 let position = display.previous.lerp(display.position, partial);
@@ -422,7 +443,7 @@ impl Game<'_> {
         let scale = self.view_scale();
         let background = self.settings.text_background(0.25);
         let mut displays = std::mem::take(&mut self.text_displays);
-        for display in displays.values_mut().filter(|d| d.shows == Shows::Text) {
+        for (_, display) in in_spawn_order(&mut displays, |d| d.shows == Shows::Text) {
             display.last_progress = display.progress(partial as f32);
             let d = display.shown.blend(&display.from, display.last_progress);
             let position = display.previous.lerp(display.position, partial);
@@ -522,6 +543,32 @@ pub(super) fn has_special_model(block: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    /// Displays draw in the order the level took them in, whatever order the map keeps.
+    #[test]
+    fn displays_draw_in_the_order_they_were_added() {
+        use super::{RemoteTextDisplay, Shows, in_spawn_order};
+        let ids = [56664, 56665, 56644, 56645, 56674, 7, 90000, 3];
+        let mut displays = std::collections::HashMap::new();
+        for id in ids {
+            let shows = if id % 2 == 0 { Shows::Text } else { Shows::Item };
+            displays.insert(id, RemoteTextDisplay::new(shows, [0.0; 3], 0.0));
+        }
+        let all: Vec<i32> = in_spawn_order(&mut displays, |_| true)
+            .into_iter()
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(all, ids);
+        let text: Vec<i32> = in_spawn_order(&mut displays, |d| d.shows == Shows::Text)
+            .into_iter()
+            .map(|(id, _)| *id)
+            .collect();
+        assert_eq!(text, [56664, 56644, 56674, 90000]);
+        // An entity added again under its id is the newest.
+        displays.insert(56644, RemoteTextDisplay::new(Shows::Text, [0.0; 3], 0.0));
+        let last = in_spawn_order(&mut displays, |_| true).last().map(|(id, _)| **id);
+        assert_eq!(last, Some(56644));
+    }
+
     use super::*;
     #[test]
     fn culled_display_keeps_quads_across_frame_rollover() {

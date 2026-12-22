@@ -642,7 +642,9 @@ impl CoreText {
             let pack = if page == crate::hud::ATLAS_PAGE {
                 // `RenderTypes.text(atlas)`: a sprite glyph is colour, never grayscale.
                 let group = self.atlas.as_ref().map(|(_, group)| group);
-                pipeline(0).zip(group).map(|(pipeline, group)| (pipeline, group, offset))
+                pipeline(0)
+                    .zip(group)
+                    .map(|(pipeline, group)| (pipeline, group, offset))
             } else {
                 page.checked_sub(1).and_then(|id| {
                     let (kind, group) = self.groups.get(id as usize)?;

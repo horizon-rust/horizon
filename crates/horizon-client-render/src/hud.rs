@@ -166,6 +166,9 @@ pub struct HudAtlas {
     pub stars_shader: Option<std::sync::Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/position_color` (`RenderPipelines.SUNRISE_SUNSET`).
     pub sunrise_shader: Option<Arc<crate::core_shader::CoreProgram>>,
+    /// The packs' `core/position_tex_color` on the underwater overlay
+    /// (`RenderPipelines.BLOCK_SCREEN_EFFECT`, `gfx::core_water`).
+    pub water_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/gui` (`RenderPipelines.GUI` and its blend variants).
     pub gui_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/lightmap`, which draws the lightmap texture in place of the CPU
@@ -1300,6 +1303,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -1378,6 +1382,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -2169,6 +2174,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,

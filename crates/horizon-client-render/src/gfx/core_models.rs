@@ -134,7 +134,7 @@ impl ModelShaders {
 /// `ShaderManager.CompilationCache.getOrCompilePipeline`: both winning stages and their
 /// imports come from the same generation. A resolved index's omissions are pack filters;
 /// reading its underlay for a missing stage or include would undo those filters.
-fn load(
+pub(crate) fn load(
     root: &ResourceSource,
     defaults: &ResourceSource,
     name: &str,
@@ -248,7 +248,7 @@ fn uniform_entry(binding: u32, size: u64) -> wgpu::BindGroupLayoutEntry {
     }
 }
 
-fn material_sampler(device: &wgpu::Device, flags: TextureFlags) -> wgpu::Sampler {
+pub(crate) fn material_sampler(device: &wgpu::Device, flags: TextureFlags) -> wgpu::Sampler {
     let address = if flags.clamp {
         wgpu::AddressMode::ClampToEdge
     } else {
@@ -818,7 +818,7 @@ impl World {
                         .group(device, &view, &sampler, lightmap, Some(bounds), 0)
                 })
             });
-            let slot = slot.then(|| (rect, t));
+            let slot = slot.then_some((rect, t));
             materials.insert(key([rect.u0, rect.v0]), Material { groups, slot });
         }
         queue.submit([encoder.finish()]);

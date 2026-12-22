@@ -13,6 +13,7 @@ fn quad(entity_sprite: Option<[f32; 2]>, oit: bool) -> ItemQuad {
         normal: Vec3::Z,
         color: 0xFF80_4020,
         foil: Foil::None,
+        nested: false,
         light_emission: 0,
         cull_back: false,
         translucent: false,
@@ -45,7 +46,10 @@ fn without_pack_shaders_a_quad_stays_baked() {
     let level = Some(diffuse_lights(false));
     for q in [quad(None, false), quad(Some([0.25, 0.5]), true)] {
         let v = draw(q, level, CoreModels::default());
-        assert!(v.iter().all(|v| v.normal == [0; 4] && v.glint_uv == [0.0; 2]));
+        assert!(
+            v.iter()
+                .all(|v| v.normal == [0; 4] && v.glint_uv == [0.0; 2])
+        );
         assert_eq!(v[0].color, shaded(q.color, q.normal, level));
     }
 }
@@ -64,7 +68,11 @@ fn a_plain_item_quad_carries_its_normal_and_baked_shade_for_core_item() {
 
 #[test]
 fn a_special_model_quad_names_its_entity_image_for_core_entity() {
-    let v = draw(quad(Some([0.25, 0.5]), true), Some(diffuse_lights(true)), BOTH);
+    let v = draw(
+        quad(Some([0.25, 0.5]), true),
+        Some(diffuse_lights(true)),
+        BOTH,
+    );
     for v in &v {
         // Unshaded ABGR, shaded by the normal on the GPU as an entity model's quad.
         assert_eq!(v.color, 0xFF20_4080);
@@ -80,7 +88,10 @@ fn other_lights_keep_the_baked_quad() {
     let other = (Vec3::X, Vec3::Y);
     for q in [quad(None, false), quad(Some([0.25, 0.5]), false)] {
         let v = draw(q, Some(other), BOTH);
-        assert!(v.iter().all(|v| v.normal == [0; 4] && v.glint_uv == [0.0; 2]));
+        assert!(
+            v.iter()
+                .all(|v| v.normal == [0; 4] && v.glint_uv == [0.0; 2])
+        );
     }
 }
 
