@@ -174,7 +174,7 @@ struct PreparedSceneWorld {
 
 #[derive(Default)]
 pub(super) struct SceneWorldCache {
-    prepared: Option<std::rc::Rc<PreparedSceneWorld>>,
+    prepared: Option<std::sync::Arc<PreparedSceneWorld>>,
 }
 
 impl SceneWorldCache {
@@ -187,13 +187,13 @@ impl SceneWorldCache {
         air: horizon_world::registry::BlockStateId,
         facts: &horizon_client::blocks::BlockFacts,
         blocks: &SceneBlocks<'_, '_>,
-    ) -> std::rc::Rc<PreparedSceneWorld> {
+    ) -> std::sync::Arc<PreparedSceneWorld> {
         let matches = self
             .prepared
             .as_ref()
             .is_some_and(|prepared| prepared.matches(blocks));
         if !matches {
-            self.prepared = Some(std::rc::Rc::new(PreparedSceneWorld::build(
+            self.prepared = Some(std::sync::Arc::new(PreparedSceneWorld::build(
                 air, facts, blocks,
             )));
         }
