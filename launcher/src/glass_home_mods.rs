@@ -275,13 +275,8 @@ impl Launcher {
                 .as_ref()
                 .is_some_and(|e| self.project_icon(e).is_some());
         let icon = if known {
-            div()
+            self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36., 9.)
                 .relative()
-                .flex_none()
-                .size(px(36.))
-                .rounded(px(9.))
-                .overflow_hidden()
-                .child(self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36.))
                 .into_any_element()
         } else {
             glass_home_lists::picture(None, "puzzle")
@@ -322,11 +317,14 @@ impl Launcher {
         };
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let number = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.updates.get(&key)?.clone();
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
-                trf("Update {version}", &[("version", &number)]),
+                match offer.back {
+                    true => offer.label(),
+                    false => trf("Update {version}", &[("version", &offer.number)]),
+                },
                 32.,
                 &t,
             );

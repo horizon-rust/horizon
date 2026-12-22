@@ -560,6 +560,7 @@
   "Made for Horizon {pin}, you play {yours}: choose matching mod versions or a matching Horizon version before building": "为 Horizon {pin} 制作，您游玩的是 {yours}：构建前请选择匹配的模组版本或匹配的 Horizon 版本",
   "Made for {made_for} only. This mod targets a different Minecraft version.": "仅适用于 {made_for}。此模组是为其他 Minecraft 版本制作的。",
   "More for {name}": "{name} 的更多信息",
+  "Not enough disk space in {folder}: {size} MB more is needed. Free some space and try again.": "{folder} 所在磁盘空间不足：还需要 {size} MB。请释放一些空间后重试。",
   "it targets a different Minecraft version": "它是为其他 Minecraft 版本制作的",
   "Made for an older Minecraft version. Confirm the compatibility warning before enabling it.": "为较早版本的 Minecraft 制作。启用前请确认兼容性警告。",
   "Made for an older Minecraft version. Some resources may look wrong.": "为较早版本的 Minecraft 制作。部分资源可能显示异常。",
@@ -1135,6 +1136,7 @@
   "Update registry mods automatically": "自动更新注册表模组",
   "Update this launcher with your package manager.": "请使用软件包管理器更新此启动器。",
   "Update to {version}": "更新至 {version}",
+  "Go back to {version}": "退回到 {version}",
   "Update {version}": "更新到 {version}",
   "Updated": "最近更新",
   "Updated automatically: {list}.": "已自动更新：{list}。",
@@ -1182,6 +1184,7 @@
   "While you play, the game sends an anonymous \"I'm playing\" ping once a minute, so the launcher can show how many people play Horizon right now. It holds: a random number made when the game starts and forgotten when it closes, the Horizon version, your OS (Linux, macOS or Windows), and whether you have a world open to LAN or friends. It doesn't hold: your account, your install ID, world or server names, or anything you do in the game, and the server doesn't keep your IP address. It is sent whatever the switches say.": "游玩时，游戏每分钟会发送一次匿名的“游玩中” Ping，以便启动器显示当前有多少人在玩 Horizon。它包含：游戏启动时生成并在关闭时遗忘的随机数、Horizon 版本、您的操作系统（Linux、macOS 或 Windows）以及是否向局域网或好友开放了世界。它不包含：您的账户、安装 ID、世界或服务器名称，或您在游戏中的任何操作，且服务器不会保留您的 IP 地址。无论开关设置如何，它都会发送。",
   "Who can join": "谁可以加入",
   "Who may join": "允许加入的玩家",
+  "Windows blocked the game (os error 4551). Smart App Control did it, or a rule of the organization that manages this PC. On a work or school PC, ask its administrator. On your own PC, Smart App Control may block this build because it isn't signed and Microsoft doesn't know it. One option is to turn Smart App Control off in Windows Security > App & browser control > Smart App Control settings, then press Play again. It protects the whole PC from every unknown program, not only from this one, and turning it off ends that protection. On some Windows versions it can't be turned back on without reinstalling Windows.": "Windows 阻止了游戏（os error 4551）。原因是智能应用控制（Smart App Control），或管理这台电脑的组织设置的规则。如果是工作或学校的电脑，请联系管理员。如果是你自己的电脑，智能应用控制可能因为此版本没有签名且 Microsoft 不认识它而阻止它。一种办法是在 Windows 安全中心 > 应用和浏览器控制 > 智能应用控制设置中将其关闭，然后再次点击“开始游戏”。它保护整台电脑免受所有未知程序的影响，而不只是这一个；关闭后就没有这种保护了。在某些 Windows 版本上，关闭后只有重装 Windows 才能重新开启。",
   "Windows' Smart App Control is blocking the build (os error 4551). It only lets signed programs run, and a native build runs programs no one has signed: the ones it compiles on this computer and some of the compiler's own. To build native mods, turn it off in Windows Security > App & browser control > Smart App Control settings, then build again. On some Windows versions it can't be turned back on without reinstalling Windows. Content mods (.hmod) need no build and work with it on.": "Windows 的智能应用控制（Smart App Control）正在阻止构建（os error 4551）。它只允许已签名的程序运行，而原生构建会运行没有人签名的程序：在这台电脑上编译出的程序，以及编译器自带的一些程序。要构建原生模组，请在 Windows 安全中心 > 应用和浏览器控制 > 智能应用控制设置中将其关闭，然后重新构建。在某些 Windows 版本上，关闭后只有重装 Windows 才能重新开启。内容模组（.hmod）无需构建，开启它也能使用。",
   "Working": "运行中",
   "Working…": "处理中…",
@@ -2148,10 +2151,13 @@
   "Could not verify the mod SDK for this game. Try again.": "无法验证此游戏版本的模组 SDK。请重试。",
   "This mod is incompatible with Horizon {build}.": "此模组与 Horizon {build} 不兼容。",
   "{mod} {version} cannot be installed for this game.": "无法为此游戏版本安装 {mod} {version}。",
+  "Requires {dep}, which has no installable build for Minecraft {game}.": "需要 {dep}，但它没有适用于 Minecraft {game} 的可安装版本。",
+  "Requires {dep} {version}, which has no installable build for Minecraft {game}.": "需要 {dep} {version}，但它没有适用于 Minecraft {game} 的可安装版本。",
   "Build log is not a regular file.": "构建日志不是常规文件。",
   "Build log path is outside the build folder.": "构建日志路径位于构建文件夹之外。",
   "Hide compiler output": "隐藏编译器输出",
   "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
   "Show compiler output": "显示编译器输出",
-  "Waiting for compiler output…": "正在等待编译器输出…"
+  "Waiting for compiler output…": "正在等待编译器输出…",
+  "The game closed unexpectedly: {error}. Its log may say more.": "游戏意外关闭：{error}。其日志中可能有更多信息。"
 }

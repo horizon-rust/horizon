@@ -1301,8 +1301,10 @@ fn attached_with_recheck(cmd: Command, recheck: Option<String>) -> Result<i32, S
     if let Some(warning) = runtime.warning.take() {
         eprintln!("warning: {warning}");
     }
-    let mut child = backend::spawn_attached(&mut cmd)
-        .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
+    let mut child = backend::starting(&mut cmd, |cmd| {
+        backend::spawn_attached(cmd)
+            .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))
+    })?;
     let recheck_thread = recheck.map(|uuid| {
         std::thread::spawn(move || {
             let _ = account::session::recheck_with_progress(&uuid, &|_| {});
@@ -2796,7 +2798,12 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 }
             }
         }
-        ModsCmd::Update { project, check, .. } => {
+        ModsCmd::Update {
+            project,
+            check,
+            instance,
+        } => {
+            let there = instance.map_or_else(String::new, |i| format!(" --instance \"{i}\""));
             let list = installed::Installed::load(&home)?.entries;
             let chosen: Vec<_> = list
                 .iter()
@@ -2823,6 +2830,12 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                 };
                 match newer {
                     None => println!("{} {}: up to date.", e.title, e.number),
+                    // Going back is for the player to ask for, by its own command.
+                    Some(v) if installed::Offer::new(e, &v).back => println!(
+                        "{} {}: no newer version works here. To go back to {}: \
+                         horizon-launcher mods install {} --source horizon{there}",
+                        e.title, e.number, v.number, e.project
+                    ),
                     Some(v) if check => {
                         println!("{} {}: {} is available.", e.title, e.number, v.number)
                     }
