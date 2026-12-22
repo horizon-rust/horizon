@@ -57,14 +57,10 @@ impl PartRegistrar {
         let storage = storages(&self.parts)
             .get(id.as_str())
             .and_then(|made| made.iter().rposition(|(owner, _)| *owner == self.mod_index));
-        let facing = StorageFacing {
-            storage,
-            property: property.to_owned(),
-        };
         table(&mut self.parts)
             .entry(id.into())
             .or_default()
-            .push((self.mod_index, facing));
+            .push((self.mod_index, (storage, property.to_owned())));
     }
 }
 

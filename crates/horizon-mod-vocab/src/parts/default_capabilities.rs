@@ -143,13 +143,9 @@ impl DefaultCapabilitiesCapabilityProviders for InstalledProviders {
     }
 }
 
-/// The block-state property the faces of a block's item slots or energy turn with.
-#[derive(Clone)]
-pub(crate) struct StorageFacing {
-    /// Which of the block's declarations it was named for, or none if its mod had none yet.
-    pub(crate) storage: Option<usize>,
-    pub(crate) property: String,
-}
+/// Which of a block's declarations a property was named for, or none if its mod had none yet, and
+/// the block-state property its faces turn with.
+pub(crate) type StorageFacing = (Option<usize>, String);
 
 /// The property named for the first enabled one of `storages`, if any: one named for another
 /// declaration was written for that one's faces. A block whose storage no mod declared here (a
@@ -165,13 +161,13 @@ fn facing_of<T>(
         .find(|(_, (mod_index, _))| crate::mod_index_on(*mod_index));
     facings
         .iter()
-        .find(|(mod_index, facing)| match first {
+        .find(|(mod_index, (named_for, _))| match first {
             Some((at, (owner, _))) => {
-                mod_index == owner && facing.storage.is_none_or(|storage| storage == at)
+                mod_index == owner && named_for.is_none_or(|storage| storage == at)
             }
             None => crate::mod_index_on(*mod_index),
         })
-        .map(|(_, facing)| facing.property.clone())
+        .map(|(_, (_, property))| property.clone())
 }
 
 fn first_enabled<T: Clone>(declarations: &[(usize, T)]) -> Option<T> {
