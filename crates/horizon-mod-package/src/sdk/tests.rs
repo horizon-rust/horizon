@@ -252,6 +252,24 @@ fn a_folder_with_a_missing_or_unlisted_asset_is_refused() {
 }
 
 #[test]
+fn a_folder_check_refuses_an_index_it_cannot_read_whole() {
+    let mut value = json(&index(&[("surface.json", b"{}"), (ENGINE, b"engine")]));
+    value["assets"][ENGINE]["codec"] = "zstd".into();
+    let folder = tempfile::tempdir().unwrap();
+    std::fs::write(folder.path().join("surface.json"), b"{}").unwrap();
+    assert_eq!(
+        read(&value)
+            .unwrap()
+            .verify_folder(folder.path())
+            .unwrap_err(),
+        Refusal::Codec {
+            asset: ENGINE.into(),
+            codec: "zstd".into(),
+        }
+    );
+}
+
+#[test]
 fn a_release_folders_index_lists_each_asset_and_reads_back() {
     let folder = tempfile::tempdir().unwrap();
     let write = |name: &str, bytes: &[u8]| std::fs::write(folder.path().join(name), bytes).unwrap();

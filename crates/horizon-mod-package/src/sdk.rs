@@ -891,8 +891,12 @@ impl Index {
     }
 
     /// Check a release folder: every listed asset is there and matches, and nothing else is
-    /// there but the index and its sums ([`BESIDE_ASSETS`]).
+    /// there but the index and its sums ([`BESIDE_ASSETS`]). An index with an asset this reader
+    /// can't read is refused: the whole folder can't be checked.
     pub fn verify_folder(&self, folder: &Path) -> Result<(), Refusal> {
+        if let Some(why) = self.skipped_assets.values().next() {
+            return Err(why.clone());
+        }
         let io = |error: std::io::Error| Refusal::Io(format!("{}: {error}", folder.display()));
         let mut present = Vec::new();
         for entry in std::fs::read_dir(folder).map_err(io)? {
