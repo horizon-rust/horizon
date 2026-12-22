@@ -430,29 +430,30 @@ impl Browser {
         let allowed = |v: &index::Version| {
             files.list.is_some() || (files.local && v.file.url.starts_with("file://"))
         };
-        let mut first = None;
+        // Older releases past the bound aren't read: that isn't an answer.
+        let mut unknown = compared(&offered).count() < offered.len() || offered.is_empty();
         for v in compared(&offered) {
             let Some(verdict) = self.answer(p, v, download && allowed(v)) else {
                 let comparable = build.sdk_id().is_some() || build.fetchable();
                 if !download && allowed(v) && comparable {
                     return found(newest, Verdict::Unchecked, true);
                 }
-                // Nothing older stands in for a release that couldn't be checked.
-                first.get_or_insert(Verdict::Unchecked);
+                // Nothing older stands in for a release that couldn't be read.
+                if build.sdk_id().is_some() {
+                    return found(newest, Verdict::Unchecked, false);
+                }
+                unknown = true;
                 break;
             };
             if verdict == Verdict::Fits {
                 return found(v, verdict, false);
             }
-            first.get_or_insert(verdict);
+            unknown |= verdict != Verdict::Incompatible;
         }
         match exact(&offered, build) {
             Some(v) => found(v, Verdict::Fits, false),
-            // Older releases past the bound weren't read: that isn't an answer.
-            None if compared(&offered).count() < offered.len() => {
-                found(newest, Verdict::Unchecked, false)
-            }
-            None => found(newest, first.unwrap_or(Verdict::Unchecked), false),
+            None if unknown => found(newest, Verdict::Unchecked, false),
+            None => found(newest, Verdict::Incompatible, false),
         }
     }
 
@@ -527,6 +528,11 @@ impl Browser {
                 "Installs {version}, the newest version that fits this game",
                 &[("version", &version.version)],
             ));
+        }
+        if let (index::Kind::NativeMod, Verdict::Incompatible, Some(build)) =
+            (&p.kind, verdict, &self.build)
+        {
+            lines.push(none_fits(p, version, build));
         }
         let reports = self.reports(p);
         Some(About {

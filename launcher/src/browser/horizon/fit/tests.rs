@@ -507,6 +507,32 @@ fn a_damaged_download_or_an_unknown_build_never_falls_back() {
 }
 
 #[test]
+fn an_unreadable_or_unknown_release_is_neither_a_misfit_nor_a_reason_to_go_back() {
+    let dir = tempfile::tempdir().unwrap();
+    // The newest can't be read, and an older one is made for this very build.
+    let mut index = releases(dir.path(), &[("3.1.0", "gone"), ("3.0.0", "gone")]);
+    index.projects[0].versions[1].api = format!("native-1/{PLAYED}/{MIXINS}");
+    fs::write(dir.path().join("3.1.0.hmod"), "damaged").unwrap();
+    let build = || LocalFit::for_registry_test(dir.path(), PLAYED, "here");
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert!(about.offer.is_none() && about.verdict == Verdict::Unchecked);
+    // The newest doesn't fit, and an older one doesn't say.
+    let mut index = releases(dir.path(), &[("2.1.0", "gone")]);
+    let silent = native_table(dir.path(), "2.0.0", None).projects.remove(0);
+    index.projects[0]
+        .versions
+        .extend(silent.versions.into_iter().take(1));
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert_eq!(about.verdict, Verdict::Unchecked);
+    // Neither does: the page says so, and what to do.
+    let index = releases(dir.path(), &[("1.1.0", "gone"), ("1.0.0", "gone")]);
+    let about = browser(index, build()).about(ID, true).unwrap();
+    assert_eq!(about.verdict, Verdict::Incompatible);
+    let said = about.lines.last().unwrap();
+    assert!(said.starts_with("No version of "), "{said}");
+}
+
+#[test]
 fn a_native_mod_changed_by_hand_is_never_replaced() {
     let dir = tempfile::tempdir().unwrap();
     let index = releases(dir.path(), &[("5.1.0", "same"), ("5.0.0", "same")]);

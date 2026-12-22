@@ -1526,7 +1526,14 @@ impl<'a> InstallPlanner<'a> {
             match fit::fits(p, v, build, || self.checked_file(p, v))? {
                 Some(true) => return Ok(Some(v)),
                 Some(false) => refused += 1,
-                None => return made_for_it.ok_or_else(|| fit::not_checked(p)).map(Some),
+                // Nothing can be compared. A release that can't be read, though, is no reason to
+                // go to an older one.
+                None => {
+                    return made_for_it
+                        .filter(|_| build.sdk_id().is_none())
+                        .ok_or_else(|| fit::not_checked(p))
+                        .map(Some)
+                }
             }
         }
         match made_for_it {

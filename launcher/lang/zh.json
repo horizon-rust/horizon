@@ -2166,5 +2166,6 @@
   "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.": "{mod} 最新的 {count} 个版本均不适用于 {build}。未检查更旧的版本。",
   "Install {version} for this Horizon version": "为此 Horizon 版本安装 {version}",
   "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.": "要将 {mod} 从 {installed} 回退到 {version} 吗？这可能会丢失 {installed} 添加到你的世界中的内容，例如其方块和物品。",
-  "Go back": "回退"
+  "Go back": "回退",
+  "Update this instance, or ask its author for an update made for this game.": "更新此实例，或请作者发布一个为此游戏制作的更新。"
 }

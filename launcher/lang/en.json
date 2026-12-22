@@ -2053,5 +2053,6 @@
   "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.": "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.",
   "Install {version} for this Horizon version": "Install {version} for this Horizon version",
   "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.": "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
-  "Go back": "Go back"
+  "Go back": "Go back",
+  "Update this instance, or ask its author for an update made for this game.": "Update this instance, or ask its author for an update made for this game."
 }
