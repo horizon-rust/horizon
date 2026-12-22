@@ -3,10 +3,11 @@
 //! so two machines in one chunk don't release
 //! each other's. `Streaming` keeps the union with `/forceload`'s chunks in its
 //! `forced` set, which is all loading and ticking read.
-pub use mod_api::TicketFootprint;
+use horizon_core::chunk_alias::LevelAlias;
 pub use mod_api::world::mod_chunk_tickets::{
     ControllerTickets, ModTicket, TicketOwner, TicketSet, TicketValidation,
 };
+pub use mod_api::{ChunkLoader, TicketFootprint};
 use std::collections::{BTreeMap, HashMap};
 
 /// Compact-footprint ticket summary for a forced chunk that has at least one compact ticket.
@@ -18,10 +19,68 @@ pub struct CompactForced {
     pub compact_1x1: bool,
     /// Whether any [`TicketFootprint::Compact3x3`] mod ticket holds this chunk.
     pub compact_3x3: bool,
-    /// The loader block of a [`TicketFootprint::Compact3x3`] ticket with natural spawning, when
-    /// one and the same ticket asked for both and names a block of this chunk: remote monsters
-    /// spawn and despawn by their distance from it. With several, the first in position order.
-    pub loader: Option<[i32; 3]>,
+    /// The chunk loaders centred here ([`ChunkLoader`]): compact tickets with natural spawning
+    /// that name a block of this chunk.
+    pub loader: Option<CenterLoaders>,
+}
+
+/// A loader block and how many chunks around the center its area reaches.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct LoaderArea {
+    pub block: [i32; 3],
+    pub radius: i32,
+}
+
+impl LoaderArea {
+    /// The widest reach of the two, at the first block in position order.
+    fn merge(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Self {
+                block: a.block.min(b.block),
+                radius: a.radius.max(b.radius),
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+}
+
+/// The loaders of one center chunk together.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CenterLoaders {
+    /// Of all of them: monsters despawn by their distance from it and take no player's room.
+    pub anchor: LoaderArea,
+    /// Of those that spawn monsters, if any does.
+    pub spawning: Option<LoaderArea>,
+}
+
+impl CenterLoaders {
+    fn of(area: LoaderArea, monsters: bool) -> Self {
+        Self {
+            anchor: area,
+            spawning: monsters.then_some(area),
+        }
+    }
+    pub(crate) fn merge(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(a), Some(b)) => Some(Self {
+                anchor: LoaderArea::merge(Some(a.anchor), Some(b.anchor))?,
+                spawning: LoaderArea::merge(a.spawning, b.spawning),
+            }),
+            (a, b) => a.or(b),
+        }
+    }
+    /// The same loaders in the stored chunk of an aliased level.
+    pub(crate) fn stored(mut self, alias: &LevelAlias) -> Self {
+        let at = |area: &mut LoaderArea| {
+            let [x, _, z] = area.block;
+            (area.block[0], area.block[2]) = alias.block(x, z);
+        };
+        at(&mut self.anchor);
+        if let Some(spawning) = &mut self.spawning {
+            at(spawning);
+        }
+        self
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -29,7 +88,7 @@ struct ChunkCounts {
     vanilla: u32,
     compact_1x1: u32,
     compact_3x3: u32,
-    /// Natural-spawning Compact3x3 tickets with a loader block.
+    /// Natural-spawning compact tickets with a loader block.
     loaders: u32,
     natural_spawning: u32,
 }
@@ -54,12 +113,29 @@ fn in_chunk(pos: [i32; 3], chunk: (i32, i32)) -> bool {
     (pos[0] >> 4, pos[2] >> 4) == chunk
 }
 
-/// The loader block of a saved ticket: the block that owns it, in the chunk it holds.
-fn block_loader(ticket: &ModTicket) -> Option<[i32; 3]> {
+/// The loader of a saved ticket: the block that owns it, in the chunk it holds.
+fn block_loader(ticket: &ModTicket) -> Option<ChunkLoader> {
     match ticket.owner {
-        TicketOwner::Block(pos) => Some(pos).filter(|&pos| in_chunk(pos, ticket.chunk)),
+        TicketOwner::Block(pos) => Some(pos)
+            .filter(|&pos| in_chunk(pos, ticket.chunk))
+            .map(ChunkLoader::at),
         TicketOwner::Entity(_) => None,
     }
+}
+
+/// What a ticket counts as a loader by: its loader block and its footprint's radius. Only a
+/// compact ticket with natural spawning is one.
+fn keyed(
+    loader: Option<ChunkLoader>,
+    footprint: TicketFootprint,
+    spawning: bool,
+) -> Option<(ChunkLoader, i32)> {
+    let radius = match footprint {
+        TicketFootprint::Vanilla => return None,
+        TicketFootprint::Compact1x1 => 0,
+        TicketFootprint::Compact3x3 => 1,
+    };
+    loader.filter(|_| spawning).map(|l| (l, radius))
 }
 
 /// A runtime-only ticket (`ChunkRef::set_transient_forced`): `controller`
@@ -80,10 +156,10 @@ pub struct ModTickets {
     held: BTreeMap<ModTicket, TicketFootprint>,
     /// Runtime-only tickets, held alongside `held` but never saved, each with the loader block
     /// it was given ([`ModTickets::insert_transient_at`]).
-    transient: BTreeMap<TransientTicket, (TicketFootprint, Option<[i32; 3]>)>,
-    /// Per chunk: the loader blocks of its natural-spawning Compact3x3 tickets, each with how
-    /// many tickets name it.
-    loader_blocks: HashMap<(i32, i32), BTreeMap<[i32; 3], u32>>,
+    transient: BTreeMap<TransientTicket, (TicketFootprint, Option<ChunkLoader>)>,
+    /// Per chunk: the loaders of its natural-spawning compact tickets, each with its footprint's
+    /// radius and how many tickets are it.
+    loader_blocks: HashMap<(i32, i32), BTreeMap<(ChunkLoader, i32), u32>>,
     /// Read from the save, not yet validated: they hold nothing until
     /// `take_loaded` hands them out and the survivors are inserted.
     loaded: Vec<ModTicket>,
@@ -143,12 +219,12 @@ impl ModTickets {
         &mut self,
         ticket: TransientTicket,
         footprint: TicketFootprint,
-        loader: Option<[i32; 3]>,
+        loader: Option<ChunkLoader>,
     ) -> bool {
         if self.transient.contains_key(&ticket) {
             return false;
         }
-        let loader = loader.filter(|&pos| in_chunk(pos, ticket.chunk));
+        let loader = loader.filter(|l| in_chunk(l.block, ticket.chunk));
         self.transient.insert(ticket, (footprint, loader));
         self.count(ticket.chunk, footprint, ticket.natural_spawning, loader);
         true
@@ -170,15 +246,15 @@ impl ModTickets {
         chunk: (i32, i32),
         footprint: TicketFootprint,
         spawning: bool,
-        loader: Option<[i32; 3]>,
+        loader: Option<ChunkLoader>,
     ) {
-        let loader = loader.filter(|_| spawning && footprint == TicketFootprint::Compact3x3);
-        if let Some(pos) = loader {
+        let loader = keyed(loader, footprint, spawning);
+        if let Some(key) = loader {
             *self
                 .loader_blocks
                 .entry(chunk)
                 .or_default()
-                .entry(pos)
+                .entry(key)
                 .or_default() += 1;
         }
         let counts = self.per_chunk.entry(chunk).or_default();
@@ -195,16 +271,16 @@ impl ModTickets {
         chunk: (i32, i32),
         footprint: TicketFootprint,
         spawning: bool,
-        loader: Option<[i32; 3]>,
+        loader: Option<ChunkLoader>,
     ) {
-        let loader = loader.filter(|_| spawning && footprint == TicketFootprint::Compact3x3);
-        if let Some(pos) = loader
+        let loader = keyed(loader, footprint, spawning);
+        if let Some(key) = loader
             && let Some(blocks) = self.loader_blocks.get_mut(&chunk)
         {
-            if let Some(held) = blocks.get_mut(&pos) {
+            if let Some(held) = blocks.get_mut(&key) {
                 *held -= 1;
                 if *held == 0 {
-                    blocks.remove(&pos);
+                    blocks.remove(&key);
                 }
             }
             if blocks.is_empty() {
@@ -231,10 +307,15 @@ impl ModTickets {
     /// Compact footprint summary for `chunk`, or `None` when no compact ticket holds it.
     pub fn compact_at(&self, chunk: (i32, i32)) -> Option<CompactForced> {
         let mut compact = self.per_chunk.get(&chunk)?.compact()?;
-        compact.loader = self
-            .loader_blocks
-            .get(&chunk)
-            .and_then(|blocks| blocks.keys().next().copied());
+        compact.loader = self.loader_blocks.get(&chunk).and_then(|blocks| {
+            blocks.keys().fold(None, |all, &(loader, radius)| {
+                let area = LoaderArea {
+                    block: loader.block,
+                    radius,
+                };
+                CenterLoaders::merge(all, Some(CenterLoaders::of(area, loader.monsters)))
+            })
+        });
         Some(compact)
     }
     /// Whether a ticket that forces natural spawning holds `chunk`
@@ -484,33 +565,75 @@ mod tests {
             natural_spawning: true,
         };
         let loader = |t: &ModTickets| t.compact_at(chunk).and_then(|c| c.loader);
+        let area = |block, radius| LoaderArea { block, radius };
+        let spawning = |block, radius| {
+            Some(CenterLoaders {
+                anchor: area(block, radius),
+                spawning: Some(area(block, radius)),
+            })
+        };
         // No block, or one outside the chunk: as any ticket that forces natural spawning.
         assert!(tickets.insert_transient_with_footprint(ticket, TicketFootprint::Compact3x3));
         let other = TransientTicket {
             operation: 2,
             ..ticket
         };
-        assert!(tickets.insert_transient_at(other, TicketFootprint::Compact3x3, Some([0, 90, 0])));
+        assert!(tickets.insert_transient_at(
+            other,
+            TicketFootprint::Compact3x3,
+            Some(ChunkLoader::at([0, 90, 0]))
+        ));
         assert_eq!(loader(&tickets), None);
         assert!(tickets.forces_ordinary_spawning(chunk));
         assert!(tickets.remove_transient(&ticket));
         assert!(tickets.remove_transient(&other));
-        // A block counts only for a Compact3x3 ticket that forces natural spawning.
+        // A block counts only for a ticket that forces natural spawning.
         let plain = TransientTicket {
             natural_spawning: false,
             ..ticket
         };
-        assert!(tickets.insert_transient_at(plain, TicketFootprint::Compact3x3, Some(block)));
+        assert!(tickets.insert_transient_at(
+            plain,
+            TicketFootprint::Compact3x3,
+            Some(ChunkLoader::at(block))
+        ));
+        assert_eq!(loader(&tickets), None);
+        // A quiet 3×3 anchors the whole area; only the 1×1 in it spawns.
+        let quiet = TransientTicket {
+            operation: 3,
+            ..ticket
+        };
+        assert!(tickets.insert_transient_at(
+            quiet,
+            TicketFootprint::Compact3x3,
+            Some(ChunkLoader::at(block).without_monsters())
+        ));
         let single = TransientTicket {
             controller: 2,
             ..ticket
         };
-        assert!(tickets.insert_transient_at(single, TicketFootprint::Compact1x1, Some(block)));
-        assert_eq!(loader(&tickets), None);
-        assert!(tickets.insert_transient_at(ticket, TicketFootprint::Compact3x3, Some(block)));
-        assert_eq!(loader(&tickets), Some(block));
-        assert!(tickets.remove_transient(&single));
+        assert!(tickets.insert_transient_at(
+            single,
+            TicketFootprint::Compact1x1,
+            Some(ChunkLoader::at(block))
+        ));
+        assert_eq!(
+            loader(&tickets),
+            Some(CenterLoaders {
+                anchor: area(block, 1),
+                spawning: Some(area(block, 0)),
+            })
+        );
         assert!(!tickets.forces_ordinary_spawning(chunk));
+        assert!(tickets.remove_transient(&single));
+        assert_eq!(loader(&tickets).and_then(|l| l.spawning), None);
+        assert!(tickets.remove_transient(&quiet));
+        assert!(tickets.insert_transient_at(
+            ticket,
+            TicketFootprint::Compact3x3,
+            Some(ChunkLoader::at(block))
+        ));
+        assert_eq!(loader(&tickets), spawning(block, 1));
         // A saved ticket's owner block is its loader, and the first in order stands for both.
         let saved = ModTicket {
             controller: 3,
@@ -519,9 +642,9 @@ mod tests {
             natural_spawning: true,
         };
         assert!(tickets.insert_with_footprint(saved.clone(), TicketFootprint::Compact3x3));
-        assert_eq!(loader(&tickets), Some([65, 20, -80]));
+        assert_eq!(loader(&tickets), spawning([65, 20, -80], 1));
         assert!(tickets.remove(&saved));
-        assert_eq!(loader(&tickets), Some(block));
+        assert_eq!(loader(&tickets), spawning(block, 1));
         assert!(tickets.remove_transient(&ticket));
         assert_eq!(loader(&tickets), None);
         assert!(!tickets.forces_natural_spawning(chunk));

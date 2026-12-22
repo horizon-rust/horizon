@@ -973,7 +973,7 @@ impl Game<'_> {
         chunk: ChunkRef,
         controller: TicketController,
         operation: u128,
-        loader: [i32; 3],
+        loader: mod_api::ChunkLoader,
         forced: bool,
     ) -> bool {
         if !forced {

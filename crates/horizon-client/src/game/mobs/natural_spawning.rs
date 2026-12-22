@@ -1386,7 +1386,7 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
         self.host.structure_spawns
     }
     fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
-        self.w.loader_distance_sqr(pos)
+        self.w.loader_spawn_distance_sqr(pos)
     }
     fn nearest_player_positions(&self) -> &[[f64; 3]] {
         &self.nearest
