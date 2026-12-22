@@ -489,6 +489,7 @@ impl Session {
             batch.clear();
             let mut batch_bytes = first.payload.len();
             batch.push(first);
+            let mut broken = false;
             if can_coalesce {
                 while batch.len() < MAX_BATCH_PACKETS && batch_bytes < MAX_BATCH_BYTES {
                     match reader.buffered_framed() {
@@ -505,7 +506,12 @@ impl Session {
                             batch_bytes += pkt.payload.len();
                             batch.push(pkt);
                         }
-                        Ok(None) | Err(_) => break,
+                        Ok(None) => break,
+                        // The reader has moved past a bad frame: nothing after it may follow.
+                        Err(_) => {
+                            broken = true;
+                            break;
+                        }
                     }
                 }
             }
@@ -535,6 +541,9 @@ impl Session {
                 return;
             }
             drop(client);
+            if broken {
+                return self.game_lost(generation);
+            }
             if scratch.capacity() > 256 << 10 {
                 scratch.clear();
                 scratch.shrink_to(64 << 10);
