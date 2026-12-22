@@ -794,6 +794,10 @@ struct WorldRest {
     recipes: Arc<Recipes>,
     transformers: horizon_client::block_transform::Transformers,
     mob_types: HashMap<String, Arc<MobType>>,
+    spawn_mob_types: horizon_client::fast_hash::FxHashMap<
+        String,
+        horizon_client::mobs::spawn_selection::MobType,
+    >,
     mob_data: horizon_client::mobs::MobData,
     providers: Providers,
     block_entity_render: BlockEntityRenderer,
@@ -1074,6 +1078,7 @@ impl ResizeState {
 #[derive(Default)]
 struct TickScratch {
     ticking: Vec<(i32, i32)>,
+    ticking_list: block_ticks::TickingList,
     inside: Vec<BlockPos>,
     standing: Vec<(BlockPos, bool, f64, u32)>,
     boat_cells: Vec<BlockPos>,
@@ -3871,6 +3876,8 @@ impl Game<'_> {
             self.is_logical_server()
                 && mod_api::__private::listened(mod_api::HookId::ChunkTicketLevelUpdated),
         );
+        // An aliased level's levels are by stored chunk.
+        self.tickets.set_alias(self.world.chunks.alias());
         self.tickets.update(sources);
         self.run_chunk_ticket_level_updates();
     }
@@ -4436,13 +4443,8 @@ impl Game<'_> {
                     }
                     PlayerEffect::Sleep => self.try_sleep([pos.x, pos.y, pos.z]),
                     PlayerEffect::GiveItem(item) => {
-                        if let Some(rest) = self.add_stack_to_inventory(ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item,
-                            count: 1,
-                            damage: 0,
-                            extra: None,
-                        }) {
+                        if let Some(rest) = self.add_stack_to_inventory(ItemStack::new_arc(item, 1))
+                        {
                             self.pop_resource([pos.x, pos.y, pos.z], rest);
                         }
                     }
@@ -5436,6 +5438,7 @@ impl Game<'_> {
         }
         // ChunkMap still ticks while /tick freeze holds block/entity ticks.
         if !running {
+            self.answer_region_claims();
             span("save_chunks_eagerly", || self.save_chunks_eagerly());
         }
         self.begin_ordered_ticks();
@@ -5460,7 +5463,7 @@ impl Game<'_> {
             // ServerLevel.tick: the arrivals of this server tick are in the level
             // (`addDuringTeleport`), and each vehicle handles its portal as its
             // own tick opens.
-            span("portal_arrivals", || self.land_portal_arrivals());
+            span("portal_arrivals", || self.tick_portal_arrivals());
             span("vehicle_portals", || self.handle_vehicle_portals());
             self.ordered_before(ordered_tick::Batch::Boats)?;
             horizon_client::spans::time("tick_boats", || self.tick_boats());
@@ -6612,13 +6615,7 @@ impl Game<'_> {
             .iter()
             .enumerate()
             {
-                inventory[i] = Some(ItemStack {
-                    stack_id: horizon_core::provenance::StackId::NONE,
-                    item: Arc::from(*name),
-                    count: 1,
-                    damage: 0,
-                    extra: None,
-                });
+                inventory[i] = Some(ItemStack::new(name, 1));
             }
         }
         let (yaw, pitch) = self
@@ -9699,6 +9696,14 @@ impl Game<'_> {
                     self.gpu_pass_detail,
                 );
                 self.native_shaders.hand_over(renderer);
+                // A pack whose passes read the blocks around the camera (`blocks = true`).
+                if !frame.title && renderer.reads_blocks() {
+                    renderer.feed_blocks(
+                        frame.camera,
+                        &self.world.chunks,
+                        frame.shadow_scene_revision,
+                    );
+                }
                 renderer.stage_prepared_draws(&prepared_draws);
                 renderer.stage_particle_quads(&mut self.particle_quads);
                 consume(renderer, &frame)
@@ -9871,6 +9876,9 @@ impl Game<'_> {
             self.physical_buttons.clear();
             self.raw_physical_buttons.clear();
             self.drag_button = None;
+            if let Some(title) = &mut self.title {
+                title.release();
+            }
         }
         if let WindowEvent::ModifiersChanged(m) = &event {
             self.update_modifiers(m.state());
@@ -11187,7 +11195,9 @@ impl Game<'_> {
                             ) if code != KeyCode::Space
                                 || self.title.as_mut().is_some_and(|t| {
                                     !t.has_caret_field()
-                                        && (t.list_focused() || t.focused_button.is_some())
+                                        && (t.list_focused()
+                                            || t.focused_button.is_some()
+                                            || t.player_action_focused())
                                 }) =>
                             {
                                 let (action, sound) = self

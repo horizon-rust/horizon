@@ -445,7 +445,8 @@ impl Game<'_> {
         let world = self.native_level_read_world(level)?;
         // A 26.4 server's columns hold a biome per block, zoomed already: the block's, or for the noise
         // biome its quart cell's centre block (`chunk::noise_biomes_of`).
-        if let Some(chunk) = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4))
+        let chunk_here = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4));
+        if let Some(chunk) = chunk_here
             && chunk.block_biomes()
         {
             let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
@@ -459,6 +460,16 @@ impl Game<'_> {
             } else {
                 self.levels.parked_streaming_of(level.dimension_id())?
             };
+            if let Some(chunk) = chunk_here
+                && horizon_core::biome::BiomeZoom::stays_in_column(block_pos(pos))
+                && let Some(biome) = chunk.uniform_zoomed_biome_y(
+                    pos[1],
+                    world.shape.min_y,
+                    world.shape.max_y() - 1,
+                )
+            {
+                return Some(biome);
+            }
             streaming.biome_zoom.quart_at_block(block_pos(pos))
         } else {
             pos.map(|v| v >> 2)
@@ -766,7 +777,7 @@ impl Game<'_> {
         let mut push = |kind: &str, level| direct.push(ChunkTicket::new(kind.into(), level));
         tickets.visit_direct_tickets(pos, &mut push);
         let forced_level = i32::from(ticket_levels::ENTITY_TICKING);
-        if streaming.commanded().contains(&pos) {
+        if streaming.is_commanded(pos.0, pos.1) {
             push("forced", forced_level);
         }
         for controller in streaming
@@ -835,11 +846,8 @@ impl Game<'_> {
     /// loaded or not; a mod's own ticket on it does not count. None for a stale handle or on a client.
     pub(super) fn chunk_forced(&self, chunk: ChunkRef) -> Option<bool> {
         let [x, z] = chunk.pos();
-        Some(
-            self.native_level_streaming(chunk.level())?
-                .commanded()
-                .contains(&(x, z)),
-        )
+        // Kept by stored chunk: a chunk named at any alias is forced as its stored one is.
+        Some(self.native_level_streaming(chunk.level())?.is_commanded(x, z))
     }
     /// `/forceload add` or `remove` of one chunk (`ServerLevel.setChunkForced`):
     /// true when the forced set changed. A forced chunk is kept loaded and

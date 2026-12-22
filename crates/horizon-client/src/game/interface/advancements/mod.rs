@@ -1859,7 +1859,12 @@ impl Game<'_> {
                                 .player_uuid
                                 .map(horizon_client::lan::playerdata::ints_uuid)
                             {
-                                host.hub.system_message_about(uuid, content, |_| true);
+                                host.hub.system_line_about(
+                                    uuid,
+                                    Some(horizon_client::lan::SystemLine::Advancement),
+                                    content,
+                                    |_| true,
+                                );
                             } else {
                                 host.hub.system_message(content);
                             }
@@ -3126,17 +3131,6 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:bred_animals");
         let (parent, partner, child) = (parent.clone(), partner.clone(), child.cloned());
         self.trigger("minecraft:bred_animals", move |c, w| {
-            let ctx = |e: &EntityView| {
-                adv::Entities {
-                    this: Some(e),
-                    origin: me.position,
-                    tool: None,
-                    block_pos: None,
-                }
-                .this
-                .map(|_| ())
-            };
-            let _ = ctx;
             let test = |key: &str, e: Option<&EntityView>| {
                 c[key].is_null()
                     || e.is_some_and(|e| {

@@ -5,7 +5,7 @@
 //! turns what they send into events for the gameplay code. It runs on the
 //! game thread inside the tick, only when the world is open to the network.
 use super::{
-    Lan, NetEvent,
+    Lan, NetEvent, SystemLine,
     chunk_watch::{ChunkWatchKind, ChunkWatchLog},
     chunks::ChunkEncoder,
     data::SyncData,
@@ -52,6 +52,7 @@ pub(super) mod ghost_blocks;
 mod heard_packet;
 mod item_particles;
 mod joined;
+pub(super) mod mob_flow;
 mod move_collision;
 mod moves;
 pub mod passage_cross;
@@ -2055,6 +2056,19 @@ impl Hub {
     /// `actor` (`sees_from` locally, `sees` across regions) in addition to `hears`. When `actor`
     /// is not hidden, identical to [`Self::system_message_to`].
     pub fn system_message_about(&self, actor: u128, content: Tag, hears: impl Fn(&str) -> bool) {
+        self.system_line_about(actor, None, content, hears);
+    }
+    /// [`Self::system_message_about`] for a `line` (a death or an advancement): a player who asked not to be sent
+    /// that line (`player_hide_messages`) is not sent it.
+    pub fn system_line_about(
+        &self,
+        actor: u128,
+        line: Option<SystemLine>,
+        content: Tag,
+        hears: impl Fn(&str) -> bool,
+    ) {
+        let kept =
+            |uuid: u128| uuid == actor || line.is_none_or(|l| !self.lan.shared.hides_line(uuid, l));
         if self.hidden.contains_key(&actor) {
             self.system_message_to_guests(
                 content,
@@ -2062,14 +2076,20 @@ impl Hub {
                     g.participates_online()
                         && (g.uuid == actor || self.sees_from(g, actor))
                         && hears(&g.name)
+                        && kept(g.uuid)
                 },
                 |e| {
                     (e.uuid == actor || self.sees(e.permission, actor))
                         && e.info.name.as_deref().is_some_and(&hears)
+                        && kept(e.uuid)
                 },
             );
         } else {
-            self.system_message_to(content, hears);
+            self.system_message_to_guests(
+                content,
+                |g| g.participates_online() && hears(&g.name) && kept(g.uuid),
+                |e| e.info.name.as_deref().is_some_and(&hears) && kept(e.uuid),
+            );
         }
     }
     /// `ServerPlayer.sendSystemMessage` to the guest with `uuid`, in any dimension.
@@ -2782,12 +2802,15 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.conn != conn && g.participates_online())
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Join)
+                {
                     e.sender.send(joined.clone());
                 }
             }
@@ -2977,7 +3000,8 @@ impl Hub {
                 .iter()
                 .filter(|g| g.placed && g.participates_online() && g.conn != conn)
             {
-                if self.sees_from(g, uuid) {
+                if self.sees_from(g, uuid) && !self.lan.shared.hides_line(g.uuid, SystemLine::Join)
+                {
                     g.sender.send(joined.clone());
                 }
             }
@@ -4192,7 +4216,10 @@ impl Hub {
             .collect();
         self.guests.update_all(|o| {
             o.tab_hidden.remove(&g.uuid);
-            if told.contains(&o.conn) && !g.quiet_leave {
+            if told.contains(&o.conn)
+                && !g.quiet_leave
+                && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+            {
                 o.sender.send(left.clone());
             }
         });
@@ -4200,7 +4227,9 @@ impl Hub {
         // is their own region's to handle.
         if !g.quiet_leave {
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, g.uuid) {
+                if self.sees(e.permission, g.uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -4250,12 +4279,17 @@ impl Hub {
             })
             .encode();
             self.guests.update_all(|o| {
-                if o.placed && !o.tab_hidden.remove(&uuid) {
+                if o.placed
+                    && !o.tab_hidden.remove(&uuid)
+                    && !self.lan.shared.hides_line(o.uuid, SystemLine::Leave)
+                {
                     o.sender.send(left.clone());
                 }
             });
             for e in self.lan.shared.roster_others(|c| self.guest(c).is_some()) {
-                if self.sees(e.permission, uuid) {
+                if self.sees(e.permission, uuid)
+                    && !self.lan.shared.hides_line(e.uuid, SystemLine::Leave)
+                {
                     e.sender.send(left.clone());
                 }
             }
@@ -5695,16 +5729,51 @@ impl Hub {
             }
         }
         drop(viewers);
+        const MOB_BACKPRESSURE_LOW_BYTES: usize = 64 << 10;
+        const MOB_BACKPRESSURE_HIGH_BYTES: usize = 256 << 10;
+        const MOB_BACKPRESSURE_LOW_PINGS: u64 = 15;
+        const MOB_BACKPRESSURE_HIGH_PINGS: u64 = 40;
+        let any_congested = self.guests.iter().filter(|g| here(g)).any(|g| {
+            g.address != super::conn::MEMORY_ADDRESS
+                && (g.sender.pending.load(std::sync::atomic::Ordering::Relaxed)
+                    >= MOB_BACKPRESSURE_LOW_BYTES
+                    || g.record
+                        .as_deref()
+                        .is_some_and(|r| r.unanswered() >= MOB_BACKPRESSURE_LOW_PINGS))
+        });
+        let throttlable_mobs: Option<crate::fast_hash::FxHashSet<i32>> = any_congested.then(|| {
+            entities
+                .iter()
+                .filter(|e| e.stepped && e.kind != "minecraft:player")
+                .map(|e| e.id)
+                .collect()
+        });
         for (g, out) in self.guests.iter().filter(|g| here(g)).zip(outs.iter_mut()) {
             self.hold_sound_removals(g.conn, out);
-            g.sender.send_many(out.drain(..));
         }
         let ticks = self.ticks;
+        let mut rows = outs.iter_mut();
         let mut gone_rows = gone.iter_mut();
         self.guests.update_all(|g| {
             if !here(g) {
                 return;
             }
+            let out = rows.next().expect("one output per visible guest");
+            let pressure = throttlable_mobs.as_ref().and_then(|mobs| {
+                let pending = g.sender.pending.load(Ordering::Relaxed);
+                let lag = g.record.as_deref().map_or(0, |r| r.unanswered());
+                let severe =
+                    pending >= MOB_BACKPRESSURE_HIGH_BYTES || lag >= MOB_BACKPRESSURE_HIGH_PINGS;
+                (g.address != super::conn::MEMORY_ADDRESS
+                    && (pending >= MOB_BACKPRESSURE_LOW_BYTES || lag >= MOB_BACKPRESSURE_LOW_PINGS))
+                    .then_some((mobs, severe))
+            });
+            if let Some((mobs, severe)) = pressure {
+                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe);
+            } else {
+                mob_flow::flush(&mut g.tracker, out);
+            }
+            g.sender.send_many(out.drain(..));
             let gone = gone_rows.next().expect("one output per visible guest");
             let slack = super::prediction::slack(std::array::from_fn(|i| {
                 g.position[i] - g.previous_position[i]
@@ -5955,6 +6024,8 @@ impl Hub {
                 g.sent_health = Some(health);
             }
         });
+        let conn = self.guests[i].conn;
+        self.record_guest_vitals(conn);
         let xp = {
             let g = &self.guests[i];
             (g.xp_progress, g.xp_level, g.xp_total)
@@ -6426,6 +6497,7 @@ impl Hub {
                         self.guests.update(i, |g| {
                             g.position = at;
                             g.awaiting_teleport = None;
+                            g.teleport_barrier_ping = None;
                             // The prediction's replay starts again where the client now is.
                             if recording {
                                 let kept = g.awaiting_keeps_motion;
@@ -6596,6 +6668,8 @@ impl Hub {
                     if !self.anticheat_attack(i, p.id, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
+                    } else {
+                        self.record_rejected_attack(i, p.id);
                     }
                 }
                 S::Punch(p) => {
@@ -6950,8 +7024,10 @@ impl Hub {
         }
         // updateAwaitingTeleport: moves wait for the client to accept the
         // teleport, which is sent again after 20 ticks without an answer.
+        // Never rotate `teleport_counter` while a causal post-teleport ping barrier
+        // or congestion/RTT fallback shows the prior teleport has not round-tripped yet.
         if let Some((_, at)) = g.awaiting_teleport {
-            if self.ticks.saturating_sub(g.teleport_tick) > 20 {
+            if self.teleport_resend_due(g) {
                 let claim = pos.unwrap_or(g.position);
                 self.note_pullback(i, Cause::Unanswered, at, claim, ctx);
                 self.resend_teleport(i, Some(at));
@@ -6961,6 +7037,50 @@ impl Hub {
         let to = pos.unwrap_or(g.position);
         let rot = rot.unwrap_or((g.yaw, g.pitch));
         self.position_change(i, to, rot, flags, shape, Hearing::Heard, ctx, events);
+    }
+
+    /// Whether an unanswered `awaiting_teleport` should be resent with a new id.
+    ///
+    /// Vanilla resends after 20 ticks, which assumes low latency. Over FIFO TCP, rotating
+    /// `teleport_counter` before the client has processed the prior `PlayerPosition` drops its
+    /// eventual `AcceptTeleportation` and livelocks the player frozen in place.
+    fn teleport_resend_due(&self, g: &Guest) -> bool {
+        let elapsed = self.ticks.saturating_sub(g.teleport_tick);
+        if elapsed <= 20 {
+            return false;
+        }
+        // Causal FIFO TCP barrier: when tick-end pings are active, `teleport_barrier_ping` is
+        // the first `Ping` queued strictly after the pending `PlayerPosition`. Both vanilla and
+        // Horizon clients answer `Ping` on the main thread in packet order after `PlayerPosition`:
+        // - If the client has not answered that ping yet, the teleport is still in transit/queued.
+        // - Once the client has answered at or past `barrier` without confirming the teleport,
+        //   vanilla's 20-tick resend fires normally.
+        if let Some(barrier) = g.teleport_barrier_ping
+            && let Some(record) = g.record.as_deref()
+            && record.last_pinged().is_some_and(|p| p >= barrier)
+        {
+            return record.seen().is_some_and(|seen| seen >= barrier);
+        }
+        // Fallback when no post-teleport ping barrier is active (anticheat/recording disabled,
+        // region clock handover, or tests driving `Record` directly): extend the 20-tick timer
+        // to cover observed unanswered-ping backlog, measured KeepAlive RTT, and queued outbound
+        // bytes without a low cap that would re-trigger livelock during multi-second stalls.
+        let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
+        let pending = g.sender.pending.load(std::sync::atomic::Ordering::Relaxed);
+        let rtt_ms = g.latency.load(std::sync::atomic::Ordering::Relaxed).max(0) as u64;
+        let mut wait = 20u64;
+        if unanswered > 10 {
+            wait = wait.max(unanswered.saturating_add(15));
+        }
+        if rtt_ms > 500 {
+            let rtt_ticks = rtt_ms.saturating_add(49) / 50;
+            wait = wait.max(rtt_ticks.saturating_mul(2).saturating_add(20));
+        }
+        if pending >= 64 << 10 {
+            let drain_ticks = (pending as u64 / 800).max(60);
+            wait = wait.max(drain_ticks);
+        }
+        elapsed > wait
     }
 
     /// `handleMovePlayer` while a teleport awaits its accept (`updateAwaitingTeleport`): the move's
@@ -8074,6 +8194,7 @@ impl Hub {
     fn begin_landing(g: &mut Guest) {
         g.landing = true;
         g.awaiting_teleport = None;
+        g.teleport_barrier_ping = None;
         g.teleport_counter = g.teleport_counter.wrapping_add(1) & 0x7FFF_FFFF;
     }
 
