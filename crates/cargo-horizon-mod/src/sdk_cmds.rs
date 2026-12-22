@@ -609,7 +609,15 @@ fn report(
 /// brought it in).
 pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String> {
     let root = Path::new(".");
-    let package = Package::read(root)?;
+    let unbuilt = unbuilt_wasm(root)?;
+    let package = match &unbuilt {
+        Some(manifest) => Package {
+            manifest: manifest.clone(),
+            icon: None,
+            layouts: Default::default(),
+        },
+        None => Package::read(root)?,
+    };
     let mut files = package.directory_files(root)?;
     // Printed now, before the reference errors, the SDK fetch and `cargo check`
     // below can return early: the warning is already computed, so it is never lost.
@@ -626,7 +634,8 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
     if report.has_errors() {
         return Err(report.format_errors());
     }
-    let code = package.manifest.native.is_some() || package.manifest.wasm.is_some();
+    let code =
+        package.manifest.native.is_some() || package.manifest.wasm.is_some() || unbuilt.is_some();
     if !code {
         println!("{}: the package rules hold.", package.manifest.name);
         return Ok(());
@@ -634,7 +643,8 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
     // The mod's `horizon-mod-api` is a path into `.horizon/sdk/`: fetch it before Cargo looks.
     let sdk = ensure_sdk(root)?;
     let cargo = std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into());
-    for target in [None, Some("wasm32-unknown-unknown")] {
+    crate::wasm::add_target(root);
+    for target in [None, Some(crate::wasm::TARGET)] {
         let mut command = Command::new(&cargo);
         command.arg("check").current_dir(root);
         if let Some(target) = target {
@@ -681,7 +691,21 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
     ) {
         eprintln!("{hint}");
     }
+    if unbuilt.is_some() {
+        println!("Not built yet: `cargo horizon-mod build --wasm` makes its mod.wasm.");
+    }
     uses.map(|_| ())
+}
+
+/// The manifest of a wasm mod `build --wasm` hasn't built yet: a crate that pins an SDK in its
+/// `Cargo.toml`, with neither `[native]` nor the `[wasm]` table that build writes.
+fn unbuilt_wasm(root: &Path) -> Result<Option<Manifest>, String> {
+    let manifest = Manifest::read_file(&root.join(MANIFEST))?;
+    let unbuilt = manifest.native.is_none()
+        && manifest.wasm.is_none()
+        && root.join("Cargo.toml").is_file()
+        && crate::sdk_fetch::pin(root).is_ok();
+    Ok(unbuilt.then_some(manifest))
 }
 
 #[cfg(test)]
@@ -726,6 +750,29 @@ mod tests {
             vec![],
             vec![],
         )
+    }
+
+    #[test]
+    fn a_wasm_mod_is_unbuilt_until_its_manifest_has_the_wasm_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let manifest =
+            "id='m'\nname='M'\nversion='0.1.0'\napi='0.2'\ncapabilities=['registries']\n";
+        let write = |name: &str, text: &str| std::fs::write(dir.path().join(name), text).unwrap();
+        let unbuilt = || unbuilt_wasm(dir.path()).unwrap().is_some();
+        write(MANIFEST, manifest);
+        // A content mod.
+        assert!(!unbuilt());
+        write(
+            "Cargo.toml",
+            "[package]\nname='m'\n[package.metadata.horizon]\nsdk='0123456789abcdef0123456789abcdef01234567'\n",
+        );
+        assert!(unbuilt());
+        let sha512 = "0".repeat(128);
+        write(
+            MANIFEST,
+            &format!("{manifest}[wasm]\nsha512='{sha512}'\ntoolchain='x'\n"),
+        );
+        assert!(!unbuilt());
     }
 
     #[test]
