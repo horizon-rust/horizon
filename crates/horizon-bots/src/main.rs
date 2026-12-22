@@ -1035,7 +1035,10 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// Handshake, offline login and configuration; returns the connection in the play state.
 fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
-    let mut c = Connection::connect(&o.host, o.port, Duration::from_secs(10)).map_err(err)?;
+    // Under `--reconnect` a server still loading is waited for as vanilla's client waits (30 s), not left
+    // with a half-made login behind.
+    let wait = Duration::from_secs(if o.reconnect { 30 } else { 10 });
+    let mut c = Connection::connect(&o.host, o.port, wait).map_err(err)?;
     c.send(
         &handshake::Serverbound::Intention(Intention {
             protocol: PROTOCOL_VERSION,
