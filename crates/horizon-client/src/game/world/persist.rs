@@ -1406,7 +1406,11 @@ impl Game<'_> {
     }
 
     /// The riders of `slots`, in that order, under `Passengers`.
-    pub(in crate::game) fn put_passenger_slots(&mut self, tag: &mut Tag, slots: Vec<PassengerSlot>) {
+    pub(in crate::game) fn put_passenger_slots(
+        &mut self,
+        tag: &mut Tag,
+        slots: Vec<PassengerSlot>,
+    ) {
         let mut riders = Vec::new();
         for slot in slots {
             match slot {

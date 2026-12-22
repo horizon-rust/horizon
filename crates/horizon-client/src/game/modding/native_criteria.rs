@@ -60,12 +60,7 @@ impl CriterionContext for NativeCriterion<'_> {
         {
             return false;
         }
-        adv::id_matches(
-            predicate,
-            "entity_type",
-            &id.to_string(),
-            self.world,
-        )
+        adv::id_matches(predicate, "entity_type", &id.to_string(), self.world)
     }
 }
 

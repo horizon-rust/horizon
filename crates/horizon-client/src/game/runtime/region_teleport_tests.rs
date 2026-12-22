@@ -2184,7 +2184,8 @@ fn two_players_walk_together_until_their_regions_merge_and_apart_until_they_spli
 fn entities_of_a_chunk_the_server_held_are_neither_doubled_nor_lost_when_a_region_claims_it() {
     on_server_stack(|| {
         let mut resources = None;
-        let (mut game, bots, y) = regions_apart(&mut resources, "region-claims", &["Alpha", "Bravo"]);
+        let (mut game, bots, y) =
+            regions_apart(&mut resources, "region-claims", &["Alpha", "Bravo"]);
         // Three sections past Bravo's view: nobody's ground, so the server's.
         let chunk = (312, 0);
         let (x, z, yi) = (chunk.0 * 16 + 5, 5, y.floor() as i32);
@@ -2193,9 +2194,12 @@ fn entities_of_a_chunk_the_server_held_are_neither_doubled_nor_lost_when_a_regio
             assert!(made.success, "{line}: {made:?}");
         };
         run(&mut game, format!("forceload add {x} {z}"));
-        until(&mut game, "the forced chunk in the server's game", 120, |g| {
-            g.world.chunks.contains_key(&chunk)
-        });
+        until(
+            &mut game,
+            "the forced chunk in the server's game",
+            120,
+            |g| g.world.chunks.contains_key(&chunk),
+        );
         run(&mut game, format!("setblock {x} {yi} {z} minecraft:stone"));
         for line in [
             "armor_stand {x} {y1} {z} {NoGravity:1b,UUID:[I;25,9,62,1]}",
@@ -2216,7 +2220,10 @@ fn entities_of_a_chunk_the_server_held_are_neither_doubled_nor_lost_when_a_regio
         // Placed since that save: only the unload can write it.
         run(
             &mut game,
-            format!("summon minecraft:armor_stand {x} {} {z} {{NoGravity:1b}}", yi + 3),
+            format!(
+                "summon minecraft:armor_stand {x} {} {z} {{NoGravity:1b}}",
+                yi + 3
+            ),
         );
         let there = |w: &Game<'_>| {
             let here = |x: f64, z: f64| (x.floor() as i32 >> 4, z.floor() as i32 >> 4) == chunk;
@@ -2263,7 +2270,8 @@ fn entities_of_a_chunk_the_server_held_are_neither_doubled_nor_lost_when_a_regio
 fn a_player_on_claimed_ground_keeps_their_place_while_the_server_stands_still() {
     on_server_stack(|| {
         let mut resources = None;
-        let (mut game, bots, y) = regions_apart(&mut resources, "region-stall", &["Alpha", "Bravo"]);
+        let (mut game, bots, y) =
+            regions_apart(&mut resources, "region-stall", &["Alpha", "Bravo"]);
         let bravo = &bots[1];
         let lost = |b: &Bot| b.seen.lock().unwrap().left.clone();
         let place = |game: &mut Game<'_>| {

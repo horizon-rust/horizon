@@ -2,3 +2,9 @@
 horizon-launcher browser::horizon::tests::unfiltered_shaders_show_their_api_without_allowing_an_incompatible_install lib daily game-boot
 horizon-launcher browser::horizon::tests::unfiltered_shaders_skip_revoked_versions_across_api_lines lib daily game-boot
 horizon-launcher browser::horizon::tests::companions_group_under_their_primary_card lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::legacy_index_chooses_by_game_and_an_exact_pin_never_falls_back lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::the_browser_installs_the_version_that_fits_unless_the_game_changed_meanwhile lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::a_refused_version_never_falls_back_to_one_the_game_cannot_be_compared_with lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::listed_sdk_uses_the_instances_game_and_only_verified_cached_calls lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::invalid_download_does_not_fall_back_even_when_an_older_version_fits lib daily game-boot
+horizon-launcher browser::horizon::wasm::tests::dependency_fallback_respects_the_range_and_revocations lib daily game-boot

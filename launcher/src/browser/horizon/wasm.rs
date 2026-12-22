@@ -350,6 +350,7 @@ built_with = "test"
     }
 
     #[test]
+    #[ignore = "daily"]
     fn legacy_index_chooses_by_game_and_an_exact_pin_never_falls_back() {
         let dir = tempfile::tempdir().unwrap();
         let index = registry(dir.path());
@@ -377,6 +378,7 @@ built_with = "test"
     }
 
     #[test]
+    #[ignore = "daily"]
     fn the_browser_installs_the_version_that_fits_unless_the_game_changed_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
         let index = registry(dir.path());
@@ -395,6 +397,7 @@ built_with = "test"
     }
 
     #[test]
+    #[ignore = "daily"]
     fn a_refused_version_never_falls_back_to_one_the_game_cannot_be_compared_with() {
         let dir = tempfile::tempdir().unwrap();
         let mut index = registry(dir.path());
@@ -431,6 +434,7 @@ built_with = "test"
     }
 
     #[test]
+    #[ignore = "daily"]
     fn listed_sdk_uses_the_instances_game_and_only_verified_cached_calls() {
         let dir = tempfile::tempdir().unwrap();
         let mut index = registry(dir.path());
@@ -459,6 +463,7 @@ built_with = "test"
     }
 
     #[test]
+    #[ignore = "daily"]
     fn invalid_download_does_not_fall_back_even_when_an_older_version_fits() {
         let dir = tempfile::tempdir().unwrap();
         let index = registry(dir.path());
@@ -471,6 +476,7 @@ built_with = "test"
         });
     }
     #[test]
+    #[ignore = "daily"]
     fn dependency_fallback_respects_the_range_and_revocations() {
         use super::super::{Downloads, InstallPlanner};
         let dir = tempfile::tempdir().unwrap();

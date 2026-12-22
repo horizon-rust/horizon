@@ -1470,5 +1470,4 @@ mod tests {
         assert_eq!(replay.recording_error(Some(&status)), status.error);
         assert_eq!(replay.recording_error(Some(&status)), None);
     }
-
 }

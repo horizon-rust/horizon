@@ -3104,7 +3104,8 @@ impl Game<'_> {
         // the stored world spawn (`overworldData().getRespawnData()`), not the
         // border-adjusted one the packets carry.
         let stored_spawn = self.raw_world_spawn_position();
-        let Some(back) = self.drain_raw_turns(host, events, entities.as_slice(), stored_spawn) else {
+        let Some(back) = self.drain_raw_turns(host, events, entities.as_slice(), stored_spawn)
+        else {
             return;
         };
         host = back;

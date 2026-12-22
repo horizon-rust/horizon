@@ -462,11 +462,8 @@ impl Game<'_> {
             };
             if let Some(chunk) = chunk_here
                 && horizon_core::biome::BiomeZoom::stays_in_column(block_pos(pos))
-                && let Some(biome) = chunk.uniform_zoomed_biome_y(
-                    pos[1],
-                    world.shape.min_y,
-                    world.shape.max_y() - 1,
-                )
+                && let Some(biome) =
+                    chunk.uniform_zoomed_biome_y(pos[1], world.shape.min_y, world.shape.max_y() - 1)
             {
                 return Some(biome);
             }

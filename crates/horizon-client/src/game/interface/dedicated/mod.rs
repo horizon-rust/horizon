@@ -3071,7 +3071,8 @@ impl Game<'_> {
             || self
                 .lan
                 .as_ref()
-                .is_some_and(|h| h.hub.anticheat_command_level().is_some()) {
+                .is_some_and(|h| h.hub.anticheat_command_level().is_some())
+        {
             self.refresh_provenance_commands();
         }
         log(

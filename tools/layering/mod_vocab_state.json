@@ -9,6 +9,11 @@
     "category": "installed render lookup",
     "reason": "Frozen biome color resolvers and their per-callback panic gates share one native process owner across resource reloads."
   },
+  "__private/render_registrations.rs::FACE_SPRITE_PICKERS": {
+    "type": "OnceLock<Box<[RegisteredPicker]>>",
+    "category": "installed render lookup",
+    "reason": "Frozen face sprite pickers and their per-callback panic gates share one native process owner across resource reloads."
+  },
   "__private/render_registrations.rs::SECTION_GEOMETRY": {
     "type": "OnceLock<Arc<[SectionRenderer]>>",
     "category": "installed render lookup",
