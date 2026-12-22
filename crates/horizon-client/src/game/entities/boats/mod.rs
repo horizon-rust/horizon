@@ -1484,7 +1484,7 @@ impl Game<'_> {
         if self.lan_acting.is_some()
             && self
                 .lan_building_boxes
-                .boxes(self.dim)
+                .boxes(self.dim, self.lan.as_ref())
                 .iter()
                 .any(|(lo, hi)| tuple_box((*lo, *hi)))
         {
