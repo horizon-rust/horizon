@@ -1,1 +1,1 @@
-pub use client::screen::{Screen, ScreenInstancePhase, ScreenSlot};
+pub use client::screen::{Screen, ScreenExtras, ScreenInstancePhase};

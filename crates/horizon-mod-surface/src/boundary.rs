@@ -3,11 +3,11 @@
 //!
 //! The game compares each call a mod imports or exports by its key and its hash: the call's
 //! signature hash, which writes out every borrowing record it reaches field by field in
-//! declaration order, mixed with the run-time `Wire` layout of every owned type it reaches. Every
-//! mod is also checked by the core hash: the transport's values and control payloads, the
-//! hand-written codecs, the NBT tag ids and limits, the file roots and the prepared ABI. A minimal
-//! mod imports nearly every call, so a change to an existing call or to the core refuses every
-//! wasm mod built before it.
+//! declaration order, mixed with the run-time `Wire` layout of every owned type it reaches and with
+//! the hand-written codecs it reaches. Every mod is also checked by the core hash: the transport's
+//! values and control payloads, the codecs all calls share, the NBT tag ids and limits, the file
+//! roots and the prepared ABI. A change to an existing call refuses the wasm mods built before it
+//! that use it, a change to the core every one.
 //!
 //! [`Boundary`] holds what the source says of those: each call's signature hash, the owned types
 //! it reaches with their [shapes](crate::shape) (hidden ones too), and a fingerprint of the core's
@@ -29,11 +29,12 @@ pub const SCHEMA: u32 = 1;
 
 /// Published SDKs whose core hash differs from this build's although their transport is the same.
 ///
-/// The core hash covers the source text of every hand-written codec, so a codec added for a new
-/// type changes it. An SDK belongs here once a review of the codecs between its commit and this
-/// one found only additions and codecs of types whose layout each call's own hash covers. Drop
-/// every entry when the transport itself changes: `PROTOCOL`, a shared helper of `wire`, the NBT
-/// limits, a prepared hook's ABI, or a codec's bytes under an unchanged layout.
+/// These SDKs' core hash covers every hand-written codec, so a codec added for a new type changed
+/// it, and their mods' call hashes leave the codecs out (`mod_api::call_layouts_before_codecs`).
+/// Since then each call's hash covers the codecs it reaches and the core only what all share, so
+/// a later SDK needs no entry. `compatible-codecs.txt` holds these mods' codecs as they are
+/// compiled; a test refuses a change to one. Drop every entry when the transport itself changes:
+/// `PROTOCOL`, a shared helper of `wire`, the NBT limits or a prepared hook's ABI.
 pub struct CompatibleCore {
     /// The builds (`sdk-<commit>`) that compiled it, oldest first.
     pub sdks: &'static [&'static str],
@@ -63,6 +64,17 @@ pub const COMPATIBLE_CORES: &[CompatibleCore] = &[
     },
 ];
 
+/// The exported traits that list the hooks they subscribe to, and the method listing them. The game
+/// loads no mod that answers one of these differently, whether or not its source names it.
+pub const SUBSCRIBED: &[(&str, &str)] = &[
+    ("Hooks", "subscribed"),
+    ("BlockPart", "block_subscribed"),
+    ("BlockEntityPart", "block_entity_subscribed"),
+    ("ItemPart", "item_subscribed"),
+    ("MenuPart", "menu_subscribed"),
+    ("FluidPart", "fluid_subscribed"),
+];
+
 /// The calls of one build and its core fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Boundary {
@@ -74,6 +86,37 @@ pub struct Boundary {
     /// receives).
     pub core_owned: Vec<Owned>,
     pub calls: Vec<Call>,
+    /// The API's own functions that make a host call inside, by the name a uses table has for
+    /// them, each with the calls' keys: a mod that uses one makes them
+    /// ([`UsedCalls::with_wrapped`](crate::uses::UsedCalls::with_wrapped)).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wrappers: BTreeMap<String, Vec<String>>,
+    /// Which wasm mods built before it the game loads; `None` in the documents of the builds that
+    /// load only mods with the same core and the same calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loads: Option<Loads>,
+}
+
+/// The wasm mods a build loads though its own SDK's calls are others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loads {
+    /// The builds whose core the game takes as its own ([`COMPATIBLE_CORES`]).
+    pub sdks: Vec<String>,
+    /// Whether a changed or removed call refuses only the mods whose `uses.json` names it.
+    pub unused_calls: bool,
+}
+
+impl Loads {
+    /// What this build loads.
+    pub fn here() -> Self {
+        Self {
+            sdks: (COMPATIBLE_CORES.iter())
+                .flat_map(|core| core.sdks)
+                .map(|sdk| (*sdk).to_owned())
+                .collect(),
+            unused_calls: true,
+        }
+    }
 }
 
 /// One call both sides know.
@@ -83,6 +126,14 @@ pub struct Call {
     pub key: String,
     /// The generator's signature hash, an export's mixed with its id, as 16 hex digits.
     pub signature: String,
+    /// The signatures it had while fewer load phases could make it. The game loads their mods too:
+    /// they make it only where they still may.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrower: Vec<String>,
+    /// The hash of the hand-written codecs it reaches, as 16 hex digits; `None` for none, and in
+    /// the documents of the SDKs whose core fingerprint covered every codec.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codecs: Option<String>,
     pub export: bool,
     /// The owned types it reaches through its arguments, answer and borrowing records, sorted by
     /// path.
@@ -94,9 +145,35 @@ pub struct Call {
 pub struct Owned {
     /// As the generated glue names it (`mod_api::PlayerWorldRefusal`).
     pub path: String,
-    /// Its wire layout hash; `None` for a type that crosses by a hand-written codec, which the
-    /// core fingerprint covers.
+    /// Its wire layout hash; `None` for a type that crosses by a hand-written codec, which
+    /// [`Call::codecs`] or the core fingerprint covers.
     pub shape: Option<String>,
+    /// Its hashes before fields or cases marked `#[wire(since)]` were added: the game reads and
+    /// writes the type as the mods built then do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<String>,
+}
+
+impl Owned {
+    /// Whether the game speaks to mods built when the type was `then`.
+    fn takes(&self, then: &Self) -> bool {
+        self.shape == then.shape
+            || (then.shape.as_ref()).is_some_and(|shape| self.older.contains(shape))
+    }
+}
+
+impl Call {
+    /// Whether the game loads mods built when this call was signed `signature`.
+    pub fn takes(&self, signature: &str) -> bool {
+        self.signature == signature || self.narrower.iter().any(|was| was == signature)
+    }
+
+    /// Whether the game speaks to mods built when this call reached the types `then`.
+    pub fn takes_types(&self, then: &[Owned]) -> bool {
+        self.owned.len() == then.len()
+            && (self.owned.iter().zip(then))
+                .all(|(now, was)| now.path == was.path && now.takes(was))
+    }
 }
 
 impl Boundary {
@@ -129,6 +206,9 @@ pub struct Compiled {
 pub struct CompiledCall {
     pub key: String,
     pub layout: String,
+    /// Its hashes in earlier builds whose mods the game loads as this one's ([`Call::narrower`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<String>,
     pub export: bool,
 }
 
@@ -146,6 +226,8 @@ impl Compiled {
 }
 
 const REFUSED: &str = "every wasm mod built before it is refused at load";
+/// The same of one call.
+const USE_REFUSED: &str = "every wasm mod built before it that uses it is refused at load";
 
 /// The id a call's change is reported under: the surface record of the trait method it is
 /// (`method:Hooks::player_move`, `method:prelude::PlayersServerHost::profile_by_name`), so a
@@ -219,7 +301,7 @@ pub fn apply(
     let mut lines: BTreeMap<String, Vec<String>> = BTreeMap::new();
     if old.core != new.core {
         lines.entry("core:wire".into()).or_default().push(format!(
-            "the wire core changed (`{}` → `{}`): a transport value or control payload, a hand-written codec, the NBT tag ids or limits, or a prepared hook's ABI; {REFUSED}",
+            "the wire core changed (`{}` → `{}`): a transport value or control payload, a codec every call shares, the NBT tag ids or limits, or a prepared hook's ABI; {REFUSED}",
             old.core, new.core
         ));
     }
@@ -230,7 +312,7 @@ pub fn apply(
     let mut compare = |before: &[Owned], after: &[Owned], by: Option<&str>| {
         for was in before {
             if let Some(now) = after.iter().find(|o| o.path == was.path)
-                && now.shape != was.shape
+                && !now.takes(was)
             {
                 layouts
                     .entry(was.path.clone())
@@ -262,23 +344,31 @@ pub fn apply(
     if let Some(line) = changed_set("the wire core", &old.core_owned, &new.core_owned) {
         lines.entry("core:wire".into()).or_default().push(line);
     }
+    // An SDK before the codecs were told apart says nothing of them.
+    let codecs_told = old.calls.iter().any(|call| call.codecs.is_some());
     let after: BTreeMap<&str, &Call> = new.calls.iter().map(|c| (c.key.as_str(), c)).collect();
     for call in &old.calls {
         let mut said = Vec::new();
         match after.get(call.key.as_str()) {
-            None => said.push(format!("call `{}` is gone: {REFUSED}", call.key)),
+            None => said.push(format!("call `{}` is gone: {USE_REFUSED}", call.key)),
             Some(now) => {
                 if now.export != call.export {
                     said.push(format!(
-                        "call `{}` is now {}: {REFUSED}",
+                        "call `{}` is now {}: {USE_REFUSED}",
                         call.key,
                         if now.export { "an export" } else { "an import" }
                     ));
                 }
-                if now.signature != call.signature {
+                if !now.takes(&call.signature) {
                     said.push(format!(
-                        "call `{}`: its signature hash changed (`{}` → `{}`), its arguments, answer or a borrowing record they reach: {REFUSED}",
+                        "call `{}`: its signature hash changed (`{}` → `{}`), its arguments, answer or a borrowing record they reach: {USE_REFUSED}",
                         call.key, call.signature, now.signature
+                    ));
+                }
+                if codecs_told && now.codecs != call.codecs {
+                    said.push(format!(
+                        "call `{}`: a hand-written codec it reaches changed: {USE_REFUSED}",
+                        call.key
                     ));
                 }
                 let key = format!("call `{}`", call.key);
@@ -366,13 +456,18 @@ pub fn apply(
                     "call `{}` is gone from the compiled table: {REFUSED}",
                     call.key
                 ),
-                Some(n) if n.layout != call.layout || n.export != call.export => format!(
-                    "call `{}`: its compiled layout changed (`{}` → `{}`){}: {REFUSED}",
-                    call.key,
-                    call.layout,
-                    n.layout,
-                    shown(Some(call.key.clone()))
-                ),
+                Some(n)
+                    if n.export != call.export
+                        || n.layout != call.layout && !n.older.contains(&call.layout) =>
+                {
+                    format!(
+                        "call `{}`: its compiled layout changed (`{}` → `{}`){}: {USE_REFUSED}",
+                        call.key,
+                        call.layout,
+                        n.layout,
+                        shown(Some(call.key.clone()))
+                    )
+                }
                 Some(_) => continue,
             };
             lines

@@ -579,7 +579,7 @@ impl Cx {
 }
 "#,
     );
-    code.push_str("pub unsafe fn serve(id: u32, cx: *mut Cx, bytes: &[u8], out: &mut Writer) -> Result<(), ServeError> { let mut input = Reader::new(bytes); match id {\n");
+    code.push_str("pub unsafe fn serve(id: u32, cx: *mut Cx, bytes: &[u8], out: &mut Writer) -> Result<(), ServeError> { let mut input = Reader::for_revision(bytes, out.revision()); match id {\n");
     let imports = imports(&surface.methods);
     // A name declared on both a host and its wider side host (as `data_fix` is on `Host` and
     // kept on `ServerHost`) is ambiguous on the wider `dyn` receiver: qualify those serve calls
@@ -656,6 +656,10 @@ impl Cx {
         if m.ret == Ty::Str(super::ty::Str::Static) {
             body.push_str("let static_ack: u32 = input.take()?; unsafe { (&*cx).check_static_ack(static_ack)?; }");
         }
+        let published = super::PUBLISHED_FORMS
+            .iter()
+            .find(|(owner, name, _)| *owner == m.owner && *name == m.name)
+            .map(|(.., ty)| *ty);
         let mut args = Vec::new();
         let mut has_str_pair_visitor = false;
         for (i, (_, ty)) in m.params.iter().enumerate() {
@@ -674,6 +678,18 @@ impl Cx {
                     "&mut |k: &str, v: &str| visit_pairs.push((k.to_owned(), v.to_owned()))"
                         .to_string(),
                 );
+                continue;
+            }
+            if let Some(form) = published
+                && let Ty::Named(d) = ty
+                && types.defs[*d].rust.rsplit("::").next().map(str::trim) == Some(form)
+            {
+                write!(
+                    body,
+                    "let p{i}: mod_api::wire::published::{form} = input.take()?;"
+                )
+                .unwrap();
+                args.push(format!("p{i}"));
                 continue;
             }
             writeln!(
@@ -764,6 +780,12 @@ impl Cx {
             ""
         };
         let call = match (&m.via, is_held) {
+            _ if published.is_some() => format!(
+                "mod_api::wire::published::{}_{}(receiver, {})",
+                snake(m.owner),
+                m.name,
+                args.join(", ")
+            ),
             (Some(via), false) if duplicated_names.contains(m.name.as_str()) => {
                 let args = args.join(", ");
                 let sep = if args.is_empty() { "" } else { ", " };
@@ -942,16 +964,34 @@ impl Cx {
                                 if leaf.view
                                     && let Some(reply) = &tick_reply
                                 {
-                                    write!(take, "let {local}: Option<{}> = if b_{reply} == mod_api::BlockEntityTickReply::Changed {{ Some(r.take()?) }} else {{ None }};", leaf.owned).unwrap();
+                                    write!(take, "let {local}: Option<{}> = if b_{reply} == mod_api::BlockEntityTickReply::Changed {{ Some(r.take_back_as(&{})?) }} else {{ None }};", leaf.owned, leaf.path).unwrap();
                                 } else {
-                                    write!(take, "let {local}: {} = r.take()?;", leaf.owned)
+                                    let answer = if !leaf.owned.contains("mod_api") {
+                                        "take()".to_owned()
+                                    } else if leaf.append {
+                                        // The entries it was sent come back first; the check below
+                                        // compares them as it was sent them.
+                                        "take()".to_owned()
+                                    } else if leaf.optional {
+                                        let held = if leaf.view { "as_ref" } else { "as_deref" };
+                                        format!("take_back_opt({}.{held}())", leaf.path)
+                                    } else if leaf.view {
+                                        format!("take_back_as(&{})", leaf.path)
+                                    } else {
+                                        let place = if leaf.reference { "*" } else { "" };
+                                        format!("take_back(&{place}{})", leaf.path)
+                                    };
+                                    write!(take, "let {local}: {} = r.{answer}?;", leaf.owned)
                                         .unwrap();
                                 }
                                 let path = leaf.path;
                                 if leaf.append {
                                     let owner = path.rsplit_once('.').unwrap().0;
-                                    write!(take, "let {local} = {owner}.__wire_checked({local})?;")
-                                        .unwrap();
+                                    write!(
+                                        take,
+                                        "let {local} = {owner}.__wire_checked(r, {local})?;"
+                                    )
+                                    .unwrap();
                                     write!(apply, "{owner}.__wire_apply({local});").unwrap();
                                 } else if leaf.view {
                                     if leaf.optional {
@@ -997,8 +1037,12 @@ impl Cx {
                             });
                             if matches!(ty, Ty::Ref(_, true)) {
                                 backs.push(format!("b{i}"));
-                                write!(take, "let b{i}: {} = r.take()?;", held(types, ty).unwrap())
-                                    .unwrap();
+                                write!(
+                                    take,
+                                    "let b{i}: {} = r.take_back(&*p{i})?;",
+                                    held(types, ty).unwrap()
+                                )
+                                .unwrap();
                                 write!(apply, "*p{i} = b{i};").unwrap();
                             }
                         }
@@ -1121,6 +1165,11 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
         &isolated_hooks,
         &access_refusals,
     )?;
+    code.push_str("/// The API's functions that make host calls inside, each with those calls.\npub const WRAPPERS: &[(&str, &[&str])] = &[\n");
+    for (item, calls) in super::wrappers::read(root, &surface.methods)? {
+        writeln!(code, "({item:?}, &{:?}),", Vec::from_iter(calls)).unwrap();
+    }
+    code.push_str("];\n");
     let entries = super::prepared::describe(&surface.methods, &prepared_hooks)?
         .into_iter()
         .map(|abi| {
