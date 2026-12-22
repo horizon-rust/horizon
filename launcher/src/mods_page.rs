@@ -512,7 +512,12 @@ impl Mods {
         }
     }
 
+    /// Asks page `offset`, whatever asks: a check still running for an earlier request, this page's
+    /// or another's, may have judged without the game's description.
     fn begin_page(&mut self, offset: usize) -> Option<Query> {
+        self.submitted.as_ref()?;
+        self.forget_offers();
+        self.results_list.reset();
         let query = self.submitted.as_mut()?;
         query.offset = offset;
         self.asked = true;
@@ -535,13 +540,6 @@ impl Mods {
     fn forget_offers(&mut self) {
         self.discovery = Arc::default();
         self.about.clear();
-    }
-
-    /// The game's description arrived: the listed rows, and the check still running, were judged
-    /// without it.
-    fn judge_again(&mut self) {
-        self.forget_offers();
-        self.results_list.reset();
     }
 
     /// One project's answer from the check started as `search`; a replaced check's is dropped.
@@ -1211,9 +1209,6 @@ impl Launcher {
                     self.mods_open(p);
                 }
             }
-        }
-        if described.is_some() {
-            self.mods.judge_again();
         }
         if let Some(offset) = next_page.or(described) {
             self.fetch_mods_page(offset);
@@ -3626,24 +3621,31 @@ mod tests {
     }
 
     #[gpui::test]
-    fn a_check_from_before_the_games_description_cannot_replace_the_new_offers(
+    fn a_check_of_an_earlier_page_request_cannot_replace_the_new_offers(
         cx: &mut gpui::TestAppContext,
     ) {
         cx.update(|cx| {
             let mut mods = Mods::new(cx);
             let p = project(PackKind::Mod, SourceId::Horizon);
             mods.results.push(p.clone());
+            mods.submitted = Some(mods.new_query());
+            mods.begin_page(0).unwrap();
             let slow = Arc::downgrade(&mods.discovery);
             mods.found_about(&slow, p.id.clone(), None);
             assert!(!mods.checking(&p));
 
-            mods.judge_again();
-            assert!(mods.checking(&p), "the old answer is gone");
-            mods.found_about(&slow, p.id.clone(), None);
-            assert!(mods.checking(&p), "and the old check can't bring it back");
-            let new = Arc::downgrade(&mods.discovery);
-            mods.found_about(&new, p.id.clone(), None);
-            assert!(!mods.checking(&p));
+            // The same page again, as when the game's description arrives, and over another page.
+            for pages in [&[0][..], &[PAGE, 0]] {
+                for offset in pages {
+                    mods.begin_page(*offset).unwrap();
+                    assert!(mods.checking(&p), "the old answer is gone");
+                }
+                mods.found_about(&slow, p.id.clone(), None);
+                assert!(mods.checking(&p), "and the old check can't bring it back");
+                let new = Arc::downgrade(&mods.discovery);
+                mods.found_about(&new, p.id.clone(), None);
+                assert!(!mods.checking(&p));
+            }
         });
     }
 
