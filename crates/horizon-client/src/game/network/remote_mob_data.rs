@@ -272,8 +272,10 @@ pub(super) fn apply(
             (Species::Camel | Species::CamelHusk, 20, Value::Long(tick)) => {
                 camel::set_synced_pose_tick(m, *tick);
             }
-            // Vex.DATA_FLAGS_ID: charging in bit 0.
-            (Species::Vex, 16, Value::Byte(flags)) => m.extra.flag = flags & 1 != 0,
+            // DATA_FLAGS_ID bit 0 means charging for a Vex and charged (burning) for a Blaze.
+            (Species::Vex | Species::Blaze, 16, Value::Byte(flags)) => {
+                m.extra.flag = flags & 1 != 0
+            }
             // GlowSquid.DATA_DARK_TICKS_REMAINING (after AgeableMob's two).
             (Species::GlowSquid, 18, Value::Int(ticks)) => {
                 horizon_client::mobs::aquatic::set_dark_ticks(m, *ticks);
@@ -350,14 +352,11 @@ pub(super) fn apply(
             (Species::Enderman, 16, Value::Id(state)) => {
                 m.extra.carried = (*state > 0).then_some(BlockStateId(*state as u32));
             }
-            // Zombie.DATA_DROWNED_CONVERSION_ID (after DATA_BABY_ID and
-            // DATA_SPECIAL_TYPE_ID): the conversion's shaking.
-            (Species::Zombie | Species::Husk, 18, Value::Bool(converting)) => {
-                m.extra.counter2 = i32::from(*converting);
-            }
-            // Skeleton.DATA_STRAY_CONVERSION_ID (the first entry after Mob's):
-            // the freezing conversion's shaking.
-            (Species::Skeleton, 16, Value::Bool(converting)) => {
+            // Shaking during conversion. Zombie.DATA_DROWNED_CONVERSION_ID follows
+            // DATA_BABY_ID and DATA_SPECIAL_TYPE_ID. Skeleton.DATA_STRAY_CONVERSION_ID
+            // is the first entry after Mob's.
+            (Species::Zombie | Species::Husk, 18, Value::Bool(converting))
+            | (Species::Skeleton, 16, Value::Bool(converting)) => {
                 m.extra.counter2 = i32::from(*converting);
             }
             // ZombieVillager.DATA_CONVERTING_ID (before its villager data).
@@ -375,8 +374,6 @@ pub(super) fn apply(
             | (Species::Piglin | Species::PiglinBrute, 16, Value::Bool(immune)) => {
                 m.extra.flag2 = *immune;
             }
-            // Blaze.DATA_FLAGS_ID: charged 1, which makes it burn.
-            (Species::Blaze, 16, Value::Byte(flags)) => m.extra.flag = flags & 1 != 0,
             // Turtle.HAS_EGG and LAYING_EGG (after AgeableMob's two).
             (Species::Turtle, 18, Value::Bool(has_egg)) => m.extra.flag = *has_egg,
             (Species::Turtle, 19, Value::Bool(laying)) => m.extra.flag2 = *laying,

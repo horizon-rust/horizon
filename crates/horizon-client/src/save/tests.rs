@@ -679,6 +679,51 @@ fn an_opening_level_takes_the_mod_tickets_the_startup_scan_read() {
     let mut saved = open().load_mod_tickets(mod_controller_slot);
     saved.sort();
     assert_eq!(saved, [mod_ticket(0), mod_ticket(1)]);
+    // The bytes that stopped reading outlive the next save too.
+    opened
+        .save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    assert_eq!(
+        fs::read(first.mod_tickets_path().with_extension("dat.corrupt")).unwrap(),
+        b"not valid nbt"
+    );
+}
+
+#[test]
+fn a_carried_mod_ticket_asked_for_again_goes_when_released() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let open = || SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    open()
+        .save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    // This level never loaded the file, so its save carries the record.
+    let save = open();
+    save.save_mod_tickets(&mod_tickets(&[]), mod_controller_id)
+        .unwrap();
+    assert_eq!(
+        open().load_mod_tickets(mod_controller_slot),
+        [mod_ticket(0)]
+    );
+    save.save_mod_tickets(&mod_tickets(&[0]), mod_controller_id)
+        .unwrap();
+    save.save_mod_tickets(&mod_tickets(&[]), mod_controller_id)
+        .unwrap();
+    assert!(open().load_mod_tickets(mod_controller_slot).is_empty());
+}
+
+#[test]
+fn a_failed_replacement_puts_the_saved_file_back() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let path = root.path().join("data.dat");
+    let missing = root.path().join("data.dat_new");
+    fs::write(&path, b"saved").unwrap();
+    assert!(put_in_place(&path, &missing).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert!(replace_unreadable(&path, "damaged", &path, &missing).is_err());
+    assert_eq!(fs::read(&path).unwrap(), b"saved");
+    assert_eq!(fs::read_dir(root.path()).unwrap().count(), 1);
 }
 
 #[test]

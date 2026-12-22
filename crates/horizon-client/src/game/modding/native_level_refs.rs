@@ -3920,13 +3920,7 @@ mod tests {
                     horizon_client::save::dimension_dir(world.path(), dim.id()),
                     dim.shape(),
                 );
-                // A built-in level with portal tickets is skipped like any other.
-                let portal = horizon_client::ticket_levels::PortalTicket {
-                    chunk: (1, 2),
-                    level: 30,
-                    ticks_left: 300,
-                };
-                save.save_chunk_tickets(&std::collections::HashSet::from([(1, 2)]), &[portal])
+                save.save_chunk_tickets(&std::collections::HashSet::from([(1, 2)]), &[])
                     .unwrap();
                 if dim == Dim::Nether {
                     let journal = horizon_world::world_storage::DIMENSION_CONVERT_JOURNALS[0];
@@ -3938,6 +3932,22 @@ mod tests {
             assert_eq!(game.dim, back);
             assert!(!game.levels.parked.contains_key(&Dim::Nether));
             assert!(game.levels_to_tick().contains(&Dim::End));
+
+            // A built-in level with portal tickets has to open.
+            let nether = horizon_client::save::SaveDir::new(
+                horizon_client::save::dimension_dir(world.path(), Dim::Nether.id()),
+                Dim::Nether.shape(),
+            );
+            let portal = horizon_client::ticket_levels::PortalTicket {
+                chunk: (1, 2),
+                level: 30,
+                ticks_left: 300,
+            };
+            nether
+                .save_chunk_tickets(&Default::default(), &[portal])
+                .unwrap();
+            assert!(game.open_saved_portal_levels().is_err());
+            assert_eq!(game.dim, back);
         });
     }
 
@@ -4561,6 +4571,7 @@ mod tests {
 mod environment_read_tests {
     use crate::game::{Dim, native_entity_refs::tests::with_game};
     use horizon_client::chunk::Chunk;
+    use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};
     use std::sync::Arc;
 
@@ -4949,27 +4960,34 @@ mod environment_read_tests {
         });
     }
 
+    fn terrain_locator(
+        game: &crate::game::Game<'_>,
+        seed: i64,
+        dimension: &str,
+    ) -> Arc<VanillaTerrain> {
+        let directory = game.options.resources.join("worldgen");
+        let terrain = VanillaTerrain::for_dimension(
+            TerrainResources {
+                data: Some(&game.pack.data_changes),
+                dir: &directory,
+                registry: game.pack.assets.registry,
+                biomes: world_biomes!(game),
+                item_data: &game.res.core.item_data,
+            },
+            seed,
+            dimension,
+        )
+        .unwrap();
+        Arc::new(terrain)
+    }
+
     #[test]
     #[ignore = "daily"]
     fn closest_biome_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
-
         with_game(|game| {
             game.enter_level(Dim::Nether).unwrap();
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:the_nether",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:the_nether");
+            game.end.set_locator(Some(terrain));
             let nether = game.level("minecraft:the_nether").unwrap();
             let parameters = BiomeSearch::new([8, 64, 8], 0, 32, 64);
             let before = (game.world.chunks.len(), game.streaming.pending());
@@ -5061,24 +5079,11 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn nearest_structure_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::StructureSearch;
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
+            game.end.set_locator(Some(terrain));
             let overworld = game.level("minecraft:overworld").unwrap();
             let before = (game.world.chunks.len(), game.streaming.pending());
             let search = StructureSearch::new([0, 64, 0], 100);
@@ -5159,24 +5164,10 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn structures_at_names_the_starts_whose_box_holds_a_position() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::{StructureAt, StructureSearch};
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            let terrain = Arc::new(terrain);
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
             game.end.set_locator(Some(terrain.clone()));
             let overworld = game.level("minecraft:overworld").unwrap();
             let village = "minecraft:village_plains";
@@ -5253,7 +5244,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn level_environment_reads_match_vanilla_vectors() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use serde_json::{Value, json};
         use std::collections::HashMap;
 
@@ -5344,22 +5334,9 @@ mod environment_read_tests {
                     "search" => {
                         let seed = input["seed"].as_i64().unwrap();
                         let key = (dimension.to_owned(), seed);
-                        let generator = generators.entry(key).or_insert_with(|| {
-                            let directory = game.options.resources.join("worldgen");
-                            let terrain = VanillaTerrain::for_dimension(
-                                TerrainResources {
-                                    data: Some(&game.pack.data_changes),
-                                    dir: &directory,
-                                    registry: game.pack.assets.registry,
-                                    biomes: world_biomes!(game),
-                                    item_data: &game.res.core.item_data,
-                                },
-                                seed,
-                                dimension,
-                            )
-                            .unwrap();
-                            Arc::new(terrain)
-                        });
+                        let generator = generators
+                            .entry(key)
+                            .or_insert_with(|| terrain_locator(game, seed, dimension));
                         game.end.set_locator(Some(generator.clone()));
                     }
                     "logical_height" => {}

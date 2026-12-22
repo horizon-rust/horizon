@@ -1000,6 +1000,9 @@ impl Game<'_> {
             Some((generate, seed)) => (Some(generate), seed),
             None => (None, self.level.seed),
         };
+        let alias = horizon_core::chunk_alias::LevelAlias::new(
+            super::chunk_alias::level_chunk_alias_for(dim.id(), seed),
+        );
         let biomes = Arc::clone(self.world_biomes.as_ref().unwrap_or(self.res.biomes()));
         let (streaming, save, locator, generator_type) = super::world_loading::make_streaming(
             &self.res,
@@ -1018,6 +1021,7 @@ impl Game<'_> {
             biomes,
             generate.as_ref(),
             Some(&self.save),
+            &alias,
             self.level.world_gen_settings.as_ref(),
             (self.levels.startup_mod_tickets.as_ref())
                 .filter(|(level, _)| *level == dim)
@@ -1034,7 +1038,7 @@ impl Game<'_> {
         let mut world = Game::world_for_mods(self.res.facts().air, seed);
         world.attachments = save.load_attachments();
         world.shape = self.level_shapes.get(dim.id());
-        world.set_alias(streaming.alias().clone());
+        world.set_alias(alias);
         world.generator_type = Some(generator_type);
         world.fast_lava = self.dimension_type_of(dim).fast_lava;
         world.infiniburn = Some(self.resolve_level_infiniburn(self.dimension_type_of(dim)));
@@ -1133,18 +1137,20 @@ impl Game<'_> {
             );
             let (active, records) =
                 save.startup_mod_tickets(|id| mod_api::TicketController::from_id(id).is_some());
-            if !active
-                && save.load_portal_tickets().is_empty()
-                && save.load_forced_chunks().is_empty()
-            {
+            let portal = !save.load_portal_tickets().is_empty();
+            if !active && !portal && save.load_forced_chunks().is_empty() {
                 continue;
             }
             self.levels.startup_mod_tickets = records.map(|records| (dim, records));
             let opened = self.enter_level(dim);
             self.levels.startup_mod_tickets = None;
-            // Opening can fail only before the swap. Leave this level on disk
-            // for a later retry without blocking healthy levels.
+            // Opening can fail only before the swap. A built-in level with portal
+            // tickets must open; any other is left on disk for a later retry
+            // without blocking healthy levels.
             if let Err(error) = opened {
+                if portal && matches!(dim, Dim::Overworld | Dim::Nether | Dim::End) {
+                    return Err(error);
+                }
                 log::error!("could not open {} for saved tickets: {error}", dim.id());
                 continue;
             }
@@ -1468,6 +1474,8 @@ impl Game<'_> {
             }
         } else if let Some(h) = self.lan.as_mut() {
             h.hub.set_dimension(target.id());
+            // The level entered brings its own chunk alias to entity tracking.
+            h.hub.level_alias = self.world.chunks.alias().clone();
         }
         let level = self.level(target.id());
         if let Some(h) = self.lan.as_mut()
@@ -2577,9 +2585,9 @@ impl Game<'_> {
                 notify_regions,
                 terminal_shutdown,
             ) {
-                if error.is::<super::persist::LimboEntityReadError>() {
+                if super::persist::is_partial_save(error.as_ref()) {
                     log::warn!(
-                        "regions: parked level {} had unreadable limbo entity chunks: {error}",
+                        "regions: parked level {} was saved in part: {error}",
                         dim.id()
                     );
                     if limbo_error.is_none() {
@@ -4351,6 +4359,18 @@ mod tests {
         unload_extra(&mut game, extra);
     }
 
+    fn copy_old_world(from: &std::path::Path, to: &std::path::Path) {
+        std::fs::create_dir_all(to).unwrap();
+        for entry in std::fs::read_dir(from).unwrap().flatten() {
+            let target = to.join(entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                copy_old_world(&entry.path(), &target);
+            } else if entry.file_name() != "session.lock" {
+                std::fs::copy(entry.path(), target).unwrap();
+            }
+        }
+    }
+
     /// Expected values from the official 26.3 dedicated server restarted on the
     /// same world: each level's `world_border` SavedData is read when the level
     /// is made, so the Overworld's saved border is in place for the first
@@ -4480,6 +4500,22 @@ mod tests {
         assert!(failures.is_empty(), "reopened borders: {failures:#?}");
     }
 
+    fn generate_neighbour(game: &mut Game<'_>) {
+        // The world's level.dat has cheats off: the open read it after open_game's setting.
+        game.set_allow_commands(true);
+        assert!(game.run_command("forceload add 208 0 239 15"));
+        // As the dedicated server's loop: a tick, then the chunk streaming.
+        for _ in 0..2000 {
+            game.tick_world(true).unwrap();
+            game.update_world();
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            if game.run_command_quietly("execute if loaded 215 64 8") {
+                return;
+            }
+        }
+        panic!("the new chunk (13, 0) was not generated");
+    }
+
     /// `ImposterProtoChunk(…, false)`: a new chunk's features read a full
     /// neighbour but their ordinary `setBlockState` writes do not change it,
     /// while `BulkSectionAccess` (ores) writes its sections. Expected values
@@ -4493,35 +4529,10 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h078");
         let world = home.join("saves/h078");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
-        // The world's level.dat has cheats off: the open read it after open_game's setting.
-        game.set_allow_commands(true);
-        assert!(game.run_command("forceload add 208 0 239 15"));
-        let mut loaded = false;
-        // As the dedicated server's loop: a tick, then the chunk streaming.
-        for _ in 0..2000 {
-            game.tick_world(true).unwrap();
-            game.update_world();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            if game.run_command_quietly("execute if loaded 215 64 8") {
-                loaded = true;
-                break;
-            }
-        }
-        assert!(loaded, "the new chunk (13, 0) was not generated");
+        generate_neighbour(&mut game);
         game.save_game().unwrap();
         let mut failures = Vec::new();
         for (p, want) in [
@@ -4555,36 +4566,11 @@ mod tests {
         let home = std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077");
         let world = home.join("saves/h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         {
             let mut resources = None;
             let mut game = open_game(&mut resources, &root, &home, &world);
-            // The world's level.dat has cheats off: the open read it after open_game's setting.
-            game.set_allow_commands(true);
-            assert!(game.run_command("forceload add 208 0 239 15"));
-            let mut loaded = false;
-            // As the dedicated server's loop: a tick, then the chunk streaming.
-            for _ in 0..2000 {
-                game.tick_world(true).unwrap();
-                game.update_world();
-                std::thread::sleep(std::time::Duration::from_millis(10));
-                if game.run_command_quietly("execute if loaded 215 64 8") {
-                    loaded = true;
-                    break;
-                }
-            }
-            assert!(loaded, "the new chunk (13, 0) was not generated");
+            generate_neighbour(&mut game);
             game.save_game().unwrap();
         }
         let save = horizon_client::save::SaveDir::new(
@@ -4655,33 +4641,10 @@ mod tests {
             std::path::PathBuf::from(std::env::var_os("HORIZON_HOME").unwrap()).join("h077-cache");
         let world = home.join("saves/h077");
         let source = std::path::PathBuf::from(std::env::var_os("H077_OLD_WORLD").unwrap());
-        fn copy(from: &std::path::Path, to: &std::path::Path) {
-            std::fs::create_dir_all(to).unwrap();
-            for entry in std::fs::read_dir(from).unwrap().flatten() {
-                let target = to.join(entry.file_name());
-                if entry.file_type().unwrap().is_dir() {
-                    copy(&entry.path(), &target);
-                } else if entry.file_name() != "session.lock" {
-                    std::fs::copy(entry.path(), target).unwrap();
-                }
-            }
-        }
-        copy(&source, &world);
+        copy_old_world(&source, &world);
         let mut resources = None;
         let mut game = open_game(&mut resources, &root, &home, &world);
-        game.set_allow_commands(true);
-        assert!(game.run_command("forceload add 208 0 239 15"));
-        let mut loaded = false;
-        for _ in 0..2000 {
-            game.tick_world(true).unwrap();
-            game.update_world();
-            std::thread::sleep(std::time::Duration::from_millis(10));
-            if game.run_command_quietly("execute if loaded 215 64 8") {
-                loaded = true;
-                break;
-            }
-        }
-        assert!(loaded, "the new chunk (13, 0) was not generated");
+        generate_neighbour(&mut game);
         assert_eq!(game.dim, Dim::Overworld);
         let mut want = vec![f32::MAX.to_bits(); 12];
         want.extend([70.0f32, 70.0, 69.0, 68.0].map(f32::to_bits));

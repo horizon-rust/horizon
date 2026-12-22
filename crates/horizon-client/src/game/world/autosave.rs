@@ -296,7 +296,7 @@ impl Game<'_> {
         if let Err(error) =
             self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
         {
-            if error.is::<super::persist::LimboEntityReadError>() {
+            if super::persist::is_partial_save(error.as_ref()) {
                 limbo_error = Some(error);
             } else {
                 return Err(error);
@@ -305,7 +305,7 @@ impl Game<'_> {
         if let Err(error) =
             self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
         {
-            if error.is::<super::persist::LimboEntityReadError>() {
+            if super::persist::is_partial_save(error.as_ref()) {
                 if limbo_error.is_none() {
                     limbo_error = Some(error);
                 }

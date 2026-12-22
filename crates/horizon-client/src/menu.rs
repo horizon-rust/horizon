@@ -2645,7 +2645,7 @@ impl Menu {
                     return None;
                 }
             }
-            Kind::Dispenser => {
+            Kind::Dispenser | Kind::Crafter | Kind::CrafterBlock => {
                 after_take = true;
                 if index < 9 {
                     if !self.move_to(env, &mut stack, 9, 45, true) {
@@ -2971,16 +2971,6 @@ impl Menu {
                     return None;
                 }
             }
-            Kind::Crafter | Kind::CrafterBlock => {
-                after_take = true;
-                if index < 9 {
-                    if !self.move_to(env, &mut stack, 9, 45, true) {
-                        return None;
-                    }
-                } else if !self.move_to(env, &mut stack, 0, 9, false) {
-                    return None;
-                }
-            }
             Kind::Furnace(recipe) => {
                 after_take = true;
                 if index == 2 {
@@ -3279,13 +3269,10 @@ pub(crate) mod tests {
     use horizon_world::loot::PackOverlay;
 
     pub(crate) fn stack(item: &str, count: u32) -> Option<ItemStack> {
-        Some(ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: format!("minecraft:{item}").into(),
+        Some(ItemStack::new_arc(
+            format!("minecraft:{item}").into(),
             count,
-            damage: 0,
-            extra: None,
-        })
+        ))
     }
 
     /// An item tab's ItemPickerMenu: the 45 display slots show `shown`.
@@ -4822,9 +4809,16 @@ pub(crate) mod tests {
         // The motion value hooks read it too, and change nothing without it.
         let values = |context: &LoopContext| {
             let (mut jump, mut speed, mut flying) = (0.5, 0.1, 0.02);
-            crate::motion::native_living_jump_power(context, 1, "minecraft:cow", &mut jump);
-            crate::motion::native_living_speed(context, 1, "minecraft:cow", &mut speed);
-            crate::motion::native_living_flying_speed(context, 1, "minecraft:cow", &mut flying);
+            let view = crate::health::LiveEntityView::bare(1, "minecraft:cow");
+            crate::motion::native_living_jump_power(context, 1, "minecraft:cow", &view, &mut jump);
+            crate::motion::native_living_speed(context, 1, "minecraft:cow", &view, &mut speed);
+            crate::motion::native_living_flying_speed(
+                context,
+                1,
+                "minecraft:cow",
+                &view,
+                &mut flying,
+            );
             (jump, speed, flying)
         };
         assert_eq!(values(&before), (0.5, 0.1, 0.02));
@@ -4987,7 +4981,8 @@ pub(crate) mod tests {
         // Heal and drown read it as well.
         let health = |context: &LoopContext| {
             let (mut amount, mut cancel) = (2.0, false);
-            crate::hunger::native_living_heal(context, 1, &mut amount, &mut cancel);
+            let view = crate::health::LiveEntityView::bare(1, "minecraft:cow");
+            crate::hunger::native_living_heal(context, 1, &view, &mut amount, &mut cancel);
             let (mut drowning, mut damage, mut cancel_drown) = (false, 2.0, false);
             crate::breathing::native_living_drown(
                 context,

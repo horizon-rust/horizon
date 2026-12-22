@@ -3783,7 +3783,7 @@ pub struct SaveDir {
     /// Absent mods' saved records kept on disk across opens and saves; they
     /// never enter the level's active or validated set. Unset until the saved
     /// file has been read, so a failed read is not taken for no tickets.
-    inactive_mod_tickets: OnceLock<Vec<Tag>>,
+    inactive_mod_tickets: Mutex<Option<Vec<Tag>>>,
     professions: std::sync::RwLock<Option<Arc<crate::mobs::villager::ResolvedProfessions>>>,
     /// Tickets taken on each POI position (`PoiRecord.freeTickets`), installed
     /// by the game before it queues a save; `None` until the first install, when
@@ -4055,7 +4055,7 @@ impl SaveDir {
             writer: Mutex::new(None),
             outstanding: Default::default(),
             tables: OnceLock::new(),
-            inactive_mod_tickets: OnceLock::new(),
+            inactive_mod_tickets: Mutex::new(None),
             professions: Default::default(),
             poi_taken: Default::default(),
             trusted_fluid_load: false,
@@ -4256,7 +4256,9 @@ impl SaveDir {
                 })
             })
             .collect();
-        self.inactive_mod_tickets.get_or_init(|| inactive);
+        (self.inactive_mod_tickets.lock())
+            .unwrap_or_else(|e| e.into_inner())
+            .get_or_insert(inactive);
         for controller in absent {
             log::warn!(
                 "Skipping the saved chunk tickets of ticket controller {controller}: no loaded mod registers it"
@@ -4300,18 +4302,20 @@ impl SaveDir {
             .filter_map(|t| Some(mod_ticket_to_nbt(t, id_of(t.controller)?)))
             .collect();
         // Records this level never loaded (its read failed) are carried through once the file
-        // reads; a file that still doesn't is set aside below.
-        let mut unreadable = None;
-        if self.inactive_mod_tickets.get().is_none() {
-            match self.read_mod_tickets() {
-                Ok(mut records) => {
-                    records.retain(|record| !list.contains(record));
-                    self.inactive_mod_tickets.get_or_init(|| records);
-                }
-                Err(issue) => unreadable = Some(issue),
+        // reads; a file that still doesn't is set aside below, whenever it stopped reading.
+        let read = self.read_mod_tickets();
+        let mut inactive = (self.inactive_mod_tickets.lock()).unwrap_or_else(|e| e.into_inner());
+        let unreadable = match read {
+            Ok(records) => {
+                inactive.get_or_insert(records);
+                None
             }
-        }
-        if let Some(inactive) = self.inactive_mod_tickets.get() {
+            Err(issue) => Some(issue),
+        };
+        if let Some(inactive) = inactive.as_mut() {
+            // A mod that asked for a carried ticket again owns it: releasing it drops it.
+            let live: HashSet<&Tag> = list.iter().collect();
+            inactive.retain(|record| !live.contains(record));
             list.extend_from_slice(inactive);
         }
         // An empty list replaces a lone `_old` file too, or its tickets would come back.
@@ -4328,14 +4332,13 @@ impl SaveDir {
             false,
         )?;
         let placed = match &unreadable {
-            Some((bad, why)) => set_aside(bad, why),
-            None => Ok(()),
-        }
-        .and_then(|()| put_in_place(&path, &temporary));
+            Some((bad, why)) => replace_unreadable(bad, why, &path, &temporary),
+            None => put_in_place(&path, &temporary),
+        };
         if placed.is_err() {
             let _ = fs::remove_file(&temporary);
         } else {
-            self.inactive_mod_tickets.get_or_init(Vec::new);
+            inactive.get_or_insert_default();
         }
         placed
     }
@@ -6296,24 +6299,38 @@ fn stage_dat_bytes(path: &Path, bytes: &[u8], durable: bool) -> Result<PathBuf> 
     Ok(temporary)
 }
 
-/// An unreadable `.dat` renamed to an unused `.dat.corrupt` name beside it. Nothing is copied,
-/// so its size doesn't matter and a failure leaves no partial file.
-fn set_aside(path: &Path, why: &str) -> Result<()> {
+/// The staged `temporary` renamed to `path`, the unreadable file `bad` (`path` or its `_old`)
+/// kept under an unused `.dat.corrupt` name. Nothing is copied, so its size doesn't matter. A
+/// second name for it comes first: `path` is then never missing, which would bring back the
+/// tickets of an older `_old`.
+fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> Result<()> {
     // Only a file can be a damaged save; anything else at its name is left alone.
-    if !path.is_file() {
-        return Err(format!("{}: {why}; it is not a file", path.display()).into());
+    if !bad.is_file() {
+        return Err(format!("{}: {why}; it is not a file", bad.display()).into());
     }
     let aside = (0u32..)
         .map(|n| match n {
-            0 => path.with_extension("dat.corrupt"),
-            _ => path.with_extension(format!("dat.corrupt.{n}")),
+            0 => bad.with_extension("dat.corrupt"),
+            _ => bad.with_extension(format!("dat.corrupt.{n}")),
         })
         .find(|candidate| fs::symlink_metadata(candidate).is_err())
         .ok_or("no unused name for an unreadable file")?;
-    fs::rename(path, &aside).map_err(|e| format!("{}: {why}; {e}", path.display()))?;
+    // Some file systems have no hard links: there the file moves.
+    let linked = fs::hard_link(bad, &aside).is_ok();
+    if !linked {
+        fs::rename(bad, &aside).map_err(|e| format!("{}: {why}; {e}", bad.display()))?;
+    }
+    if let Err(e) = fs::rename(temporary, path) {
+        let _ = if linked {
+            fs::remove_file(&aside)
+        } else {
+            fs::rename(&aside, bad)
+        };
+        return Err(format!("{}: {e}", path.display()).into());
+    }
     log::warn!(
         "{}: {why}; the file is kept as {}",
-        path.display(),
+        bad.display(),
         aside.display()
     );
     Ok(())
@@ -6330,8 +6347,14 @@ fn put_in_place(path: &Path, temporary: &Path) -> Result<()> {
             Some(stem) => path.with_file_name(format!("{stem}.dat_old")),
             None => path.with_file_name(format!("{file}_old")),
         };
-        // Util.safeReplaceFile: no backup, no replacement.
-        fs::rename(path, old).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Util.safeReplaceFile: no backup, no replacement; and the backup comes back when the
+        // replacement fails.
+        fs::rename(path, &old).map_err(|e| format!("{}: {e}", path.display()))?;
+        if let Err(e) = fs::rename(temporary, path) {
+            let _ = fs::rename(&old, path);
+            return Err(e.into());
+        }
+        return Ok(());
     }
     fs::rename(temporary, path)?;
     Ok(())
@@ -8710,13 +8733,7 @@ mod fresh_encode_canonical_tests {
     use super::*;
 
     fn stack(count: u32) -> horizon_items::items::ItemStack {
-        horizon_items::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:stone".into(),
-            count,
-            damage: 0,
-            extra: None,
-        }
+        horizon_items::items::ItemStack::new("minecraft:stone", count)
     }
 
     /// A fresh encode with the name inserted as `CustomName`, before any

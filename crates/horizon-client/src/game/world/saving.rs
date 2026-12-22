@@ -231,23 +231,20 @@ impl Game<'_> {
 
 impl Game<'_> {
     /// Save the level's chunk tickets: `/forceload`'s in vanilla's `chunk_tickets.dat`, the
-    /// mods' in Horizon's own `mod_chunk_tickets.dat`. Either that fails to write is logged and
-    /// leaves its file as it was: the chunks are still saved.
+    /// mods' in Horizon's own `mod_chunk_tickets.dat`. Either that fails to write leaves its file
+    /// as it was and is a `TicketSaveError`: the caller saves the rest first.
     pub(super) fn save_chunk_tickets(&self) -> Result<()> {
-        self.save
-            .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets())?;
-        if let Err(error) = self
+        let commanded = self
+            .save
+            .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets());
+        let mods = self
             .save
             .save_mod_tickets(self.streaming.mod_tickets(), |slot| {
                 mod_api::TicketController::from_slot(slot).map(|c| c.id())
-            })
-        {
-            log::error!(
-                "could not save the mod chunk tickets of {}: {error}",
-                self.dim.id()
-            );
-        }
-        Ok(())
+            });
+        commanded.and(mods).map_err(|error| {
+            super::persist::TicketSaveError(format!("{}: {error}", self.dim.id())).into()
+        })
     }
     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
         if quit {
@@ -467,8 +464,9 @@ impl Game<'_> {
                         self.prune_entity_memory();
                         self.save_raids();
                         self.save.save_attachments(&self.world.attachments)?;
-                        self.save_chunk_tickets()?;
+                        let tickets = self.save_chunk_tickets();
                         self.save_game_metadata(false)?;
+                        tickets?;
                         save.stage = Stage::Writes;
                     }
                     Ok(false)
@@ -782,9 +780,10 @@ impl Game<'_> {
             self.land_residents();
         }
         self.regions.entities_before_save = None;
+        let mut partial_error = None;
         if !region {
             self.save_border();
-            self.save_chunk_tickets()?;
+            partial_error = self.save_chunk_tickets().err();
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -843,10 +842,9 @@ impl Game<'_> {
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());
         }
-        let mut limbo_error = None;
         if let Err(error) = self.save_entities_with(false, terminal_shutdown) {
             if error.is::<super::persist::LimboEntityReadError>() {
-                limbo_error = Some(error);
+                partial_error = Some(error);
             } else {
                 return Err(error);
             }
@@ -890,7 +888,7 @@ impl Game<'_> {
             self.ask_regions_to_save(durable);
             self.dispatch_region_save_ask(durable);
         }
-        if let Some(error) = limbo_error {
+        if let Some(error) = partial_error {
             return Err(error);
         }
         Ok(())
