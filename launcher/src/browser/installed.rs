@@ -459,6 +459,21 @@ pub fn install(
     )
 }
 
+/// [`install`] for an update: a registry mod is never replaced by an older version of it.
+pub fn update(
+    source: &dyn Source,
+    project: &Project,
+    home: &Path,
+    progress: &dyn Fn(&str, f32),
+) -> Result<Vec<Entry>, String> {
+    if project.source == SourceId::Horizon && project.kind == Kind::Mod {
+        let _game = crate::game_shader_api::for_home(home);
+        let _lock = super::lock_home(home).map_err(|e| e.to_string())?;
+        return super::horizon::update(project, home, progress);
+    }
+    install(source, project, true, home, progress)
+}
+
 /// Downloads each step's file into `home`, in the folder `folder` names for its kind, and lists
 /// it: what was already there at that version is kept, an older version replaced.
 pub(super) fn put(

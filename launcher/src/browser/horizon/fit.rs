@@ -74,11 +74,12 @@ pub(super) fn exact<'a>(
     offered.find(|v| pin(v) == Some(&build.commit))
 }
 
-/// Whether `v` was made for exactly the game this operation is for.
-pub(super) fn made_for_game(v: &index::Version) -> bool {
+/// Whether the game this operation is for takes the installed release `v`, whose file is `path`.
+/// One that can't be compared now isn't said to be broken.
+pub(super) fn plays(p: &index::Project, v: &index::Version, path: PathBuf) -> bool {
     let target = crate::game_shader_api::wasm_target();
     let build = target.as_ref().and_then(|target| target.native());
-    build.is_some_and(|build| exact(&[v], build).is_some())
+    build.is_none_or(|build| !matches!(fits(p, v, build, || Ok(path)), Ok(Some(false))))
 }
 
 /// The build native mods are compared with in this operation; None when they can't be.
@@ -105,7 +106,9 @@ pub(super) fn ruled_out(
         return false;
     };
     let offered: Vec<_> = eligible(index, p).collect();
+    // Older releases past the bound weren't read: they may fit.
     !offered.is_empty()
+        && compared(&offered).count() == offered.len()
         && exact(&offered, build).is_none()
         && compared(&offered).all(|v| {
             cached(&Key::new(p, v, &build.commit, Some(&sdk))) == Some(Verdict::Incompatible)
@@ -116,6 +119,27 @@ pub(super) fn ruled_out(
 pub(super) fn none_fits(p: &index::Project, newest: &index::Version, build: &LocalFit) -> String {
     let made_for = pin(newest).unwrap_or_default();
     crate::native_mods::fit::none_fits(&p.name, made_for, &build.commit, &build.shown())
+}
+
+/// Why nothing is installed when no release of `p` can be compared with the game.
+pub(super) fn not_checked(p: &index::Project) -> String {
+    trf(
+        "Couldn't check whether {mod} fits this Horizon version. Try again when you are online.",
+        &[("mod", &p.name)],
+    )
+}
+
+/// Why nothing is installed when the newest `read` releases of `p` don't fit `build` and there are
+/// more ([`compared`]).
+pub(super) fn none_found(p: &index::Project, read: usize, build: &LocalFit) -> String {
+    trf(
+        "None of the newest {count} versions of {mod} fits {build}. Older ones weren't checked.",
+        &[
+            ("count", &read.to_string()),
+            ("mod", &p.name),
+            ("build", &build.shown()),
+        ],
+    )
 }
 
 /// Session only: a disk cache edited by another process must not supply a positive answer.
@@ -337,11 +361,9 @@ fn eligible<'a>(
     index: &'a Index,
     p: &'a index::Project,
 ) -> impl Iterator<Item = &'a index::Version> {
-    p.versions.iter().filter(|v| {
-        v.targets(&p.kind, GAME)
-            && v.capabilities.unknown().is_empty()
-            && index.revoked(&p.id, &v.file.sha256).is_none()
-    })
+    p.versions
+        .iter()
+        .filter(|v| super::fits(index, p, v) && missing_dependency_for(index, p, v).is_none())
 }
 
 /// Snapshot for a search page. Share the verified local surface between its checks.
@@ -426,6 +448,10 @@ impl Browser {
         }
         match exact(&offered, build) {
             Some(v) => found(v, Verdict::Fits, false),
+            // Older releases past the bound weren't read: that isn't an answer.
+            None if compared(&offered).count() < offered.len() => {
+                found(newest, Verdict::Unchecked, false)
+            }
             None => found(newest, first.unwrap_or(Verdict::Unchecked), false),
         }
     }
@@ -633,7 +659,15 @@ pub fn install(
             let (lock, current) = crate::instances::lock_selected()?;
             check_fit(&current).map(|()| lock)
         };
-        return install_planned(&loaded.index, &loaded.files, p, home, unchanged, progress);
+        return install_planned(
+            &loaded.index,
+            &loaded.files,
+            p,
+            home,
+            false,
+            unchanged,
+            progress,
+        );
     }
     check_fit(&instance)?;
     // Check before any original-jar download without holding instances.lock across network I/O,

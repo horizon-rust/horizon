@@ -326,7 +326,7 @@ impl Launcher {
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
-                trf("Update {version}", &[("version", &number)]),
+                self.mods.offer_label(e, &number, "Update {version}"),
                 32.,
                 &t,
             );
