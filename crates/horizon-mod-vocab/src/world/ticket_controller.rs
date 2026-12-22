@@ -25,7 +25,8 @@ pub enum TicketFootprint {
 /// On a dedicated server, a compact ticket that requests natural spawning and
 /// names a loader block keeps monsters around that block as a player there
 /// would: they despawn by their distance from it, take no room in players' mob
-/// cap, and, unless turned off, up to 12 per center spawn with no player near,
+/// cap, and, unless turned off, up to 12 per center (and no more than the monster
+/// limit leaves around the block) spawn with no player near,
 /// by vanilla's placement rules and ranges. The footprint gives the area: the
 /// center chunk ([`TicketFootprint::Compact1x1`]) or the 3×3 around it
 /// ([`TicketFootprint::Compact3x3`]). Player-covered chunks keep their usual

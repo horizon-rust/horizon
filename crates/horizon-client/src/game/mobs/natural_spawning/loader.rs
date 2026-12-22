@@ -1,7 +1,7 @@
 //! Only chunk loaders (`ChunkLoader`: compact tickets with natural spawning and a loader block)
 //! get this pass. Ordinary forced chunks and cage spawners still use their own player checks.
 use super::*;
-use horizon_client::mod_chunk_tickets::CenterLoaders;
+use horizon_client::mod_chunk_tickets::CenterLoader;
 use std::collections::HashSet;
 
 type Chunk = (i32, i32);
@@ -19,28 +19,32 @@ fn chunk(p: Vec3) -> Chunk {
 pub(super) struct Areas {
     remote: HashSet<Chunk>,
     parked: HashSet<Chunk>,
-    /// Every loader center, with the chunks its area reaches around it.
-    centers: HashMap<Chunk, CenterLoaders>,
-    /// Room left at each center that spawns monsters.
+    /// Every center's loader.
+    centers: HashMap<Chunk, CenterLoader>,
+    /// Room left at each center that spawns monsters, of its own cap.
     slots: HashMap<Chunk, usize>,
+    /// Its room of the level's monster limit: what the census within a monster's despawn
+    /// distance of its block leaves, wherever those mobs stand.
+    nearby: HashMap<Chunk, usize>,
 }
 
 impl Areas {
     /// `ordinary`: whether another ticket makes the ordinary pass spawn in a chunk however far
     /// its players are. That pass then counts and spawns there, not a loader.
     fn new(
-        centers: impl IntoIterator<Item = (Chunk, CenterLoaders)>,
+        centers: impl IntoIterator<Item = (Chunk, CenterLoader)>,
         players: &[LevelPlayer],
         limit: usize,
         ordinary: impl Fn(Chunk) -> bool,
     ) -> Self {
         let mut areas = Self::default();
-        for (center, loaders) in centers {
-            areas.centers.insert(center, loaders);
-            if loaders.spawning.is_some() {
+        for (center, loader) in centers {
+            areas.centers.insert(center, loader);
+            if loader.monsters {
                 areas.slots.insert(center, limit.min(CAP));
+                areas.nearby.insert(center, limit);
             }
-            for c in around(center, loaders.anchor.radius) {
+            for c in around(center, loader.radius) {
                 if !ordinary(c) && !players.iter().any(|p| close_enough_for_spawning(p, c)) {
                     areas.remote.insert(c);
                 }
@@ -53,8 +57,8 @@ impl Areas {
     // there. Reserve its slot until it leaves or resumes ticking. Never
     // start a pack there or give the border any extra simulation.
     fn include_border(&mut self, players: &[LevelPlayer], listed: impl Fn(Chunk) -> bool) {
-        for (&center, loaders) in &self.centers {
-            for c in around(center, loaders.anchor.radius + 1) {
+        for (&center, loader) in &self.centers {
+            for c in around(center, loader.radius + 1) {
                 if !listed(c)
                     && !self.remote.contains(&c)
                     && !players.iter().any(|p| close_enough_for_spawning(p, c))
@@ -90,8 +94,7 @@ impl Areas {
             let away = c.0.abs_diff(center.0).max(c.1.abs_diff(center.1)) as i32;
             self.centers
                 .get(center)
-                .and_then(|l| l.spawning)
-                .is_some_and(|area| (away - area.radius).max(0) == distance)
+                .is_some_and(|l| l.monsters && (away - l.radius).max(0) == distance)
         })
     }
 
@@ -99,7 +102,23 @@ impl Areas {
         let mut covering = self.spawning(c, 0).peekable();
         self.remote.contains(&c)
             && covering.peek().is_some()
-            && covering.all(|center| self.slots.get(&center).is_some_and(|&left| left >= n))
+            && covering.all(|center| {
+                [&self.slots, &self.nearby]
+                    .iter()
+                    .all(|room| room.get(&center).is_some_and(|&left| left >= n))
+            })
+    }
+
+    /// Takes `n` monsters at `pos` out of the level limit's room of every loader they are near.
+    fn census(&mut self, pos: Vec3, n: usize) {
+        let reach = f64::from(Category::Monster.despawn_distance()).powi(2);
+        for (center, left) in &mut self.nearby {
+            let [x, y, z] = self.centers[center].block;
+            let block = Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5);
+            if pos.distance_squared(block) <= reach {
+                *left = left.saturating_sub(n);
+            }
+        }
     }
 
     fn count(&mut self, c: Chunk, n: usize) {
@@ -141,9 +160,7 @@ impl Game<'_> {
         // During a region handoff no worker may use a partial census to
         // refill a loader. The ordinary pass still owns nearby chunks.
         for (&center, slots) in &mut areas.slots {
-            let radius = areas.centers[&center]
-                .spawning
-                .map_or(0, |area| area.radius);
+            let radius = areas.centers[&center].radius;
             if around(center, radius).any(|c| {
                 self.chunk_owned_elsewhere(c)
                     || !levels.entity_ticking(c.0, c.1)
@@ -156,6 +173,11 @@ impl Game<'_> {
         for e in &counted {
             if e.category == Category::Monster {
                 areas.count((e.block[0] >> 4, e.block[2] >> 4), 1);
+                // Persistent mobs are outside vanilla's census.
+                if !e.persistent {
+                    let [x, y, z] = e.block.map(f64::from);
+                    areas.census(Vec3::new(x + 0.5, y, z + 0.5), 1);
+                }
             }
         }
         let mut attempts = areas.attempts();
@@ -212,6 +234,7 @@ impl Game<'_> {
                     return None;
                 }
                 areas.count(c, n);
+                areas.census(Vec3::new(x, y, z), n);
                 l.pending.borrow_mut().push(result.bounds);
                 Some(result)
             };
@@ -238,19 +261,15 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use horizon_client::mod_chunk_tickets::LoaderArea;
-    use horizon_client::{chunk::Chunk as Column, gamerules::Value, mobs::ai};
+        use horizon_client::{chunk::Chunk as Column, gamerules::Value, mobs::ai};
     use horizon_core::geometry::Aabb;
     use mod_api::ChunkLoader;
 
-    fn loaders(radius: i32, spawns: bool) -> CenterLoaders {
-        let area = LoaderArea {
+    fn loaders(radius: i32, monsters: bool) -> CenterLoader {
+        CenterLoader {
             block: [0, 64, 0],
             radius,
-        };
-        CenterLoaders {
-            anchor: area,
-            spawning: spawns.then_some(area),
+            monsters,
         }
     }
 
@@ -263,7 +282,7 @@ mod tests {
             is_mob: true,
             persistent: false,
         };
-        let new = |centers: &[(Chunk, CenterLoaders)]| {
+        let new = |centers: &[(Chunk, CenterLoader)]| {
             Areas::new(centers.iter().copied(), &[], 50, |_| false)
         };
         let mut a = new(&[((0, 0), loaders(0, true))]);
@@ -497,6 +516,18 @@ mod tests {
                     && around(center, 1).any(|c| c == chunk(m.position)))
             );
             advance(game, 1000);
+            assert_eq!(game.mobs.len(), 12);
+            // Mobs that leave the area, say into chunks another ticket keeps ticking, make
+            // room there only up to the monster limit around the loader block.
+            for _ in 0..8 {
+                for m in &mut game.mobs {
+                    m.position.x = 25.0 * 16.0 + 1.0;
+                }
+                advance(game, 500);
+            }
+            assert_eq!(game.mobs.len(), 70);
+            game.mobs.clear();
+            advance(game, 500);
             assert_eq!(game.mobs.len(), 12);
             // A 1×1 loader fills its own chunk alone, a quiet one none at all.
             let block = ChunkLoader::at([328, floor + 50, -312]);

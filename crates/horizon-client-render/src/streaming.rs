@@ -4913,7 +4913,7 @@ fn compact_at_alias(
     if !alias.is_some() {
         return tickets.compact_at(key);
     }
-    use crate::mod_chunk_tickets::CenterLoaders;
+    use crate::mod_chunk_tickets::CenterLoader;
     let mut vanilla = false;
     let mut all: Option<crate::mod_chunk_tickets::CompactForced> = None;
     for (x, z) in tickets.chunks().filter(|&(x, z)| alias.chunk(x, z) == key) {
@@ -4926,7 +4926,7 @@ fn compact_at_alias(
         all.compact_1x1 |= compact.compact_1x1;
         all.compact_3x3 |= compact.compact_3x3;
         // The stored chunk's loaders stand at its own blocks, not at the alias's.
-        all.loader = CenterLoaders::merge(all.loader, compact.loader.map(|l| l.stored(alias)));
+        all.loader = CenterLoader::preferred(all.loader, compact.loader.map(|l| l.stored(alias)));
     }
     if let Some(all) = &mut all {
         all.also_vanilla |= vanilla;
@@ -9048,7 +9048,7 @@ mod tests {
             crate::mod_chunk_tickets::TicketFootprint::Compact3x3,
         ));
         let loader = compact_at_alias(&tickets, &alias, (25, 0)).and_then(|c| c.loader);
-        assert_eq!(loader.map(|l| l.anchor.block), Some([408, 64, 8]));
+        assert_eq!(loader.map(|l| l.block), Some([408, 64, 8]));
     }
 
     #[test]

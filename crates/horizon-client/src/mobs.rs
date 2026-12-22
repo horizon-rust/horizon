@@ -4119,27 +4119,25 @@ impl MobWorld<'_> {
     /// what a monster there despawns by. None where no loader reaches. A loader is never a
     /// player: nothing targets it.
     pub fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
-        self.nearest_loader(pos, |loaders| Some(loaders.anchor))
+        self.nearest_loader(pos, |_| true)
     }
     /// [`Self::loader_distance_sqr`] of the loaders that spawn monsters: what a spawn there is
     /// placed by.
     pub fn loader_spawn_distance_sqr(&self, pos: Vec3) -> Option<f64> {
-        self.nearest_loader(pos, |loaders| loaders.spawning)
+        self.nearest_loader(pos, |loader| loader.monsters)
     }
     fn nearest_loader(
         &self,
         pos: Vec3,
-        area: impl Fn(
-            crate::mod_chunk_tickets::CenterLoaders,
-        ) -> Option<crate::mod_chunk_tickets::LoaderArea>,
+        counts: impl Fn(crate::mod_chunk_tickets::CenterLoader) -> bool,
     ) -> Option<f64> {
         let tickets = self.compact_tickets?;
         let (x, z) = (pos.x.floor() as i32 >> 4, pos.z.floor() as i32 >> 4);
         (-1..=1i32)
             .flat_map(|dx| (-1..=1i32).map(move |dz| (dx, dz)))
             .filter_map(|(dx, dz)| {
-                let area = area(tickets.get(&(x + dx, z + dz))?.loader?)?;
-                (dx.abs().max(dz.abs()) <= area.radius).then_some(area.block)
+                let loader = tickets.get(&(x + dx, z + dz))?.loader?;
+                (counts(loader) && dx.abs().max(dz.abs()) <= loader.radius).then_some(loader.block)
             })
             .map(|[x, y, z]| {
                 pos.distance_squared(Vec3::new(
