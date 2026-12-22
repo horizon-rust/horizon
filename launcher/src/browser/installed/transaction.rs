@@ -12,9 +12,10 @@ use std::path::{Path, PathBuf};
 pub(super) const PENDING: &str = "mod-browser/pending";
 const LIST: &str = "horizon-mods.txt";
 /// Upper bound on a transaction journal (`moves.json`): single or staged-batch installs.
-const MAX_JOURNAL_BYTES: u64 = 64 * 1024;
-/// Upper bound on entries in one transaction journal (`moves.json`).
-const MAX_CHANGES: usize = 128;
+const MAX_JOURNAL_BYTES: u64 = 512 * 1024;
+/// Upper bound on entries in one transaction journal (`moves.json`): a modpack installs all its
+/// mods in one, and each entry is well under 512 bytes.
+const MAX_CHANGES: usize = 1024;
 
 /// One file or folder replacement in [`Installed::publish_batch`].
 pub(in crate::browser) struct FileChange<'a> {
