@@ -5368,7 +5368,8 @@ impl Lod {
         } else if self.limited() {
             // One far job at a time; a sampled tile is meshed before the next.
             usize::from(
-                self.far_jobs_in_flight() == 0 && !(self.mesh_turn && self.dirty.keys().any(|key| !self.waits_to_remesh(key))),
+                self.far_jobs_in_flight() == 0
+                    && !(self.mesh_turn && self.dirty.keys().any(|key| !self.waits_to_remesh(key))),
             )
         } else {
             // `SAMPLE_JOBS` while the near terrain loads, the full queue
