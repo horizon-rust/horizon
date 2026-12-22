@@ -93,6 +93,7 @@ impl mod_api::AttachmentStore for Store {
         _: mod_api::Holder,
         _: &str,
         _: &str,
+        _: mod_api::AttachmentSyncAudience,
     ) -> Result<(), mod_api::AttachmentError> {
         Ok(())
     }

@@ -1003,3 +1003,67 @@ fn self_only_without_a_codec_is_refused_like_all_tracking() {
     );
     assert!(map.take_sync_changes().is_empty());
 }
+#[test]
+fn self_only_removal_then_sync_data_stays_self_only() {
+    let mut map = Attachments::default();
+    SELF_ONLY.set(&mut map, Holder::Level, 4).unwrap();
+    assert_eq!(map.take_sync_changes(), [self_change(Some(4))]);
+    SELF_ONLY.remove(&mut map, Holder::Level).unwrap();
+    SELF_ONLY.sync_data(&mut map, Holder::Level).unwrap();
+    assert_eq!(map.take_sync_changes(), [self_change(None)]);
+}
+#[test]
+fn sync_data_for_an_absent_self_only_value_queues_a_self_only_removal() {
+    let mut map = Attachments::default();
+    SELF_ONLY.sync_data(&mut map, Holder::Level).unwrap();
+    assert_eq!(map.take_sync_changes(), [self_change(None)]);
+}
+#[test]
+fn sync_data_sends_a_restored_value_under_its_declared_audience() {
+    let mut source = Attachments::default();
+    COUNTER.set(&mut source, Holder::Level, 9).unwrap();
+    let mut map = Attachments::from_nbt(source.to_nbt());
+    static DECLARED: AttachmentType<i32> = AttachmentType {
+        namespace: "test",
+        name: "counter",
+        default: || 0,
+        codec: Some(AttachmentCodec { encode, decode }),
+        copy_on_death: false,
+        sync: AttachmentSyncAudience::AllTracking,
+    };
+    DECLARED.sync_data(&mut map, Holder::Level).unwrap();
+    assert_eq!(map.take_sync_changes(), [change("counter", Some(9))]);
+}
+#[test]
+fn sync_data_never_widens_a_restored_self_only_value() {
+    let mut source = Attachments::default();
+    SELF_ONLY.set(&mut source, Holder::Level, 5).unwrap();
+    let mut map = Attachments::from_nbt(source.to_nbt());
+    static DECLARED: AttachmentType<i32> = AttachmentType {
+        namespace: "test",
+        name: "self_only",
+        default: || 0,
+        codec: Some(AttachmentCodec { encode, decode }),
+        copy_on_death: false,
+        sync: AttachmentSyncAudience::AllTracking,
+    };
+    DECLARED.sync_data(&mut map, Holder::Level).unwrap();
+    assert_eq!(map.take_sync_changes(), [self_change(Some(5))]);
+}
+#[test]
+fn disabling_sync_suppresses_a_queued_explicit_change() {
+    let mut map = Attachments::default();
+    SYNCED.set(&mut map, Holder::Level, 4).unwrap();
+    map.take_sync_changes();
+    SYNCED.sync_data(&mut map, Holder::Level).unwrap();
+    static DISABLED: AttachmentType<i32> = AttachmentType {
+        namespace: "test",
+        name: "synced",
+        default: || 0,
+        codec: Some(AttachmentCodec { encode, decode }),
+        copy_on_death: false,
+        sync: AttachmentSyncAudience::NotSynced,
+    };
+    DISABLED.set(&mut map, Holder::Level, 6).unwrap();
+    assert!(map.take_sync_changes().is_empty());
+}

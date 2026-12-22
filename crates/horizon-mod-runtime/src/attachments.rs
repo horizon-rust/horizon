@@ -209,6 +209,15 @@ impl AttachmentSyncAudience {
     pub fn syncs(self) -> bool {
         !matches!(self, Self::NotSynced)
     }
+    /// The narrower of two syncing audiences: self-only wins, so a stored
+    /// or queued private change is never widened by a redeclaration.
+    fn narrower(self, other: Self) -> Self {
+        if matches!(self, Self::SelfOnly) || matches!(other, Self::SelfOnly) {
+            Self::SelfOnly
+        } else {
+            Self::AllTracking
+        }
+    }
 }
 
 /// What comes with a stored value: its saved form (`None` for a type with no codec), its type's
@@ -282,6 +291,7 @@ pub trait AttachmentStore {
         holder: Holder,
         namespace: &str,
         name: &str,
+        sync: AttachmentSyncAudience,
     ) -> Result<(), AttachmentError>;
     /// Whether `holder` is lent read-only: reads succeed without caching decoded values, while
     /// writes refuse with [`AttachmentError::ReadOnlyHolder`].
@@ -398,6 +408,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         holder: Holder,
         namespace: &str,
         name: &str,
+        sync: AttachmentSyncAudience,
     ) -> Result<(), AttachmentError> {
         if self.read_only_attachments(holder).is_some() {
             return Err(AttachmentError::ReadOnlyHolder);
@@ -406,6 +417,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             self.attachments(holder, AttachmentAccess::Existing)?,
             namespace,
             name,
+            sync,
         );
         Ok(())
     }
@@ -574,7 +586,7 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
             if store.read_only(holder) {
                 return Err(AttachmentError::ReadOnlyHolder);
             }
-            store.queue_sync(holder, self.namespace, self.name)?;
+            store.queue_sync(holder, self.namespace, self.name, self.sync)?;
         }
         Ok(())
     }
@@ -617,10 +629,11 @@ fn envelope(value: &Decoded) -> Option<Compound> {
             envelope.insert("copy_on_death".into(), Tag::Byte(1));
         }
         // 1 is all-tracking, the flag saved data has always carried; 2 is
-        // self-only, which older code reads as not synced, so a downgrade
-        // cannot leak a self-only value to tracking clients. The audience is
-        // in the envelope so a restored entry filters correctly before its
-        // type is redeclared.
+        // self-only, which older code reads as not synced in snapshots. An
+        // older declaration that syncs the same key to trackers can still
+        // read the value and reclassify it, so rolling a world back is not
+        // safe for private values. The audience is in the envelope so a
+        // restored entry filters correctly before its type is redeclared.
         match value.policy.sync {
             AttachmentSyncAudience::NotSynced => {}
             AttachmentSyncAudience::AllTracking => {
@@ -812,6 +825,12 @@ impl AttachmentRegistration {
     }
 }
 
+#[derive(Clone, Copy)]
+struct PendingSync {
+    audience: AttachmentSyncAudience,
+    explicit: bool,
+}
+
 /// The data held by one entity, block entity, chunk or level.
 #[derive(Default)]
 // no wire: host-local canonical map and publication authority; only saved values cross the boundary.
@@ -821,7 +840,7 @@ pub struct Attachments {
     // Empty holders need no shared allocation.
     raw: Option<Arc<Compound>>,
     // Keys to send to clients at the next flush; never saved.
-    pending: BTreeMap<(JavaString, JavaString), AttachmentSyncAudience>,
+    pending: BTreeMap<(JavaString, JavaString), PendingSync>,
     registration: Option<AttachmentRegistration>,
 }
 
@@ -1121,8 +1140,18 @@ impl Attachments {
                 state: Entry::Decoded(value),
             })),
         );
-        if sync.syncs() && write != AttachmentWrite::Decoded {
-            self.pending.insert(key, sync);
+        if sync.syncs() {
+            if write != AttachmentWrite::Decoded {
+                self.pending.insert(
+                    key,
+                    PendingSync {
+                        audience: sync,
+                        explicit: false,
+                    },
+                );
+            }
+        } else {
+            self.pending.remove(&key);
         }
         if write == AttachmentWrite::Set {
             self.remove_saved(namespace, name);
@@ -1132,7 +1161,13 @@ impl Attachments {
         let key: (JavaString, JavaString) = (namespace.into(), name.into());
         self.write_entry(&key, None);
         if sync.syncs() {
-            self.pending.insert(key, sync);
+            self.pending.insert(
+                key,
+                PendingSync {
+                    audience: sync,
+                    explicit: false,
+                },
+            );
         }
         self.remove_saved(namespace, name);
     }
@@ -1143,17 +1178,32 @@ impl Attachments {
             names.remove(&name.into());
         }
     }
-    fn queue_sync(&mut self, namespace: &str, name: &str) {
-        // The stored entry names its audience; a queued removal for a value
-        // already gone goes to every tracker, as it always has.
-        let audience = self
+    fn queue_sync(&mut self, namespace: &str, name: &str, declared: AttachmentSyncAudience) {
+        // A stored self-only value stays self-only even when redeclared all-tracking;
+        // an all-tracking or restored/absent value takes the declared audience, and an
+        // already queued self-only change is never widened by this explicit sync.
+        let key: (JavaString, JavaString) = (namespace.into(), name.into());
+        let mut effective = match self
             .entries
             .get(&(namespace, name) as &dyn AttachmentKeyView)
             .map(|entry| entry.audience())
-            .filter(|audience| audience.syncs())
-            .unwrap_or(AttachmentSyncAudience::AllTracking);
-        self.pending
-            .insert((namespace.into(), name.into()), audience);
+        {
+            Some(AttachmentSyncAudience::SelfOnly) => AttachmentSyncAudience::SelfOnly,
+            Some(AttachmentSyncAudience::AllTracking) => declared,
+            _ => declared,
+        };
+        if let Some(pending) = self.pending.get(&key)
+            && matches!(pending.audience, AttachmentSyncAudience::SelfOnly)
+        {
+            effective = AttachmentSyncAudience::SelfOnly;
+        }
+        self.pending.insert(
+            key,
+            PendingSync {
+                audience: effective,
+                explicit: true,
+            },
+        );
     }
     /// The changes to send to clients since the last call: the current value
     /// of each queued key, or `None` for one that is gone.
@@ -1162,10 +1212,21 @@ impl Attachments {
             .into_iter()
             .map(|((namespace, name), queued)| {
                 let entry = self.entries.get(&(namespace.clone(), name.clone()));
-                // A value still stored answers with its current audience, in
-                // case the type was redeclared since the change queued; a
-                // removal keeps the audience it queued under.
-                let audience = entry.map_or(queued, |entry| entry.audience());
+                // An explicit sync_data carries its declared audience, narrowed by
+                // any syncing stored audience so a restored self-only value is not
+                // widened and a restored value without a sync tag is still sent.
+                // Ordinary writes filter by the current audience; a removal keeps
+                // the audience it queued under.
+                let audience = if queued.explicit {
+                    match entry {
+                        Some(entry) if entry.audience().syncs() => {
+                            queued.audience.narrower(entry.audience())
+                        }
+                        _ => queued.audience,
+                    }
+                } else {
+                    entry.map_or(queued.audience, |entry| entry.audience())
+                };
                 AttachmentSync {
                     namespace,
                     name,

@@ -132,7 +132,11 @@ omits it, and on a holder with no own client (a mob, a block entity, a chunk, th
 level) it is sent nowhere rather than falling back to trackers. Use it for owner-only
 player state, such as progression a player's own HUD draws. The audience is saved with
 the value, so a restored self-only entry stays out of tracking snapshots even before
-its type is redeclared after a restart. A client also gets all of a holder's synced
+its type is redeclared after a restart. Rolling a world back to a mod version that
+declares the same key `AllTracking` is not safe for values written `SelfOnly`: the
+older declaration can read the saved value, send it to tracking clients, and record
+it as all-tracking on the next save. Before such a rollback, remove the self-only
+values or restore a backup from before they were written. A client also gets all of a holder's synced
 values it may receive when it starts seeing it: a chunk sent (with its block entities),
 a level joined or re-entered, an entity tracked, and its own player. The wire form is
 the codec's compound, so a syncing audience requires a codec.

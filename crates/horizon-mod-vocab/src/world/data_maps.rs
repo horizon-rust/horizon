@@ -1,10 +1,10 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
-    BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync, DataMapType, EffectKey,
-    EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier, ItemKey, NoBackend,
-    ProfessionKey, ServerHost,
+    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Backend, BiomeKey,
+    BlockEntityTypeKey, BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync,
+    DataMapType, EffectKey, EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier,
+    ItemKey, NoBackend, ProfessionKey, ServerHost,
 };
 use horizon_core::nbt::{Limits, NamedTag, Tag};
 use std::collections::{BTreeMap, BTreeSet};
@@ -456,7 +456,7 @@ pub enum DataMapProjectionError {
         /// The full id of the offending entry.
         entry: String,
     },
-    /// The attachment was not declared with a syncing audience.
+    /// The attachment was not declared to sync to every client that sees the holder.
     NotSync,
     /// The projection's encoded form is too large to send safely.
     TooLarge {
@@ -521,7 +521,9 @@ fn encoded_projection_len<T>(
 /// Data maps stay server-only. A mod relying on a small client-side view reads
 /// the map after its data loads, stores the decoded entries in this attachment
 /// and lets the normal attachment sync send only that view to the clients that
-/// see `holder`; no whole data pack crosses the wire.
+/// see `holder`; no whole data pack crosses the wire. The attachment must declare
+/// AttachmentSyncAudience::AllTracking; sync refuses a narrower audience rather
+/// than reporting success for a view no client receives.
 // no wire: a mod-local map and a host-local attachment key, neither sent as a value.
 // exhaustive: its fields are private, so mods can only construct it with `new`.
 pub struct DataMapProjection<M: DataMap>
@@ -542,7 +544,10 @@ where
     /// unsent, so keep this well below a payload frame.
     pub const DEFAULT_MAX_BYTES: usize = 256 * 1024;
 
-    /// A projection of `map` into `attachment`, which must sync and have a codec.
+    /// A projection of `map` into `attachment`, which must sync to every tracking
+    /// client (AttachmentSyncAudience::AllTracking) and have a codec; a self-only
+    /// projection would reach no client for a level or chunk holder, so sync
+    /// refuses it.
     pub fn new(map: M, attachment: AttachmentType<BTreeMap<String, M::Value>>) -> Self {
         Self::with_limit(map, attachment, Self::DEFAULT_MAX_BYTES)
     }
@@ -573,7 +578,7 @@ where
         host: &mut dyn ServerHost,
         holder: Holder,
     ) -> Result<(), DataMapProjectionError> {
-        if !self.attachment.sync.syncs() {
+        if self.attachment.sync != AttachmentSyncAudience::AllTracking {
             return Err(DataMapProjectionError::NotSync);
         }
         let projected = project_data_map(&*host, &self.map)?;
@@ -787,7 +792,7 @@ mod tests {
     crate::impl_server_host_areas!(NoBackendServer);
 
     #[test]
-    fn a_projection_refuses_a_non_sync_attachment_before_touching_the_host() {
+    fn a_projection_refuses_a_non_all_tracking_attachment_before_touching_the_host() {
         let non_sync = AttachmentType::<BTreeMap<String, i64>> {
             namespace: "test",
             name: "local",
@@ -799,6 +804,18 @@ mod tests {
         let mut host = NoBackendServer;
         assert_eq!(
             DataMapProjection::new(Hardness, non_sync).sync(&mut host, Holder::Level),
+            Err(DataMapProjectionError::NotSync)
+        );
+        let self_only = AttachmentType::<BTreeMap<String, i64>> {
+            namespace: "test",
+            name: "self_only",
+            default: BTreeMap::new,
+            codec: None,
+            copy_on_death: false,
+            sync: AttachmentSyncAudience::SelfOnly,
+        };
+        assert_eq!(
+            DataMapProjection::new(Hardness, self_only).sync(&mut host, Holder::Level),
             Err(DataMapProjectionError::NotSync)
         );
     }
