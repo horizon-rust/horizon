@@ -38,7 +38,7 @@ public final class VanillaFlightFallResetOracle {
     static final class Stop extends RuntimeException {}
 
     static final class Level extends ServerLevel {
-        Level() { super(null, null, null, null, null, null, false, 0L, List.of(), false); }
+        Level() { super(null, null, null, null, null, null, List.of(), false); }
         @Override public long getGameTime() { return 0L; }
     }
 
