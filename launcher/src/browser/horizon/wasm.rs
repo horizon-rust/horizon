@@ -157,13 +157,17 @@ impl Game {
         };
         // Without the binary we can only rule out changes to the common transport and
         // callbacks. A removed host call matters only if this binary imports it.
-        let imports = match package {
-            Some((p, path)) => {
-                manifest::inspect_wasm_imports(&p.wasm(path)?).map_err(|e| e.to_string())?
-            }
-            None => manifest::WasmImports::default(),
+        // Likewise a changed callback matters only if the mod uses it, to a game that says so.
+        let (imports, uses) = match package {
+            Some((p, path)) => (
+                manifest::inspect_wasm_imports(&p.wasm(path)?).map_err(|e| e.to_string())?,
+                Package::used_calls(path),
+            ),
+            None => Default::default(),
         };
-        Ok(imports.mismatch(&built, &game).map(|_| {
+        let uses = uses.or_else(|| package.is_none().then(Default::default));
+        let mismatch = imports.mismatch(sdk, &built, &game, uses.as_ref());
+        Ok(mismatch.map(|_| {
             trf(
                 "This mod is incompatible with Horizon {build}.",
                 &[("build", &self.build[..7])],
@@ -249,6 +253,7 @@ mod tests {
                 core: id.into(),
                 core_owned: vec![],
                 calls: vec![],
+                loads: None,
             }
             .to_json();
             let pin = file("calls.json", bytes.as_bytes());

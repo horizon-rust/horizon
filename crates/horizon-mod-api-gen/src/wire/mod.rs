@@ -847,6 +847,7 @@ pub(crate) fn boundary(
             .map(|path| mod_surface::boundary::Owned { path, shape: None })
             .collect(),
         calls,
+        loads: Some(mod_surface::boundary::Loads::here()),
     })
 }
 

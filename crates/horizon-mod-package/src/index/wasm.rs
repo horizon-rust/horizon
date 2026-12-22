@@ -8,7 +8,8 @@ use std::{io::Read, path::Path};
 /// Absent for non-Wasm mods and older index entries built before this field existed.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Wasm {
-    /// `Owner::method` imports this Horizon refuses to link (e.g. removed Wasm calls).
+    /// `Owner::method` imports this Horizon refuses to link (e.g. removed Wasm calls) and the mod's
+    /// source uses; all it imports when the package has no `uses.json`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_calls: Vec<String>,
     /// Built before named Wasm calls (#18253): imports `horizon::host` / `horizon::host_reply`
@@ -113,8 +114,12 @@ pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<Wasm>, St
     } else {
         Package::entry(path, mod_surface::uses::USES_FILE, manifest::MAX_USES)?
     };
-    let sdk = uses_bytes
-        .and_then(|bytes| mod_surface::uses::UsesTable::read(&bytes).ok())
+    let uses = uses_bytes.and_then(|bytes| mod_surface::uses::UsesTable::read(&bytes).ok());
+    let imports = manifest::WasmImports {
+        denied_calls: imports.refused_calls(uses.as_ref().map(|uses| uses.calls()).as_ref()),
+        ..imports
+    };
+    let sdk = uses
         .map(|table| table.made_for)
         .filter(|sdk| valid_text(sdk));
     Ok(Some(Wasm::from_imports(imports, sdk)))

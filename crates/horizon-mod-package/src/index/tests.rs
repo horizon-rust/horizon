@@ -993,12 +993,25 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
         "entries": [],
     })
     .to_string();
+    let uses_clipboard = serde_json::json!({
+        "schema": mod_surface::uses::USES_SCHEMA,
+        "made_for": "abc1234",
+        "entries": [{"id": "method:ClientHost::clipboard_text", "hash": "00"}],
+    })
+    .to_string();
+    const CLIPBOARD: &str = r#"(import "horizon" "host" (func))
+           (import "horizon" "Host::level#00000000000000ff" (func))
+           (import "horizon" "ClientHost::clipboard_text#00000000000000ff" (func))"#;
     let denied = write_wasm_hmod(
         "zoom-3.0.3.hmod",
         "3.0.3",
-        r#"(import "horizon" "host" (func))
-           (import "horizon" "Host::level#00000000000000ff" (func))
-           (import "horizon" "ClientHost::clipboard_text#00000000000000ff" (func))"#,
+        CLIPBOARD,
+        Some(uses_clipboard.as_bytes()),
+    );
+    let linked_only = write_wasm_hmod(
+        "zoom-3.0.6.hmod",
+        "3.0.6",
+        CLIPBOARD,
         Some(uses_json.as_bytes()),
     );
     let legacy = write_wasm_hmod(
@@ -1031,6 +1044,9 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
             sdk: Some("abc1234".into()),
         })
     );
+    // Every mod of an older SDK links the call; only one whose source uses it is refused.
+    let linked_only_facts = inspect(&Kind::Mod, &linked_only).unwrap();
+    assert!(linked_only_facts.wasm.unwrap().denied_calls.is_empty());
     let legacy_facts = inspect(&Kind::Mod, &legacy).unwrap();
     assert_eq!(
         legacy_facts.wasm,
