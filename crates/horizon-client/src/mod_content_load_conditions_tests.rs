@@ -574,7 +574,7 @@ fn a_mod_that_only_mentions_a_broken_ones_file_stays() {
             "alpha",
             &[(
                 "data/alpha/worldgen/density_function/a.json",
-                r#"{"type":"minecraft:abs","argument":-1.0,"comment":"broken:b"}"#,
+                r#"{"type":"minecraft:abs","input":-1.0,"comment":"broken:b"}"#,
             )],
         ),
         (
