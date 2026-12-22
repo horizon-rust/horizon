@@ -812,7 +812,16 @@ impl Game<'_> {
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
-        let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
+        let mut chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
+        // Light a draining save couldn't work out is saved as not correct (no
+        // `isLightOn`), so loading lights the chunk again.
+        if drain {
+            for chunk in &mut chunks {
+                if chunk.lit && self.streaming.owes_light(&self.world, (chunk.x, chunk.z)) {
+                    std::sync::Arc::make_mut(chunk).lit = false;
+                }
+            }
+        }
         self.native_full_chunk_snapshots(&chunks);
         let poi_claims = self.poi_claim_snapshot();
         if !self.region_write_allowed() {

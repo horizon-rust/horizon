@@ -1,0 +1,2 @@
+# A save right after a block change holds the light of those blocks.
+horizon-client game::save_pass_tests::a_save_right_after_a_floor_keeps_no_daylight_under_it lib daily resources

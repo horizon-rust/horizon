@@ -150,3 +150,66 @@ fn save_requested_during_pickup_keeps_lifted_items_on_disk() {
     }
     assert!(missing.is_empty(), "{}", missing.join("\n"));
 }
+
+/// A save with a drain right behind a block change holds the light of those
+/// blocks, not the light from before them: a covered floor saved as daylight
+/// stops monsters spawning on it for good. Single writes and bulk edits queue
+/// their light differently.
+#[test]
+#[ignore = "daily"]
+fn a_save_right_after_a_floor_keeps_no_daylight_under_it() {
+    use crate::game::native_entity_refs::tests::with_game;
+    use horizon_client::{
+        block_edit::Run,
+        chunk::{Chunk, Light},
+    };
+
+    for bulk in [false, true] {
+        with_game(|game| {
+            for cz in -1..=1 {
+                for cx in -1..=1 {
+                    let mut chunk = Chunk::empty(cx, cz);
+                    for section in &mut chunk.sections {
+                        Arc::make_mut(section).light = Light::Uniform(0xF0);
+                    }
+                    chunk.lit = true;
+                    game.streaming.insert_remote(&mut game.world, chunk);
+                }
+            }
+            let registry = game.pack.assets.registry;
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            let floor = (-16..32).flat_map(|x| (-16..32).map(move |z| (x, z)));
+            if bulk {
+                let runs: Vec<Run> = floor
+                    .map(|(x, z)| Run {
+                        x,
+                        z,
+                        y0: 100,
+                        y1: 100,
+                        state: stone.0,
+                        only: None,
+                    })
+                    .collect();
+                game.world.edit_runs(&runs, |_, _| true, |_| false);
+            } else {
+                for (x, z) in floor {
+                    game.world.set(x, 100, z, stone).unwrap();
+                }
+            }
+            game.save_level(true).unwrap();
+            let load = |game: &crate::game::Game<'_>, cx, cz| {
+                game.save
+                    .load(cx, cz, game.pack.assets.registry, world_biomes!(game))
+                    .unwrap()
+            };
+            // Lit whole: the saved light is the floor's shadow.
+            let middle = load(game, 0, 0);
+            assert!(middle.lit, "bulk={bulk}");
+            assert_eq!(middle.light(8, 64, 8) >> 4, 0, "bulk={bulk}");
+            // A bulk edit relights whole columns, which one at the edge of the
+            // loaded ground can't be: it is not saved as lit. Single writes light
+            // in place and need no neighbour.
+            assert_eq!(load(game, 1, 1).lit, !bulk, "bulk={bulk}");
+        });
+    }
+}

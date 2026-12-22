@@ -4233,6 +4233,10 @@ impl Streaming {
                 None => {}
             }
         }
+        // A crash save does no more work on a world that may be half-changed.
+        if !self.crash_stopping() {
+            self.settle_light(world);
+        }
         let written: Vec<_> = self.written.drain().collect();
         SaveStep::Protos(self.checkout_protos(written))
     }
@@ -4295,6 +4299,7 @@ impl Streaming {
         if self.save_waits() {
             return SaveStep::Pending;
         }
+        self.settle_light(world);
         let written: Vec<_> = self.written.drain().collect();
         SaveStep::Protos(self.checkout_protos(written))
     }
