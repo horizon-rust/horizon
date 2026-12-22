@@ -1672,9 +1672,12 @@ trait Items {
     fn write(&self, key: &str, piece: &str) -> Result<(), String>;
     /// Removes one item; false when there was none.
     fn remove(&self, key: &str) -> Result<bool, String>;
-    /// Whether there is an item, without opening it: no consent prompt, and an answer also for an
-    /// item this launcher may not read.
-    #[cfg(any(target_os = "macos", test))]
+}
+
+/// Items that can be looked for without opening them: no consent prompt, and an answer also for an
+/// item this launcher may not read.
+#[cfg(any(target_os = "macos", test))]
+trait SeenItems: Items {
     fn holds(&self, key: &str) -> Result<bool, String>;
 }
 
@@ -1732,7 +1735,7 @@ fn set_pieces(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> 
     Ok(())
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
+#[cfg(any(target_os = "windows", test))]
 fn delete_pieces(items: &dyn Items, key: &str) -> Result<(), String> {
     for n in 0.. {
         if !items.remove(&piece_key(key, n))? {
@@ -1742,13 +1745,24 @@ fn delete_pieces(items: &dyn Items, key: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// Where a secret waits while its item is made anew ([`set_item`]).
+#[cfg(any(target_os = "macos", test))]
+fn spare_key(key: &str) -> String {
+    format!("{key}.new")
+}
+
 /// One item per key, the whole secret in it (macOS). A secret an older launcher split over `key.1`,
 /// `key.2`, ... reads whole and folds into the one item, so a read touches a single item — and asks
 /// once — from then on. A merged item also reads fine as "piece 0" to launchers that still split.
+/// With no item, the spare [`set_item`] left is the secret.
 #[cfg(any(target_os = "macos", test))]
-fn get_item(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
+fn get_item(items: &dyn SeenItems, key: &str) -> Result<Option<String>, String> {
     let Some(mut secret) = items.read(key)? else {
-        return Ok(None);
+        return match items.read(&spare_key(key))? {
+            Some(secret) => Ok(Some(secret)),
+            // Another thread may have finished making the item between the two reads.
+            None => items.read(key),
+        };
     };
     let mut split = false;
     for n in 1.. {
@@ -1766,49 +1780,57 @@ fn get_item(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
     Ok(Some(secret))
 }
 
-/// Writes `secret` to `key` and removes `key.1`, `key.2`, ... pieces an older, split secret left:
-/// they would read back as part of this one. A removal the keychain refuses puts the old items
-/// back: the merged secret beside the pieces left would read as a longer, unparseable one, and
-/// pieces removed before the failure can't be had again except from here.
+/// Makes `key`'s item anew with `secret`, without the `key.1`, `key.2`, ... pieces an older, split
+/// secret left: they would read back as part of this one.
 ///
-/// Only such a split secret is read first. Another build of the launcher may have written the item,
-/// and macOS then refuses the read (every ad hoc signed update is a new app to it): a read before
-/// each write made every new sign-in fail with the same error as the old one (#26207). Writing over
-/// such an item works but leaves it unreadable to this build too, so it is made anew. The write in
-/// place comes first: a locked or refusing keychain fails there, with the old secret still whole.
+/// The old item is never read. Another build of the launcher may have written it, and macOS then
+/// refuses the read (every ad hoc signed update is a new app to it): a read before each write made
+/// every new sign-in fail with the same error as the old one (#26207). Nor is it written over, which
+/// macOS allows but which leaves an item neither build can read.
+///
+/// The new secret is stored as the spare before the old item goes, so at every step one of the two
+/// is whole and [`get_item`] finds it. An error means the old secret is still the one kept.
 #[cfg(any(target_os = "macos", test))]
-fn set_item(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> {
-    // None when a piece can't be read: nothing to put back, and the launcher couldn't use it.
-    let before = if items.holds(&piece_key(key, 1))? {
-        (0..)
-            .map(|n| piece_key(key, n))
-            .map_while(|key| match items.read(&key) {
-                Ok(piece) => piece.map(|piece| Ok((key, piece))),
-                Err(e) => Some(Err(e)),
-            })
-            .collect::<Result<Vec<_>, String>>()
-            .ok()
-    } else {
-        None
-    };
+fn set_item(items: &dyn SeenItems, key: &str, secret: &str) -> Result<(), String> {
+    let spare = spare_key(key);
     let held = items.holds(key)?;
-    items.write(key, secret)?;
-    if held && matches!(items.remove(key), Ok(true)) {
-        items.write(key, secret)?;
+    if held {
+        items.remove(&spare)?;
+        items.write(&spare, secret)?;
+        if let Err(e) = items.remove(key) {
+            let _ = items.remove(&spare);
+            return Err(e);
+        }
     }
+    match remove_rest(items, key).and_then(|()| items.write(key, secret)) {
+        Ok(()) => {
+            // Left behind it does no harm: the item is read first, and the next write removes it.
+            let _ = items.remove(&spare);
+            Ok(())
+        }
+        // The spare keeps the new secret until the next write.
+        Err(_) if held => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Removes `key.1`, `key.2`, ...
+#[cfg(any(target_os = "macos", test))]
+fn remove_rest(items: &dyn SeenItems, key: &str) -> Result<(), String> {
     for n in 1.. {
-        match items.remove(&piece_key(key, n)) {
-            Ok(true) => {}
-            Ok(false) => break,
-            Err(e) => {
-                for (key, piece) in before.iter().flatten() {
-                    let _ = items.write(key, piece);
-                }
-                return Err(e);
-            }
+        if !items.remove(&piece_key(key, n))? {
+            break;
         }
     }
     Ok(())
+}
+
+/// Removes `key`'s secret. The spare first: with the item gone it would be read as the secret.
+#[cfg(any(target_os = "macos", test))]
+fn delete_item(items: &dyn SeenItems, key: &str) -> Result<(), String> {
+    items.remove(&spare_key(key))?;
+    items.remove(key)?;
+    remove_rest(items, key)
 }
 
 /// Credential Manager's error 8 (`ERROR_NOT_ENOUGH_MEMORY`) on a write: not the computer's memory,
@@ -1837,7 +1859,7 @@ pub const MACOS_LAUNCHER_RESTART: &str = "The launcher was updated while it was 
 /// build, so each update asks, and a dismissed or wrong password refuses the read (#26207).
 pub fn macos_keychain_refused() -> &'static str {
     crate::i18n::tr(
-        "macOS didn't let the launcher read your saved sign-in. This can happen after a launcher update. Try again, enter your Mac's login password and choose Always Allow, or sign in with Microsoft again.",
+        "macOS didn't let the launcher read your saved sign-in, which can happen after a launcher update. Try again, enter the password that unlocks your Mac (not your Microsoft password) and choose Always Allow. Or sign in with Microsoft again.",
     )
 }
 
@@ -1896,12 +1918,13 @@ impl Items for KeyringItems {
             .and_then(|e| e.set_password(piece))
             .map_err(keyring_error)
     }
-    /// Not through the keyring crate, which reads the item before it writes or removes one: macOS
-    /// refuses that read, or asks for the player's password, when another build of the launcher
-    /// wrote the item (#26207).
+    /// Adds an item, for a key that has none ([`set_item`]). Not through the keyring crate, which
+    /// reads a key's item before it writes or removes one: macOS refuses that read, or asks for the
+    /// player's password, when another build of the launcher made the item (#26207).
     #[cfg(target_os = "macos")]
     fn write(&self, key: &str, piece: &str) -> Result<(), String> {
-        security_framework::passwords::set_generic_password(SERVICE, key, piece.as_bytes())
+        user_keychain()
+            .and_then(|keychain| keychain.add_generic_password(SERVICE, key, piece.as_bytes()))
             .map_err(keychain_error)
     }
     #[cfg(target_os = "windows")]
@@ -1914,22 +1937,40 @@ impl Items for KeyringItems {
     }
     #[cfg(target_os = "macos")]
     fn remove(&self, key: &str) -> Result<bool, String> {
-        found(security_framework::passwords::delete_generic_password(
-            SERVICE, key,
-        ))
+        found(item_search(key).and_then(|search| search.delete()))
     }
-    #[cfg(target_os = "macos")]
+}
+
+#[cfg(target_os = "macos")]
+impl SeenItems for KeyringItems {
     fn holds(&self, key: &str) -> Result<bool, String> {
-        use security_framework::item::{ItemClass, ItemSearchOptions};
-        found(
-            ItemSearchOptions::new()
-                .class(ItemClass::generic_password())
-                .service(SERVICE)
-                .account(key)
-                .load_attributes(true)
-                .search(),
-        )
+        found(item_search(key).and_then(|mut search| search.load_attributes(true).search()))
     }
+}
+
+/// The one keychain every operation here works in, the player's default one: what the keyring crate
+/// reads from. Without naming it, a search or a removal goes through every keychain in the
+/// player's search list, and could reach a copy in another one.
+#[cfg(target_os = "macos")]
+fn user_keychain(
+) -> security_framework::base::Result<security_framework::os::macos::keychain::SecKeychain> {
+    use security_framework::os::macos::keychain::{SecKeychain, SecPreferencesDomain};
+    SecKeychain::default_for_domain(SecPreferencesDomain::User)
+}
+
+/// `key`'s item in [`user_keychain`].
+#[cfg(target_os = "macos")]
+fn item_search(
+    key: &str,
+) -> security_framework::base::Result<security_framework::item::ItemSearchOptions> {
+    use security_framework::item::{ItemClass, ItemSearchOptions};
+    let mut search = ItemSearchOptions::new();
+    search
+        .keychains(&[user_keychain()?])
+        .class(ItemClass::generic_password())
+        .service(SERVICE)
+        .account(key);
+    Ok(search)
 }
 
 /// Whether there was an item to act on.
@@ -1967,6 +2008,11 @@ impl SecretStore for SystemStore {
     fn set(&self, key: &str, secret: &str) -> Result<(), String> {
         set_pieces(&KeyringItems, key, secret)
     }
+    #[cfg(target_os = "macos")]
+    fn delete(&self, key: &str) -> Result<(), String> {
+        delete_item(&KeyringItems, key)
+    }
+    #[cfg(target_os = "windows")]
     fn delete(&self, key: &str) -> Result<(), String> {
         delete_pieces(&KeyringItems, key)
     }
