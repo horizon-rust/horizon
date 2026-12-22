@@ -452,7 +452,9 @@ pub fn apply(
                         if now.export { "an export" } else { "an import" }
                     ));
                 }
-                if !now.takes(&call.signature) {
+                // Types may be declared another way and still cross as they did (`#[wire(via)]`).
+                let served = compiled.is_some_and(|(was, now)| serves_all(was, now, &call.key));
+                if !served && !now.takes(&call.signature) {
                     said.push(format!(
                         "call `{}`: its signature hash changed (`{}` → `{}`), its arguments, answer or a borrowing record they reach: {USE_REFUSED}",
                         call.key, call.signature, now.signature
@@ -470,9 +472,11 @@ pub fn apply(
                         call.key
                     ));
                 }
-                let key = format!("call `{}`", call.key);
-                said.extend(changed_set(&key, &call.owned, &now.owned));
-                compare(&call.owned, &now.owned, Some(&call.key));
+                if !served {
+                    let key = format!("call `{}`", call.key);
+                    said.extend(changed_set(&key, &call.owned, &now.owned));
+                    compare(&call.owned, &now.owned, Some(&call.key));
+                }
             }
         }
         if !said.is_empty() {
@@ -659,6 +663,16 @@ pub fn apply(
         Some(Class::Conditional) => Verdict::Conditional,
         Some(Class::Breaking) => Verdict::Breaking,
     };
+}
+
+/// Whether the game of `now` still takes call `key` in every form the one of `was` took.
+fn serves_all(was: &Compiled, now: &Compiled, key: &str) -> bool {
+    let call = |table: &Compiled| table.calls.iter().find(|call| call.key == key).cloned();
+    call(was).zip(call(now)).is_some_and(|(was, now)| {
+        was.export == now.export
+            && (was.older.iter().chain([&was.layout]))
+                .all(|form| *form == now.layout || now.older.contains(form))
+    })
 }
 
 #[cfg(test)]

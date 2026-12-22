@@ -389,6 +389,28 @@ fn a_changed_codec_breaks_the_calls_that_reach_it() {
     );
 }
 
+/// `ModContainer` lost a field and crosses as a type that has it.
+#[test]
+fn a_type_declared_another_way_breaks_nothing_while_its_calls_stay_the_same() {
+    let s = surface(&["tick"], vec![]);
+    let with = |shape| {
+        let calls = vec![call(
+            "Hooks::tick",
+            "aa",
+            true,
+            &[("mod_api::Place", shape)],
+        )];
+        boundary("c0", calls)
+    };
+    let (was, now) = (with("s1"), with("s2"));
+    let same = built("k0", &[("Hooks::tick", "l1")]);
+    let d = compiled((&s, &was, &same), (&s, &now, &same));
+    assert_eq!(undeclared(&d), Vec::<&str>::new());
+    let other = built("k0", &[("Hooks::tick", "l2")]);
+    let d = compiled((&s, &was, &same), (&s, &now, &other));
+    assert_eq!(undeclared(&d), ["method:Hooks::tick", "type:Place"]);
+}
+
 #[test]
 fn a_field_added_to_an_owned_event_breaks_the_hook_that_carries_it() {
     // #19020: `PlayerMoveEvent` gains `on_ground`, `has_position` and `has_rotation`. It is
