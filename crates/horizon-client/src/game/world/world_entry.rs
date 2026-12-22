@@ -362,6 +362,9 @@ impl Game<'_> {
         if std::mem::take(&mut self.pending_pack_reload) {
             self.reload_packs();
         }
+        if self.graphics_api_shown() {
+            return Ok(());
+        }
         match self.pending_entry.take() {
             Some(PendingWorldEntry::Local {
                 folder,

@@ -27,6 +27,7 @@ mod draw;
 mod edit_world;
 mod experiments;
 mod flat;
+mod graphics_api;
 mod missing_biome_regions;
 mod missing_mods;
 mod onboarding;
@@ -483,6 +484,8 @@ pub enum Mode {
     },
     /// AccessibilityOnboardingScreen: the first screen of a first launch.
     Onboarding(Onboarding),
+    /// The player is asked about, or told about, an unconfirmed graphics API (`graphics_api`).
+    GraphicsApi(graphics_api::Prompt),
     /// `BanNoticeScreens`: a ConfirmLinkScreen `Gui.addInitialScreens` queued.
     BanNotice(crate::ban_notice::Notice),
 }
@@ -647,6 +650,8 @@ pub struct Title {
     rules: RefCell<Option<RulesScreen>>,
     /// The onboarding screen has run out: the owner saves `onboardAccessibility` as false.
     pub onboarding_finished: bool,
+    /// The player's answer about the graphics API on trial, for the owner: true keeps it.
+    pub graphics_api_answer: Option<bool>,
     /// Focused button id, for keyboard navigation.
     pub focused_button: Option<u8>,
     /// CreateWorldScreen's Experiments screen, over Create New World.
@@ -1328,6 +1333,7 @@ impl Title {
             recent: std::cell::RefCell::new(None),
             rules: RefCell::new(None),
             onboarding_finished: false,
+            graphics_api_answer: None,
             focused_button: None,
             experiments: RefCell::new(None),
             confirm_experiments: RefCell::new(None),
@@ -2893,6 +2899,7 @@ Running out of disk space while in game can lead to your world being damaged.",
             }
             Mode::MissingMods { missing, .. } => missing_mods::screen_info(missing),
             Mode::AdoptBiomeRegions { .. } => edit_world::adopt_screen_info(),
+            Mode::GraphicsApi(prompt) => graphics_api::screen_info(prompt),
             // AccessibilityOnboardingScreen narrates its title.
             Mode::Onboarding(_) => ScreenInfo::new(
                 "accessibility_onboarding",
@@ -3431,6 +3438,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             (Mode::BackupBeforeUpgrade { world, stem, .. }, Some(41)) => {
                 let (world, stem_asked) = (world.clone(), stem.is_some());
                 self.after_prompt(world, stem_asked)
+            }
+            (Mode::GraphicsApi(_), Some(id)) => {
+                self.click_graphics_api(id);
+                Action::None
             }
             // A native mod's request (`request_world`): Yes runs Play's checks, No goes back.
             (Mode::WorldRequest { .. }, Some(104)) => self.answer_world_request(),
@@ -4879,6 +4890,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             Mode::ConfirmCreation { create } => self.set_mode((**create).clone()),
             // Screen.keyPressed: Escape closes the screen, which fades out.
             Mode::Onboarding(_) => self.onboarding_close(),
+            Mode::GraphicsApi(_) => self.escape_graphics_api(),
             // ConfirmScreen.keyPressed: Escape answers no, which runs `next`.
             Mode::BanNotice(_) => self.next_ban_notice(),
             _ => self.set_mode(Mode::Main),
