@@ -463,10 +463,11 @@ impl Game<'_> {
                 ),
                 _ if spinning => ItemPose::SpinAttack,
                 // ItemInHandRenderer: a STAB swing of this hand jabs.
-                _ if self
-                    .swing
-                    .current
-                    .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
+                _ if horizon_client::spear::Kinetic::of(&stack.item).is_some()
+                    && self
+                        .swing
+                        .current
+                        .is_some_and(|c| c.hand == hand && c.animation.kind == 2) =>
                 {
                     ItemPose::Stab
                 }
