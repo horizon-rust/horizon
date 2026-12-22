@@ -357,8 +357,11 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
     let needs = "[dependencies]\nhud_library='^0.4'\n";
     let mut index = package(&root, "5.1.0", uses("fn:give", "unused"), needs);
     index.projects.truncate(1);
-    let library = package_of("hud_library", &root, "0.4.0", uses("fn:give", "unused"), "");
-    index.projects.push(library.projects[0].clone());
+    let library = |v| package_of("hud_library", &root, v, uses("fn:give", "unused"), "");
+    let mut newer = library("0.5.0").projects.remove(0);
+    let library = library("0.4.0");
+    newer.versions.push(library.projects[0].versions[0].clone());
+    index.projects.push(newer);
     index.projects[0].versions[0].dependencies = vec![index::Requirement {
         id: "hud_library".into(),
         version: "^0.4".into(),
@@ -386,7 +389,8 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
     let instance = select(first);
     let offer = Browser::new(Some(&instance)).unwrap().offer(ID).unwrap();
     let home = &instance.home;
-    let error = install(&offer, home, &|_, _| {
+    let never = |old: &installed::Entry, number: &str| Some(only_older(old, number));
+    let error = install(&offer, home, &never, &|_, _| {
         select(second);
     })
     .unwrap_err();
@@ -398,7 +402,17 @@ fn install_rechecks_the_pin_after_download_before_publishing() {
         .join("coords_hud.hmod")
         .exists());
     select(first);
-    let installed = install(&offer, home, &|_, _| {}).unwrap();
+    // A newer library than it takes is only replaced once the player says so.
+    let newest = project_of(&index, &index.projects[1]).unwrap();
+    installed::install(&Registry, &newest, true, home, &|_, _| {}).unwrap();
+    let error = install(&offer, home, &never, &|_, _| {}).unwrap_err();
+    assert!(
+        error.contains("0.5.0") && error.contains("0.4.0"),
+        "{error}"
+    );
+    let entries = installed::Installed::load(home).unwrap().entries;
+    assert_eq!((entries.len(), entries[0].version.as_str()), (1, "0.5.0"));
+    let installed = install(&offer, home, &|_, _| None, &|_, _| {}).unwrap();
     // With the library it needs, before it.
     let names: Vec<_> = installed.iter().map(|e| e.project.as_str()).collect();
     assert_eq!(names, ["hud_library", ID]);

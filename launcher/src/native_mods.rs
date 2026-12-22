@@ -1519,7 +1519,7 @@ fn run_checked_inner(
     std::thread::scope(|scope| {
         let stdout_reader = stdout.map(|(handle, pipe)| scope.spawn(move || handle(pipe)));
         let mut tail = std::collections::VecDeque::new();
-        let mut errors = Vec::new();
+        let mut errors = culprit::Errors::default();
         let mut blocked = false;
         let stderr = BufReader::new(child.stderr.take().expect("piped"));
         let read_result = diagnostics::for_each_lossy_line(stderr, |text| {
@@ -1529,11 +1529,7 @@ fn run_checked_inner(
             }
             line(&text);
             blocked |= rust_toolchain::blocked_by_app_control(&text);
-            // Cargo names each crate that didn't compile: all of them count ([`culprit`]).
-            let named = text.starts_with(culprit::DID_NOT_COMPILE);
-            if named || (text.starts_with("error") && errors.len() < 4) {
-                errors.push(text.clone());
-            }
+            errors.line(&text);
             if tail.len() == 12 {
                 tail.pop_front();
             }
@@ -1575,10 +1571,11 @@ fn run_checked_inner(
             return Ok(());
         }
         let tail: Vec<String> = tail.into();
+        errors.finish();
         let error = diagnostics::with_file_times_hint(diagnostics::with_internals_hint(failure(
             what,
             &status.to_string(),
-            &errors,
+            &errors.kept,
             &tail,
         )));
         Err(Ran {
@@ -1647,7 +1644,7 @@ pub fn failure(what: &str, status: &str, errors: &[String], tail: &[String]) -> 
     let end = diagnostic(&tail.join("\n")).unwrap_or_else(|| tail.join("\n"));
     let first: Vec<&str> = errors
         .iter()
-        .filter(|e| !tail.contains(e))
+        .filter(|e| !e.lines().all(|line| tail.iter().any(|t| t == line)))
         .map(String::as_str)
         .collect();
     let (shown, first) = if first.is_empty() {
@@ -2426,6 +2423,25 @@ fn guard_worlds(
     Ok(())
 }
 
+/// [`guard_worlds`] for a build kept from earlier, perhaps from another instance: what it left out
+/// (`kept`) is switched off here too, so the worlds of this instance are asked about unless this
+/// build already did, for the mods in `asked`.
+fn guard_reused(
+    home: &Path,
+    kept: &[LeftOut],
+    asked: &[LeftOut],
+    build: &str,
+    back_up: bool,
+    progress: &impl Fn(Step),
+) -> Result<(), Failed> {
+    let new: Vec<LeftOut> = kept
+        .iter()
+        .filter(|left| !asked.iter().any(|a| a.id == left.id))
+        .cloned()
+        .collect();
+    guard_worlds(home, &new, &[], build, back_up, progress)
+}
+
 /// The pipeline both targets build with ([`build`], [`build_server`]): `folder`'s mods on the
 /// Horizon revision they pin (else `base`'s, the installed version whose game files the build
 /// reuses: a native build's own revision when it is one, [`base_for`]), compiled as `target`
@@ -2841,6 +2857,9 @@ fn pipeline(
     timed("native.lookup", lookup)?;
     check_cancelled()?;
     if let Some(record) = kept {
+        if let Some(home) = worlds {
+            guard_reused(home, &record.left_out, &left_out, &shown, back_up, progress)?;
+        }
         timed("native.reuse", started)?;
         progress(Step::Plan(Plan::UpToDate, profile));
         // Used again: it counts as the newest of the builds kept (`prune`).
@@ -4356,16 +4375,9 @@ mod tests {
         assert!(error.ends_with("compiler failure"), "{error}");
     }
 
-    /// #24310: when every native mod doesn't fit and the player builds
-    /// without them, the retry builds the stock game with them left out
-    /// instead of dead-ending: `pipeline` no longer answers
-    /// `Failed::Nothing` when mods were left out, so `isolated` returns
-    /// the build with the left-out mods recorded on it.
-    #[test]
-    fn building_without_the_unfit_mods_builds_the_stock_game() {
-        let _guard = scratch_state();
-        let _offline = Operation::with(Err("offline".into()));
-        let base = "developer-skip-all";
+    /// A build of the mod `left` on the stock game `base`, kept from earlier, that left it out: the
+    /// folder with the mod and the build's version.
+    fn kept_build(base: &str, left: &LeftOut) -> (PathBuf, String) {
         let resources = backend::resources(base);
         fs::create_dir_all(&resources).unwrap();
         fs::write(resources.join("horizon-resources.json"), "{}").unwrap();
@@ -4379,13 +4391,13 @@ mod tests {
         if cfg!(windows) {
             fs::copy(std::env::current_exe().unwrap(), game.join(backend::CLIENT)).unwrap();
         }
-        let folder = dir("skip-all-mods");
-        write_native(&folder.join("earshot"), "earshot", A, B);
-        let unfit = LeftOut {
-            id: "earshot".into(),
-            version: "0.3.0".into(),
-            why: isolate::Why::Unfit("earshot doesn't fit".into()),
-        };
+        let folder = dir(&format!("{base}-mods"));
+        write_native(&folder.join("earshot"), "earshot", A, MIXINS_REV);
+        fs::write(
+            folder.join("earshot/Cargo.toml"),
+            "[package]\nname='earshot'\nversion='0.3.0'\n[dependencies]\nhorizon-mod-api={path='.horizon/sdk/api/crates/horizon-mod-api'}\n",
+        )
+        .unwrap();
         let input = bundle_in(&folder.join("earshot")).unwrap().unwrap();
         let platform = platform_for_game(base).unwrap();
         let key = format!("{}:{base}", platform.cache_key().unwrap_or_default());
@@ -4409,11 +4421,102 @@ mod tests {
                 "base": base,
                 "horizon": A,
                 "target": "client",
-                "left_out": [unfit.to_json()],
+                "left_out": [left.to_json()],
             })
             .to_string(),
         )
         .unwrap();
+        (folder, version)
+    }
+
+    /// Saves a world "Home" with the mod `id` into the game folder `home`.
+    fn save_world(home: &Path, id: &str) {
+        use horizon_platform::world::nbt::{self, Limits, Tag};
+        let world = home.join("saves").join("Home");
+        fs::create_dir_all(&world).unwrap();
+        let record = Tag::compound([
+            ("ModId", Tag::String(id.into())),
+            ("ModVersion", Tag::String("1.0.0".into())),
+        ]);
+        let level = Tag::compound([
+            (
+                "Data",
+                Tag::compound([("LevelName", Tag::String("Home".into()))]),
+            ),
+            (
+                "fml",
+                Tag::compound([("LoadingModList", Tag::List(vec![record]))]),
+            ),
+        ]);
+        let bytes = nbt::write_named(
+            &nbt::NamedTag {
+                name: "".into(),
+                tag: level,
+            },
+            Limits::default(),
+        )
+        .unwrap();
+        fs::write(world.join("level.dat"), bytes).unwrap();
+    }
+
+    #[test]
+    fn a_kept_build_asks_about_the_worlds_of_every_instance() {
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        let failed = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::DidNotBuild,
+        };
+        let base = "developer-kept-worlds";
+        let (folder, version) = kept_build(base, &failed);
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+        let build = |home: &Path, back_up: bool| {
+            let options = BuildOptions {
+                check_consent: false,
+                worlds: Some(home),
+                back_up,
+                ..BuildOptions::default()
+            };
+            let (profile, target) = (Profile::Optimized, Target::Client);
+            pipeline(&lease, base, &folder, profile, target, options, &|_| {})
+        };
+        // The instance that made it has no world with the mod.
+        let first = dir("kept-worlds-first");
+        assert_eq!(build(&first, false).unwrap().version, version);
+        let second = dir("kept-worlds-second");
+        save_world(&second, "earshot");
+        let Err(Failed::Worlds(stake)) = build(&second, false) else {
+            panic!("the other instance's world must be asked about");
+        };
+        assert_eq!(
+            (&stake.worlds[..], &stake.mods[..]),
+            (&["Home".to_owned()][..], &["earshot".to_owned()][..])
+        );
+        let built = build(&second, true).unwrap();
+        assert_eq!((built.version, built.left_out), (version, vec![failed]));
+        assert_eq!(fs::read_dir(second.join("backups")).unwrap().count(), 1);
+        for used in [folder, first, second] {
+            fs::remove_dir_all(used).unwrap();
+        }
+    }
+
+    /// #24310: when every native mod doesn't fit and the player builds
+    /// without them, the retry builds the stock game with them left out
+    /// instead of dead-ending: `pipeline` no longer answers
+    /// `Failed::Nothing` when mods were left out, so `isolated` returns
+    /// the build with the left-out mods recorded on it.
+    #[test]
+    fn building_without_the_unfit_mods_builds_the_stock_game() {
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        let base = "developer-skip-all";
+        let unfit = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::Unfit("earshot doesn't fit".into()),
+        };
+        let (folder, version) = kept_build(base, &unfit);
         let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
         let mut calls = 0;
         let result = isolated(
@@ -4453,34 +4556,9 @@ mod tests {
     #[test]
     fn a_mod_saved_into_a_world_is_never_switched_off_without_the_players_choice() {
         use horizon_platform::mod_package::sdk::{INDEX, SCHEMA};
-        use horizon_platform::world::nbt::{self, Limits, Tag};
         let _guard = scratch_state();
         let home = dir("guard-worlds");
-        let world = home.join("saves").join("Home");
-        fs::create_dir_all(&world).unwrap();
-        let record = Tag::compound([
-            ("ModId", Tag::String("greeter".into())),
-            ("ModVersion", Tag::String("1.0.0".into())),
-        ]);
-        let level = Tag::compound([
-            (
-                "Data",
-                Tag::compound([("LevelName", Tag::String("Home".into()))]),
-            ),
-            (
-                "fml",
-                Tag::compound([("LoadingModList", Tag::List(vec![record]))]),
-            ),
-        ]);
-        let bytes = nbt::write_named(
-            &nbt::NamedTag {
-                name: "".into(),
-                tag: level,
-            },
-            Limits::default(),
-        )
-        .unwrap();
-        fs::write(world.join("level.dat"), bytes).unwrap();
+        save_world(&home, "greeter");
         let left = |why| LeftOut {
             id: "greeter".into(),
             version: "1.0.0".into(),

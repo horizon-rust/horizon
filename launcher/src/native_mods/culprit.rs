@@ -1,5 +1,5 @@
 //! Which mod a failed build of several is about. A mod is only blamed for what is proven: Cargo
-//! names its own crate as the one that didn't compile, or the build works with the mods before it
+//! names its own crate as the one whose code didn't compile, or the build works with the mods before it
 //! and fails once it is added. Everything else (no network, a full disk, a step of the launcher's
 //! own) stops the build and blames nobody.
 use super::{compile_failed_mod, internals, mod_id_from_file, CANCELLED};
@@ -107,22 +107,121 @@ fn named(error: &str, mods: &[Mod<'_>]) -> Vec<usize> {
 }
 
 /// How Cargo's line about a crate that didn't compile starts.
-pub(super) const DID_NOT_COMPILE: &str = "error: could not compile `";
+const DID_NOT_COMPILE: &str = "error: could not compile `";
+
+/// The errors in a tool's output, read line by line: what its failure shows of them, and whether
+/// they can be a mod's fault. Only an error the compiler reports at a place in a source file can.
+/// A linker, a killed process, a full disk or a file that can't be read say so without one.
+#[derive(Default)]
+pub(super) struct Errors {
+    /// The first few, those that aren't about code, and every crate that didn't compile.
+    pub kept: Vec<String>,
+    /// Whether one was reported at a place in the code.
+    in_code: bool,
+    /// Whether one wasn't.
+    elsewhere: bool,
+    /// Whether the computer is to blame.
+    computer: bool,
+    /// The error whose place is still to come.
+    open: Option<String>,
+}
+
+impl Errors {
+    pub(super) fn line(&mut self, text: &str) {
+        let trimmed = text.trim_start();
+        if self.open.is_some() && trimmed.starts_with("--> ") {
+            let error = self.open.take().expect("checked");
+            if about_code(&error) {
+                self.in_code = true;
+                self.keep(format!("{error}\n{text}"), false);
+            } else {
+                self.elsewhere(error);
+            }
+            return;
+        }
+        let computer = !is_source(trimmed) && names_the_computer(text);
+        let error = text.starts_with("error");
+        if error || computer || trimmed.is_empty() || trimmed == "\u{2026}" {
+            self.finish();
+        }
+        let didnt_compile = text.starts_with(DID_NOT_COMPILE);
+        if computer {
+            self.keep(text.to_owned(), didnt_compile || !self.computer);
+            self.computer = true;
+        } else if didnt_compile {
+            // Without a count of errors, the compiler itself ended without reporting any.
+            self.elsewhere |= !text.contains(" due to ");
+            self.keep(text.to_owned(), true);
+        } else if ["error: aborting due to", "error: build failed"]
+            .iter()
+            .any(|end| text.starts_with(end))
+        {
+            self.keep(text.to_owned(), false);
+        } else if error {
+            self.open = Some(text.to_owned());
+        }
+    }
+
+    /// Ends the output: an error still open has no place in the code.
+    pub(super) fn finish(&mut self) {
+        if let Some(error) = self.open.take() {
+            self.elsewhere(error);
+        }
+    }
+
+    fn elsewhere(&mut self, error: String) {
+        self.keep(error, !self.elsewhere);
+        self.elsewhere = true;
+    }
+
+    fn keep(&mut self, error: String, always: bool) {
+        if always || self.kept.len() < 4 {
+            self.kept.push(error);
+        }
+    }
+}
+
+/// Whether the error `line`, reported at a place in the code, is about that code: not one of the
+/// compiler's own, nor a library beside it that is missing, damaged or another compiler's.
+fn about_code(line: &str) -> bool {
+    let not = [
+        "E0460", "E0461", "E0462", "E0463", "E0464", "E0514", "E0786",
+    ];
+    !line.starts_with("error: internal compiler error")
+        && !not.iter().any(|code| line.contains(&format!("[{code}]")))
+}
+
+/// Whether `line` of a diagnostic quotes the source file ("43 |     let x = 1;").
+fn is_source(line: &str) -> bool {
+    let number = line.split_once('|').map(|(number, _)| number.trim());
+    number.is_some_and(|number| number.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Whether `text` says that the computer or the player ended a process or refused it something.
+fn names_the_computer(text: &str) -> bool {
+    [
+        "os error",
+        "(signal: ",
+        "exit code: 0xc",
+        "memory allocation of",
+        "LLVM ERROR",
+        "No space left on device",
+    ]
+    .iter()
+    .any(|sign| text.contains(sign))
+}
 
 /// Whether `error` can be a mod's fault: not when the player stopped the build, nor when the
 /// network or the computer did.
 fn theirs(error: &str) -> bool {
     let failed = |step: &str| error.starts_with(&format!("{step} failed ("));
     let has = |texts: &[&str]| texts.iter().any(|text| error.contains(text));
+    let mut errors = Errors::default();
+    error.lines().for_each(|line| errors.line(line));
+    errors.finish();
     if error == CANCELLED
-        || has(&[
-            tr("Registry dependency compilation was not approved"),
-            "No space left on device",
-            "os error 28)",
-            "os error 112)",
-            "signal: 9",
-            "memory allocation of",
-        ])
+        || errors.computer
+        || has(&[tr("Registry dependency compilation was not approved")])
     {
         return false;
     }
@@ -140,7 +239,7 @@ fn theirs(error: &str) -> bool {
         // The registry answered that it has no such crate.
         return has(&["got 404"]);
     }
-    error.contains(" failed (") || !error.contains("os error")
+    !error.contains(" failed (") || errors.in_code && !errors.elsewhere
 }
 
 #[cfg(test)]
@@ -160,6 +259,8 @@ mod tests {
         root: &'a Path,
         mods: Vec<Crate>,
         runs: Vec<Vec<usize>>,
+        /// The compiler's.
+        flags: &'static str,
     }
 
     impl<'a> Builds<'a> {
@@ -183,6 +284,7 @@ mod tests {
                 root,
                 mods,
                 runs: Vec::new(),
+                flags: "",
             }
         }
 
@@ -211,6 +313,7 @@ mod tests {
                 let mut cargo = Command::new("cargo");
                 cargo.args(args).arg("--offline").current_dir(self.root);
                 cargo.env("CARGO_TARGET_DIR", self.root.join("target"));
+                cargo.env("RUSTFLAGS", self.flags);
                 cargo
             };
             let resolve = cargo(&["update", "--workspace"]);
@@ -315,6 +418,21 @@ mod tests {
     }
 
     #[test]
+    fn a_linker_that_does_not_run_is_no_mods_fault() {
+        let _guard = super::super::tests::scratch_state();
+        let root = tempfile::tempdir().unwrap();
+        let library = "[lib]\ncrate-type=['cdylib']";
+        let mods = vec![("works", "", GOOD), ("links", library, GOOD)];
+        let mut builds = Builds::new(root.path(), mods);
+        builds.flags = "-Clinker=missing-linker";
+        // Cargo names the crate, whose code is fine.
+        let error = builds.build(&[0, 1]).unwrap_err();
+        assert!(error.contains("could not compile `links-crate`"), "{error}");
+        assert!(builds.culprits(&[]).is_empty());
+        assert!(builds.runs.is_empty(), "nothing is tried");
+    }
+
+    #[test]
     fn nobody_is_blamed_for_the_network_the_computer_or_the_player() {
         let mods = [Mod {
             id: "a",
@@ -328,6 +446,11 @@ mod tests {
         for error in [
             step(RESOLVING, "error: failed to download from `https://index.crates.io/config.json`\nCaused by:\n  [6] Could not resolve hostname"),
             step(DOWNLOADING, "error: failed to download `x v1.0.0`\n  spurious network error"),
+            step(compiling, "error: couldn't create a temp dir: Permission denied (os error 13)\n\nerror: could not compile `a-crate` (lib) due to 1 previous error"),
+            step(compiling, "error[E0308]: mismatched types\n --> a/src/lib.rs:1:2\n\nmemory allocation of 65536 bytes failed\nerror: could not compile `a-crate` (lib) due to 1 previous error"),
+            step(compiling, "error: internal compiler error: no\n --> a/src/lib.rs:1:2\n\nerror: could not compile `a-crate` (lib) due to 1 previous error"),
+            step(compiling, "error: could not compile `a-crate` (lib)"),
+            step(&super::super::compiling_mod("a"), "error: linking with `cc` failed: exit status: 1\n  |\n  = note: ld: final link failed\n\nerror: aborting due to 1 previous error"),
             step(compiling, "error: could not compile `a-crate` (lib)\n  No space left on device (os error 28)"),
             step(compiling, "error: could not compile `a-crate` (lib)\n  process didn't exit successfully (signal: 9, SIGKILL: kill)"),
             "/n/stage: Permission denied (os error 13)".to_owned(),
