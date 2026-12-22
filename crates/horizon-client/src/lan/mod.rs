@@ -74,12 +74,12 @@ pub mod waypoints;
 
 pub use body::{Body, OneOrMany};
 pub use conn::{Holding, PlayerSender, Ruling, flush_all};
-pub use io_pool::wait_for_disconnects;
 use horizon_protocol::packets::play;
 use horizon_protocol::{
     GAME_VERSION, PROTOCOL_VERSION, crypto::uuid_string, packets::configuration::ClientInformation,
     text::translatable,
 };
+pub use io_pool::wait_for_disconnects;
 use std::{
     collections::{HashMap, HashSet},
     io,
