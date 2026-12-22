@@ -990,6 +990,7 @@ impl Mode {
             Self::Multiplayer(screen) => screen.id(),
             Self::MultiplayerWarning { .. } => "multiplayer_warning",
             Self::Onboarding(_) => "onboarding",
+            Self::GraphicsApi(_) => "graphics_api",
             Self::BanNotice(_) => "ban_notice",
         }
     }
