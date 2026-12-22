@@ -1947,6 +1947,8 @@
   "Required by {mods}. Click again to remove.": "Required by {mods}. Click again to remove.",
   "Required by {mods}. Removing it may break them.": "Required by {mods}. Removing it may break them.",
   "Required dependencies are installed automatically.": "Required dependencies are installed automatically.",
+  "Requires {dep}, which has no installable build for Minecraft {game}.": "Requires {dep}, which has no installable build for Minecraft {game}.",
+  "Requires {dep} {version}, which has no installable build for Minecraft {game}.": "Requires {dep} {version}, which has no installable build for Minecraft {game}.",
   "needed by another mod": "needed by another mod",
   "{dep} is required at conflicting versions ({first} and {second}).": "{dep} is required at conflicting versions ({first} and {second}).",
   "{pack} needs {dep} {version}, which isn't in Horizon's registry.": "{pack} needs {dep} {version}, which isn't in Horizon's registry.",

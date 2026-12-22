@@ -415,6 +415,17 @@ pub enum Trust {
     Unsigned,
 }
 
+/// Why a version's required dependencies cannot all be satisfied for a game/shader-API profile.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MissingDependency {
+    /// Project id of the missing or unbuildable required dependency.
+    pub id: String,
+    /// Display name of the dependency when present in the index.
+    pub name: Option<String>,
+    /// Required version range (or exact version), empty when any version suffices.
+    pub version: String,
+}
+
 impl Index {
     /// Parses an index and keeps what passes [`Index::check`]'s rules: an entry that breaks one
     /// is left out with its reason ([`Index::left_out`]). Only text that is not an index, or one
@@ -625,8 +636,120 @@ impl Index {
         Ok(())
     }
 
-    /// A project's newest version for Minecraft `game` that wasn't taken down and asks for no
-    /// capability this build doesn't know; a shader pack's, for this build's shader API.
+    /// Whether `v` of `project` itself passes game, capability, Wasm, shader-API, and revocation
+    /// checks for `(game, served)`, ignoring its dependencies.
+    fn version_own_installable_for(
+        &self,
+        project: &Project,
+        v: &Version,
+        game: &str,
+        served: &[impl AsRef<str>],
+    ) -> bool {
+        v.targets(&project.kind, game)
+            && v.capabilities.unknown().is_empty()
+            && v.wasm_incompatible().is_none()
+            && !needs_other_shader_api(project, v, served)
+            && self.revoked(&project.id, &v.file.sha256).is_none()
+    }
+
+    /// The first required dependency of `v` that has no installable build for `game` (and this
+    /// build's shader API), or `None` when every required dependency can be satisfied.
+    pub fn missing_dependency(
+        &self,
+        project: &Project,
+        v: &Version,
+        game: &str,
+    ) -> Option<MissingDependency> {
+        self.missing_dependency_for(project, v, game, &[horizon_shader_api::API])
+    }
+
+    /// [`Index::missing_dependency`] for a game that serves the shader API lines `served`.
+    pub fn missing_dependency_for(
+        &self,
+        project: &Project,
+        v: &Version,
+        game: &str,
+        served: &[impl AsRef<str>],
+    ) -> Option<MissingDependency> {
+        let mut visited = Vec::new();
+        self.missing_dependency_inner(project, v, game, served, &mut visited)
+    }
+
+    fn missing_dependency_inner<'a>(
+        &'a self,
+        project: &'a Project,
+        v: &Version,
+        game: &str,
+        served: &[impl AsRef<str>],
+        visited: &mut Vec<&'a str>,
+    ) -> Option<MissingDependency> {
+        if !matches!(project.kind, Kind::Mod | Kind::NativeMod) {
+            return None;
+        }
+        let reqs = v.requirements();
+        if reqs.is_empty() {
+            return None;
+        }
+        visited.push(project.id.as_str());
+        let mut missing = None;
+        for r in reqs {
+            let Some(dep) = self.project(&r.id) else {
+                missing = Some(MissingDependency {
+                    id: r.id.clone(),
+                    name: None,
+                    version: r.version.clone(),
+                });
+                break;
+            };
+            if visited.contains(&dep.id.as_str()) {
+                continue;
+            }
+            let satisfied = if !r.sha256.is_empty() {
+                dep.versions.iter().any(|w| {
+                    w.version == r.version
+                        && w.file.sha256 == r.sha256
+                        && self.version_own_installable_for(dep, w, game, served)
+                        && self
+                            .missing_dependency_inner(dep, w, game, served, visited)
+                            .is_none()
+                })
+            } else {
+                let want = if r.version.is_empty() {
+                    Ok(None)
+                } else {
+                    semver::VersionReq::parse(&r.version)
+                        .map(|req| (req != semver::VersionReq::STAR).then_some(req))
+                };
+                match want {
+                    Err(_) => false,
+                    Ok(want) => dep.versions.iter().any(|w| {
+                        self.version_own_installable_for(dep, w, game, served)
+                            && want.as_ref().is_none_or(|req| {
+                                crate::dependencies::parse_version(&w.version)
+                                    .is_ok_and(|ver| req.matches(&ver))
+                            })
+                            && self
+                                .missing_dependency_inner(dep, w, game, served, visited)
+                                .is_none()
+                    }),
+                }
+            };
+            if !satisfied {
+                missing = Some(MissingDependency {
+                    id: r.id.clone(),
+                    name: Some(dep.name.clone()),
+                    version: r.version.clone(),
+                });
+                break;
+            }
+        }
+        visited.pop();
+        missing
+    }
+
+    /// A project's newest version for Minecraft `game` that wasn't taken down, asks for no
+    /// capability this build doesn't know, and has installable required dependencies; a shader
+    /// pack's, for this build's shader API.
     pub fn installable<'a>(&self, project: &'a Project, game: &str) -> Option<&'a Version> {
         self.installable_for(project, game, &[horizon_shader_api::API])
     }
@@ -640,11 +763,10 @@ impl Index {
         served: &[impl AsRef<str>],
     ) -> Option<&'a Version> {
         project.versions.iter().find(|v| {
-            v.targets(&project.kind, game)
-                && v.capabilities.unknown().is_empty()
-                && v.wasm_incompatible().is_none()
-                && !needs_other_shader_api(project, v, served)
-                && self.revoked(&project.id, &v.file.sha256).is_none()
+            self.version_own_installable_for(project, v, game, served)
+                && self
+                    .missing_dependency_for(project, v, game, served)
+                    .is_none()
         })
     }
     pub fn project(&self, id: &str) -> Option<&Project> {

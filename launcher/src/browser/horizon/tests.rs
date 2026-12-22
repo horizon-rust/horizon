@@ -3169,3 +3169,61 @@ fn version_picker_skips_incompatible_wasm_and_install_checks_legacy_index_downlo
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn project_and_versions_explain_releases_blocked_by_missing_dependency_build() {
+    let mut index = sample();
+    let template = index.project("coords_hud").unwrap().clone();
+
+    let mut lib = template.clone();
+    lib.id = "core_lib".into();
+    lib.name = "Core Lib".into();
+    lib.versions[0].version = "2.0.0".into();
+    lib.versions[0].game = "26.1".into(); // no build for GAME
+
+    let mut app = template.clone();
+    app.id = "dep_app".into();
+    app.name = "Dep App".into();
+    app.downloads = 10;
+    app.versions[0].version = "1.0.0".into();
+    app.versions[0].game = GAME.into();
+    app.versions[0].dependencies = vec![index::Requirement {
+        id: "core_lib".into(),
+        version: "^2.0".into(),
+        sha256: String::new(),
+    }];
+
+    index.projects = vec![template, lib, app];
+
+    // With "Works with my build" enabled, the blocked mod is hidden from search results.
+    let works_query = Query::new("", Kind::Mod);
+    let visible: Vec<String> = search(&index, &works_query)
+        .into_iter()
+        .map(|p| p.id)
+        .collect();
+    assert!(!visible.iter().any(|id| id == "dep_app"), "{visible:?}");
+
+    // With "Works with my build" off, it appears last with the missing-dependency explanation.
+    let mut unfiltered = Query::new("", Kind::Mod);
+    unfiltered.filters.works_on = false;
+    let all = search(&index, &unfiltered);
+    let card = all.iter().find(|p| p.id == "dep_app").unwrap();
+    match card.support() {
+        crate::browser::Support::No(reason) => {
+            assert!(reason.contains("Core Lib"), "{reason}");
+            assert!(reason.contains("^2.0"), "{reason}");
+        }
+        other => panic!("expected Support::No for missing dependency build, got {other:?}"),
+    }
+
+    // Both `newest` and `version_of` explain the missing dependency and disable install.
+    let app_ref = index.project("dep_app").unwrap();
+    let err = newest(&index, app_ref).unwrap_err();
+    assert!(err.contains("Core Lib") && err.contains("^2.0"), "{err}");
+    let ver = version_of(&index, app_ref, &app_ref.versions[0]);
+    let blocked = ver.blocked.as_deref().expect("release must be blocked");
+    assert!(
+        blocked.contains("Core Lib") && blocked.contains("^2.0"),
+        "{blocked}"
+    );
+}

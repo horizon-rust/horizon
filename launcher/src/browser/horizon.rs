@@ -493,6 +493,36 @@ enum Blocked {
     OtherShaderApi(String),
     /// Wasm mods whose versions for this game won't load on this Horizon.
     IncompatibleWasm(index::WasmIncompatible),
+    /// A required dependency has no installable build for this game.
+    MissingDependency(index::MissingDependency),
+}
+
+fn missing_dependency_for(
+    index: &Index,
+    p: &index::Project,
+    v: &index::Version,
+) -> Option<index::MissingDependency> {
+    match p.kind {
+        index::Kind::Shader => {
+            index.missing_dependency_for(p, v, GAME, &crate::game_shader_api::served())
+        }
+        _ => index.missing_dependency(p, v, GAME),
+    }
+}
+
+fn missing_dependency_message(dep: &index::MissingDependency) -> String {
+    let name = dep.name.as_deref().unwrap_or(&dep.id);
+    if dep.version.is_empty() || dep.version == "*" {
+        trf(
+            "Requires {dep}, which has no installable build for Minecraft {game}.",
+            &[("dep", name), ("game", GAME)],
+        )
+    } else {
+        trf(
+            "Requires {dep} {version}, which has no installable build for Minecraft {game}.",
+            &[("dep", name), ("version", &dep.version), ("game", GAME)],
+        )
+    }
 }
 
 /// Whether version `v` of `p` is a shader pack made for a shader API line the installed game
@@ -560,6 +590,16 @@ fn blocked_single(index: &Index, p: &index::Project) -> Option<Blocked> {
             return Some(Blocked::IncompatibleWasm(why));
         }
     }
+    if let Some(dep) = for_game.iter().find_map(|v| {
+        (v.capabilities.unknown().is_empty()
+            && index.revoked(&p.id, &v.file.sha256).is_none()
+            && !needs_other_shader_api(p, v)
+            && v.wasm_incompatible().is_none())
+        .then(|| missing_dependency_for(index, p, v))
+        .flatten()
+    }) {
+        return Some(Blocked::MissingDependency(dep));
+    }
     let revoked = for_game
         .iter()
         .find_map(|v| index.revoked(&p.id, &v.file.sha256));
@@ -626,6 +666,7 @@ fn project_of(index: &Index, p: &index::Project) -> Option<Project> {
         }
         Blocked::OtherShaderApi(api) => made_for_other_shader_api(&api),
         Blocked::IncompatibleWasm(why) => incompatible_wasm(&why),
+        Blocked::MissingDependency(dep) => missing_dependency_message(&dep),
     });
     Some(Project {
         source: SourceId::Horizon,
@@ -652,6 +693,13 @@ fn project_of(index: &Index, p: &index::Project) -> Option<Project> {
     })
 }
 
+/// A Horizon registry project by id from the already-loaded index (never the network).
+pub fn known_project(id: &str) -> Option<Project> {
+    let index = known_index()?;
+    let p = index.project(id)?;
+    project_of(&index, p)
+}
+
 /// The dependencies of the Horizon registry project version this launcher would install
 /// (see [`installable`]), resolved from the already-loaded index (never the network).
 pub fn project_dependencies(id: &str) -> Vec<Dependency> {
@@ -661,7 +709,10 @@ pub fn project_dependencies(id: &str) -> Vec<Dependency> {
     let Some(p) = index.project(id) else {
         return Vec::new();
     };
-    let Some(v) = installable(&index, p).or_else(|| p.versions.first()) else {
+    let Some(v) = installable(&index, p)
+        .or_else(|| p.versions.iter().find(|v| v.targets(&p.kind, GAME)))
+        .or_else(|| p.versions.first())
+    else {
         return Vec::new();
     };
     dependencies_of(&index, v)
@@ -685,6 +736,7 @@ fn dependencies_of(index: &Index, v: &index::Version) -> Vec<Dependency> {
 fn details_dependencies(index: &Index, p: &index::Project) -> Vec<Dependency> {
     newest(index, p)
         .ok()
+        .or_else(|| p.versions.iter().find(|v| v.targets(&p.kind, GAME)))
         .or_else(|| p.versions.first())
         .map(|v| dependencies_of(index, v))
         .unwrap_or_default()
@@ -724,7 +776,10 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
                     })
             })
             .or_else(|| needs_other_shader_api(p, v).then(|| other_shader_api(&v.api)))
-            .or_else(|| v.wasm_incompatible().map(|why| incompatible_wasm(&why))),
+            .or_else(|| v.wasm_incompatible().map(|why| incompatible_wasm(&why)))
+            .or_else(|| {
+                missing_dependency_for(index, p, v).map(|dep| missing_dependency_message(&dep))
+            }),
     }
 }
 
@@ -905,11 +960,11 @@ fn finish_search(index: &Index, query: &Query, found: Vec<&index::Project>) -> S
             let unavailable = match blocked(index, p) {
                 None => false,
                 Some(_) if query.everything => true,
-                Some(Blocked::OtherShaderApi(_) | Blocked::IncompatibleWasm(_))
-                    if !query.filters.works_on =>
-                {
-                    true
-                }
+                Some(
+                    Blocked::OtherShaderApi(_)
+                    | Blocked::IncompatibleWasm(_)
+                    | Blocked::MissingDependency(_),
+                ) if !query.filters.works_on => true,
                 _ => return None,
             };
             Some((p, unavailable))
@@ -1319,7 +1374,7 @@ impl<'a> InstallPlanner<'a> {
     /// down, asking for no capability it doesn't know and (a shader pack) for a shader API
     /// line the installed game serves (as [`newest`] picks).
     fn installable_now(&self, p: &index::Project, v: &index::Version) -> bool {
-        v.game == GAME
+        v.targets(&p.kind, GAME)
             && self.index.revoked(&p.id, &v.file.sha256).is_none()
             && unsupported_capabilities(&v.capabilities).is_none()
             && v.wasm_incompatible().is_none()
@@ -1709,7 +1764,8 @@ fn fetch_datapack_from(
 /// Horizon doesn't know (as [`Index::installable`], which the page and automatic updates go by)
 /// and, for a shader pack, is for a shader API line the installed game serves.
 fn newest<'a>(index: &Index, p: &'a index::Project) -> Result<&'a index::Version, String> {
-    let (mut taken_down, mut other_api, mut earlier, mut incompatible) = (None, None, None, None);
+    let (mut taken_down, mut other_api, mut earlier, mut incompatible, mut missing_dep) =
+        (None, None, None, None, None);
     for v in p.versions.iter().filter(|v| v.targets(&p.kind, GAME)) {
         if let Some(r) = index.revoked(&p.id, &v.file.sha256) {
             taken_down.get_or_insert(r);
@@ -1719,21 +1775,28 @@ fn newest<'a>(index: &Index, p: &'a index::Project) -> Result<&'a index::Version
             other_api.get_or_insert(v.api.as_str());
         } else if let Some(why) = v.wasm_incompatible() {
             incompatible.get_or_insert(why);
+        } else if let Some(dep) = missing_dependency_for(index, p, v) {
+            missing_dep.get_or_insert(dep);
         } else {
             return Ok(v);
         }
     }
-    Err(match (taken_down, other_api, earlier, incompatible) {
-        (_, Some(api), _, _) => format!("{} {}.", p.name, other_shader_api(api)),
-        (_, None, _, Some(why)) => format!("{}: {}", p.name, incompatible_wasm(&why)),
-        (_, None, Some(why), None) => format!("{}: {why}.", p.name),
-        (Some(r), None, None, None) => format!("{} was taken down: {}", p.name, r.reason),
-        (None, None, None, None) => trf(
-            "{mod} has no version for {game} to install.",
-            &[("mod", &p.name), ("game", GAME)],
-        )
-        .to_string(),
-    })
+    Err(
+        match (taken_down, other_api, earlier, incompatible, missing_dep) {
+            (_, Some(api), _, _, _) => format!("{} {}.", p.name, other_shader_api(api)),
+            (_, None, _, Some(why), _) => format!("{}: {}", p.name, incompatible_wasm(&why)),
+            (_, None, _, None, Some(dep)) => {
+                format!("{}: {}", p.name, missing_dependency_message(&dep))
+            }
+            (_, None, Some(why), None, None) => format!("{}: {why}.", p.name),
+            (Some(r), None, None, None, None) => format!("{} was taken down: {}", p.name, r.reason),
+            (None, None, None, None, None) => trf(
+                "{mod} has no version for {game} to install.",
+                &[("mod", &p.name), ("game", GAME)],
+            )
+            .to_string(),
+        },
+    )
 }
 
 /// What the browser and the installed packs say of a shader pack made for shader API `api`,
