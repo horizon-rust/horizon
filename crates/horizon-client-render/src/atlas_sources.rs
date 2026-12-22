@@ -511,7 +511,11 @@ impl<F: Fn(&str) -> Option<Image>> SharedTextures<F> {
                 image.map(Arc::new)
             })
             .clone();
-        if self.bytes.fetch_add(added, std::sync::atomic::Ordering::Relaxed) + added > SHARED_BYTES
+        if self
+            .bytes
+            .fetch_add(added, std::sync::atomic::Ordering::Relaxed)
+            + added
+            > SHARED_BYTES
         {
             self.decoded
                 .lock()
