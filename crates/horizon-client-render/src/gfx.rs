@@ -11750,17 +11750,9 @@ impl Renderer {
             // front together, a far tile's water under a near chunk's (one fading in, or brought
             // into view by a longer render distance) blended twice and looked opaque. The cost: far
             // water just behind near water shows no surface of its own there.
-            // Sections are back to front already and tiles came nearest first, so unless one of
-            // them was replaced, turning the tiles round is all the sorting there is to do.
+            // Sections are back to front already.
             let tiles = &mut self.translucent_draws[section_translucent..];
-            let replaced = |instance: usize| visible_lods[instance - visible.len()].old;
-            if tiles.iter().any(|&(_, instance, ..)| replaced(instance)) {
-                tiles.sort_unstable_by_key(|&(_, instance, ..)| {
-                    (replaced(instance), std::cmp::Reverse(instance))
-                });
-            } else {
-                tiles.reverse();
-            }
+            lod::water_order(tiles, |instance| visible_lods[instance - visible.len()].old);
         }
         for &(_, _, draw, pages) in &self.translucent_draws {
             self.draws.push(draw);

@@ -424,6 +424,18 @@ pub(super) fn instance(origin: [f32; 3], fade: u32) -> [f32; 4] {
     ]
 }
 
+/// Orders the far tiles' water draws `(distance, instance, ..)`, given nearest first (instances
+/// ascending): back to front, replaced tiles' after all the others.
+pub(super) fn water_order<A, B>(
+    draws: &mut [(u64, usize, A, B)],
+    replaced: impl Fn(usize) -> bool,
+) {
+    draws.reverse();
+    if draws.iter().any(|&(_, instance, ..)| replaced(instance)) {
+        draws.sort_by_key(|&(_, instance, ..)| replaced(instance));
+    }
+}
+
 pub(super) struct Visible {
     pub key: TileKey,
     /// Its place in `Renderer::lods`, to read it again this frame.
@@ -770,6 +782,23 @@ impl Renderer {
 mod tests {
     use super::*;
     use crate::mesher::TerrainVertex;
+
+    /// Far water blends back to front, and a replaced tile's after every current one's.
+    #[test]
+    fn far_water_goes_back_to_front_with_replaced_tiles_last() {
+        let order = |replaced: &[usize]| {
+            let mut draws = [
+                (10, 4, (), ()),
+                (20, 5, (), ()),
+                (20, 6, (), ()),
+                (30, 7, (), ()),
+            ];
+            water_order(&mut draws, |instance| replaced.contains(&instance));
+            draws.map(|(_, instance, ..)| instance)
+        };
+        assert_eq!(order(&[]), [7, 6, 5, 4]);
+        assert_eq!(order(&[7, 5]), [6, 4, 7, 5]);
+    }
 
     #[test]
     fn tiles_fade_in_on_their_own_grid() {
