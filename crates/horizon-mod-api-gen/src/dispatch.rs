@@ -357,7 +357,7 @@ pub(super) fn emit<'a>(
             }
         };
         let event = fresh_name("event", &mut used);
-        let event_type = format!("{}Event", hook_id(name));
+        let event_type = crate::event_type(name);
         let hook_id = event_type.strip_suffix("Event").unwrap();
         if !is_render {
             hook_ids.push_str(&format!("{hook_id},\n"));
@@ -565,8 +565,9 @@ pub(super) fn emit<'a>(
             (false, false) => ("", ""),
         };
         let wire_form = if generics.is_empty() {
-            match crate::wire::published_event(name) {
-                Some(event) => {
+            match &hook.wire {
+                Some(wire) => {
+                    let event = crate::event_type(wire);
                     format!("#[derive(horizon_mod_api_macros::Wire)]\n#[wire(name = {event:?})]")
                 }
                 None => "#[derive(horizon_mod_api_macros::Wire)]".to_owned(),

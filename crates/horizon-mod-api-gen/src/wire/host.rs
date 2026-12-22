@@ -440,7 +440,7 @@ pub(super) fn generate(
         .iter()
         .filter(|m| super::exports().contains(&m.owner))
     {
-        let id = super::names::export_id(m.owner, &m.name);
+        let id = super::names::export_id(m.owner, m.wire_name());
         writeln!(code, "({:?},{:?}) => Some({id}),", m.owner, m.name).unwrap();
     }
     for abi in super::prepared::describe(&surface.methods, prepared_hooks)? {
@@ -475,7 +475,7 @@ pub(super) fn generate(
         .iter()
         .filter(|m| super::exports().contains(&m.owner))
     {
-        let id = super::names::export_id(m.owner, &m.name);
+        let id = super::names::export_id(m.owner, m.wire_name());
         writeln!(code, "({id}, {:?}),", format!("{}::{}", m.owner, m.name)).unwrap();
     }
     for abi in super::prepared::describe(&surface.methods, prepared_hooks)? {
@@ -823,7 +823,7 @@ impl Cx {
                         .iter()
                         .filter(|m| super::exports().contains(&m.owner)),
                 )
-                .map(|m| (super::names::export_id(m.owner, &m.name), m))
+                .map(|m| (super::names::export_id(m.owner, m.wire_name()), m))
                 .filter(|(_, m)| m.owner == *owner && m.via.as_deref().unwrap_or(m.owner) == group)
             {
                 let sig = rust_sig(types, m);
@@ -1205,7 +1205,6 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
     .unwrap();
     code.push_str("pub fn hook_id(name: &str) -> Option<mod_api::HookId> { match name {\n");
     for (variant, name) in &surface.hooks {
-        let name = super::names::hook_wire_name(name);
         writeln!(code, "{name:?} => Some(mod_api::HookId::{variant}),").unwrap();
     }
     code.push_str("_ => None } } pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> &'static [Option<mod_api::HookId>] { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().leak() }\n");

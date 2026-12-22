@@ -12,6 +12,7 @@ pub trait Hooks {
         contract = "listen",
         scope = "item",
         key = "stack",
+        wire = "use_animation",
         host = "read",
         version = 2,
         neoforge = "none (vanilla Item.getUseAnimation; NeoForge adds no event or extension for it)"

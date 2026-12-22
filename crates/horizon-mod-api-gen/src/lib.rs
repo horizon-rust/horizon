@@ -247,6 +247,11 @@ impl DrawContext {
     }
 }
 
+/// The type of the hook `name`'s event.
+fn event_type(name: &str) -> String {
+    format!("{}Event", hook_id(name))
+}
+
 fn hook_id(name: &str) -> String {
     name.split('_')
         .map(|word| word[..1].to_uppercase() + &word[1..])

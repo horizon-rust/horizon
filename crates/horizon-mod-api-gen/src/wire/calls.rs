@@ -1057,12 +1057,7 @@ fn is_subscription(m: &Method) -> bool {
 pub(super) fn hook_names(hooks: &[(String, String)]) -> String {
     let arms: String = hooks
         .iter()
-        .map(|(variant, name)| {
-            format!(
-                "crate::HookId::{variant} => \"{}\",",
-                super::names::hook_wire_name(name)
-            )
-        })
+        .map(|(variant, name)| format!("crate::HookId::{variant} => \"{name}\","))
         .collect();
     format!("pub fn hook_name(id: crate::HookId) -> &'static str {{ match id {{ {arms} }} }}\n")
 }
@@ -1106,7 +1101,7 @@ pub(super) fn dispatch(
     let mut preparation = String::new();
     let mut apart = Vec::new();
     for m in &all {
-        let id = super::names::export_id(m.owner, &m.name);
+        let id = super::names::export_id(m.owner, m.wire_name());
         if !dispatchable(types, m) {
             apart.push(format!("{}::{}", m.owner, m.name));
             continue;

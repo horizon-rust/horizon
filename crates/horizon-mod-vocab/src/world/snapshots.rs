@@ -27,6 +27,8 @@ pub enum PlacementSource {
 /// Inputs to selecting a block's placement state.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+#[wire(via = crossing::PlacementContext)]
 pub struct PlacementContext {
     /// Resolved destination of the block being placed.
     pub pos: BlockPos,
@@ -64,7 +66,7 @@ mod crossing {
     use super::{BlockPos, Direction, ItemKey, PlacementSource};
 
     #[derive(horizon_mod_api_macros::Wire)]
-    pub(super) struct PlacementContext {
+    pub struct PlacementContext {
         pub pos: BlockPos,
         pub hit_pos: BlockPos,
         pub face: Direction,
@@ -76,29 +78,23 @@ mod crossing {
     }
 }
 
-impl crate::wire::Wire for PlacementContext {
-    const MIN: usize = <crossing::PlacementContext as crate::wire::Wire>::MIN;
-    const LAYOUT_SEED: u64 = <crossing::PlacementContext as crate::wire::Wire>::LAYOUT_SEED;
-    fn layout(visiting: &mut Vec<&'static str>) -> u64 {
-        <crossing::PlacementContext as crate::wire::Wire>::layout(visiting)
+impl From<&PlacementContext> for crossing::PlacementContext {
+    fn from(context: &PlacementContext) -> Self {
+        Self {
+            pos: context.pos,
+            hit_pos: context.hit_pos,
+            face: context.face,
+            hit: context.hit,
+            inside: context.inside,
+            source: context.placer(),
+            item: context.item,
+            replace_clicked: context.replace_clicked,
+        }
     }
-    fn put(&self, out: &mut crate::wire::Writer) {
-        out.put_owned(crossing::PlacementContext {
-            pos: self.pos,
-            hit_pos: self.hit_pos,
-            face: self.face,
-            hit: self.hit,
-            inside: self.inside,
-            source: self.placer(),
-            item: self.item,
-            replace_clicked: self.replace_clicked,
-        });
-    }
-    fn put_owned(self, out: &mut crate::wire::Writer) {
-        self.put(out);
-    }
-    fn take(input: &mut crate::wire::Reader<'_>) -> Result<Self, crate::wire::WireError> {
-        let sent: crossing::PlacementContext = input.take()?;
+}
+
+impl From<crossing::PlacementContext> for PlacementContext {
+    fn from(sent: crossing::PlacementContext) -> Self {
         let mut context = Self {
             hit_pos: sent.hit_pos,
             hit: sent.hit,
@@ -107,7 +103,7 @@ impl crate::wire::Wire for PlacementContext {
             ..Self::new(sent.pos, sent.face, sent.item)
         };
         context.set_source(sent.source);
-        Ok(context)
+        context
     }
 }
 

@@ -13,6 +13,7 @@ pub trait Hooks {
         contract = "listen",
         scope = "block",
         key = "state",
+        wire = "neighbor_changed_v1",
         version = 2,
         target = "horizon_client::game::native_hooks::base::GameLevel<'_>::native_neighbor_changed",
         neoforge = "none (vanilla Block.neighborChanged; NeoForge adds no event or extension for it); BlockEvent.NeighborNotifyEvent is the neighbour broadcast, a different point"
