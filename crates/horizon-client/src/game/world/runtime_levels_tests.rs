@@ -1602,10 +1602,7 @@ fn a_reset_regenerates_the_vanilla_levels_from_the_new_seed_and_keeps_the_world_
 #[test]
 #[ignore = "daily"]
 fn a_native_reset_is_not_held_up_by_the_far_ring_or_the_published_generator() {
-    for (name, id, far_ring) in [
-        ("rst3", "rst3:hold", true),
-        ("rst4", "rst4:hold", false),
-    ] {
+    for (name, id, far_ring) in [("rst3", "rst3:hold", true), ("rst4", "rst4:hold", false)] {
         with_opener(name, id, flat(), |game, seen| {
             tick_post(game);
             game.apply_runtime_levels();
@@ -1616,7 +1613,8 @@ fn a_native_reset_is_not_held_up_by_the_far_ring_or_the_published_generator() {
             if let Some(window) = &window {
                 window.ack_lod_eviction(u64::MAX);
             }
-            let _packets = far_ring.then(|| crate::game::lan::world_spawn_sync_tests::host_for(game));
+            let _packets =
+                far_ring.then(|| crate::game::lan::world_spawn_sync_tests::host_for(game));
             // Nobody is left in a vanilla level.
             game.player = None;
             if let Some(host) = game.lan.as_mut() {

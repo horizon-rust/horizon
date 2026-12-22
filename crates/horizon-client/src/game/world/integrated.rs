@@ -1133,7 +1133,7 @@ impl Game<'_> {
                         self.debug_charts.smoothed_tick_ms.to_bits(),
                         Ordering::Relaxed,
                     );
-                    self.publish_terrain(&flags);
+                    self.publish_terrain(flags);
                 }
                 Ok(())
             });
