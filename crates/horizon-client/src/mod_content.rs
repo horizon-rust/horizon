@@ -3030,21 +3030,53 @@ fn ignored_worldgen(file: &str) -> Option<&'static str> {
     })
 }
 
-/// Why a terrain file of a mod can't be used. The world reads these registries
-/// whole, so one bad file would stop every world.
-fn unreadable_terrain(bundle: &str, text: &str) -> Option<String> {
-    let value: serde_json::Value = match serde_json::from_str(text) {
-        Ok(value) => value,
-        Err(e) => return Some(e.to_string()),
-    };
+/// The text of a mod's terrain file, or why it can't be used. The world reads
+/// these registries whole, so one bad file would stop every world.
+fn readable_terrain(bundle: &str, bytes: Vec<u8>) -> std::result::Result<String, String> {
+    let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
+    let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let preset = value["preset"].as_str().unwrap_or_default();
     let preset = preset.strip_prefix("minecraft:").unwrap_or(preset);
-    (bundle == MULTI_NOISE_PARAMETER_LISTS && !matches!(preset, "overworld" | "nether"))
-        .then(|| format!("unknown preset {preset:?}"))
+    if bundle == MULTI_NOISE_PARAMETER_LISTS && !matches!(preset, "overworld" | "nether") {
+        return Err(format!("unknown preset {preset:?}"));
+    }
+    Ok(text)
 }
 
 /// A mod's noises and density functions: (bundle, id, text).
 type Terrain = Vec<(&'static str, String, String)>;
+
+/// For each of `mods`, the others whose noises or density functions it names.
+fn density_needs(mods: &[(String, Terrain)]) -> Vec<BTreeSet<usize>> {
+    fn names<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
+        match value {
+            serde_json::Value::String(name) => out.push(name),
+            serde_json::Value::Array(values) => values.iter().for_each(|v| names(v, out)),
+            serde_json::Value::Object(fields) => fields.values().for_each(|v| names(v, out)),
+            _ => {}
+        }
+    }
+    let mut owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+    for (i, (_, entries)) in mods.iter().enumerate() {
+        for (_, id, _) in entries {
+            owners.entry(id).or_default().push(i);
+        }
+    }
+    mods.iter()
+        .enumerate()
+        .map(|(i, (_, entries))| {
+            let mut needs = BTreeSet::new();
+            for (_, _, text) in entries {
+                let value = serde_json::from_str(text).unwrap_or_default();
+                let mut named = Vec::new();
+                names(&value, &mut named);
+                needs.extend(named.iter().filter_map(|n| owners.get(n)).flatten());
+            }
+            needs.remove(&i);
+            needs
+        })
+        .collect()
+}
 
 /// The noises and density functions of each mod (`mods`, lowest first) that
 /// decode over vanilla's. The world decodes all of them when it starts, so a
@@ -3081,27 +3113,27 @@ fn decodable_densities(
     let mut taken = vec![true; mods.len()];
     if refusal(&taken).is_some() {
         taken.fill(false);
-        // Until a pass adds none: a mod may need one that comes after it.
-        loop {
-            let mut added = false;
-            for i in 0..mods.len() {
-                if !taken[i] {
-                    taken[i] = true;
-                    if refusal(&taken).is_some() {
-                        taken[i] = false;
-                    } else {
-                        added = true;
-                    }
+        let needs = density_needs(&mods);
+        // `taken` with mod `i` and every mod it needs, directly or not.
+        let joined = |taken: &[bool], i: usize| {
+            let mut with = taken.to_vec();
+            let mut open = vec![i];
+            while let Some(i) = open.pop() {
+                if !std::mem::replace(&mut with[i], true) {
+                    open.extend(&needs[i]);
                 }
             }
-            if !added {
-                break;
+            with
+        };
+        for i in 0..mods.len() {
+            let with = joined(&taken, i);
+            if with != taken && refusal(&with).is_none() {
+                taken = with;
             }
         }
         for i in 0..mods.len() {
             if !taken[i] {
-                let mut with = taken.clone();
-                with[i] = true;
+                let with = joined(&taken, i);
                 warnings.push(format!(
                     "mod {}: its noises and density functions are left out: {}",
                     mods[i].0,

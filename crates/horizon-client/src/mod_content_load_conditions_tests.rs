@@ -481,3 +481,74 @@ fn a_density_function_may_name_a_later_mods() {
         "{warnings:?}"
     );
 }
+
+/// Two mods that name each other's density functions stay when a third is broken.
+#[test]
+fn mods_that_need_each_other_survive_a_broken_one() {
+    let (_scratch, root, warnings) = terrain_root(&[
+        (
+            "alpha",
+            &[
+                ("data/alpha/worldgen/density_function/a.json", r#""beta:b""#),
+                ("data/alpha/worldgen/density_function/d.json", "0.0"),
+            ],
+        ),
+        (
+            "beta",
+            &[
+                ("data/beta/worldgen/density_function/b.json", "1.0"),
+                ("data/beta/worldgen/density_function/c.json", r#""alpha:d""#),
+            ],
+        ),
+        (
+            "broken",
+            &[(
+                "data/broken/worldgen/density_function/b.json",
+                r#"{"type":"broken:missing"}"#,
+            )],
+        ),
+    ]);
+    assert_eq!(
+        bundle(&root, "densities").keys().collect::<Vec<_>>(),
+        ["alpha:a", "alpha:d", "beta:b", "beta:c"]
+    );
+    assert!(
+        warnings.iter().any(|w| w.starts_with("mod broken:")),
+        "{warnings:?}"
+    );
+}
+
+/// A density function that is not JSON takes the rest of its mod's with it.
+#[test]
+fn a_malformed_density_function_leaves_out_all_of_its_mods() {
+    let (_scratch, root, warnings) = terrain_root(&[
+        (
+            "alpha",
+            &[("data/alpha/worldgen/density_function/a.json", "1.0")],
+        ),
+        (
+            "broken",
+            &[
+                ("data/broken/worldgen/density_function/bad.json", "{"),
+                ("data/broken/worldgen/density_function/good.json", "2.0"),
+            ],
+        ),
+    ]);
+    assert_eq!(
+        bundle(&root, "densities").keys().collect::<Vec<_>>(),
+        ["alpha:a"]
+    );
+    assert!(
+        warnings.iter().any(|w| w.contains("bad.json: left out:")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn terrain_that_is_not_utf_8_is_refused_with_a_reason() {
+    assert!(readable_terrain(DIMENSION_TYPES, vec![b'"', 0xff, b'"']).is_err());
+    assert_eq!(
+        readable_terrain(DIMENSION_TYPES, b"{}".to_vec()).as_deref(),
+        Ok("{}")
+    );
+}

@@ -283,3 +283,25 @@ fn a_world_pack_wins_over_a_content_mods_dimension_type() {
         [("litho:own", "mod"), ("litho:tall", "pack")]
     );
 }
+
+/// A pack's filter hides the terrain a content mod put in the root's bundles.
+#[test]
+fn a_world_pack_filter_hides_a_content_mods_terrain() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    write(
+        &root,
+        "worldgen/densities.json",
+        r#"{"litho:flat":"0.5","litho:kept":"1.0"}"#,
+    );
+    let pack = scratch.path().join("pack");
+    write(
+        &pack,
+        "pack.mcmeta",
+        r#"{"pack":{"description":"","min_format":107,"max_format":107},"filter":{"block":[{"namespace":"litho","path":"worldgen/density_function/flat\\.json"}]}}"#,
+    );
+    let pack = DataPack::from_source("file/pack".into(), ResourceSource::directory(pack));
+    let (o, _) = worldgen_overrides_in(&root, &[&pack], |_| true);
+    assert!(o.hides("densities", "litho:flat"));
+    assert!(!o.hides("densities", "litho:kept"));
+}

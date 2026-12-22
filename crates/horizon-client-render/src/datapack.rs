@@ -1887,8 +1887,22 @@ pub fn worldgen_overrides_in(
             Err(e) => unread.push(format!("{}: {e}", path.display())),
         }
     }
-    let (out, mut warnings) =
+    let (mut out, mut warnings) =
         layered_worldgen(overrides::mod_dimensions(), &content, packs, biomes);
+    let filters: Vec<PackFilter> = packs.iter().filter_map(|pack| pack.filter()).collect();
+    if !filters.is_empty() {
+        for bundle in overrides::MOD_TERRAIN {
+            // The generator reports a bundle it can't read.
+            let entries: BTreeMap<String, String> =
+                std::fs::read(resources.join(format!("worldgen/{bundle}.json")))
+                    .ok()
+                    .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+                    .unwrap_or_default();
+            for filter in &filters {
+                out.hide_mod_terrain(filter, bundle, entries.keys());
+            }
+        }
+    }
     warnings.extend(unread);
     (out, warnings)
 }

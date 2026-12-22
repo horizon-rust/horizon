@@ -313,21 +313,31 @@ pub fn build_with_conditions(
                             &mut warnings,
                         )?);
                     } else if let Some((bundle, id)) = own_layer {
-                        let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
-                        match unreadable_terrain(bundle, &text) {
-                            Some(e) => {
+                        match readable_terrain(bundle, bytes) {
+                            Err(e) => {
                                 warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
                             }
-                            None => {
+                            Ok(text) => {
                                 mod_layer.entry(bundle).or_default().insert(id, text);
                             }
                         }
                     } else if let Some((bundle, id)) = worldgen_entry(&file) {
-                        let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
-                        if terrain && let Some(e) = unreadable_terrain(bundle, &text) {
-                            warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
-                            continue;
-                        }
+                        let text = if terrain {
+                            match readable_terrain(bundle, bytes) {
+                                Ok(text) => text,
+                                Err(e) => {
+                                    warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                                    // Empty text never decodes, so `decodable_densities`
+                                    // leaves out all of this mod's.
+                                    if bundle == NOISES || bundle == DENSITIES {
+                                        mod_densities.push((bundle, id, String::new()));
+                                    }
+                                    continue;
+                                }
+                            }
+                        } else {
+                            String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?
+                        };
                         if bundle == NOISES || bundle == DENSITIES {
                             mod_densities.push((bundle, id, text));
                             continue;

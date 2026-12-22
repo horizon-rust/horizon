@@ -979,6 +979,9 @@ pub(super) fn set_level_sea_levels(
                 })
                 .unwrap_or_default()
         });
+        if overrides.hides(NOISE_SETTINGS, id) {
+            return None;
+        }
         serde_json::from_str(bundled.get(id)?).ok()
     };
     let mut levels: Vec<(horizon_core::LevelKey, i32)> = Vec::new();
@@ -1648,7 +1651,7 @@ pub(super) fn make_streaming(
         let mut inner = VanillaTerrain::for_world_with_settings(terrain_resources, &overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions).map_err(|e| {
                 // Preparing again can't bring back what a mod or a pack adds.
                 if e.downcast_ref::<horizon_world::worldgen::generator::GeneratorError>()
-                    .is_some_and(|e| e.is_missing_added_resource())
+                    .is_some_and(|e| e.is_added_resource())
                 {
                     e.to_string()
                 } else if let Some(namespace) = mod_terrain {

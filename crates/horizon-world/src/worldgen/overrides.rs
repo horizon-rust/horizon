@@ -7,7 +7,10 @@
 //! The prepared bundles are the built-in pack, so the packs above it are
 //! entries that replace or join a bundle's (`GeneratorData::load_with`).
 use serde_json::Value;
-use std::{collections::BTreeMap, sync::OnceLock};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::OnceLock,
+};
 
 /// The bundle of `dimension/<id>.json` level stems. Nothing prepared has
 /// it: a pack's level stem stands in for the world preset's.
@@ -30,6 +33,9 @@ pub const MULTI_NOISE_PARAMETER_LIST_FOLDER: &str =
 /// The tag bundles for world presets and flat level generator presets.
 pub const WORLD_PRESET_TAGS: &str = "world_preset_tags";
 pub const FLAT_LEVEL_GENERATOR_PRESET_TAGS: &str = "flat_level_generator_preset_tags";
+
+/// The prepared bundles that content mods add terrain of their own to.
+pub const MOD_TERRAIN: [&str; 4] = ["noises", "densities", NOISE_SETTINGS, WORLD_PRESETS];
 
 /// The content root's file for what the content mods give `bundle`, one of
 /// those no prepared bundle holds (`DIMENSIONS`, `DIMENSION_TYPES`,
@@ -220,6 +226,16 @@ impl LevelHeight {
             has_ceiling: v["has_ceiling"].as_bool().unwrap_or(false),
         })
     }
+    /// Whether a dimension type's JSON gives a range `of_json` takes, the
+    /// Overworld's standing in for a field it leaves out (`ModDimension`).
+    pub fn accepts(json: &str) -> bool {
+        let Ok(Value::Object(mut fields)) = serde_json::from_str(json) else {
+            return false;
+        };
+        fields.entry("min_y").or_insert_with(|| (-64).into());
+        fields.entry("height").or_insert_with(|| 384.into());
+        Self::of_json(&Value::Object(fields)).is_some()
+    }
     /// A level stem's `type` (a dimension type id, or one inline), with the
     /// packs' `types` over the vanilla ones.
     pub fn of_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
@@ -242,6 +258,8 @@ pub struct WorldgenOverrides {
     entries: BTreeMap<String, BTreeMap<String, String>>,
     /// Tag bundle name → (tag id, pack id, tag file text), lowest pack first.
     tags: BTreeMap<String, Vec<(String, String, String)>>,
+    /// Bundle name → the prepared entries a pack's filter hides (`hide_mod_terrain`).
+    hidden: BTreeMap<String, BTreeSet<String>>,
 }
 impl WorldgenOverrides {
     /// Lazy gzip NBT entries, retaining their source generation for cache identity.
@@ -257,7 +275,10 @@ impl WorldgenOverrides {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.tags.is_empty() && self.templates.is_empty()
+        self.entries.is_empty()
+            && self.tags.is_empty()
+            && self.templates.is_empty()
+            && self.hidden.is_empty()
     }
     /// A pack's file for `id` in `bundle`: called for packs from the lowest
     /// to the highest, so the last call for an id wins.
@@ -299,6 +320,32 @@ impl WorldgenOverrides {
                 self.tags.remove(bundle);
             }
         }
+    }
+    /// Hides what `filter` blocks of the terrain content mods added to the
+    /// prepared `bundle` (one of `MOD_TERRAIN`), whose entries are `ids`.
+    pub fn hide_mod_terrain<'a>(
+        &mut self,
+        filter: &crate::pack_filter::PackFilter,
+        bundle: &str,
+        ids: impl Iterator<Item = &'a String>,
+    ) {
+        let Some((kind, _)) = KINDS.iter().find(|(_, b)| *b == bundle) else {
+            return;
+        };
+        let hidden: Vec<String> = ids
+            .filter(|id| !id.starts_with("minecraft:") && filter.hides_resource(kind, id, ".json"))
+            .cloned()
+            .collect();
+        if !hidden.is_empty() {
+            self.hidden
+                .entry(bundle.to_owned())
+                .or_default()
+                .extend(hidden);
+        }
+    }
+    /// Whether a pack's filter hides the prepared entry `id` of `bundle`.
+    pub fn hides(&self, bundle: &str, id: &str) -> bool {
+        self.hidden.get(bundle).is_some_and(|ids| ids.contains(id))
     }
     /// A pack's tag file for the tag `id` in the tag bundle `bundle`, in
     /// pack order.
@@ -355,10 +402,15 @@ impl WorldgenOverrides {
         level_type: &str,
     ) -> Option<(&'a str, &'a str, bool)> {
         let packed = self.entries.get(WORLD_PRESETS);
+        let available = |id: &str| {
+            bundled
+                .get_key_value(id)
+                .filter(|_| !self.hides(WORLD_PRESETS, id))
+        };
         let get = |id: &str| {
             packed
                 .and_then(|entries| entries.get_key_value(id))
-                .or_else(|| bundled.get_key_value(id))
+                .or_else(|| available(id))
         };
         let id = horizon_core::identifier::Identifier::parse(level_type)
             .ok()
@@ -373,7 +425,11 @@ impl WorldgenOverrides {
         }
         let (id, json) = get("minecraft:normal")
             .or_else(|| packed.and_then(BTreeMap::first_key_value))
-            .or_else(|| bundled.first_key_value())?;
+            .or_else(|| {
+                bundled
+                    .iter()
+                    .find(|(id, _)| !self.hides(WORLD_PRESETS, id))
+            })?;
         Some((id, json, true))
     }
     /// After the last pack: leaves out the packs' new biomes (`known` says
@@ -580,12 +636,15 @@ impl WorldgenOverrides {
         }
         dropped
     }
-    /// `bundle` with the packs' entries over it.
+    /// `bundle` without what the packs hide, and with their entries over it.
     pub fn apply(
         &self,
         bundle: &str,
         mut base: BTreeMap<String, String>,
     ) -> BTreeMap<String, String> {
+        if let Some(hidden) = self.hidden.get(bundle) {
+            base.retain(|id, _| !hidden.contains(id));
+        }
         for (id, json) in self.entries(bundle) {
             base.insert(id.to_owned(), json.to_owned());
         }
@@ -1177,6 +1236,55 @@ mod level_facts_tests {
             sea_level: None,
         });
         assert!(o.level_facts("test:bad").unwrap().is_err());
+    }
+
+    /// A filter hides the terrain a content mod put in a prepared bundle, not
+    /// vanilla's, and a pack's own file for the id stays.
+    #[test]
+    fn a_filter_hides_the_prepared_terrain_of_mods() {
+        let filter = crate::pack_filter::PackFilter::from_meta(
+            "file/b",
+            &serde_json::json!({
+                "filter": {"block": [{"path": "^worldgen/(noise_settings|world_preset)/.*$"}]}
+            }),
+        )
+        .unwrap();
+        let base = BTreeMap::from(
+            ["litho:flat", "litho:own", "minecraft:normal"]
+                .map(|id| (id.to_owned(), String::new())),
+        );
+        for bundle in [NOISE_SETTINGS, WORLD_PRESETS] {
+            let mut o = WorldgenOverrides::default();
+            o.hide_mod_terrain(&filter, bundle, base.keys());
+            assert!(!o.is_empty());
+            o.set(bundle, "litho:own", "pack".into());
+            let merged = o.apply(bundle, base.clone());
+            assert_eq!(
+                merged.keys().collect::<Vec<_>>(),
+                ["litho:own", "minecraft:normal"]
+            );
+            assert_eq!(merged["litho:own"], "pack");
+        }
+        let mut o = WorldgenOverrides::default();
+        o.hide_mod_terrain(&filter, WORLD_PRESETS, base.keys());
+        let (id, _, fallback) = o.resolve_world_preset(&base, "litho:flat").unwrap();
+        assert_eq!((id, fallback), ("minecraft:normal", true));
+    }
+
+    #[test]
+    fn a_dimension_type_needs_a_valid_build_range() {
+        for json in ["{}", r#"{"min_y":-128,"height":512}"#, r#"{"height":256}"#] {
+            assert!(LevelHeight::accepts(json), "{json}");
+        }
+        for json in [
+            "not json",
+            "[]",
+            r#"{"height":"tall"}"#,
+            r#"{"min_y":-60}"#,
+            r#"{"min_y":0,"height":100000}"#,
+        ] {
+            assert!(!LevelHeight::accepts(json), "{json}");
+        }
     }
 
     #[test]

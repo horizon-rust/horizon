@@ -1387,11 +1387,11 @@ namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `dens
 `data/<ns>/dimension_type/`. `material_rule/`, `material_condition/` and `block_state_provider/` are not read from
 mods: write surface rules inside the noise settings. A preset appears under
 "World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
-below the world's data packs, so a pack replaces them. Terrain under `minecraft` is not read from mods, since it would
+below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. Terrain under `minecraft` is not read from mods, since it would
 change ordinary worlds; ship that as a world data pack. Each worldgen file left unread is listed in the content root's
 `horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,
 so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. A world saved
-with a mod's terrain does not open without the mod.
+with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid `min_y` and `height`.
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,

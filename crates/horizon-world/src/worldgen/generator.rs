@@ -71,6 +71,8 @@ pub enum GeneratorError {
     Resource(String),
     /// A world names a resource (its kind and id) that nothing loaded has.
     Missing(&'static str, String),
+    /// A mod's or a data pack's dimension type whose build range is not usable.
+    BuildRange(String),
     /// A generation stage failed; the chunk is incomplete.
     Stage(&'static str, String),
 }
@@ -91,26 +93,36 @@ impl std::fmt::Display for GeneratorError {
                 }
                 Ok(())
             }
+            Self::BuildRange(id) => write!(
+                f,
+                "invalid generator resources: dimension type {id} has no valid min_y and height: \
+                 update or fix the mod or data pack that adds it"
+            ),
             Self::Stage(stage, e) => write!(f, "{stage} failed: {e}"),
         }
     }
 }
 impl std::error::Error for GeneratorError {}
 impl GeneratorError {
-    /// Whether what is missing is a mod's or a data pack's, not the game's.
-    pub fn is_missing_added_resource(&self) -> bool {
-        matches!(self, Self::Missing(_, id) if added_namespace(id).is_some())
+    /// Whether what is missing or unusable is a mod's or a data pack's, not the game's.
+    pub fn is_added_resource(&self) -> bool {
+        match self {
+            Self::Missing(_, id) | Self::BuildRange(id) => added_namespace(id).is_some(),
+            _ => false,
+        }
     }
 }
-/// A dimension type that is gone with its mod must not give the level another
-/// build height: its saved chunks would be cut to it.
+/// A dimension type that is gone with its mod, or unusable, must not give the
+/// level another build height: its saved chunks would be cut to it.
 fn check_dimension_type(data: &GeneratorData, ty: &Value) -> Result<(), GeneratorError> {
     match ty {
-        Value::String(id)
-            if added_namespace(id).is_some() && !data.dimension_types.contains_key(id) =>
-        {
-            Err(GeneratorError::Missing("dimension type", id.clone()))
-        }
+        Value::String(id) if added_namespace(id).is_some() => match data.dimension_types.get(id) {
+            None => Err(GeneratorError::Missing("dimension type", id.clone())),
+            Some(json) if !overrides::LevelHeight::accepts(json) => {
+                Err(GeneratorError::BuildRange(id.clone()))
+            }
+            Some(_) => Ok(()),
+        },
         _ => Ok(()),
     }
 }
@@ -8694,7 +8706,8 @@ mod missing_resource_tests {
     #[test]
     fn a_missing_mod_resource_names_its_namespace() {
         let added = GeneratorError::Missing("noise settings", "litho:gameplay".into());
-        assert!(added.is_missing_added_resource());
+        assert!(added.is_added_resource());
+        assert!(GeneratorError::BuildRange("litho:tall".into()).is_added_resource());
         assert_eq!(
             added.to_string(),
             "invalid generator resources: missing noise settings litho:gameplay: the mod or data \
@@ -8702,7 +8715,7 @@ mod missing_resource_tests {
              horizon-mod-content-warnings.txt)"
         );
         let vanilla = GeneratorError::Missing("noise settings", "minecraft:overworld".into());
-        assert!(!vanilla.is_missing_added_resource());
+        assert!(!vanilla.is_added_resource());
         assert_eq!(
             vanilla.to_string(),
             "invalid generator resources: missing noise settings minecraft:overworld"
