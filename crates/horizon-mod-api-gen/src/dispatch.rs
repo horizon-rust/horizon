@@ -565,15 +565,18 @@ pub(super) fn emit<'a>(
             (false, false) => ("", ""),
         };
         let wire_form = if generics.is_empty() {
-            match &hook.wire {
-                Some(wire) => {
-                    let event = crate::event_type(wire);
-                    format!("#[derive(horizon_mod_api_macros::Wire)]\n#[wire(name = {event:?})]")
-                }
-                None => "#[derive(horizon_mod_api_macros::Wire)]".to_owned(),
-            }
+            "#[derive(horizon_mod_api_macros::Wire)]"
         } else {
-            "// no wire: borrowed event crosses as call arguments.".to_owned()
+            "// no wire: borrowed event crosses as call arguments."
+        };
+        // An owned event keeps the layout a published SDK had under its other name.
+        let under_wire_name = |declaration: String| match &hook.wire {
+            Some(wire) => {
+                let name = crate::event_type(wire);
+                let named = format!("::Wire)]\n#[wire(name = {name:?})]\n");
+                declaration.replacen("::Wire)]\n", &named, 1)
+            }
+            None => declaration,
         };
         if is_render {
             render_dispatch.push_str(&format!(
@@ -869,9 +872,9 @@ pub(super) fn emit<'a>(
         let trait_name = scoped
             .as_ref()
             .map_or(trait_name, |(part_trait, _)| part_trait);
-        dispatch.push_str(&format!(
+        dispatch.push_str(&under_wire_name(format!(
             "/// What [`{trait_name}::{name}`] is told. Each field is that hook's argument of the same name, described in the hook's doc.\n#[allow(missing_docs)]\n{wire_form}\npub struct {event_type}{generics} {{\n{fields}}}\n"
-        ));
+        )));
         let build = format!(
             "{stack_snapshots}{}let {}{event} = {event_type} {{ {} }};",
             if answered && contract == Contract::Collect {
