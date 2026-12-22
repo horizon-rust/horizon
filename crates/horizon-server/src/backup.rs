@@ -7,9 +7,13 @@ use horizon_platform::world::{session_lock::SessionLock, world_storage};
 use horizon_server_launch::config::Config;
 use std::{
     fs::File,
-    io::{BufWriter, Cursor, Seek, Write},
+    io::{BufWriter, Cursor, Read, Seek, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, mpsc},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::SystemTime,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -100,12 +104,14 @@ fn list_files(dir: &Path, prefix: &str, files: &mut Vec<(PathBuf, String)>) -> R
     Ok(())
 }
 
-/// A file up to this size is compressed in memory by a worker; a larger one is streamed in turn.
-const IN_MEMORY: u64 = 64 << 20;
+/// The most bytes of files held in memory at once to be compressed, whatever the core count: this runs in
+/// the process that has to start the game again. A file that doesn't fit in what is left is streamed in turn.
+const IN_FLIGHT: u64 = 256 << 20;
 
-/// Streams one file into the zip.
+/// Adds `bytes`, the file at `path`, to the zip as `inner`.
 fn add_file<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
+    mut bytes: impl Read,
     path: &Path,
     inner: &str,
 ) -> Result<(), String> {
@@ -113,43 +119,79 @@ fn add_file<W: Write + Seek>(
         .compression_method(CompressionMethod::Deflated)
         .large_file(true);
     zip.start_file(inner, options).map_err(|e| e.to_string())?;
-    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    std::io::copy(&mut file, zip).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::io::copy(&mut bytes, zip).map_err(|e| format!("{}: {e}", path.display()))?;
     Ok(())
 }
 
-/// Adds `files` to the zip in their order, compressing up to `threads` of them at once: each into a zip of
-/// its own in memory, whose compressed bytes are then copied over as they are.
+/// [`add_file`] straight from the disk, holding only a buffer of it.
+fn stream_file<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    path: &Path,
+    inner: &str,
+) -> Result<(), String> {
+    let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    add_file(zip, file, path, inner)
+}
+
+/// A zip of its own holding the file, compressed in memory, and what it took of `left` until the writer is
+/// done with it. `None`: the file doesn't fit in what is left, or grew while it was read.
+fn pack(path: &Path, inner: &str, left: &AtomicU64) -> Result<Option<(Vec<u8>, u64)>, String> {
+    let failed = |e: std::io::Error| format!("{}: {e}", path.display());
+    let file = File::open(path).map_err(failed)?;
+    let size = file.metadata().map_err(failed)?.len();
+    let take = |left: u64| left.checked_sub(size);
+    if left
+        .try_update(Ordering::AcqRel, Ordering::Acquire, take)
+        .is_err()
+    {
+        return Ok(None);
+    }
+    let packed = (|| {
+        let mut bytes = Vec::with_capacity(size as usize + 1);
+        file.take(size + 1)
+            .read_to_end(&mut bytes)
+            .map_err(failed)?;
+        if bytes.len() as u64 > size {
+            return Ok(None);
+        }
+        let mut one = ZipWriter::new(Cursor::new(Vec::new()));
+        add_file(&mut one, bytes.as_slice(), path, inner)?;
+        let one = one.finish().map_err(|e| e.to_string())?;
+        Ok(Some((one.into_inner(), size)))
+    })();
+    if !matches!(packed, Ok(Some(_))) {
+        left.fetch_add(size, Ordering::AcqRel);
+    }
+    packed
+}
+
+/// Adds `files` to the zip in their order, compressing up to `threads` of them at once, each into a zip of
+/// its own in memory whose compressed bytes are then copied over as they are. At most `budget` bytes of
+/// files are held at once.
 fn add_files(
     zip: &mut ZipWriter<BufWriter<File>>,
     files: &[(PathBuf, String)],
     threads: usize,
+    budget: u64,
 ) -> Result<(), String> {
-    if threads < 2 {
-        return files
+    let in_turn = |zip: &mut ZipWriter<BufWriter<File>>| {
+        files
             .iter()
-            .try_for_each(|(path, inner)| add_file(zip, path, inner));
-    }
-    // `None`: too large to hold, the writer streams it.
-    type Packed = Result<Option<Vec<u8>>, String>;
-    let pack = |path: &Path, inner: &str| -> Packed {
-        let size = std::fs::metadata(path)
-            .map_err(|e| format!("{}: {e}", path.display()))?
-            .len();
-        if size > IN_MEMORY {
-            return Ok(None);
-        }
-        let mut one = ZipWriter::new(Cursor::new(Vec::new()));
-        add_file(&mut one, path, inner)?;
-        Ok(Some(one.finish().map_err(|e| e.to_string())?.into_inner()))
+            .try_for_each(|(path, inner)| stream_file(zip, path, inner))
     };
+    if threads < 2 {
+        return in_turn(zip);
+    }
+    type Packed = Result<Option<(Vec<u8>, u64)>, String>;
+    let left = AtomicU64::new(budget);
     std::thread::scope(|scope| {
-        // The files' results in their order, a few ahead of the writer: what bounds the memory held.
+        // The files' results in their order, a few ahead of the writer.
         let (order, ordered) = mpsc::sync_channel::<mpsc::Receiver<Packed>>(threads);
         let next = Arc::new(Mutex::new((files.iter(), order)));
+        let mut workers = 0;
         for _ in 0..threads {
-            let next = next.clone();
-            scope.spawn(move || {
+            let (next, left) = (next.clone(), &left);
+            let worker = move || {
                 loop {
                     let (file, done) = {
                         let mut next = next.lock().unwrap();
@@ -161,21 +203,33 @@ fn add_files(
                         }
                         (file, done)
                     };
-                    let _ = done.send(pack(&file.0, &file.1));
+                    let _ = done.send(pack(&file.0, &file.1, left));
                 }
-            });
+            };
+            // A thread the system refuses is no reason to fail a backup: fewer workers make it.
+            match std::thread::Builder::new().spawn_scoped(scope, worker) {
+                Ok(_) => workers += 1,
+                Err(e) => {
+                    eprintln!("horizon-server: backup compresses on {workers} threads: {e}");
+                    break;
+                }
+            }
         }
         drop(next);
+        if workers == 0 {
+            return in_turn(zip);
+        }
         let mut files = files.iter();
         for result in ordered {
             let (path, inner) = files.next().ok_or("more results than files")?;
             match result.recv().map_err(|e| e.to_string())?? {
-                Some(bytes) => {
+                Some((bytes, size)) => {
                     let mut one = ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
                     let entry = one.by_index_raw(0).map_err(|e| e.to_string())?;
                     zip.raw_copy_file(entry).map_err(|e| e.to_string())?;
+                    left.fetch_add(size, Ordering::AcqRel);
                 }
-                None => add_file(zip, path, inner)?,
+                None => stream_file(zip, path, inner)?,
             }
         }
         if files.next().is_some() {
@@ -271,7 +325,7 @@ fn create_archive(
         if include_world {
             let mut files = Vec::new();
             list_files(&world, &config.world.name, &mut files)?;
-            add_files(&mut zip, &files, threads)?;
+            add_files(&mut zip, &files, threads, IN_FLIGHT)?;
         }
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for name in FILES {

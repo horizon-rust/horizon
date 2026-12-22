@@ -32,23 +32,29 @@ fn files_compressed_at_once_are_the_worlds_files_in_order() {
         std::fs::write(world.join(&name), &bytes).unwrap();
         expected.push((format!("world/{name}"), bytes));
     }
-    let path = dir.join("out.zip");
-    let mut zip = ZipWriter::new(BufWriter::new(File::create(&path).unwrap()));
     let mut files = Vec::new();
     list_files(&world, "world", &mut files).unwrap();
-    add_files(&mut zip, &files, 4).unwrap();
-    zip.finish().unwrap().into_inner().unwrap();
+    // Room for every file at once, and a budget the larger files don't fit in.
+    for budget in [IN_FLIGHT, 500_000] {
+        let path = dir.join("out.zip");
+        let mut zip = ZipWriter::new(BufWriter::new(File::create(&path).unwrap()));
+        add_files(&mut zip, &files, 4, budget).unwrap();
+        zip.finish().unwrap().into_inner().unwrap();
 
-    let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
-    let held: Vec<_> = (0..zip.len())
-        .map(|i| {
-            let mut entry = zip.by_index(i).unwrap();
-            let mut bytes = Vec::new();
-            std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
-            (entry.name().unwrap().into_owned(), bytes)
-        })
-        .collect();
-    assert!(held == expected, "names or bytes differ");
+        let mut zip = ZipArchive::new(File::open(&path).unwrap()).unwrap();
+        let held: Vec<_> = (0..zip.len())
+            .map(|i| {
+                let mut entry = zip.by_index(i).unwrap();
+                let mut bytes = Vec::new();
+                std::io::Read::read_to_end(&mut entry, &mut bytes).unwrap();
+                (entry.name().unwrap().into_owned(), bytes)
+            })
+            .collect();
+        assert!(
+            held == expected,
+            "names or bytes differ with {budget} in flight"
+        );
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 
