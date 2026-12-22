@@ -91,6 +91,8 @@ def measure(control, side, limit, stream, report):
         record(point, previous)
         previous = point
     control(f"setblock 0 200 {(side + 1) // 2} redstone_block", timeout=5)
+    # Avoid a tiny, noisy interval between the final baseline and the ignition reply.
+    time.sleep(max(0, 0.2 - (time.monotonic() - origin)))
     chain_start = quiet_start = None
     primed = False
     while True:
