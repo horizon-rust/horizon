@@ -5067,7 +5067,7 @@ impl PackPost {
                 let shared_label = self.shared_shadow_terrain_label.take();
                 let label = shared_label.as_deref().unwrap_or(solid.name.as_str());
                 {
-                    let mut rp = self.begin_labelled(encoder, &solid, label, false);
+                    let mut rp = self.begin_labelled(encoder, &solid, label, false, None);
                     #[cfg(test)]
                     self.recorded_shadow_terrain_passes.push(label.to_owned());
                     self.encode_terrain_pass(
