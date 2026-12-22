@@ -773,7 +773,12 @@ impl Mods {
         let metadata = p.support();
         if p.kind == PackKind::Mod && p.source == SourceId::Horizon && metadata.installable() {
             return match self.about(p) {
-                Some(about) if about.offer.is_some() => Support::Works,
+                Some(about) if about.offer.is_some() => match about.verdict {
+                    horizon::fit::Verdict::Untested => Support::Partial(
+                        tr("The next build tries it, and switches it off if that fails.").into(),
+                    ),
+                    _ => Support::Works,
+                },
                 Some(about) if about.verdict == horizon::fit::Verdict::Incompatible => {
                     Support::No(trf("{mod} doesn't fit this game.", &[("mod", &p.title)]))
                 }
