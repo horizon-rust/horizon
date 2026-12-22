@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Compile published native mods against this checkout's mod API, and name each one the change broke.
 
-    published_mods.py [--base REVISION] [--work DIR]
+    published_mods.py [--base REVISION] [--work DIR] [--download-only]
 
 The mods are those of `published-mods.toml`. Their sources go into one Cargo workspace whose `horizon-*` dependencies are
 this checkout's crates, and `cargo check` compiles them all. Those that don't compile are compiled again with REVISION's
@@ -159,6 +159,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--base", default="HEAD^1")
     parser.add_argument("--work", type=Path, default=ROOT / "target" / "published-mods")
+    parser.add_argument("--download-only", action="store_true", help="fill the package folder and compile nothing")
     args = parser.parse_args()
     listed = tomllib.loads((ROOT / "tools/ci/published-mods.toml").read_text())["mod"]
     work = args.work.resolve()
@@ -170,6 +171,12 @@ def main() -> int:
     missing = sorted(mod for mod, package in found.items() if package is None)
     if len(missing) * 2 > len(found):
         raise SystemExit(f"Most mods could not be downloaded: {', '.join(missing)}")
+    if args.download_only:
+        # Only what the list pins stays, so the cache holds nothing else.
+        for path in packages.iterdir():
+            if path.stem not in {mod["sha256"] for mod in listed}:
+                path.unlink()
+        return 0
     for mod, package in found.items():
         if package:
             unpack(package, sources / mod)

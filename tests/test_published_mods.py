@@ -51,7 +51,7 @@ class PublishedModsTests(unittest.TestCase):
         path.rename(self.packages / f"{digest}.hmod")
         self.mods.append({"id": mod, "url": "https://example.invalid/mod", "sha256": digest})
 
-    def run_main(self, check):
+    def run_main(self, check, *arguments):
         """Runs the script over the published mods, with `check` in Cargo's place."""
         root = self.work / "root"
         (root / "tools/ci").mkdir(parents=True, exist_ok=True)
@@ -64,10 +64,11 @@ class PublishedModsTests(unittest.TestCase):
         summary = self.work / "summary.md"
         with patched_environment({"GITHUB_STEP_SUMMARY": str(summary)}), \
                 mock.patch.object(published_mods, "ROOT", root), mock.patch.object(published_mods, "check", check), \
-                mock.patch("sys.argv", ["published_mods.py", "--base", "HEAD", "--work", str(self.work / "work")]), \
+                mock.patch("sys.argv", ["published_mods.py", "--base", "HEAD", "--work", str(self.work / "work"), *arguments]), \
                 contextlib.redirect_stdout(io.StringIO()) as out:
             code = published_mods.main()
-        self.assertIn(out.getvalue(), summary.read_text())
+        if out.getvalue():
+            self.assertIn(out.getvalue(), summary.read_text())
         return code, out.getvalue()
 
     @staticmethod
@@ -138,6 +139,17 @@ class PublishedModsTests(unittest.TestCase):
         with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(b"other")), \
                 self.assertRaisesRegex(SystemExit, "not the file"):
             published_mods.download(mod, self.packages)
+
+    def test_the_download_step_replaces_a_changed_cached_package_and_compiles_nothing(self):
+        self.publish("fine")
+        package = self.packages / f"{self.mods[0]['sha256']}.hmod"
+        published = package.read_bytes()
+        package.write_bytes(b"written by someone else")
+        (self.packages / "unlisted.hmod").write_bytes(b"")
+        with mock.patch("urllib.request.urlopen", return_value=io.BytesIO(published)):
+            code, _ = self.run_main(lambda *_: self.fail("compiled"), "--download-only")
+        self.assertEqual(code, 0)
+        self.assertEqual([path.read_bytes() for path in self.packages.iterdir()], [published])
 
 
 if __name__ == "__main__":
