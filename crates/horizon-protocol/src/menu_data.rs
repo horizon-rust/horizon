@@ -1,13 +1,16 @@
-//! A mod menu's data slot values that do not fit in `ClientboundContainerSetDataPacket`.
+//! A mod menu's data slot values whole, where `ClientboundContainerSetDataPacket`s fall short.
 //!
 //! That packet's value is a short, which is what a vanilla client can store,
 //! but a native mod's data slots are `i32`. A value outside `i16` changes
-//! there (`100000` arrives as `-31072`). When a broadcast has a value outside
-//! the short, or one that was, a Horizon server sends a Horizon client this
-//! payload with every slot the broadcast changed, whole, and then the shorts
-//! as always. The client keeps a value its short then matches, so it never
-//! holds a short in between. A vanilla client gets the shorts alone. The
-//! counterpart of `horizon:anvil_cost` for the anvil's cost. Clientbound only.
+//! there (`100000` arrives as `-31072`), and a value kept in two slots arrives
+//! one half at a time. When a broadcast changed more than one slot, or one
+//! whose value is outside the short, or was, a Horizon server sends a Horizon
+//! client this payload with every slot the broadcast changed, whole, and then
+//! the shorts as always. The client sets the payload's slots together and
+//! keeps a value its short then matches, so it never holds a short, or half
+//! of a change, in between. One change inside the short goes as its short
+//! alone, and a vanilla client gets the shorts alone. The counterpart of
+//! `horizon:anvil_cost` for the anvil's cost. Clientbound only.
 //!
 //! A payload is the window id, then how many slots follow, then each slot's
 //! id and value.
@@ -21,6 +24,13 @@ pub const CHANNEL: &str = "horizon:menu_data";
 /// Data slots a menu has at most: a mod menu type declares 0 to 256, and a
 /// client keeps ids under this.
 pub const MAX_SLOTS: usize = 256;
+/// The longest a VarInt is on the wire.
+const MAX_VARINT_BYTES: usize = 5;
+/// The largest payload [`decode`] takes: the window id, the slot count and
+/// [`MAX_SLOTS`] slots, every VarInt at its longest. A larger one is refused
+/// before it is copied.
+pub const MAX_BYTES: usize =
+    2 * MAX_VARINT_BYTES + MAX_SLOTS * (MAX_VARINT_BYTES + size_of::<i32>());
 
 /// The values of window `window`'s data slots a broadcast changed.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -32,7 +42,7 @@ pub struct Values {
 }
 
 /// The value `ContainerSetData` sends for `value`, and whether `value` is
-/// outside it, so that this payload goes first.
+/// outside it, so that this payload goes first even for one slot.
 pub fn short(value: i32) -> (i16, bool) {
     match i16::try_from(value) {
         Ok(short) => (short, false),

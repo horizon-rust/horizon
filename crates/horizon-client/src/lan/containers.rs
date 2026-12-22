@@ -1537,7 +1537,11 @@ impl Hub {
                 }
                 _ => return,
             };
-            m.sent_data.resize(data.len(), None);
+            // Only grown: a client keeps the value of a slot that went away, so
+            // one that comes back is compared with what it still holds.
+            if m.sent_data.len() < data.len() {
+                m.sent_data.resize(data.len(), None);
+            }
             let window = m.window;
             let outside = |value: i32| horizon_protocol::menu_data::short(value).1;
             // Each changed slot, and whether its value or the one sent before is outside the short.
@@ -1551,11 +1555,15 @@ impl Hub {
                 m.sent_data[k] = Some(value);
             }
             // ContainerSetData's value is a short, but a mod's data slots are
-            // i32. When a value is outside the short, or was, a Horizon client
-            // is sent this broadcast's changed slots whole on `horizon:menu_data`
-            // first, so it never shows a short in between; the shorts follow,
-            // and it keeps a value that already has its short.
-            if horizon && mod_data && changed.iter().any(|&(_, _, wide)| wide) {
+            // i32. When more than one changed, or one's value is outside the
+            // short, or was, a Horizon client is sent this broadcast's changed
+            // slots whole on `horizon:menu_data` first, so it never shows a
+            // short, or half of a value in two slots, in between; the shorts
+            // follow, and it keeps a value that already has its short.
+            if horizon
+                && mod_data
+                && (changed.len() > 1 || changed.iter().any(|&(_, _, wide)| wide))
+            {
                 let values = horizon_protocol::menu_data::Values {
                     window,
                     slots: changed

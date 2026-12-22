@@ -77,7 +77,7 @@ impl Game<'_> {
             C::CustomPayload(p) if p.channel == horizon_protocol::anvil_cost::CHANNEL => {
                 self.remote_anvil_wide_cost(&p.data);
             }
-            // A mod menu's data slots whole, before their shorts, when one is outside a short.
+            // A mod menu's changed data slots whole, before their shorts.
             C::CustomPayload(p) if p.channel == horizon_protocol::menu_data::CHANNEL => {
                 self.receive_menu_data(&p.data);
             }

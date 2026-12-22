@@ -123,6 +123,17 @@ impl<const CLIENTBOUND: bool, const PLAY: bool> PayloadCodec<CLIENTBOUND, PLAY> 
         if !registered && size > limit {
             return Err(Error::payload_too_large(channel, size, limit));
         }
+        if PLAY
+            && CLIENTBOUND
+            && channel == crate::menu_data::CHANNEL
+            && size > crate::menu_data::MAX_BYTES
+        {
+            return Err(Error::payload_too_large(
+                channel,
+                size,
+                crate::menu_data::MAX_BYTES,
+            ));
+        }
         Ok(())
     }
 
@@ -313,6 +324,42 @@ mod tests {
             body.data.push(0);
             let error = decode(&body.data).unwrap_err();
             assert_eq!(error.payload_limit().unwrap().id, channel);
+        }
+    }
+
+    #[test]
+    fn menu_data_is_bounded_by_its_largest_payload() {
+        // 5 window bytes, 5 count bytes, 256 slots of a 5-byte id and an i32.
+        const LARGEST: usize = 2_314;
+        let mut data = vec![0x80, 0x80, 0x80, 0x80, 0x00];
+        data.extend([0x80, 0x82, 0x80, 0x80, 0x00]);
+        for _ in 0..256 {
+            data.extend([0xFF, 0x81, 0x80, 0x80, 0x00]);
+            data.extend([0x80, 0x00, 0x00, 0x00]);
+        }
+        assert_eq!(data.len(), LARGEST);
+        let values = crate::menu_data::decode(&data).unwrap();
+        assert_eq!(values.slots, vec![(255, i32::MIN); 256]);
+
+        let mut payload = CustomPayload {
+            channel: "horizon:menu_data".into(),
+            data,
+        };
+        let read = |payload: &CustomPayload| {
+            let mut body = Writer::new();
+            body.string(&payload.channel);
+            body.bytes(&payload.data);
+            play::Clientbound::decode(ids::play::clientbound::CUSTOM_PAYLOAD, &body.data)
+        };
+        let write = |payload: &CustomPayload| {
+            play::Clientbound::CustomPayload(payload.clone()).try_encode()
+        };
+        assert!(read(&payload).is_ok());
+        assert!(write(&payload).is_ok());
+        payload.data.push(0);
+        for error in [read(&payload).unwrap_err(), write(&payload).unwrap_err()] {
+            let refused = error.payload_limit().unwrap();
+            assert_eq!((refused.size, refused.limit), (LARGEST + 1, LARGEST));
         }
     }
 

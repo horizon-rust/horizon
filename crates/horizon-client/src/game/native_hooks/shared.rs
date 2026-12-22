@@ -4063,8 +4063,8 @@ impl Game<'_> {
             .is_some_and(|s| s.set_short(window, id, value))
     }
     /// `horizon:menu_data`, before its menu's `ContainerSetData` shorts: the
-    /// open mod screen's changed data slots whole, sent when one of them is
-    /// outside a short.
+    /// open mod screen's changed data slots whole, all set here at once, sent
+    /// when more than one changed or one is, or was, outside a short.
     pub(super) fn receive_menu_data(&mut self, data: &[u8]) {
         let Ok(values) = horizon_protocol::menu_data::decode(data) else {
             log::debug!("Horizon: a bad menu data payload");

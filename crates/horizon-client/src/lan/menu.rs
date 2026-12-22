@@ -71,8 +71,9 @@ pub struct Menu {
     /// An unfinished drag: (mode, slots).
     pub drag: Option<(u8, Vec<usize>)>,
     /// The data slots the client was last sent (ContainerSetData, and
-    /// `horizon:menu_data` for a mod's value outside the short), a furnace's
-    /// progress; None until sent, so any first value goes out.
+    /// `horizon:menu_data` for a mod's whole values), a furnace's progress;
+    /// None until sent, so any first value goes out. Never shortened while
+    /// the menu is open: the client keeps what it was sent.
     pub sent_data: Vec<Option<i32>>,
     /// Container slots the menu does not have: a mod's screen hides them, so
     /// no click or quick move reaches them (`Slot` positions are the screen's).
