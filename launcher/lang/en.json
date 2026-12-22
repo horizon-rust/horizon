@@ -470,6 +470,7 @@
   "Nothing was changed: {instance} stays on {on}. You can try again, or go on without what failed.": "Nothing was changed: {instance} stays on {on}. You can try again, or go on without what failed.",
   "Try again, or go on without what failed: horizon-launcher instance version \"{instance}\" latest --without-failed": "Try again, or go on without what failed: horizon-launcher instance version \"{instance}\" latest --without-failed",
   "Mods that are left out stay installed. They come back once they have a version that fits.": "Mods that are left out stay installed. They come back once they have a version that fits.",
+  "Not enough disk space in {folder}: {size} MB more is needed. Free some space and try again.": "Not enough disk space in {folder}: {size} MB more is needed. Free some space and try again.",
   "Selected build": "Selected build",
   "Some of your mods need another version for {build}. Each has one that fits.": "Some of your mods need another version for {build}. Each has one that fits.",
   "Staying on {build}.": "Staying on {build}.",
