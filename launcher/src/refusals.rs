@@ -105,14 +105,41 @@ pub fn crash_text<'a>(
     if !error.starts_with("Exited with") {
         return error.into();
     }
-    let last: Vec<&str> = last.take(CAUSE_LINES).collect();
-    match cause(&last, code) {
+    let last: Vec<&str> = last.collect();
+    let near = &last[..last.len().min(CAUSE_LINES)];
+    match gpu_cause(&last).or_else(|| cause(near, code)) {
         Some(cause) => format!("{error}: {cause}"),
         None => trf(
             "The game closed unexpectedly: {error}. Its log may say more.",
             &[("error", error.trim_end_matches('.'))],
         ),
     }
+}
+
+/// Where `line` says a panic that ends the game was: on one of the threads whose panics do
+/// (`crash::install` in horizon-client-render), or in the game's own crash line. The game goes on
+/// from one on any other thread, and from those it quotes (`shader pack …: turned off: panicked at`).
+fn panicked_at(line: &str) -> Option<&str> {
+    let start = line.find("panicked at ")?;
+    let ends_game = match line.strip_prefix("thread '") {
+        Some(thread) => ["main'", "Server thread'", "horizon-worker-"]
+            .iter()
+            .any(|name| thread.starts_with(name)),
+        None => line[..start].ends_with("Horizon crashed: "),
+    };
+    ends_game.then(|| &line[start..])
+}
+
+/// The line that says the graphics device was lost for good or the GPU ran out of memory, `last`
+/// the newest first. Only the errors the game ends with count, so they do however long the stack
+/// after them is; a device it recovered or a texture it went without are other lines.
+fn gpu_cause(last: &[&str]) -> Option<String> {
+    let found = last.iter().enumerate().find(|(at, line)| {
+        line.contains("Horizon: the graphics device was lost ")
+            || (**line == "wgpu error: Out of Memory"
+                && (last.get(at + 1)).is_some_and(|before| panicked_at(before).is_some()))
+    });
+    found.map(|(_, line)| (*line).into())
 }
 
 /// The reason among a run's last lines, `last` the newest first.
@@ -133,8 +160,7 @@ fn cause(last: &[&str], code: Option<i32>) -> Option<String> {
     ];
     last.iter().enumerate().find_map(|(at, line)| {
         // The panic's message is on the line after its place.
-        if let Some(start) = line.find("panicked at ") {
-            let place = &line[start..];
+        if let Some(place) = panicked_at(line) {
             return Some(match at.checked_sub(1).map(|next| last[next]) {
                 Some(message) if place.ends_with(':') => format!("{place} {message}"),
                 _ => place.into(),
@@ -450,8 +476,15 @@ mod tests {
             ),
             "Exited with exit code: 101: panicked at src/game.rs:10:5: no chunk here"
         );
-        // One the game went on from is not.
-        let mut survived = vec!["thread 'Worker' panicked at src/map.rs:1:1:", "lost"];
+        // One the game went on from is not: on a thread of its own, or far back.
+        let background = [
+            "thread 'map-reader' (9) panicked at src/map.rs:1:1:",
+            "lost",
+            notice,
+        ];
+        assert!(text("Exited with signal: 9 (SIGKILL)", None, &background)
+            .contains("closed unexpectedly"));
+        let mut survived = vec!["thread 'main' (7) panicked at src/map.rs:1:1:", "lost"];
         survived.extend([notice; CAUSE_LINES]);
         assert!(text(native, None, &survived).contains("closed unexpectedly"));
         // The launcher's own error stands alone.
@@ -470,6 +503,42 @@ mod tests {
             Some(1),
             &[stale]
         )));
+    }
+
+    #[test]
+    fn the_crash_card_names_a_lost_graphics_device_and_a_full_gpu() {
+        let text = |lines: &[&str]| {
+            crash_text(
+                "Exited with exit code: 1",
+                false,
+                Some(1),
+                lines.iter().copied(),
+            )
+        };
+        // #23086: lost, recovered, lost again.
+        let warned = "Horizon renderer: the graphics device was lost (Unknown: Device is lost)";
+        let ended = "Horizon: the graphics device was lost again after recovery";
+        assert_eq!(
+            text(&[
+                warned,
+                "Horizon: rebuilding the renderer after graphics device loss",
+                warned,
+                ended
+            ]),
+            format!("Exited with exit code: 1: {ended}")
+        );
+        // #2208: the stack below the error is longer than the lines looked at for other causes.
+        let full = "wgpu error: Out of Memory";
+        let mut lines = vec![
+            "[Render thread/ERROR]: Horizon crashed: panicked at wgpu-30.0.1/src/backend/wgpu_core.rs:1637:26:",
+            full,
+        ];
+        lines.extend(["at wgpu::backend::wgpu_core::default_error_handler"; 2 * CAUSE_LINES]);
+        assert_eq!(text(&lines), format!("Exited with exit code: 1: {full}"));
+        // A device the game recovered, and a pack it turned off (#20466), didn't end it.
+        let pack = "shader pack Glow: turned off: panicked at wgpu-30.0.1/src/backend/wgpu_core.rs:1637:26:";
+        let survived = text(&[warned, pack, full, "Horizon: saved the world"]);
+        assert!(survived.contains("closed unexpectedly"), "{survived}");
     }
 
     #[test]
