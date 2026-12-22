@@ -262,6 +262,26 @@ fn a_client_that_stops_answering_earns_nothing_back() {
     assert_eq!(client.credit(), credit);
 }
 
+/// Forty client ticks heard at once push the one before them out of the record: with no newer
+/// ping answered they still earn nothing.
+#[test]
+fn a_burst_of_ticks_with_no_newer_answer_earns_nothing() {
+    let Some(f) = fixture() else {
+        return;
+    };
+    let mut client = Flier::new(f);
+    client.exhaust();
+    client.late(30, false, false);
+    let (answered, credit) = (client.tick - 30, client.credit());
+    for _ in 1..40 {
+        client.record.pong(answered, answered);
+        client.record.moved(Some([client.x, 40.0, 3.5]), None, 0);
+        client.record.tick_end(0, false);
+    }
+    client.step(Some(answered), false, false);
+    assert_eq!(client.credit(), credit);
+}
+
 /// Ten minutes of answers 99 pings late, flying through changes all the time, or for two
 /// seconds after one of every five: what is excused stays within the credit and what agreeing
 /// ticks earn.

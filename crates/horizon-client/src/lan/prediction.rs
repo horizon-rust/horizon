@@ -121,10 +121,10 @@ pub(crate) const LAG_PINGS: u64 = 20;
 /// off it that the backlog's excuse covers after it (until the moves agree); the most the credit
 /// holds is 200 such ticks.
 pub(crate) const LAG_COST: u32 = 68;
-/// What a tick earns back that agrees with the replay and answered a newer ping than the tick
-/// before it, however far behind (short of [`record::UNANSWERED`]): one excused tick for about
-/// five. So a slow connection always recovers, and a client that delays its answers on purpose
-/// has at most about a sixth of its time excused. One that stops answering earns nothing.
+/// What a tick earns back that agrees with the replay and answered a newer ping than the last
+/// tick that earned, however far behind (short of [`record::UNANSWERED`]): one excused tick for
+/// about five. So a slow connection always recovers, and a client that delays its answers on
+/// purpose has at most about a sixth of its time excused. One that stops answering earns nothing.
 const LAG_EARN: u32 = LAG_COST / 5;
 const LAG_CREDIT: u32 = 200 * LAG_COST;
 
@@ -443,6 +443,8 @@ pub struct Replay {
     pub(crate) lag_credit: u32,
     /// The excuse in force (`drift`) is a backlog's: the ticks it covers are paid from the credit.
     pub(crate) lag_drift: bool,
+    /// The ping answered by the last tick that earned credit back: only a newer one earns again.
+    paid: Option<u64>,
     /// The last ticks played, oldest first, at most [`KEPT`].
     pub ticks: VecDeque<Played>,
 }
@@ -506,6 +508,7 @@ impl Replay {
             air_hover_ticks: 0,
             lag_credit: LAG_CREDIT,
             lag_drift: false,
+            paid: None,
             launch: None,
             held: None,
             seen_use: None,
@@ -685,11 +688,6 @@ impl Replay {
         let mut counted = false;
         let mut changes = record.changes_since(self.applied)?.peekable();
         let new = usize::try_from(ended.saturating_sub(self.played)).ok()?;
-        // What the tick before these had seen, while the record still has it.
-        let mut before_seen = self
-            .played
-            .checked_sub(1)
-            .and_then(|last| record.since(last)?.next()?.seen);
         for tick in record.since(self.played)?.take(new) {
             while let Some(&&(sent, change)) = changes.peek()
                 && tick.seen.is_some_and(|seen| sent <= seen)
@@ -834,9 +832,9 @@ impl Replay {
                 .pinged
                 .zip(tick.seen)
                 .filter(|&(pinged, seen)| pinged.saturating_sub(seen) < record::UNANSWERED)
-                .is_some_and(|(_, seen)| before_seen.is_none_or(|before| seen > before));
-            before_seen = tick.seen;
+                .is_some_and(|(_, seen)| self.paid.is_none_or(|paid| seen > paid));
             if answered && offset <= AGREED {
+                self.paid = tick.seen;
                 self.lag_credit = (self.lag_credit + LAG_EARN).min(LAG_CREDIT);
             }
             // Evaluate Blatant independently of `tolerance` (still respecting shared exemptions).
