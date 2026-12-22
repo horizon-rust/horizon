@@ -129,7 +129,8 @@ pub(super) fn ruled_out(
         && compared(&offered).count() == offered.len()
         && exact(&offered, build).is_none()
         && compared(&offered).all(|v| {
-            cached(&Key::new(p, v, &build.commit, Some(&sdk))) == Some(Verdict::Incompatible)
+            let answer = cached(&Key::new(p, v, &build.commit, Some(&sdk)));
+            answer.map(|answer| found(p, v, build, answer)) == Some(Verdict::Incompatible)
         })
 }
 
@@ -418,7 +419,7 @@ impl Browser {
         let sdk = sdk.as_deref();
         match known(p, v, &build.commit, sdk, build.content_api.as_deref()) {
             Verdict::Unchecked if native_release(p, v) => {}
-            known => return Some(known),
+            known => return Some(found(p, v, build, known)),
         }
         let key = Key::new(p, v, &build.commit, Some(sdk?));
         let answer = cached(&key).or_else(|| {
@@ -635,7 +636,8 @@ impl Browser {
                         let api = current
                             .and_then(|b| b.content_api.as_deref())
                             .or_else(|| other.map(|o| o.1.as_str()));
-                        known(p, v, id, sdk, api)
+                        let known = known(p, v, id, sdk, api);
+                        current.map_or(known, |build| found(p, v, build, known))
                     };
                     if current.is_some() {
                         verdict = result;
@@ -696,9 +698,8 @@ pub fn install(
         let build = LocalFit::cached_instance(current).ok_or_else(changed)?;
         let sdk = build.sdk_id();
         let sdk = sdk.as_deref();
-        if Key::new(p, v, &build.commit, sdk) != offer.0
-            || !known(p, v, &build.commit, sdk, build.content_api.as_deref()).installs()
-        {
+        let known = known(p, v, &build.commit, sdk, build.content_api.as_deref());
+        if Key::new(p, v, &build.commit, sdk) != offer.0 || !found(p, v, &build, known).installs() {
             return Err(changed());
         }
         Ok(())

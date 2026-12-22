@@ -120,7 +120,7 @@ fn uses_table_changes_and_removal_invalidate_the_installed_build() {
         (version, digest, verdict)
     };
     let excluded = snapshot("fit-build-key-excluded");
-    assert!(matches!(excluded.2, Verdict::DoesNotFit { .. }));
+    assert!(matches!(&excluded.2, Verdict::Untested { misfits, .. } if !misfits.is_empty()));
     assert_eq!(snapshot("fit-build-key-unchanged"), excluded);
 
     // Same manifest, sources and table length; only a compatibility fingerprint changes.
@@ -129,17 +129,17 @@ fn uses_table_changes_and_removal_invalidate_the_installed_build() {
         .replace("\"h1\"", "\"h2\"");
     std::fs::write(dir.join(uses::USES_FILE), changed).unwrap();
     let included = snapshot("fit-build-key-included");
-    assert!(included.2.usable());
+    assert!(matches!(included.2, Verdict::Fits { .. }));
     assert_ne!(
         included.0, excluded.0,
-        "a usable mod must not reuse the installed build's previous left_out decision"
+        "a mod that fits must not reuse a build that left it out"
     );
     assert_eq!(included.1, excluded.1, "compiler inputs did not change");
     assert_eq!(snapshot("fit-build-key-changed-stable"), included);
 
     std::fs::remove_file(dir.join(uses::USES_FILE)).unwrap();
     let absent = snapshot("fit-build-key-absent");
-    assert!(matches!(absent.2, Verdict::NoList { .. }));
+    assert!(matches!(&absent.2, Verdict::Untested { misfits, .. } if misfits.is_empty()));
     assert_ne!(absent.0, included.0, "table presence decides inclusion");
     assert_ne!(absent.0, excluded.0, "a removed table is a different input");
     assert_eq!(absent.1, included.1);
@@ -168,10 +168,10 @@ fn a_changed_or_removed_item_it_uses_is_named() {
         None,
     );
     let target = surface(&[("fn:give", "h1-changed")]);
-    let Verdict::DoesNotFit {
-        made_for, misfits, ..
-    } = judged(&dir, OTHER_BUILD, &target)
-    else {
+    let verdict = judged(&dir, OTHER_BUILD, &target);
+    // It may still compile, so the build tries it.
+    assert!(verdict.usable());
+    let Verdict::Untested { made_for, misfits } = verdict else {
         panic!("a changed item fits");
     };
     assert_eq!(made_for, pin(&dir));
@@ -187,15 +187,14 @@ fn a_changed_or_removed_item_it_uses_is_named() {
 }
 
 #[test]
-fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
+fn without_a_list_for_its_pin_only_a_mods_compile_can_tell() {
     let none = project_dir("fit-no-list", None, None);
     let target = surface(&[("fn:give", "h1")]);
     assert_eq!(
         judged(&none, OTHER_BUILD, &target),
-        Verdict::NoList {
+        Verdict::Untested {
             made_for: pin(&none),
-            why: None,
-            age: Age::Unknown,
+            misfits: Vec::new(),
         }
     );
     // A list made for another build than the mod's pin says nothing about this one.
@@ -206,10 +205,9 @@ fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
     );
     assert_eq!(
         judged(&stale, OTHER_BUILD, &target),
-        Verdict::NoList {
+        Verdict::Untested {
             made_for: pin(&stale),
-            why: None,
-            age: Age::Unknown,
+            misfits: Vec::new(),
         }
     );
     // A list that does not read is no list: never a panic, never "fits".
@@ -220,10 +218,9 @@ fn without_a_list_for_its_pin_a_mod_works_on_its_own_build_only() {
     .unwrap();
     assert_eq!(
         judged(&none, OTHER_BUILD, &target),
-        Verdict::NoList {
+        Verdict::Untested {
             made_for: pin(&none),
-            why: None,
-            age: Age::Unknown,
+            misfits: Vec::new(),
         }
     );
     std::fs::remove_dir_all(none).unwrap();
@@ -503,6 +500,17 @@ fn an_update_says_how_many_mods_fit_and_which_will_be_switched_off() {
         "Move to nightly-2026-11-20 (9a8b7c6)? 3 of your 4 native mods fit it.\nGreeter does \
          not: the hook player_logged_in (changed). It will be switched off until its author makes a version that fits."
     );
+    // One that may not compile there is named, and doesn't count as fitting.
+    let summary = update_summary(build, 4, &off, &["Torches".into()]);
+    assert!(
+        summary
+            .starts_with("Move to nightly-2026-11-20 (9a8b7c6)? 2 of your 4 native mods fit it."),
+        "{summary}"
+    );
+    assert!(
+        summary.lines().any(|line| line.starts_with("Torches")),
+        "{summary}"
+    );
     let exact = Verdict::Exact {
         made_for: OTHER_BUILD.into(),
         age: Age::Unknown,
@@ -611,7 +619,7 @@ fn the_worlds_buttons_and_the_stopped_mod_say_what_is_so() {
         "The build is stopped until you choose under Native mod build; Greeter stays on until then."
     );
     assert!(did_not_build_pending("Greeter").contains("stays on until you choose"));
-    assert!(did_not_build_last("Greeter").contains("didn't build the last time"));
+    assert!(did_not_build_last("Greeter").contains("didn't build on this game the last time"));
 }
 
 #[test]

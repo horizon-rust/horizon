@@ -69,6 +69,17 @@ impl std::fmt::Display for Refusal {
 }
 
 impl Refusal {
+    /// The mod it is about.
+    pub(super) fn mod_id(&self) -> Option<&str> {
+        match self {
+            Self::BuildScript { mod_id }
+            | Self::Features { mod_id }
+            | Self::LibraryFeatures { mod_id, .. }
+            | Self::UnknownFeature { mod_id, .. } => Some(mod_id),
+            Self::Sdk(_) => None,
+        }
+    }
+
     /// What the player reads about it, in the words of a mod that doesn't compile: the code and
     /// its remedy for the mod's author stay in the build log ([`Display`](std::fmt::Display)).
     pub fn plain(&self) -> String {

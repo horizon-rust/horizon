@@ -15,7 +15,7 @@ pub(crate) struct LocalFit {
     /// Where [`prepare`](Self::prepare) may still fetch the SDK's small files from.
     pub(super) online: RefCell<Option<Base>>,
     surface: RefCell<Option<Rc<mod_surface::Surface>>>,
-    game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
+    pub(super) game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
     /// The mods, by id and version, that didn't compile in the native build played.
     pub(crate) not_built: Vec<(String, String)>,
 }
