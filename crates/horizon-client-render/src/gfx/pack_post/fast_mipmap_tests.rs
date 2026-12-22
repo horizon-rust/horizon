@@ -375,6 +375,73 @@ fn compute_stage_keeps_earlier_mipmap_live_without_keeping_own_dead_mipmap() {
     assert!(r.abs_diff(128) <= 2, "expected 0.5 mean (128), got {r}");
 }
 
+/// Forced flips without a write (`flip.<pass>.colortexN = true`) can switch `main` back to an
+/// earlier physical side while `mips_valid` stays set. Pruning must conservatively retain mipmap
+/// generation on that buffer so the earlier side's mip levels remain populated.
+#[test]
+fn forced_flip_without_write_retains_earlier_side_mipmap() {
+    let _gpu = crate::gfx::test_gpu::lock();
+    let Some(gpu) = Fixture::new() else { return };
+    let post = load_pack(
+        &[
+            ("composite.vsh", VERTEX),
+            (
+                "composite.fsh",
+                "#version 330 compatibility\n\
+                 /*\nconst int colortex1Format = RGBA16F;\n*/\n\
+                 /* RENDERTARGETS: 1 */\n\
+                 layout(location = 0) out vec4 o;\n\
+                 void main() { o = vec4(1.0, 0.0, 0.0, 1.0); }\n",
+            ),
+            ("composite1.vsh", VERTEX),
+            (
+                "composite1.fsh",
+                "#version 330 compatibility\n\
+                 /*\nconst bool colortex1MipmapEnabled = true;\n*/\n\
+                 /* RENDERTARGETS: 1 */\n\
+                 uniform sampler2D colortex1;\n\
+                 layout(location = 0) out vec4 o;\n\
+                 void main() {\n\
+                     vec4 _ignore = texelFetch(colortex1, ivec2(gl_FragCoord.xy), 0);\n\
+                     o = vec4(0.0, 0.0, 1.0, 1.0);\n\
+                 }\n",
+            ),
+            ("composite2.vsh", VERTEX),
+            (
+                "composite2.fsh",
+                "#version 330 compatibility\n\
+                 /*\nconst bool colortex1MipmapEnabled = true;\n*/\n\
+                 /* RENDERTARGETS: 2 */\n\
+                 layout(location = 0) out vec4 o;\n\
+                 void main() { o = vec4(0.0, 1.0, 0.0, 1.0); }\n",
+            ),
+            ("final.vsh", VERTEX),
+            (
+                "final.fsh",
+                "#version 330 compatibility\n\
+                 uniform sampler2D colortex1;\n\
+                 void main() {\n\
+                     gl_FragColor = vec4(textureLod(colortex1, vec2(0.5), 1.0).rgb, 1.0);\n\
+                 }\n",
+            ),
+        ],
+        "flip.composite2.colortex1 = true\n",
+    );
+    let mut pack = gpu.build(post);
+    assert_eq!(pack.mipped_mask(), 1 << 1);
+    let pixels = gpu.render(&mut pack, [4, 4]);
+    assert_eq!(
+        pack.recorded_mipmaps(),
+        &[("composite1".to_owned(), 1), ("composite2".to_owned(), 1)],
+        "forced flip must retain composite1's mipmap on side B"
+    );
+    let [r, g, b, _] = pixels[0];
+    assert!(
+        r >= 250 && g <= 2 && b <= 2,
+        "expected side B's red mip (255, 0, 0), got ({r}, {g}, {b})"
+    );
+}
+
 /// Verifies `fs_down_even` (hardware bilinear) and `fs_down` (odd box filter) transition cleanly
 /// on mixed even-then-odd dimensions (12x20 -> 6x10 -> 3x5 -> 1x2 -> 1x1) across RGBA16F,
 /// R11F_G11F_B10F, and RGBA8 targets, preserving the exact bright-texel weight down to 1x1.

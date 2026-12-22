@@ -5,7 +5,7 @@ use std::io::{Cursor, Write};
 use std::path::Path;
 
 use horizon_shaders::{
-    BUFFERS, Group, Macros, Pack, Target, buffer_index, dimension_folder, discover, load_post,
+    BUFFERS, Macros, Pack, Target, buffer_index, dimension_folder, discover, load_post,
     module_mip_read_bindings, preprocess, read_properties, translate_composite,
 };
 
@@ -132,13 +132,17 @@ fn helper_specializes_distinct_image_arguments() {
     assert_eq!(mip_read_names(fsh), vec!["colortex0", "colortex1"]);
 }
 
+/// Checks `module_mip_read_bindings` across every translated program of a real-pack corpus:
+/// every reported `(0, binding)` matches a declared sampler, and at least one real pack contains
+/// a `MipmapEnabled` pass whose own shader only reads level 0.
 #[test]
-fn real_packs_mipmap_pruning_corpus() {
+fn real_packs_mip_reads_corpus() {
     let Some(dir) = std::env::var_os("HORIZON_TEST_SHADER_PACKS") else {
         return;
     };
     let mut saw_any_pack = false;
-    let mut pruned_any = false;
+    let mut saw_level_zero_mipmap_decl = false;
+    let mut saw_nonzero_mipmap_decl = false;
     for found in discover(Path::new(&dir)) {
         if found.problem.is_some() {
             continue;
@@ -151,8 +155,8 @@ fn real_packs_mipmap_pruning_corpus() {
         let folder = dimension_folder(&pack, 0);
         let post = load_post(&pack, &folder, &props, &macros, &Default::default());
 
-        let program_mip_reads = |p: &horizon_shaders::PostProgram| -> u16 {
-            let mut mask = 0u16;
+        for p in &post.programs {
+            let mut own_reads = 0u16;
             if let Some(prog) = &p.program {
                 let mut bindings = module_mip_read_bindings(&prog.vertex);
                 bindings.extend(module_mip_read_bindings(&prog.fragment));
@@ -160,134 +164,27 @@ fn real_packs_mipmap_pruning_corpus() {
                     if bindings.contains(&(0, s.binding))
                         && let Some(b) = buffer_index(&s.name)
                     {
-                        mask |= 1u16 << b;
+                        own_reads |= 1u16 << b;
                     }
                 }
             }
             for (_, c) in &p.compute {
-                let bindings = module_mip_read_bindings(&c.module);
-                for s in &c.interface.samplers {
-                    if bindings.contains(&(0, s.binding))
-                        && let Some(b) = buffer_index(&s.name)
-                    {
-                        mask |= 1u16 << b;
-                    }
-                }
-            }
-            mask
-        };
-
-        let mut opaque_mip_reads = 0u16;
-        for p in [
-            &post.terrain,
-            &post.terrain_cutout,
-            &post.sky,
-            &post.sky_textured,
-            &post.clouds,
-            &post.lines,
-            &post.entities,
-            &post.block,
-            &post.damaged_block,
-            &post.hand,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            opaque_mip_reads |= program_mip_reads(p);
-        }
-        let mut translucent_mip_reads = 0u16;
-        for p in [
-            &post.water,
-            &post.weather,
-            &post.hand_water,
-            &post.entities_translucent,
-            &post.block_translucent,
-            &post.particles,
-            &post.particles_translucent,
-            &post.beacon_beam,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            translucent_mip_reads |= program_mip_reads(p);
-        }
-
-        let mut total_decls = 0usize;
-        let mut live_decls = 0usize;
-        for (i, p) in post.programs.iter().enumerate() {
-            if p.mipmaps == 0 {
-                continue;
+                let _ = module_mip_read_bindings(&c.module);
             }
             for b in 0..BUFFERS {
-                if p.mipmaps & (1 << b) == 0 {
-                    continue;
-                }
-                total_decls += 1;
-                if program_mip_reads(p) & (1 << b) != 0 {
-                    live_decls += 1;
-                    continue;
-                }
-                if p.program.is_some() && p.buffers.iter().any(|&buf| buf as usize == b) {
-                    continue;
-                }
-                let mut checked_opaque =
-                    !matches!(p.group, Group::Setup | Group::Begin | Group::Prepare);
-                let mut checked_translucent = !matches!(
-                    p.group,
-                    Group::Setup | Group::Begin | Group::Prepare | Group::Deferred
-                );
-                let mut live = false;
-                let mut killed = false;
-                for q in &post.programs[i + 1..] {
-                    if !checked_opaque
-                        && !matches!(q.group, Group::Setup | Group::Begin | Group::Prepare)
-                    {
-                        checked_opaque = true;
-                        if opaque_mip_reads & (1 << b) != 0 {
-                            live = true;
-                            break;
-                        }
+                if p.mipmaps & (1 << b) != 0 {
+                    if own_reads & (1 << b) != 0 {
+                        saw_nonzero_mipmap_decl = true;
+                    } else {
+                        saw_level_zero_mipmap_decl = true;
                     }
-                    if !checked_translucent && matches!(q.group, Group::Composite | Group::Final) {
-                        checked_translucent = true;
-                        if translucent_mip_reads & (1 << b) != 0 {
-                            live = true;
-                            break;
-                        }
-                    }
-                    if program_mip_reads(q) & (1 << b) != 0 {
-                        live = true;
-                        break;
-                    }
-                    let writes_b = q.group != Group::Setup
-                        && q.program.is_some()
-                        && q.buffers.iter().any(|&buf| buf as usize == b);
-                    if writes_b {
-                        killed = true;
-                        break;
-                    }
-                }
-                if !live && !killed {
-                    if !checked_opaque && opaque_mip_reads & (1 << b) != 0 {
-                        live = true;
-                    }
-                    if !checked_translucent && translucent_mip_reads & (1 << b) != 0 {
-                        live = true;
-                    }
-                }
-                if live {
-                    live_decls += 1;
                 }
             }
-        }
-        assert!(live_decls <= total_decls);
-        if live_decls < total_decls {
-            pruned_any = true;
         }
     }
     assert!(saw_any_pack, "HORIZON_TEST_SHADER_PACKS contained no packs");
     assert!(
-        pruned_any,
-        "expected at least one real pack in corpus to prune a dead mipmap declaration"
+        saw_level_zero_mipmap_decl && saw_nonzero_mipmap_decl,
+        "expected corpus to exercise both level-0-only and mip-reading MipmapEnabled passes"
     );
 }

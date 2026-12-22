@@ -1261,15 +1261,12 @@ fn down_pipelines(
 }
 
 /// Bitmask of `colortex` buffers in `samplers` whose texture binding appears in `mip_bindings`.
-/// Shadow-space passes never bind colortex mip chains (`current = 0`), so they return 0.
+/// Callers only invoke this for non-shadow passes (shadow-space passes never bind colortex mip
+/// chains).
 fn color_mip_reads(
-    group: Group,
     samplers: &[Binding],
     mip_bindings: &std::collections::BTreeSet<(u32, u32)>,
 ) -> u16 {
-    if group.shadow() {
-        return 0;
-    }
     samplers.iter().fold(0u16, |mask, s| match s.source {
         Source::Color(b) if mip_bindings.contains(&(0, s.binding)) => mask | (1u16 << b),
         _ => mask,
@@ -1293,10 +1290,16 @@ fn pass_can_skip_for_size(
 
 /// Clears `pass.mipmaps` bits that no reachable pass can observe beyond mip level 0 before an
 /// unconditional write clears `mips_valid` or the frame ends (`self.mips_valid = 0`).
+///
+/// Buffers subject to any flip without a write (`unwritten_flips`: `deferred_pre`, `composite_pre`,
+/// or `pass.flip & !pass.written`, including flips carried from dropped passes) can switch `main`
+/// back to an earlier physical side while `mips_valid` stays set; whenever any pass reads such a
+/// buffer beyond level 0, all of its mipmap requests are retained conservatively.
 fn prune_dead_mipmaps(
     passes: &mut [Pass],
     opaque_mip_reads: u16,
     translucent_mip_reads: u16,
+    unwritten_flips: u16,
     sizes: &[Option<horizon_shaders::BufferSize>; BUFFERS],
 ) {
     struct PassInfo {
@@ -1318,6 +1321,11 @@ fn prune_dead_mipmaps(
             compute_mip_reads: p.compute.iter().fold(0u16, |m, c| m | c.mip_reads),
         })
         .collect();
+    let any_mip_read = info
+        .iter()
+        .fold(opaque_mip_reads | translucent_mip_reads, |m, p| {
+            m | p.self_mip_reads | p.compute_mip_reads
+        });
 
     for (i, pass) in passes.iter_mut().enumerate() {
         if pass.mipmaps == 0 {
@@ -1332,6 +1340,13 @@ fn prune_dead_mipmaps(
         for b in 0..BUFFERS {
             let bit = 1u16 << b;
             if pass.mipmaps & bit == 0 {
+                continue;
+            }
+            if any_mip_read & bit == 0 {
+                continue;
+            }
+            if unwritten_flips & bit != 0 {
+                live_mask |= bit;
                 continue;
             }
             // `pass.compute` ran before `pass`'s mipmaps, so start with `pass`'s own draw.
@@ -2584,7 +2599,7 @@ fn build_pass(
     } else {
         let mut mip_bindings = horizon_shaders::module_mip_read_bindings(&program.vertex);
         mip_bindings.extend(horizon_shaders::module_mip_read_bindings(&program.fragment));
-        color_mip_reads(p.group, &samplers, &mip_bindings)
+        color_mip_reads(&samplers, &mip_bindings)
     };
     let make_module = |mut m: naga::Module, label: &str| {
         share_samplers(&mut m, &slots);
@@ -2946,7 +2961,7 @@ fn build_compute(
         0
     } else {
         let mip_bindings = horizon_shaders::module_mip_read_bindings(&c.module);
-        color_mip_reads(group, &samplers, &mip_bindings)
+        color_mip_reads(&samplers, &mip_bindings)
     };
     let local = c.module.entry_points[0].workgroup_size;
     let created = checked(device, || {
@@ -4287,8 +4302,19 @@ impl PackPost {
             )
             .flat_map(|p| std::iter::once(p).chain(&p.compute))
             .fold(0u16, |m, p| m | p.mip_reads);
+        let deferred_pre = mask(&post.deferred_pre);
+        let composite_pre = mask(&post.composite_pre);
+        let unwritten_flips = deferred_pre
+            | composite_pre
+            | passes.iter().fold(0u16, |m, p| m | (p.flip & !p.written));
         let mut passes = passes;
-        prune_dead_mipmaps(&mut passes, opaque_mip_reads, translucent_mip_reads, &sizes);
+        prune_dead_mipmaps(
+            &mut passes,
+            opaque_mip_reads,
+            translucent_mip_reads,
+            unwritten_flips,
+            &sizes,
+        );
         let asked = passes.iter().fold(0u16, |m, p| m | p.mipmaps);
         let mipped = (0..BUFFERS)
             .filter(|&b| asked & 1 << b != 0 && filterable(b))
