@@ -48,15 +48,19 @@ pub trait DefaultCapabilitiesRegistrar {
     /// `block_drops`; a removal that drops nothing (a command, a replacing write) loses them, as
     /// in vanilla. Parts still add their own stacks through `pre_remove_side_effects`.
     fn block_container_keeps_contents(&mut self, block: &crate::BlockKey);
-    /// Turn the faces of this mod block's item slots, fluid tanks and energy buffer with its
+    /// Turn the faces of this mod block's item slots ([`Self::block_container`]) with its
     /// block-state property `property` (`facing`, `horizontal_facing`, a mod's own
-    /// direction-valued property). The declarations' faces are then written for the block facing
+    /// direction-valued property). The declaration's faces are then written for the block facing
     /// north, the reference blockstate model rotations use, and each state reads them turned as
     /// its model would be: `east`, `south` and `west` by `y` 90, 180 and 270, `up` and `down` by
     /// `x` 270 and 90 (vanilla's observer). Without it, or for a property the block's states
-    /// don't all have or with a value that isn't a direction (with a warning), faces are fixed to
-    /// the world. The first enabled mod's property counts.
-    fn block_storage_facing(&mut self, block: &crate::BlockKey, property: &str);
+    /// don't all have or with a value that isn't a direction (with a warning), the faces are fixed
+    /// to the world. The first enabled mod's property counts. Other storage of the block has its
+    /// own: [`Self::block_energy_facing`], and `facing` of `ModFluidTanks`.
+    fn block_container_facing(&mut self, block: &crate::BlockKey, property: &str);
+    /// Turn the faces of this mod block's energy buffer ([`Self::block_energy`]) with its
+    /// block-state property `property`, as [`Self::block_container_facing`] does its item slots.
+    fn block_energy_facing(&mut self, block: &crate::BlockKey, property: &str);
     /// Register the type-bound callback used by `item_container`.
     fn register_item_container(
         &mut self,
@@ -77,8 +81,10 @@ pub trait DefaultCapabilitiesCapabilityProviders {
     fn block_energy(&self, block: &str) -> Option<crate::ModEnergyBuffer>;
     /// Whether an enabled mod keeps this block's container stacks when its block entity goes.
     fn block_container_keeps_contents(&self, block: &str) -> bool;
-    /// First enabled declaration of the property this block's storage faces turn with.
-    fn block_storage_facing(&self, block: &str) -> Option<String>;
+    /// First enabled declaration of the property this block's item slot faces turn with.
+    fn block_container_facing(&self, block: &str) -> Option<String>;
+    /// First enabled declaration of the property this block's energy faces turn with.
+    fn block_energy_facing(&self, block: &str) -> Option<String>;
     /// Registered item callbacks in registration order, without a global mod scan.
     fn item_container_provider(
         &self,
@@ -102,8 +108,11 @@ impl DefaultCapabilitiesCapabilityProviders for InstalledProviders {
             .and_then(|installed| installed.keys.kept_block_containers.get(block))
             .is_some_and(|mods| first_enabled(mods).is_some())
     }
-    fn block_storage_facing(&self, block: &str) -> Option<String> {
-        first_enabled(installed()?.keys.block_storage_facings.get(block)?)
+    fn block_container_facing(&self, block: &str) -> Option<String> {
+        first_enabled(installed()?.keys.block_container_facings.get(block)?)
+    }
+    fn block_energy_facing(&self, block: &str) -> Option<String> {
+        first_enabled(installed()?.keys.block_energy_facings.get(block)?)
     }
     fn item_container_provider(
         &self,

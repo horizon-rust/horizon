@@ -35,7 +35,8 @@ Some builds of those days needed changes that later builds take back, so 26.3-er
 made them, undo them:
 
 - `ModContainer` and `ModEnergyBuffer` have no `facing`. Delete it from the literal. A machine whose sides turn with
-  the block calls `r.block_storage_facing(&block, "facing")` once, for all its storage.
+  the block calls `r.block_container_facing(&block, "facing")` for its item slots and
+  `r.block_energy_facing(&block, "facing")` for its energy.
 - `Screen.slots` holds `Option<[f32; 2]>` again, and `ScreenSlot` is gone: `Some(ScreenSlot { position, .. })` is
   `Some(position)`. `Screen` has no `armor_x`, `armor_y`, `offhand_x` and `offhand_y`. Icons for empty slots and the
   player's equipment slots go in `r.menu_screen_extras(menu, ScreenExtras::new()...)`.

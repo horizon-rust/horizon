@@ -77,7 +77,8 @@ mod tests {
             r.block_container(&machine, Default::default());
             r.block_container(&chest, Default::default());
             r.block_container_keeps_contents(&machine);
-            r.block_storage_facing(&machine, "facing");
+            r.block_container_facing(&machine, "facing");
+            r.block_energy_facing(&chest, "axis");
         }
     }
 
@@ -88,9 +89,13 @@ mod tests {
         crate::__private::install(mods.clone());
         crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
         let keeps = mod_vocab::__private::parts_installation::block_container_keeps_contents;
-        let facing = mod_vocab::__private::parts_installation::block_storage_facing;
+        let facing = mod_vocab::__private::parts_installation::block_container_facing;
+        let energy_facing = mod_vocab::__private::parts_installation::block_energy_facing;
         assert_eq!(facing("keeper:machine").as_deref(), Some("facing"));
         assert_eq!(facing("keeper:chest"), None);
+        // Each storage of a block has its own.
+        assert_eq!(energy_facing("keeper:machine"), None);
+        assert_eq!(energy_facing("keeper:chest").as_deref(), Some("axis"));
         // Only the block the mod named keeps its stacks; its other container scatters.
         assert!(keeps("keeper:machine"));
         assert!(!keeps("keeper:chest"));
