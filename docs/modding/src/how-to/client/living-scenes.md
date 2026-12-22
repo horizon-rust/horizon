@@ -91,8 +91,8 @@ animations follow the scene's clock. A scene takes at most 16 entities.
 
 A `SceneBlockEntity` whose identifier is in the `minecraft` namespace uses the client's
 built-in block entity renderer. Its saved NBT and item slots provide the sign, banner, skull,
-container, lectern, gateway and other renderer data, so a block entity's special geometry appears
-alongside its block model. Scene-local light from `SceneBlock::with_light` applies to both.
+container, lectern and other renderer data, so a block entity's special geometry appears
+alongside its block model. End portal and gateway surfaces and beams are not drawn in a scene. Scene-local light from `SceneBlock::with_light` applies to both.
 Vanilla animation starts at its default state in a static scene; a scene clock advances the
 mod block entity copies as documented below.
 
@@ -245,7 +245,7 @@ returns a `SceneError`:
 | `TooManyEntities` | More than `SCENE_MAX_ENTITIES` (16) entities |
 | `TooManyParticles` | More than `SCENE_MAX_PARTICLES` (512) particles to add at once |
 | `TooManyScenes` | Four other scenes animated this frame; the blocks and last state were drawn |
-| `BadBlock { index }` | A block state the game doesn't have |
+| `BadBlock { index }` | A block state the game doesn't have, or a second block at a position |
 | `UnknownType { index }` | No living entity type by that id, as `DrawContext::entity` refuses it |
 | `BadData { index }` | Entity data naming another type, or that doesn't load |
 | `NoEntity { index }` | A handle naming no living entity of the client's level |

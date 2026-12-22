@@ -398,7 +398,7 @@ pub enum SceneError {
     /// [`SCENE_MAX_ANIMATING`] other scenes already animated this frame: this one drew its
     /// blocks and its last state, and its clock did not advance.
     TooManyScenes,
-    /// A block state this game doesn't have.
+    /// A block state this game doesn't have, or a position an earlier block already has.
     BadBlock {
         /// The block's index in `blocks`.
         index: u32,
@@ -434,8 +434,6 @@ pub enum SceneError {
     BadClock,
     /// Entities or particles without a clock.
     NoClock,
-    /// Two or more scene blocks have the same position.
-    DuplicateBlockPosition,
 }
 
 /// Why `draw_scene_with_overlays` refused a scene or its overlays.

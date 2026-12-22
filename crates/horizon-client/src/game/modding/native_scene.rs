@@ -8,7 +8,9 @@ use super::native_block_entity_draw::{BlockEntityDraw, place_turning};
 use super::native_scene_live::LiveBlockEntity;
 use glam::{Affine3A, DVec3, EulerRot, Mat4, Quat, Vec3};
 use horizon_client::{
-    block_entity_render::{BlockAnim, Scene as BlockEntityScene, diffuse_lights},
+    block_entity_render::{
+        BlockAnim, END_GATEWAY_LAYER, END_PORTAL_LAYER, Scene as BlockEntityScene, diffuse_lights,
+    },
     containers::BlockEntity,
     hud::{HudAtlas, HudBatch, OverlayDepth},
     hud_layout::abgr,
@@ -498,6 +500,14 @@ fn append_entity_quads(
     direction: &impl Fn(Vec3) -> Vec3,
 ) {
     for q in vertices.as_chunks::<4>().0 {
+        // Beacon-style beams (6) and the End portal and gateway cubes need the entity
+        // shader: the GUI batch would sample unrelated atlas pixels for them.
+        if matches!(
+            q[0].layer & 0xFFFF,
+            6 | END_PORTAL_LAYER | END_GATEWAY_LAYER
+        ) {
+            continue;
+        }
         let local = q.each_ref().map(|v| Vec3::from_array(v.pos) + origin);
         let corners = local.map(point);
         let [nx, ny, nz, w] = q[0].normal;
@@ -589,8 +599,16 @@ impl Game<'_> {
         let mut kept = kept.iter().peekable();
         let mut scene_world = World::new(self.res.facts().air, 0);
         let mut scene_lights = std::collections::HashMap::new();
+        let mut section_lights =
+            std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
         let mut pot_sherds = std::collections::HashMap::new();
-        for (block, _, _) in blocks.iter() {
+        // Only the built-in renderers read this world: most scenes skip building it.
+        let vanilla = blocks.iter().any(|(block, _, _)| {
+            block
+                .entity
+                .is_some_and(|entity| entity.id.namespace() == "minecraft")
+        });
+        for (block, _, _) in blocks.iter().filter(|_| vanilla) {
             let at = (block.pos[0] >> 4, block.pos[2] >> 4);
             if scene_world.chunks.get(&at).is_none() {
                 scene_world.chunks.insert(
@@ -603,23 +621,15 @@ impl Game<'_> {
                 .light
                 .map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15));
             scene_lights.insert((block.pos[0], block.pos[1], block.pos[2]), scene_light);
-            let _ = scene_world.chunks.mutate_chunk(at, |chunk| {
-                let chunk = std::sync::Arc::make_mut(chunk);
-                let Some(section_index) = chunk.section_index(block.pos[1]) else {
-                    return;
-                };
-                let section = std::sync::Arc::make_mut(&mut chunk.sections[section_index]);
-                let index = horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2]);
-                if let horizon_client::chunk::Light::Full(lights) = &mut section.light {
-                    lights[index] = scene_light;
-                } else {
-                    let existing = section.light.clone();
-                    let mut lights: Box<[u8; 4096]> =
-                        Box::new(std::array::from_fn(|i| existing.get(i)));
-                    lights[index] = scene_light;
-                    section.light = horizon_client::chunk::Light::Full(lights);
-                }
-            });
+            if let Some(chunk) = scene_world.chunks.get(&at)
+                && let Some(section) = chunk.section_index(block.pos[1])
+            {
+                let lights = section_lights.entry((at, section)).or_insert_with(|| {
+                    Box::new(std::array::from_fn(|i| chunk.sections[section].light.get(i)))
+                });
+                lights[horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2])] =
+                    scene_light;
+            }
             if let Some(seed) = block.entity {
                 let name = &*self.res.facts().get(block.state).name;
                 if seed.id.namespace() == "minecraft" {
@@ -635,6 +645,13 @@ impl Game<'_> {
                 }
             }
         }
+        for ((at, section), lights) in section_lights {
+            let _ = scene_world.chunks.mutate_chunk(at, |chunk| {
+                let chunk = std::sync::Arc::make_mut(chunk);
+                std::sync::Arc::make_mut(&mut chunk.sections[section]).light =
+                    horizon_client::chunk::Light::from_slice(&lights);
+            });
+        }
         let anim = |pos: [i32; 3], kind: horizon_client::block_entity_render::AnimKind| {
             let sherds = if kind == horizon_client::block_entity_render::AnimKind::DecoratedPot {
                 pot_sherds
@@ -644,18 +661,7 @@ impl Game<'_> {
             } else {
                 Default::default()
             };
-            let gateway = match (
-                kind,
-                scene_world.block_entities.get(&(pos[0], pos[1], pos[2])),
-            ) {
-                (
-                    horizon_client::block_entity_render::AnimKind::Gateway,
-                    Some(BlockEntity::EndGateway(gateway)),
-                ) => (gateway.age, 0),
-                _ => (i64::MAX, 0),
-            };
             BlockAnim {
-                gateway,
                 sherds,
                 ..BlockAnim::default()
             }

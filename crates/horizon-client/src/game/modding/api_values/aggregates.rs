@@ -33,8 +33,12 @@ pub(in crate::game) fn scene_blocks(
         return Err(mod_api::SceneError::TooManyBlocks);
     }
     let mut positions = std::collections::HashSet::with_capacity(blocks.len());
-    if blocks.iter().any(|block| !positions.insert(block.pos)) {
-        return Err(mod_api::SceneError::DuplicateBlockPosition);
+    // Block entity data is kept by position, so a second block there would replace the first's.
+    if let Some((at, _)) = (0u32..)
+        .zip(blocks)
+        .find(|(_, block)| !positions.insert(block.pos))
+    {
+        return Err(mod_api::SceneError::BadBlock { index: at });
     }
     let index = block_state::current().map_err(|_| mod_api::SceneError::Unavailable)?;
     (0u32..)
@@ -138,7 +142,7 @@ mod tests {
         let duplicate = [scene[0].clone(), scene[1].clone(), scene[0].clone()];
         assert!(matches!(
             scene_blocks(&duplicate),
-            Err(mod_api::SceneError::DuplicateBlockPosition)
+            Err(mod_api::SceneError::BadBlock { index: 2 })
         ));
         scene[1].state = BlockState::from(BlockStateRecord::new(east.block(), u16::MAX));
         assert!(matches!(
