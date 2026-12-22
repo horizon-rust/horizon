@@ -149,7 +149,7 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         b("fullscreen", false),
         b("exclusiveFullscreen", false),
         b("macFullscreenMenuVisibility", false),
-        u("gamma", 0.5),
+        def("gamma", O(Scaled(0, 1500, 100.0, 0.0, 15.0)), V::Double(0.5)),
         def("guiScale", O(LazyInt(0)), V::Int(0)),
         def("debugGuiScale", O(LazyInt(-1)), V::Int(0)),
         i("maxAnisotropyBit", 1, 3, 2),
@@ -916,7 +916,9 @@ mod control_tests {
         f.set_text("resourcePacks", r#"["vanilla","file/x.zip"]"#)
             .unwrap();
         assert_eq!(f.list("resourcePacks"), ["vanilla", "file/x.zip"]);
-        assert!(f.set_text("gamma", "1.5").is_err());
+        f.set_text("gamma", "15").unwrap();
+        assert_eq!(f.double("gamma"), 15.0);
+        assert!(f.set_text("gamma", "15.1").is_err());
         assert!(
             f.set_text("nope", "1")
                 .unwrap_err()

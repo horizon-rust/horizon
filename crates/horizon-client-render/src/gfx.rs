@@ -2610,7 +2610,7 @@ pub struct Renderer {
     /// How many times the pending scaled screenshot ran out of video memory: each
     /// halves its size, down to the window's.
     screenshot_halvings: u32,
-    /// Brightness option (lightmap gamma), 0..1.
+    /// Brightness option (lightmap gamma), 0..15.
     pub gamma: f32,
     /// Optional full-light lightmap (Horizon Extras).
     pub fullbright: bool,

@@ -415,7 +415,7 @@ impl Opt {
             } else {
                 s.volumes[i]
             }),
-            Opt::Gamma => Kind::Slider(s.gamma),
+            Opt::Gamma => Kind::Slider(s.gamma.clamp(0.0, 1.0)),
             Opt::MaxFps => unit(s.max_fps as f32, 10.0, 260.0),
             Opt::CloudRange => unit(s.cloud_range as f32, 2.0, 128.0),
             Opt::EntityDistance => unit(s.entity_distance, 0.5, 5.0),
@@ -661,7 +661,7 @@ impl Opt {
                 };
                 generic(c, value)
             }
-            Opt::Gamma => match (f64::from(s.gamma) * 100.0) as i32 {
+            Opt::Gamma => match (f64::from(s.gamma.clamp(0.0, 1.0)) * 100.0) as i32 {
                 0 => generic(c, tr("options.gamma.min")),
                 50 => generic(c, tr("options.gamma.default")),
                 100 => generic(c, tr("options.gamma.max")),

@@ -166,7 +166,7 @@ pub struct Settings {
     /// Requested scale (0 = auto); rendering caps it to the current framebuffer.
     pub gui_scale: u32,
     pub view_bobbing: bool,
-    /// Brightness 0..1 (gamma).
+    /// Brightness 0..15 (gamma).
     pub gamma: f32,
     /// 10..=260 (260 = unlimited).
     pub max_fps: u32,
