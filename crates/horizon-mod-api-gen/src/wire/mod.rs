@@ -335,6 +335,7 @@ pub(super) const PUBLISHED_FORMS: &[(&str, &str, &str)] = &[
     ("CapabilityProviders", "block_energy", "ModEnergyBuffer"),
     ("Registrar", "block_container", "ModContainer"),
     ("Registrar", "block_energy", "ModEnergyBuffer"),
+    ("Registrar", "menu_recipe_book", "Screen"),
 ];
 
 /// The calls a wasm mod is denied, with the reply the host gives a binary that still imports

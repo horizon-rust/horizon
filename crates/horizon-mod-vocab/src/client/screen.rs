@@ -52,6 +52,7 @@ impl ScreenExtras {
 // exhaustive: mods build it with a literal, some without `..Default::default()`, so a new field
 // breaks them all: put it in `ScreenExtras`
 #[derive(horizon_mod_api_macros::Wire)]
+#[wire(via = crate::wire::published::Screen)]
 pub struct Screen {
     /// Vanilla's container screens are 176 wide.
     pub width: f32,
