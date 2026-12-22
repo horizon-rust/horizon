@@ -960,7 +960,7 @@ impl Game<'_> {
             .hub
             .guests
             .iter()
-            .find(|g| g.entity_id == target_id && g.conn != conn)
+            .find(|g| g.entity_id == target_id && g.conn != conn && host.hub.here(g))
         {
             target_uuid = Some(other.uuid);
             target_kind = "minecraft:player".to_owned();

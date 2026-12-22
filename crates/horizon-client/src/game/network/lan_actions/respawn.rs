@@ -485,6 +485,10 @@ impl Game<'_> {
             // when a player caused the death or recent PvP/crystal combat occurred.
             if self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
                 let (damage_type, killer_id) = match &killing {
+                    // `/kill` leaves the last hit in the combat record.
+                    _ if cause.as_deref() == Some("death.attack.genericKill") => {
+                        ("minecraft:generic_kill".to_owned(), None)
+                    }
                     Some((dt, kid)) => (dt.clone(), kid.map(|k| k as i32)),
                     None => (cause.clone().unwrap_or_default(), None),
                 };

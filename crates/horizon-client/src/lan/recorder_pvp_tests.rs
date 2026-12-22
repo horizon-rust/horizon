@@ -255,7 +255,7 @@ fn v12_combat_events_and_combatants_roundtrip_and_reconstruct_fight() {
     });
 
     // Overlapping anticheat flag on Alice at tick 20 extends her existing window instead of creating a duplicate.
-    r.flag(1, "combat_reach", 2.0, 5.0, false, false, 20);
+    r.flag(1, "combat_reach", 2.0, 5.0, false, false, 20, true);
 
     // Advance past both windows' `until` (tick 15+40=55, 20+40=60), draining one per tick.
     let levels = [Level { dim, world: &world }];

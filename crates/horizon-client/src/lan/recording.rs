@@ -272,6 +272,7 @@ impl Hub {
             });
             let has_crystal = crystals.iter().any(|c| dist_sq(c.pos, pos) <= radius_sq);
             if !has_other_player && !has_crystal {
+                recorder.scanned_combatants(g.conn, tick);
                 continue;
             }
             let players: Vec<CombatantState> = self

@@ -26,6 +26,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Server ticks a second.
@@ -160,6 +161,7 @@ struct Ring {
     attributes: Vec<u8>,
     turns: u64,
     open: Option<Open>,
+    last_incident: Option<u64>,
     /// Windows whose player left the level they were in, with that level: made with its blocks
     /// at the next tick's end.
     sealed: Vec<(String, Open)>,
@@ -266,6 +268,7 @@ impl Ring {
             attributes: Vec::new(),
             turns: 0,
             open: None,
+            last_incident: None,
             sealed: Vec::new(),
             replayed: false,
             anew: None,
@@ -708,7 +711,9 @@ pub struct Recorder {
     /// there before has no write in the log.
     lost: FxHashMap<(u16, i32, i32), u64>,
     dims: Vec<String>,
-    writer: Option<SyncSender<Window>>,
+    writer: Option<Arc<SyncSender<Window>>>,
+    /// Region recorders must never hold the server writer open during shutdown.
+    region_writer: Option<Weak<SyncSender<Window>>>,
     /// Hung up when the writer thread ends.
     written: Option<Receiver<()>>,
     /// Windows dropped because the writer was behind.
@@ -786,6 +791,7 @@ impl Recorder {
             lost: FxHashMap::default(),
             dims: Vec::new(),
             writer: None,
+            region_writer: None,
             written: None,
             dropped: 0,
             sent: 0,
@@ -796,6 +802,17 @@ impl Recorder {
             spare: Spare::default(),
             broken: false,
         }
+    }
+
+    pub(super) fn for_region(&self) -> Self {
+        let mut region = Self::new(self.config.clone(), self.settings.clone());
+        region.region_writer = self
+            .writer
+            .as_ref()
+            .map(Arc::downgrade)
+            .or_else(|| self.region_writer.clone());
+        region.broken = self.broken || region.region_writer.is_none();
+        region
     }
 
     /// Whether it records: what the game's excuse rules read is wanted only then.
@@ -818,7 +835,7 @@ impl Recorder {
     /// A recorder whose windows go to `send` instead of a writer thread (tests).
     pub fn with_sender(config: RecorderConfig, send: SyncSender<Window>) -> Self {
         let mut r = Self::new(config, String::new());
-        r.writer = Some(send);
+        r.writer = Some(Arc::new(send));
         r
     }
 
@@ -1228,6 +1245,13 @@ impl Recorder {
             .is_none_or(|t| tick.saturating_sub(t) >= 4)
     }
 
+    /// An idle scan found nobody near `conn`: the next one is due as after a snapshot.
+    pub fn scanned_combatants(&mut self, conn: u32, tick: u64) {
+        if let Some(ring) = self.rings.get_mut(&conn) {
+            ring.last_combatants_tick = Some(tick);
+        }
+    }
+
     /// Records a nearby combatants + end crystals snapshot on `conn`'s rolling ring.
     pub fn combatants(
         &mut self,
@@ -1372,6 +1396,7 @@ impl Recorder {
         setback: bool,
         kick: bool,
         tick: u64,
+        alert: bool,
     ) {
         if self.broken {
             return;
@@ -1381,6 +1406,17 @@ impl Recorder {
             let Some(ring) = self.rings.get_mut(&conn) else {
                 return;
             };
+            // One new alert window per player-minute. Kicks always qualify.
+            if self.config.alerts_only && ring.open.is_none() && !kick {
+                if !alert
+                    || ring
+                        .last_incident
+                        .is_some_and(|last| tick.saturating_sub(last) < 60 * TICKS)
+                {
+                    return;
+                }
+                ring.last_incident = Some(tick);
+            }
             let recent: Vec<u128> = ring
                 .recent_combatants
                 .iter()
@@ -1918,8 +1954,8 @@ impl Recorder {
 
     /// Its writer thread, started once: by the first blocks heard, so the old windows are swept
     /// on time before any is written.
-    fn start_writer(&mut self) {
-        if self.writer.is_some() || self.broken {
+    pub(super) fn start_writer(&mut self) {
+        if self.writer.is_some() || self.region_writer.is_some() || self.broken {
             return;
         }
         let (send, windows) = std::sync::mpsc::sync_channel::<Window>(QUEUED);
@@ -1935,7 +1971,7 @@ impl Recorder {
             self.fail("its writer thread could not start");
             return;
         }
-        self.writer = Some(send);
+        self.writer = Some(Arc::new(send));
         self.written = Some(written);
     }
 
@@ -1944,7 +1980,8 @@ impl Recorder {
     fn send(&mut self, mut window: Window, until: Option<Instant>) {
         self.start_writer();
         loop {
-            let Some(writer) = &self.writer else {
+            let shared = self.region_writer.as_ref().and_then(Weak::upgrade);
+            let Some(writer) = self.writer.as_ref().or(shared.as_ref()) else {
                 return;
             };
             if past(until) {

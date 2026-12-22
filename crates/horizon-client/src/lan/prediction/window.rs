@@ -1045,9 +1045,9 @@ pub struct Window {
     /// What opened it: a check's name, `pvp_death`, or `sample`.
     pub trigger: String,
     pub trigger_tick: u64,
-    /// Correlates co-triggered participant windows from the same PvP incident/death (v12+).
+    /// Correlates co-triggered participant windows from the same PvP incident/death (ACW v8).
     pub fight_id: Option<u64>,
-    /// Involved players (UUID, name, entity ID) present during this window (v12+).
+    /// Involved players (UUID, name, entity ID) present during this window (ACW v8).
     pub participants: Vec<Participant>,
     pub flags: Vec<Flag>,
     pub keyframe: Keyframe,
