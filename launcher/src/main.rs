@@ -110,6 +110,7 @@ mod while_playing;
 mod window_root;
 mod worlds_page;
 
+use glass_ui::CutStraight as _;
 use gpui::{
     actions, div, ease_out_quint, prelude::*, px, relative, size, Animation, AnimationExt,
     AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Hsla,
@@ -700,6 +701,9 @@ struct Launcher {
     shader_answers: u64,
     /// `native_status::answers` when last drawn: native mod files a worker found changed.
     native_answers: u64,
+    /// Whether the sign-ins were read again after the keychain answered late
+    /// ([`Self::read_after_late_keychain`]).
+    late_keychain_read: bool,
     world_packs: datapacks_page::WorldPacks,
     export: Option<export_page::ExportPanel>,
     launch: Option<launch_page::LaunchPanel>,
