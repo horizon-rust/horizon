@@ -316,50 +316,35 @@ impl OreFeature {
         let cells_xz = (size_xz as usize)
             .checked_mul(size_xz as usize)
             .ok_or(FeatureExecutionError::WorkLimit)?;
-        let mut tested_min = vec![i32::MAX; cells_xz];
-        let mut tested_max = vec![i32::MIN; cells_xz];
-        let mut overall = [size_xz, -1, size_xz, -1];
-        for &sphere in &*data {
-            if sphere[3] < 0.0 {
-                continue;
-            }
-            let (x_lo, x_hi, z_lo, z_hi) = sphere_box(sphere, x_start, z_start, x_bound, z_bound)
-                .ok_or(FeatureExecutionError::InvalidState)?;
-            overall[0] = overall[0].min(x_lo.wrapping_sub(x_start));
-            overall[1] = overall[1].max(x_hi.wrapping_sub(x_start));
-            overall[2] = overall[2].min(z_lo.wrapping_sub(z_start));
-            overall[3] = overall[3].max(z_hi.wrapping_sub(z_start));
-            for x in x_lo..=x_hi {
-                for z in z_lo..=z_hi {
-                    let Some((y_lo, y_hi)) =
-                        sphere_column_range(sphere, x, z, level_min, level_max)
-                    else {
-                        continue;
-                    };
-                    let index = ((x.wrapping_sub(x_start))
-                        .wrapping_mul(size_xz)
-                        .wrapping_add(z.wrapping_sub(z_start)))
-                        as usize;
-                    if y_lo < tested_min[index] {
-                        tested_min[index] = y_lo;
-                    }
-                    if y_hi > tested_max[index] {
-                        tested_max[index] = y_hi;
-                    }
-                }
-            }
-        }
+        // The metal ores' blobs fit the stack; the large ones (dirt, granite)
+        // pay for one allocation.
+        let mut stack = [NO_CELLS; 128];
+        let mut heap;
+        let tested: &mut [(i32, i32)] = if cells_xz <= stack.len() {
+            &mut stack[..cells_xz]
+        } else {
+            heap = vec![NO_CELLS; cells_xz];
+            &mut heap
+        };
+        let overall = tested_columns(
+            data,
+            [x_start, z_start],
+            [x_bound, z_bound],
+            size_xz,
+            [level_min, level_max],
+            tested,
+        )
+        .ok_or(FeatureExecutionError::InvalidState)?;
         let mut placed = 0;
         let mut matches = TargetMemo::default();
         for x_off in overall[0]..=overall[1] {
             let x = x_start.wrapping_add(x_off);
             for z_off in overall[2]..=overall[3] {
                 let index = ((x_off).wrapping_mul(size_xz).wrapping_add(z_off)) as usize;
-                let lo = tested_min[index];
+                let (lo, hi) = tested[index];
                 if lo == i32::MAX {
                     continue;
                 }
-                let hi = tested_max[index];
                 let z = z_start.wrapping_add(z_off);
                 let can_write = world
                     .ensure_can_write([x, lo, z])
@@ -441,6 +426,45 @@ impl OreFeature {
         }
         Ok(placed > 0)
     }
+}
+/// The Y interval of a column no sphere reaches.
+const NO_CELLS: (i32, i32) = (i32::MAX, i32::MIN);
+/// Widens each column's Y interval in `tested` (X-major, `size_xz` a side from
+/// `start`) to every surviving sphere's cells there. Returns the X and Z offsets
+/// the spheres' boxes span, or None for an empty box (`sphere_box`).
+fn tested_columns(
+    spheres: &[[f64; 4]],
+    [x_start, z_start]: [i32; 2],
+    [x_bound, z_bound]: [i32; 2],
+    size_xz: i32,
+    [level_min, level_max]: [i32; 2],
+    tested: &mut [(i32, i32)],
+) -> Option<[i32; 4]> {
+    let mut overall = [size_xz, -1, size_xz, -1];
+    for &sphere in spheres {
+        if sphere[3] < 0.0 {
+            continue;
+        }
+        let (x_lo, x_hi, z_lo, z_hi) = sphere_box(sphere, x_start, z_start, x_bound, z_bound)?;
+        overall[0] = overall[0].min(x_lo.wrapping_sub(x_start));
+        overall[1] = overall[1].max(x_hi.wrapping_sub(x_start));
+        overall[2] = overall[2].min(z_lo.wrapping_sub(z_start));
+        overall[3] = overall[3].max(z_hi.wrapping_sub(z_start));
+        for x in x_lo..=x_hi {
+            for z in z_lo..=z_hi {
+                let Some((y_lo, y_hi)) = sphere_column_range(sphere, x, z, level_min, level_max)
+                else {
+                    continue;
+                };
+                let row = x.wrapping_sub(x_start).wrapping_mul(size_xz);
+                let index = row.wrapping_add(z.wrapping_sub(z_start)) as usize;
+                let (lo, hi) = &mut tested[index];
+                *lo = y_lo.min(*lo);
+                *hi = y_hi.max(*hi);
+            }
+        }
+    }
+    Some(overall)
 }
 /// The clamped box `doPlace` scans for one sphere `[x, y, z, r]`: the
 /// floored centre-minus-radius corner raised to the blob start, and the
@@ -547,7 +571,85 @@ fn skip_air_check(random: &mut impl RandomSource, discard: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::sphere_column_range;
+    use super::{NO_CELLS, sphere_box, sphere_column_range, tested_columns};
+
+    /// The interval table holds, for every column, the lowest and the highest
+    /// cell of the spheres over it, and the spans their boxes cover; dropped
+    /// spheres (negative radius) count for neither, and a sphere past the
+    /// square is refused.
+    #[test]
+    fn tested_columns_hold_each_columns_extremes() {
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut unit = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            (seed >> 11) as f64 / (1_u64 << 53) as f64
+        };
+        let mut filled = 0usize;
+        for round in 0..2_000 {
+            let size = [4, 8, 10, 16, 26][round % 5];
+            let start = [-37 + round as i32 % 60, 11 - round as i32 % 45];
+            let bound = start.map(|s| s + size - 1);
+            let level = [[-64, 319], [0, 3]][round % 2];
+            let spheres: Vec<[f64; 4]> = (0..round % 9)
+                .map(|_| {
+                    let dropped = unit() < 0.2;
+                    let radius = 0.5 + unit() * 4.0;
+                    [
+                        f64::from(start[0]) + unit() * f64::from(size),
+                        unit() * 12.0 - 4.0,
+                        f64::from(start[1]) + unit() * f64::from(size),
+                        if dropped { -1.0 } else { radius },
+                    ]
+                })
+                .collect();
+            let mut tested = vec![NO_CELLS; (size * size) as usize];
+            let overall = tested_columns(&spheres, start, bound, size, level, &mut tested);
+            let boxes: Vec<_> = spheres
+                .iter()
+                .filter(|s| s[3] >= 0.0)
+                .map(|&s| {
+                    let b = sphere_box(s, start[0], start[1], bound[0], bound[1]).unwrap();
+                    (s, b)
+                })
+                .collect();
+            let low = |v: Vec<i32>, from: i32| v.into_iter().min().map_or(size, |v| v - from);
+            let high = |v: Vec<i32>, from: i32| v.into_iter().max().map_or(-1, |v| v - from);
+            assert_eq!(
+                overall,
+                Some([
+                    low(boxes.iter().map(|(_, b)| b.0).collect(), start[0]),
+                    high(boxes.iter().map(|(_, b)| b.1).collect(), start[0]),
+                    low(boxes.iter().map(|(_, b)| b.2).collect(), start[1]),
+                    high(boxes.iter().map(|(_, b)| b.3).collect(), start[1]),
+                ])
+            );
+            for x in 0..size {
+                for z in 0..size {
+                    let (px, pz) = (start[0] + x, start[1] + z);
+                    let ranges: Vec<(i32, i32)> = boxes
+                        .iter()
+                        .filter(|(_, b)| (b.0..=b.1).contains(&px) && (b.2..=b.3).contains(&pz))
+                        .filter_map(|&(s, _)| sphere_column_range(s, px, pz, level[0], level[1]))
+                        .collect();
+                    let expected = (
+                        ranges.iter().map(|r| r.0).min().unwrap_or(i32::MAX),
+                        ranges.iter().map(|r| r.1).max().unwrap_or(i32::MIN),
+                    );
+                    assert_eq!(tested[(x * size + z) as usize], expected, "{px} {pz}");
+                    filled += usize::from(!ranges.is_empty());
+                }
+            }
+        }
+        assert!(filled > 10_000, "only {filled} columns");
+        let mut tested = [NO_CELLS; 16];
+        let outside = [[9.0, 0.0, 1.0, 1.0]];
+        assert_eq!(
+            tested_columns(&outside, [0, 0], [3, 3], 4, [0, 9], &mut tested),
+            None
+        );
+    }
 
     /// The derived Y interval of a sphere column holds exactly the cells
     /// whose centre offset squared sums below r^2 (away from the boundary,
