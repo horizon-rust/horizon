@@ -6435,7 +6435,9 @@ mod tests {
         streaming.radius = -1;
         let mut world = World::new(BlockStateId(0), 0);
         let _ = streaming.update(&mut world);
-        world.chunks.insert((100, 0), Arc::new(Chunk::empty(100, 0)));
+        world
+            .chunks
+            .insert((100, 0), Arc::new(Chunk::empty(100, 0)));
         streaming.between_ticks = true;
         for _ in 0..40 {
             let _ = streaming.update(&mut world);
