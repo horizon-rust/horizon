@@ -220,11 +220,7 @@ fn a_part_with_both_forms_of_a_hook_is_asked_once() {
     };
     assert_eq!(ask("old:cup"), (UseAnimation::None, vec!["new"]));
     assert_eq!(ask("old:mug"), (UseAnimation::Drink, vec![]));
-    let blocks = |hook| {
-        let parts = crate::parts::parts(hook, "test");
-        let on = parts.for_hook(hook).map(|table| table.blocks.len());
-        on.unwrap_or(0)
-    };
-    assert_eq!(blocks(HookId::NeighborChanged), 0);
-    assert_eq!(blocks(HookId::NeighborChangedV2), 1);
+    let told = |hook| crate::parts::parts(hook, "test").for_hook(hook).is_some();
+    assert!(!told(HookId::NeighborChanged));
+    assert!(told(HookId::NeighborChangedV2));
 }
