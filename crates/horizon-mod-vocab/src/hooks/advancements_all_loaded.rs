@@ -1,4 +1,5 @@
 //! The `advancements_all_loaded` hook: declarations the mod API generator reads (see `hooks/mod.rs`).
+// catalog-order: append
 
 pub trait Hooks {
     /// The advancement tree is installed and readable (Fabric's
