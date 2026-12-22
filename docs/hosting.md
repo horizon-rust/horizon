@@ -570,8 +570,8 @@ with each dimension's share of the tick (`level_*`) and the 16 slowest ticks wit
 the chunks, entities and block entities of each dimension at the start and at the end, and gives what each mob type
 costs per dimension (one tick in four times every mob: ms a tick, mobs, µs a mob), the chunk workers' CPU by job
 (load, generate, decorate, finish, light), the bytes each player sends and receives in each block, and what recording
-cost the tick (measured, usually well under 1 % of MSPT). It holds no names, UUIDs or addresses (players are
-numbered in the order they joined), no seed and no world name, so you can attach it to an issue as it is. Past 30
+cost the tick (measured, usually well under 1 % of MSPT). It holds no UUIDs, addresses, seed or world name. It does
+hold the names of the connected players (`horizon-perf query net`), so remove them or ask before you attach it in public. Past 30
 files or 1 GiB the oldest `profile-*.hzperf` is deleted; a file you renamed is never touched. On Linux the tick thread is also sampled 250 times a second (about 0.05 % of the tick thread), and the capture
 holds where the CPU time went, by function and by what the server was doing (step, entity type, block, dimension,
 chunk); `--no-samples` leaves that out. Finishing the file after the window can take a few seconds and does not stall

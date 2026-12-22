@@ -675,8 +675,12 @@ and versions, function and file base names, and `Mark.name`.
 | Environment variables, command line, host name, MAC, serials | `horizon_options` is an allowlist of Horizon switches with boolean or numeric values |
 | Block coordinates | only chunk coordinates |
 
+Memory rows never name a player: `players.*[p1]` counts the online players in join order, and a row name that looks
+like a path, UUID, IP address or e-mail is written as `redacted`.
+
 Included on purpose: chunk coordinates per dimension, entity and block type names, mod ids and versions. This is spec
-H's decision ("they are what a server owner needs to find the lag"). Player names are included too: a server owner has to know which connection floods or lags. The web UI's first screen and the summary's footer
+H's decision ("they are what a server owner needs to find the lag"). A server side's `net` section holds player names
+too: a server owner has to know which connection floods or lags. The web UI's first screen and the summary's footer
 say so in one line.
 
 Test: a fixture dedicated server has named players, a seed, a world name, a custom-named mob, a

@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use horizon_perf_format::v1::{Side, Stop};
+use horizon_perf_format::v1::{Capture, Side, Stop};
 
 use super::{Line, Section, SummaryOptions, megabytes, thousands};
 use crate::diff::{Diff, signed};
@@ -12,7 +12,21 @@ use crate::query::traffic::{self, PlayerRate};
 use crate::query::warning_text;
 use crate::view::{SpanRow, SpanTable, TickSpan, TickUnit, View, Window, is_megabytes};
 
-pub(super) const NOTE: &str = "note    chunk coordinates and entity/block type names are included; no names, UUIDs, addresses, seed or world name";
+/// What a reader may find in the file: a server side names its players in `net`.
+pub(super) fn note(capture: &Capture) -> String {
+    let named = capture
+        .net
+        .iter()
+        .any(|n| n.players.iter().any(|p| !p.name.is_empty()));
+    let names = if named {
+        "the net section holds player names; no UUIDs"
+    } else {
+        "no names, UUIDs"
+    };
+    format!(
+        "note    chunk coordinates and entity/block type names are included; {names}, addresses, seed or world name"
+    )
+}
 
 const PHASE_ROWS: usize = 20;
 const CHILDREN_PER_SPAN: usize = 6;
