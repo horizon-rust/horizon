@@ -127,6 +127,7 @@ pub struct FluidIngredient {
 
 /// Shared parser for a fluid, `#tag`, list, or standard shape against a
 /// fluid-tag table and fluid-key resolver.
+// hidden: the game parses against its own published tags; mods call `RecipesHost`
 #[doc(hidden)]
 pub fn parse_fluid_ingredient(
     v: &serde_json::Value,

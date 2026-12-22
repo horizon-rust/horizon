@@ -5383,7 +5383,12 @@ impl Game<'_> {
         if self.outside_world() {
             return Ok(None);
         }
-        parse_recipe_fluid_ingredient(json, &self.items().fluid_tag_order)
+        // The server's tags on a client; none published yet leaves every tag missing.
+        let none = Default::default();
+        let tags = self
+            .native_tag_items()
+            .map_or(&none, |items| &items.fluid_tag_order);
+        parse_recipe_fluid_ingredient(json, tags)
     }
     /// A stack as a recipe's `result` names it: `id` (a bare one as
     /// `minecraft:`), `count` (1 by default, up to 99) and `components`. None
