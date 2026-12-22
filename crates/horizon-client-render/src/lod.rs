@@ -323,6 +323,12 @@ const DETAIL_REQUEST: usize = 512;
 /// percentile, where the median frame was 6 ms. What the budget leaves waits
 /// in `Lod::detail_backlog` for the frames after it.
 const DETAIL_BUDGET: std::time::Duration = std::time::Duration::from_millis(3);
+/// How long a drawn tile whose columns arriving chunk detail changed waits
+/// after its last mesh before the next one. Decoration delivers a batch a
+/// chunk at a time: meshed at once, a tile was meshed and uploaded again for
+/// nearly every chunk, 17 meshes a tile over a build at distance 128, a third
+/// of them for nothing. Anything else that changes a tile meshes it at once.
+const REFINE_REMESH: std::time::Duration = std::time::Duration::from_millis(500);
 /// Top solid face and optional fluid face, in absolute block coordinates.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Surface {
@@ -3166,6 +3172,12 @@ pub struct Lod {
     mesh_workers: usize,
     /// Tiles whose active replacement mesh has been returned and applied.
     meshed: FxHashSet<TileKey>,
+    /// Dirty tiles waiting out [`REFINE_REMESH`]: only detail changed them.
+    refining: FxHashSet<TileKey>,
+    /// `apply_detail` is marking: what `mark_mesh` marks may wait.
+    marking_detail: bool,
+    /// The tiles meshed within the last [`REFINE_REMESH`], and when.
+    recent_meshes: FxHashMap<TileKey, std::time::Instant>,
     /// Active tiles whose current revision has no mesh yet.
     unmeshed: FxHashSet<TileKey>,
     /// Tiles that left the selection. The renderer may only fade them out
@@ -3570,6 +3582,9 @@ impl Lod {
             outstanding_meshes: 0,
             mesh_workers: meshing_threads(cores),
             meshed: FxHashSet::default(),
+            refining: FxHashSet::default(),
+            marking_detail: false,
+            recent_meshes: FxHashMap::default(),
             unmeshed: FxHashSet::default(),
             removed_pending: FxHashSet::default(),
             stale: FxHashSet::default(),
@@ -3766,6 +3781,11 @@ impl Lod {
     fn mark_mesh(&mut self, key: TileKey) {
         if !self.active.contains(&key) {
             return;
+        }
+        if !self.marking_detail {
+            self.refining.remove(&key);
+        } else if !self.dirty.contains_key(&key) && self.shown_version.contains_key(&key) {
+            self.refining.insert(key);
         }
         let version = self.next_version;
         self.next_version += 1;
@@ -4372,10 +4392,12 @@ impl Lod {
                 modified.push((key, sides));
             }
         }
+        self.marking_detail = true;
         for (key, sides) in modified {
             self.sync_sample(key);
             self.mark_data_changed(key, sides);
         }
+        self.marking_detail = false;
     }
     #[cfg(test)]
     fn finish_sample(&mut self, key: TileKey, samples: Vec<Column>) {
@@ -5170,6 +5192,14 @@ impl Lod {
     }
     /// Queues every dirty active tile with a shared immutable snapshot. One
     /// batch used to clone all maps and serialize the whole view on one worker.
+    /// Whether a dirty tile is waiting out [`REFINE_REMESH`].
+    fn waits_to_remesh(&self, key: &TileKey) -> bool {
+        self.refining.contains(key)
+            && self
+                .recent_meshes
+                .get(key)
+                .is_some_and(|at| at.elapsed() < REFINE_REMESH)
+    }
     fn dispatch_meshes(&mut self, camera: [i32; 2]) {
         if self.dirty.is_empty() || self.held() {
             return;
@@ -5187,14 +5217,25 @@ impl Lod {
             // A sample goes next unless this mesh is dispatched.
             self.mesh_turn = false;
         }
-        let mut keys: Vec<(TileKey, u64)> = self
-            .dirty
-            .iter()
-            .filter(|(key, _)| self.active.contains(key) && self.ready.contains_key(key))
-            .map(|(&key, &version)| (key, version))
-            .collect();
+        let now = std::time::Instant::now();
+        self.recent_meshes
+            .retain(|_, at| now.duration_since(*at) < REFINE_REMESH);
+        // What stays dirty without being dispatched now.
+        let mut waiting = Vec::new();
+        let mut keys = Vec::new();
+        for (&key, &version) in &self.dirty {
+            if !self.active.contains(&key) || !self.ready.contains_key(&key) {
+                continue;
+            }
+            if self.waits_to_remesh(&key) {
+                waiting.push((key, version));
+            } else {
+                keys.push((key, version));
+            }
+        }
         if keys.is_empty() {
             self.dirty.clear();
+            self.dirty.extend(waiting);
             return;
         }
         if limited {
@@ -5261,8 +5302,11 @@ impl Lod {
             }
         } else {
             self.dirty.clear();
+            self.dirty.extend(waiting);
         }
         for (key, canceled) in cancels {
+            self.refining.remove(&key);
+            self.recent_meshes.insert(key, now);
             self.mesh_cancel.insert(key, canceled);
         }
         self.outstanding_meshes += count;
@@ -5324,7 +5368,7 @@ impl Lod {
         } else if self.limited() {
             // One far job at a time; a sampled tile is meshed before the next.
             usize::from(
-                self.far_jobs_in_flight() == 0 && !(self.mesh_turn && !self.dirty.is_empty()),
+                self.far_jobs_in_flight() == 0 && !(self.mesh_turn && self.dirty.keys().any(|key| !self.waits_to_remesh(key))),
             )
         } else {
             // `SAMPLE_JOBS` while the near terrain loads, the full queue
@@ -8325,6 +8369,48 @@ mod tests {
         assert!(lod.limited());
         lod.dispatch_meshes([0, 0]);
         assert_eq!(lod.shared.mesh_jobs.lock().unwrap().len(), 1);
+    }
+    /// A drawn tile that only chunk detail changed waits before it is meshed
+    /// again; any other change to it, or a tile not drawn yet, does not.
+    #[test]
+    fn detail_alone_remeshes_a_drawn_tile_only_after_a_wait() {
+        let mut lod = Lod::scheduler_for_test();
+        let key = TileKey {
+            x: 0,
+            z: 0,
+            level: 1,
+        };
+        lod.active.insert(key);
+        lod.ready.insert(key, TileColumns::empty());
+        lod.sync_sample(key);
+        let jobs = |lod: &mut Lod| {
+            lod.dispatch_meshes([0, 0]);
+            std::mem::take(&mut *lod.shared.mesh_jobs.lock().unwrap()).len()
+        };
+        let detail = |lod: &mut Lod, height| {
+            let column = Column::from_surface(Some(Surface {
+                height,
+                state: BlockStateId(1),
+                water: None,
+                biome: 0,
+            }));
+            let columns = ReducedColumns::new(Arc::new(std::array::from_fn(|_| column.clone())));
+            lod.apply_detail((0, 0), &columns);
+        };
+        lod.mark_mesh(key);
+        assert_eq!(jobs(&mut lod), 1);
+        // Not drawn yet: detail meshes it at once.
+        detail(&mut lod, 70);
+        assert_eq!(jobs(&mut lod), 1);
+        lod.shown_version.insert(key, 0);
+        detail(&mut lod, 71);
+        assert_eq!(jobs(&mut lod), 0);
+        std::thread::sleep(REFINE_REMESH);
+        assert_eq!(jobs(&mut lod), 1);
+        detail(&mut lod, 72);
+        assert_eq!(jobs(&mut lod), 0);
+        lod.mark_mesh(key);
+        assert_eq!(jobs(&mut lod), 1);
     }
     /// Through the first load a larger machine meshes one far tile at a
     /// time, the nearest first whatever its level, and none while a sample
