@@ -725,6 +725,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
         required: v.requirements().iter().map(|r| r.id.clone()).collect(),
         optional: Vec::new(),
         dependencies: dependencies_of(index, v),
+        pinned: Vec::new(),
         blocked: index
             .revoked(&p.id, &v.file.sha256)
             .map(|r| format!("taken down: {}", r.reason))
@@ -2509,6 +2510,7 @@ fn install_staged_with_jars<G>(
             skipped: Vec::new(),
             namespaces: Vec::new(),
             required_deps: v.requirements().iter().map(|r| r.id.clone()).collect(),
+            pinned_deps: Default::default(),
         };
         if let Some(old) = &old {
             moved_projects.insert(p.id.as_str());
