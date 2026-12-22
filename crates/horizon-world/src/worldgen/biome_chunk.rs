@@ -385,10 +385,13 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
         }
     }
     let idx = |x: usize, y: usize, z: usize| -> usize { (x * 6 + z) * y_size + y };
-    let mut fiddles: Vec<Option<[f64; 3]>> = vec![None; total_cells];
+    // A section reads six layers of corners and shares two with the next, so a
+    // ring of six layers, each corner tagged with its y, mixes each one once.
+    let mut fiddles = [(usize::MAX, [0.0f64; 3]); 6 * 6 * 6];
     let mut fiddle_at = |x: usize, y: usize, z: usize| -> [f64; 3] {
-        let slot = idx(x, y, z);
-        if let Some(cached) = fiddles[slot] {
+        let slot = (x * 6 + z) * 6 + y % 6;
+        let (cached_y, cached) = fiddles[slot];
+        if cached_y == y {
             return cached;
         }
         let quart = [
@@ -403,7 +406,7 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
         mixed = next_fiddle_seed(seed, mixed);
         let zf = fiddle_value(mixed);
         let computed = [xf, yf, zf];
-        fiddles[slot] = Some(computed);
+        fiddles[slot] = (y, computed);
         computed
     };
 
