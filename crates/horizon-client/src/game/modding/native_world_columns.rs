@@ -7,6 +7,10 @@ use mod_api::{LodTileFootprint, SurfaceColumn, TerrainColumn};
 
 /// The most columns one `terrain_surface` call asks about: each is a noise sample on the server tick.
 pub(super) const MAX_TERRAIN_COLUMNS: usize = 4096;
+/// The deepest one `client_cave_columns` scan goes below its ceiling.
+pub(super) const MAX_CAVE_DEPTH: u32 = 1024;
+/// The most block checks one `client_cave_columns` call makes across all its columns.
+pub(super) const MAX_CAVE_CHECKS: usize = 16_777_216;
 
 impl Game<'_> {
     /// For a server mod: what the generator makes at each of `columns` of the level `dimension` (the one being
@@ -112,6 +116,108 @@ impl Game<'_> {
                 height,
                 block,
                 biomes.name(chunk.biome(x, sample_y, z)).to_owned(),
+                light >> 4,
+                light & 15,
+            )));
+        }
+        Ok(result)
+    }
+    /// The cave floor of each loaded client column at or below `ceiling_y`: scan down at
+    /// most `max_depth` blocks, skipping solid blocks above the open layer, then take the
+    /// first block below open air or fluid that counts on `heightmap`. None where the
+    /// chunk is not held or no floor is inside the depth budget. `Err`, reading nothing,
+    /// for no client world, more than 65,536 columns (`MAX_COLUMNS`), a `max_depth` of 0
+    /// or over 1,024, or more than 16,777,216 combined block checks.
+    pub(super) fn client_cave_columns(
+        &self,
+        columns: &[(i32, i32)],
+        ceiling_y: i32,
+        max_depth: u32,
+        heightmap: mod_api::Heightmap,
+    ) -> Result<Vec<Option<SurfaceColumn>>, String> {
+        if !self.remote.as_ref().is_some_and(|r| r.has_level()) {
+            return Err("no client world is open".to_string());
+        }
+        if columns.len() > MAX_COLUMNS {
+            return Err(format!(
+                "{} columns, more than {MAX_COLUMNS} a call",
+                columns.len()
+            ));
+        }
+        if max_depth == 0 || max_depth > MAX_CAVE_DEPTH {
+            return Err(format!(
+                "max_depth {max_depth} blocks, not 1 to {MAX_CAVE_DEPTH}"
+            ));
+        }
+        if columns
+            .len()
+            .checked_mul(max_depth as usize)
+            .is_none_or(|checks| checks > MAX_CAVE_CHECKS)
+        {
+            return Err(format!(
+                "{} columns at depth {max_depth}, more than {MAX_CAVE_CHECKS} block checks",
+                columns.len()
+            ));
+        }
+        let state_error = |error| format!("cannot read client surface states: {error:?}");
+        let states = super::api_values::block_state::current().map_err(state_error)?;
+        let biomes = world_biomes!(self);
+        let shape = self.world.shape;
+        let facts = self.res.facts();
+        let properties = &self.pack.assets.properties;
+        let counts = |state| {
+            if heightmap == mod_api::Heightmap::WorldSurface {
+                !facts.is_air(state)
+            } else {
+                let kind = match heightmap {
+                    mod_api::Heightmap::MotionBlockingNoLeaves => {
+                        horizon_world::heightmap::HeightmapType::MotionBlockingNoLeaves
+                    }
+                    mod_api::Heightmap::OceanFloor => {
+                        horizon_world::heightmap::HeightmapType::OceanFloor
+                    }
+                    _ => horizon_world::heightmap::HeightmapType::MotionBlocking,
+                };
+                kind.is_opaque(properties.heightmap_state(state))
+            }
+        };
+        let mut result = Vec::with_capacity(columns.len());
+        for (x, z, chunk) in loaded_columns(&self.world, columns) {
+            let Some(chunk) = chunk else {
+                result.push(None);
+                continue;
+            };
+            if ceiling_y < shape.min_y {
+                result.push(None);
+                continue;
+            }
+            let mut y = ceiling_y.min(shape.max_y() - 1);
+            let mut seen_open = false;
+            let mut checked = 0u32;
+            let mut floor_y = None;
+            while y >= shape.min_y && checked < max_depth {
+                checked += 1;
+                let state = chunk.block(x, y, z);
+                if counts(state) {
+                    if seen_open {
+                        floor_y = Some(y);
+                        break;
+                    }
+                } else {
+                    seen_open = true;
+                }
+                y -= 1;
+            }
+            let Some(floor_y) = floor_y else {
+                result.push(None);
+                continue;
+            };
+            let block = states.to_api(chunk.block(x, floor_y, z)).map_err(state_error)?;
+            let light = chunk.light(x, floor_y, z);
+            result.push(Some(mod_api::__private::built::surface_column(
+                floor_y + 1,
+                block,
+                biomes.name(chunk.biome(x, floor_y, z)).to_owned(),
                 light >> 4,
                 light & 15,
             )));

@@ -121,6 +121,16 @@ For an empty column the state is air and biome and light are sampled at the buil
 Unloaded columns are `None`; no client world or more than 65,536 columns is `Err` without
 reading any column.
 
+For cave mode, `client_cave_columns(&columns, ceiling_y, max_depth, heightmap)` reads the floor of
+the open layer at or below `ceiling_y` instead of the surface: each held column is scanned down at
+most `max_depth` blocks, solid blocks above the open layer are skipped, and the first block below
+open air or fluid that counts on `heightmap` is reported as a `SurfaceColumn` with `height` one
+above it and block, biome and stored light read at the floor. A ceiling above the surface returns
+the surface floor, lava and water count as the floor under `MotionBlocking`, and a column with no
+floor inside the depth budget is `None`, like an unloaded column. No client world, more than 65,536
+columns, a `max_depth` of 0 or over 1,024, or more than 16,777,216 combined block checks is `Err`
+without reading any column.
+
 Poll `level_chunk_deltas(level, None)` with the client's current `host.level(dimension)` to
 get the loaded chunk keys. Pass the returned `cursor` back on the next poll, including in
 singleplayer. If `full` is true, replace the old roster: redraw every returned chunk, since its

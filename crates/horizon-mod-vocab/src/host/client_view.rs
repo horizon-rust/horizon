@@ -265,6 +265,29 @@ pub trait ClientViewClientHost {
         heightmap: Heightmap,
     ) -> Result<Vec<Option<SurfaceColumn>>, String>;
     /// Side: client.
+    /// The cave floor of each requested `(x, z)` column at or below `ceiling_y`, in input
+    /// order (including repeats), for a client minimap's cave mode. Each held column is
+    /// scanned down from `ceiling_y` (clamped to the level's build height) for at most
+    /// `max_depth` blocks: solid blocks above the open layer are skipped, then the first
+    /// block below open air or fluid that counts on `heightmap` is the floor. The result
+    /// is a [`SurfaceColumn`] with `height` one above the floor block, and block, biome
+    /// and stored light read at the floor, as [`Self::client_surface_columns`] reports
+    /// its surface block. A ceiling above the surface therefore returns the surface
+    /// floor, and lava and water count as the floor under `MotionBlocking`. None for a
+    /// column whose chunk this client does not hold, and for a held column with no floor
+    /// inside the depth budget; never loads, requests or generates a chunk. `Err`,
+    /// reading nothing, if there is no client world, more than 65,536 columns
+    /// (`MAX_COLUMNS`) were requested, `max_depth` is 0 or over 1,024, or
+    /// `columns * max_depth` is over 16,777,216 block checks. Empty input succeeds empty.
+    #[access(WorldOnly)]
+    fn client_cave_columns(
+        &self,
+        columns: &[(i32, i32)],
+        ceiling_y: i32,
+        max_depth: u32,
+        heightmap: Heightmap,
+    ) -> Result<Vec<Option<SurfaceColumn>>, String>;
+    /// Side: client.
     /// Chunk arrivals, changes and removals in the current client level (including
     /// singleplayer). Each touched key occurs once with its current residency.
     /// Pass None for a full snapshot; a cursor from another level or map, or outside

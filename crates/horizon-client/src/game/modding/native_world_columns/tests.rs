@@ -443,3 +443,251 @@ fn wire_round_trip<T: mod_api::wire::Wire>(value: &T) -> T {
     writer.put(value);
     mod_api::wire::Reader::decode(writer.bytes()).unwrap()
 }
+
+#[test]
+#[ignore = "daily"]
+fn client_cave_columns_read_the_floor_below_the_ceiling() {
+    use crate::game::{
+        api_values::TryIntoApi, native_entity_refs::tests::with_client_game,
+        remote_chunks::ChunkFormat, viewed_worlds::tests::spawn,
+    };
+    use horizon_protocol::{
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+        registry::DimensionType,
+    };
+    use mod_api::{ClientHost, Heightmap};
+    use std::sync::Arc;
+
+    with_client_game(|game| {
+        let host: &dyn ClientHost = game;
+        assert!(
+            host.client_cave_columns(&[(0, 0)], 55, 64, Heightmap::MotionBlocking)
+                .is_err(),
+            "no client world"
+        );
+
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "CaveColumnsTest").unwrap();
+        let dimension = DimensionType::vanilla(OVERWORLD);
+        let biomes = game.res.biomes();
+        let biome_map = vec![biomes.id("minecraft:plains"), biomes.id("minecraft:desert")];
+        game.remote.as_mut().unwrap().chunk_format =
+            Arc::new(ChunkFormat::new(&dimension, biome_map, 1));
+        game.handle_packet(C::Login(play::Login {
+            player_id: 7,
+            hardcore: false,
+            levels: vec![OVERWORLD.into(), "minecraft:the_nether".into()],
+            max_players: 1,
+            chunk_radius: 8,
+            simulation_distance: 8,
+            reduced_debug_info: false,
+            show_death_screen: true,
+            limited_crafting: false,
+            spawn: spawn(OVERWORLD),
+            online_mode: false,
+            enforces_secure_chat: false,
+        }))
+        .unwrap();
+
+        let registry = game.pack.assets.registry;
+        let state = |name: &str| registry.default_state(name).unwrap();
+        let (air, stone, bedrock, lava, water, log, leaves) = (
+            state("minecraft:air"),
+            state("minecraft:stone"),
+            state("minecraft:bedrock"),
+            state("minecraft:lava"),
+            state("minecraft:water"),
+            state("minecraft:oak_log"),
+            state("minecraft:oak_leaves"),
+        );
+        // One chunk at (0, 0), columns along z = 0; everything not placed is air.
+        let mut placed: Vec<(i32, i32, u32)> = Vec::new();
+        let mut column = |x: i32, ys: &[(i32, u32)]| {
+            placed.extend(ys.iter().map(|&(y, s)| (x, y, s)));
+        };
+        // x=0: terrain over a cave, floor 50, solid 60..=70.
+        column(0, &[(50, stone.0)]);
+        column(0, &(60..=70).map(|y| (y, stone.0)).collect::<Vec<_>>());
+        // x=1: stacked caves, lower floor 44, upper floor 60, surface 70.
+        column(1, &[(44, stone.0), (70, stone.0)]);
+        column(1, &(55..=60).map(|y| (y, stone.0)).collect::<Vec<_>>());
+        // x=2: a bedrock roof at 85..=90 over a floor at 70.
+        column(2, &[(70, stone.0)]);
+        column(2, &(85..=90).map(|y| (y, bedrock.0)).collect::<Vec<_>>());
+        // x=3 and x=4: lava and water over stone.
+        column(3, &[(49, stone.0), (50, lava.0)]);
+        column(4, &[(49, stone.0), (50, water.0)]);
+        // x=5: leaves over a log.
+        column(5, &[(55, log.0), (60, leaves.0)]);
+        // x=6 stays empty; x=7 has a floor at the build bottom.
+        column(7, &[(-64, stone.0)]);
+        game.handle_packet(cave_packet(air.0, &placed, &[lava.0, water.0]))
+            .unwrap();
+
+        let host: &dyn ClientHost = game;
+        let cave = |columns: &[(i32, i32)], ceiling_y, max_depth, heightmap| {
+            host.client_cave_columns(columns, ceiling_y, max_depth, heightmap)
+        };
+        let heights = |columns: &[(i32, i32)], ceiling_y, max_depth, heightmap| {
+            cave(columns, ceiling_y, max_depth, heightmap)
+                .unwrap()
+                .iter()
+                .map(|c| c.as_ref().map(|c| c.height))
+                .collect::<Vec<_>>()
+        };
+
+        // In the cave: the floor, in input order with repeats; unheld and empty are None.
+        let found = cave(
+            &[(0, 0), (0, 0), (32, 0), (6, 0)],
+            55,
+            64,
+            Heightmap::MotionBlocking,
+        )
+        .unwrap();
+        assert_eq!(
+            found
+                .iter()
+                .map(|c| c.as_ref().map(|c| c.height))
+                .collect::<Vec<_>>(),
+            [Some(51), Some(51), None, None]
+        );
+        let floor = found[0].as_ref().unwrap();
+        assert_eq!(floor.block, stone.try_into_api().unwrap());
+        assert_eq!(
+            (&*floor.biome, floor.sky_light, floor.block_light),
+            ("minecraft:desert", 0, 5),
+            "biome and stored light at the cave floor"
+        );
+        // Above the surface the read degenerates to the surface floor; inside the rock
+        // above the cave it still finds the cave floor.
+        assert_eq!(
+            heights(&[(0, 0)], 100, 64, Heightmap::MotionBlocking),
+            [Some(71)]
+        );
+        assert_eq!(
+            heights(&[(0, 0)], 65, 64, Heightmap::MotionBlocking),
+            [Some(51)]
+        );
+        // The depth budget bounds the scan.
+        assert_eq!(heights(&[(0, 0)], 55, 5, Heightmap::MotionBlocking), [None]);
+        assert_eq!(
+            heights(&[(0, 0)], 55, 6, Heightmap::MotionBlocking),
+            [Some(51)]
+        );
+        // Stacked caves: the ceiling selects the layer.
+        assert_eq!(
+            heights(&[(1, 0)], 65, 64, Heightmap::MotionBlocking),
+            [Some(61)]
+        );
+        assert_eq!(
+            heights(&[(1, 0)], 50, 64, Heightmap::MotionBlocking),
+            [Some(45)]
+        );
+        // Under a bedrock roof the floor below the ceiling wins, never the roof.
+        let roofed = cave(&[(2, 0)], 80, 64, Heightmap::MotionBlocking).unwrap();
+        let roofed = roofed[0].as_ref().unwrap();
+        assert_eq!(
+            (roofed.height, roofed.block),
+            (71, stone.try_into_api().unwrap())
+        );
+        // Lava and water are the floor under MotionBlocking, open under OceanFloor.
+        for (x, fluid) in [(3, lava), (4, water)] {
+            let wet = cave(&[(x, 0)], 55, 64, Heightmap::MotionBlocking).unwrap();
+            let wet = wet[0].as_ref().unwrap();
+            assert_eq!((wet.height, wet.block), (51, fluid.try_into_api().unwrap()));
+            assert_eq!(
+                heights(&[(x, 0)], 55, 64, Heightmap::OceanFloor),
+                [Some(50)]
+            );
+        }
+        // Leaves count on WorldSurface and are skipped on MotionBlockingNoLeaves.
+        let leafy = cave(&[(5, 0)], 65, 64, Heightmap::WorldSurface).unwrap();
+        let leafy = leafy[0].as_ref().unwrap();
+        assert_eq!(
+            (leafy.height, leafy.block),
+            (61, leaves.try_into_api().unwrap())
+        );
+        assert_eq!(
+            heights(&[(5, 0)], 65, 64, Heightmap::MotionBlockingNoLeaves),
+            [Some(56)]
+        );
+        // A floor at the build bottom is reported; a ceiling below it is None.
+        assert_eq!(
+            heights(&[(7, 0)], -60, 64, Heightmap::MotionBlocking),
+            [Some(-63)]
+        );
+        assert_eq!(
+            heights(&[(7, 0)], -100, 64, Heightmap::MotionBlocking),
+            [None]
+        );
+        // Caps, reading nothing; empty input succeeds empty.
+        assert_eq!(cave(&[], 55, 64, Heightmap::MotionBlocking).unwrap(), []);
+        assert!(cave(&[(0, 0)], 55, 0, Heightmap::MotionBlocking).is_err());
+        assert!(cave(&[(0, 0)], 55, 1025, Heightmap::MotionBlocking).is_err());
+        assert!(cave(&vec![(0, 0); 65_537], 55, 1, Heightmap::MotionBlocking).is_err());
+        assert!(cave(&vec![(0, 0); 16_385], 55, 1024, Heightmap::MotionBlocking).is_err());
+        assert!(cave(&vec![(0, 0); 16_384], 55, 1, Heightmap::MotionBlocking).is_ok());
+        // The surface read is unchanged.
+        let surface = host
+            .client_surface_columns(&[(0, 0)], Heightmap::WorldSurface)
+            .unwrap();
+        assert_eq!(surface[0].as_ref().unwrap().height, 71);
+    });
+}
+
+/// Chunk (0, 0) holding `placed` `(x, y, state)` blocks at z = 0 and air elsewhere, with
+/// the section holding y = 50 in biome index 1 and lit sky 0, block 5.
+fn cave_packet(
+    air: u32,
+    placed: &[(i32, i32, u32)],
+    fluids: &[u32],
+) -> horizon_protocol::packets::play::Clientbound {
+    use horizon_protocol::{
+        buf::set_bit,
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        packets::play::{Clientbound, LevelChunkWithLight},
+    };
+
+    let sections: Vec<_> = (0..24)
+        .map(|section| {
+            let mut states = [air as i32; 4096];
+            for &(x, y, state) in placed {
+                if (y + 64) / 16 == section {
+                    states[(((y + 64) % 16) << 8 | x) as usize] = state as i32;
+                }
+            }
+            let non_empty = states.iter().filter(|&&s| s != air as i32).count();
+            let fluid_count = states
+                .iter()
+                .filter(|&&s| fluids.contains(&(s as u32)))
+                .count();
+            let biomes = if section == 7 { [1; 64] } else { [0; 64] };
+            Section {
+                non_empty: non_empty as i16,
+                fluids: fluid_count as i16,
+                states: Paletted::from_values(&states, Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&biomes, Strategy::Biomes, 1),
+            }
+        })
+        .collect();
+    let mut mask = Vec::new();
+    set_bit(&mut mask, 8); // section 7, the first light section past the bottom one
+    Clientbound::LevelChunkWithLight(LevelChunkWithLight {
+        x: 0,
+        z: 0,
+        chunk: ChunkData {
+            heightmaps: Vec::new(),
+            buffer: ChunkData::from_sections(&sections),
+            block_entities: Vec::new(),
+        },
+        light: LightData {
+            sky_mask: mask.clone(),
+            block_mask: mask,
+            empty_sky_mask: Vec::new(),
+            empty_block_mask: Vec::new(),
+            sky: vec![vec![0x00; 2048]],
+            block: vec![vec![0x55; 2048]],
+        },
+    })
+}
