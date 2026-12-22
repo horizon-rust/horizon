@@ -719,8 +719,14 @@ impl Mods {
             && !self.browse.filters.works_on;
         // Registry gaps stay visible while being checked and on failure: the player can
         // inspect the target and the other releases even when Install isn't available.
+        // One that turned out not to fit leaves, unless the player lifts the filter.
         shown(&self.results, self.everything || show_other_apis, |p| {
+            let ruled_out = self.browse.filters.works_on
+                && self
+                    .about(p)
+                    .is_some_and(|a| a.verdict == horizon::fit::Verdict::Incompatible);
             if p.kind == PackKind::Mod
+                && !ruled_out
                 && p.source == SourceId::Horizon
                 && can_install_in(p.kind, p.source, self.java.as_ref())
             {
@@ -1281,6 +1287,9 @@ impl Launcher {
                 }
             }
             // Publish all the local answers before a slow download can hold up the page.
+            if let Some(browser) = browser.as_ref().filter(|_| !gaps.is_empty()) {
+                browser.prepare();
+            }
             for id in gaps {
                 if discovery.strong_count() == 0 {
                     break;

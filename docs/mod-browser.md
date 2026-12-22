@@ -161,8 +161,9 @@ same name the player put there is never overwritten.
   dependency that isn't a pack Horizon loads (a Java mod) stops the install. Dependencies go in first. A resource
   pack still has to be turned on in the game's Resource Packs screen, as in vanilla, and a shader pack picked in
   the game's Shader Packs page.
-- **Update** installs the newer version and removes the old file. When the game refuses the installed build of a
-  registry mod and an older version fits, it offers that one. Automatic updates never go back, and a file changed
+- **Update** installs the newer version and removes the old file. A native mod is offered the newest version that
+  fits the game, never one that doesn't. When the game refuses the installed build of a registry mod and an older
+  version fits, it offers that one. Automatic updates never go back, and a file changed
   by hand or a modpack's own mod is left alone.
 - **Update all** does the same for each pack with a newer version (`horizon-launcher mods update` with no pack name).
 - **Remove** deletes the file and its entry. Packs installed as dependencies stay.

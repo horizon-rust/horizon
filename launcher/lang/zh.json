@@ -2153,5 +2153,8 @@
   "Hide compiler output": "隐藏编译器输出",
   "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
   "Show compiler output": "显示编译器输出",
-  "Waiting for compiler output…": "正在等待编译器输出…"
+  "Waiting for compiler output…": "正在等待编译器输出…",
+  "No version of {mod} fits {build}.": "{mod} 没有适合 {build} 的版本。",
+  "Ask its author for an update made for this game.": "请作者发布一个为此游戏制作的更新。",
+  "Installs {version}, the newest version that fits this game": "将安装 {version}，这是适合此游戏的最新版本"
 }

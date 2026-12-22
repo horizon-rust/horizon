@@ -2040,5 +2040,8 @@
   "Hide compiler output": "Hide compiler output",
   "Refused to read build log through a link.": "Refused to read build log through a link.",
   "Show compiler output": "Show compiler output",
-  "Waiting for compiler output…": "Waiting for compiler output…"
+  "Waiting for compiler output…": "Waiting for compiler output…",
+  "No version of {mod} fits {build}.": "No version of {mod} fits {build}.",
+  "Ask its author for an update made for this game.": "Ask its author for an update made for this game.",
+  "Installs {version}, the newest version that fits this game": "Installs {version}, the newest version that fits this game"
 }

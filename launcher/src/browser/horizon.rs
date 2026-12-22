@@ -901,8 +901,8 @@ fn search_page(index: &Index, query: &Query) -> SearchPage {
 /// The rest of [`search_page`] on its sorted primary projects: the build filter
 /// and blocked handling, then paging.
 fn finish_search(index: &Index, query: &Query, found: Vec<&index::Project>) -> SearchPage {
-    // Filter before paging. Compare the version Install would pick, not an older pin
-    // the user would never receive. An unknown local revision cannot rule a mod out.
+    // Filter before paging. Install picks a native mod's version by what it uses, so only one
+    // already known not to fit is ruled out: the page checks the others it shows.
     let plays = query
         .plays
         .as_ref()
@@ -910,11 +910,7 @@ fn finish_search(index: &Index, query: &Query, found: Vec<&index::Project>) -> S
     let mut found: Vec<_> = found
         .into_iter()
         .filter(|p| match (p.kind == index::Kind::NativeMod, plays) {
-            (true, Some(plays)) => installable(index, p)
-                .and_then(native_pin)
-                .is_none_or(|pin| {
-                    crate::native_fit::fit(pin, plays) == crate::native_fit::Fit::Fits
-                }),
+            (true, Some(plays)) => !fit::ruled_out(index, p, plays),
             _ => true,
         })
         .filter_map(|p| {
@@ -1352,6 +1348,22 @@ struct Downloads<'a> {
     paths: HashMap<String, PathBuf>,
 }
 
+impl Downloads<'_> {
+    fn fetch(
+        &self,
+        index: &Index,
+        p: &index::Project,
+        v: &index::Version,
+    ) -> Result<PathBuf, String> {
+        let folder = tempfile::tempdir_in(self.folder)
+            .map_err(|e| e.to_string())?
+            .keep();
+        let line = format!("{} {}", p.name, v.version);
+        let file = &version_of(index, p, v).files[0];
+        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f))
+    }
+}
+
 impl<'a> InstallPlanner<'a> {
     fn new(index: &'a Index, home: &'a Path, installed: &'a installed::Installed) -> Self {
         Self {
@@ -1386,6 +1398,7 @@ impl<'a> InstallPlanner<'a> {
     ) -> Result<Option<&'w index::Version>, String> {
         let preferred = keep.then(|| self.installed_satisfying(p, req)).flatten();
         let mut refused = None;
+        let mut native = Vec::new();
         for v in preferred.into_iter().chain(p.versions.iter().filter(|v| {
             preferred.is_none_or(|old| old.file.sha256 != v.file.sha256)
                 && req.is_none_or(|r| {
@@ -1399,6 +1412,10 @@ impl<'a> InstallPlanner<'a> {
                 }
                 continue;
             }
+            if p.kind == index::Kind::NativeMod {
+                native.push(v);
+                continue;
+            }
             if let Some(why) = self.probe(p, v, refused.as_deref())? {
                 refused.get_or_insert(why);
             } else {
@@ -1407,8 +1424,56 @@ impl<'a> InstallPlanner<'a> {
         }
         match refused {
             Some(why) => Err(why),
-            None => Ok(None),
+            None => self.choose_native(p, &native),
         }
+    }
+
+    /// The first of `offered`, native releases of `p`, that fits the game played. With no build
+    /// to compare them with (offline, a developer build), the one made for it, else the first.
+    fn choose_native<'w>(
+        &mut self,
+        p: &index::Project,
+        offered: &[&'w index::Version],
+    ) -> Result<Option<&'w index::Version>, String> {
+        let first = offered.first().copied();
+        let target = crate::game_shader_api::wasm_target();
+        let build = target.as_ref().and_then(|target| target.native());
+        let (Some(newest), Some(build), true) = (first, build, self.downloads.is_some()) else {
+            return Ok(first);
+        };
+        let mut refused = false;
+        for v in fit::compared(offered) {
+            match fit::fits(p, v, build, || self.checked_file(p, v))? {
+                Some(true) => return Ok(Some(v)),
+                Some(false) => refused = true,
+                None => break,
+            }
+        }
+        match fit::exact(offered, build) {
+            Some(v) => Ok(Some(v)),
+            None if refused => Err(fit::none_fits(p, newest, build)),
+            None => Ok(first),
+        }
+    }
+
+    /// The file of native release `v`, checked against the index: the installed one when it is
+    /// that file, else a download kept for the install.
+    fn checked_file(&mut self, p: &index::Project, v: &index::Version) -> Result<PathBuf, String> {
+        let ours = |e: &&installed::Entry| {
+            e.version == v.version
+                && index::sha256_file(&self.home.join(&e.file)).is_ok_and(|s| s == v.file.sha256)
+        };
+        if let Some(entry) = self.installed.find(SourceId::Horizon, &p.id).filter(ours) {
+            return Ok(self.home.join(&entry.file));
+        }
+        let downloads = self.downloads.as_mut().ok_or("no folder to download to")?;
+        if let Some(path) = downloads.paths.get(&v.file.sha256) {
+            return Ok(path.clone());
+        }
+        let path = downloads.fetch(self.index, p, v)?;
+        index::check_file(self.index, p, v, &path)?;
+        downloads.paths.insert(v.file.sha256.clone(), path.clone());
+        Ok(path)
     }
 
     /// Why `v` can't be installed, checked in its own file. `refused` is why a newer version
@@ -1432,16 +1497,7 @@ impl<'a> InstallPlanner<'a> {
         let path = if let Some(entry) = installed {
             self.home.join(&entry.file)
         } else {
-            let folder = tempfile::tempdir_in(downloads.folder)
-                .map_err(|e| e.to_string())?
-                .keep();
-            let line = format!("{} {}", p.name, v.version);
-            fetch(
-                &version_of(self.index, p, v).files[0],
-                &folder,
-                downloads.files,
-                &|f| (downloads.progress)(&line, f),
-            )?
+            downloads.fetch(self.index, p, v)?
         };
         index::check_file(self.index, p, v, &path)?;
         let package = horizon_platform::mod_package::Package::read(&path)?;
@@ -1823,13 +1879,17 @@ fn update_from(
     let installed = installed::Installed::load(home)?;
     let mut planner = InstallPlanner::new(index, home, &installed);
     // Only a plain file is read: a pipe in its place would block here.
-    let plain = p.kind == index::Kind::Mod
+    let native = p.kind == index::Kind::NativeMod;
+    let plain = matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod)
         && !auto::in_pack(home)
         && fs::symlink_metadata(home.join(&entry.file)).is_ok_and(|m| m.is_file());
     let current = plain.then(|| planner.installed_satisfying(p, None));
     let Some(current) = current.flatten() else {
         return Ok(other(listed));
     };
+    if native && listed.is_some_and(|v| v.version == current.version && fit::made_for_game(v)) {
+        return Ok(None);
+    }
     // What an install would choose: whether a version fits shows only in its own file. Asked once
     // for this game, file and offered versions, as the Mods page checks each time it opens.
     static CHOSEN: Mutex<BTreeMap<[String; 4], String>> = Mutex::new(BTreeMap::new());
@@ -1837,7 +1897,12 @@ fn update_from(
     let list = p.versions.iter().map(|v| v.file.sha256.as_str());
     let list = list.filter(|sha256| index.revoked(&p.id, sha256).is_none());
     let list = index::sha256(list.collect::<String>().as_bytes());
-    let key = wasm::game_tag().map(|tag| [tag, p.id.clone(), current.file.sha256.clone(), list]);
+    let game = if native {
+        fit::game()
+    } else {
+        wasm::game_tag()
+    };
+    let key = game.map(|game| [game, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
     if let Some(v) = known
         .and_then(|known| p.versions.iter().find(|v| v.version == known))
@@ -1845,7 +1910,7 @@ fn update_from(
     {
         return Ok(other(Some(v)));
     }
-    if listed.is_some_and(|v| v.version == current.version) {
+    if !native && listed.is_some_and(|v| v.version == current.version) {
         let path = home.join(&entry.file);
         let package = horizon_platform::mod_package::Package::read(&path)?;
         if package_refusal(p, current, &package, &path)?.is_none() {
@@ -1865,7 +1930,9 @@ fn update_from(
     });
     let v = match planner.choose(p, None, false) {
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
-        Err(_) if listed.is_some_and(|v| v.version != current.version) => return Ok(other(listed)),
+        Err(_) if !native && listed.is_some_and(|v| v.version != current.version) => {
+            return Ok(other(listed))
+        }
         v => v?,
     };
     if let (Some(key), Some(v)) = (key, v) {
@@ -1905,7 +1972,7 @@ fn install_planned<G>(
             paths: HashMap::new(),
         });
     }
-    let v = if p.kind == index::Kind::Mod {
+    let v = if matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod) {
         planner.choose(p, None, false)?.unwrap_or(newest)
     } else {
         newest
