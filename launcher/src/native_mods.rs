@@ -3,7 +3,7 @@
 //! Native code runs with the player's rights and is not sandboxed.
 use crate::backend;
 use crate::i18n::{tr, trf};
-use crate::instances::{self, Instance};
+use crate::instances::Instance;
 use crate::rust_toolchain::{self, Toolchain};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -2246,6 +2246,8 @@ pub enum BackUp {
     Shown(Vec<(PathBuf, Vec<String>)>),
     /// To back up whichever it is: the command line's `--back-up-worlds`.
     All,
+    /// This, but the backups are made with the switch to the build ([`build_then`]).
+    Later(Box<BackUp>),
 }
 
 impl BackUp {
@@ -2262,6 +2264,7 @@ impl BackUp {
     /// Both this and `more`.
     fn and(&self, more: Self) -> Self {
         match (self, more) {
+            (Self::Later(this), more) => this.and(more),
             (Self::Ask, more) => more,
             (Self::Shown(old), Self::Shown(new)) => Self::Shown([old.clone(), new].concat()),
             (old, Self::Ask) => old.clone(),
@@ -2277,7 +2280,13 @@ impl BackUp {
                 shown.any(|(path, mods)| path == world && mods.contains(id))
             }),
             Self::All => true,
+            Self::Later(this) => this.covers(world, mods),
         }
+    }
+
+    /// Whether the player agreed to back up `world`.
+    pub(crate) fn names(&self, world: &Path) -> bool {
+        matches!(self, Self::Shown(shown) if shown.iter().any(|(path, _)| path == world))
     }
 }
 
@@ -2456,6 +2465,9 @@ fn guard_worlds(
             stay: String::new(),
             base: String::new(),
         })));
+    }
+    if matches!(back_up, BackUp::Later(_)) {
+        return Ok(());
     }
     for (world, _) in &at_stake {
         let made = crate::worlds::backup(home, world).map_err(|error| {
@@ -3229,6 +3241,7 @@ pub fn build(
         asked,
         progress,
         registry_consent,
+        None,
         |result| result,
     )
 }
@@ -3254,6 +3267,7 @@ pub fn build_installed(
         asked,
         progress,
         registry_consent,
+        None,
         |result| result,
     )
 }
@@ -3296,12 +3310,18 @@ fn build_turn(progress: &impl Fn(Step)) -> Result<Turn, Failed> {
     Ok((turn, cache))
 }
 
+/// Moves an instance to the build of the version it is given.
+pub type Switch<'a> = dyn Fn(&str) -> Result<(), String> + 'a;
+
 /// [`build`], handing its result to `deliver` before the old-build cleanup runs (under the same
 /// build lease), so the window need not wait for the cleanup. Returns what `deliver` returned,
 /// once the cleanup has ended. `stage` gives the folder of mods to build; it runs once this build
 /// has its turn and its lease, so what it writes (the shared [`stage_for_build`] folder) is not
 /// replaced by a build it waited for. `installed` says whether those are the instance's
 /// installed mods ([`stage_for_build`]), whose old-format files the log warns of.
+/// With `switch` it ends with that instead of only pointing the instance at the build: an update
+/// whose mods change with it. The backups the player agreed to are then `switch`'s to make, once the
+/// build is there.
 #[allow(clippy::too_many_arguments)]
 pub fn build_then<R>(
     base: &str,
@@ -3312,13 +3332,17 @@ pub fn build_then<R>(
     asked: Asked,
     progress: impl Fn(Step),
     registry_consent: impl Fn(&RegistryInventory) -> bool,
+    switch: Option<&Switch<'_>>,
     deliver: impl FnOnce(Result<String, Failed>) -> R,
 ) -> R {
     let Asked {
         caller,
-        back_up,
+        mut back_up,
         diagnostics,
     } = asked;
+    if switch.is_some() {
+        back_up = BackUp::Later(Box::new(back_up));
+    }
     if let Err(error) = require_consent() {
         return deliver(Err(error));
     }
@@ -3393,13 +3417,12 @@ pub fn build_then<R>(
         check_cancelled()?;
         // A version or channel the player saved while this built wins: the build stays
         // available, the instance keeps their choice.
-        instances::edit_id(&instance.id, |meta| {
-            let unchanged = meta.version == instance.version
-                && meta.channel.unwrap_or_default() == instance.channel;
-            if unchanged {
-                meta.version = Some(built.version.clone());
+        match switch {
+            Some(switch) => switch(&built.version)?,
+            None => {
+                crate::held_update::play_native(instance, &built.version)?;
             }
-        })?;
+        }
         // logged_then() stamps shared build caches under the retained build lease.
         if built.plan != Plan::UpToDate {
             progress(Step::Done {
@@ -3625,8 +3648,8 @@ fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
 
 #[cfg(test)]
 pub(crate) mod tests {
-
     use super::*;
+    use crate::instances;
 
     #[test]
     fn nothing_to_build_says_so() {
@@ -4590,6 +4613,10 @@ pub(crate) mod tests {
             (&stake.worlds[..], &stake.mods[..]),
             (&["Home".to_owned()][..], &["earshot".to_owned()][..])
         );
+        // An update backs them up itself, once the build is there.
+        let later = BackUp::Later(Box::new(stake.agreed.clone()));
+        assert_eq!(build(&second, later).unwrap().version, version);
+        assert!(!second.join("backups").exists());
         let built = build(&second, stake.agreed).unwrap();
         assert_eq!((built.version, built.left_out), (version, vec![failed]));
         assert_eq!(fs::read_dir(second.join("backups")).unwrap().count(), 1);
@@ -6739,6 +6766,7 @@ pub(crate) mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         drop(cleaning);
@@ -6775,6 +6803,7 @@ pub(crate) mod tests {
             },
             |step| steps.borrow_mut().push(step.label()),
             |_| false,
+            None,
             |result| result,
         );
         arm_cancel();
@@ -6843,6 +6872,7 @@ pub(crate) mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -6921,6 +6951,7 @@ pub(crate) mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -6992,6 +7023,7 @@ pub(crate) mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -7030,6 +7062,7 @@ pub(crate) mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         drop(held);
@@ -7174,6 +7207,7 @@ pub(crate) mod tests {
                 }
             },
             |_| false,
+            None,
             |result| result,
         );
         holder.join().unwrap();

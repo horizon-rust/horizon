@@ -596,3 +596,115 @@ fn a_build_installed_while_an_instance_moves_is_asked_about() {
     let waiting = settle_with(|_, _| Ok(mods(vec![], vec![unfit("ores")])));
     assert!(matches!(waiting[0].state, State::Ask(_)));
 }
+
+/// A native build and the mods that change with it come together, with the worlds backed up, or
+/// the instance keeps both what it played and its mods.
+#[test]
+fn a_native_build_and_its_mods_come_together_or_not_at_all() {
+    let Some(root) = own_home("a_native_build_and_its_mods_come_together_or_not_at_all") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    list_maps(&modded, "1.0");
+    publish(NOV_22);
+    world(&modded, "hills", "Hollow Hills");
+    let lakes = world(&modded, "lakes", "Lakes");
+    let built = "native-new";
+    let check = Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods: mods(vec![fitting("maps")], vec![unfit("ores")]),
+        worlds: worlds::list(&modded),
+    };
+    let list = || fs::read_to_string(modded.join("mod-browser.json")).unwrap();
+    let (as_listed, record) = (list(), modded.join("mod-browser/update.json"));
+    // Held back from the newer build, or on an older native build.
+    for version in [None, Some("native-old".to_owned())] {
+        instances::edit("modded", |meta| meta.version = version.clone()).unwrap();
+        if version.is_none() {
+            instances::edit("modded", |meta| meta.held.on = Some(NOV_21.into())).unwrap();
+        }
+        let was = instances::find("modded").unwrap();
+        let same = || {
+            let now = instances::find("modded").unwrap();
+            assert_eq!(
+                (now.version, now.held),
+                (was.version.clone(), was.held.clone())
+            );
+            assert_eq!(list(), as_listed);
+            assert!(!record.exists());
+        };
+        let switch = |install: &dyn Fn(&Path, &Mods, Before<'_>) -> Result<(), NotInstalled>| {
+            switch_native_with(&was, &check, &BackUp::Ask, built, install)
+        };
+        // The mod files can't be put in place.
+        let failed = switch(&|_, mods, before| {
+            before(mods)?;
+            assert_eq!(
+                instances::find("modded").unwrap().version.as_deref(),
+                Some(built)
+            );
+            Err(NotInstalled::Stopped("no space".into()))
+        });
+        assert_eq!(failed, Err("no space".into()));
+        same();
+        // The launcher ends in between.
+        let cut = std::panic::AssertUnwindSafe(|| {
+            switch(&|_, mods, before| {
+                before(mods).unwrap();
+                panic!("cut short")
+            })
+        });
+        std::panic::catch_unwind(cut).unwrap_err();
+        assert!(record.is_file());
+        finish_started();
+        same();
+    }
+    // The player picked another version while it was built.
+    let was = instances::find("modded").unwrap();
+    instances::use_version_for("modded", NOV_21).unwrap();
+    let place = |home: &Path, mods: &Mods, before: Before<'_>| {
+        before(mods)?;
+        list_maps(home, "1.1");
+        Ok(())
+    };
+    assert!(switch_native_with(&was, &check, &BackUp::Ask, built, place).is_err());
+    assert_eq!(plays("modded"), NOV_21);
+    assert_eq!(list(), as_listed);
+
+    fs::remove_dir_all(modded.join("backups")).unwrap();
+    let was = instances::find("modded").unwrap();
+    // One the build stopped on, for a mod that didn't compile, was agreed to as well.
+    let worlds = check.worlds.clone();
+    let hills = worlds.iter().filter(|w| w.path != lakes).cloned().collect();
+    let plan = Check {
+        worlds: hills,
+        ..check.clone()
+    };
+    let agreed = |worlds: &[World]| {
+        let pairs: Vec<_> = worlds
+            .iter()
+            .map(|w| (w, vec!["ores".to_owned()]))
+            .collect();
+        BackUp::shown(&pairs)
+    };
+    let refused = switch_native_with(&was, &plan, &agreed(&worlds), built, place);
+    assert_eq!(
+        refused,
+        Err(changed().into()),
+        "a world the plan didn't name"
+    );
+    // Saved without such a mod, it is only backed up because that was agreed to.
+    let mods = mods(vec![fitting("maps")], vec![]);
+    let plan = Check {
+        mods,
+        worlds: Vec::new(),
+        ..check
+    };
+    switch_native_with(&was, &plan, &agreed(&worlds), built, place).unwrap();
+    let now = instances::find("modded").unwrap();
+    assert_eq!(now.version.as_deref(), Some(built));
+    assert!(list().contains("1.1"));
+    assert!(!record.exists());
+    assert_eq!(fs::read_dir(modded.join("backups")).unwrap().count(), 2);
+}

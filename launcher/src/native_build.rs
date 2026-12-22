@@ -1,4 +1,5 @@
 use super::*;
+use horizon_launcher::held_update;
 use horizon_launcher::native_mods::prepare_first::{self, Next, Snapshot, Waiting};
 use horizon_launcher::native_mods::BackUp;
 
@@ -15,7 +16,104 @@ impl Pending {
     }
 }
 
+/// An update to `base` whose mods change with it. `home` holds the native mods as they are then:
+/// what is built and allowed; the instance's own change once the build is there.
+pub(super) struct Along {
+    instance: String,
+    base: String,
+    check: held_update::Check,
+    home: std::sync::Arc<tempfile::TempDir>,
+}
+
 impl Launcher {
+    /// The update card's Update: gets the mods that change with it first, if any, then builds on
+    /// `to`. Until the build is there nothing of the instance changes.
+    pub(super) fn update_native(
+        &mut self,
+        to: String,
+        back_up: BackUp,
+        along: Option<held_update::Check>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.native_step.is_some() {
+            return;
+        }
+        self.native_along = None;
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        let Some(check) = along else {
+            return self.build_native_for(instance, Some(to), back_up);
+        };
+        self.native_for = Some(instance.id.clone());
+        self.native_error = None;
+        self.native_done = None;
+        self.native_progress = None;
+        self.native_stopping = false;
+        self.native_step = Some(tr("Downloading the new mod versions…").into());
+        let work = cx.background_executor().spawn(async move {
+            let home = held_update::native_after(&instance, &check);
+            (instance, check, home)
+        });
+        cx.spawn(async move |this, cx| {
+            let (instance, check, home) = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.native_step = None;
+                let stopped = std::mem::take(&mut this.native_stopping);
+                match home {
+                    _ if stopped => this.native_done = Some(tr(native_mods::CANCELLED).into()),
+                    Ok(home) => {
+                        this.native_along = Some(Along {
+                            instance: instance.id.clone(),
+                            base: to.clone(),
+                            check,
+                            home: home.into(),
+                        });
+                        this.build_native_for(instance, Some(to), back_up);
+                    }
+                    Err(error) => {
+                        // Checked again: the card may have another plan now.
+                        *this.mods.native_update.borrow_mut() = None;
+                        this.native_log_preflight(&error);
+                        this.native_error = Some(error);
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// The update a build of instance `id` on `base` is, when its mods change with it.
+    fn along(&self, id: &str, base: Option<&str>) -> Option<&Along> {
+        let along = self.native_along.as_ref()?;
+        (along.instance == id && base == Some(along.base.as_str())).then_some(along)
+    }
+
+    /// The game folder whose native mods a build of `instance` on `base` takes.
+    pub(super) fn native_home(
+        &self,
+        instance: &instances::Instance,
+        base: Option<&str>,
+    ) -> std::path::PathBuf {
+        self.along(&instance.id, base)
+            .map_or_else(|| instance.home.clone(), |a| a.home.path().to_owned())
+    }
+
+    /// Goes on with the build the permission question was about.
+    pub(super) fn build_native_allowed(&mut self) {
+        let (base, back_up) = self.native_consent_build.take().unwrap_or_default();
+        // An update got its mods first: another instance can have been selected since.
+        let updated = self
+            .native_along
+            .as_ref()
+            .map(|along| along.instance.clone());
+        let instance = updated
+            .filter(|id| self.along(id, base.as_deref()).is_some())
+            .and_then(|id| instances::find_id(&id).ok());
+        self.build_native_for(instance.unwrap_or_else(instances::selected), base, back_up);
+    }
+
     /// Records why a build failed. A mod's own compile failure reads as plain words with a way
     /// on; the compiler's text stays in the build log. `enabled` are the mods that were built.
     pub(super) fn native_failed(&mut self, error: String, enabled: &[String]) {
@@ -61,7 +159,8 @@ impl Launcher {
         // A mod that cannot be read has no digest to consent to: asking would loop (allow
         // records nothing for it, the next ask names it again). Report it for repair, as a
         // build that reached staging always did, and ask about the rest next time.
-        let unreadable = native_status::unreadable_enabled(&instance.home);
+        let home = self.native_home(&instance, base.as_deref());
+        let unreadable = native_status::unreadable_enabled(&home);
         if !unreadable.is_empty() {
             let error = trf(
                 "These native mods can't be read, so they can't be allowed: {mods}. \
@@ -77,14 +176,14 @@ impl Launcher {
         // new one, say one a modpack turned on, or one whose files changed since) asks by
         // name first, even when native mods were allowed before. The card stays under the
         // question: Cancel goes back to it and turns just those mods off.
-        let unconsented = native_status::unconsented_enabled(&self.settings, &instance.home);
+        let unconsented = native_status::unconsented_enabled(&self.settings, &home);
         if !unconsented.is_empty() {
-            let mods = native_status::enabled_names(&instance.home)
+            let mods = native_status::enabled_names(&home)
                 .into_iter()
                 .filter(|(id, _)| unconsented.contains(id))
                 .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
                 .collect();
-            self.pending_consent = Some(PendingConsent::Build(mods, instance.home.clone()));
+            self.pending_consent = Some(PendingConsent::Build(mods, home));
             self.native_consent_build = Some((base, back_up));
             return;
         }
@@ -109,7 +208,7 @@ impl Launcher {
         // after installing the tools builds that base, not the one played when it resumes.
         self.native_failed_request =
             Some((instance.id.clone(), Some(base.clone()), back_up.clone()));
-        if let Err(e) = native_mods::installed_mods(&instance.home).and_then(native_mods_to_build) {
+        if let Err(e) = native_mods::installed_mods(&home).and_then(native_mods_to_build) {
             self.native_log_preflight(&e);
             self.native_error = Some(e);
             return;
@@ -191,7 +290,8 @@ impl Launcher {
         back_up: BackUp,
     ) -> Snapshot {
         let plays = self.version_of(instance).cloned();
-        let consent = native_status::unconsented_enabled(&self.settings, &instance.home).is_empty();
+        let home = self.native_home(instance, Some(&base));
+        let consent = native_status::unconsented_enabled(&self.settings, &home).is_empty();
         Snapshot::of(instance, plays, base, back_up, consent)
     }
 
@@ -239,7 +339,10 @@ impl Launcher {
     fn start_native_build(&mut self, instance: instances::Instance, base: String, back_up: BackUp) {
         // The mods this build is given: its failure is read against them, even if another
         // instance is selected by the time it ends.
-        self.native_built_mods = native_status::enabled(&instance.home)
+        let home = self.native_home(&instance, Some(&base));
+        let along = self.along(&instance.id, Some(&base));
+        let along = along.map(|along| (along.check.clone(), along.home.clone()));
+        self.native_built_mods = native_status::enabled(&home)
             .into_iter()
             .map(|(id, ..)| id)
             .collect();
@@ -264,12 +367,13 @@ impl Launcher {
         std::thread::spawn(move || {
             native_mods::deliver_once(
                 |deliver| {
+                    let agreed = back_up.clone();
+                    let switch = along.as_ref().map(|(check, _kept)| {
+                        |built: &str| held_update::switch_native(&instance, check, &agreed, built)
+                    });
                     native_mods::build_then(
                         &base,
-                        || {
-                            native_mods::stage_for_build(&instance.home)
-                                .and_then(native_mods_to_build)
-                        },
+                        || native_mods::stage_for_build(&home).and_then(native_mods_to_build),
                         true,
                         &instance,
                         None,
@@ -287,6 +391,9 @@ impl Launcher {
                                 .is_ok()
                                 && answer.recv().unwrap_or(false)
                         },
+                        switch
+                            .as_ref()
+                            .map(|switch| switch as &native_mods::Switch<'_>),
                         deliver,
                     )
                 },

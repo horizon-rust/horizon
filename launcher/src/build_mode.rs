@@ -309,9 +309,9 @@ impl Launcher {
             result: None,
         });
         drop(memo);
-        let work = cx
-            .background_executor()
-            .spawn(async move { native_mods::update_check(&home, &to).map_err(String::from) });
+        let work = cx.background_executor().spawn(async move {
+            native_mods::update_check(&home, &plays, &to).map_err(String::from)
+        });
         cx.spawn(async move |this, cx| {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
@@ -367,7 +367,7 @@ impl Launcher {
         }));
         let to = check.to.clone();
         let back_up = !check.worlds.is_empty();
-        let agreed = check.agreed.clone();
+        let (agreed, along) = (check.agreed.clone(), check.along.clone());
         let take = button(
             "native-update-take",
             if back_up {
@@ -383,14 +383,20 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.build_native_on(Some(to.clone()), agreed.clone());
+            this.update_native(to.clone(), agreed.clone(), along.clone(), cx);
             cx.notify();
         }));
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text_in(13., pal.ink).child(check.summary.clone()));
+            .child(text_in(13., pal.ink).child(check.summary.clone()))
+            .children(
+                (check.along.iter().flat_map(|along| &along.mods.fitting))
+                    .map(held_update::replaced)
+                    .chain(check.notes.iter().cloned())
+                    .map(|line| text_in(13., pal.ink).child(line)),
+            );
         if back_up {
             body = body.child(
                 text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),

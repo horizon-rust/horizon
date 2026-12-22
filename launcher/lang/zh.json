@@ -1569,6 +1569,7 @@
   "Don't build; keep the game as it is": "不构建；保持游戏原样",
   "Downloading the compiler": "正在下载编译器",
   "Downloading the mod tools: {done} of {total} MB": "正在下载模组工具：{done}/{total} MB",
+  "Downloading the new mod versions…": "正在下载新的模组版本…",
   "Downloads and build files the launcher can fetch or make again. Your worlds, instances and settings are never touched.": "启动器可以重新获取或生成的下载文件与构建文件。您的世界、实例和设置绝不会被改动。",
   "Duplicate": "复制",
   "E_MIXIN_OVERWRITE_FINGERPRINT: {owner}: {target}: OVERWRITE mixin must pin fingerprint = \"{current}\"": "E_MIXIN_OVERWRITE_FINGERPRINT：{owner}：{target}：OVERWRITE mixin 必须固定 fingerprint = \"{current}\"",

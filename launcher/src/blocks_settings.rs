@@ -430,6 +430,8 @@ impl Launcher {
     pub(crate) fn cancel_native_consent(&mut self) {
         self.play_after_build = None;
         self.native_consent_build = None;
+        // An update's: only its own copies of the mods are turned off, not the installed ones.
+        let _along = self.native_along.take();
         if let Err(error) = native_consent::resolve(
             &mut self.pending_consent,
             false,
@@ -500,10 +502,7 @@ impl Launcher {
                         match native_consent::resolve(&mut this.pending_consent, true, true, &mut this.settings, &this.mods.home()) {
                             Err(error) => this.consent_error = Some(error),
                             Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
-                                PendingConsent::Build(..) => {
-                                    let (base, back_up) = this.native_consent_build.take().unwrap_or_default();
-                                    this.build_native_on(base, back_up)
-                                }
+                                PendingConsent::Build(..) => this.build_native_allowed(),
                                 PendingConsent::Toggle(entry) => this.mods_switch(&entry),
                                 PendingConsent::Install(request) => this.mods_install(request),
                                 PendingConsent::Github(found, only) => this.github_install(found, only),
