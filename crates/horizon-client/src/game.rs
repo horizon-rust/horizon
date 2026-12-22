@@ -12778,7 +12778,7 @@ pub(crate) fn run_with(
     let mut loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),
-        launch_world(&options),
+        launch_world(&options).as_deref(),
         &vanilla_root,
         &early_settings,
         started,

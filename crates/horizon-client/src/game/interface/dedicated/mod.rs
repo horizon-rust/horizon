@@ -571,6 +571,20 @@ fn convert_old_users(props: &ServerProperties, world_dir: &Path) -> bool {
 }
 
 static SETUP: OnceLock<Mutex<Option<Setup>>> = OnceLock::new();
+
+/// The world the dedicated server is about to open, for the data preload beside the resource
+/// load: `None` for a new world, whose packs and generator are not written yet.
+pub(in crate::game) fn setup_world_dir() -> Option<PathBuf> {
+    let setup = SETUP.get()?.lock().ok()?;
+    let setup = setup.as_ref()?;
+    let dir = std::env::current_dir()
+        .ok()?
+        .join(&setup.universe)
+        .join(&setup.level_name);
+    horizon_client::save::level_dat_path(&dir)
+        .is_file()
+        .then_some(dir)
+}
 /// usercache.json (Services.nameToIdCache): used by the server thread only.
 static USER_CACHE: Mutex<Option<UserCache>> = Mutex::new(None);
 
