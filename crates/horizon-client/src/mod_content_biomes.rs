@@ -963,7 +963,7 @@ pub(super) fn apply(
         };
         if targets.is_empty() && matches!(m.biomes, Selector::Declared { .. }) {
             warnings.push(at(
-                "biome selector resolved empty: applied to no biome".into(),
+                "biome selector resolved empty: applied to no biome".into()
             ));
         }
         if matches!(&m.action, Action::AddSpawns(s) if s.is_empty()) {
