@@ -710,7 +710,7 @@ enum Selector {
     Climate(Climate),
     /// A code-declared modifier's selector (`horizon:biome_selector`, rendered by
     /// `BiomeModifier::json`): inclusions and exclusions by id or tag, or every biome.
-    BiomeSelector {
+    Declared {
         include: Vec<String>,
         exclude: Vec<String>,
         all: bool,
@@ -758,7 +758,7 @@ impl Selector {
                         Some(_) => Err(format!("biome selector {key}: not a list")),
                     }
                 };
-                Ok(Self::BiomeSelector {
+                Ok(Self::Declared {
                     include: names("include")?,
                     exclude: names("exclude")?,
                     all: matches!(object.get("all"), Some(Value::Bool(true))),
@@ -868,7 +868,7 @@ impl Selector {
                     .cloned()
                     .collect())
             }
-            Self::BiomeSelector {
+            Self::Declared {
                 include,
                 exclude,
                 all,
@@ -961,7 +961,7 @@ pub(super) fn apply(
                 continue;
             }
         };
-        if targets.is_empty() && matches!(m.biomes, Selector::BiomeSelector { .. }) {
+        if targets.is_empty() && matches!(m.biomes, Selector::Declared { .. }) {
             warnings.push(at(
                 "biome selector resolved empty: applied to no biome".into(),
             ));
