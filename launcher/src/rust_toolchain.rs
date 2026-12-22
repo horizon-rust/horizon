@@ -3,8 +3,9 @@
 //! build on their own computer, and the launcher brings the compiler.
 //!
 //! It downloads only the official Rust components a build needs (`rustc`, `cargo`, `rust-std`, and
-//! on Windows `rust-mingw`) from static.rust-lang.org, each pinned by its SHA-256 below, and
-//! unpacks them into the launcher's data folder. No rustup or player-installed compiler is used.
+//! on Windows `rust-mingw`) from static.rust-lang.org (or the mirror `RUSTUP_DIST_SERVER` names),
+//! each pinned by its SHA-256 below, and unpacks them into the launcher's data folder. No rustup or
+//! player-installed compiler is used.
 //! Windows also gets a pinned C/link toolchain: WinLibs for x64 and LLVM-MinGW for ARM64.
 use crate::backend;
 use std::ffi::OsStr;
@@ -15,9 +16,26 @@ use std::process::Command;
 
 /// The Rust release native mods build with: the one pin CI builds the game with and wasm mods
 /// build with (`tools/ci/rust-version`; horizon-mixins needs 1.95 or newer). Bumping it also
-/// updates [`DIST`] and each platform's component checksums below.
+/// updates [`DIST_DATE`] and each platform's component checksums below.
 pub const VERSION: &str = include_str!("../../tools/ci/rust-version").trim_ascii();
-const DIST: &str = "https://static.rust-lang.org/dist/2026-10-15";
+const DIST_SERVER: &str = "https://static.rust-lang.org";
+const DIST_DATE: &str = "2026-10-15";
+
+/// The base of Rust's `dist/<date>` tree: the official server, or the mirror named by
+/// `RUSTUP_DIST_SERVER` (as rustup uses). Every archive is still checked against its pinned
+/// SHA-256 and byte length, so a mirror can only serve the pinned bytes.
+fn dist_base() -> String {
+    dist_base_from(std::env::var("RUSTUP_DIST_SERVER").ok().as_deref())
+}
+
+fn dist_base_from(server: Option<&str>) -> String {
+    let server = server
+        .map(str::trim)
+        .map(|server| server.trim_end_matches('/'))
+        .filter(|server| !server.is_empty())
+        .unwrap_or(DIST_SERVER);
+    format!("{server}/dist/{DIST_DATE}")
+}
 
 /// One platform's components: (name, SHA-256, compressed bytes) of `<name>-<VERSION>-<target>.tar.gz`.
 #[derive(Debug, PartialEq)]
@@ -919,7 +937,7 @@ fn unpack_all(
         let step = |f: f32| progress((i as f32 + f) / count);
         let what = format!("Rust {VERSION} ({name})");
         download_archive(
-            &format!("{DIST}/{file}"),
+            &format!("{}/{file}", dist_base()),
             bytes,
             sha256,
             &archive,
@@ -1174,8 +1192,21 @@ no build and work with it on.")
     .to_string()
 }
 
-/// Whether `text` (a build's output, or the error starting one of its programs) is Windows
-/// refusing a program under an Application Control policy, Smart App Control's.
+/// What to do when Windows refused the game itself as it started (#10354). Os error 4551 is Smart
+/// App Control or an organization's own App Control policy; it doesn't say which.
+pub fn app_control_game() -> String {
+    crate::i18n::tr("Windows blocked the game (os error 4551). Smart App Control did it, or a rule of the organization \
+that manages this PC. On a work or school PC, ask its administrator. On your own PC, Smart App \
+Control may block this build because it isn't signed and Microsoft doesn't know it. One option is \
+to turn Smart App Control off in Windows Security > App & browser control > Smart App Control \
+settings, then press Play again. It protects the whole PC from every unknown program, not only \
+from this one, and turning it off ends that protection. On some Windows versions it can't be \
+turned back on without reinstalling Windows.")
+    .to_string()
+}
+
+/// Whether `text` (a build's output, or the error starting one of its programs or the game) is
+/// Windows refusing a program under an Application Control policy, Smart App Control's.
 pub fn blocked_by_app_control(text: &str) -> bool {
     text.contains("os error 4551")
 }
