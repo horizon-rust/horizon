@@ -37,11 +37,14 @@ pub struct Batch<'a> {
     pub stage_ends: [[u32; 4]; STAGES - 1],
     /// The quads mods draw with their own pipelines (`gfx::mod_pipelines`), with their stages.
     pub pipelines: super::mod_pipelines::Batch<'a>,
+    /// Per-frame shader-pack uniform values submitted by mods via `set_pack_uniform`.
+    pub pack_uniforms: &'a [(&'static str, mod_api::PackUniformValue)],
 }
 
 impl Batch<'_> {
     pub fn is_empty(&self) -> bool {
         self.pipelines.runs.is_empty()
+            && self.pipelines.writes.is_empty()
             && self.quads.is_empty()
             && self.quads_through.is_empty()
             && self.lines.is_empty()
@@ -64,14 +67,22 @@ pub struct WorldPrimitives {
     /// Depth tested, then seen through walls.
     quad_pipelines: [wgpu::RenderPipeline; 2],
     line_pipelines: [wgpu::RenderPipeline; 2],
+    /// Pack-target pipelines lazily compiled for the active shader pack's `colortex0` format.
+    pack_format: Option<wgpu::TextureFormat>,
+    pack_quad_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    pack_line_pipelines: Option<[wgpu::RenderPipeline; 2]>,
+    shader_module: wgpu::ShaderModule,
+    pipeline_layout: wgpu::PipelineLayout,
     layout: wgpu::BindGroupLayout,
     globals: wgpu::Buffer,
+    pack_globals: wgpu::Buffer,
     sampler: wgpu::Sampler,
     quads: wgpu::Buffer,
     lines: wgpu::Buffer,
     indices: wgpu::Buffer,
     index_quads: u32,
     group: Option<AtlasGroup>,
+    pack_group: Option<AtlasGroup>,
     quad_vertices: Vec<Vertex>,
     line_instances: Vec<[f32; 8]>,
     index_data: Vec<u32>,
@@ -90,12 +101,28 @@ struct AtlasGroup {
 
 /// Copies bytes into a buffer as part of the frame (the renderer's staging uploads, or the
 /// queue in a test). The callback consumes the bytes before returning; they may be reused.
-pub type Upload<'u> = &'u mut dyn FnMut(&wgpu::Buffer, &[u8]);
+pub type Upload<'u> = &'u mut dyn FnMut(&wgpu::Buffer, u64, &[u8]);
 
 impl WorldPrimitives {
     /// Bend what the next `prepare` uploads by this warp (`WorldWarp::uniform`; zero is none).
     pub fn set_world_warp(&mut self, warp: super::world_warp::WarpUniform) {
         self.world_warp = warp;
+    }
+    /// Sets the 1024-byte vanilla core uniform blocks (`Globals`, `Projection`,
+    /// `DynamicTransforms`, `Fog`) for GLSL mod render pipelines on the next `prepare`.
+    pub(super) fn set_core_blocks(
+        &mut self,
+        pack: &super::core_text::PackBlocks,
+        view: &super::View,
+        pose: Mat4,
+        jitter: Mat4,
+        fog_color: [f32; 4],
+    ) {
+        let data =
+            super::core_lines::uniforms(pack.globals, view, pose, jitter, 1.0, fog_color, pack.fog);
+        if let Ok(bytes) = <[u8; 1024]>::try_from(data.as_slice()) {
+            self.pipelines.set_core_uniforms(bytes);
+        }
     }
     /// Pipelines drawing into `color_format` over a reversed Depth32Float depth, decoding their
     /// colours where the frame holds linear light (`linear`).
@@ -241,8 +268,18 @@ impl WorldPrimitives {
             world_warp: [[0.0; 4]; 2],
             quad_pipelines,
             line_pipelines,
+            pack_format: None,
+            pack_quad_pipelines: None,
+            pack_line_pipelines: None,
+            shader_module: shader,
+            pipeline_layout,
             globals: buffer(
                 "World primitive globals",
+                std::mem::size_of::<Globals>() as u64,
+                wgpu::BufferUsages::UNIFORM,
+            ),
+            pack_globals: buffer(
+                "World primitive pack globals",
                 std::mem::size_of::<Globals>() as u64,
                 wgpu::BufferUsages::UNIFORM,
             ),
@@ -256,6 +293,7 @@ impl WorldPrimitives {
             indices: buffer("World primitive indices", 0, wgpu::BufferUsages::INDEX),
             index_quads: 0,
             group: None,
+            pack_group: None,
             quad_vertices: Vec::new(),
             line_instances: Vec::new(),
             index_data: Vec::new(),
@@ -308,7 +346,7 @@ impl WorldPrimitives {
                     mapped_at_creation: false,
                 });
             }
-            upload(&self.indices, bytes);
+            upload(&self.indices, 0, bytes);
         }
     }
 
@@ -346,21 +384,21 @@ impl WorldPrimitives {
                 self.quad_vertices.extend_from_slice(&q[..q.len() / 4 * 4]);
             }
             let bytes: &[u8] = bytemuck::cast_slice(&self.quad_vertices);
-            upload(&self.quads, bytes);
+            upload(&self.quads, 0, bytes);
         }
         if lines[0] + lines[1] > 0 {
             self.line_instances.clear();
             self.line_instances.extend_from_slice(batch.lines);
             self.line_instances.extend_from_slice(batch.lines_through);
             let bytes: &[u8] = bytemuck::cast_slice(&self.line_instances);
-            upload(&self.lines, bytes);
+            upload(&self.lines, 0, bytes);
         }
         let globals = Globals {
             view_proj: view_proj.to_cols_array_2d(),
             viewport: [viewport[0] as f32, viewport[1] as f32, 0.0, 0.0],
             world_warp: self.world_warp,
         };
-        upload(&self.globals, bytemuck::bytes_of(&globals));
+        upload(&self.globals, 0, bytemuck::bytes_of(&globals));
         if self.group.as_ref().is_none_or(|g| g.view != *atlas) {
             self.group = Some(AtlasGroup {
                 view: atlas.clone(),
@@ -428,6 +466,207 @@ impl WorldPrimitives {
             }
         }
         self.pipelines.draw(pass, &self.indices, first, last);
+    }
+
+    /// Shared quad index buffer (6 indices per quad, `u32`).
+    pub fn indices(&self) -> &wgpu::Buffer {
+        &self.indices
+    }
+
+    /// Prepares pack-target pipelines and adapted clip-space uniforms for drawing into a shader
+    /// pack's `colortex0` + `depthtex0` targets.
+    pub fn prepare_pack_pass(
+        &mut self,
+        device: &wgpu::Device,
+        upload: Upload<'_>,
+        color_format: wgpu::TextureFormat,
+        view_proj: Mat4,
+        viewport: [u32; 2],
+        atlas: &wgpu::TextureView,
+    ) {
+        if self.pack_format != Some(color_format) {
+            self.pack_format = Some(color_format);
+            let quad_attributes =
+                wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x2,2=>Uint32,3=>Unorm8x4,4=>Uint32];
+            let line_attributes =
+                wgpu::vertex_attr_array![0=>Float32x3,1=>Float32x3,2=>Unorm8x4,3=>Float32];
+            let quad_buffers = [Some(wgpu::VertexBufferLayout {
+                array_stride: std::mem::size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &quad_attributes,
+            })];
+            let line_buffers = [Some(wgpu::VertexBufferLayout {
+                array_stride: 32,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &line_attributes,
+            })];
+            let make = |label: &str,
+                        entry: [&str; 2],
+                        buffers: &[Option<wgpu::VertexBufferLayout<'_>>],
+                        topology,
+                        through: bool| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&self.pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &self.shader_module,
+                        entry_point: Some(entry[0]),
+                        compilation_options: Default::default(),
+                        buffers,
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        cull_mode: None,
+                        ..Default::default()
+                    },
+                    // Pack depth uses GL [0..1] convention: nearer is less.
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(false),
+                        depth_compare: Some(if through {
+                            wgpu::CompareFunction::Always
+                        } else {
+                            wgpu::CompareFunction::LessEqual
+                        }),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    fragment: Some(wgpu::FragmentState {
+                        module: &self.shader_module,
+                        entry_point: Some(entry[1]),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &super::linear_blend::frame_constants(color_format, false),
+                            ..Default::default()
+                        },
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: color_format,
+                            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+            let quads = ["vs_quad", "fs_quad"];
+            let lines = ["vs_line", "fs_line"];
+            let list = wgpu::PrimitiveTopology::TriangleList;
+            let strip = wgpu::PrimitiveTopology::TriangleStrip;
+            self.pack_quad_pipelines = Some([
+                make("World primitives (pack)", quads, &quad_buffers, list, false),
+                make(
+                    "World primitives through walls (pack)",
+                    quads,
+                    &quad_buffers,
+                    list,
+                    true,
+                ),
+            ]);
+            self.pack_line_pipelines = Some([
+                make(
+                    "World primitive lines (pack)",
+                    lines,
+                    &line_buffers,
+                    strip,
+                    false,
+                ),
+                make(
+                    "World primitive lines through walls (pack)",
+                    lines,
+                    &line_buffers,
+                    strip,
+                    true,
+                ),
+            ]);
+        }
+        self.pipelines.ensure_pack_pipelines(device, color_format);
+        self.pipelines.prepare_pack(upload, view_proj);
+        let globals = Globals {
+            view_proj: super::mod_pipelines::pack_clip_matrix(view_proj).to_cols_array_2d(),
+            viewport: [viewport[0] as f32, viewport[1] as f32, 0.0, 0.0],
+            world_warp: self.world_warp,
+        };
+        upload(&self.pack_globals, 0, bytemuck::bytes_of(&globals));
+        if self.pack_group.as_ref().is_none_or(|g| g.view != *atlas) {
+            self.pack_group = Some(AtlasGroup {
+                view: atlas.clone(),
+                group: device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("World primitives (pack)"),
+                    layout: &self.layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: self.pack_globals.as_entire_binding(),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(atlas),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 2,
+                            resource: wgpu::BindingResource::Sampler(&self.sampler),
+                        },
+                    ],
+                }),
+            });
+        }
+    }
+
+    /// Whether any primitives or mod pipeline runs exist for stages `first..=last`.
+    pub fn has_stage_geometry(&self, first: usize, last: usize) -> bool {
+        let [quads, quads_through, lines, lines_through] =
+            spans(self.counts, &self.stage_ends, first, last);
+        !(quads.is_empty()
+            && quads_through.is_empty()
+            && lines.is_empty()
+            && lines_through.is_empty())
+            || self.pipelines.has_runs(first, last)
+    }
+
+    /// Draws custom geometry (`WorldPrimitives` + `ModPipelines`) for stages `first..=last` into
+    /// a shader pack's `colortex0` + `depthtex0` render pass.
+    pub fn draw_pack_custom(
+        &self,
+        pass: &mut wgpu::RenderPass<'_>,
+        first: usize,
+        last: usize,
+        excluded_mod_slots: &[usize],
+    ) {
+        if let (Some(AtlasGroup { group, .. }), Some(quad_pipelines), Some(line_pipelines)) = (
+            &self.pack_group,
+            &self.pack_quad_pipelines,
+            &self.pack_line_pipelines,
+        ) {
+            let [quads, quads_through, lines, lines_through] =
+                spans(self.counts, &self.stage_ends, first, last);
+            if !(quads.is_empty()
+                && quads_through.is_empty()
+                && lines.is_empty()
+                && lines_through.is_empty())
+            {
+                pass.set_bind_group(0, group, &[]);
+            }
+            for (through, (quad_range, line_range)) in
+                [(quads, lines), (quads_through, lines_through)]
+                    .into_iter()
+                    .enumerate()
+            {
+                if !quad_range.is_empty() {
+                    pass.set_pipeline(&quad_pipelines[through]);
+                    pass.set_vertex_buffer(0, self.quads.slice(..));
+                    pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(quad_range.start * 6..quad_range.end * 6, 0, 0..1);
+                }
+                if !line_range.is_empty() {
+                    pass.set_pipeline(&line_pipelines[through]);
+                    pass.set_vertex_buffer(0, self.lines.slice(..));
+                    pass.draw(0..4, line_range);
+                }
+            }
+        }
+        self.pipelines
+            .draw_pack(pass, &self.indices, first, last, excluded_mod_slots);
     }
 }
 
@@ -514,9 +753,7 @@ mod tests {
     }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter = pollster::block_on(instance.request_adapter(&Default::default())).ok()?;
-        pollster::block_on(adapter.request_device(&Default::default())).ok()
+        crate::gfx::test_gpu::optional_device().map(|(_, device, queue)| (device, queue))
     }
 
     #[test]
@@ -573,6 +810,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         let atlas_view = atlas.create_view(&Default::default());
         let mut primitives =
@@ -594,7 +832,7 @@ mod tests {
         };
         assert!(!primitives.prepare(
             &device,
-            &mut |_, _| panic!("empty frames must not upload"),
+            &mut |_, _, _| panic!("empty frames must not upload"),
             &Batch::default(),
             view_proj,
             [SIZE, SIZE],
@@ -604,7 +842,7 @@ mod tests {
         let mut writes = Vec::new();
         primitives.reserve(
             &device,
-            &mut |buffer, bytes| writes.push((buffer.clone(), bytes.to_vec())),
+            &mut |buffer, _, bytes| writes.push((buffer.clone(), bytes.to_vec())),
             2,
             2,
         );
@@ -630,7 +868,7 @@ mod tests {
         assert_eq!(writes.len(), 1, "setup uploads only indices");
         assert!(primitives.prepare(
             &device,
-            &mut |buffer, bytes| writes.push((buffer.clone(), bytes.to_vec())),
+            &mut |buffer, _, bytes| writes.push((buffer.clone(), bytes.to_vec())),
             &batch,
             view_proj,
             [SIZE, SIZE],
@@ -673,7 +911,7 @@ mod tests {
             let indices = primitives.indices.clone();
             let active = primitives.prepare(
                 &device,
-                &mut |buffer, bytes| {
+                &mut |buffer, _, bytes| {
                     assert_ne!(*buffer, indices, "indices must not be regenerated");
                     queue.write_buffer(buffer, 0, bytes);
                     uploads += 1;
@@ -708,7 +946,7 @@ mod tests {
         let old_indices = primitives.indices.clone();
         primitives.prepare(
             &device,
-            &mut |buffer, bytes| {
+            &mut |buffer, _, bytes| {
                 if buffer.usage().contains(wgpu::BufferUsages::INDEX) {
                     index_upload.extend_from_slice(bytemuck::cast_slice::<u8, u32>(bytes));
                 }
@@ -762,6 +1000,7 @@ mod tests {
                 format,
                 usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let color = texture(
@@ -833,7 +1072,7 @@ mod tests {
         let atlas_view = atlas.create_view(&Default::default());
         assert!(primitives.prepare(
             &device,
-            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             &batch,
             view_proj,
             [SIZE, SIZE],
@@ -860,7 +1099,7 @@ mod tests {
         let replacement_view = replacement.create_view(&Default::default());
         primitives.prepare(
             &device,
-            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             &batch,
             view_proj,
             [SIZE, SIZE],
@@ -870,7 +1109,7 @@ mod tests {
         assert_ne!(replacement_group, original_group);
         primitives.prepare(
             &device,
-            &mut |buffer, bytes| queue.write_buffer(buffer, 0, bytes),
+            &mut |buffer, offset, bytes| queue.write_buffer(buffer, offset, bytes),
             &batch,
             view_proj,
             [SIZE, SIZE],

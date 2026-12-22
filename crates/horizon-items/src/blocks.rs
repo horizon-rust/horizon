@@ -1,14 +1,18 @@
 //! Per-state gameplay facts exported from vanilla's own block-state accessors
 //! (`gameplay-facts.json`), indexed by registry state ID.
+pub mod contact;
 mod decode;
 mod snapshot;
+mod state_table;
 use crate::Result;
 use horizon_world::level::removal::BreakExperience;
 use horizon_world::{
+    gameplay_facts,
     level::{Behaviours, GameplayStateSource},
     registry::{BlockRegistry, BlockStateId},
 };
 use serde_json::Value;
+pub use state_table::{StateTable, StateTableBuilder};
 use std::{collections::HashMap, path::Path, sync::Arc};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,6 +83,9 @@ pub struct StateFacts {
     pub random_offset: bool,
     /// Whether the outline, not just the model, follows BlockState.getOffset.
     pub outline_offset: bool,
+    /// `BlockState.shouldSpawnTerrainParticles`: false only for the blocks
+    /// `Blocks` builds with `noTerrainParticles` (the barrier, the structure void).
+    pub spawn_terrain_particles: bool,
     /// `BlockState.isSolid()` (legacy solidity; fluid surfaces read it).
     pub legacy_solid: bool,
     /// `isFaceSturdy(.., SupportType.FULL)` by Direction ordinal.
@@ -205,7 +212,7 @@ impl StateFacts {
 /// Compact, owned behaviour inputs retained until the normal behaviour startup stage.
 /// No borrowed gameplay JSON or process-wide cache survives the fact loader.
 pub struct GameplayProjection {
-    flags: u16,
+    flags: u32,
     emission: u64,
     dampening: u64,
     hardness: f64,
@@ -218,7 +225,10 @@ pub struct GameplayProjection {
 }
 
 impl GameplayProjection {
-    fn from_entry(entry: &decode::Entry<'_>, strings: &mut HashMap<String, Arc<str>>) -> Self {
+    fn from_entry(
+        entry: &gameplay_facts::Entry<'_>,
+        strings: &mut HashMap<String, Arc<str>>,
+    ) -> Self {
         fn intern(strings: &mut HashMap<String, Arc<str>>, value: &str) -> Arc<str> {
             if let Some(existing) = strings.get(value) {
                 return Arc::clone(existing);
@@ -227,23 +237,8 @@ impl GameplayProjection {
             strings.insert(value.to_owned(), Arc::clone(&value_arc));
             value_arc
         }
-        const FLAGS: [&str; 11] = [
-            "replaceable",
-            "random_ticks",
-            "solid_render",
-            "liquid",
-            "block_entity",
-            "ignited_by_lava",
-            "can_occlude",
-            "full_collision",
-            "skylight_down",
-            "requires_tool",
-            "shape_occlusion",
-        ];
         Self {
-            flags: FLAGS.iter().enumerate().fold(0, |flags, (i, name)| {
-                flags | ((u16::from(entry.flag(name))) << i)
-            }),
+            flags: entry.gameplay_flags(),
             emission: entry.unsigned("emission"),
             dampening: entry.unsigned("dampening"),
             hardness: entry.number("hardness"),
@@ -259,23 +254,12 @@ impl GameplayProjection {
 
 impl GameplayStateSource for GameplayProjection {
     fn flag(&self, name: &str) -> bool {
-        const FLAGS: [&str; 11] = [
-            "replaceable",
-            "random_ticks",
-            "solid_render",
-            "liquid",
-            "block_entity",
-            "ignited_by_lava",
-            "can_occlude",
-            "full_collision",
-            "skylight_down",
-            "requires_tool",
-            "shape_occlusion",
-        ];
-        FLAGS
+        horizon_world::level::data::state_flags::GAMEPLAY
             .iter()
-            .position(|field| *field == name)
-            .is_some_and(|index| self.flags & (1 << index) != 0)
+            .any(|&(field, bit)| field == name && self.flags & bit != 0)
+    }
+    fn gameplay_flags(&self) -> u32 {
+        self.flags
     }
     fn unsigned(&self, name: &str) -> u64 {
         match name {
@@ -311,8 +295,19 @@ impl GameplayStateSource for GameplayProjection {
     }
 }
 
+// Test only: the records the source loader makes, one per state as they were
+// before they were deduplicated, when a test asks for them.
+#[cfg(test)]
+thread_local! {
+    static FLAT: std::cell::RefCell<Option<Vec<StateFacts>>> = const { std::cell::RefCell::new(None) };
+}
+
 pub struct BlockFacts {
-    pub states: Vec<StateFacts>,
+    /// Per registry state, deduplicated: see [`StateTable`].
+    pub states: StateTable,
+    /// Each state's [`contact`] bits by id, worked out from `states` on first use
+    /// ([`Self::contacts`]): build it as `Default::default()`.
+    pub contacts: std::sync::OnceLock<contact::Table>,
     pub air: BlockStateId,
     /// Each sign block's `SignBlock.getWoodType` name.
     pub woods: HashMap<Arc<str>, Arc<str>>,
@@ -420,41 +415,19 @@ impl BlockFacts {
         registry: &BlockRegistry,
         behaviours: &Value,
         parallel: bool,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
-        let path = root.join("gameplay-facts.json");
-        let bytes = horizon_world::json_file::read_bytes(&path)?;
-        let validate =
-            || horizon_world::json_file::parse::<decode::Validate>(&path, &bytes).map(drop);
-        if !parallel {
-            validate()?;
-            return Self::decode_with_callback(&path, &bytes, registry, behaviours, callback);
-        }
-        // The validation pass (a third of the load) only reports errors: it
-        // reads the file beside the decode, and its error still wins.
-        std::thread::scope(|scope| {
-            let validated = scope.spawn(validate);
-            let decoded = Self::decode_with_callback(&path, &bytes, registry, behaviours, callback);
-            validated
-                .join()
-                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))?;
-            decoded
+        gameplay_facts::with_states(root, parallel, |entries| {
+            Self::decode_with_callback(entries, registry, behaviours, callback)
         })
     }
 
     fn decode_with_callback<T>(
-        path: &Path,
-        bytes: &[u8],
+        entries: &[gameplay_facts::Entry<'_>],
         registry: &BlockRegistry,
         behaviours: &Value,
-        callback: impl FnOnce(&[decode::Entry<'_>]) -> Result<T>,
+        callback: impl FnOnce(&[gameplay_facts::Entry<'_>]) -> Result<T>,
     ) -> Result<(Self, T)> {
-        let raw: decode::Gameplay<'_> = horizon_world::json_file::parse(path, bytes)?;
-        let entries = raw
-            .states
-            .0
-            .as_ref()
-            .ok_or("missing gameplay state facts")?;
         if entries.len() != registry.len() {
             return Err("gameplay facts do not match the block registry".into());
         }
@@ -464,75 +437,65 @@ impl BlockFacts {
             .filter(|s| s.len() == registry.len())
             .ok_or("block behaviour facts do not match the block registry")?;
         let mut class_names: HashMap<String, Arc<str>> = HashMap::new();
-        let classes: HashMap<&str, Arc<[Arc<str>]>> = behaviours["blocks"]
+        // One walk builds all four block-keyed tables from the same objects;
+        // each used to re-index this array (and every block's `class` chain)
+        // on its own.
+        let mut classes: HashMap<&str, Arc<[Arc<str>]>> = HashMap::new();
+        let mut experience: HashMap<Arc<str>, BreakExperience> = HashMap::new();
+        let mut woods: HashMap<Arc<str>, Arc<str>> = HashMap::new();
+        let mut sign_texts: HashMap<Arc<str>, SignTextDefaults> = HashMap::new();
+        for b in behaviours["blocks"]
             .as_array()
             .ok_or("missing block behaviour classes")?
-            .iter()
-            .filter_map(|b| {
-                let chain = b["class"]
-                    .as_array()?
+        {
+            let name = b["name"].as_str();
+            let chain: Option<Vec<&str>> = b["class"]
+                .as_array()
+                .map(|chain| chain.iter().filter_map(Value::as_str).collect());
+            if let (Some(name), Some(chain)) = (name, chain.as_deref()) {
+                let interned: Arc<[Arc<str>]> = chain
                     .iter()
-                    .filter_map(Value::as_str)
                     .map(|c| {
-                        class_names
-                            .entry(c.to_owned())
-                            .or_insert_with(|| Arc::from(c))
-                            .clone()
-                    });
-                Some((b["name"].as_str()?, chain.collect()))
-            })
-            .collect();
-        let experience = behaviours["blocks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|b| {
-                let chain: Vec<&str> = b["class"]
-                    .as_array()?
-                    .iter()
-                    .filter_map(Value::as_str)
+                        if let Some(existing) = class_names.get(*c) {
+                            existing.clone()
+                        } else {
+                            let existing: Arc<str> = Arc::from(*c);
+                            class_names.insert((*c).to_owned(), existing.clone());
+                            existing
+                        }
+                    })
                     .collect();
+                classes.insert(name, interned);
+            }
+            if let (Some(name), Some(chain)) = (name, chain.as_deref()) {
                 let range = &b["fields"]["xpRange"];
                 let uniform = range["minInclusive"]
                     .as_i64()
                     .zip(range["maxInclusive"].as_i64())
                     .map(|(min, max)| (min as i32, max as i32));
                 let constant = range["value"].as_i64().map(|v| v as i32);
-                let kind = BreakExperience::from_behaviour(&chain, uniform, constant)?;
-                Some((Arc::from(b["name"].as_str()?), kind))
-            })
-            .collect();
-        let woods = behaviours["blocks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter(|b| {
-                b["class"]
-                    .as_array()
-                    .is_some_and(|chain| chain.iter().any(|c| c == "SignBlock"))
-            })
-            .filter_map(|b| {
-                Some((
-                    Arc::from(b["name"].as_str()?),
-                    Arc::from(b["fields"]["type"]["name"].as_str()?),
-                ))
-            })
-            .collect();
-        let sign_texts = behaviours["blocks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|b| {
+                if let Some(kind) = BreakExperience::from_behaviour(chain, uniform, constant) {
+                    experience.insert(Arc::from(name), kind);
+                }
+            }
+            if let (Some(name), Some(chain)) = (name, chain.as_deref())
+                && chain.contains(&"SignBlock")
+                && let Some(wood) = b["fields"]["type"]["name"].as_str()
+            {
+                woods.insert(Arc::from(name), Arc::from(wood));
+            }
+            if let Some(name) = name {
                 let fields = &b["fields"];
-                Some((
-                    Arc::from(b["name"].as_str()?),
-                    SignTextDefaults {
-                        color: u8::try_from(fields["sign_text_color"].as_u64()?).ok()?,
-                        glowing: fields["sign_text_glow"].as_bool()?,
-                    },
-                ))
-            })
-            .collect();
+                if let (Some(color), Some(glowing)) = (
+                    fields["sign_text_color"]
+                        .as_u64()
+                        .and_then(|v| u8::try_from(v).ok()),
+                    fields["sign_text_glow"].as_bool(),
+                ) {
+                    sign_texts.insert(Arc::from(name), SignTextDefaults { color, glowing });
+                }
+            }
+        }
         let mut names: HashMap<String, Arc<str>> = HashMap::new();
         let mut intern = |s: &str| -> Arc<str> {
             if let Some(name) = names.get(s) {
@@ -543,7 +506,29 @@ impl BlockFacts {
             name
         };
         let mut shapes = decode::Shapes::default();
-        let mut states = Vec::with_capacity(entries.len());
+        let mut states = StateTableBuilder::with_capacity(entries.len());
+        // Consecutive states are usually variants of one block, so the name,
+        // item, pick item, sounds and class chain repeat verbatim, as do the
+        // raw outline shapes. Reuse the previous state's interned values when
+        // the strings match instead of re-hashing them; a mismatch interns.
+        let mut last_name: Option<Arc<str>> = None;
+        let mut last_classes: Option<Arc<[Arc<str>]>> = None;
+        let mut last_item: Option<Arc<str>> = None;
+        let mut last_pick: Option<Arc<str>> = None;
+        let mut last_sounds: Option<[Arc<str>; 5]> = None;
+        let mut last_outline: Option<(&str, bool, Arc<[[f64; 6]]>)> = None;
+        let mut last_edges: Option<(&str, bool, Arc<[[f64; 6]]>)> = None;
+        // MapColor.col -> palette id, sorted for binary search; the sort puts
+        // a duplicated colour's smallest id first and dedup keeps it, as the
+        // old linear position scan returned the first match.
+        let mut map_color_ids: Vec<(u32, u8)> = MAP_COLORS
+            .iter()
+            .enumerate()
+            .skip(1)
+            .map(|(id, col)| (*col, id as u8))
+            .collect();
+        map_color_ids.sort_unstable();
+        map_color_ids.dedup_by(|a, b| a.0 == b.0);
         for (index, entry) in entries.iter().enumerate() {
             let id = BlockStateId(index as u32);
             if entry.id != Some(index as u64) {
@@ -564,20 +549,129 @@ impl BlockFacts {
                 }
             };
             let edges = move || if air { Vec::new() } else { cube_edges() };
-            let outline = shapes.intern(entry.outline, cube)?;
-            let outline_edges = shapes.intern(entry.outline_edges, edges)?;
+            let outline_reuse = match (entry.outline, &last_outline) {
+                (Some(raw), Some((last_raw, last_air, shape)))
+                    if *last_raw == raw.get() && *last_air == air =>
+                {
+                    Some(shape.clone())
+                }
+                _ => None,
+            };
+            let outline = if let Some(shape) = outline_reuse {
+                shape
+            } else {
+                let shape = shapes.intern(entry.outline, cube)?;
+                last_outline = entry.outline.map(|raw| (raw.get(), air, shape.clone()));
+                shape
+            };
+            let edges_reuse = match (entry.outline_edges, &last_edges) {
+                (Some(raw), Some((last_raw, last_air, shape)))
+                    if *last_raw == raw.get() && *last_air == air =>
+                {
+                    Some(shape.clone())
+                }
+                _ => None,
+            };
+            let outline_edges = if let Some(shape) = edges_reuse {
+                shape
+            } else {
+                let shape = shapes.intern(entry.outline_edges, edges)?;
+                last_edges = entry
+                    .outline_edges
+                    .map(|raw| (raw.get(), air, shape.clone()));
+                shape
+            };
             // The export holds MapColor.col; ids are positions in MAP_COLORS.
             let col = entry.map_color.unwrap_or(0) as u32;
             let map_color = if col == 0 {
                 0
             } else {
-                MAP_COLORS.iter().position(|c| *c == col).unwrap_or(0) as u8
+                map_color_ids
+                    .binary_search_by_key(&col, |e| e.0)
+                    .map(|i| map_color_ids[i].1)
+                    .unwrap_or(0)
             };
-            states.push(StateFacts {
+            let prev = index.checked_sub(1).map(|i| &entries[i]);
+            let same_block = last_name.as_deref() == Some(state.name.as_str());
+            let name = if same_block {
+                last_name.clone().expect("same block interned its name")
+            } else {
+                let name = intern(&state.name);
+                last_name = Some(name.clone());
+                last_classes = None;
+                name
+            };
+            let state_classes = if same_block {
+                last_classes
+                    .clone()
+                    .expect("same block resolved its class chain")
+            } else {
+                let chain = classes
+                    .get(state.name.as_str())
+                    .cloned()
+                    .ok_or("missing block behaviour class chain")?;
+                last_classes = Some(chain.clone());
+                chain
+            };
+            let item_str = entry.item.as_deref().unwrap_or("minecraft:air");
+            let item =
+                if prev.is_some_and(|p| p.item.as_deref().unwrap_or("minecraft:air") == item_str) {
+                    last_item.clone().expect("previous state interned its item")
+                } else {
+                    let item = intern(item_str);
+                    last_item = Some(item.clone());
+                    item
+                };
+            let pick_str = entry
+                .pick_item
+                .as_deref()
+                .or(entry.item.as_deref())
+                .unwrap_or("minecraft:air");
+            let pick_item = if prev.is_some_and(|p| {
+                p.pick_item
+                    .as_deref()
+                    .or(p.item.as_deref())
+                    .unwrap_or("minecraft:air")
+                    == pick_str
+            }) {
+                last_pick
+                    .clone()
+                    .expect("previous state interned its pick item")
+            } else {
+                let pick_item = intern(pick_str);
+                last_pick = Some(pick_item.clone());
+                pick_item
+            };
+            let sound_strs = [
+                sound.on_break.id.as_deref().unwrap_or(""),
+                sound.step.id.as_deref().unwrap_or(""),
+                sound.place.id.as_deref().unwrap_or(""),
+                sound.hit.id.as_deref().unwrap_or(""),
+                sound.fall.id.as_deref().unwrap_or(""),
+            ];
+            let sound_names: [Arc<str>; 5] = if prev.is_some_and(|p| {
+                [
+                    p.sound.on_break.id.as_deref().unwrap_or(""),
+                    p.sound.step.id.as_deref().unwrap_or(""),
+                    p.sound.place.id.as_deref().unwrap_or(""),
+                    p.sound.hit.id.as_deref().unwrap_or(""),
+                    p.sound.fall.id.as_deref().unwrap_or(""),
+                ] == sound_strs
+            }) {
+                last_sounds
+                    .clone()
+                    .expect("previous state interned its sounds")
+            } else {
+                let names = std::array::from_fn(|i| intern(sound_strs[i]));
+                last_sounds = Some(names.clone());
+                names
+            };
+            let [break_sound, step, place, hit, fall] = sound_names;
+            let facts = StateFacts {
                 map_color,
                 outline,
                 outline_edges,
-                name: intern(&state.name),
+                name,
                 emission: entry.emission.as_f64().unwrap_or(0.0) as u8,
                 dynamic_light: entry.dynamic_light,
                 dampening: entry.dampening.as_f64().unwrap_or(0.0) as u8,
@@ -599,22 +693,16 @@ impl BlockFacts {
                 full_collision: entry.full_collision,
                 friction: entry.friction as f32,
                 explosion_resistance: entry.explosion_resistance as f32,
-                item: intern(entry.item.as_deref().unwrap_or("minecraft:air")),
-                pick_item: intern(
-                    entry
-                        .pick_item
-                        .as_deref()
-                        .or(entry.item.as_deref())
-                        .unwrap_or("minecraft:air"),
-                ),
+                item,
+                pick_item,
                 sounds: Sounds {
                     volume: sound.volume as f32,
                     pitch: sound.pitch as f32,
-                    break_sound: intern(sound.r#break.id.as_deref().unwrap_or("")),
-                    step: intern(sound.step.id.as_deref().unwrap_or("")),
-                    place: intern(sound.place.id.as_deref().unwrap_or("")),
-                    hit: intern(sound.hit.id.as_deref().unwrap_or("")),
-                    fall: intern(sound.fall.id.as_deref().unwrap_or("")),
+                    break_sound,
+                    step,
+                    place,
+                    hit,
+                    fall,
                 },
                 fluid,
                 fluid_level,
@@ -622,18 +710,24 @@ impl BlockFacts {
                 waterlogged: is_waterlogged(state),
                 random_offset: entry.offset,
                 outline_offset: entry.outline_offset.unwrap_or(entry.offset),
+                spawn_terrain_particles: entry.spawn_terrain_particles.unwrap_or(true),
                 legacy_solid: behaviour_states[index][1].as_u64().unwrap_or(0) & 1 != 0,
                 sturdy_full: (behaviour_states[index][0].as_u64().unwrap_or(0) & 63) as u8,
-                classes: classes
-                    .get(state.name.as_str())
-                    .cloned()
-                    .ok_or("missing block behaviour class chain")?,
+                classes: state_classes,
+            };
+            #[cfg(test)]
+            FLAT.with(|flat| {
+                if let Some(flat) = flat.borrow_mut().as_mut() {
+                    flat.push(facts.clone());
+                }
             });
+            states.push(facts);
         }
         let extra = callback(entries)?;
         Ok((
             Self {
-                states,
+                states: states.finish(),
+                contacts: Default::default(),
                 air: registry
                     .default_state("minecraft:air")
                     .ok_or("missing air")?,
@@ -651,6 +745,21 @@ impl BlockFacts {
         self.states
             .get(id.0 as usize)
             .unwrap_or_else(|| &self.states[self.air.0 as usize])
+    }
+    /// Each state's [`contact`] bits, by id.
+    #[inline]
+    pub fn contacts(&self) -> &[u16] {
+        &self.contact_table().bits
+    }
+    /// The [`contact::Table`] itself, with the id a cache of its answers keys on.
+    #[inline]
+    pub fn contact_table(&self) -> &contact::Table {
+        self.contacts.get_or_init(|| contact::table(&self.states))
+    }
+    /// The state's [`contact`] bits; none for a state the registry doesn't have.
+    #[inline]
+    pub fn contact(&self, id: BlockStateId) -> u16 {
+        self.contacts().get(id.0 as usize).copied().unwrap_or(0)
     }
     /// `SignBlock.getWoodType`'s name for a sign block.
     pub fn wood_type(&self, block: &str) -> Option<&str> {
@@ -715,62 +824,86 @@ fn is_waterlogged(state: &horizon_world::chunk::BlockState) -> bool {
     state.properties.get("waterlogged").map(String::as_str) == Some("true")
 }
 
-impl GameplayStateSource for decode::Entry<'_> {
-    fn flag(&self, name: &str) -> bool {
-        match name {
-            "replaceable" => self.replaceable,
-            "random_ticks" => self.random_ticks,
-            "solid_render" => self.solid_render,
-            "liquid" => self.liquid,
-            "block_entity" => self.block_entity,
-            "ignited_by_lava" => self.ignited_by_lava,
-            "can_occlude" => self.can_occlude,
-            "full_collision" => self.full_collision,
-            "skylight_down" => self.skylight_down,
-            "requires_tool" => self.requires_tool,
-            "shape_occlusion" => self.shape_occlusion,
-            _ => false,
-        }
-    }
-    fn unsigned(&self, name: &str) -> u64 {
-        match name {
-            "emission" => self.emission.as_u64().unwrap_or(0),
-            "dampening" => self.dampening.as_u64().unwrap_or(0),
-            _ => 0,
-        }
-    }
-    fn number(&self, name: &str) -> f64 {
-        match name {
-            "hardness" => self.hardness.as_f64().unwrap_or(0.0),
-            _ => 0.0,
-        }
-    }
-    fn text(&self, name: &str) -> &str {
-        match name {
-            "push" => self.push.as_deref().unwrap_or(""),
-            _ => "",
-        }
-    }
-    fn sound_number(&self, name: &str) -> f64 {
-        match name {
-            "volume" => self.sound.volume,
-            "pitch" => self.sound.pitch,
-            _ => 1.0,
-        }
-    }
-    fn sound_id(&self, name: &str) -> &str {
-        match name {
-            "place" => self.sound.place.id.as_deref().unwrap_or(""),
-            "break" => self.sound.r#break.id.as_deref().unwrap_or(""),
-            "fall" => self.sound.fall.id.as_deref().unwrap_or(""),
-            _ => "",
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
-    use super::map_color_rgba;
+    use super::{BlockFacts, FLAT, map_color_rgba};
+
+    /// The whole pack (`HORIZON_TEST_RESOURCES`: a prepared resource root):
+    /// every state of the deduplicated table reads exactly the record the
+    /// loader made for it, from the sources and from the snapshot.
+    #[test]
+    #[ignore = "daily"]
+    fn the_deduplicated_table_reads_the_record_of_every_state_of_the_pack() {
+        let root = std::path::PathBuf::from(
+            std::env::var("HORIZON_TEST_RESOURCES").expect("HORIZON_TEST_RESOURCES"),
+        );
+        let (registry, _) =
+            horizon_world::level::data::load_registry_with_flags(&root).expect("registry");
+        let registry: &'static _ = Box::leak(Box::new(registry));
+        FLAT.with(|flat| *flat.borrow_mut() = Some(Vec::new()));
+        let facts = BlockFacts::load(&root, registry).expect("facts");
+        let flat = FLAT.with(|flat| flat.borrow_mut().take()).expect("flat");
+        assert_eq!(flat.len(), registry.len());
+        assert_eq!(facts.states.len(), flat.len());
+        for (i, old) in flat.iter().enumerate() {
+            assert_eq!(
+                format!("{:?}", facts.states[i]),
+                format!("{old:?}"),
+                "state {i}"
+            );
+            assert_eq!(
+                format!(
+                    "{:?}",
+                    facts.get(horizon_world::registry::BlockStateId(i as u32))
+                ),
+                format!("{old:?}")
+            );
+        }
+        assert!(
+            facts
+                .states
+                .iter()
+                .zip(&flat)
+                .all(|(a, b)| format!("{a:?}") == format!("{b:?}"))
+        );
+        // Lookup cost, the flat table against the deduplicated one: a world
+        // reads a few thousand states over and over, in no order.
+        let mut seed = 0x9e37_79b9_7f4a_7c15u64;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed
+        };
+        for hot in [3_000usize, 100_000, flat.len()] {
+            let ids: Vec<usize> = (0..hot).map(|_| next() as usize % flat.len()).collect();
+            let walk: Vec<usize> = (0..4_000_000).map(|_| ids[next() as usize % hot]).collect();
+            let time = |read: &dyn Fn(usize) -> f32| {
+                let start = std::time::Instant::now();
+                let mut sum = 0.0;
+                for _ in 0..5 {
+                    for &id in &walk {
+                        sum += read(id);
+                    }
+                }
+                (start.elapsed().as_secs_f64() * 1e9 / 20_000_000.0, sum)
+            };
+            let (flat_ns, a) = time(&|id| flat[id].hardness + f32::from(flat[id].emission));
+            let (table_ns, b) =
+                time(&|id| facts.states[id].hardness + f32::from(facts.states[id].emission));
+            assert_eq!(a, b);
+            println!(
+                "{hot} hot states: flat {flat_ns:.2} ns/lookup, deduplicated {table_ns:.2} ns/lookup"
+            );
+        }
+        println!(
+            "{} states, {} distinct records, {} MB of table (the flat table was {} MB)",
+            flat.len(),
+            facts.states.distinct(),
+            facts.states.heap_bytes() >> 20,
+            (flat.len() * std::mem::size_of::<super::StateFacts>()) >> 20,
+        );
+    }
 
     #[test]
     fn map_color_rgba_decodes_palette_and_shades() {

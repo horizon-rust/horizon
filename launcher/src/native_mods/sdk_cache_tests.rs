@@ -106,6 +106,58 @@ fn publish(
     fs::write(folder.join(SIGNATURE_V2), &signature).unwrap();
 }
 
+impl LocalFit {
+    /// A signed SDK kept on disk, with no release server available while browsing.
+    pub(crate) fn for_registry_test(dir: &Path, commit: &str, hash: &str) -> Self {
+        Self::registry_sdk(dir, commit, hash, None)
+    }
+
+    pub(crate) fn registry_sdk(
+        dir: &Path,
+        commit: &str,
+        hash: &str,
+        archive: Option<&[u8]>,
+    ) -> Self {
+        use horizon_platform::mod_package::build_data::ARCHIVE;
+        let surface = serde_json::json!({
+            "schema": mod_surface::SCHEMA, "hash": "test",
+            "functions": [{"id":"fn:give", "hash":hash, "signature":"fn give()", "wasm":true}]
+        })
+        .to_string();
+        let mut assets = vec![("surface.json", surface.as_bytes())];
+        if let Some(bytes) = archive {
+            assets.push((ARCHIVE, bytes));
+        }
+        let mut metadata = index_of(&assets, rust_toolchain::VERSION);
+        metadata.build.commit = commit.into();
+        let key = SigningKey::generate().unwrap().0;
+        let mut base = Base::test_base(dir.join("server"));
+        base.keys.push(key.public());
+        base.kept_keys.push(key.public());
+        let release = tag(commit);
+        publish(
+            &dir.join("server"),
+            &release,
+            &release,
+            &key,
+            metadata.to_json().as_bytes(),
+            &assets,
+        );
+        // Every publication above has a new signing key, even for an unchanged index.
+        let sdk = fetched(&base, commit, dir.join("kept").join(commit)).unwrap();
+        fs::write(sdk.dir.join("surface.json"), surface).unwrap();
+        if archive.is_some() {
+            game_fingerprints(&sdk, &base).unwrap();
+        }
+        Self::new(
+            commit.to_owned(),
+            Some(metadata.content_api),
+            Some(sdk),
+            base,
+        )
+    }
+}
+
 struct Fixture {
     scratch: tempfile::TempDir,
     key: SigningKey,
@@ -268,6 +320,119 @@ fn an_index_is_refused_by_name_when_its_signature_or_contents_do_not_hold() {
     );
     // Nothing refused was kept.
     assert!(!fixture.kept().join(COMMIT).join(INDEX).exists());
+}
+#[test]
+fn unknown_asset_kind_asks_for_a_newer_launcher() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    let read = || index_in(&fixture.kept(), &fixture.base(), COMMIT);
+
+    // A good index with runtime and api.
+    let good = index_of(
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+        rust_toolchain::VERSION,
+    )
+    .to_json();
+    publish(
+        &base,
+        &tag,
+        &tag,
+        &fixture.key,
+        good.as_bytes(),
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+    );
+
+    // An index with an unknown asset kind: the launcher reads it, skips the unknown kind,
+    // and surfaces UpdateLauncher when that asset is looked up.
+    let mut value = serde_json::from_str::<serde_json::Value>(&good).unwrap();
+    value["assets"]["gizmo.json"] = serde_json::json!({
+        "sha256": "ab".repeat(16),
+        "size": 100,
+        "kind": "gizmo",
+        "codec": "none",
+    });
+    let mutated = serde_json::to_vec(&value).unwrap();
+    publish(
+        &base,
+        &tag,
+        &tag,
+        &fixture.key,
+        &mutated,
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+    );
+
+    // The index reads (gizmo.json is skipped as unknown kind), but looking it up refuses
+    // with UpdateLauncher.
+    let sdk = read().unwrap();
+    let refusal = agrees(&sdk, &fixture.base(), "gizmo.json").unwrap_err();
+    assert!(
+        matches!(refusal, Refusal::UpdateLauncher { .. }),
+        "expected UpdateLauncher, got {refusal:?}"
+    );
+    let text = refusal.to_string();
+    assert!(
+        text.contains("need a newer launcher"),
+        "text should say update the launcher: {text}"
+    );
+    assert!(
+        text.contains("unknown asset kind"),
+        "text should name the unknown kind: {text}"
+    );
+}
+
+#[test]
+fn unknown_codec_asks_for_a_newer_launcher() {
+    let fixture = Fixture::new();
+    let base = fixture.scratch.path().join("base");
+    let tag = tag(COMMIT);
+    let read = || index_in(&fixture.kept(), &fixture.base(), COMMIT);
+
+    // A good index with runtime and api.
+    let good = index_of(
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+        rust_toolchain::VERSION,
+    )
+    .to_json();
+    publish(
+        &base,
+        &tag,
+        &tag,
+        &fixture.key,
+        good.as_bytes(),
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+    );
+
+    // An index with an unknown codec on a known kind (runtime): the launcher refuses eagerly
+    // with UpdateLauncher when it reads the index.
+    let mut value = serde_json::from_str::<serde_json::Value>(&good).unwrap();
+    let runtime_name = runtime();
+    value["assets"][runtime_name]["codec"] = serde_json::json!("zstd");
+    let mutated = serde_json::to_vec(&value).unwrap();
+    publish(
+        &base,
+        &tag,
+        &tag,
+        &fixture.key,
+        &mutated,
+        &[(runtime().as_str(), SLICE), (api().as_str(), SLICE)],
+    );
+
+    // Reading the index refuses with UpdateLauncher (codec is checked eagerly in Index::read).
+    let refusal = read().unwrap_err();
+    assert!(
+        matches!(refusal, Refusal::UpdateLauncher { .. }),
+        "expected UpdateLauncher, got {refusal:?}"
+    );
+    let text = refusal.to_string();
+    assert!(
+        text.contains("need a newer launcher"),
+        "text should say update the launcher: {text}"
+    );
+    assert!(
+        text.contains("unknown codec"),
+        "text should name the unknown codec: {text}"
+    );
 }
 
 /// A stop during a slice's download ends the fetch as cancelled, its words the build's own, with
@@ -941,6 +1106,7 @@ fn listed_tag(tag: &str, bytes: &[u8]) -> horizon_release_sign::dist::Tag {
             sha256: sha256(bytes),
             size: bytes.len() as u64,
         }],
+        minecraft: None,
     }
 }
 
@@ -1003,6 +1169,51 @@ fn a_listed_sdk_is_read_at_the_lists_pin() {
         index_in(&kept, &base(&bytes), COMMIT).unwrap().commit(),
         COMMIT
     );
+}
+
+/// A kept index the current list no longer pins (a republished SDK for the
+/// same commit) is refreshed at the pin before anything builds on it; with
+/// the pin unreachable, the kept index stands.
+#[test]
+fn a_kept_index_superseded_by_the_lists_pin_is_refreshed() {
+    let fixture = Fixture::new();
+    fixture.sdk(&[]).unwrap();
+    let (runtime, api) = (runtime(), api());
+    let index_b = index_of(
+        &[(runtime.as_str(), SLICE), (api.as_str(), b"other slice")],
+        rust_toolchain::VERSION,
+    )
+    .to_json();
+    let tag = tag(COMMIT);
+    publish(
+        &fixture.scratch.path().join("base"),
+        &tag,
+        &tag,
+        &fixture.key,
+        index_b.as_bytes(),
+        &[(runtime.as_str(), SLICE), (api.as_str(), b"other slice")],
+    );
+    let pinned_b = Base {
+        keys: Vec::new(),
+        listed: vec![listed_tag(&tag, index_b.as_bytes())],
+        ..fixture.base()
+    };
+    let fresh = index_in(&fixture.kept(), &pinned_b, COMMIT).unwrap();
+    assert_eq!(
+        fresh.sha256(),
+        sha256(index_b.as_bytes()),
+        "the pinned index, not the kept one"
+    );
+
+    // The pin names bytes nobody serves: the kept (just refreshed) index stands.
+    let unreachable = Base {
+        from: Source::Folder(fixture.scratch.path().join("nowhere")),
+        keys: Vec::new(),
+        listed: vec![listed_tag(&tag, b"another index")],
+        ..fixture.base()
+    };
+    let kept = index_in(&fixture.kept(), &unreachable, COMMIT).unwrap();
+    assert_eq!(kept.sha256(), sha256(index_b.as_bytes()));
 }
 
 /// A game version the list names takes its index at the list's pin, with no signature beside it.
@@ -1352,4 +1563,49 @@ fn a_cache_miss_needs_a_current_list() {
     fs::remove_dir_all(fixture.scratch.path().join("base")).unwrap();
     slices(&superseded).unwrap();
     assert_eq!(surfaced(&superseded).unwrap(), "a");
+}
+
+#[test]
+fn stamped_build_data_from_earlier_launcher_backfills_kept_archive() {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    use horizon_platform::mod_package::build_data;
+
+    let fixture = Fixture::new();
+    // USTAR + xz: the four build-data files with game::tick = "right".
+    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+
+    let sdk = fixture.sdk(&[(build_data::ARCHIVE, &archive)]).unwrap();
+    let folder = fixture.scratch.path().join("base").join(tag(COMMIT));
+    fs::write(folder.join(build_data::ARCHIVE), &archive).unwrap();
+
+    // First fetch unpacks, stamps, and keeps the verified archive.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    let kept = sdk.dir.join(build_data::ARCHIVE);
+    assert!(kept.is_file());
+
+    // Simulate a build-data slice stamped by an older launcher that did not retain the archive.
+    fs::remove_file(&kept).unwrap();
+    assert!(!kept.exists());
+
+    // A subsequent call backfills the kept archive even though the stamp already holds.
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert_eq!(fs::read(&kept).unwrap(), archive);
+
+    // Offline without the archive, the already-stamped slice still succeeds.
+    fs::remove_file(&kept).unwrap();
+    fs::remove_dir_all(fixture.scratch.path().join("base")).unwrap();
+    let fps = game_fingerprints(&sdk, &fixture.base()).unwrap();
+    assert_eq!(
+        fps.get("game:fn:game::tick").map(String::as_str),
+        Some("right")
+    );
+    assert!(!kept.exists());
 }

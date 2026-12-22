@@ -2756,8 +2756,7 @@ mod hub_tests {
 
     #[test]
     fn a_confirmation_is_refused_for_a_player_that_is_not_imported_and_changes_nothing() {
-        let (record, mut hub, seen, _mine) = held_in_a_second_hub();
-        let _ = record;
+        let (_record, mut hub, seen, _mine) = held_in_a_second_hub();
         for args in ["", "nonsense", &format!("{UUID} now")] {
             assert!(confirm(&mut hub, args)["error"].is_string(), "{args:?}");
         }
@@ -2962,6 +2961,7 @@ mod hub_tests {
                 food_exhaustion: 1.5,
                 food_tick_timer: 33,
                 ticks_frozen: 60,
+                tick_count: 0,
                 invulnerable: false,
                 invulnerable_time: 0,
                 impulse: Default::default(),
@@ -2972,14 +2972,10 @@ mod hub_tests {
                 map.insert("HorizonTest".into(), Tag::Int(7));
             }
             g.saved = Some(extra);
+            g.waypoint_icon.style =
+                horizon_core::identifier::Identifier::parse("example:flag").unwrap();
         });
         super::export_record(&mut source, i, true, Default::default()).unwrap()
-    }
-
-    fn held_for(record: &serde_json::Value) -> (Hub, Receiver<Out>, Receiver<Out>) {
-        let (_, hub, seen, mine) = held_in_a_second_hub();
-        let _ = record;
-        (hub, seen, mine)
     }
 
     /// A whole import carries the whole compound: the body's values and the keys Horizon does
@@ -2988,7 +2984,7 @@ mod hub_tests {
     fn a_whole_import_keeps_the_body_and_the_keys_horizon_does_not_model() {
         use crate::save::number;
         let record = record_with_a_body();
-        let (mut hub, _seen, _mine) = held_for(&record);
+        let (_, mut hub, _seen, _mine) = held_in_a_second_hub();
         import_player(&mut hub, UUID_N, &serde_json::json!({ "record": record })).unwrap();
         let g = &hub.guests[1];
         let body = g.loaded_body.unwrap();
@@ -3002,6 +2998,7 @@ mod hub_tests {
             (2.5, [0.25, 0.0, -0.125])
         );
         let tag = crate::lan::playerdata::player_tag(g);
+        assert_eq!(g.waypoint_icon.style.to_string(), "example:flag");
         assert_eq!(number(tag.get("HorizonTest")), Some(7));
         assert_eq!(number(tag.get("Air")), Some(40));
         assert_eq!(number(tag.get("Fire")), Some(100));
@@ -3013,7 +3010,7 @@ mod hub_tests {
     #[test]
     fn the_body_values_follow_their_parts() {
         let record = record_with_a_body();
-        let (mut hub, _seen, _mine) = held_for(&record);
+        let (_, mut hub, _seen, _mine) = held_in_a_second_hub();
         let mine = crate::lan::guest::SavedBody {
             fire_ticks: -20,
             air: 300,
@@ -3022,6 +3019,7 @@ mod hub_tests {
             food_exhaustion: 0.0,
             food_tick_timer: 0,
             ticks_frozen: 0,
+            tick_count: 0,
             invulnerable: false,
             invulnerable_time: 0,
             impulse: Default::default(),
@@ -3033,10 +3031,18 @@ mod hub_tests {
         }
         {
             let value = Some([1, 2, 3, 4]);
-            hub.guests.update(1, |g| g.saved_vehicle = value);
+            hub.guests.update(1, |g| {
+                g.saved_vehicle = value;
+                g.waypoint_icon.style =
+                    horizon_core::identifier::Identifier::parse("example:mine").unwrap();
+            });
         }
         let request = serde_json::json!({ "record": record, "parts": ["health"], "place": false });
         import_player(&mut hub, UUID_N, &request).unwrap();
+        assert_eq!(
+            hub.guests[1].waypoint_icon.style.to_string(),
+            "example:mine"
+        );
         let body = hub.guests[1].loaded_body.unwrap();
         assert_eq!(
             (body.air, body.fire_ticks, body.ticks_frozen),
@@ -3072,6 +3078,7 @@ mod hub_tests {
                     food_exhaustion: 41.0,
                     food_tick_timer: 0,
                     ticks_frozen: 0,
+                    tick_count: 0,
                     invulnerable: false,
                     invulnerable_time: 0,
                     impulse: Default::default(),

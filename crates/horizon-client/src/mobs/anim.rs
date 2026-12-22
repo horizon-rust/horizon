@@ -717,6 +717,9 @@ pub struct Hum {
     pub right: ArmPose,
     pub left: ArmPose,
     pub crouching: bool,
+    /// The 1.8.9 crouch pose instead of vanilla's (off unless the game
+    /// set it from the PvP & HUD option; see [`set_legacy_crouch_pose`]).
+    pub legacy_crouch: bool,
     pub passenger: bool,
     pub fall_flying: bool,
     pub fly_speed_scale: f32,
@@ -749,6 +752,7 @@ impl Hum {
             right,
             left,
             crouching: false,
+            legacy_crouch: false,
             passenger: false,
             fall_flying: false,
             fly_speed_scale: 1.0,
@@ -885,6 +889,46 @@ fn pose_arm(p: &mut Poses, pose: ArmPose, right: bool, h: &Hum) {
         }
     }
 }
+/// Whether crouching humanoids take the 1.8.9 pose instead of vanilla's:
+/// the PvP & HUD option, set by the game each tick (Game::tick_fov), off
+/// by default so a harness or a plain client poses exactly as vanilla.
+/// The flag and the 1.8.9 offsets live in [`super::crouch_pose`]; the PvP
+/// & HUD option only reaches it through `horizon-extras` (the game crate),
+/// so a plain client or a harness never turns it on.
+pub use crate::mobs::crouch_pose::{
+    attachment_y as legacy_crouch_attachment_y, attachment_y_for as legacy_crouch_attachment_y_for,
+    enabled as legacy_crouch_pose, set as set_legacy_crouch_pose,
+};
+/// The crouch branch's part offsets, in model units: the body pitch, the
+/// arms' added pitch, and each part's added y and z. Vanilla 26.3's
+/// HumanoidModel.setupAnim crouch branch, or 1.8.9's ModelBiped
+/// (bipedBody.rotateAngleX = 0.5, arms += 0.4, legs at y 9 / z 4, head
+/// at y 1, against bases y 12 / 0) when legacy holds.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) struct CrouchOffsets {
+    pub body_xrot: f32,
+    pub arm_xrot: f32,
+    pub leg_y: f32,
+    pub leg_z: f32,
+    pub head_y: f32,
+    pub body_y: f32,
+    pub arm_y: f32,
+}
+/// CrouchOffsets for the vanilla or the 1.8.9 crouch pose.
+pub(super) fn crouch_offsets(legacy: bool) -> CrouchOffsets {
+    if legacy {
+        return crate::mobs::crouch_pose::offsets();
+    }
+    CrouchOffsets {
+        body_xrot: 0.5,
+        arm_xrot: 0.4,
+        leg_y: 0.0,
+        leg_z: 4.0,
+        head_y: 4.2,
+        body_y: 3.2,
+        arm_y: 3.2,
+    }
+}
 /// `HumanoidModel.setupAnim` (and `ZombieModel.setupAttackAnimation`).
 pub(super) fn humanoid(p: &mut Poses, s: &State, h: &Hum) {
     head(p, s);
@@ -986,15 +1030,18 @@ pub(super) fn humanoid(p: &mut Poses, s: &State, h: &Hum) {
         }
     }
     if h.crouching {
-        p.xrot("body", 0.5);
-        p.get("right_arm")[3] += 0.4;
-        p.get("left_arm")[3] += 0.4;
-        p.get("right_leg")[2] += 4.0;
-        p.get("left_leg")[2] += 4.0;
-        p.get("head")[1] += 4.2;
-        p.get("body")[1] += 3.2;
-        p.get("left_arm")[1] += 3.2;
-        p.get("right_arm")[1] += 3.2;
+        let o = crouch_offsets(h.legacy_crouch);
+        p.xrot("body", o.body_xrot);
+        p.get("right_arm")[3] += o.arm_xrot;
+        p.get("left_arm")[3] += o.arm_xrot;
+        p.get("right_leg")[1] += o.leg_y;
+        p.get("left_leg")[1] += o.leg_y;
+        p.get("right_leg")[2] += o.leg_z;
+        p.get("left_leg")[2] += o.leg_z;
+        p.get("head")[1] += o.head_y;
+        p.get("body")[1] += o.body_y;
+        p.get("left_arm")[1] += o.arm_y;
+        p.get("right_arm")[1] += o.arm_y;
     }
     // AnimationUtils.bobModelPart leaves an arm holding a spyglass still.
     if h.right != ArmPose::Spyglass {
@@ -1108,19 +1155,181 @@ fn swim(p: &mut Poses, pos: f32, h: &Hum) {
 /// the hook's own types (`horizon_hooks::players`), kept here under their old path.
 pub use horizon_hooks::players::{BODY_PARTS, BodyPose};
 
-/// Apply the mob's model animation to `p` (at rest), then the pose laid over it, if any.
+/// What a mod posed on a player for a frame (`Mob::mod_pose`).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct ModPose {
+    /// The parts of [`BODY_PARTS`], each as `ModelPart`'s nine numbers: None leaves the part as
+    /// the animation and the emote left it.
+    pub parts: [Option<[f32; 9]>; 6],
+    /// The bends of the parts of [`super::LIMBS`] (right arm, left arm, right leg, left leg) at
+    /// the elbow or knee and of the body at the waist, each `[axis, angle]` in radians: the
+    /// limb's lower half (the body's upper half) turns by `angle` about the horizontal axis that
+    /// is the model's x axis turned by `axis` about y (0 bends it forwards and backwards as
+    /// `x_rot` turns the part: a negative angle swings a forearm forwards, a positive one bows the
+    /// chest). None leaves the part straight.
+    pub bends: [Option<[f32; 2]>; 5],
+    /// The whole model's move, turn and scale, as `ModelPart`'s nine numbers (pixels, y down;
+    /// radians, z then y then x; scales) about the middle of the body, 12 pixels above the feet:
+    /// [`super::render::base_transform_at`] lays it under everything the model draws. None leaves
+    /// the model where vanilla puts it.
+    pub root: Option<[f32; 9]>,
+}
+
+/// The joint a part of [`super::LIMBS`] bends about, in its part's pixels: half way down the
+/// limb or body, in the middle of its width (a slim arm is a pixel narrower, on the outer side).
+pub fn joint(limb: usize, slim: bool) -> glam::Vec3 {
+    let arm_x = if slim { 0.5 } else { 1.0 };
+    match limb {
+        0 => glam::Vec3::new(-arm_x, 4.0, 0.0),
+        1 => glam::Vec3::new(arm_x, 4.0, 0.0),
+        // The legs and the body (12 pixels long, centred on their pivot's x and z).
+        _ => glam::Vec3::new(0.0, 6.0, 0.0),
+    }
+}
+
+/// How much wider than deep a part of [`super::LIMBS`] is, or its outer layer (`overlay`), a
+/// quarter pixel further out on every side: an arm or a leg is 4 pixels square, a slim arm 3
+/// wide, the body 8 wide, all 4 deep. A bend across the width opens that much more of a gap
+/// for the band to fill ([`bend_poses`]).
+pub fn width_over_depth(limb: usize, slim: bool, overlay: bool) -> f32 {
+    let width = match limb {
+        0 | 1 if slim => 3.0,
+        BODY_BEND => 8.0,
+        _ => 4.0,
+    };
+    let out = if overlay { 0.5 } else { 0.0 };
+    (width + out) / (4.0 + out)
+}
+
+/// The body's bend in `posed`, if a mod bent it: the matrix (in blocks, as [`super::render::posed`]
+/// gives it) of its upper half in the body's space, which carries what hangs from the shoulders,
+/// a cape or elytra.
+pub fn upper_body(posed: Option<&ModPose>) -> Option<glam::Mat4> {
+    let bend = posed?.bends[BODY_BEND]?;
+    let aspect = width_over_depth(BODY_BEND, false, false);
+    let (upper, _) = bend_poses(joint(BODY_BEND, false), aspect, bend);
+    Some(super::render::posed(glam::Mat4::IDENTITY, upper))
+}
+
+/// The body's index in [`ModPose::bends`] and [`super::LIMBS`].
+pub const BODY_BEND: usize = 4;
+
+/// `pose`, of a part whose parent is the body, carried by the body's upper half as `upper` (from
+/// [`upper_body`]) turns it.
+pub fn carried(upper: glam::Mat4, pose: [f32; 9]) -> [f32; 9] {
+    let (scale, rotation, t) =
+        (upper * super::render::posed(glam::Mat4::IDENTITY, pose)).to_scale_rotation_translation();
+    let (z, y, x) = rotation.to_euler(glam::EulerRot::ZYX);
+    let t = t * 16.0;
+    [t.x, t.y, t.z, x, y, z, scale.x, scale.y, scale.z]
+}
+
+/// The poses of a bent limb's lower half (the body's upper half) and of the band that fills the bend: `bend` (`[axis,
+/// angle]`, as [`ModPose::bends`]) about `joint`, of a box `aspect` times wider than deep
+/// ([`width_over_depth`]).
+pub fn bend_poses(joint: glam::Vec3, aspect: f32, bend: [f32; 2]) -> ([f32; 9], [f32; 9]) {
+    let [axis, angle] = bend;
+    // How far the far edge of the outer side lies from the axis, in half depths: one across the
+    // depth (a bend about x), `aspect` across the width (about z), a corner's in between.
+    let reach = axis.cos().abs() + aspect * axis.sin().abs();
+    let axis = glam::Quat::from_rotation_y(axis) * glam::Vec3::X;
+    let pose = |rotation: glam::Quat, scale: glam::Vec3| {
+        // The part's matrix is T(t) * R * S: keep the joint where it was.
+        let t = joint - rotation * (scale * joint);
+        let (z, y, x) = rotation.to_euler(glam::EulerRot::ZYX);
+        [t.x, t.y, t.z, x, y, z, scale.x, scale.y, scale.z]
+    };
+    let lower = pose(glam::Quat::from_axis_angle(axis, angle), glam::Vec3::ONE);
+    // The band turns half way and stretches along the limb over the gap the outer side opens,
+    // `2 * sin(angle / 2)` times the far edge's distance from the axis long. The band is a half
+    // depth long (a quarter of the depth either side of the joint, `Part::split_limbs`), so that
+    // is `2 * sin(angle / 2) * reach` times its own length. Its sides are pulled in a little so
+    // they stay under the halves' own.
+    let stretch = 2.0 * (angle * 0.5).sin().abs() * reach;
+    let filler = if stretch == 0.0 {
+        [0.0; 9]
+    } else {
+        pose(
+            glam::Quat::from_axis_angle(axis, angle * 0.5),
+            glam::Vec3::new(0.95, stretch, 0.95),
+        )
+    };
+    (lower, filler)
+}
+
+/// Apply the mob's model animation to `p` (at rest), then the emote laid over it and the parts a
+/// mod posed, if any.
 pub fn setup(
     m: &Mob,
     s: &State,
     p: &mut Poses,
     w_anims: &HashMap<String, super::keyframes::Animation>,
 ) {
-    let Some(over) = &m.emote else {
+    setup_posed(m, s, p, w_anims, m.mod_pose.as_deref());
+}
+
+/// [`setup`] without the parts a mod posed: the body a mod's `set_player_pose` starts from.
+pub fn setup_unposed(
+    m: &Mob,
+    s: &State,
+    p: &mut Poses,
+    w_anims: &HashMap<String, super::keyframes::Animation>,
+) {
+    setup_posed(m, s, p, w_anims, None);
+}
+
+fn setup_posed(
+    m: &Mob,
+    s: &State,
+    p: &mut Poses,
+    w_anims: &HashMap<String, super::keyframes::Animation>,
+    posed: Option<&ModPose>,
+) {
+    if m.emote.is_none() && posed.is_none() {
         return vanilla_setup(m, s, p, w_anims);
-    };
+    }
     let rest = BODY_PARTS.map(|b| p.has(b).then(|| *p.get(b)));
     vanilla_setup(m, s, p, w_anims);
-    body_pose(&**over, s.age, rest, p);
+    if let Some(over) = &m.emote {
+        body_pose(&**over, s.age, rest, p);
+    }
+    if let Some(posed) = posed {
+        mod_pose(posed, rest, m.slim, p);
+    }
+}
+
+/// Lays the parts a mod posed over `p`, those of `rest`'s parts the model has, and bends the
+/// limbs and body it bent that the model split at the joint (`Part::split_limbs`).
+fn mod_pose(posed: &ModPose, rest: [Option<[f32; 9]>; 6], slim: bool, p: &mut Poses) {
+    for (i, pose) in posed.parts.iter().enumerate() {
+        if let Some(pose) = pose
+            && rest[i].is_some()
+        {
+            *p.get(BODY_PARTS[i]) = *pose;
+        }
+    }
+    for (i, (bend, limb)) in posed.bends.iter().zip(&super::LIMBS).enumerate() {
+        let Some(bend) = *bend else {
+            continue;
+        };
+        if !p.has(limb.half) {
+            continue;
+        }
+        let joint = joint(i, slim);
+        let (half, filler) = bend_poses(joint, width_over_depth(i, slim, false), bend);
+        // The outer layer's band, a little less wide for its depth, stretches a little less.
+        let (_, filler_overlay) = bend_poses(joint, width_over_depth(i, slim, true), bend);
+        for name in [limb.half, limb.half_overlay] {
+            if p.has(name) {
+                *p.get(name) = half;
+            }
+        }
+        for (name, filler) in [(limb.filler, filler), (limb.filler_overlay, filler_overlay)] {
+            if p.has(name) {
+                *p.get(name) = filler;
+            }
+        }
+    }
 }
 
 /// Poses the parts `rest` names (those the model has; at rest) as `over` has them at `age`.
@@ -1224,6 +1433,7 @@ fn vanilla_setup(
             h.zombie = Some(m.ai.aggressive);
             h.holding = m.extra.main_hand_id().is_some();
             h.crouching = m.extra.crouching;
+            h.legacy_crouch = legacy_crouch_pose();
             h.passenger = m.extra.passenger;
             humanoid(p, s, &h);
             if m.kind.anim == Anim::Drowned {
@@ -1250,6 +1460,7 @@ fn vanilla_setup(
                     (((v.x * v.x + v.y * v.y + v.z * v.z) as f32 / 0.2).powi(3)).max(1.0);
             }
             h.crouching = m.extra.crouching;
+            h.legacy_crouch = legacy_crouch_pose();
             h.passenger = m.extra.passenger;
             h.swim = m.extra.swim.amount(s.partial);
             h.using_item = m.extra.using_item > 0;
@@ -1432,6 +1643,86 @@ mod body_pose_tests {
         body_pose(&raise, 30.0, at_rest, &mut p);
         assert_eq!(p.version(), version);
         assert_eq!(p.get("right_arm")[5], 1.5);
+    }
+
+    #[test]
+    fn a_mod_pose_is_laid_over_the_emote_on_the_parts_it_set() {
+        let rest = |x: f32| [x, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let mut p = Poses::from_entries([("head", rest(0.0)), ("right_arm", rest(-5.0))]);
+        let at_rest = BODY_PARTS.map(|b| p.has(b).then(|| *p.get(b)));
+        body_pose(&Raise::default(), 10.0, at_rest, &mut p);
+        let mut posed = ModPose::default();
+        // The mod raises the right arm and poses the left leg, which the model lacks, and bends
+        // the right elbow, which the model has no forearm for.
+        posed.parts[2] = Some([-5.0, 1.0, 0.0, -3.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
+        posed.parts[5] = Some(rest(9.0));
+        posed.bends[0] = Some([0.0, -1.0]);
+        mod_pose(&posed, at_rest, false, &mut p);
+        assert_eq!(*p.get("right_arm"), posed.parts[2].unwrap());
+        assert_eq!(*p.get("head"), rest(0.0));
+        assert_eq!(p.keys.len(), 2);
+    }
+
+    #[test]
+    fn a_bend_turns_the_lower_half_about_the_joint() {
+        use std::f32::consts::{FRAC_PI_2, FRAC_PI_4};
+        let at = |pose: [f32; 9], v: glam::Vec3| {
+            super::super::render::posed(glam::Mat4::IDENTITY, pose).transform_point3(v / 16.0)
+                * 16.0
+        };
+        let joint = joint(0, false);
+        assert_eq!(joint, glam::Vec3::new(-1.0, 4.0, 0.0));
+        // A quarter turn forwards: the hand, 6 pixels below the joint, comes up in front of it.
+        let (lower, filler) = bend_poses(joint, 1.0, [0.0, -FRAC_PI_2]);
+        assert!(at(lower, joint).distance(joint) < 1e-5);
+        let hand = at(lower, joint + glam::Vec3::new(0.0, 6.0, 0.0));
+        assert!(
+            hand.distance(joint + glam::Vec3::new(0.0, 0.0, -6.0)) < 1e-4,
+            "{hand}"
+        );
+        // Turned by `axis` a quarter about y, it bends sideways instead.
+        let (side, _) = bend_poses(joint, 1.0, [FRAC_PI_2, -FRAC_PI_2]);
+        let hand = at(side, joint + glam::Vec3::new(0.0, 6.0, 0.0));
+        assert!(
+            (hand.y - joint.y).abs() < 1e-4 && (hand.x - joint.x).abs() > 5.9,
+            "{hand}"
+        );
+        // The band turns half way and stretches over the gap; straight, it is not drawn.
+        assert!((filler[3] + FRAC_PI_4).abs() < 1e-6);
+        assert!((filler[7] - 2.0 * FRAC_PI_4.sin()).abs() < 1e-6);
+        assert!(at(filler, joint).distance(joint) < 1e-5);
+        assert_eq!(bend_poses(joint, 1.0, [0.3, 0.0]).1, [0.0; 9]);
+    }
+
+    #[test]
+    fn a_bent_body_bows_its_chest_and_carries_the_cape() {
+        use std::f32::consts::FRAC_PI_2;
+        let at = |pose: [f32; 9], v: glam::Vec3| {
+            super::super::render::posed(glam::Mat4::IDENTITY, pose).transform_point3(v / 16.0)
+                * 16.0
+        };
+        let waist = joint(BODY_BEND, true);
+        assert_eq!(waist, glam::Vec3::new(0.0, 6.0, 0.0));
+        let mut posed = ModPose::default();
+        assert!(upper_body(Some(&posed)).is_none() && upper_body(None).is_none());
+        // A quarter turn the positive way: the neck, 6 pixels above the waist, comes forwards
+        // (towards -z, where the face looks).
+        posed.bends[BODY_BEND] = Some([0.0, FRAC_PI_2]);
+        let (chest, _) = bend_poses(waist, 2.0, [0.0, FRAC_PI_2]);
+        let neck = at(chest, glam::Vec3::ZERO);
+        assert!(
+            neck.distance(glam::Vec3::new(0.0, 6.0, -6.0)) < 1e-4,
+            "{neck}"
+        );
+        // The cape, hung from the shoulders at the back, goes with the chest.
+        let upper = upper_body(Some(&posed)).unwrap();
+        let cape = [0.0, 0.0, 2.0, 0.1, 0.0, 0.0, 1.0, 1.0, 1.0];
+        let carried = carried(upper, cape);
+        let hem = glam::Vec3::new(0.0, 16.0, 1.0);
+        let want = upper.transform_point3(
+            super::super::render::posed(glam::Mat4::IDENTITY, cape).transform_point3(hem / 16.0),
+        ) * 16.0;
+        assert!(at(carried, hem).distance(want) < 1e-3);
     }
 }
 
@@ -1667,6 +1958,70 @@ mod flight_pose_tests {
         assert_eq!(throw.get("right_arm")[3], still * 0.5 - PI);
         assert_eq!(throw.get("right_arm")[4], 0.0);
         assert_eq!(throw.get("left_arm")[3], -PI / 1.5);
+    }
+
+    /// HumanoidModel.setupAnim's crouch branch, vanilla and 1.8.9: the body
+    /// pitches and the arms drop the same either way; vanilla sinks the
+    /// body, arms and head, 1.8.9 raises the legs and drops the head a
+    /// little. Standing takes neither, legacy flag or not.
+    #[test]
+    fn the_legacy_crouch_pose_raises_the_legs_instead_of_sinking_the_body() {
+        let state = State {
+            pos: 0.0,
+            speed: 0.0,
+            age: 0.0,
+            y_rot: 0.0,
+            x_rot: 0.0,
+            swing: 0.0,
+            baby: false,
+            partial: 0.0,
+        };
+        let make = || {
+            Poses::from_entries(
+                [
+                    "head",
+                    "body",
+                    "right_arm",
+                    "left_arm",
+                    "right_leg",
+                    "left_leg",
+                ]
+                .into_iter()
+                .map(|n| (n, [0.0; 9])),
+            )
+        };
+        let crouched = |legacy: bool| {
+            let mut p = make();
+            let mut h = Hum::new(ArmPose::Empty, ArmPose::Empty);
+            h.crouching = true;
+            h.legacy_crouch = legacy;
+            humanoid(&mut p, &state, &h);
+            p
+        };
+        let mut vanilla = crouched(false);
+        assert_eq!(vanilla.get("body")[3], 0.5);
+        assert_eq!(vanilla.get("body")[1], 3.2);
+        assert_eq!(vanilla.get("head")[1], 4.2);
+        assert_eq!(vanilla.get("right_arm")[1], 3.2);
+        assert_eq!(vanilla.get("right_arm")[3], 0.4);
+        assert_eq!(vanilla.get("right_leg")[1], 0.0);
+        assert_eq!(vanilla.get("right_leg")[2], 4.0);
+        let mut legacy = crouched(true);
+        assert_eq!(legacy.get("body")[3], 0.5);
+        assert_eq!(legacy.get("body")[1], 0.0);
+        assert_eq!(legacy.get("head")[1], 1.0);
+        assert_eq!(legacy.get("right_arm")[1], 0.0);
+        assert_eq!(legacy.get("right_arm")[3], 0.4);
+        assert_eq!(legacy.get("right_leg")[1], -3.0);
+        assert_eq!(legacy.get("left_leg")[1], -3.0);
+        assert_eq!(legacy.get("right_leg")[2], 4.0);
+        let mut standing = make();
+        let mut h = Hum::new(ArmPose::Empty, ArmPose::Empty);
+        h.legacy_crouch = true;
+        humanoid(&mut standing, &state, &h);
+        assert_eq!(standing.get("body")[1], 0.0);
+        assert_eq!(standing.get("right_leg")[1], 0.0);
+        assert_eq!(standing.get("right_leg")[2], 0.0);
     }
 
     #[test]

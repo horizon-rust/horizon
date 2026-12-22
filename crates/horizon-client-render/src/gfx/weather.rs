@@ -207,7 +207,7 @@ struct HorizonWeatherOut {
     let v = horizon_entity_entity_vertex(position, uv + phase, 0u, color, light, vec4(0.0));
     var out: HorizonWeatherOut;
     out.clip = v.clip;
-    out.uv = v.uv;
+    out.uv = v.uv_glint.xy;
     out.color = v.color;
     out.rect = rect;
     // entity_vertex's light: block in y, sky in x, 0..240.
@@ -371,13 +371,15 @@ mod tests {
     #[ignore = "requires a Vulkan/Metal/DX12 adapter"]
     fn weather_shader_uvs_match_legacy_bits() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let instance = crate::gfx::test_gpu::instance();
-        let adapter =
-            pollster::block_on(instance.request_adapter(&wgpu::RequestAdapterOptions::default()))
-                .unwrap();
+        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+            return;
+        };
         eprintln!("weather parity adapter: {:?}", adapter.get_info());
-        let (device, queue) =
-            pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor::default())).unwrap();
+        let Some((device, queue)) =
+            crate::gfx::test_gpu::request_device(&adapter, &wgpu::DeviceDescriptor::default())
+        else {
+            return;
+        };
         let mut cases = Vec::new();
         let mut expected = Vec::new();
         for i in 0..4096i32 {

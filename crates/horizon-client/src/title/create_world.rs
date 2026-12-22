@@ -260,6 +260,57 @@ impl WorldOptions {
             }
         }
     }
+    /// `ResourceManagerRegistryLoadTask.REGISTRATION_INFO_CACHE` over the selected packs: the
+    /// world creation's registry lifecycle (lifecycleFromRegistries) is not stable. An entry of a
+    /// world registry comes from a pack that is no known vanilla pack (`KnownPack.isVanilla`, so
+    /// it is registered as experimental), or the baked dimensions are not stable
+    /// (`WorldDimensions.bake`).
+    ///
+    /// For registry entries, the built-in vanilla pack and the feature packs are known vanilla
+    /// packs, and so are the packs installed mods supply (vanilla has none; a mod's content is no
+    /// experiment of the player's). The world's own packs (`file/`) are not. An entry counts for
+    /// the pack that wins it, the highest selected one that has it. Dimensions are judged by
+    /// content alone, as `bake` does, whichever pack supplies a stem.
+    pub fn registries_unstable(&self, resources: &std::path::Path) -> bool {
+        let packs = self.available_packs(resources);
+        let known_vanilla: Vec<String> = crate::datapack::feature_packs(resources)
+            .into_iter()
+            .map(|pack| pack.id)
+            .chain(
+                self.additional_data_packs
+                    .iter()
+                    .map(|pack| pack.id.clone()),
+            )
+            .collect();
+        let selected: Vec<&crate::datapack::DataPack> = (self.data_packs.iter())
+            .filter_map(|id| packs.iter().find(|pack| &pack.id == id))
+            .collect();
+        let mut winners = std::collections::BTreeMap::new();
+        for pack in &selected {
+            let vanilla = known_vanilla.contains(&pack.id);
+            for file in pack.list_kinds(&crate::save::level_mods::WORLD_REGISTRY_DIRS) {
+                if file.ends_with(".json") {
+                    winners.insert(file, vanilla);
+                }
+            }
+        }
+        // `WorldDimensions.bake`: the dimensions creation will use (a restored or edited preset, else
+        // the built-in world type), with each data-pack stem replacing the stem of its key.
+        let mut dimensions: std::collections::BTreeMap<String, horizon_core::nbt::Tag> =
+            match self.editor_dimensions() {
+                Some(horizon_core::nbt::Tag::Compound(dimensions)) => dimensions
+                    .into_iter()
+                    .map(|(key, stem)| (key.to_string_lossy(), stem))
+                    .collect(),
+                _ => std::collections::BTreeMap::new(),
+            };
+        dimensions.extend(
+            crate::datapack::dimension_stems(&selected)
+                .into_iter()
+                .map(|(key, json)| (key, crate::save::json_tag(&json))),
+        );
+        winners.values().any(|vanilla| !vanilla) || crate::save::dimensions_unstable(&dimensions)
+    }
     pub(super) fn available_packs(
         &self,
         resources: &std::path::Path,
@@ -497,6 +548,7 @@ pub(super) fn buttons(
         y,
         w,
         label,
+        label_key: None,
         enabled,
         id,
         agent_id: None,
@@ -708,7 +760,6 @@ pub(super) fn button_narration(
 
 impl Title {
     /// Everything but the buttons, which `draw` adds after.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn draw_create(
         &self,
         atlas: &HudAtlas,
@@ -824,6 +875,7 @@ impl Title {
                 self.create_field(
                     atlas,
                     batch,
+                    cursor,
                     (super::WORLD_NAME, name, 32),
                     [gx + 1.0, gy + 13.0, 208.0],
                     focus == 0,
@@ -845,6 +897,7 @@ impl Title {
                 self.create_field(
                     atlas,
                     batch,
+                    cursor,
                     (super::WORLD_SEED, seed, 32),
                     [gx, gy + 41.0, 308.0],
                     focus == 1,
@@ -874,15 +927,23 @@ impl Title {
         &self,
         atlas: &HudAtlas,
         batch: &mut HudBatch,
+        cursor: (f32, f32),
         (id, value, max): (crate::clipboard::FieldId, &str, usize),
         [x, y, width]: [f32; 3],
         focused: bool,
         hint: Option<&str>,
     ) {
         let rect = [x, y, width, 20.0];
-        self.caret
-            .borrow_mut()
-            .draw(batch, atlas, (id, value, max), rect, focused, self.started);
+        let hovered = crate::ui::hovered(cursor, rect[0], rect[1], rect[2], rect[3]);
+        self.caret.borrow_mut().draw_hovered(
+            batch,
+            atlas,
+            (id, value, max),
+            rect,
+            focused,
+            self.started,
+            hovered,
+        );
         crate::widgets::name_last_edit_box(|| {
             tr(if id == super::WORLD_NAME {
                 "selectWorld.enterName"

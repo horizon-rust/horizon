@@ -158,9 +158,10 @@ impl MeshTables {
         let sources = has_custom_sources(by_block);
         // Section geometry reads the same values through its `level`.
         let values =
-            if sources || !self.section_geometry.is_empty() {
+            if sources || !self.section_geometry.is_empty() || !self.face_pickers.is_empty() {
                 Some(values.ok_or(
-                    "a block tint source or section geometry needs game-prepared metadata",
+                    "a block tint source, section geometry or a face sprite picker needs \
+                     game-prepared metadata",
                 )?)
             } else {
                 None
@@ -358,6 +359,7 @@ impl BlockAndTintGetter for Region<'_, '_, '_> {
             tints.zoom,
             tints.radius,
             [section[0], section[2], y & !15],
+            tints.model_data,
         )
         .get(resolver, x & 15, y & 15, z & 15);
         0xFF00_0000 | rgb
@@ -367,5 +369,12 @@ impl BlockAndTintGetter for Region<'_, '_, '_> {
     }
     fn height(&self) -> i32 {
         self.tints.borrow().region[1][1].map_or(0, |c| c.layout().height())
+    }
+    fn model_data(&self, pos: [i32; 3]) -> Option<&mod_api::Compound> {
+        let model_data = self.tints.borrow().model_data;
+        model_data
+            .iter()
+            .find(|(at, _)| *at == pos)
+            .map(|(_, data)| &**data)
     }
 }

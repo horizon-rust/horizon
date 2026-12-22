@@ -8,10 +8,15 @@ use horizon_platform::java_properties::{Properties, date_string, now_millis};
 use horizon_platform::server_files::biome_regions::BiomeRegions;
 #[cfg(test)]
 use horizon_platform::server_files::biome_regions::MissingRegions;
+pub use horizon_platform::server_files::exploits::Exploits;
+pub use horizon_platform::server_files::mob_spawning::{
+    MAX_SPAWN_LIMIT, SpawnLimitsConfig, check_despawn_ranges,
+};
 use horizon_platform::server_files::mod_http::ModHttp;
 use horizon_platform::server_files::properties::{
     DIFFICULTIES, GAME_MODES, ServerProperties, SystemEntropy,
 };
+use horizon_platform::server_files::virtual_operator::VirtualOperatorConfig;
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, io, path::Path};
 
@@ -21,7 +26,7 @@ pub const FILE: &str = "server.toml";
 pub const BACKUPS_KEEP: std::ops::RangeInclusive<i64> = 1..=1000;
 pub const PROPERTIES: &str = "server.properties";
 
-/// What `init` writes: every typed setting, with vanilla 26.3's defaults and what it means.
+/// What `init` writes: every typed setting, with vanilla 26.4's defaults and what it means.
 pub const TEMPLATE: &str = r##"# Horizon server settings (docs/server.md). The server writes them into server.properties before
 # every start: edit this file, not that one.
 
@@ -80,9 +85,12 @@ bind = "127.0.0.1:8130"      # the web panel: this computer only, or a tailnet a
 allow_public = false         # legacy, ignored: the panel is plain HTTP, so bind stays loopback/tailnet
 
 [api]
-bind = ""                    # the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address
+bind = ""                    # the control API: "" a free port on 127.0.0.1; or a fixed one, like 127.0.0.1:8131 or a tailnet address (any address with tls = true)
 token = ""                   # its token (16 characters or more); "" a new random one at every start
-allow_public = false         # legacy, ignored: the API is plain HTTP, so bind stays loopback/tailnet
+tls = false                  # true: serve HTTPS (PKCS12 keystore below, or a self-signed certificate in .horizon/); lets bind use any address
+tls_keystore = ""            # PKCS12 keystore file, relative to the server folder; "" generates a self-signed one in .horizon/
+tls_keystore_password = ""   # its password (HORIZON_API_TLS_KEYSTORE_PASSWORD overrides it)
+allow_public = false         # legacy, ignored: plain HTTP keeps bind on loopback/tailnet (use tls = true for another address)
 
 # A proxy handing players over between servers (docs/server.md). Not vanilla's accepts-transfers (the transfer packet).
 [transfer]
@@ -100,20 +108,20 @@ webhook = ""                 # the channel's webhook URL (a secret: anyone with 
 events = ["chat", "join", "leave", "death"]   # what is posted; "kick" too if you like
 enabled = true               # false pauses it and keeps the webhook
 
-# Horizon's anticheat (docs/anticheat.md) is on: `combat` drops attacks no vanilla client sends and
-# `ground` the false ground claims of a no-fall or a walk on water; both kick, and neither bans unless ban_after is set.
-# timer and prediction only write logs/anticheat.log until they're trusted. To change it:
+# Horizon's anticheat (docs/anticheat.md) is on: `combat` drops invalid attacks and
+# `ground` drops false ground claims; neither auto-kicks or auto-bans.
+# timer, prediction and blatant only write logs/anticheat.log until configured otherwise. To change it:
 # [anticheat]
-# enabled = true             # false: the server checks only what vanilla's checks
-# alerts = true              # tell online operators (alert_level = 2) in their chat; the console always is
+# enabled = true             # false: the server checks only what vanilla checks
+# alerts = true              # tell online moderators (alert_level = 2) in their chat; the console always is
 # log = "logs/anticheat.log" # every flag, one line each
 # [anticheat.timer]          # a sped-up game: more client ticks than the server's clock allows
 # enabled = true             # false turns this check off
-# setback = 2                # the violation level from which the player is sent back; 0: never
+# mode = "log_only"          # disabled, log_only, alert_only, flag_only, flag_and_temporary_restriction
+# restrict = 2               # the violation level from which temporary restrictions apply; 0: never
 # alert = 5
-# kick = 20
-# decay = 0.02               # violation level lost each second
-# ban_after = 0              # the kick (counting this check's earlier ones) that bans instead; 0: never
+# decay = 0.05               # violation level lost each second
+# min_samples = 2            # minimum observation-window samples before alerting or restricting
 
 # [antidupe]
 # enabled = true             # record item provenance and report anomalies
@@ -121,7 +129,7 @@ enabled = true               # false pauses it and keeps the webhook
 # mod_copies = "allow"       # "alert" reports native inventory writes that make a copy
 # track = "unstackable"      # "all" also tracks stackable items
 
-# Fights follow 26.3's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage; docs/pvp.md):
+# Fights follow 26.4's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage; docs/pvp.md):
 # [combat]
 # legacy = true
 
@@ -138,6 +146,20 @@ enabled = true               # false pauses it and keeps the webhook
 # villager_lobotomize = true
 # villager_lobotomize_check_interval = 100   # ticks between rechecks of whether a villager can move
 # max_collisions = 8
+# despawn_range_hard = 80                    # immediate despawn radius in blocks (vanilla: 128, water_ambient: 64; keep well above 24 so mobs still spawn)
+# despawn_range_soft = 28                    # idle random-despawn start radius in blocks (vanilla: 32; must be < hard)
+# [entities.spawn_limits]                    # per-category natural spawn caps; omitted keys keep vanilla, 0 disables
+# monster = 35
+# ambient = 2
+# water_ambient = 5
+
+# Set individual toggles to disable vanilla chunk loaders or duplication (docs/server.md).
+# [exploits]
+# disable_rail_duplication = true
+# disable_carpet_duplication = true
+# disable_gravity_block_duplication = true
+# disable_tnt_duplication = true
+# disable_vanilla_chunk_loaders = true  # load travel destinations without ticking them
 
 # Players in separate areas of a level are ticked in parallel, each area (a region) on a thread of its own
 # (docs/hosting.md). Not vanilla's serial tick, so off. To turn it on:
@@ -151,6 +173,14 @@ enabled = true               # false pauses it and keeps the webhook
 # local_hosts = ["nas.lan:8080"]   # names that may resolve to a local address (a name in hosts may not)
 # max_body_kib = 1024        # the longest response body, 1 to 8192
 # timeout_seconds = 10       # the longest a request may take, 1 to 30
+#
+# Server-side virtual operator for driving player-scoped mod commands and menus from the console/RCON (`vop`).
+# Hidden from players, tab list, `/list`, sleep voting, and mob caps. Off by default:
+# [virtual_operator]
+# enabled = true
+# name = "VirtualOp"         # 1 to 16 printable ASCII characters without spaces
+# uuid = ""                  # optional fixed UUID; empty derives a deterministic VirtualOperator v3 UUID
+# log_capacity = 256         # bounded in-memory capture ring buffer size (16 to 4096)
 "##;
 
 /// Each typed setting: its section, its name, and the vanilla key it writes.
@@ -268,6 +298,9 @@ pub struct Config {
     /// `[entities]` (docs/server.md): mob settings passed to the game; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Entities::is_default")]
     pub entities: Entities,
+    /// `[exploits]` (docs/server.md): opt-in chunk loading and duplication toggles, read by the game; written only when not default.
+    #[serde(default, skip_serializing_if = "Exploits::is_default")]
+    pub exploits: Exploits,
     /// `[regions]` (docs/hosting.md): region ticking, passed to the game; written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Regions::is_default")]
     pub regions: Regions,
@@ -279,6 +312,10 @@ pub struct Config {
     /// written only when it isn't the default.
     #[serde(default, skip_serializing_if = "Proxy::is_default")]
     pub proxy: Proxy,
+    /// `[virtual_operator]`: opt-in server-side virtual admin actor for the console (`vop`);
+    /// written only when it isn't the default.
+    #[serde(default, skip_serializing_if = "VirtualOperatorConfig::is_default")]
+    pub virtual_operator: VirtualOperatorConfig,
 }
 
 /// `[regions]`: `enabled = true` ticks the world by resident regions on threads of their own (the game's
@@ -335,12 +372,16 @@ impl Proxy {
 
 /// `[entities]`: `villager_lobotomize = true` skips the brain of villagers that cannot move (stuck in a cell,
 /// riding something), rechecked every `villager_lobotomize_check_interval` ticks. The game reads it from the
-/// same file (game/dedicated.rs, `load_entities`).
+/// same file (game/interface/dedicated/mod.rs, `load_entities`).
 /// `[entities]`: `dab = true` runs a mob's AI less often the farther it is from the nearest player (Pufferfish's
 /// dynamic activation of brain; crates/horizon-client/src/mobs/dab.rs). Off by default: it is not vanilla's
 /// behaviour. A mob farther than `dab_start_distance` blocks runs its AI every
 /// `clamp(distance² >> dab_activation_dist_mod, 1, dab_max_tick_freq)` ticks. `max_collisions = N` limits how many
 /// other mobs one mob pushes in a tick (pushes it receives count too); 0 is vanilla's behaviour, no cap.
+/// `[entities.spawn_limits]` overrides vanilla's per-category natural mob spawn caps (`None` = vanilla default,
+/// `0` = disabled), and `despawn_range_hard` / `despawn_range_soft` tune vanilla's 128/32 despawn distances
+/// (`None` = vanilla default; `despawn_range_hard` up to 128, `despawn_range_soft` anywhere in `1..hard`;
+/// `water_ambient` stays capped at vanilla's 64 when `despawn_range_hard > 64`).
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Entities {
@@ -351,6 +392,12 @@ pub struct Entities {
     pub dab_max_tick_freq: u32,
     pub dab_activation_dist_mod: u32,
     pub max_collisions: u32,
+    #[serde(default, skip_serializing_if = "SpawnLimitsConfig::is_default")]
+    pub spawn_limits: SpawnLimitsConfig,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub despawn_range_hard: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub despawn_range_soft: Option<u32>,
 }
 impl Default for Entities {
     fn default() -> Self {
@@ -363,6 +410,9 @@ impl Default for Entities {
             dab_max_tick_freq: 20,
             dab_activation_dist_mod: 8,
             max_collisions: 0,
+            spawn_limits: SpawnLimitsConfig::default(),
+            despawn_range_hard: None,
+            despawn_range_soft: None,
         }
     }
 }
@@ -377,6 +427,8 @@ impl Entities {
         if self.dab_activation_dist_mod > 30 {
             return Err("entities.dab_activation_dist_mod must be 30 or less".into());
         }
+        self.spawn_limits.check()?;
+        check_despawn_ranges(self.despawn_range_soft, self.despawn_range_hard)?;
         Ok(())
     }
 }
@@ -595,31 +647,36 @@ impl Default for Panel {
 impl Panel {
     /// Where the panel listens; `None` when it is off.
     pub fn address(&self) -> Result<Option<std::net::SocketAddr>, String> {
-        listen_address("panel", &self.bind, 8130)
+        listen_address("panel", &self.bind, 8130, false)
     }
 }
 
-/// The control API's fixed address and token (docs/api/server.md); by default neither: a free port on
-/// 127.0.0.1 and a random token, both written to `.horizon/api.json`.
+/// The control API's fixed address, token and optional TLS settings (docs/api/server.md); by default
+/// a free port on 127.0.0.1, a random token and plain HTTP, written to `.horizon/api.json`.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Api {
     pub bind: String,
     pub token: String,
-    /// Kept so older files still parse; ignored. The API is plain HTTP, so no setting opens it beyond
-    /// loopback/tailnet (see [`listen_address`]).
+    /// Serve HTTPS using `management_tls.rs`. When `true`, `bind` accepts any address, `0.0.0.0` included.
+    pub tls: bool,
+    /// PKCS12 keystore file (relative to the server folder). Empty generates a self-signed one in `.horizon/`.
+    pub tls_keystore: String,
+    /// Password for `tls_keystore`; overridden by `HORIZON_API_TLS_KEYSTORE_PASSWORD`.
+    pub tls_keystore_password: String,
+    /// Kept so older files still parse; ignored. Plain HTTP stays on loopback/tailnet (see [`listen_address`]).
     pub allow_public: bool,
 }
 
 impl Api {
     /// Where the API listens: `bind`, or a free port on 127.0.0.1.
     pub fn address(&self) -> Result<std::net::SocketAddr, String> {
-        Ok(listen_address("api", &self.bind, 8131)?
+        Ok(listen_address("api", &self.bind, 8131, self.tls)?
             .unwrap_or_else(|| (std::net::Ipv4Addr::LOCALHOST, 0).into()))
     }
 
     fn check(&self) -> Result<(), String> {
-        self.address()?;
+        let address = self.address()?;
         let token = self.token.trim();
         if !token.is_empty() && (token.len() < 16 || token.chars().any(|c| !c.is_ascii_graphic())) {
             return Err(
@@ -627,18 +684,26 @@ impl Api {
                     .into(),
             );
         }
+        if !token.is_empty() && token.len() < 32 && !private(address.ip()) {
+            return Err(
+                "api.token must be 32 characters or more when api.bind is not loopback or tailnet \
+                 (or \"\": a random one)"
+                    .into(),
+            );
+        }
         Ok(())
     }
 }
 
-/// A `bind` setting: `None` when empty; anything but this computer or the tailnet is refused, with no
-/// override. Both listeners are plain HTTP, so a public bind would put the API token (or a panel session)
-/// on the wire in cleartext — full console to anyone who can sniff or guess the path. `allow_public` stays
-/// in the structs only so older files still parse; it no longer opens anything.
+/// A `bind` setting: `None` when empty; without TLS, anything but this computer or the tailnet is refused,
+/// with no override. Plain HTTP would put the API token (or a panel session) on the wire in cleartext — full
+/// console to anyone who can sniff or guess the path. `allow_public` stays in the structs only so older files
+/// still parse; it no longer opens anything.
 fn listen_address(
     what: &str,
     bind: &str,
     example_port: u16,
+    tls: bool,
 ) -> Result<Option<std::net::SocketAddr>, String> {
     if bind.trim().is_empty() {
         return Ok(None);
@@ -648,12 +713,17 @@ fn listen_address(
             "{what}.bind is \"{bind}\": use an address and a port, like 127.0.0.1:{example_port}"
         )
     })?;
-    if !private(address.ip()) {
+    if !tls && !private(address.ip()) {
+        let tls_hint = if what == "api" {
+            ", or set [api] tls = true"
+        } else {
+            ""
+        };
         return Err(format!(
             "{what}.bind is \"{bind}\": the {what} is plain HTTP and listens only on this computer \
              (127.0.0.1) or a tailnet address (100.64.0.0/10, fd7a:115c:a1e0::/48); allow_public cannot \
-             open it further. Reach it from elsewhere over Tailscale or SSH forwarding, or put a TLS \
-             reverse proxy in front of a loopback or tailnet bind"
+             open it further. Reach it from elsewhere over Tailscale or SSH forwarding, put a TLS \
+             reverse proxy in front of a loopback or tailnet bind{tls_hint}"
         ));
     }
     Ok(Some(address))
@@ -894,6 +964,18 @@ impl Config {
             let Some(value) = self.properties.get(key).filter(|_| !in_world(field)) else {
                 continue;
             };
+            // Only a scalar can be a `server.properties` value: anything else
+            // (an array, or a table from an unquoted dotted key) is left for
+            // `check` to refuse instead of being read as `false`.
+            if !matches!(
+                value,
+                toml::Value::String(_)
+                    | toml::Value::Integer(_)
+                    | toml::Value::Float(_)
+                    | toml::Value::Boolean(_)
+            ) {
+                continue;
+            }
             if let Some(typed) = typed_value(&property_text(value), &world[field]) {
                 world.insert(field.into(), typed);
                 self.properties.remove(key);
@@ -962,6 +1044,7 @@ impl Config {
         self.prune_chunks.check()?;
         self.entities.check()?;
         self.mod_http.check()?;
+        self.virtual_operator.check()?;
         if !(1..=3600).contains(&self.proxy.hold_seconds) {
             return Err("proxy.hold_seconds must be from 1 to 3600".into());
         }
@@ -980,7 +1063,6 @@ impl Config {
         for (what, path) in [
             ("chat_filter.words_file", words_file),
             ("anticheat.log", self.anticheat.log.as_str()),
-            ("anticheat.strikes", self.anticheat.strikes.as_str()),
         ] {
             let p = Path::new(path);
             if p.is_absolute()
@@ -1030,6 +1112,28 @@ impl Config {
             return Err(format!(
                 "[properties] sets {key}: set {section}.{field} instead"
             ));
+        }
+        // TOML reads an unquoted dotted key as a table. Passing it on would set
+        // its parent key to a mangled value in server.properties and lose the
+        // setting the owner meant.
+        if let Some((key, value)) = self.properties.iter().find(|(_, value)| {
+            !matches!(
+                value,
+                toml::Value::String(_)
+                    | toml::Value::Integer(_)
+                    | toml::Value::Float(_)
+                    | toml::Value::Boolean(_)
+            )
+        }) {
+            let how = match value {
+                toml::Value::Table(table) => format!(
+                    "quote it, like \"{}\": an unquoted dotted key makes a table there",
+                    dotted_leaf(key, table)
+                ),
+                toml::Value::Array(_) => "server.properties holds one value per key".to_owned(),
+                _ => "write one value".to_owned(),
+            };
+            return Err(format!("[properties] {key}: {how}"));
         }
         Ok(())
     }
@@ -1207,6 +1311,9 @@ pub fn render(config: &Config) -> String {
         ("panel", "allow_public"),
         ("api", "bind"),
         ("api", "token"),
+        ("api", "tls"),
+        ("api", "tls_keystore"),
+        ("api", "tls_keystore_password"),
         ("api", "allow_public"),
         ("transfer", "enabled"),
         ("transfer", "expect_seconds"),
@@ -1215,6 +1322,9 @@ pub fn render(config: &Config) -> String {
         ("transfer", "max_freeze_seconds"),
         ("transfer", "max_hold_seconds"),
         ("transfer", "stop_wait_seconds"),
+        ("discord", "enabled"),
+        ("discord", "webhook"),
+        ("discord", "events"),
     ] {
         set(&mut doc, section, field, &table[section][field]);
     }
@@ -1228,6 +1338,7 @@ pub fn render(config: &Config) -> String {
         "combat",
         "biome_regions",
         "entities",
+        "exploits",
         "regions",
         "mod_http",
         "proxy",
@@ -1265,20 +1376,25 @@ pub fn sync_back(dir: &Path, written: &[(String, String)]) -> Result<Vec<String>
     let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
     let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
     let defaults = toml::Table::try_from(Config::default()).map_err(|e| e.to_string())?;
+    let mut copied = Vec::new();
     for (key, value) in &changed {
         match TYPED.iter().find(|t| t.2 == *key) {
             Some((section, field, _)) => {
                 if let Some(v) = typed_value(value, &defaults[*section][*field]) {
                     set(&mut doc, section, field, &v);
+                    copied.push((*key).to_owned());
                 }
             }
-            None => set(&mut doc, "properties", key, &loose_value(value)),
+            None => {
+                set(&mut doc, "properties", key, &loose_value(value));
+                copied.push((*key).to_owned());
+            }
         }
     }
     let updated = doc.to_string();
     Config::parse(&updated)?;
     replace(&path, &updated).map_err(|e| e.to_string())?;
-    Ok(changed.iter().map(|(k, _)| (*k).to_owned()).collect())
+    Ok(copied)
 }
 
 /// Held while `server.toml` is read, changed and written back, so two of this process's writers
@@ -1439,6 +1555,34 @@ fn windows_rename_path(path: &Path) -> io::Result<Vec<u16>> {
     Ok(wide)
 }
 
+/// A running older supervisor only accepts the loader toggle in `[properties]`.
+/// Promote it once the upgraded supervisor owns the server directory.
+pub fn promote_loader_toggle(dir: &Path) -> Result<(), String> {
+    let _one = WRITING.lock().unwrap_or_else(|e| e.into_inner());
+    let path = dir.join(FILE);
+    let text = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+    let mut doc: toml_edit::DocumentMut = text.parse().map_err(|e| format!("{e}"))?;
+    let key = "disable_vanilla_chunk_loaders";
+    let Some(value) = doc
+        .get_mut("properties")
+        .and_then(toml_edit::Item::as_table_like_mut)
+        .and_then(|props| props.remove(key))
+        .and_then(|item| item.as_bool())
+    else {
+        return Ok(());
+    };
+    if doc
+        .get("exploits")
+        .and_then(|section| section.get(key))
+        .is_none()
+    {
+        set(&mut doc, "exploits", key, &toml::Value::Boolean(value));
+    }
+    let updated = doc.to_string();
+    Config::parse(&updated)?;
+    replace(&path, &updated).map_err(|e| e.to_string())
+}
+
 /// Sets one typed setting in `server.toml` (`whitelist on`), keeping the owner's comments.
 pub fn update(dir: &Path, section: &str, field: &str, value: toml::Value) -> Result<(), String> {
     update_all(dir, &[(section.to_owned(), field.to_owned(), value)])
@@ -1488,27 +1632,85 @@ fn set(doc: &mut toml_edit::DocumentMut, section: &str, key: &str, value: &toml:
     {
         properties.remove(untyped);
     }
-    let Some(table) = doc
+    // An inline section (`server = { port = 25565 }`) has no table to set into: expand
+    // it to a standard table first, so the write lands (and can be reported as copied).
+    if let Some(item) = doc.get_mut(section) {
+        let entries = item.as_inline_table().map(|inline| {
+            inline
+                .iter()
+                .map(|(k, v)| (k.to_owned(), v.clone()))
+                .collect::<Vec<_>>()
+        });
+        if let Some(entries) = entries {
+            let mut table = toml_edit::Table::new();
+            for (k, v) in entries {
+                table.insert(&k, toml_edit::Item::Value(v));
+            }
+            *item = toml_edit::Item::Table(table);
+        }
+    }
+    let Some(section_table) = doc
         .entry(section)
         .or_insert_with(toml_edit::table)
         .as_table_mut()
     else {
         return;
     };
+    let (table, leaf_key) = if section != "properties"
+        && let Some((sub, leaf)) = key.split_once('.')
+    {
+        let Some(subtable) = section_table
+            .entry(sub)
+            .or_insert_with(toml_edit::table)
+            .as_table_mut()
+        else {
+            return;
+        };
+        (subtable, leaf)
+    } else {
+        (section_table, key)
+    };
     let mut new = match value {
         toml::Value::String(s) => toml_edit::value(s.as_str()),
         toml::Value::Integer(n) => toml_edit::value(*n),
         toml::Value::Float(f) => toml_edit::value(*f),
         toml::Value::Boolean(b) => toml_edit::value(*b),
+        // A list stays a list: a quoted `["chat", ...]` would not read back.
+        toml::Value::Array(items) => {
+            let mut array = toml_edit::Array::new();
+            for item in items {
+                array.push(match item {
+                    toml::Value::String(s) => toml_edit::Value::from(s.as_str()),
+                    toml::Value::Integer(n) => toml_edit::Value::from(*n),
+                    toml::Value::Float(f) => toml_edit::Value::from(*f),
+                    toml::Value::Boolean(b) => toml_edit::Value::from(*b),
+                    other => toml_edit::Value::from(other.to_string()),
+                });
+            }
+            toml_edit::Item::Value(toml_edit::Value::Array(array))
+        }
         other => toml_edit::value(other.to_string()),
     };
     if let (Some(old), Some(v)) = (
-        table.get(key).and_then(|i| i.as_value()),
+        table.get(leaf_key).and_then(|i| i.as_value()),
         new.as_value_mut(),
     ) {
         *v.decor_mut() = old.decor().clone();
     }
-    table.insert(key, new);
+    table.insert(leaf_key, new);
+}
+
+/// The first leaf under a table an unquoted dotted key made: `a`, `a.b`, `a.b.c`
+/// for `a.b.c = 1`, so the hint names the whole key to quote.
+fn dotted_leaf(key: &str, table: &toml::Table) -> String {
+    let Some((name, value)) = table.iter().next() else {
+        return key.to_owned();
+    };
+    let path = format!("{key}.{name}");
+    match value {
+        toml::Value::Table(inner) => dotted_leaf(&path, inner),
+        _ => path,
+    }
 }
 
 /// How a TOML value reads in server.properties.
@@ -1785,6 +1987,28 @@ generate_structures = false
 
     /// A `server.toml` from before these keys were typed sets them under `[properties]`: it still starts, with
     /// the value as the typed key's. Set in both places, the `[properties]` one is refused as for any typed key.
+    /// An unquoted dotted key is a TOML table; passing it on would write the
+    /// parent key with a mangled value and lose the setting.
+    #[test]
+    fn a_table_under_properties_is_refused_with_the_quoted_key() {
+        let error = Config::parse("[properties]\nrcon.port = 30000\n").unwrap_err();
+        assert!(error.contains("rcon.port"), "{error}");
+        assert!(error.contains("quote"), "{error}");
+        // Quoted, it is the vanilla key and reaches server.properties.
+        let config = Config::parse("[properties]\n\"rcon.port\" = 30000\n").unwrap();
+        assert!(
+            config
+                .vanilla()
+                .contains(&("rcon.port".to_owned(), "30000".to_owned()))
+        );
+        assert!(Config::parse("[properties]\nset_name = [\"a\"]\n").is_err());
+        // A deeper unquoted key names the whole leaf to quote.
+        let deep = Config::parse("[properties]\na.b.c = 1\n").unwrap_err();
+        assert!(deep.contains("a.b.c"), "{deep}");
+        // An array on a legacy setting is refused, not adopted as `false`.
+        assert!(Config::parse("[properties]\ngenerate-structures = [true]\n").is_err());
+    }
+
     #[test]
     fn a_preset_set_under_properties_before_it_was_typed_is_taken() {
         let config = Config::parse(
@@ -1838,6 +2062,17 @@ level-type = "minecraft:amplified"
             ["spawn-protection"]
         );
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn render_keeps_the_discord_section() {
+        let mut config = Config::parse(TEMPLATE).unwrap();
+        config.discord.enabled = false;
+        config.discord.webhook = "https://discord.com/api/webhooks/1/x".into();
+        config.discord.events = vec!["chat".into(), "kick".into()];
+        let rendered = render(&config);
+        assert!(rendered.contains("\"kick\""), "{rendered}");
+        assert_eq!(Config::parse(&rendered).unwrap(), config);
     }
 
     #[test]
@@ -1973,10 +2208,10 @@ words_file = \"../a.txt\"
         assert!(Config::default().anticheat.enabled);
         assert!(!TEMPLATE.lines().any(|l| l.trim() == "[anticheat]"));
         let text =
-            format!("{TEMPLATE}\n[anticheat]\nenabled = true\n[anticheat.timer]\nkick = 20\n");
+            format!("{TEMPLATE}\n[anticheat]\nenabled = true\n[anticheat.timer]\nrestrict = 4\n");
         let c = Config::parse(&text).unwrap();
         assert!(c.anticheat.enabled);
-        assert_eq!(c.anticheat.timer.kick, 20.0);
+        assert_eq!(c.anticheat.timer.restrict, 4.0);
         let off = Config::parse(&format!("{TEMPLATE}\n[anticheat]\nenabled = false\n")).unwrap();
         assert!(!off.anticheat.enabled);
         assert_eq!(Config::parse(&render(&off)).unwrap(), off);
@@ -2121,8 +2356,128 @@ words_file = \"../a.txt\"
     }
 
     #[test]
+    fn upgrading_the_supervisor_moves_a_loader_property_once_and_respects_an_explicit_setting() {
+        let dir =
+            std::env::temp_dir().join(format!("horizon-loader-toggle-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        let key = "disable_vanilla_chunk_loaders";
+        for (explicit, expected) in [
+            ("", true),
+            ("[exploits]\ndisable_vanilla_chunk_loaders = false", false),
+        ] {
+            let text = format!("[properties]\n{key} = true\nother = 1 # keep\n{explicit}\n");
+            std::fs::write(&path, text).unwrap();
+            promote_loader_toggle(&dir).unwrap();
+            let config = Config::load(&dir).unwrap();
+            assert_eq!(config.exploits.disable_vanilla_chunk_loaders, expected);
+            assert!(!config.properties.contains_key(key));
+            let updated = std::fs::read_to_string(&path).unwrap();
+            assert!(updated.contains("other = 1 # keep"));
+            promote_loader_toggle(&dir).unwrap();
+            assert_eq!(std::fs::read_to_string(&path).unwrap(), updated);
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn exploits_toggles_default_to_vanilla_and_round_trip() {
+        let def = Config::default().exploits;
+        assert!(def.is_default());
+        assert!(!def.disable_rail_duplication);
+        assert!(!def.disable_carpet_duplication);
+        assert!(!def.disable_gravity_block_duplication);
+        assert!(!def.disable_tnt_duplication);
+        assert!(!def.disable_vanilla_chunk_loaders);
+        assert!(!TEMPLATE.lines().any(|l| l.trim() == "[exploits]"));
+        let rendered_default = render(&Config::default());
+        assert!(
+            !rendered_default.lines().any(|l| l.trim() == "[exploits]"),
+            "{rendered_default}"
+        );
+        let smp = Config::parse(&format!(
+            "{TEMPLATE}\n[exploits]\ndisable_rail_duplication = true\ndisable_carpet_duplication = true\ndisable_gravity_block_duplication = true\ndisable_tnt_duplication = true\ndisable_vanilla_chunk_loaders = true\n"
+        ))
+        .unwrap();
+        assert!(!smp.exploits.is_default());
+        assert!(smp.exploits.disable_rail_duplication);
+        assert!(smp.exploits.disable_carpet_duplication);
+        assert!(smp.exploits.disable_gravity_block_duplication);
+        assert!(smp.exploits.disable_tnt_duplication);
+        assert!(smp.exploits.disable_vanilla_chunk_loaders);
+        assert_eq!(Config::parse(&render(&smp)).unwrap(), smp);
+        // Partial section keeps omitted toggles at vanilla false.
+        let partial = Config::parse("[exploits]\ndisable_rail_duplication = true\n").unwrap();
+        assert!(partial.exploits.disable_rail_duplication);
+        assert!(!partial.exploits.disable_carpet_duplication);
+        assert!(!partial.exploits.disable_gravity_block_duplication);
+        assert!(!partial.exploits.disable_tnt_duplication);
+        assert!(!partial.exploits.disable_vanilla_chunk_loaders);
+        // Unknown keys and wrong types are refused.
+        assert!(Config::parse("[exploits]\ndisable_vanilla_chunk_loaders = 0\n").is_err());
+        assert!(Config::parse("[exploits]\ndisable_rail_duplication = 0\n").is_err());
+        assert!(Config::parse("[exploits]\ndisable_unknown_duplication = true\n").is_err());
+    }
+
+    #[test]
+    fn spawn_limits_and_despawn_ranges_are_vanilla_when_omitted_and_validated() {
+        let def = Config::default().entities;
+        assert!(def.spawn_limits.is_default());
+        assert_eq!(def.despawn_range_hard, None);
+        assert_eq!(def.despawn_range_soft, None);
+        let rendered_default = render(&Config::default());
+        assert!(
+            !rendered_default.lines().any(|l| l.trim() == "[entities]"),
+            "{rendered_default}"
+        );
+
+        let tuned = Config::parse(&format!(
+            "{TEMPLATE}\n[entities]\ndespawn_range_hard = 80\ndespawn_range_soft = 28\n\
+             [entities.spawn_limits]\nmonster = 35\nambient = 0\nwater_ambient = 5\n"
+        ))
+        .unwrap();
+        assert_eq!(tuned.entities.despawn_range_hard, Some(80));
+        assert_eq!(tuned.entities.despawn_range_soft, Some(28));
+        assert_eq!(tuned.entities.spawn_limits.monster, Some(35));
+        assert_eq!(tuned.entities.spawn_limits.ambient, Some(0));
+        assert_eq!(tuned.entities.spawn_limits.water_ambient, Some(5));
+        assert_eq!(tuned.entities.spawn_limits.creature, None);
+        assert_eq!(tuned.entities.spawn_limits.axolotls, None);
+        assert_eq!(tuned.entities.spawn_limits.underground_water_creature, None);
+        assert_eq!(tuned.entities.spawn_limits.water_creature, None);
+        // Roundtrips through render without dropping or inventing keys.
+        assert_eq!(Config::parse(&render(&tuned)).unwrap(), tuned);
+
+        // Partial despawn overrides validate against vanilla's remaining bound (32 / 128).
+        let hard_only = Config::parse("[entities]\ndespawn_range_hard = 80\n").unwrap();
+        assert_eq!(hard_only.entities.despawn_range_hard, Some(80));
+        assert_eq!(hard_only.entities.despawn_range_soft, None);
+        let soft_only = Config::parse("[entities]\ndespawn_range_soft = 24\n").unwrap();
+        assert_eq!(soft_only.entities.despawn_range_soft, Some(24));
+        assert_eq!(soft_only.entities.despawn_range_hard, None);
+
+        for bad in [
+            "[entities.spawn_limits]\nmonster = -1\n",
+            "[entities.spawn_limits]\nmonster = 10001\n",
+            "[entities.spawn_limits]\nmonsters = 35\n",
+            "[entities.spawn_limits]\nmonster = \"35\"\n",
+            "[entities]\ndespawn_range_hard = 0\n",
+            "[entities]\ndespawn_range_soft = 0\n",
+            "[entities]\ndespawn_range_hard = 129\n",
+            "[entities]\ndespawn_range_hard = 32\n", // default soft is 32, so soft >= hard
+            "[entities]\ndespawn_range_soft = 128\n", // default hard is 128, so soft >= hard
+            "[entities]\ndespawn_range_hard = 80\ndespawn_range_soft = 80\n",
+            "[entities]\ndespawn_range_hard = 80\ndespawn_range_soft = 90\n",
+            "[entities]\ndespawn_range_hard = -10\n",
+            "[entities]\ndespawn_range = 80\n",
+        ] {
+            assert!(Config::parse(bad).is_err(), "expected error for:\n{bad}");
+        }
+    }
+
+    #[test]
     fn defaults_are_vanilla() {
-        // Every typed default is what vanilla 26.3 writes for a missing key.
+        // Every typed default is what vanilla 26.4 writes for a missing key.
         let vanilla =
             ServerProperties::new(Properties::default(), &mut SystemEntropy::default()).unwrap();
         for (key, value) in Config::default().vanilla() {
@@ -2210,16 +2565,25 @@ words_file = \"../a.txt\"
         assert!(error.contains("Tailscale"), "{error}");
         assert!(panel("localhost", false).address().is_err());
 
-        let api = |bind: &str, allow_public| Api {
+        let api = |bind: &str, tls, allow_public| Api {
             bind: bind.into(),
             token: String::new(),
+            tls,
+            tls_keystore: String::new(),
+            tls_keystore_password: String::new(),
             allow_public,
         };
-        assert!(api("127.0.0.1:8131", false).address().is_ok());
-        assert!(api("100.101.102.103:8131", true).address().is_ok());
-        assert!(api("0.0.0.0:8131", true).address().is_err());
-        assert!(api("192.168.1.2:8131", true).address().is_err());
-        assert!(api("[::]:8131", true).address().is_err());
+        assert!(api("127.0.0.1:8131", false, false).address().is_ok());
+        assert!(api("100.101.102.103:8131", false, true).address().is_ok());
+        assert!(api("0.0.0.0:8131", false, true).address().is_err());
+        assert!(api("192.168.1.2:8131", false, true).address().is_err());
+        assert!(api("[::]:8131", false, true).address().is_err());
+        let error = api("0.0.0.0:8131", false, true).address().unwrap_err();
+        assert!(error.contains("tls = true"), "{error}");
+        assert!(api("0.0.0.0:8131", true, false).address().is_ok());
+        assert!(api("192.168.1.2:8131", true, false).address().is_ok());
+        assert!(api("[::]:8131", true, false).address().is_ok());
+        assert!(api("203.0.113.10:8131", true, false).address().is_ok());
     }
 
     #[test]
@@ -2238,6 +2602,22 @@ words_file = \"../a.txt\"
             let text = format!("[world]\nname = \"{folder}\"\n");
             assert!(Config::parse(&text).is_err(), "{folder}");
         }
+    }
+
+    #[test]
+    fn an_inline_section_syncs_back_instead_of_reporting_unwritten() {
+        let dir = std::env::temp_dir().join(format!(
+            "horizon-server-config-inline-{}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), "server = { port = 25565 }\n").unwrap();
+        std::fs::write(dir.join(PROPERTIES), "server-port=25566\n").unwrap();
+        let copied = sync_back(&dir, &[("server-port".into(), "25565".into())]).unwrap();
+        assert_eq!(copied, ["server-port"]);
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().server.port, 25566, "{text}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -2309,6 +2689,14 @@ words_file = \"../a.txt\"
         );
         let back = Config::parse(&text).unwrap();
         assert!(!back.server.whitelist);
+        // A typed value the game wrote that does not parse is dropped, not reported copied.
+        let mut p = read_properties(&dir.join(PROPERTIES)).unwrap();
+        p.put("server-port", "abc".into());
+        std::fs::write(dir.join(PROPERTIES), p.store(None, "date", false)).unwrap();
+        let dropped = sync_back(&dir, &[("server-port".into(), "25565".into())]).unwrap();
+        assert!(dropped.is_empty(), "{dropped:?}");
+        let text = std::fs::read_to_string(dir.join(FILE)).unwrap();
+        assert_eq!(Config::parse(&text).unwrap().server.port, 25565);
         assert_eq!(back.properties["spawn-protection"], toml::Value::Integer(4));
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2455,19 +2843,39 @@ words_file = \"../a.txt\"
             "C:x.log",
             "C:\\Users\\mc\\x.log",
         ] {
-            for set in [
-                |c: &mut Config, p: &str| c.anticheat.log = p.into(),
-                |c: &mut Config, p: &str| c.anticheat.strikes = p.into(),
-            ] {
-                let mut c = Config::default();
-                set(&mut c, bad);
-                let e = c.check().unwrap_err();
-                assert!(e.contains("inside the server folder"), "{bad:?}: {e}");
-            }
+            let mut c = Config::default();
+            c.anticheat.log = bad.into();
+            let e = c.check().unwrap_err();
+            assert!(e.contains("inside the server folder"), "{bad:?}: {e}");
         }
         let mut c = Config::default();
         c.anticheat.log = "logs/anticheat.log".into();
-        c.anticheat.strikes = String::new();
         c.check().unwrap();
+    }
+
+    #[test]
+    fn virtual_operator_section_is_opt_in_and_validated() {
+        let default = Config::parse("").unwrap();
+        assert!(!default.virtual_operator.enabled);
+        assert!(
+            !toml::to_string(&default)
+                .unwrap()
+                .contains("virtual_operator")
+        );
+
+        let enabled = Config::parse(
+            "[virtual_operator]\nenabled = true\nname = \"OpsBot\"\nlog_capacity = 128\n",
+        )
+        .unwrap();
+        assert!(enabled.virtual_operator.enabled);
+        assert_eq!(enabled.virtual_operator.name, "OpsBot");
+        assert_eq!(enabled.virtual_operator.log_capacity, 128);
+        enabled.check().unwrap();
+
+        assert!(
+            Config::parse("[virtual_operator]\nenabled = true\nname = \"bad name\"\n").is_err()
+        );
+
+        assert!(Config::parse("[virtual_operator]\nunknown_key = true\n").is_err());
     }
 }

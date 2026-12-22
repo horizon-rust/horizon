@@ -49,7 +49,8 @@ pub enum Refusal {
     Offline { build: String, bytes: Option<u64> },
     /// The SDK's signature or checksums don't hold: never used.
     Unsigned { build: String, why: String },
-    /// The SDK is newer than this launcher reads (`what`: its schema, package format or Rust).
+    /// The SDK is newer than this launcher reads (`what`: its schema, package format, Rust or a
+    /// kind it does not know).
     UpdateLauncher { build: String, what: String },
     /// The SDK was made with an older Rust than this launcher compiles with.
     OlderRust { build: String, rust: String },
@@ -526,6 +527,12 @@ impl Sdk {
         &self.index.build.commit
     }
 
+    /// The signed index's SHA-256: what slice stamps name, and what a build
+    /// key must not reuse across.
+    pub(super) fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
     /// The build as people read it.
     pub(super) fn shown(&self) -> String {
         shown(self.commit(), self.index.build.nightly.as_deref())
@@ -553,6 +560,17 @@ fn index_in(root: &Path, base: &Base, commit: &str) -> Result<Sdk, Refusal> {
         // Written only once verified: read as the same checks would, without the signature.
         if let Ok(mut sdk) = checked(&bytes, commit, dir.clone()) {
             sdk.vouched = vouched(base, &base.kept_keys, commit, &dir, &bytes);
+            // The current list pins a different index than the one kept (a
+            // republished SDK for this commit): fetch the pinned one fresh
+            // instead of judging/building against the superseded index, whose
+            // SHA a build key would then reuse. Offline (the fetch fails) the
+            // kept index stands, as it did: the slice paths still refuse
+            // anything today's pin does not agree with.
+            if !sdk.vouched && base.pin(&tag(commit), INDEX).is_some() {
+                if let Ok(fresh) = fetched(base, commit, dir.clone()) {
+                    return Ok(fresh);
+                }
+            }
             return Ok(sdk);
         }
     }
@@ -672,7 +690,7 @@ fn agrees(sdk: &Sdk, base: &Base, name: &str) -> Result<(), Refusal> {
         build: sdk.shown(),
         why,
     };
-    let asset = sdk.index.asset(name).map_err(|r| refused(r.to_string()))?;
+    let asset = sdk.index.asset(name).map_err(|r| newer(sdk, r))?;
     match base.pin(&tag(sdk.commit()), name) {
         Some(pin) if pin.sha256 != asset.sha256 || pin.size != asset.size => Err(refused(trf(
             "{name} is not the file Horizon's releases list pins",
@@ -687,6 +705,34 @@ fn agrees(sdk: &Sdk, base: &Base, name: &str) -> Result<(), Refusal> {
 fn trusted(sdk: &Sdk, base: &Base, name: &str) -> Result<(), Refusal> {
     agrees(sdk, base, name)?;
     vouch(sdk, base)
+}
+
+/// An SDK refusal that means the SDK is newer than this launcher reads: it lists a kind or a
+/// codec this launcher does not know. The build is newer, so updating the launcher is the way on.
+fn newer(sdk: &Sdk, refusal: sdk::Refusal) -> Refusal {
+    let (build, what) = match refusal {
+        sdk::Refusal::Kind { asset, kind } => (
+            sdk.shown(),
+            trf(
+                "unknown asset kind {kind}",
+                &[("kind", &format!("{asset}: {kind}"))],
+            ),
+        ),
+        sdk::Refusal::Codec { asset, codec } => (
+            sdk.shown(),
+            trf(
+                "unknown codec {codec}",
+                &[("codec", &format!("{asset}: {codec}"))],
+            ),
+        ),
+        other => {
+            return Refusal::Refused {
+                build: sdk.shown(),
+                why: other.to_string(),
+            };
+        }
+    };
+    Refusal::UpdateLauncher { build, what }
 }
 
 /// `sdk`, before anything is downloaded on its word: a kept index today's list and roles no longer
@@ -715,6 +761,14 @@ fn checked(bytes: &[u8], commit: &str, dir: PathBuf) -> Result<Sdk, Refusal> {
                 "package format {format}",
                 &[("format", &format.to_string())],
             ),
+        },
+        sdk::Refusal::Kind { kind, .. } => Refusal::UpdateLauncher {
+            build: build.clone(),
+            what: trf("unknown asset kind {kind}", &[("kind", &kind)]),
+        },
+        sdk::Refusal::Codec { codec, .. } => Refusal::UpdateLauncher {
+            build: build.clone(),
+            what: trf("unknown codec {codec}", &[("codec", &codec)]),
         },
         other => Refusal::Refused {
             build: build.clone(),
@@ -764,7 +818,7 @@ pub(super) fn surface(sdk: &Sdk, base: &Base) -> Result<mod_surface::Surface, Re
         why,
     };
     let kept = sdk.dir.join(NAME);
-    let listed = sdk.index.asset(NAME).map_err(|r| refused(r.to_string()))?;
+    let listed = sdk.index.asset(NAME).map_err(|r| newer(sdk, r))?;
     trusted(sdk, base, NAME)?;
     let bytes = match fs::read(&kept) {
         // Kept only once verified; a size that changed since is fetched again.
@@ -904,7 +958,7 @@ fn slices_in(
         .route_assets(route.inputs(), triple, side)
         .map_err(|r| match r {
             sdk::Refusal::Missing(_) => Refusal::Host,
-            other => refused(other.to_string()),
+            other => newer(sdk, other),
         })?;
     let dir = prebuilt.join(unit(sdk.commit(), triple, side));
     let package = Package::at(&dir);
@@ -927,11 +981,7 @@ fn slices_in(
     let mut fetched = Fetched::default();
     for (name, into) in &wanted {
         if !stamp_holds(sdk, name, into) {
-            fetched.total += sdk
-                .index
-                .asset(name)
-                .map_err(|r| refused(r.to_string()))?
-                .size;
+            fetched.total += sdk.index.asset(name).map_err(|r| newer(sdk, r))?.size;
         }
     }
     progress(fetched);
@@ -1022,6 +1072,11 @@ fn fetch_into(
     // A stamped slice too is used only while today's list and release keys still vouch for it.
     trusted(sdk, base, name)?;
     if stamp_holds(sdk, name, into) {
+        if name == horizon_platform::mod_package::build_data::ARCHIVE
+            && !sdk.dir.join(name).is_file()
+        {
+            keep_missing_build_data(sdk, base, name, into, own_download, stop);
+        }
         return Ok(());
     }
     let stopped = || stop().is_err();
@@ -1033,11 +1088,7 @@ fn fetch_into(
         build: build.clone(),
         why,
     };
-    let size = sdk
-        .index
-        .asset(name)
-        .map_err(|r| refused(r.to_string()))?
-        .size;
+    let size = sdk.index.asset(name).map_err(|r| newer(sdk, r))?.size;
     let stamp = stamp_path(into);
     let tag = tag(sdk.commit());
     let start = fetched.done;
@@ -1049,7 +1100,7 @@ fn fetch_into(
                 true => parent.join(format!("{name}.{}.download", unique())),
                 false => parent.join(format!("{name}.download")),
             };
-            let listed = sdk.index.asset(name).map_err(|r| refused(r.to_string()))?;
+            let listed = sdk.index.asset(name).map_err(|r| newer(sdk, r))?;
             let total = fetched.total;
             // One place at a time: a wrong or short copy falls over to the next.
             let mut failed = None;
@@ -1118,7 +1169,15 @@ fn fetch_into(
         }
         return Err(Refusal::Cancelled);
     }
-    let made = in_place(sdk, name, &archive, into, &stamp, &stopped);
+    let made = in_place(
+        sdk,
+        name,
+        &archive,
+        downloaded.is_some(),
+        into,
+        &stamp,
+        &stopped,
+    );
     if let Some(file) = downloaded {
         let _ = fs::remove_file(file);
     }
@@ -1153,6 +1212,7 @@ fn in_place(
     sdk: &Sdk,
     name: &str,
     archive: &Path,
+    downloaded: bool,
     into: &Path,
     stamp: &Path,
     stop: &dyn Fn() -> bool,
@@ -1165,6 +1225,12 @@ fn in_place(
         return Err(Made::Refused(Refusal::Cancelled));
     };
     if stamp_holds(sdk, name, into) {
+        if name == horizon_platform::mod_package::build_data::ARCHIVE
+            && !sdk.dir.join(name).is_file()
+            && (downloaded || archive_matches_index(sdk, name, archive))
+        {
+            keep_build_data_archive(sdk, name, archive, downloaded);
+        }
         return Ok(());
     }
     match fs::remove_file(stamp) {
@@ -1179,6 +1245,12 @@ fn in_place(
         Err(error) => return Err(Made::Cache(error)),
     }
     sdk::unpack(&sdk.index, name, archive, into, UNPACKED_LIMIT).map_err(Made::Unpack)?;
+    // Keep only this signed input for offline registry checks. Never use an existing
+    // writable extraction as evidence of game-code compatibility. A missing copy merely
+    // leaves those checks undecided; it must not prevent the player's build.
+    if name == horizon_platform::mod_package::build_data::ARCHIVE {
+        keep_build_data_archive(sdk, name, archive, downloaded);
+    }
     let files = listing(into).ok_or_else(|| {
         Made::Refused(Refusal::Cache(trf(
             "{folder} holds something other than files and folders",
@@ -1192,6 +1264,92 @@ fn in_place(
     })
     .expect("a stamp serializes");
     write_whole(stamp, &stamp_text).map_err(Made::Refused)
+}
+
+fn archive_matches_index(sdk: &Sdk, name: &str, archive: &Path) -> bool {
+    let Ok(listed) = sdk.index.asset(name) else {
+        return false;
+    };
+    fs::metadata(archive).is_ok_and(|meta| meta.len() == listed.size)
+        && fs::read(archive)
+            .is_ok_and(|bytes| bytes.len() as u64 == listed.size && sha256(&bytes) == listed.sha256)
+}
+
+fn keep_build_data_archive(sdk: &Sdk, name: &str, archive: &Path, downloaded: bool) {
+    let keep = || -> std::io::Result<()> {
+        if downloaded {
+            return fs::rename(archive, sdk.dir.join(name));
+        }
+        // A local SDK mirror owns its files.
+        let mut kept = tempfile::NamedTempFile::new_in(&sdk.dir)?;
+        std::io::copy(&mut fs::File::open(archive)?, &mut kept)?;
+        kept.persist(sdk.dir.join(name))?;
+        Ok(())
+    };
+    if let Err(error) = keep() {
+        eprintln!("Could not keep {name} for mod compatibility checks: {error}");
+    }
+}
+
+/// Best-effort backfill of `build-data.tar.xz` when the unpacked slice was already stamped by an
+/// older launcher that did not retain the archive. Any failure is ignored so an existing stamped
+/// slice keeps working offline.
+fn keep_missing_build_data(
+    sdk: &Sdk,
+    base: &Base,
+    name: &str,
+    into: &Path,
+    own_download: bool,
+    stop: &dyn Fn() -> Result<(), String>,
+) {
+    let Ok(listed) = sdk.index.asset(name) else {
+        return;
+    };
+    if stop().is_err() || downloadable(sdk, base).is_err() {
+        return;
+    }
+    let tag = tag(sdk.commit());
+    if let Some(path) = base.local(&tag, name) {
+        if archive_matches_index(sdk, name, &path) {
+            keep_build_data_archive(sdk, name, &path, false);
+        }
+        return;
+    }
+    let parent = into.parent().expect("a slice folder has a parent");
+    let file = match own_download {
+        true => parent.join(format!("{name}.{}.download", unique())),
+        false => parent.join(format!("{name}.download")),
+    };
+    for one in base.each() {
+        let Ok(Some(body)) = one.open(&tag, name) else {
+            if stop().is_err() {
+                return;
+            }
+            continue;
+        };
+        let saved = crate::backend::save_checked_until(
+            crate::dist::AtMost::exactly(body, listed.size, name),
+            listed.size,
+            name,
+            &listed.sha256,
+            &file,
+            &|_| {},
+            stop,
+        );
+        if saved.is_ok() {
+            if stop().is_ok() && !sdk.dir.join(name).is_file() {
+                keep_build_data_archive(sdk, name, &file, true);
+            }
+            if file.exists() {
+                let _ = fs::remove_file(&file);
+            }
+            return;
+        }
+        let _ = fs::remove_file(&file);
+        if stop().is_err() {
+            return;
+        }
+    }
 }
 
 /// The build id the game release `version` was made from, as its copy of its SDK's index names
@@ -1227,7 +1385,9 @@ fn build_of_in(kept: &Path, version: &str, base: &Base) -> Result<String, Refusa
     let proof = kept.join(format!("{version}.proof"));
     if let Ok(text) = fs::read_to_string(&file) {
         let commit = text.trim();
-        if super::is_revision(commit) && kept_vouched(base, version, channel, &proof, commit) {
+        if super::is_revision(commit)
+            && kept_proof(base, version, channel, &proof, commit).is_some()
+        {
             return Ok(commit.to_owned());
         }
     }
@@ -1312,26 +1472,23 @@ fn build_of_in(kept: &Path, version: &str, base: &Base) -> Result<String, Refusa
     Ok(commit)
 }
 
-/// Whether the index kept in `proof` names `commit` and is still vouched for: at the current
+/// The index kept in `proof` when it names `commit` and is still vouched for: at the current
 /// list's pin when the list names `version`, else signed for it by today's release keys.
-fn kept_vouched(
+fn kept_proof(
     base: &Base,
     version: &str,
     channel: Option<horizon_release_sign::Channel>,
     proof: &Path,
     commit: &str,
-) -> bool {
+) -> Option<Vec<u8>> {
     let read = |name: &str| fs::read(proof.join(name)).ok();
-    let Some(bytes) = read(INDEX) else {
-        return false;
-    };
-    if Index::build_of(&bytes).map(|b| b.commit).ok().as_deref() != Some(commit) {
-        return false;
+    let bytes = read(INDEX)?;
+    if Index::build_of(&bytes).ok()?.commit != commit {
+        return None;
     }
     if let Some(listed) = base.listed_tag(version) {
-        return listed
-            .file(INDEX)
-            .is_some_and(|pin| pinned(&bytes, pin).is_ok());
+        pinned(&bytes, listed.file(INDEX)?).ok()?;
+        return Some(bytes);
     }
     let sums = read(SUMS);
     let signature = read(signature_of(channel)).map(|b| String::from_utf8_lossy(&b).into_owned());
@@ -1350,7 +1507,11 @@ fn kept_vouched(
         }
     }
     .is_ok_and(|signed| signed == sha256(&bytes))
+    .then_some(bytes)
 }
+
+mod local_fit;
+pub(crate) use local_fit::LocalFit;
 
 /// The signature a game build's sums carry: a channel's binds the exact version.
 fn signature_of(channel: Option<horizon_release_sign::Channel>) -> &'static str {

@@ -469,11 +469,15 @@ fn delete_my_data_in(
 /// Hides the player's account names and UUIDs and their worlds' folder names, besides what
 /// `Scrubber` finds on its own.
 pub fn scrubber() -> Scrubber {
+    scrubber_for_home(&home())
+}
+
+pub fn scrubber_for_home(game_home: &Path) -> Scrubber {
     let mut s = Scrubber::new();
     for account in Accounts::load().accounts {
         s = s.term(account.name).term(account.uuid);
     }
-    let saves = std::fs::read_dir(home().join("saves"))
+    let saves = std::fs::read_dir(game_home.join("saves"))
         .into_iter()
         .flatten()
         .flatten();
@@ -487,7 +491,7 @@ pub fn scrubber() -> Scrubber {
 const SERVER: &str = "<server>";
 
 /// The text around server addresses in game logs. An empty suffix hides through the end of the line.
-const ADDRESS_LINES: [(&str, &str); 7] = [
+const ADDRESS_LINES: [(&str, &str); 10] = [
     ("Connecting to ", ", "),
     ("Joining ", " as a "),
     ("reconnecting to ", " in "),
@@ -498,6 +502,18 @@ const ADDRESS_LINES: [(&str, &str); 7] = [
     // A resource-pack URL can carry access credentials, and the HTTP error can repeat the URL.
     ("Horizon: failed to download ", ""),
     ("Horizon: failed to log download of ", ""),
+    // The structured field written in a crash report's System Details.
+    ("\tServer: ", ""),
+    // The older-server adaptation's status ping names the typed address on failure.
+    ("older_server ping failed for ", ": "),
+    ("older_server ping for ", " returned"),
+];
+
+/// The older-server ping lines name the address too: harvested like
+/// [`ADDRESS_LINES`], though the lines themselves are hidden by the term.
+const PING_LINES: [(&str, &str); 2] = [
+    ("older_server ping failed for ", ": "),
+    ("older_server ping for ", " returned"),
 ];
 
 /// `text` with the server addresses of [`ADDRESS_LINES`] replaced; the lines stay.
@@ -531,13 +547,17 @@ pub fn scrub_crash_report(text: &str) -> String {
     scrub_crash_report_with(text, &scrubber())
 }
 
+/// [`scrub_crash_report`] with the crashed run's own home: a non-default
+/// instance's world names are hidden too, not only the default home's.
+pub fn scrub_crash_report_for_home(text: &str, game_home: &Path) -> String {
+    scrub_crash_report_with(text, &scrubber_for_home(game_home))
+}
+
 fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
     // Chat goes the way bug-report logs drop it: the tail is recent lines
     // verbatim, other players' chat included, and a clipboard copy is for
-    // sharing.
-    let kept: Vec<&str> = text.lines().filter(|l| !l.contains("[CHAT]")).collect();
-    let text = kept.join("\n");
-    let text = &text;
+    // sharing. The kept lines are masked straight into one output string.
+    //
     // The report's own `Server:` connection field names the address
     // plainly, with no address pattern around it to catch: harvest its
     // host first (the embedded log tail may repeat it long after the
@@ -545,7 +565,7 @@ fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
     // tail is then scrubbed as a bug report log is, hosts it names
     // included.
     let mut scrubber = scrubber.clone();
-    for line in text.lines() {
+    for line in text.lines().filter(|l| !l.contains("[CHAT]")) {
         if let Some(value) = line.trim_start().strip_prefix("Server: ") {
             let host = bare_host(value.trim());
             if !host.is_empty() {
@@ -553,21 +573,23 @@ fn scrub_crash_report_with(text: &str, scrubber: &Scrubber) -> String {
             }
         }
     }
-    let masked: Vec<String> = text
-        .lines()
-        .map(|line| {
-            let trimmed = line.trim_start();
-            match trimmed.strip_prefix("Server: ") {
-                Some(_) => {
-                    let indent = line.len() - trimmed.len();
-                    format!("{}Server: {SERVER}", &line[..indent])
-                }
-                None => line.to_owned(),
-            }
-        })
-        .collect();
-    let joined = masked.join("\n");
-    named_hosts_scrubber(&joined, &scrubber).scrub(&hide_server_addresses(&joined))
+    let mut masked = String::with_capacity(text.len());
+    let mut first = true;
+    for line in text.lines().filter(|l| !l.contains("[CHAT]")) {
+        if !first {
+            masked.push('\n');
+        }
+        first = false;
+        let trimmed = line.trim_start();
+        if trimmed.strip_prefix("Server: ").is_some() {
+            masked.push_str(&line[..line.len() - trimmed.len()]);
+            masked.push_str("Server: ");
+            masked.push_str(SERVER);
+        } else {
+            masked.push_str(line);
+        }
+    }
+    named_hosts_scrubber(&masked, &scrubber).scrub(&hide_server_addresses(&masked))
 }
 
 /// A game log as a bug report carries it: without chat, the server addresses and everything
@@ -651,6 +673,21 @@ fn named_hosts_scrubber(text: &str, scrubber: &Scrubber) -> Scrubber {
             from = end;
         }
     }
+    for (before, after) in PING_LINES {
+        let mut from = 0;
+        while let Some(at) = text[from..].find(before) {
+            let start = from + at + before.len();
+            let line_end = text[start..].find('\n').map_or(text.len(), |i| start + i);
+            let end = text[start..line_end]
+                .find(after)
+                .map_or(line_end, |i| start + i);
+            let host = bare_host(text[start..end].trim());
+            if !host.is_empty() {
+                scrubber = with_host(scrubber, host);
+            }
+            from = end;
+        }
+    }
     scrubber
 }
 
@@ -712,11 +749,40 @@ pub fn submit(item: &Item) -> Result<String, String> {
     })
 }
 
-/// A benchmark report file (`docs/benchmark-report.md`), scrubbed, as an upload.
+/// `value` with every string in it scrubbed: keys and values alike are what leaves;
+/// numbers and structure are not text to scrub.
+fn scrub_json(value: &mut serde_json::Value, scrubber: &Scrubber) {
+    match value {
+        serde_json::Value::String(s) => *s = scrubber.scrub(s),
+        serde_json::Value::Array(items) => {
+            for item in items {
+                scrub_json(item, scrubber);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for (key, mut value) in std::mem::take(map) {
+                scrub_json(&mut value, scrubber);
+                map.insert(scrubber.scrub(&key), value);
+            }
+        }
+        _ => {}
+    }
+}
+
+/// A benchmark report file (`docs/benchmark-report.md`), scrubbed, as an upload. The file is
+/// parsed as it is read and only the parsed report is kept: the raw text and a second, scrubbed
+/// copy of it are never held alongside the value built from them, which matters for the
+/// oversized or malformed files this path is handed (a report that passes validation is at
+/// most the kind's 128 KiB).
 pub fn benchmark_report(path: &Path) -> Result<Item, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let report: serde_json::Value = serde_json::from_str(&scrubber().scrub(&text))
+    benchmark_report_with(path, &scrubber())
+}
+
+fn benchmark_report_with(path: &Path, scrubber: &Scrubber) -> Result<Item, String> {
+    let file = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    let mut report: serde_json::Value = serde_json::from_reader(std::io::BufReader::new(file))
         .map_err(|e| format!("{}: not a JSON report ({e})", path.display()))?;
+    scrub_json(&mut report, scrubber);
     let item = Item::new(
         Source::Launcher,
         backend::VERSION,
@@ -812,569 +878,4 @@ pub fn set(kinds: &[Kind], on: bool) -> Result<Consent, String> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The official server's count through its SRV record, from the live server (network):
-    /// `cargo test --lib official_count -- --ignored`. Its port 25565 is another server.
-    #[test]
-    #[ignore = "asks the live official server"]
-    fn official_count_follows_the_srv_record() {
-        let (host, port) = horizon_platform::protocol::server_redirect(
-            crate::server_list::OFFICIAL_ADDRESS,
-            25565,
-        );
-        assert_eq!(
-            (host.trim_end_matches('.'), port),
-            ("play.playhorizon.dev", 24454)
-        );
-        assert!(official_players(crate::server_list::OFFICIAL_ADDRESS).is_some());
-        assert_eq!(official_players(""), None);
-    }
-
-    #[test]
-    fn the_stats_page_is_on_the_website() {
-        assert_eq!(
-            stats_url("https://playhorizon.dev").as_deref(),
-            Some("https://playhorizon.dev/stats")
-        );
-        assert_eq!(
-            stats_url("https://example.org/horizon/").as_deref(),
-            Some("https://example.org/horizon/stats")
-        );
-        assert_eq!(stats_url(""), None);
-        assert_eq!(stats_url("javascript:alert(1)"), None);
-    }
-
-    #[test]
-    fn kinds_are_named_in_plain_words_or_short() {
-        let names = |n: &[&str]| parse_kinds(&n.iter().map(|s| s.to_string()).collect::<Vec<_>>());
-        assert_eq!(
-            names(&["performance", "crash"]).unwrap(),
-            [Kind::Perf, Kind::Crash]
-        );
-        assert_eq!(names(&["all"]).unwrap(), Kind::ALL);
-        assert!(names(&["everything"]).is_err());
-    }
-
-    /// "View what would be sent" and `data show` list every hardware field.
-    #[test]
-    fn the_example_shows_every_hardware_field() {
-        let json = serde_json::to_string(&with_example_gpu(System::detect())).unwrap();
-        let fields = "os os_version arch cpu threads cores cpu_base_mhz cpu_boost_mhz ram_gb gpu \
-            gpu_vendor gpu_kind vram_mb driver backend storage width height refresh_hz scale power form";
-        for field in fields.split_whitespace() {
-            assert!(
-                json.contains(&format!("\"{field}\":")),
-                "{field} missing from {json}"
-            );
-        }
-    }
-
-    #[test]
-    fn a_report_log_hides_resource_pack_download_details() {
-        let log = "[10:00:00] [Download/ERROR]: Horizon: failed to download https://pack.example.invalid/pack.zip?fixture=one: request failed\n\
-            [10:00:01] [Download/ERROR]: Horizon: failed to log download of https://pack.example.invalid/pack.zip?fixture=two: disk full\n\
-            [10:00:02] [Render thread/INFO]: Reloading resource packs";
-
-        assert_eq!(
-            report_log(log, &Scrubber::bare()),
-            "[10:00:00] [Download/ERROR]: Horizon: failed to download <server>\n\
-             [10:00:01] [Download/ERROR]: Horizon: failed to log download of <server>\n\
-             [10:00:02] [Render thread/INFO]: Reloading resource packs"
-        );
-    }
-
-    /// The lines the game writes when it joins a server, and a failed lookup, name the address
-    /// as the player typed it: a host name no pattern of the scrubber finds.
-    #[test]
-    fn a_crash_report_masks_its_server_field_and_named_hosts() {
-        let report = "-- Connection --\nDetails:\n\tServer: my-private-smp.example.com:25565\n\
-            [10:00:00] [Server Connector #1/INFO]: Connecting to my-private-smp.example.com, 25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by my-private-smp.example.com";
-        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
-        assert!(scrubbed.contains("\tServer: <server>"), "{scrubbed}");
-        assert!(
-            !scrubbed.contains("my-private-smp.example.com"),
-            "{scrubbed}"
-        );
-    }
-
-    #[test]
-    fn a_copied_crash_report_keeps_no_chat_lines() {
-        let report = "-- Connection --\nDetails:\n\tServer: mc.example.net:25565\n\
-            [10:00:00] [Render thread/INFO]: [CHAT] hello from mc.example.net\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route";
-        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
-        assert!(!scrubbed.contains("[CHAT]"), "{scrubbed}");
-        assert!(scrubbed.contains("no route"), "{scrubbed}");
-    }
-
-    #[test]
-    fn a_crash_report_harvests_its_server_field_host_without_a_connecting_line() {
-        let report = "-- Connection --\nDetails:\n\tServer: MC.Example.Net:25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
-        let scrubbed = scrub_crash_report_with(report, &Scrubber::bare());
-        assert!(scrubbed.contains("\tServer: <server>"), "{scrubbed}");
-        assert!(
-            !scrubbed.to_lowercase().contains("mc.example.net"),
-            "{scrubbed}"
-        );
-    }
-
-    #[test]
-    fn a_report_log_hides_a_named_host_in_any_case() {
-        let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to MC.Example.Net, 25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net\n\
-            [10:00:02] [Render thread/INFO]: Horizon: disconnected: kicked by MC.EXAMPLE.NET";
-        let scrubbed = report_log(log, &Scrubber::bare());
-        assert!(
-            !scrubbed.to_lowercase().contains("mc.example.net"),
-            "{scrubbed}"
-        );
-    }
-
-    #[test]
-    fn a_report_log_hides_a_host_named_only_outside_the_kept_tail() {
-        let body =
-            "[10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
-        let wide = "[09:00:00] [Server Connector #1/INFO]: Connecting to mc.example.net, 25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: kicked by mc.example.net";
-        let scrubbed = report_log_harvesting(body, wide, &Scrubber::bare());
-        assert!(
-            !scrubbed.to_lowercase().contains("mc.example.net"),
-            "{scrubbed}"
-        );
-        assert!(scrubbed.contains("kicked by"), "{scrubbed}");
-    }
-
-    #[test]
-    fn an_ipv6_connecting_line_does_not_mangle_log_separators() {
-        let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to ::1, 25565\n\
-            [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route";
-        assert_eq!(
-            report_log(log, &Scrubber::bare()),
-            "[10:00:00] [Server Connector #1/INFO]: Connecting to <server>, 25565\n\
-             [10:00:01] [Render thread/INFO]: Horizon: disconnected: no route"
-        );
-    }
-
-    #[test]
-    fn a_report_log_keeps_the_lines_but_not_the_server_names() {
-        let log = "[10:00:00] [Server Connector #1/INFO]: Connecting to my-private-smp.example.com, 25565\n\
-            [10:00:01] [Render thread/INFO]: Joining my-private-smp.example.com:25565 as a 1.20.4 server\n\
-            [10:00:02] [Render thread/INFO]: Horizon: could not join server: Unknown host my-private-smp.example.com: failed to lookup\n\
-            [10:00:03] [Render thread/INFO]: Horizon: reconnecting to my-private-smp.example.com in 5 s\n\
-            [10:00:04] [Render thread/INFO]: [CHAT] <Ana> my-private-smp.example.com\n\
-            [10:00:05] [Render thread/INFO]: Horizon: disconnected: Invalid server address: my-private-smp.example.com:99999\n\
-            [10:00:06] [Render thread/INFO]: Horizon: disconnected: Connection to my-private-smp.example.com:25565 timed out\n\
-            [10:00:07] [Render thread/INFO]: Reloading resource packs\n";
-        let kept = report_log(log, &Scrubber::bare());
-        assert!(!kept.contains("example.com"), "{kept}");
-        assert!(!kept.contains("CHAT"), "{kept}");
-        for line in [
-            "Connecting to <server>, 25565",
-            "Joining <server> as a 1.20.4 server",
-            "could not join server: Unknown host <server>: failed to lookup",
-            "reconnecting to <server> in 5 s",
-            "disconnected: Invalid server address: <server>",
-            "disconnected: Connection to <private>:25565 timed out",
-            "Reloading resource packs",
-        ] {
-            assert!(kept.contains(line), "{line} missing from {kept}");
-        }
-    }
-
-    #[test]
-    fn every_kind_has_a_switch() {
-        assert!(Kind::ALL.iter().all(|&k| !label(k).is_empty()));
-    }
-
-    /// The help names what the reports hold beyond the summaries: a perf report's slow
-    /// frames by their longest step, and a crash report's stack, thread, version, the
-    /// native mod it names, and the full machine record.
-    #[test]
-    fn the_help_describes_slow_frames_and_the_full_crash_record() {
-        let what = |kind: Kind| SWITCHES.iter().find(|s| s.0 == kind).map_or("", |s| s.3);
-        let perf = what(Kind::Perf);
-        for needle in ["slow frames", "250 ms", "step"] {
-            assert!(perf.contains(needle), "{needle:?} missing from: {perf}");
-        }
-        let crash = what(Kind::Crash);
-        for needle in ["version", "stack", "thread", "native mod", "machine record"] {
-            assert!(crash.contains(needle), "{needle:?} missing from: {crash}");
-        }
-        for assurance in ["No log", "no world or server", "no user name in paths"] {
-            assert!(
-                crash.contains(assurance),
-                "{assurance:?} missing from: {crash}"
-            );
-        }
-    }
-
-    /// With sending turned off the server can't be asked, so "Delete my data" keeps the install's
-    /// ID, as when the server can't be reached: what was sent under it can still be deleted. Only
-    /// a deletion the server answered gives the install a new ID.
-    #[test]
-    fn deleting_with_sending_off_keeps_the_id_to_ask_again() {
-        let home = std::env::temp_dir().join(format!(
-            "horizon-launcher-delete-my-data-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let mut consent = Consent::load(&home);
-        consent.answer(Choices::ALL);
-        consent.save(&home).unwrap();
-        let id = consent.install_id.clone();
-        let off = delete_my_data_in(&home, None, |_, _, _| panic!("the server isn't asked"));
-        assert!(off.unwrap_err().contains("HORIZON_TELEMETRY_URL=off"));
-        assert_eq!(Consent::load(&home).install_id, id);
-        let secret = consent.delete_secret.clone();
-        let asked = std::cell::Cell::new(false);
-        let said = delete_my_data_in(
-            &home,
-            Some("https://example.org".into()),
-            |_, from, proof| {
-                asked.set(from == id && proof == secret && !proof.is_empty());
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(asked.get() && said.contains("deleted everything"), "{said}");
-        assert_ne!(Consent::load(&home).install_id, id);
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn a_refused_deletion_keeps_the_id_and_the_waiting_items() {
-        let home = std::env::temp_dir().join(format!(
-            "horizon-launcher-delete-refused-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let mut consent = Consent::load(&home);
-        consent.answer(Choices::ALL);
-        consent.save(&home).unwrap();
-        let id = consent.install_id.clone();
-        let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
-        assert!(outbox::push(&home, &item).unwrap());
-        let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
-            Err(
-                "the server refused this deletion (403): no valid delete secret is \
-                     registered for this install"
-                    .into(),
-            )
-        })
-        .unwrap_err();
-        assert!(refused.contains("refused"), "{refused}");
-        assert!(
-            !refused.contains("could not be reached"),
-            "a refusal is not a connection failure: {refused}"
-        );
-        assert_eq!(Consent::load(&home).install_id, id);
-        assert_eq!(outbox::pending(&home).len(), 1, "still waiting to be sent");
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    #[test]
-    fn deleting_a_legacy_install_presents_a_minted_persisted_secret() {
-        let home = std::env::temp_dir().join(format!(
-            "horizon-launcher-delete-legacy-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let mut consent = Consent::load(&home);
-        consent.answer(Choices::ALL);
-        consent.delete_secret.clear();
-        consent.save(&home).unwrap();
-        let id = consent.install_id.clone();
-        let at_delete = home.clone();
-        let presented = std::cell::Cell::new(String::new());
-        let persisted = std::cell::Cell::new(false);
-        let said = delete_my_data_in(
-            &home,
-            Some("https://example.org".into()),
-            |_, from, proof| {
-                persisted.set(Consent::load(&at_delete).delete_secret == proof);
-                presented.set(proof.to_owned());
-                assert_eq!(from, id);
-                Ok(())
-            },
-        )
-        .unwrap();
-        assert!(said.contains("deleted everything"), "{said}");
-        let presented = presented.take();
-        assert!(
-            horizon_telemetry::consent::is_delete_secret(&presented),
-            "a legacy install mints a real secret: {presented}"
-        );
-        assert!(persisted.get(), "the presented secret was saved first");
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    /// A legacy install whose freshly minted secret cannot be saved keeps its ID and
-    /// waiting items, and the server is never asked with a secret this machine may not
-    /// retain (no upload would ever register its hash).
-    #[cfg(unix)]
-    #[test]
-    fn deleting_a_legacy_install_with_an_unsavable_secret_asks_nothing() {
-        use std::os::unix::fs::PermissionsExt;
-
-        let home = std::env::temp_dir().join(format!(
-            "horizon-launcher-delete-unsaved-secret-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&home);
-        let mut consent = Consent::load(&home);
-        consent.answer(Choices::ALL);
-        consent.delete_secret.clear();
-        consent.save(&home).unwrap();
-        let id = consent.install_id.clone();
-        let item = Item::new(Source::Launcher, "0.1.5", Payload::Crash(Crash::default()));
-        assert!(outbox::push(&home, &item).unwrap());
-        let dir = horizon_telemetry::dir(&home);
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o500)).unwrap();
-        let asked = std::cell::Cell::new(false);
-        let refused = delete_my_data_in(&home, Some("https://example.org".into()), |_, _, _| {
-            asked.set(true);
-            Ok(())
-        })
-        .unwrap_err();
-        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert!(refused.contains("could not be saved"), "{refused}");
-        assert!(!asked.get(), "an unsaved secret is never presented");
-        assert_eq!(Consent::load(&home).install_id, id);
-        assert_eq!(outbox::pending(&home).len(), 1, "still waiting to be sent");
-        std::fs::remove_dir_all(&home).unwrap();
-    }
-
-    /// An empty main home of its own under the system's temporary folder.
-    fn temp_home(name: &str) -> PathBuf {
-        let home =
-            std::env::temp_dir().join(format!("horizon-launcher-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&home);
-        home
-    }
-
-    fn answer_all(home: &Path) {
-        let mut consent = Consent::load(home);
-        consent.answer(Choices::ALL);
-        consent.save(home).unwrap();
-    }
-
-    /// Keeps `item` in the profile at `main/<rel>` (as a game played from there would) and
-    /// returns that profile home.
-    fn seed_profile(main: &Path, rel: &str, item: &Item) -> PathBuf {
-        let profile = main.join(rel);
-        answer_all(&profile);
-        assert!(outbox::push(&profile, item).unwrap());
-        profile
-    }
-
-    fn crash() -> Item {
-        Item::new(Source::Game, "v1", Payload::Crash(Crash::default()))
-    }
-
-    #[test]
-    fn reports_waiting_in_profiles_count_as_waiting_and_move_to_the_main_outbox_on_send() {
-        let main = temp_home("profile-gather");
-        answer_all(&main);
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        let pack = seed_profile(&main, "horizon-packs/cozy/home", &crash());
-        let instance = seed_profile(&main, "instances/quiet", &crash());
-        assert_eq!(
-            status_in(&main)["waiting"],
-            3,
-            "all three profiles are waiting"
-        );
-        gather_profile_outboxes(&main);
-        assert!(outbox::pending(&port).is_empty(), "the port copy is gone");
-        assert!(outbox::pending(&pack).is_empty(), "the pack copy is gone");
-        assert!(
-            outbox::pending(&instance).is_empty(),
-            "the instance copy is gone"
-        );
-        assert_eq!(
-            outbox::pending(&main).len(),
-            3,
-            "all three moved to the main outbox"
-        );
-        assert_eq!(status_in(&main)["waiting"], 3, "still waiting, now in main");
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    #[test]
-    fn a_profile_report_over_the_main_daily_cap_stays_in_its_profile() {
-        let main = temp_home("profile-cap");
-        answer_all(&main);
-        for _ in 0..Kind::Crash.daily_cap() {
-            assert!(outbox::push(&main, &crash()).unwrap());
-        }
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        gather_profile_outboxes(&main);
-        assert_eq!(
-            outbox::pending(&port).len(),
-            1,
-            "over today's cap, it waits for a later send"
-        );
-        assert_eq!(
-            outbox::pending(&main).len(),
-            Kind::Crash.daily_cap() as usize
-        );
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    #[test]
-    fn gathering_drops_profile_reports_the_main_answer_refuses() {
-        let main = temp_home("profile-refused");
-        let mut consent = Consent::load(&main);
-        consent.answer(Choices::NONE);
-        consent.save(&main).unwrap();
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        gather_profile_outboxes(&main);
-        assert!(outbox::pending(&port).is_empty(), "refused, so dropped");
-        assert!(outbox::pending(&main).is_empty(), "and never kept in main");
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    #[test]
-    fn turning_a_kind_off_also_drops_it_from_profile_outboxes() {
-        let main = temp_home("profile-answer");
-        answer_all(&main);
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        let bug = Item::new(
-            Source::Launcher,
-            "0.1.5",
-            Payload::Bug(Bug {
-                text: "a bug".into(),
-                ..Bug::default()
-            }),
-        );
-        assert!(outbox::push(&port, &bug).unwrap());
-        answer_in(
-            &main,
-            Choices {
-                crashes: true,
-                ..Choices::NONE
-            },
-        )
-        .unwrap();
-        let waiting: Vec<Kind> = outbox::pending(&port)
-            .iter()
-            .map(|(_, i)| i.kind())
-            .collect();
-        assert_eq!(
-            waiting,
-            [Kind::Crash],
-            "the bug report went, the crash stayed"
-        );
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    #[test]
-    fn deleting_my_data_clears_profile_outboxes_only_when_the_deletion_happens() {
-        let main = temp_home("profile-delete");
-        answer_all(&main);
-        assert!(outbox::push(&main, &crash()).unwrap());
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        let refused = delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| {
-            Err(
-                "the server refused this deletion (403): no valid delete secret is registered"
-                    .into(),
-            )
-        })
-        .unwrap_err();
-        assert!(refused.contains("refused"), "{refused}");
-        assert_eq!(
-            outbox::pending(&port).len(),
-            1,
-            "a refused deletion keeps waiting items"
-        );
-        let said =
-            delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| Ok(())).unwrap();
-        assert!(said.contains("deleted everything"), "{said}");
-        assert!(
-            outbox::pending(&port).is_empty(),
-            "the profile copy went too"
-        );
-        assert!(outbox::pending(&main).is_empty());
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    #[test]
-    fn deleting_with_sending_off_also_clears_profile_outboxes() {
-        let main = temp_home("profile-delete-off");
-        answer_all(&main);
-        let port = seed_profile(&main, "ports/small/home", &crash());
-        let off =
-            delete_my_data_in(&main, None, |_, _, _| panic!("the server isn't asked")).unwrap_err();
-        assert!(off.contains("HORIZON_TELEMETRY_URL=off"), "{off}");
-        assert!(
-            outbox::pending(&port).is_empty(),
-            "nothing is left waiting anywhere"
-        );
-        std::fs::remove_dir_all(&main).unwrap();
-    }
-
-    /// A profile whose `telemetry` folder, or the `outbox` in it, is a link is skipped
-    /// entirely: following it could count, gather or delete files outside the profile.
-    #[cfg(unix)]
-    #[test]
-    fn profiles_with_linked_telemetry_folders_are_skipped_and_their_targets_untouched() {
-        use std::os::unix::fs::symlink;
-
-        let main = temp_home("profile-linked");
-        answer_all(&main);
-        let outside = temp_home("profile-linked-outside");
-        // Two outside outboxes, each holding one waiting item and one other file.
-        let mut targets = Vec::new();
-        for name in ["linked-telemetry", "linked-outbox"] {
-            let outbox = outside.join(name).join("outbox");
-            std::fs::create_dir_all(&outbox).unwrap();
-            std::fs::write(
-                outbox.join("000001-crash-x.json"),
-                serde_json::to_vec(&crash()).unwrap(),
-            )
-            .unwrap();
-            std::fs::write(outbox.join("keep.txt"), b"keep").unwrap();
-            targets.push(outbox);
-        }
-        // ports/<slug>/home with its whole telemetry folder linked outside.
-        let linked_telemetry = main.join("ports/linked-telemetry/home");
-        std::fs::create_dir_all(&linked_telemetry).unwrap();
-        symlink(
-            outside.join("linked-telemetry"),
-            linked_telemetry.join("telemetry"),
-        )
-        .unwrap();
-        // ports/<slug>/home with only its outbox linked outside.
-        let linked_outbox = main.join("ports/linked-outbox/home");
-        std::fs::create_dir_all(linked_outbox.join("telemetry")).unwrap();
-        symlink(
-            outside.join("linked-outbox/outbox"),
-            linked_outbox.join("telemetry/outbox"),
-        )
-        .unwrap();
-
-        assert_eq!(waiting_in(&main), 0, "linked profiles are not counted");
-        gather_profile_outboxes(&main);
-        assert!(outbox::pending(&main).is_empty(), "nothing was gathered");
-        let said =
-            delete_my_data_in(&main, Some("https://example.org".into()), |_, _, _| Ok(())).unwrap();
-        assert!(said.contains("deleted everything"), "{said}");
-        for outbox in &targets {
-            assert!(
-                outbox.join("000001-crash-x.json").is_file(),
-                "the outside item is untouched: {}",
-                outbox.display()
-            );
-            assert_eq!(
-                std::fs::read(outbox.join("keep.txt")).unwrap(),
-                b"keep",
-                "nothing outside the profile was deleted"
-            );
-        }
-        std::fs::remove_dir_all(&main).unwrap();
-        std::fs::remove_dir_all(&outside).unwrap();
-    }
-}
+mod tests;

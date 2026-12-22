@@ -14,6 +14,14 @@ pub(super) fn is_in_tag(items: Option<&Items>, item: ItemKey, tag: TagKey) -> Op
         )
     })
 }
+pub(super) fn damage_type_in_tag(
+    items: Option<&Items>,
+    damage_type: &str,
+    tag: TagKey,
+) -> Option<bool> {
+    let items = items?;
+    mod_api::__private::with_tag_name(tag, |name| items.damage_type_in_tag(damage_type, name?))
+}
 pub(super) fn items(items: Option<&Items>, tag: TagKey) -> Option<Vec<ItemKey>> {
     let items = items?;
     mod_api::__private::with_tag_name(tag, |name| {
@@ -91,6 +99,23 @@ pub(super) fn fluid_tags(items: Option<&Items>, fluid: FluidKey) -> Option<Vec<T
     let items = items?;
     tags_holding(&items.fluid_tags, mod_api::__private::fluid_id(fluid)?)
 }
+pub(super) fn entity_type_tags(items: Option<&Items>, entity_type: &str) -> Option<Vec<TagKey>> {
+    let items = items?;
+    if !items.entity_type_tags_available {
+        return None;
+    }
+    tags_holding(&items.entity_type_tags, entity_type)
+}
+pub(super) fn block_entity_type_tags(
+    items: Option<&Items>,
+    block_entity_type: &str,
+) -> Option<Vec<TagKey>> {
+    let items = items?;
+    if !items.block_entity_type_tags_available {
+        return None;
+    }
+    tags_holding(&items.block_entity_type_tags, block_entity_type)
+}
 
 /// Every bound tag name of `tags`, including empty tags, sorted by name, without interning
 /// `TagKey` slots. None, never a partial list, when any bound name is not a valid identifier.
@@ -129,6 +154,10 @@ macro_rules! impl_tags {
                 let $this = self;
                 $crate::game::native_tags::is_in_tag($items, item, tag)
             }
+            fn damage_type_in_tag(&self, damage_type: &str, tag: mod_api::TagKey) -> Option<bool> {
+                let $this = self;
+                $crate::game::native_tags::damage_type_in_tag($items, damage_type, tag)
+            }
             fn items(&self, tag: mod_api::TagKey) -> Option<Vec<mod_api::ItemKey>> {
                 let $this = self;
                 $crate::game::native_tags::items($items, tag)
@@ -152,6 +181,17 @@ macro_rules! impl_tags {
             fn fluid_tags(&self, fluid: mod_api::FluidKey) -> Option<Vec<mod_api::TagKey>> {
                 let $this = self;
                 $crate::game::native_tags::fluid_tags($items, fluid)
+            }
+            fn entity_type_tags(&self, entity_type: &str) -> Option<Vec<mod_api::TagKey>> {
+                let $this = self;
+                $crate::game::native_tags::entity_type_tags($items, entity_type)
+            }
+            fn block_entity_type_tags(
+                &self,
+                block_entity_type: &str,
+            ) -> Option<Vec<mod_api::TagKey>> {
+                let $this = self;
+                $crate::game::native_tags::block_entity_type_tags($items, block_entity_type)
             }
             fn item_tag_names(&self) -> Option<Vec<mod_api::Identifier>> {
                 let $this = self;
@@ -443,6 +483,205 @@ mod tests {
             .insert("Invalid Tag!".into(), Default::default());
         assert_eq!(
             mod_api::Tags::item_tag_names(&TagView(Some(&table))),
+            None,
+            "invalid tag identifier must not return a partial list"
+        );
+    }
+
+    #[test]
+    fn damage_type_tags_follow_binding_and_distinguish_unavailable_unknown_and_missing() {
+        let key = |name: &str| {
+            mod_api::__private::tag_key(&mod_api::Identifier::parse(name).unwrap()).unwrap()
+        };
+        let projectile = key("minecraft:is_projectile");
+        let hot = key("test:hot");
+        let missing = key("test:missing");
+
+        let mut table = Items::for_tests(Default::default());
+        assert_eq!(
+            damage_type_in_tag(None, "minecraft:arrow", projectile),
+            None
+        );
+        assert_eq!(
+            damage_type_in_tag(Some(&table), "minecraft:arrow", projectile),
+            None,
+            "unbound damage registry must answer None"
+        );
+
+        table.bind_damage_registry(
+            vec![
+                "minecraft:arrow".into(),
+                "minecraft:mob_attack".into(),
+                "test:shock".into(),
+            ],
+            [
+                (
+                    "minecraft:is_projectile".into(),
+                    ["minecraft:arrow".into()].into(),
+                ),
+                ("test:hot".into(), ["test:shock".into()].into()),
+            ]
+            .into(),
+        );
+        struct TagView<'a>(Option<&'a Items>);
+        impl_tags!(TagView<'_>, view, view.0);
+        let view = TagView(Some(&table));
+        assert_eq!(
+            mod_api::Tags::damage_type_in_tag(&view, "minecraft:arrow", projectile),
+            Some(true)
+        );
+        assert_eq!(
+            mod_api::Tags::damage_type_in_tag(&view, "minecraft:mob_attack", projectile),
+            Some(false)
+        );
+        assert_eq!(
+            mod_api::Tags::damage_type_in_tag(&view, "test:shock", hot),
+            Some(true)
+        );
+        assert_eq!(
+            mod_api::Tags::damage_type_in_tag(&view, "minecraft:arrow", missing),
+            Some(false)
+        );
+        assert_eq!(
+            mod_api::Tags::damage_type_in_tag(&view, "test:unknown", projectile),
+            None
+        );
+
+        table.bind_damage_registry(
+            vec![
+                "minecraft:arrow".into(),
+                "minecraft:mob_attack".into(),
+                "test:shock".into(),
+            ],
+            [(
+                "minecraft:is_projectile".into(),
+                ["minecraft:mob_attack".into()].into(),
+            )]
+            .into(),
+        );
+        assert_eq!(
+            damage_type_in_tag(Some(&table), "minecraft:arrow", projectile),
+            Some(false)
+        );
+        assert_eq!(
+            damage_type_in_tag(Some(&table), "minecraft:mob_attack", projectile),
+            Some(true)
+        );
+        assert_eq!(
+            damage_type_in_tag(Some(&table), "test:shock", hot),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn entity_type_and_block_entity_type_tags_are_sorted_and_atomic() {
+        use std::sync::Arc;
+        let key = |name: &str| {
+            mod_api::__private::tag_key(&mod_api::Identifier::parse(name).unwrap()).unwrap()
+        };
+        let members = |values: &[&str]| -> std::collections::HashSet<String> {
+            values.iter().map(|value| (*value).to_owned()).collect()
+        };
+        let mut table = Items::for_tests(Default::default());
+        table.entity_type_tags = Arc::new(std::collections::HashMap::from([
+            ("test:hostile".to_owned(), members(&["minecraft:zombie"])),
+            (
+                "minecraft:undead".to_owned(),
+                members(&["minecraft:zombie"]),
+            ),
+            (
+                "minecraft:aquatic".to_owned(),
+                members(&["minecraft:salmon"]),
+            ),
+        ]));
+        table.block_entity_type_tags = Arc::new(std::collections::HashMap::from([
+            ("test:machines".to_owned(), members(&["minecraft:furnace"])),
+            (
+                "minecraft:mineable/pickaxe".to_owned(),
+                members(&["minecraft:furnace"]),
+            ),
+        ]));
+        struct TagView<'a>(Option<&'a Items>);
+        impl_tags!(TagView<'_>, view, view.0);
+        let list = |keys: Option<Vec<TagKey>>| {
+            keys.map(|keys| {
+                keys.into_iter()
+                    .map(|key| name(key).unwrap().to_string())
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(Some(&table)), "minecraft:zombie"),
+            Some(vec![key("minecraft:undead"), key("test:hostile")])
+        );
+        assert_eq!(
+            list(entity_type_tags(Some(&table), "minecraft:zombie")),
+            Some(vec![
+                "minecraft:undead".to_owned(),
+                "test:hostile".to_owned()
+            ])
+        );
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(Some(&table)), "minecraft:salmon"),
+            Some(vec![key("minecraft:aquatic")])
+        );
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(Some(&table)), "minecraft:creeper"),
+            Some(vec![])
+        );
+        assert_eq!(
+            mod_api::Tags::block_entity_type_tags(&TagView(Some(&table)), "minecraft:furnace"),
+            Some(vec![
+                key("minecraft:mineable/pickaxe"),
+                key("test:machines")
+            ])
+        );
+        assert_eq!(
+            list(block_entity_type_tags(Some(&table), "minecraft:furnace")),
+            Some(vec![
+                "minecraft:mineable/pickaxe".to_owned(),
+                "test:machines".to_owned()
+            ])
+        );
+        assert_eq!(
+            mod_api::Tags::block_entity_type_tags(&TagView(Some(&table)), "minecraft:hopper"),
+            Some(vec![])
+        );
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(None), "minecraft:zombie"),
+            None
+        );
+        assert_eq!(
+            mod_api::Tags::block_entity_type_tags(&TagView(None), "minecraft:furnace"),
+            None
+        );
+        table.entity_type_tags_available = false;
+        table.block_entity_type_tags_available = false;
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(Some(&table)), "minecraft:zombie"),
+            None,
+            "a category the server did not send reads as unavailable"
+        );
+        assert_eq!(
+            mod_api::Tags::block_entity_type_tags(&TagView(Some(&table)), "minecraft:furnace"),
+            None,
+            "a category the server did not send reads as unavailable"
+        );
+        table.entity_type_tags_available = true;
+        table.block_entity_type_tags_available = true;
+
+        Arc::make_mut(&mut table.entity_type_tags)
+            .get_mut("test:hostile")
+            .unwrap()
+            .remove("minecraft:zombie");
+        assert_eq!(
+            mod_api::Tags::entity_type_tags(&TagView(Some(&table)), "minecraft:zombie"),
+            Some(vec![key("minecraft:undead")])
+        );
+        Arc::make_mut(&mut table.block_entity_type_tags)
+            .insert("Invalid Tag!".into(), members(&["minecraft:furnace"]));
+        assert_eq!(
+            mod_api::Tags::block_entity_type_tags(&TagView(Some(&table)), "minecraft:furnace"),
             None,
             "invalid tag identifier must not return a partial list"
         );

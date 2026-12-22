@@ -28,6 +28,18 @@ is on ABS_Z/ABS_RX without that row), and corrects that pad by vendor/product
 when no SDL row matched. No second windowing or event stack: gilrs is polled
 once per loop iteration next to winit's events.
 
+On macOS there is one exception, a fallback rather than a second stack. Some
+Bluetooth pads (a Switch-mode pad in particular) arrive through an HID path
+gilrs' IOKit reader never sees, while Apple's GameController framework reads
+the same pad fine. When the reader opened but no pad has made input for two
+seconds and none is active, the game adopts the first attached controller
+(`horizon-gamecontroller`) and polls it once per frame instead; its input
+plays exactly like gilrs' own, and a pad that talks again cancels the
+takeover that frame. `pad status` lists the pads GameController's reader
+reads under `gamecontroller`, and the log says `Controller input via
+GameController ...` once per pad.
+The read is main-thread-only, which the game's poll already is.
+
 - The pure logic (mapping table, deadzones and curves, button edges, the
   settings file, glyph choice) lives in `crates/horizon-client-input/src/gamepad.rs`
   and is unit-tested. The game owns a thin gilrs backend and applies actions.
@@ -394,7 +406,8 @@ on it is out of the pad's reach. Moving the real mouse hands control back at onc
 
 A screen registers what it draws as focus targets with their kind
 (`widgets::target_as`): classic buttons, sliders, edit
-boxes and list rows (worlds, servers, languages, superflat layers and presets, biomes), icon buttons (the title's,
+boxes and list rows (worlds, servers, languages, superflat layers and presets, biomes, the Mods screen's mods,
+the open chat's links), icon buttons (the title's,
 the pause menu's and Realms'), inventory and container slots, creative and recipe-book
 tabs, and the stations' own buttons (trades, loom patterns, beacon effects,
 enchantments, stonecutter recipes, the recipe book's recipes, pages and
@@ -437,6 +450,10 @@ the crafting result, armour to the player's grid.
   `widgets::steps_value`. Stepping at once rather than after A, as sliders do, keeps A's step and adds no
   mode to find: passing over a choice with up and down never changes it.
 - **The server list**: the bumpers move the selected server up or down, as its arrows do.
+- **The Mods screen**: the focus on a row of the list selects that mod, the controller's or the keyboard's, so the panel beside
+  it and its Homepage, Issues and Config buttons follow the focus. The screen scrolls what the pointer is over,
+  and the pad's sits on the focused widget: the right stick scrolls the list from the search box or the sort
+  button, and the panel from its buttons.
 - **Lists** follow focus: a step out of a list that can still scroll that way
   scrolls it and lands on the next row once it is drawn, so every row can be
   reached; the buttons below or above come after its last or first row.
@@ -501,7 +518,9 @@ for the pad, the screens draw their highlight from the pointer, so the focus
 puts Horizon's pointer (not the OS one, which stays where the mouse left it
 and stays visible) on the focused widget, and Enter is a click there. Moving
 the mouse hands the pointer back; a click or a scroll first puts it back
-where the mouse is.
+where the mouse is. A pointer event that names the place the mouse was
+already at (the window telling it again) is no move: the pad or the keyboard
+keeps the pointer and its focus.
 
 Approximations:
 
@@ -528,8 +547,15 @@ Approximations:
   numbers live in one place (`horizon_client_input::snap`).
 - D-pad hops to the nearest target that way (a slot, a button). Held, it stops
   at the edge of the slots it is on; a fresh press crosses.
+- The creative inventory's **Destroy Item** is a target one step right of the hotbar. A held direction stops at
+  the hotbar's last slot, so only a fresh press reaches it, and a drag never does. There A or X empties the hand and Y, the pad's
+  Shift + click, empties the whole inventory, as the mouse does.
 - A = left click, X = right click, Y = quick move, B = back; View and the left
   stick click throw, as in focus mode.
+- While the mouse has the pointer (it moved, or the screen was opened from the
+  keyboard), the first of those presses only lands the crosshair, as the D-pad's
+  first step does: nothing is picked up, moved or thrown from a slot the
+  crosshair wasn't shown on.
 - LB / RB switch tabs (creative, Statistics, Advancements); with the recipe book
   open they turn its pages, stopping at the ends, and LT / RT change its
   category. Right stick scrolls.
@@ -537,7 +563,8 @@ Approximations:
 - **The recipe book's categories**: RT changes to the next category as it goes down. LT changes to the previous one
   as it goes down on a furnace's, smoker's or blast furnace's book; on the crafting book (the inventory's and the
   crafting table's), where LT + A crafts, it changes it as it's let go instead, however long it was held, unless A
-  was pressed meanwhile.
+  was pressed meanwhile. A pad that goes away with LT held (unplugged, or another pad taking over) changes nothing.
+  Nor does one that goes away mid-drag: the stack stays in the hand.
 - **Direct crafting**: LT + A on a recipe crafts it once into the inventory.
   With both still held past the repeat delay it keeps crafting until either is
   let go, the items run out or the inventory is full. It's the recipe book's
@@ -617,12 +644,22 @@ Done, which is Enter there. Over chat, RT is Tab: it fills in the selected comma
 the next one (`CommandSuggestions`); the right stick pushed up or down picks the suggestion before or after
 (the arrow keys), so the suggestions are reached without closing the keyboard. It opens by itself when the pad opens chat or a
 sign, but not over the chat a sleeper gets (the game opens that one): there
-it waits for A on the chat box. It types into chat (local and server), signs, books being written, the title screens' fields,
+it waits for A on the chat box. With the keyboard closed (B), up from the chat box goes to the log: each stretch
+of text with a click event in the lines in view is a row (a link, a player's name, a server's `[click here]`, a
+screenshot's file name, the row of messages Chat Delay holds back), and A on the focused one is a click there.
+The right stick scrolls the log. With PvP & HUD's copy on click, the rest of each line is a row too, which
+copies its message. What the command suggestions or Leave Bed cover is no row: a press there is theirs. The
+chat still opens on its box, or on Leave Bed in a bed. It types into chat (local and server), signs, books being written, the title screens' fields,
 every options page's fields (searches, the packs', the language list's,
 splitscreen profiles), the creative and recipe-book searches, the mod browser's search, the anvil, the
 LAN screen's port and its game rules, a server dialog's inputs, command blocks, the game master blocks'
 edit screens, Player Social's search, Debug Options' search and a focused text field on a native mod's
 own screen (`Screen::Mod`), whose keys and text reach the mod through its screen hooks.
+
+The keyboard is the pad's and belongs to the screen it opened over. When the mouse or a real keyboard
+takes over, or the pad is disconnected, it closes, so Tab and the arrows move the focus again; over chat or a
+sign it opens again once the pad is back. When another screen comes up under it (dying with chat open, a screen
+the server opens) it closes too. What was typed stays in the field either way.
 
 Done (Menu, or the keyboard's Done key) closes the keyboard, and on the way:
 

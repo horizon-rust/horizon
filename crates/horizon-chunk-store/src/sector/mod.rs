@@ -40,6 +40,12 @@ pub struct SectorOptions {
     /// stops without closing; by default that case cannot be told from a torn write
     /// (see the design note).
     pub commit_each_flush: bool,
+    /// Recover a torn, uncommitted region as a unit instead of keeping individual
+    /// records that passed their checks. Use this for batches with dependent keys.
+    pub recover_whole_regions: bool,
+    /// Inspect a closed store without creating or changing files. Refuse an
+    /// unclean store rather than recovering it in place.
+    pub read_only: bool,
     /// How many region files to keep open at most; 0 for no limit. Past it, opening a
     /// region closes the least recently used clean one, which is loaded from its file
     /// again when next needed. Regions with writes not yet flushed stay open, so the
@@ -51,6 +57,8 @@ impl Default for SectorOptions {
         Self {
             unit_shift: 8,
             commit_each_flush: false,
+            recover_whole_regions: false,
+            read_only: false,
             max_open_regions: 256,
         }
     }
@@ -142,12 +150,12 @@ impl SectorStore {
                 "unit must be 256 B to 4 KiB",
             ));
         }
-        vfs.create_dir_all_durable(root)?;
-        // Every name found here is made durable before anything is written or trusted:
-        // a store closed while its cleanup failed may have created a region file whose
-        // creation never reached the disk, and this store, finding nothing to recover,
-        // would not otherwise sync the directory before writing records into it.
-        vfs.sync_existing_file_names(root)?;
+        if !options.read_only {
+            vfs.create_dir_all_durable(root)?;
+            // A failed cleanup may have left region names that never reached disk.
+            // Make them durable even when there is nothing to recover.
+            vfs.sync_existing_file_names(root)?;
+        }
         let commit_path = root.join(COMMIT_FILE);
         let (commit_file, commit, must_recover, refresh_dirty) = if vfs.exists(&commit_path) {
             let file = vfs.open(&commit_path, false)?;
@@ -189,6 +197,7 @@ impl SectorStore {
                 false,
             )
         };
+        let has_commit = commit_file.is_some();
         let store = Self {
             vfs,
             root: root.to_path_buf(),
@@ -216,7 +225,12 @@ impl SectorStore {
                 poisoned: false,
             }),
         };
-        if must_recover {
+        if must_recover && options.read_only {
+            // An empty store has no commit until its first nonempty flush.
+            if has_commit || !store.region_keys()?.is_empty() {
+                return Err(recovery_required(root));
+            }
+        } else if must_recover {
             store.recover(refresh_dirty)?;
         }
         store.ready.store(true, SeqCst);
@@ -317,7 +331,8 @@ impl SectorStore {
         self.root.join(format!("r.{x}.{z}.pending"))
     }
 
-    fn region_keys(&self) -> io::Result<Vec<RegionKey>> {
+    /// List the region files, including files without any live records.
+    pub fn region_keys(&self) -> io::Result<Vec<(i32, i32)>> {
         let mut keys = self.created.lock().unwrap().clone();
         for path in self.vfs.list(&self.root)? {
             let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
@@ -365,7 +380,11 @@ impl SectorStore {
                     self.committed.load(SeqCst),
                     &abandoned,
                     !ready,
+                    self.options.recover_whole_regions,
                 )?;
+                if self.options.read_only && region.info.uncommitted {
+                    return Err(recovery_required(&self.root));
+                }
                 self.max_flush.fetch_max(region.info.max_flush, SeqCst);
                 if region.info.needs_repair && region.roots_exhausted() {
                     self.stuck.store(true, SeqCst);
@@ -684,6 +703,9 @@ impl SectorStore {
     /// (`heal`); while that fails too the store is poisoned, and every later call tries
     /// again first, so the store works again once the disk does.
     fn guarded<T>(&self, f: impl FnOnce(&mut Writer) -> io::Result<T>) -> io::Result<T> {
+        if self.options.read_only {
+            return Err(io::Error::other("read-only sector store"));
+        }
         let mut writer = self.writer.lock().unwrap();
         if writer.poisoned {
             if let Err(e) = self.heal(&mut writer) {
@@ -699,8 +721,8 @@ impl SectorStore {
     }
 
     /// A clean close: flush, then mark the commit clean so the next open skips the scan.
-    fn close(&self) -> io::Result<()> {
-        if !self.ready.load(SeqCst) {
+    pub fn close(&self) -> io::Result<()> {
+        if self.options.read_only || !self.ready.load(SeqCst) {
             return Ok(());
         }
         let mut writer = self.writer.lock().unwrap();
@@ -756,6 +778,25 @@ impl SectorStore {
         Ok(region
             .table(key.kind)
             .is_some_and(|table| table.load(key.slot()).0 != 0))
+    }
+
+    /// Bytes occupied on disk by `key`'s record extent (rounded up to the region's
+    /// allocation unit), read from the in-memory index without reading the payload.
+    pub fn record_disk_bytes(&self, key: Key) -> io::Result<Option<u64>> {
+        let Some(region) = self.region(key.region(), false)? else {
+            return Ok(None);
+        };
+        region.check()?;
+        let Some(table) = region.table(key.kind) else {
+            return Ok(None);
+        };
+        let w0 = table.load(key.slot()).0;
+        if w0 == 0 {
+            return Ok(None);
+        }
+        let (_, len) = format::unpack(w0);
+        let unit = 1u64 << region.shift;
+        Ok(Some(u64::from(len).div_ceil(unit).max(1) * unit))
     }
 
     fn read_with_cold_lookup(
@@ -878,6 +919,14 @@ impl RecordStore for SectorStore {
     fn maintain_all(&self) -> io::Result<u64> {
         let keys = self.region_keys()?;
         self.writer.lock().unwrap().untidy.extend(keys);
+        self.maintain_untidy()
+    }
+}
+
+impl SectorStore {
+    /// Run maintenance to completion over regions dirtied in this session, without
+    /// opening untouched (or damaged) region files.
+    pub fn maintain_untidy(&self) -> io::Result<u64> {
         let mut total = 0;
         loop {
             let (step, progressed) =
@@ -888,9 +937,35 @@ impl RecordStore for SectorStore {
             total += step;
         }
     }
-}
 
-impl SectorStore {
+    /// Run maintenance to completion over any region in `regions` that has free holes or
+    /// excess file tail, plus any region already dirtied in this session, without touching
+    /// other (potentially damaged) region files.
+    pub fn maintain_regions(&self, regions: &[(i32, i32)]) -> io::Result<u64> {
+        for &rk in regions {
+            let Some(region) = self.region(rk, false)? else {
+                continue;
+            };
+            if region.damaged.is_some() {
+                continue;
+            }
+            let needs_work = {
+                let mut w = region.w.lock().unwrap();
+                if w.suspect {
+                    false
+                } else {
+                    let end = ((w.alloc().end as u64) << region.shift).max(format::HEADER_BYTES);
+                    let len = region.file.len()?;
+                    let holes = w.alloc().holes() > 0;
+                    holes || len > end
+                }
+            };
+            if needs_work {
+                self.writer.lock().unwrap().untidy.insert(rk);
+            }
+        }
+        self.maintain_untidy()
+    }
     fn maintain_locked(
         &self,
         writer: &mut Writer,
@@ -968,8 +1043,43 @@ impl SectorStore {
                 charged += bytes.max(1);
                 moved += bytes;
             }
+            let index_relocate =
+                if !relocated && !deferred && nothing_to_move && !writer.dirty.contains_key(&rk) {
+                    w.durable_index().and_then(|(unit, units)| {
+                        w.alloc().lowest_hole_below(units, unit)?;
+                        let cost = ((units as u64) << region.shift).max(1);
+                        if cost > budget_bytes - charged && !(allow_oversized && charged == 0) {
+                            deferred = true;
+                            return None;
+                        }
+                        Some(unit)
+                    })
+                } else {
+                    None
+                };
             drop(w);
-            if relocated {
+            if let Some(limit) = index_relocate {
+                let epoch = self.begin_epoch(writer)?;
+                // Dirty before the root is staged, so a failure here wipes it too.
+                writer.dirty.insert(rk, region.clone());
+                let bytes = region.stage_index_below(epoch, limit)?;
+                if bytes != 0 {
+                    // Flush and truncate in the same pass so `maintain()` never leaves
+                    // a staged index behind while returning 0 record bytes moved.
+                    self.flush(writer)?;
+                    let mut w = region.w.lock().unwrap();
+                    let end = ((w.alloc().end as u64) << region.shift).max(format::HEADER_BYTES);
+                    let len = region.file.len()?;
+                    if len > end || writer.truncations.contains(&rk) {
+                        writer.truncations.insert(rk);
+                        region.file.set_len(end.min(len))?;
+                        region.file.sync()?;
+                        writer.truncations.remove(&rk);
+                    }
+                    drop(w);
+                    charged += bytes.max(1);
+                }
+            } else if relocated {
                 let epoch = self.begin_epoch(writer)?;
                 // Dirty before the root is staged, so a failure here wipes it too.
                 writer.dirty.insert(rk, region.clone());
@@ -987,6 +1097,13 @@ impl SectorStore {
         }
         Ok((moved, charged != 0))
     }
+}
+
+fn recovery_required(root: &Path) -> io::Error {
+    io::Error::other(format!(
+        "{} needs recovery; open and cleanly close a separate writable copy in Horizon first",
+        root.display()
+    ))
 }
 
 impl Drop for SectorStore {

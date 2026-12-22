@@ -8,7 +8,7 @@ type Chunks = HashSet<(i32, i32)>;
 /// band, the extra areas, and the forced chunks.
 #[derive(Default)]
 pub(super) struct Basis {
-    player: ((i32, i32), Option<Band>),
+    player: ((i32, i32), bool, Option<Band>),
     extra: Vec<((i32, i32), i32)>,
     forced: Chunks,
 }
@@ -16,9 +16,10 @@ pub(super) struct Basis {
 /// Whether the queued jobs' ranking is out of date; it is brought up to date.
 pub(super) fn basis_changed(s: &mut Streaming) -> bool {
     let b = &mut s.queue_basis;
-    let same = b.player == (s.center, s.band) && b.extra == s.extra && b.forced == s.forced;
+    let player = (s.center, s.radius >= 0, s.band);
+    let same = b.player == player && b.extra == s.extra && b.forced == s.forced;
     if !same {
-        b.player = (s.center, s.band);
+        b.player = player;
         b.extra.clone_from(&s.extra);
         b.forced.clone_from(&s.forced);
     }
@@ -161,7 +162,7 @@ mod tests {
             at: Some((x, z)),
             bias: 0,
             order,
-            job: Job::Generate(x, z),
+            job: Job::Generate(x, z, None),
         };
         let first_after = |forced: &HashSet<(i32, i32)>| {
             let ranges = Ranges {
