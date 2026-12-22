@@ -214,23 +214,41 @@ fn inspect_on(
     Ok(None)
 }
 
-/// Of the WebAssembly mods `files` in the game folder `home`, those installed version `version`
-/// refuses to load, with why: what an install of them would say. A file that can't be read or
-/// checked now is left out. Workers only: it can fetch two small files per SDK, once.
-pub fn refused(version: &str, home: &Path, files: &[String]) -> HashMap<String, String> {
+/// What the installed files of WebAssembly mods say about a game ([`refused`]).
+#[derive(Debug, Default)]
+pub struct Refused {
+    /// The files the game refuses to load, with why: what an install of them would say.
+    pub files: HashMap<String, String>,
+    /// Something couldn't be compared now (offline, say): asking again later may tell more.
+    pub open: bool,
+}
+
+/// Which of the WebAssembly mods `files` in the game folder `home` installed version `version`
+/// refuses to load. Workers only: it can fetch one small file per SDK, once.
+pub fn refused(version: &str, home: &Path, files: &[String]) -> Refused {
     refused_on(&Target::new(Some(version.to_owned())), home, files)
 }
 
-fn refused_on(target: &Target, home: &Path, files: &[String]) -> HashMap<String, String> {
-    let why = |file: &String| {
-        let path = home.join(file);
-        let package = Package::read(&path).ok()?;
-        inspect_on(Some(target), &package, &path).ok()?
+fn refused_on(target: &Target, home: &Path, files: &[String]) -> Refused {
+    let mut found = Refused {
+        open: target.game().is_none(),
+        ..Refused::default()
     };
-    files
-        .iter()
-        .filter_map(|file| Some((file.clone(), why(file)?)))
-        .collect()
+    for file in files {
+        let path = home.join(file);
+        // A file that isn't a mod is the list's to tell.
+        let Ok(package) = Package::read(&path) else {
+            continue;
+        };
+        match inspect_on(Some(target), &package, &path) {
+            Ok(Some(why)) => {
+                found.files.insert(file.clone(), why);
+            }
+            Ok(None) => {}
+            Err(_) => found.open = true,
+        }
+    }
+    found
 }
 
 /// Whether the game's SDK description is published and the package's is not, so nothing shows
@@ -430,12 +448,15 @@ built_with = "test"
         for (build, unfit) in [(OLD, &names[0]), (NEW, &names[1])] {
             let target = Target::default();
             assert!(target.game.set(Some(game(dir.path(), build))).is_ok());
-            let refused = refused_on(&target, dir.path(), &files);
+            let found = refused_on(&target, dir.path(), &files);
+            assert!(!found.open);
+            let refused = found.files;
             assert_eq!(refused.keys().collect::<Vec<_>>(), [unfit]);
             assert!(refused[unfit].contains(&build[..7]), "{refused:?}");
         }
-        // Without a release to compare with, nothing is known.
-        assert!(refused_on(&Target::default(), dir.path(), &files).is_empty());
+        // Without a release to compare with, nothing is known yet.
+        let unknown = refused_on(&Target::default(), dir.path(), &files);
+        assert!(unknown.open && unknown.files.is_empty());
     }
 
     #[test]

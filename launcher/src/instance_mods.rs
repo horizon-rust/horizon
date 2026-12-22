@@ -181,6 +181,10 @@ pub(super) struct InstanceMods {
 /// writes landing during one would otherwise retrigger a full re-read of every `.hmod`
 /// on every draw until they settle (#24532).
 const FINGERPRINT_SETTLE: Duration = Duration::from_millis(250);
+/// How often mods are compared with a game nothing is known about yet (the release list is still
+/// on its way, or the computer is offline), and how long after each try.
+const REFUSED_TRIES: usize = 5;
+const REFUSED_RETRY: Duration = Duration::from_secs(20);
 
 impl InstanceMods {
     /// Whether the list can be drawn: read and current, or read before and only being read again
@@ -742,16 +746,23 @@ impl Launcher {
             m.refused_check = None;
             return;
         }
-        let task = cx
-            .background_executor()
-            .spawn(async move { horizon::wasm::refused(&version, &home, &files) });
         // Dropping an older check cancels its delivery.
         m.refused_check = Some(cx.spawn(async move |this, cx| {
-            let refused = task.await;
-            let _ = this.update(cx, |this, cx| {
-                this.instance_mods.refused = refused;
-                cx.notify();
-            });
+            for _ in 0..REFUSED_TRIES {
+                let (version, home, files) = (version.clone(), home.clone(), files.clone());
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { horizon::wasm::refused(&version, &home, &files) })
+                    .await;
+                let shown = this.update(cx, |this, cx| {
+                    this.instance_mods.refused = found.files;
+                    cx.notify();
+                });
+                if shown.is_err() || !found.open {
+                    return;
+                }
+                cx.background_executor().timer(REFUSED_RETRY).await;
+            }
         }));
     }
 
