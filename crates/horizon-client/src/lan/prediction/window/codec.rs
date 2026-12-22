@@ -80,11 +80,24 @@ impl W {
 pub struct R<'a> {
     bytes: &'a [u8],
     at: usize,
+    /// Whether a status carries its active effects (format 9 on).
+    effects: bool,
 }
 
 impl<'a> R<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
-        Self { bytes, at: 0 }
+        Self {
+            bytes,
+            at: 0,
+            effects: true,
+        }
+    }
+    /// A reader of a format 7 or 8 window, whose statuses carry no effects, when `legacy`.
+    pub fn of(bytes: &'a [u8], legacy: bool) -> Self {
+        Self {
+            effects: !legacy,
+            ..Self::new(bytes)
+        }
     }
     pub fn done(&self) -> bool {
         self.at == self.bytes.len()
@@ -307,7 +320,8 @@ pub fn get_status(r: &mut R) -> Result<StatusFlags> {
         protection.push((r.str()?, r.f32()?));
     }
     let mut active_effects = Vec::new();
-    for _ in 0..r.count()? {
+    let effects = if r.effects { r.count()? } else { 0 };
+    for _ in 0..effects {
         let registry_index = r.opt(R::u32)?;
         let duration = r.i32()?;
         let amplifier = r.i32()?;

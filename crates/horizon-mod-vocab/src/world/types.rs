@@ -1731,6 +1731,9 @@ pub struct LivingView<'a> {
 ///
 /// Every method reads directly from the entity's live storage without copying
 /// or mutating it. Available to both native and WebAssembly mods.
+///
+/// On the server's replay of a player's movement, health and absorption are those of when the
+/// replay began, so motion listeners should not depend on them.
 pub trait LivingEntityView {
     /// The entity's network id (`Entity.getId`).
     fn id(&self) -> u32;
