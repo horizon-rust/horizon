@@ -2,7 +2,7 @@
 r"""Measure a single-point TNT chain in a disposable creative world.
 
 python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
-    --resources .local/horizon-client/26.4.1 --side 10 --out /tmp/tnt-10
+    --resources .local/horizon-client/26.4.1 --side 10 --repeats 3 --out /tmp/tnt-10
 
 Use a fresh output directory per run. Compare the same build settings and GPU.
 Offscreen throughput excludes presentation. Use --windowed for player FPS.
@@ -16,6 +16,7 @@ import argparse
 import csv
 import hashlib
 import json
+import re
 import subprocess
 import tempfile
 import time
@@ -134,7 +135,7 @@ class ClientExit(Exception):
     pass
 
 
-def run(args, report):
+def run(args, report, directory, repeat):
     with tempfile.TemporaryDirectory(prefix="tnt-") as scratch:
         root = Path(scratch)
         sock = root / ("ctl" + bench.control_path().suffix)
@@ -149,7 +150,7 @@ def run(args, report):
         (root / "options.txt").write_text(
             'simulationDistance:12\nenableVsync:false\nmaxFps:260\ninactivityFpsLimit:"minimized"\n'
         )
-        with (args.out / "client.log").open("w") as log:
+        with (directory / "client.log").open("w") as log:
             proc = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
             control = bench.Control(sock)
             try:
@@ -161,8 +162,15 @@ def run(args, report):
                 setup(checked, args.side)
                 status = checked("status")
                 report.update(renderer=status["renderer"], render_distance=status["render_distance"])
-                with (args.out / "samples.csv").open("w", newline="") as stream:
+                # A single capture keeps stats serialization out of the timed chain.
+                checked("stats reset")
+                with (directory / "samples.csv").open("w", newline="") as stream:
                     measure(checked, args.side, args.timeout, stream, report)
+                raw = checked("stats raw")
+                times = raw["frame_ms"]
+                if not times or len(times) >= 1 << 20 or min(times) <= 0:
+                    raise RuntimeError("empty or truncated frame capture")
+                return bench.frames("tnt_trial", repeat, times, raw.get("cpu_ms", ()), raw.get("gpu_ms", ()))
             finally:
                 if proc.poll() is None:
                     try:
@@ -173,34 +181,100 @@ def run(args, report):
                         proc.wait()
 
 
+def client_app(log):
+    """Identify the measured binary independently of the driver's Git checkout."""
+    with log.open(errors="replace") as stream:
+        line = stream.readline().strip()
+    app = {"name": "horizon-client", "version": "unknown"}
+    if line.startswith("Horizon "):
+        app["version"] = line.removeprefix("Horizon ")
+        if match := re.fullmatch(r"Nightly (\d{4}-\d{2}-\d{2}) · ([a-f0-9]+)", app["version"]):
+            app.update(version="nightly-" + match[1], commit=match[2])
+    return app
+
+
+def aggregate(runs):
+    """Each trial has equal weight regardless of the number of frames it rendered."""
+    if not runs or not all(r.get("complete") for r in runs):
+        raise ValueError("incomplete TNT series")
+    first = runs[0]
+    entries = [r["frames"] for r in runs if "frames" in r]
+    if entries and len(entries) != len(runs):
+        raise ValueError("inconsistent frame capture across repeats")
+    for run in runs:
+        if any(run[k] != first[k] for k in
+               ("side", "seed", "render_distance", "offscreen", "client_sha256", "app")):
+            raise ValueError("incomplete or incompatible TNT runs")
+        if any(run["renderer"].get(k) != first["renderer"].get(k)
+               for k in ("size", "gpu", "driver", "backend")):
+            raise ValueError("renderer changed between repeats")
+    side = first["side"]
+    conditions = dict(scenario=f"tnt_chain:{side}x{side}x{side}", seed=str(first["seed"]),
+                      render_distance=first["render_distance"], simulation_distance=12,
+                      window=first["renderer"]["size"], vsync=False, offscreen=first["offscreen"],
+                      repeats=len(runs), warmup_s=2)
+    if first.get("load_before") is not None:
+        conditions["load_avg_1m"] = bench.rnd(first["load_before"])
+    metrics = {}
+    for key in ("baseline_fps", "chain_fps", "min_interval_fps", "recovery_fps",
+                "first_secondary_s", "last_active_s", "quiet_s", "peak_active"):
+        name = "peak_active_count" if key == "peak_active" else key
+        metrics["tnt." + name] = bench.summary([r[key] for r in runs])
+    if entries:
+        for key in ("avg_fps", "low_1pct_fps", "low_01pct_fps"):
+            metrics["fps.tnt_trial." + key] = bench.summary([entry[key] for entry in entries])
+    return bench.game_report(first["app"], f"tnt-{side}", first["renderer"], conditions, metrics, entries)
+
+
+def series(args):
+    runs = []
+    with args.client.open("rb") as binary:
+        digest = hashlib.file_digest(binary, "sha256").hexdigest()
+    for repeat in range(args.repeats):
+        directory = args.out if args.repeats == 1 else args.out / f"run-{repeat + 1:03d}"
+        directory.mkdir(exist_ok=True)
+        report = dict(side=args.side, blocks=args.side**3, seed=42, offscreen=not args.windowed,
+                      timeout_s=args.timeout, client_sha256=digest, load_before=bench.load_average(),
+                      complete=False)
+        try:
+            entry = run(args, report, directory, repeat)
+            report["app"] = client_app(directory / "client.log")
+            report["complete"] = True
+            report["frames"] = entry
+            runs.append(report)
+        except (OSError, RuntimeError, ValueError, ClientExit) as error:
+            report["error"] = str(error)
+            raise
+        finally:
+            (directory / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
+    return aggregate(runs)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--client", required=True, type=Path)
     parser.add_argument("--resources", required=True, type=Path)
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--windowed", action="store_true", help="include window presentation")
+    parser.add_argument("--repeats", type=int, default=1, help="independent worlds, one at a time")
     parser.add_argument("--side", type=int, default=10)
     parser.add_argument("--timeout", type=int, default=60, help="seconds after ignition")
     args = parser.parse_args()
     if not 2 <= args.side <= 100 or args.timeout < 5:
         parser.error("use --side 2..100 and --timeout >= 5")
+    if args.repeats < 1:
+        parser.error("--repeats must be positive")
     if args.out.exists():
         parser.error("--out must be a new directory")
     args.out.mkdir(parents=True)
-    report = dict(side=args.side, blocks=args.side**3, seed=42, offscreen=not args.windowed,
-                  timeout_s=args.timeout, complete=False)
     try:
-        with args.client.open("rb") as binary:
-            report["client_sha256"] = hashlib.file_digest(binary, "sha256").hexdigest()
-        run(args, report)
-        report["complete"] = True
+        result = series(args)
     except (OSError, RuntimeError, ValueError, ClientExit) as error:
-        report["error"] = str(error)
-    finally:
-        text = json.dumps(report, indent=2)
-        (args.out / "summary.json").write_text(text + "\n")
-        print(text)
-    return 0 if report["complete"] else 1
+        parser.exit(1, f"TNT benchmark failed: {error}\n")
+    path = args.out / "report.json"
+    path.write_text(json.dumps(result, indent=2, allow_nan=False) + "\n")
+    print(path)
+    return 0
 
 
 if __name__ == "__main__":

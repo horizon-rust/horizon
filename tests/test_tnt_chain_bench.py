@@ -3,7 +3,7 @@ import io
 import unittest
 from unittest.mock import patch
 
-from tools import tnt_chain_bench as bench
+from tools import perf_bench, tnt_chain_bench as bench
 
 
 class ChainTests(unittest.TestCase):
@@ -53,3 +53,41 @@ class ChainTests(unittest.TestCase):
         rows = list(csv.DictReader(io.StringIO(self.stream.getvalue())))
         self.assertEqual(rows[-1]["active_tnt"], "200")
         self.assertNotIn("chain_fps", self.report)
+
+
+class ReportTests(unittest.TestCase):
+    def trial(self, fps=100):
+        return dict(complete=True, side=10, seed=42, offscreen=True, client_sha256="abc",
+                    app={"name": "horizon-client", "version": "test"}, render_distance=12,
+                    renderer={"size": [1280, 720], "gpu": "test", "backend": "Vulkan"},
+                    baseline_fps=120, chain_fps=fps, min_interval_fps=5, recovery_fps=120,
+                    first_secondary_s=4, last_active_s=6, quiet_s=6.2, peak_active=887)
+
+    def test_v1_trial_summaries_and_histograms(self):
+        runs = [self.trial(90), self.trial(110)]
+        for i, run in enumerate(runs):
+            run["frames"] = perf_bench.frames("tnt_trial", i, [5, 10, 1000])
+        result = bench.aggregate(runs)
+        self.assertEqual((result["format"], result["version"], result["kind"]),
+                         ("horizon-benchmark-report", 1, "game"))
+        self.assertEqual(result["conditions"]["scenario"], "tnt_chain:10x10x10")
+        self.assertEqual(result["conditions"]["repeats"], 2)
+        self.assertEqual(result["hardware"]["gpu"]["backend"], "vulkan")
+        self.assertEqual(result["metrics"]["tnt.chain_fps"],
+                         dict(n=2, mean=100, min=90, max=110, stdev=14.142, ci95=127.06))
+        self.assertEqual(result["metrics"]["fps.tnt_trial.low_1pct_fps"]["mean"], 1)
+        self.assertEqual([e["repeat"] for e in result["frames"]], [0, 1])
+        histogram = result["frames"][0]["histogram"]
+        self.assertEqual((len(histogram), sum(histogram), histogram[-1]), (24, 3, 1))
+
+    def test_counter_only_data_has_no_invented_frame_percentiles(self):
+        result = bench.aggregate([self.trial()])
+        self.assertEqual(result["frames"], [])
+        self.assertNotIn("fps.tnt_trial.low_1pct_fps", result["metrics"])
+        self.assertIsNone(result["metrics"]["tnt.chain_fps"]["ci95"])
+
+    def test_rejects_failed_or_incomparable_repeats(self):
+        for change in (dict(complete=False), dict(side=20), dict(offscreen=False),
+                       dict(renderer={"size": [640, 480]}), dict(client_sha256="different")):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                bench.aggregate([self.trial(), dict(self.trial(), **change)])

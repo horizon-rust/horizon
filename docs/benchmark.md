@@ -116,7 +116,7 @@ window size fixed across trials unless that is what you are comparing.
 
 ```sh
 python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
-    --resources .local/horizon-client/26.4.1 --side 10 --out /tmp/chain-10
+    --resources .local/horizon-client/26.4.1 --side 10 --repeats 3 --out /tmp/chain-10
 ```
 
 The tool runs offscreen by default. Add `--windowed` to measure presentation.
@@ -125,6 +125,16 @@ render and simulation distances of 12, then powers one face with a single
 redstone block. The temporary world is discarded. Choose a new output directory
 for each trial.
 
+Use `--repeats N` for N independent launches in sequence (default 1). Multiple
+trials get `run-001/`, `run-002/`, etc. A single trial writes directly to the
+output directory. Only a complete series produces the top-level
+[`report.json`](benchmark-report.md). The scenario includes the cube dimensions.
+The report summarizes trials with equal weight. One trial has no standard
+deviation or confidence interval. Do not combine windowed and offscreen data.
+
+- `tnt_trial` frame statistics cover the whole trial from baseline through
+  recovery. They use the client's individual frame durations, including the
+  fuse delay. The chain-only rate comes from the counters below.
 - `samples.csv` records cumulative frame and client tick counters and sampled
   active TNT about every 200 ms. Each rate uses the elapsed time since the
   previous reply, including stalls. Negative times cover the pre-ignition baseline.
