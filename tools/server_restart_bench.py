@@ -492,7 +492,7 @@ def run_once(args, binary, folder, out, label):
             result["steal_pct"] = 100 * (stat1[1] - stat0[1]) / max(1, stat1[0] - stat0[0])
             # A bot that dropped again leaves the count.
             time.sleep(3)
-            back = bots.returned(t0)
+            back = {bot: at for bot, at in bots.returned(t0).items() if at <= answered2 + args.rejoin_limit}
             if restart:
                 restart.wait(60)
             # Per bot, from the status answer. A run with a bot missing has no `rejoin` or `downtime`.
@@ -610,26 +610,29 @@ def make_world(args, binary, folder, out):
     prepare(args, binary, folder, port)
     if world.exists():
         shutil.move(world, folder / "world")
-    sessions = ([("explore", args.explore)] if args.explore else []) + [("idle", 20)]
-    for behaviour, seconds in sessions:
-        # A server of its own each: the second bots join a freshly started one, as after a restart.
-        server = Server(binary, folder, out, f"make-{behaviour}", trace=False)
-        bots = None
-        try:
-            server.wait_up(port, server.launched, args.timeout)
-            extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
-            bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
-            wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout, server.process, 0.5)
-            spread_bots(server, bots, args)
-            time.sleep(seconds)
-            if behaviour == "idle":
-                wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout,
-                         server.process, 0.5)
-        finally:
-            if bots:
-                bots.stop()
-            server.stop()
-    shutil.move(folder / "world", world)
+    try:
+        sessions = ([("explore", args.explore)] if args.explore else []) + [("idle", 20)]
+        for behaviour, seconds in sessions:
+            # A server of its own each: the second bots join a freshly started one, as after a restart.
+            server = Server(binary, folder, out, f"make-{behaviour}", trace=False)
+            bots = None
+            try:
+                server.wait_up(port, server.launched, args.timeout)
+                extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
+                bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
+                wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout, server.process, 0.5)
+                spread_bots(server, bots, args)
+                time.sleep(seconds)
+                if behaviour == "idle":
+                    wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout,
+                             server.process, 0.5)
+            finally:
+                if bots:
+                    bots.stop()
+                server.stop()
+    finally:  # a failed session must not leave the world where the next run deletes it
+        if (folder / "world").exists():
+            shutil.move(folder / "world", world)
     subprocess.run(["du", "-sh", world], check=True)
 
 
@@ -668,6 +671,8 @@ def main():
         make_world(args, bins[0], work / "make", out)
         return
     labels = [b.name for b in bins]
+    if len(set(labels)) != len(labels):
+        ap.error("each --bin folder needs a name of its own: it names the runs")
     print(f"host: {os.cpu_count()} x {cpu_model()}", flush=True)
     folders = [work / f"server-{label}" for label in labels]
     # One start per binary first fills its `.horizon-cache`, as a server that has run before has it.

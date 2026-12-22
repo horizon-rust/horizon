@@ -59,7 +59,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -574,6 +574,11 @@ fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     if o.sealed_capture.is_some() && (o.capture.is_some() || o.host != "127.0.0.1" || o.no_read) {
         return Err("--sealed-capture requires a reading loopback bot without --capture".into());
     }
+    if o.reconnect && (o.capture.is_some() || o.sealed_capture.is_some()) {
+        return Err(
+            "--reconnect can't record a capture: each connection would overwrite it".into(),
+        );
+    }
     Ok(o)
 }
 
@@ -589,6 +594,10 @@ struct Bot {
     resent: AtomicU64,
     /// Different chunks received over the run.
     unique: AtomicU64,
+    /// Which those are, across every connection.
+    seen: Mutex<HashSet<(i32, i32)>>,
+    /// --reconnect: the last event said was `ready`.
+    said_ready: AtomicBool,
     forgotten: AtomicU64,
     /// Teleports after the spawn one that land near the bot or its anchor: the server refused a move.
     pulled_back: AtomicU64,
@@ -610,8 +619,8 @@ struct Bot {
     sent: Mutex<Option<[f64; 3]>>,
     error: Mutex<Option<String>>,
     joined_after_ms: AtomicU64,
-    /// The connection's byte counters (wire bytes, after compression and encryption), set once it is open.
-    counters: OnceLock<Arc<Counters>>,
+    /// Each connection's byte counters (wire bytes, after compression and encryption).
+    counters: Mutex<Vec<Arc<Counters>>>,
     /// The bot stopped reading (--no-read).
     deaf: AtomicBool,
     /// A proxy sent the connection back to configuration: the bot sends nothing of the play state until it is over.
@@ -645,6 +654,7 @@ impl Bot {
         lock(&self.held).clear();
         *lock(&self.teleport) = None;
         *lock(&self.moved) = None;
+        *lock(&self.entities) = Default::default();
         self.ready.store(false, Ordering::Relaxed);
     }
 
@@ -657,14 +667,16 @@ impl Bot {
     }
 
     fn bytes_in(&self) -> u64 {
-        self.counters
-            .get()
-            .map_or(0, |c| c.bytes_in.load(Ordering::Relaxed).max(0) as u64)
+        lock(&self.counters)
+            .iter()
+            .map(|c| c.bytes_in.load(Ordering::Relaxed).max(0) as u64)
+            .sum()
     }
     fn bytes_out(&self) -> u64 {
-        self.counters
-            .get()
-            .map_or(0, |c| c.bytes_out.load(Ordering::Relaxed).max(0) as u64)
+        lock(&self.counters)
+            .iter()
+            .map(|c| c.bytes_out.load(Ordering::Relaxed).max(0) as u64)
+            .sum()
     }
 }
 
@@ -1325,7 +1337,6 @@ fn read(
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
     let send = |body: Vec<u8>| lock(&writer).send(&body);
-    let mut seen = HashSet::new();
     let mut batch = BatchSize::new();
     // The spot the bot's walk centres on, as the teleports tell it: the spawn (the first), then the last far one.
     let mut anchor: Option<[f64; 3]> = None;
@@ -1438,7 +1449,7 @@ fn read(
                     if !lock(&bot.held).insert((x, z)) {
                         bot.resent.fetch_add(1, Ordering::Relaxed);
                     }
-                    if seen.insert((x, z)) {
+                    if lock(&bot.seen).insert((x, z)) {
                         bot.unique.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -1640,6 +1651,13 @@ fn event(o: &Options, what: &str, index: usize) {
     }
 }
 
+/// With `--reconnect`, a `ready` or `lost` line each time that changes.
+fn say_ready(o: &Options, bot: &Bot, index: usize, ready: bool) {
+    if bot.said_ready.swap(ready, Ordering::Relaxed) != ready {
+        event(o, if ready { "ready" } else { "lost" }, index);
+    }
+}
+
 /// One bot's run: one connection, or with `--reconnect` one after another until `until`.
 fn run_bot(
     o: Arc<Options>,
@@ -1663,9 +1681,7 @@ fn run_bot(
         if !o.reconnect || over {
             return;
         }
-        if bot.ready.load(Ordering::Relaxed) {
-            event(&o, "lost", index);
-        }
+        say_ready(&o, &bot, index, false);
         bot.forget_level();
         bot.configuring.store(false, Ordering::SeqCst);
         // A player's next try; the server is down for seconds.
@@ -1693,7 +1709,7 @@ fn run_session(
         }
     };
     let (reader, writer) = connection.split();
-    let _ = bot.counters.set(reader.counters.clone());
+    lock(&bot.counters).push(reader.counters.clone());
     let writer = Arc::new(Mutex::new(writer));
     *lock(&bot.target) = o
         .attack
@@ -1736,6 +1752,11 @@ fn run_session(
         if !bot.online.load(Ordering::SeqCst) || asked.elapsed() > Duration::from_secs(60) {
             if lock(&bot.error).is_none() {
                 *lock(&bot.error) = Some("no spawn position within 60 s".into());
+            }
+            bot.online.store(false, Ordering::SeqCst);
+            lock(&writer).shutdown();
+            if o.reconnect {
+                let _ = reading.join();
             }
             return;
         }
@@ -1815,7 +1836,6 @@ fn run_session(
                 }
                 spawn = at;
                 target = at;
-                event(&o, "lost", index);
             }
             // A roam bot walks about wherever it was put last (a respawn is far from where it died).
             // A roam bot that was pulled back (a wall in its way) picks another goal: the same one would
@@ -1834,12 +1854,13 @@ fn run_session(
         }
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         // Every second, and with `--reconnect` every tick until the view is there: the time it took counts.
+        // The reader clears `ready` on a respawn or a reconfiguration.
+        say_ready(&o, &bot, index, bot.ready.load(Ordering::Relaxed));
         if tick % 20 == 0 || o.reconnect && !bot.ready.load(Ordering::Relaxed) {
             let reach = i32::from(o.view_distance).max(2) - 1;
             let complete = bot.view_loaded(here, reach) && !bot.configuring.load(Ordering::SeqCst);
-            if complete != bot.ready.swap(complete, Ordering::Relaxed) {
-                event(&o, if complete { "ready" } else { "lost" }, index);
-            }
+            bot.ready.store(complete, Ordering::Relaxed);
+            say_ready(&o, &bot, index, complete);
         }
         // The abusive client doesn't wait for its chunk, as a real client must.
         let mut survival_move = false;
@@ -2900,7 +2921,7 @@ mod tests {
         let counters = Arc::new(Counters::default());
         counters.bytes_in.store(1234, Ordering::Relaxed);
         counters.bytes_out.store(56, Ordering::Relaxed);
-        let _ = bot.counters.set(counters);
+        lock(&bot.counters).push(counters);
         assert_eq!((bot.bytes_in(), bot.bytes_out()), (1234, 56));
     }
 }
