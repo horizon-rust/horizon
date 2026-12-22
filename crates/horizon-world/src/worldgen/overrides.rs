@@ -226,21 +226,21 @@ impl LevelHeight {
             has_ceiling: v["has_ceiling"].as_bool().unwrap_or(false),
         })
     }
-    /// Whether a dimension type's JSON gives a range `of_json` takes, the
-    /// Overworld's standing in for a field it leaves out (`ModDimension`).
-    pub fn accepts(json: &str) -> bool {
-        let Ok(Value::Object(mut fields)) = serde_json::from_str(json) else {
-            return false;
-        };
+    /// The JSON of a type that is not vanilla's, the Overworld's range
+    /// standing in for a field it leaves out (`ModDimension`).
+    fn of_added(json: &str) -> Option<Self> {
+        let mut ty: Value = serde_json::from_str(json).ok()?;
+        let fields = ty.as_object_mut()?;
         fields.entry("min_y").or_insert_with(|| (-64).into());
         fields.entry("height").or_insert_with(|| 384.into());
-        Self::of_json(&Value::Object(fields)).is_some()
+        Self::of_json(&ty)
     }
     /// A level stem's `type` (a dimension type id, or one inline), with the
     /// packs' `types` over the vanilla ones.
     pub fn of_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
         match ty {
             Value::String(id) => match types.get(id) {
+                Some(json) if !id.starts_with("minecraft:") => Self::of_added(json),
                 Some(json) => Self::of_json(&serde_json::from_str(json).ok()?),
                 None => Self::vanilla(id),
             },
@@ -1276,8 +1276,18 @@ mod level_facts_tests {
 
     #[test]
     fn a_dimension_type_needs_a_valid_build_range() {
-        for json in ["{}", r#"{"min_y":-128,"height":512}"#, r#"{"height":256}"#] {
-            assert!(LevelHeight::accepts(json), "{json}");
+        let range = |json: &str| {
+            let types = BTreeMap::from([("litho:tall".to_owned(), json.to_owned())]);
+            LevelHeight::of_type(&"litho:tall".into(), &types).map(|h| (h.min_y, h.height))
+        };
+        // A field left out is the Overworld's.
+        for (json, expected) in [
+            ("{}", (-64, 384)),
+            (r#"{"min_y":-128,"height":512}"#, (-128, 512)),
+            (r#"{"height":512}"#, (-64, 512)),
+            (r#"{"min_y":0}"#, (0, 384)),
+        ] {
+            assert_eq!(range(json), Some(expected), "{json}");
         }
         for json in [
             "not json",
@@ -1286,7 +1296,7 @@ mod level_facts_tests {
             r#"{"min_y":-60}"#,
             r#"{"min_y":0,"height":100000}"#,
         ] {
-            assert!(!LevelHeight::accepts(json), "{json}");
+            assert_eq!(range(json), None, "{json}");
         }
     }
 

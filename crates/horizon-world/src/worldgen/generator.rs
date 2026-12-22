@@ -117,13 +117,15 @@ impl GeneratorError {
 /// level another build height: its saved chunks would be cut to it.
 fn check_dimension_type(data: &GeneratorData, ty: &Value) -> Result<(), GeneratorError> {
     match ty {
-        Value::String(id) if added_namespace(id).is_some() => match data.dimension_types.get(id) {
-            None => Err(GeneratorError::Missing("dimension type", id.clone())),
-            Some(json) if !overrides::LevelHeight::accepts(json) => {
+        Value::String(id) if added_namespace(id).is_some() => {
+            if !data.dimension_types.contains_key(id) {
+                Err(GeneratorError::Missing("dimension type", id.clone()))
+            } else if overrides::LevelHeight::of_type(ty, &data.dimension_types).is_none() {
                 Err(GeneratorError::BuildRange(id.clone()))
+            } else {
+                Ok(())
             }
-            Some(_) => Ok(()),
-        },
+        }
         _ => Ok(()),
     }
 }
