@@ -374,11 +374,24 @@ impl Game<'_> {
         id: &mod_api::Identifier,
     ) -> Option<mod_api::AdvancementProgress> {
         self.native_session()?;
-        let advancement = self.adv.tree.get(&id.to_string())?;
-        Some(super::advancements::progress_snapshot(
-            advancement,
-            &self.adv.progress,
-        ))
+        let tree = &self.adv.tree;
+        let advancement = tree.get(&id.to_string())?;
+        // A held child whose parent chain does not reach a root is not part of
+        // the tree the screen shows: treat it as unknown. Bounded so a cycle
+        // cannot loop forever.
+        let mut current = advancement;
+        for _ in 0..=tree.list.len() {
+            match current.parent.as_deref() {
+                None => {
+                    return Some(super::advancements::progress_snapshot(
+                        advancement,
+                        &self.adv.progress,
+                    ));
+                }
+                Some(parent) => current = tree.get(parent)?,
+            }
+        }
+        None
     }
 
     /// Two of the local player's 36 main inventory slots swapped, hotbar first
@@ -1959,6 +1972,28 @@ pub(super) mod tests {
                 show: false,
             });
             assert_eq!(game.local_advancement_progress(&two_step), None);
+            // Give `untouched` obtained progress so the reset has something to clear.
+            game.apply_packet(Clientbound::UpdateAdvancements(UpdateAdvancements {
+                reset: false,
+                added: Vec::new(),
+                removed: Vec::new(),
+                progress: vec![(
+                    "testmod:untouched".to_owned(),
+                    vec![("done".to_owned(), Some(1_794_391_200_000))],
+                )],
+                show: false,
+            }))
+            .unwrap();
+            let seeded = game.local_advancement_progress(&untouched).unwrap();
+            assert_eq!(
+                seeded.criteria,
+                vec![mod_api::CriterionProgress::new(
+                    "done".into(),
+                    Some("2026-11-11 10:00:00 +0000".into()),
+                )],
+                "seeded progress reads back before the reset"
+            );
+            assert!(seeded.done);
             // A reset replaces the tree wholesale; nothing leaks across.
             game.remote_advancements(UpdateAdvancements {
                 reset: true,
@@ -1969,6 +2004,11 @@ pub(super) mod tests {
             });
             assert_eq!(game.local_advancement_progress(&two_step), None);
             let after_reset = game.local_advancement_progress(&untouched).unwrap();
+            assert_eq!(
+                after_reset.criteria,
+                vec![mod_api::CriterionProgress::new("done".into(), None)],
+                "the reset cleared the seeded progress"
+            );
             assert_eq!(after_reset.completed_requirements, 0);
             assert!(!after_reset.done);
         });
