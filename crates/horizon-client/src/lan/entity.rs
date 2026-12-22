@@ -679,7 +679,9 @@ impl ServerEntity {
         }
         let passengers = riding.passengers(e.id);
         let held: &[i32] = self.passengers.as_ref().map_or(&[], |p| p.as_slice());
-        if passengers != held {
+        // Not `!=`: that is a `memcmp`, which on two empty slices (nearly every
+        // entity) costs AVX-512 CPUs a suppressed fault each time.
+        if !passengers.iter().eq(held) {
             out.push(riding.set_passengers(e.id));
             self.passengers
                 .get_or_insert_with(|| Box::new(Vec::new()))
@@ -1064,7 +1066,7 @@ pub struct TrackEvent {
 pub struct Tracker {
     pub(super) held_moves: crate::fast_hash::FxHashMap<i32, super::hub::mob_flow::Pending>,
     /// The newest motion and rotation packet held back per mob and packet id.
-    pub(super) held_latest: crate::fast_hash::FxHashMap<(i32, i32), super::Body>,
+    pub(super) held_latest: crate::fast_hash::FxHashMap<(i32, i32), super::hub::mob_flow::Latest>,
     seen: crate::fast_hash::FxHashMap<i32, Arc<Tracked>>,
     /// A failed initial general-entity snapshot is retried on its next change,
     /// only for this tracking lifetime and connection.
