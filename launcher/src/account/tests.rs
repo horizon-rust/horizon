@@ -2660,37 +2660,28 @@ fn linux_launcher(dir: &Path) -> Layered {
     Layered::new(Box::new(keyring), FileStore::new(dir.join(SECRETS_FILE)))
 }
 
-const OTHER_LAUNCHER: &str = "HORIZON_TEST_OTHER_LAUNCHER";
-
-/// The process [`launcher_processes_take_turns_at_an_account`] starts: does nothing unless it
-/// gives the folder and whether another launcher is busy with the account.
-#[test]
-#[ignore = "a child process of launcher_processes_take_turns_at_an_account"]
-fn another_launcher_process() {
-    let Some(spec) = std::env::var_os(OTHER_LAUNCHER) else {
-        return;
-    };
-    let spec = spec.into_string().unwrap();
-    let (busy, dir) = spec.split_once(':').unwrap();
-    let launcher = linux_launcher(Path::new(dir));
-    let taken = session::lock_within(&launcher, Some(Duration::ZERO));
-    assert_eq!(
-        taken.err().as_deref(),
-        (busy == "busy").then_some(session::BUSY)
-    );
-}
-
 #[test]
 fn launcher_processes_take_turns_at_an_account() {
+    // The other process is this test again, told the folder and whether to find the account busy.
+    const OTHER: &str = "HORIZON_TEST_OTHER_LAUNCHER";
+    if let Ok(spec) = std::env::var(OTHER) {
+        let (busy, dir) = spec.split_once(':').unwrap();
+        let launcher = linux_launcher(Path::new(dir));
+        let taken = session::lock_within(&launcher, Some(Duration::ZERO));
+        assert_eq!(
+            taken.err().as_deref(),
+            (busy == "busy").then_some(session::BUSY)
+        );
+        return;
+    }
     let dir = tempfile::tempdir().unwrap();
     let other = |busy: &str| {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
-                "--ignored",
                 "--exact",
-                "account::tests::another_launcher_process",
+                "account::tests::launcher_processes_take_turns_at_an_account",
             ])
-            .env(OTHER_LAUNCHER, format!("{busy}:{}", dir.path().display()))
+            .env(OTHER, format!("{busy}:{}", dir.path().display()))
             .output()
             .unwrap();
         let said = String::from_utf8_lossy(&out.stdout);
