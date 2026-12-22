@@ -1302,6 +1302,8 @@ pub struct Streaming {
     order: u64,
     /// Ticks since the columns and protos that fell out of range were swept.
     scan_age: u8,
+    /// This update runs between two ticks: it does not count towards the sweep or the job caps' period.
+    pub between_ticks: bool,
     /// The centre and radius the sweep was last reset for.
     scan_area: ((i32, i32), i32),
     generating: FxHashSet<(i32, i32)>,
@@ -2169,6 +2171,7 @@ impl Streaming {
             scheduled_at: None,
             order: 0,
             scan_age: 0,
+            between_ticks: false,
             scan_area: ((i32::MIN, i32::MIN), i32::MIN),
             generating: Default::default(),
             failed: Default::default(),
@@ -3028,7 +3031,8 @@ impl Streaming {
         // The sweep unloads columns, saving them and dropping their block entities' bindings:
         // never while a transaction is open, whose values may still be tentative. A due sweep
         // waits for the next update instead.
-        let sweep = (area != self.scan_area || self.scan_age >= 8)
+        let sweep = !self.between_ticks
+            && (area != self.scan_area || self.scan_age >= 8)
             && !world.block_entities.defers_retirement();
         if sweep {
             (self.scan_area, self.scan_age) = (area, 0);
@@ -3043,7 +3047,7 @@ impl Streaming {
                 }
                 self.foreign = foreign;
             }
-        } else {
+        } else if !self.between_ticks {
             self.scan_age = self.scan_age.saturating_add(1);
         }
         self.requeue();
@@ -3398,7 +3402,9 @@ impl Streaming {
             .scheduled_at
             .map(|at| now.saturating_duration_since(at));
         let scale = gap.map_or(1, |gap| in_flight_scale(gap, UPDATE_PERIOD));
-        self.scheduled_at = Some(now);
+        if !self.between_ticks {
+            self.scheduled_at = Some(now);
+        }
         // Decorate chunks whose 3x3 proto neighbourhood is available, in
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).

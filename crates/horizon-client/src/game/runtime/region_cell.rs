@@ -462,8 +462,7 @@ impl RegionCell {
                         let now = Instant::now();
                         match st.next {
                             Some(at) if at > now => {
-                                let loading =
-                                    st.game.as_ref().is_some_and(|w| w.streaming.busy());
+                                let loading = st.game.as_ref().is_some_and(|w| w.streaming.busy());
                                 // A notification may wake the wait early: passes stay a period apart.
                                 let most = if loading {
                                     PUMP_PERIOD
@@ -629,7 +628,9 @@ impl Game<'_> {
             return Ok(());
         }
         self.with_residency_tick(|w| {
-            w.update_world();
+            w.streaming.between_ticks = true;
+            w.pump_chunk_lifecycle();
+            w.streaming.between_ticks = false;
             Ok(())
         })
     }
