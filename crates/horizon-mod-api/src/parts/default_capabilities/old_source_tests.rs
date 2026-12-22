@@ -208,12 +208,14 @@ fn a_part_with_both_forms_of_a_hook_is_asked_once() {
     use crate::{HookId, UseAnimation};
     let mods: crate::Mods = vec![ModEntry::new("old", Box::new(BothForms))].into();
     crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+    mod_vocab::__private::resolve_items(["old:cup", "old:mug"]).unwrap();
     mark_game_thread();
     let ask = |item: &str| {
-        let stack = crate::ItemStack::new(item, 1);
+        let item = mod_vocab::__private::item_key(item).unwrap();
+        let stack = crate::ItemStack::new(item, 1).unwrap();
         let mut animation = UseAnimation::None;
-        crate::dispatch_use_animation(&NoHost, &stack, &mut animation);
-        crate::dispatch_use_animation_v2(&NoHost, &stack, &mut animation);
+        crate::dispatch_use_animation(&crate::parts::tests::NoHost, &stack, &mut animation);
+        crate::dispatch_use_animation_v2(&crate::parts::tests::NoHost, &stack, &mut animation);
         (animation, ASKED.take())
     };
     assert_eq!(ask("old:cup"), (UseAnimation::None, vec!["new"]));
