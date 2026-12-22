@@ -746,6 +746,7 @@ fn shader_loop_proofs() {
 }
 
 pub(crate) mod animate;
+pub mod api_trial;
 mod arena;
 pub mod capture;
 mod celestial;
@@ -842,6 +843,7 @@ pub mod panorama;
 mod readback;
 mod resident;
 mod reuse;
+use reuse::together;
 mod rt;
 mod screenshot;
 pub use screenshot::{PendingScreenshot, ScreenshotSave};
@@ -3496,6 +3498,9 @@ impl Renderer {
             linear_light,
             settings.msaa4x,
         );
+        // GL compiles on the one context wgpu locks, and panics after a second of waiting
+        // for it: its pipelines are built in turn. Threads can't be spawned on the web.
+        let parallel = info.backend != wgpu::Backend::Gl && !cfg!(target_arch = "wasm32");
         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
         let gpu_timer = timing::GpuTimer::new(&device, &queue);
@@ -3741,33 +3746,6 @@ impl Renderer {
             )
         };
         let tri = wgpu::PrimitiveTopology::TriangleList;
-        let solid = solid_in(
-            &layout,
-            "Terrain solid",
-            "vs_terrain",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Back,
-        );
-        // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
-        // world pass without a shader pack: no cutout first, through a shader that never
-        // discards, then the rest.
-        let solid_opaque = solid_in(
-            &layout,
-            "Terrain solid opaque",
-            "vs_terrain_opaque",
-            "fs_opaque",
-            &terrain_buffers,
-            wgpu::Face::Back,
-        );
-        let solid_cutout = solid_in(
-            &layout,
-            "Terrain solid cutout",
-            "vs_terrain_cutout",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Back,
-        );
         // The water mirror's camera sees the world from the other side of the plane, and a
         // mirrored world view's picture is flipped (`world_views::Flipped`): each turns the
         // winding round, so their terrain culls the front.
@@ -3784,52 +3762,7 @@ impl Renderer {
                 blend,
             )
         };
-        let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
-        let flipped = solid_in(
-            &layout,
-            "Terrain solid (flipped)",
-            "vs_terrain",
-            "fs_solid",
-            &terrain_buffers,
-            wgpu::Face::Front,
-        );
         let alpha = Some(alpha_blend);
-        let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
-        let translucent = pipeline(
-            "Terrain translucent",
-            "vs_terrain",
-            "fs_translucent",
-            &terrain_buffers,
-            tri,
-            Some(wgpu::Face::Back),
-            true,
-            true,
-            Some(alpha_blend),
-        );
-        // Only the water mirror draws it: the colour over the clear's, the clear's alpha kept
-        // (`native_post::MIRROR_SKY_BLEND`).
-        let sky = pipeline(
-            "Sky",
-            "vs_sky",
-            "fs_sky",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            Some(native_post::MIRROR_SKY_BLEND),
-        );
-        let sky_base = pipeline(
-            "Sky base",
-            "vs_sky",
-            "fs_sky_base",
-            &[],
-            tri,
-            None,
-            false,
-            false,
-            None,
-        );
         // Depth-equal (`z == 0.0` in reversed-Z) sky pipelines for drawing after
         // solid terrain: only pixels left untouched at the cleared far plane run
         // the sky fragment shaders.
@@ -3879,8 +3812,6 @@ impl Renderer {
                 cache: None,
             })
         };
-        let sky_base_after_solid =
-            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", &[], None);
         let sunrise_attributes = wgpu::vertex_attr_array![0=>Float32x4, 1=>Float32];
         let sunrise_buffers = [Some(wgpu::VertexBufferLayout {
             array_stride: 20,
@@ -3900,6 +3831,81 @@ impl Renderer {
                 operation: wgpu::BlendOperation::Add,
             },
         };
+        together! { parallel;
+        let solid = solid_in(
+            &layout,
+            "Terrain solid",
+            "vs_terrain",
+            "fs_solid",
+            &terrain_buffers,
+            wgpu::Face::Back,
+        );
+        // `solid` in two passes (terrain.wgsl's `opaque_quad`, `mesher::Part`), for the
+        // world pass without a shader pack: no cutout first, through a shader that never
+        // discards, then the rest.
+        let solid_opaque = solid_in(
+            &layout,
+            "Terrain solid opaque",
+            "vs_terrain_opaque",
+            "fs_opaque",
+            &terrain_buffers,
+            wgpu::Face::Back,
+        );
+        let solid_cutout = solid_in(
+            &layout,
+            "Terrain solid cutout",
+            "vs_terrain_cutout",
+            "fs_solid",
+            &terrain_buffers,
+            wgpu::Face::Back,
+        );
+        let solid_mirror = front("Terrain solid (mirrored)", "fs_solid_mirror", None);
+        let flipped = solid_in(
+            &layout,
+            "Terrain solid (flipped)",
+            "vs_terrain",
+            "fs_solid",
+            &terrain_buffers,
+            wgpu::Face::Front,
+        );
+        let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
+        let translucent = pipeline(
+            "Terrain translucent",
+            "vs_terrain",
+            "fs_translucent",
+            &terrain_buffers,
+            tri,
+            Some(wgpu::Face::Back),
+            true,
+            true,
+            Some(alpha_blend),
+        );
+        // Only the water mirror draws it: the colour over the clear's, the clear's alpha kept
+        // (`native_post::MIRROR_SKY_BLEND`).
+        let sky = pipeline(
+            "Sky",
+            "vs_sky",
+            "fs_sky",
+            &[],
+            tri,
+            None,
+            false,
+            false,
+            Some(native_post::MIRROR_SKY_BLEND),
+        );
+        let sky_base = pipeline(
+            "Sky base",
+            "vs_sky",
+            "fs_sky_base",
+            &[],
+            tri,
+            None,
+            false,
+            false,
+            None,
+        );
+        let sky_base_after_solid =
+            sky_depth_equal("Sky base (after solid)", "vs_sky", "fs_sky_base", &[], None);
         let sunrise_pipeline = pipeline(
             "Sunrise fan",
             "vs_sunrise",
@@ -4028,6 +4034,7 @@ impl Renderer {
             false,
             Some(alpha_blend),
         );
+        }
         // The debug crosshair with the HUD: with its coverage on the layered frame, and in the
         // overlays' format where that isn't the frame's.
         let crosshair = |coverage| {
@@ -4685,6 +4692,26 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         };
+        // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
+        // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
+        // ground it is stopped by, #5950). Terrain and entities are separate draw
+        // paths here, so their fp32 depths of the same plane differ by a few dozen
+        // ulps and the tie came out either way, as a jagged strip of the trapdoor
+        // through the hull's floor. The same constant as the shadows' covers that
+        // spread; a model's feet sit 0.001 above the ground, far beyond it.
+        let entity_bias = wgpu::DepthBiasState {
+            constant: 128,
+            slope_scale: 0.0,
+            clamp: 0.0,
+        };
+        // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
+        // writes either: vanilla sorts the quads far to near, so every face passes the test.
+        let one_one = wgpu::BlendComponent {
+            src_factor: wgpu::BlendFactor::One,
+            dst_factor: wgpu::BlendFactor::One,
+            operation: wgpu::BlendOperation::Add,
+        };
+        together! { parallel;
         // RenderPipelines.WATER_MASK: the boat's water patch writes depth only.
         let water_mask_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Water mask",
@@ -4816,18 +4843,6 @@ impl Renderer {
             &entity_shader,
             (frame_format, linear_light),
         );
-        // RenderPipelines.ENTITY_SOLID: a surface of an entity that is coplanar with
-        // terrain wins the tie in vanilla (the boat's floor over the trapdoor on the
-        // ground it is stopped by, #5950). Terrain and entities are separate draw
-        // paths here, so their fp32 depths of the same plane differ by a few dozen
-        // ulps and the tie came out either way, as a jagged strip of the trapdoor
-        // through the hull's floor. The same constant as the shadows' covers that
-        // spread; a model's feet sit 0.001 above the ground, far beyond it.
-        let entity_bias = wgpu::DepthBiasState {
-            constant: 128,
-            slope_scale: 0.0,
-            clamp: 0.0,
-        };
         let entity_pipeline = entity_pipeline(
             "Entities",
             None,
@@ -4898,13 +4913,6 @@ impl Renderer {
                 multiview_mask: None,
                 cache: None,
             });
-        // RenderPipelines.ENERGY_SWIRL: BlendFunction.ADDITIVE (one, one), no culling; no depth
-        // writes either: vanilla sorts the quads far to near, so every face passes the test.
-        let one_one = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::One,
-            operation: wgpu::BlendOperation::Add,
-        };
         let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Energy swirls",
             cull_mode: None,
@@ -4920,6 +4928,7 @@ impl Renderer {
             fragment: "fs_energy_swirl",
             write_mask: wgpu::ColorWrites::ALL,
         });
+        }
         // Attribute 7: 6 is the entity vertex buffer's glint UV.
         let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
         let lightning_vertex = [
@@ -8245,6 +8254,15 @@ impl Renderer {
             _ => None,
         }
     }
+    /// Whether this renderer draws with `api`, on a GPU or in software.
+    pub fn runs_api(&self, api: GraphicsApi) -> bool {
+        matches!(
+            (api, self.info.backend),
+            (GraphicsApi::Vulkan, wgpu::Backend::Vulkan)
+                | (GraphicsApi::Dx12, wgpu::Backend::Dx12)
+                | (GraphicsApi::OpenGl, wgpu::Backend::Gl)
+        )
+    }
     /// Whether HDR output is on: the setting, where the display offers it.
     pub fn hdr_on(&self) -> bool {
         self.output.hdr_on()
@@ -8982,16 +9000,18 @@ impl Renderer {
                 if cancel.load(Ordering::Relaxed) {
                     return native_pack_async::WorkerOutcome::Cancelled;
                 }
-                let ((report, constants, sprite_tags, sprite_materials, lights), meta) =
-                    match prepare(cancel) {
-                        Ok(prepared) => prepared,
-                        Err(_) if cancel.load(Ordering::Relaxed) => {
-                            return native_pack_async::WorkerOutcome::Cancelled;
-                        }
-                        Err(problems) => {
-                            return native_pack_async::WorkerOutcome::Refused(problems);
-                        }
-                    };
+                let (
+                    (report, constants, sprite_tags, sprite_materials, sprite_textures, lights),
+                    meta,
+                ) = match prepare(cancel) {
+                    Ok(prepared) => prepared,
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        return native_pack_async::WorkerOutcome::Cancelled;
+                    }
+                    Err(problems) => {
+                        return native_pack_async::WorkerOutcome::Refused(problems);
+                    }
+                };
                 if cancel.load(Ordering::Relaxed) {
                     return native_pack_async::WorkerOutcome::Cancelled;
                 }
@@ -9006,8 +9026,12 @@ impl Renderer {
                         .unwrap_or_else(|| looks::layout(&device))
                 });
                 let metadata = native_pack::Metadata::of(&report);
-                let terrain =
-                    owned.as_shape(&sprite_tags, &sprite_materials, looks_layout.as_ref());
+                let terrain = owned.as_shape(
+                    &sprite_tags,
+                    &sprite_materials,
+                    &sprite_textures,
+                    looks_layout.as_ref(),
+                );
                 match native_pack::NativePack::new_cancellable(
                     &device, &queue, &terrain, report, &constants, lights, cancel,
                 ) {
@@ -9131,7 +9155,9 @@ impl Renderer {
                 self.output.frame.format
             );
         }
-        let Some((report, constants, sprite_tags, sprite_materials, lights)) = pack else {
+        let Some((report, constants, sprite_tags, sprite_materials, sprite_textures, lights)) =
+            pack
+        else {
             self.replace_executor(None);
             return Ok(Vec::new());
         };
@@ -9155,6 +9181,7 @@ impl Renderer {
             msaa: self.msaa.built(),
             sprite_tags: &sprite_tags,
             sprite_materials: &sprite_materials,
+            sprite_textures: &sprite_textures,
             entities: &self.entity_bindings,
             retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
@@ -10289,7 +10316,7 @@ impl Renderer {
                     &config,
                 );
                 if frames.is_some() {
-                    frame_gen.world(device, &config, format);
+                    frame_gen.world(device, &config, format, self.hdr.is_some());
                 }
                 frames
             });

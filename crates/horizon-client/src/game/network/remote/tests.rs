@@ -5189,7 +5189,7 @@ fn typed_chat_is_sent_as_the_client_chat_event_leaves_it() {
 #[test]
 #[ignore = "daily"]
 fn block_alias_survival_consumption_and_client_prediction() {
-    use crate::game::{Audio, Game, Options, Progress, Settings, World, load_resources};
+    use crate::game::World;
     use horizon_client::{
         chunk::Chunk,
         items::ItemStack,
@@ -5234,35 +5234,12 @@ fn block_alias_survival_consumption_and_client_prediction() {
             .name
             .clone()
     }));
-    let settings = Settings::default();
-    let loaded = load_resources(
-        horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-        Vec::new(),
-        None,
-        &root,
-        &settings,
-        std::time::Instant::now(),
-        false,
+    let mut resources = None;
+    let mut game = crate::game::game_tests::tests::loaded_game(
+        &mut resources,
+        root.clone(),
         crate::game::execution_role::ExecutionRole::IntegratedServer,
-        &Progress::new(),
-        &mut |_, _| unreachable!(),
-    )
-    .unwrap();
-    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-    options.resources = root.clone();
-    options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-    let mut game = Game::new(
-        &loaded.resources,
-        loaded.pack,
-        loaded.gui.unwrap(),
-        options,
-        settings,
-        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-            root.clone(),
-        )),
-        None,
-    )
-    .unwrap();
+    );
     game.world = World::new(game.res.facts().air, 1);
     for x in -1..=1 {
         for z in -1..=1 {
@@ -5552,42 +5529,17 @@ fn mod_open_chat_fills_the_box_only_over_the_world() {
 #[test]
 #[ignore = "daily"]
 fn plugin_player_stack_follows_network_moves_and_local_carriers() {
-    use super::super::{
-        Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-    };
+    use super::super::Game;
     use horizon_client::{motion::PlayerMotion, sprint::Keys};
     use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::play::{self, Clientbound as C};
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-    let settings = Settings::default();
-    let loaded = load_resources(
-        horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-        Vec::new(),
-        None,
-        &root,
-        &settings,
-        std::time::Instant::now(),
-        false,
-        ExecutionRole::Client,
-        &Progress::new(),
-        &mut |_, _| unreachable!(),
-    )
-    .unwrap();
-    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-    options.resources = root.clone();
-    options.execution_role = ExecutionRole::Client;
-    let mut game = Game::new(
-        &loaded.resources,
-        loaded.pack,
-        loaded.gui.unwrap(),
-        options,
-        settings,
-        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-            root.clone(),
-        )),
-        None,
-    )
-    .unwrap();
+    let mut resources = None;
+    let mut game = crate::game::game_tests::tests::loaded_game(
+        &mut resources,
+        root,
+        crate::game::execution_role::ExecutionRole::Client,
+    );
     let (client, _server) = horizon_protocol::connection::Pipe::pair();
     game.connect_local(client, "SeatTest").unwrap();
     game.remote.as_mut().unwrap().entity_id = 7;
@@ -6866,13 +6818,7 @@ fn a_predicted_throw_from_a_slot_swings_the_hand() {
         item_names: None,
     };
     let mut menu = Menu::new(Kind::Inventory);
-    let cobblestone = ItemStack {
-        stack_id: horizon_core::provenance::StackId::NONE,
-        item: "minecraft:cobblestone".into(),
-        count: 16,
-        damage: 0,
-        extra: None,
-    };
+    let cobblestone = ItemStack::new("minecraft:cobblestone", 16);
     // The first hotbar slot of InventoryMenu.
     menu.set_slot(&env, 36, Some(cobblestone));
     let (sent, threw) = super::predict_clicks(&mut menu, &env, &[(36, 0, Input::Throw)]).unwrap();

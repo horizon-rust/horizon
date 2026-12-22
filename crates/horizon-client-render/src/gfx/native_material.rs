@@ -479,6 +479,9 @@ pub struct TerrainShape<'a> {
     /// The pack's material id of each sprite layer with one, as `(layer, id)`
     /// (`Manifest::sprite_materials`).
     pub sprite_materials: &'a [(u32, u32)],
+    /// The block sprite layer of each name of each `[[textures]] sprites` entry, `None` for a
+    /// name no sprite has (`Manifest::sprite_textures`).
+    pub sprite_textures: &'a [Vec<Option<u32>>],
     /// The entities' group 0 (their atlas), for the shadow pass's entity draw and the entity
     /// stage, and the retained block entities' group 1 (their place), for that stage.
     pub entities: &'a wgpu::BindGroupLayout,
@@ -3102,9 +3105,9 @@ struct TestOut {{
                 read.slice(..)
                     .map_async(wgpu::MapMode::Read, |r| r.unwrap());
                 device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-                let words: Vec<[u32; 12]> =
-                    bytemuck::pod_collect_to_vec(&read.slice(..).get_mapped_range().unwrap());
-                words
+                bytemuck::pod_collect_to_vec::<_, [u32; 12]>(
+                    &read.slice(..).get_mapped_range().unwrap(),
+                )
             };
             let fields = [
                 "position.x",

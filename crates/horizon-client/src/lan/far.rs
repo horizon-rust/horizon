@@ -168,6 +168,16 @@ impl Far {
         self.window
     }
 
+    /// Whether the server has time to spare for more than vanilla's pace.
+    pub fn spare(&self) -> bool {
+        self.pool.spare()
+    }
+
+    #[cfg(test)]
+    pub fn set_spare(&self, spare: bool) {
+        self.pool.set_spare(spare);
+    }
+
     /// How far the ring reaches now, the brake's: from the view distance up to `max`.
     pub fn limit(&self) -> i32 {
         self.brake.limit
@@ -471,7 +481,7 @@ mod tests {
     }
 
     /// Reads (x, z) as a body of x when x is even, none otherwise; counts them.
-    fn far(reads: Arc<AtomicUsize>) -> Far {
+    pub(super) fn far(reads: Arc<AtomicUsize>) -> Far {
         far_reading(Arc::new(move |_: &Source, x, _| {
             reads.fetch_add(1, Ordering::Relaxed);
             (x % 2 == 0).then(|| vec![x as u8])
@@ -563,7 +573,7 @@ mod tests {
     }
 
     /// Asks for `count` chunks along x from `from`.
-    fn ask(far: &mut Far, from: i32, count: i32) {
+    pub(super) fn ask(far: &mut Far, from: i32, count: i32) {
         for x in from..from + count {
             let _ = far.saved(x, 0);
         }
@@ -581,7 +591,7 @@ mod tests {
         far.window(64);
         let threads = far.pool.threads;
         ask(&mut far, -100, threads as i32);
-        while reads.lock().unwrap().len() < far.pool.threads {
+        while reads.lock().unwrap().len() < threads {
             std::thread::yield_now();
         }
         for conn in [1, 2] {
@@ -592,12 +602,12 @@ mod tests {
         drop(held_reads);
         far.finish_reads();
         let reads = reads.lock().unwrap();
-        let made = &reads[far.pool.threads..];
+        let made = &reads[threads..];
         assert_eq!(made.len(), 1200);
-        // Two at the front of the queue are never far apart in turn.
-        for (i, &x) in made.iter().take(100).enumerate() {
+        // A reader can log late. At most the other readers took a turn without logging yet.
+        for (i, &x) in made.iter().enumerate() {
             let column = (x % 1000) as usize;
-            assert!(column.abs_diff(i / 2) <= far.pool.threads, "{i}: {x}");
+            assert!(2 * column < i + threads, "{i}: {x}");
         }
     }
 

@@ -1886,6 +1886,8 @@ impl Game<'_> {
                 if destroyed {
                     match self.refresh_entity_handle(entity, handle) {
                         Some(EntityHandle::Item(i)) => {
+                            let id = self.dropped[i].id;
+                            self.note_leave(id, mod_api::LeaveReason::Discarded, None);
                             self.dropped.remove(i);
                         }
                         Some(EntityHandle::Orb(i)) => {
@@ -3644,13 +3646,7 @@ mod tests {
 
     #[test]
     fn drops_merge_up_to_sixteen() {
-        let stack = |item: &str| ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: item.into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        };
+        let stack = |item: &str| ItemStack::new(item, 1);
         let max = |s: &ItemStack| {
             if &*s.item == "minecraft:diamond_sword" {
                 1
@@ -3715,13 +3711,7 @@ mod tests {
 
     #[test]
     fn unstackable_drops_stay_separate() {
-        let sword = ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:diamond_sword".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        };
+        let sword = ItemStack::new("minecraft:diamond_sword", 1);
         let max = |_: &ItemStack| 1;
         let mut stacks = Vec::new();
         add_or_append_stack(&mut stacks, sword.clone(), [0, 0, 0], &max, |_, _| {});

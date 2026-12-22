@@ -1591,46 +1591,30 @@ impl HudAtlas {
         } else {
             Vec::new()
         };
-        let extra_bases: Vec<(String, String)> = random_textures
-            .files()
-            .map(|(file, name)| (file.to_owned(), name.to_owned()))
-            .chain(cem_files.iter().cloned())
-            .collect();
+        let extra_bases = || {
+            random_textures.files().chain(
+                cem_files
+                    .iter()
+                    .map(|(file, name)| (file.as_str(), name.as_str())),
+            )
+        };
         let mut blinks = if folders.contains(&"entity") {
             horizon_optifine::blink::Blinks::scan(root, &random_textures)
         } else {
             Default::default()
         };
         if folders.contains(&"entity") {
-            blinks.pair_beside(
-                root,
-                extra_bases
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            );
+            blinks.pair_beside(root, extra_bases());
         }
         let emissive = std::sync::Arc::new(if folders.contains(&"entity") {
             let mut e = horizon_optifine::emissive::Emissive::scan(root, &random_textures);
-            let paired: Vec<(&str, &str)> = extra_bases
-                .iter()
-                .map(|(file, name)| (file.as_str(), name.as_str()))
-                .chain(blinks.files())
-                .collect();
-            e.pair_beside(root, paired.into_iter());
+            e.pair_beside(root, extra_bases().chain(blinks.files()));
             e
         } else {
             Default::default()
         });
         let mut named: HashMap<String, String> = HashMap::new();
-        let extra = random_textures
-            .files()
-            .chain(
-                cem_files
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            )
-            .chain(emissive.files())
-            .chain(blinks.files());
+        let extra = extra_bases().chain(emissive.files()).chain(blinks.files());
         for (file, name) in extra {
             named.insert(file.to_owned(), name.to_owned());
         }
@@ -7837,11 +7821,11 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         assert!(fonts.pixels.is_empty());
         let width = full.font.width("abba");
         assert!(width > 0.0);
         assert_eq!(fonts.font.width("abba"), width);
+        let _ = fs::remove_dir_all(&root);
     }
     #[test]
     fn outlined_world_text_keeps_font_metrics_and_overrides_outline_color() {
@@ -7891,8 +7875,8 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         let (a, b) = (fonts.font.glyph('a').advance, fonts.font.glyph('b').advance);
+        let _ = fs::remove_dir_all(&root);
         assert_ne!(a, b);
         for _ in 0..20 {
             assert_eq!(fonts.font.random_glyph(&Default::default(), a).advance, a);

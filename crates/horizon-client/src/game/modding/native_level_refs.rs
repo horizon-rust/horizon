@@ -967,6 +967,29 @@ impl Game<'_> {
         self.mod_ticket_streaming(chunk, controller)
             .is_some_and(|streaming| streaming.set_transient_forced(ticket, footprint, forced))
     }
+    /// `chunk_set_transient_forced` with natural spawning for the loader block `loader`.
+    pub(super) fn chunk_set_transient_loader(
+        &mut self,
+        chunk: ChunkRef,
+        controller: TicketController,
+        operation: u128,
+        loader: mod_api::ChunkLoader,
+        forced: bool,
+    ) -> bool {
+        if !forced {
+            return self.chunk_set_transient_forced(chunk, controller, operation, false, true);
+        }
+        let [x, z] = chunk.pos();
+        let ticket = horizon_client::mod_chunk_tickets::TransientTicket {
+            controller: controller.slot(),
+            operation,
+            chunk: (x, z),
+            natural_spawning: true,
+        };
+        let footprint = controller.footprint();
+        self.mod_ticket_streaming(chunk, controller)
+            .is_some_and(|streaming| streaming.hold_transient_loader(ticket, footprint, loader))
+    }
     /// The streaming of `chunk`'s level for a ticket of `controller`: None
     /// outside the calling mod's own controller, for a chunk outside the
     /// world and for a level the server has not opened.
@@ -4431,6 +4454,7 @@ mod tests {
 mod environment_read_tests {
     use crate::game::{Dim, native_entity_refs::tests::with_game};
     use horizon_client::chunk::Chunk;
+    use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};
     use std::sync::Arc;
 
@@ -4819,27 +4843,34 @@ mod environment_read_tests {
         });
     }
 
+    fn terrain_locator(
+        game: &crate::game::Game<'_>,
+        seed: i64,
+        dimension: &str,
+    ) -> Arc<VanillaTerrain> {
+        let directory = game.options.resources.join("worldgen");
+        let terrain = VanillaTerrain::for_dimension(
+            TerrainResources {
+                data: Some(&game.pack.data_changes),
+                dir: &directory,
+                registry: game.pack.assets.registry,
+                biomes: world_biomes!(game),
+                item_data: &game.res.core.item_data,
+            },
+            seed,
+            dimension,
+        )
+        .unwrap();
+        Arc::new(terrain)
+    }
+
     #[test]
     #[ignore = "daily"]
     fn closest_biome_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
-
         with_game(|game| {
             game.enter_level(Dim::Nether).unwrap();
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:the_nether",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:the_nether");
+            game.end.set_locator(Some(terrain));
             let nether = game.level("minecraft:the_nether").unwrap();
             let parameters = BiomeSearch::new([8, 64, 8], 0, 32, 64);
             let before = (game.world.chunks.len(), game.streaming.pending());
@@ -4931,24 +4962,11 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn nearest_structure_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::StructureSearch;
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
+            game.end.set_locator(Some(terrain));
             let overworld = game.level("minecraft:overworld").unwrap();
             let before = (game.world.chunks.len(), game.streaming.pending());
             let search = StructureSearch::new([0, 64, 0], 100);
@@ -5029,24 +5047,10 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn structures_at_names_the_starts_whose_box_holds_a_position() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::{StructureAt, StructureSearch};
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            let terrain = Arc::new(terrain);
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
             game.end.set_locator(Some(terrain.clone()));
             let overworld = game.level("minecraft:overworld").unwrap();
             let village = "minecraft:village_plains";
@@ -5123,7 +5127,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn level_environment_reads_match_vanilla_vectors() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use serde_json::{Value, json};
         use std::collections::HashMap;
 
@@ -5214,22 +5217,9 @@ mod environment_read_tests {
                     "search" => {
                         let seed = input["seed"].as_i64().unwrap();
                         let key = (dimension.to_owned(), seed);
-                        let generator = generators.entry(key).or_insert_with(|| {
-                            let directory = game.options.resources.join("worldgen");
-                            let terrain = VanillaTerrain::for_dimension(
-                                TerrainResources {
-                                    data: Some(&game.pack.data_changes),
-                                    dir: &directory,
-                                    registry: game.pack.assets.registry,
-                                    biomes: world_biomes!(game),
-                                    item_data: &game.res.core.item_data,
-                                },
-                                seed,
-                                dimension,
-                            )
-                            .unwrap();
-                            Arc::new(terrain)
-                        });
+                        let generator = generators
+                            .entry(key)
+                            .or_insert_with(|| terrain_locator(game, seed, dimension));
                         game.end.set_locator(Some(generator.clone()));
                     }
                     "logical_height" => {}

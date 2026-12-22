@@ -699,17 +699,30 @@ impl Game<'_> {
         let mut out = Vec::new();
         for z in z0..=z1 {
             for x in x0..=x1 {
-                match side.world.chunks.get(&(x, z)) {
-                    Some(c) => out.extend(c.blocks_where(is_portal)),
-                    None if include_saved => out.extend_from_slice(&self.save.saved_portal_blocks(
-                        x,
-                        z,
-                        self.pack.assets.registry,
-                        world_biomes!(self),
-                        is_portal,
-                    )),
+                // With a chunk alias the chunk is kept, and saved, at its stored position and names
+                // its blocks there: they move to the alias searched, or a portal at an alias was
+                // somewhere else and the way back built another.
+                let (sx, sz) = side.world.chunks.canonical((x, z));
+                let found = match side.world.chunks.get(&(sx, sz)) {
+                    Some(c) => c.blocks_where(is_portal),
+                    None if include_saved => self
+                        .save
+                        .saved_portal_blocks(
+                            sx,
+                            sz,
+                            self.pack.assets.registry,
+                            world_biomes!(self),
+                            is_portal,
+                        )
+                        .to_vec(),
                     None => return Err(mod_api::PortalError::ChunksNotLoaded),
-                }
+                };
+                let (dx, dz) = ((x - sx) * 16, (z - sz) * 16);
+                out.extend(
+                    found
+                        .into_iter()
+                        .map(|p| BlockPos::new(p.x + dx, p.y, p.z + dz)),
+                );
             }
         }
         Ok(out)
@@ -1687,6 +1700,11 @@ impl Game<'_> {
     /// entity is saved and removed, and waits for its dimension to load.
     fn remove_portal_vehicle_tree(&mut self, root: u32) {
         let tree = self.passenger_tree(root);
+        // The tree leaves this level as `Entity.changeDimension` does, its
+        // riders with it.
+        for id in &tree {
+            self.note_leave(*id, mod_api::LeaveReason::ChangedDimension, None);
+        }
         self.mobs.retain(|m| !tree.contains(&m.id));
         self.persist.off_level.retain(|id, _| !tree.contains(id));
         self.boats.retain(|b| !tree.contains(&b.id));
@@ -1778,6 +1796,8 @@ impl Game<'_> {
             super::persist::write_attachments(&mut tag, id, &self.entity_attachments);
             let state = self.take_transferred_entity_state(id);
             // Remove only the resident body: no death, drops, or discard effects.
+            // It leaves the level as `Entity.changeDimension` does.
+            self.note_leave(id, mod_api::LeaveReason::ChangedDimension, None);
             match target {
                 Target::Stand(_) => self.armor_stands.retain(|e| e.id != id),
                 Target::Frame(_) => self.item_frames.retain(|e| e.id != id),
@@ -1853,9 +1873,10 @@ impl Game<'_> {
         };
         super::persist::write_attachments(&mut tag, id, &self.entity_attachments);
         let state = self.take_transferred_entity_state(id);
+        self.note_leave(id, mod_api::LeaveReason::ChangedDimension, None);
         match list {
             List::Item => {
-                self.remove_dropped(i);
+                self.remove_dropped_for(i, mod_api::LeaveReason::ChangedDimension);
                 self.detach_entity(id);
             }
             List::Tnt => {
