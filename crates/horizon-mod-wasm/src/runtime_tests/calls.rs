@@ -278,11 +278,12 @@ fn a_changed_export_is_never_called() {
 /// calls neither one the mod has in another form nor one it lacks.
 #[test]
 fn a_renamed_export_is_known_changed_or_missing_by_its_wire_name() {
-    let game = crate::calls::of_core(*mod_api::wire::LAYOUT).unwrap();
     let uses = ["BookScreen::add_text"].iter().collect();
     let table: Vec<_> = (mod_api::call_layouts().into_iter())
         .map(|(key, hash, export)| (key.to_owned(), hash, export))
         .collect();
+    let hashing = crate::calls::of_core(*mod_api::wire::LAYOUT).unwrap();
+    let (_, game) = hashing.revision_of(&table);
     for (owner, rust, wire) in [
         ("BlockPart", "neighbor_changed", "neighbor_changed_v1"),
         ("BlockPart", "neighbor_changed_v2", "neighbor_changed"),
