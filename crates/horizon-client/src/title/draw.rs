@@ -184,6 +184,7 @@ impl Title {
                 let lines = self.optimize_lines(atlas, w);
                 lines.len()
             }
+            Mode::GraphicsApi(prompt) => prompt.lines(atlas, w).1,
             Mode::LowDiskSpace { .. } => {
                 let lines = self.low_disk_lines(atlas, w);
                 lines.len()

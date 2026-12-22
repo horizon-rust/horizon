@@ -41,6 +41,12 @@ impl Prompt {
             lang::tr("horizon.graphics_api.ask_message", &[&self.previous])
         }
     }
+    /// The message's lines, and two more for the countdown below them.
+    pub(super) fn lines(&self, atlas: &HudAtlas, w: f32) -> (Vec<String>, usize) {
+        let lines = wrapped(atlas, &self.message(), (w - 50.0).min(300.0));
+        let count = lines.len() + 2;
+        (lines, count)
+    }
     fn seconds_left(&self) -> u64 {
         self.until
             .saturating_duration_since(Instant::now())
@@ -117,10 +123,9 @@ impl Title {
         (w, h): (f32, f32),
         prompt: &Prompt,
     ) {
-        let lines = wrapped(atlas, &prompt.message(), (w - 50.0).min(300.0));
-        // The countdown's line below the message.
-        self.message_lines.set(lines.len() + 2);
-        let top = confirm_top(h, lines.len() + 2);
+        let (lines, count) = prompt.lines(atlas, w);
+        self.message_lines.set(count);
+        let top = confirm_top(h, count);
         centered(atlas, batch, &prompt.heading(), top, u32::MAX);
         for (i, line) in lines.iter().enumerate() {
             centered(atlas, batch, line, top + 17.0 + i as f32 * 9.0, u32::MAX);
