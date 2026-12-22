@@ -66,6 +66,7 @@ mod crossing {
     use super::{BlockPos, Direction, ItemKey, PlacementSource};
 
     #[derive(horizon_mod_api_macros::Wire)]
+    // exhaustive: only the conversions below build and read it
     pub struct PlacementContext {
         pub pos: BlockPos,
         pub hit_pos: BlockPos,
