@@ -62,9 +62,11 @@ fn consumed_saved_ticks_free_their_storage() {
         delay: 0,
         priority: TickPriority::Normal,
     };
-    let mut extras = ChunkExtras::default();
-    extras.block_ticks = vec![tick; 8];
-    extras.fluid_ticks = vec![tick; 8];
+    let extras = ChunkExtras {
+        block_ticks: vec![tick; 8],
+        fluid_ticks: vec![tick; 8],
+        ..Default::default()
+    };
     let mut chunk = horizon_client::chunk::Chunk::empty(0, 0);
     chunk.saved = Some(Arc::new(extras));
     drop_saved_ticks(&mut chunk);
