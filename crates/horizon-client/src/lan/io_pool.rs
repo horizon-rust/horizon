@@ -216,7 +216,10 @@ impl Outbox {
             (_, None) => {
                 if end == Some(End::Disconnect) {
                     q.disconnecting = true;
-                    *DISCONNECTING.0.lock().unwrap_or_else(PoisonError::into_inner) += 1;
+                    *DISCONNECTING
+                        .0
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner) += 1;
                 }
                 q.bodies.reserve(bodies.len());
                 for body in bodies.drain(..) {
@@ -361,7 +364,10 @@ impl Outbox {
         q.bodies = Vec::new();
         q.end = None;
         if std::mem::take(&mut q.disconnecting) {
-            *DISCONNECTING.0.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+            *DISCONNECTING
+                .0
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner) -= 1;
             DISCONNECTING.1.notify_all();
         }
     }
