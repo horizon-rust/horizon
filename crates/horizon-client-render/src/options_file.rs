@@ -149,7 +149,11 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         b("fullscreen", false),
         b("exclusiveFullscreen", false),
         b("macFullscreenMenuVisibility", false),
-        def("gamma", O(Scaled(0, 1500, 100.0, 0.0, 15.0)), V::Double(0.5)),
+        def(
+            "gamma",
+            O(Scaled(0, 1500, 100.0, 0.0, 15.0)),
+            V::Double(0.5),
+        ),
         def("guiScale", O(LazyInt(0)), V::Int(0)),
         def("debugGuiScale", O(LazyInt(-1)), V::Int(0)),
         i("maxAnisotropyBit", 1, 3, 2),
