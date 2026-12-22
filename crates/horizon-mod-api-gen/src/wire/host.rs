@@ -454,6 +454,12 @@ pub(super) fn generate(
         }
     }
     code.push_str("_ => None } }\n");
+    let subscribing: Vec<&str> = super::SUBSCRIBED.iter().map(|(owner, _)| *owner).collect();
+    writeln!(
+        code,
+        "/// The exported traits that list what they subscribe to.\npub const SUBSCRIBING: &[&str] = &{subscribing:?};"
+    )
+    .unwrap();
     code.push_str("pub const EXPORT_NAMES: &[(u32, &str)] = &[\n");
     for m in surface
         .methods
