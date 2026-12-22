@@ -985,3 +985,15 @@ fn hubs_share_the_terrain_encoder_threads() {
     assert!((1..=4).contains(&encoders), "{encoders} encoders");
     drop(hubs);
 }
+
+/// The encoder is every region's: a column that panics must neither stay out for good nor use up
+/// the hub's room, and what it conceals must not leave unprotected meanwhile.
+#[test]
+fn a_column_whose_encoding_panicked_is_sent_once_it_works() {
+    let (mut hub, rx, mut world) = setup();
+    let resident = hub.terrain_resident.get_or_insert_default();
+    resident.panics = 40;
+    let sent = wait_for_chunks(&mut hub, &mut world, &rx.iter().collect::<Vec<_>>());
+    assert_eq!(section_state(initial(&sent[0]).unwrap(), CHEST), 1);
+    assert!(hub.terrain_resident.as_ref().unwrap().submitted > 40);
+}
