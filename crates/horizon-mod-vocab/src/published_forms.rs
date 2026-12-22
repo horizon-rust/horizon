@@ -92,10 +92,11 @@ pub fn registrar_block_container(
     block: &crate::BlockKey,
     sent: ModContainer,
 ) {
-    // Without one its faces are fixed, whatever the mod says in a later declaration.
-    let facing = sent.facing.clone().unwrap_or_default();
+    let facing = sent.facing.clone();
     registrar.block_container(block, sent.into());
-    registrar.block_container_facing(block, &facing);
+    if let Some(property) = facing {
+        registrar.block_container_facing(block, &property);
+    }
 }
 
 /// `Registrar::block_energy` as a wasm mod makes it.
@@ -104,10 +105,11 @@ pub fn registrar_block_energy(
     block: &crate::BlockKey,
     sent: ModEnergyBuffer,
 ) {
-    // Without one its faces are fixed, whatever the mod says in a later declaration.
-    let facing = sent.facing.clone().unwrap_or_default();
+    let facing = sent.facing.clone();
     registrar.block_energy(block, sent.into());
-    registrar.block_energy_facing(block, &facing);
+    if let Some(property) = facing {
+        registrar.block_energy_facing(block, &property);
+    }
 }
 
 /// `CapabilityProviders::block_container` as a wasm mod asks it.

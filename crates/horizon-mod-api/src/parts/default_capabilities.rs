@@ -42,6 +42,30 @@ impl PartRegistrar {
             .or_default()
             .push((self.mod_index, declaration));
     }
+
+    /// Names the property the faces of this mod's last declaration in `storages` turn with.
+    fn storage_facing<P>(
+        &mut self,
+        block: &crate::BlockKey,
+        property: &str,
+        storages: fn(&Parts) -> &HashMap<Box<str>, Vec<(usize, P)>>,
+        table: fn(&mut Parts) -> &mut HashMap<Box<str>, Vec<(usize, StorageFacing)>>,
+    ) {
+        let Some(id) = self.resolve_mod_block(block) else {
+            return;
+        };
+        let storage = storages(&self.parts)
+            .get(id.as_str())
+            .and_then(|made| made.iter().rposition(|(owner, _)| *owner == self.mod_index));
+        let facing = StorageFacing {
+            storage,
+            property: property.to_owned(),
+        };
+        table(&mut self.parts)
+            .entry(id.into())
+            .or_default()
+            .push((self.mod_index, facing));
+    }
 }
 
 impl DefaultCapabilitiesRegistrar for PartRegistrar {
@@ -74,14 +98,20 @@ impl DefaultCapabilitiesRegistrar for PartRegistrar {
         self.default_block(block, (), |parts| &mut parts.kept_block_containers);
     }
     fn block_container_facing(&mut self, block: &crate::BlockKey, property: &str) {
-        self.default_block(block, property.to_owned(), |parts| {
-            &mut parts.block_container_facings
-        });
+        self.storage_facing(
+            block,
+            property,
+            |parts| &parts.default_block_containers,
+            |parts| &mut parts.block_container_facings,
+        );
     }
     fn block_energy_facing(&mut self, block: &crate::BlockKey, property: &str) {
-        self.default_block(block, property.to_owned(), |parts| {
-            &mut parts.block_energy_facings
-        });
+        self.storage_facing(
+            block,
+            property,
+            |parts| &parts.default_block_energy,
+            |parts| &mut parts.block_energy_facings,
+        );
     }
     fn register_item_container(
         &mut self,
