@@ -211,7 +211,7 @@ fn searches_by_kind_and_words() {
     let order: Vec<(&str, u64)> = first.iter().map(|p| (p.id.as_str(), p.downloads)).collect();
     assert_eq!(order, [("zoom", 12_345), ("coords_hud", 80)]);
     // Newest orders by the day a project's first version came out, Updated by its latest.
-    let mut dated = counted.clone();
+    let mut dated = counted;
     let base = dated.projects[0].versions[0].clone();
     let version_on = |day: &str| index::Version {
         native_binaries: Vec::new(),
@@ -2615,7 +2615,7 @@ fn plan_install_resolves_transitively_skips_installed_handles_cycles_and_enforce
     let mut right = make_mod("right", "Right", &["core"]);
     right.versions[0].requires[0].version = "2.0.0".into();
     let app_conflict = make_mod("app", "App", &["left", "right"]);
-    let mut conflict_index = base.clone();
+    let mut conflict_index = base;
     conflict_index.projects = vec![app_conflict, left, right, core_multi];
     let err = {
         let app = conflict_index.project("app").unwrap();

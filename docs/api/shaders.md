@@ -178,8 +178,9 @@ so a parallax effect fades out where the geometry took over.
 An option's `override` has the type of its kind: `bool`, `f32`, `i32`, or `u32` for a choice (the index of the
 value). The pack holds only the manifest, the `.wgsl` files it names (each used, UTF-8, 256 KiB at most),
 `README.md`, `LICENSE` (`.md`, `.txt`) and `icon.png`, under plain paths, 8 MiB in all, and the `.bin` files its
-`[[resource]]` entries name, 64 MiB more. A `.hshader` is built the same way every time (files in path order,
-fixed dates), so a pack's SHA-256 depends only on its files.
+`[[resource]]` entries name, 64 MiB more. A folder may nest at most 16 subfolder levels (a `.hshader` has no such
+limit). A `.hshader` is built the same way every time (files in path order, fixed dates), so a pack's SHA-256
+depends only on its files.
 
 Native selections are saved as `horizon:<id>`; option values live in
 `shaderpacks/.horizon-options/<id>.txt`. Updates and file renames keep both. Existing filename
@@ -241,6 +242,9 @@ keeps drawing. What a pack works with:
   returned alpha, translucent terrain is cut on the texture's alpha too and takes the returned alpha as its opacity,
   and the check refuses a `discard` reachable from `material`. Under `"pack"` the returned alpha drives the alpha
   test and the stage may `discard`.
+- **`[material] translucent_coverage`**: `"engine"` or `"pack"`, `coverage` for translucent terrain only; when absent
+  it is `coverage`. `coverage = "engine"` with `translucent_coverage = "pack"` keeps solid terrain on the engine's
+  alpha test and depth pre-pass while the stage cuts holes in translucent terrain.
 - **`[entity] coverage`**: the same for the entity stage. Under `"engine"` (the default) an entity keeps Horizon's
   coverage: the texture's alpha times the layer's opacity is cut below 0.1 and blends, the returned alpha is ignored,
   and the check refuses a `discard` reachable from `entity`. Under `"pack"` the returned alpha is cut and blends, and
@@ -269,6 +273,7 @@ file = "tonemap.wgsl"
 [material]
 file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
+translucent_coverage = "engine"  # optional: engine or pack, for translucent terrain only; the default is coverage's value
 surface_material = true    # optional, default false: `set_surface` packs smoothness, reflectance, porosity, emission, data and the id into the surface target, and the stage gets `set_surface_material`
 surface_albedo = true      # optional, default false: terrain (and, under `[entity] surface`, entities) writes the albedo/light/ao target the post's `albedo_at` reads; terrain draws single-sampled
 translucent_surface = true # optional, default false: the frontmost translucent terrain (water, glass, ice) also writes a surface layer, which post and compute passes read through `translucent_surface_at`
@@ -340,6 +345,7 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_coverage`.
 - 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_surface = true` (off by default) adds a
   surface layer for the frontmost translucent terrain (water, stained glass, ice): the material's translucent
   fragments also store their `set_surface` values and depth, laid out as the solid terrain's are. Post and compute
