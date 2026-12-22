@@ -1118,3 +1118,44 @@ fn refresh_permissions_updates_shared_roster_for_remote_regions() {
         "shared roster must reflect deop immediately"
     );
 }
+
+/// Several of one player's messages can wait in the inbox: one put back for a busy guest keeps
+/// the ones behind it waiting, over ticks, until it has run.
+#[test]
+fn a_message_behind_a_busy_one_never_overtakes_it() {
+    let raws = |events: &[HostEvent]| -> Vec<u8> {
+        (events.iter())
+            .filter_map(|event| match event {
+                HostEvent::RawPayload(delivery) => match &delivery.incoming.body {
+                    crate::raw_payloads::Body::Payload(bytes) => Some(bytes.0[0]),
+                    crate::raw_payloads::Body::Work(_) => None,
+                },
+                _ => None,
+            })
+            .collect()
+    };
+    crate::raw_payloads::test_support::with_peer(|transport| {
+        let (mut hub, _out) = raw_hub(transport);
+        (1..=3).for_each(|n| publish_raw(&hub, vec![n]));
+        with_input_context(|ctx| {
+            drop(hub.poll(ctx));
+            let mut events = hub.drain_packets(ctx);
+            for _ in 0..3 {
+                assert_eq!(raws(&events), [1]);
+                for event in events {
+                    if let HostEvent::RawPayload(delivery) = event {
+                        hub.defer_raw_payload(delivery);
+                    }
+                }
+                assert_eq!(raws(&hub.drain_packets(ctx)), [0; 0], "2 waits");
+                events = hub.poll(ctx);
+            }
+            assert_eq!(raws(&events), [1]);
+            drop(events);
+            let conn = Some(hub.guests[0].conn);
+            hub.finish_raw_payload(conn);
+            assert_eq!(raws(&hub.drain_packets(ctx)), [2]);
+            assert_eq!(raws(&hub.drain_packets(ctx)), [3]);
+        });
+    });
+}

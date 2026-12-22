@@ -4,9 +4,8 @@ use super::{
     main_queue::{FailedMain, PreparedMain},
 };
 use mod_api::{
-    HandlerThread, IPayloadContext, PayloadAccepted, PayloadBytes, PayloadContextError,
-    PayloadDirection, PayloadId, PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus,
-    PlayerRef, Text,
+    IPayloadContext, PayloadAccepted, PayloadBytes, PayloadContextError, PayloadDirection,
+    PayloadId, PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus, PlayerRef, Text,
 };
 use std::sync::Arc;
 
@@ -79,7 +78,7 @@ fn execute(
         }
         return None;
     }
-    if matches!(incoming.body, Body::Work(_)) || incoming.receiver.thread == HandlerThread::Main {
+    if incoming.runs_on_main() {
         let epoch = incoming.epoch.clone();
         // The client's ordered main stream keeps later inputs behind this handler.
         // Only there can the connection's receiving turn leave the event and release
