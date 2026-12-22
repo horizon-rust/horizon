@@ -2268,7 +2268,8 @@ fn screen_instance_covers_overlay_over_a_screen() {
         assert!(take(&log).is_empty());
 
         game.sign_edit = None;
-        game.observe_screen();
+        // The headless fixture has no renderer, so observed_now is None; give the inventory observation explicitly, as setup does.
+        game.observe_change(observed("inventory", false));
         let closed = parse_instance_log(take(&log));
         assert_eq!(closed.len(), 2);
         assert_eq!(
@@ -2283,5 +2284,169 @@ fn screen_instance_covers_overlay_over_a_screen() {
         let c = closed[1].2;
         assert_ne!(c, a);
         assert_ne!(c, b);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_removed_despite_cancel_on_forced_close() {
+    let probe_log = Arc::new(Mutex::new(Vec::new()));
+    let answer = Arc::new(Mutex::new(None));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![
+        ModEntry::new(
+            "screens",
+            Box::new(Probe {
+                log: probe_log.clone(),
+                answer: answer.clone(),
+            }),
+        ),
+        ModEntry::new("instances", Box::new(InstanceProbe(log.clone()))),
+    ]
+    .into();
+    with_game_of(mods, |game| {
+        let saves = std::env::temp_dir().join("horizon-title-gate-test-no-saves");
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+        game.show_title(game.new_title(saves.clone()));
+        let shown = parse_instance_log(take(&log));
+        assert_eq!(shown.len(), 1);
+        assert_eq!((shown[0].0.as_str(), shown[0].1.as_str()), ("init", "title"));
+        let a = shown[0].2;
+        take(&probe_log);
+        take(&log);
+
+        game.hide_title();
+        assert!(game.title.is_none());
+        let hidden = parse_instance_log(take(&log));
+        assert_eq!(hidden.len(), 1);
+        assert_eq!(
+            (hidden[0].0.as_str(), hidden[0].1.as_str()),
+            ("removed", "title")
+        );
+        assert_eq!(hidden[0].2, a);
+        assert!(!take(&probe_log).iter().any(|line| line == "closing title"));
+
+        *answer.lock().unwrap() = None;
+        game.show_title(game.new_title(saves));
+        let reshown = parse_instance_log(take(&log));
+        assert_eq!(reshown.len(), 1);
+        assert_eq!(
+            (reshown[0].0.as_str(), reshown[0].1.as_str()),
+            ("init", "title")
+        );
+        assert_ne!(reshown[0].2, a);
+        take(&log);
+        game.hide_title();
+        take(&log);
+        take(&probe_log);
+
+        game.set_screen(Screen::Inventory);
+        game.observe_change(observed("inventory", false));
+        let opened = parse_instance_log(take(&log));
+        assert_eq!(opened.len(), 1);
+        assert_eq!(
+            (opened[0].0.as_str(), opened[0].1.as_str()),
+            ("init", "inventory")
+        );
+        let b = opened[0].2;
+        *answer.lock().unwrap() = Some(ScreenOpening::Cancel);
+        game.set_screen(Screen::Playing);
+        assert_eq!(game.screen, Screen::Inventory);
+        assert!(take(&log).is_empty());
+        *answer.lock().unwrap() = None;
+        game.set_screen(Screen::Playing);
+        let removed = parse_instance_log(take(&log));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(
+            (removed[0].0.as_str(), removed[0].1.as_str()),
+            ("removed", "inventory")
+        );
+        assert_eq!(removed[0].2, b);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_removed_when_screen_disappears_without_set_screen() {
+    let (log, mods) = instance_log();
+    with_game_of(mods, |game| {
+        game.title = None;
+        game.screen = Screen::HudEditor;
+        game.observe_change(observed("hud_editor", false));
+        let opened = parse_instance_log(take(&log));
+        assert_eq!(opened.len(), 1);
+        assert_eq!(
+            (opened[0].0.as_str(), opened[0].1.as_str()),
+            ("init", "hud_editor")
+        );
+        let a = opened[0].2;
+
+        // Direct assignment close paths: close_hud_editor, close_overlay, container shrink.
+        game.screen = Screen::Playing;
+        game.observe_change(None);
+        let removed = parse_instance_log(take(&log));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(
+            (removed[0].0.as_str(), removed[0].1.as_str()),
+            ("removed", "hud_editor")
+        );
+        assert_eq!(removed[0].2, a);
+        game.observe_change(None);
+        assert!(take(&log).is_empty());
+
+        game.screen = Screen::HudEditor;
+        game.observe_change(observed("hud_editor", false));
+        let reopened = parse_instance_log(take(&log));
+        assert_eq!(reopened.len(), 1);
+        assert_eq!(
+            (reopened[0].0.as_str(), reopened[0].1.as_str()),
+            ("init", "hud_editor")
+        );
+        assert_ne!(reopened[0].2, a);
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn screen_instance_initialized_for_overlay_mod_screen_replacement() {
+    let probe_log = Arc::new(Mutex::new(Vec::new()));
+    let answer = Arc::new(Mutex::new(None));
+    let log = Arc::new(Mutex::new(Vec::new()));
+    let mods = vec![
+        ModEntry::new(
+            "screens",
+            Box::new(Probe {
+                log: probe_log.clone(),
+                answer: answer.clone(),
+            }),
+        ),
+        ModEntry::new("instances", Box::new(InstanceProbe(log.clone()))),
+    ]
+    .into();
+    with_game_of(mods, |game| {
+        game.title = None;
+        *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
+        game.open_sign_editor((0, 64, 0), true);
+        assert!(game.sign_edit.is_none());
+        assert_eq!(game.screen, Screen::Mod);
+        let opened = parse_instance_log(take(&log));
+        assert_eq!(opened.len(), 1);
+        assert_eq!(
+            (opened[0].0.as_str(), opened[0].1.as_str()),
+            ("init", "mod")
+        );
+        let token = opened[0].2;
+
+        *answer.lock().unwrap() = None;
+        game.close_mod_screen();
+        assert_eq!(game.screen, Screen::Playing);
+        let removed = parse_instance_log(take(&log));
+        assert_eq!(removed.len(), 1);
+        assert_eq!(
+            (removed[0].0.as_str(), removed[0].1.as_str()),
+            ("removed", "mod")
+        );
+        assert_eq!(removed[0].2, token);
     });
 }

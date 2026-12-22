@@ -264,7 +264,7 @@ impl Game<'_> {
         let protected = [current.id, new.id]
             .iter()
             .any(|id| matches!(*id, "onboarding" | "ban_notice"));
-        match self.screen_change(current, new, true, closes) {
+        match self.screen_change(current, new, true, closes, false) {
             Some(Answered {
                 answer: ScreenOpening::Cancel,
                 ..
@@ -478,13 +478,15 @@ impl Game<'_> {
     /// fires `screen_opening` (`ScreenEvent.Opening`) from `current` to `new`
     /// (a screen of `playing` is vanilla's null) and returns a mod's answer;
     /// then, unless it cancelled, `closes` fires `screen_closing` for
-    /// `current`.
+    /// `current`. `forced` means the transition happens despite `Cancel`, so
+    /// removal still fires and closing does not.
     fn screen_change(
         &self,
         current: &ScreenView<'_>,
         new: &ScreenView<'_>,
         opens: bool,
         closes: bool,
+        forced: bool,
     ) -> Option<Answered<ScreenOpening>> {
         let mut outcome = None;
         if opens {
@@ -496,6 +498,8 @@ impl Game<'_> {
                 .is_none_or(|a| a.answer != ScreenOpening::Cancel)
         {
             self.native_screen_closing(current);
+            self.screen_instance_removed(current);
+        } else if closes && forced {
             self.screen_instance_removed(current);
         }
         outcome
@@ -605,6 +609,10 @@ impl Game<'_> {
                 self.native_replaced_screen = None;
                 self.apply_screen(Screen::Mod, Some(mod_id));
                 self.screen_state.observed = self.observed_now();
+                let observed = self
+                    .observed_now()
+                    .unwrap_or_else(|| self.observe_view(self.screen_change_view(Screen::Mod)));
+                self.run_screen_init_post(&observed.view());
                 return false;
             }
             ScreenDecision::Vanilla(target, mod_id) => {
@@ -839,6 +847,7 @@ impl Game<'_> {
             to.as_ref().unwrap_or(&none),
             true,
             from.is_some(),
+            to.is_none(),
         )
     }
 
@@ -885,10 +894,23 @@ impl Game<'_> {
                     to.as_ref().unwrap_or(&none),
                     opens,
                     from.is_some(),
+                    true,
                 );
             }
             if let Some(new) = &current {
                 self.run_screen_init_post(&new.view());
+            }
+            // Direct-to-Playing closes (close_hud_editor, a registered
+            // close_overlay, a container-shrink close) bypass set_screen and
+            // screen_change; remove their tracked instance here once nothing
+            // live is left.
+            if current.is_none()
+                && self.screen == Screen::Playing
+                && self.title.is_none()
+                && self.observed_prefix_screen_id().is_none()
+                && let Some(previous) = &self.screen_state.observed
+            {
+                self.screen_instance_removed(&previous.view());
             }
         } else if let (Some(old), Some(new)) = (&self.screen_state.observed, &current)
             && old.rect != new.rect
