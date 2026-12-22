@@ -274,6 +274,41 @@ fn a_changed_export_is_never_called() {
     })
 }
 
+/// Without the answer to what a part subscribes to, every callback of the part would be off with
+/// nothing said: the mod is refused, used or not.
+#[test]
+fn a_part_that_cannot_say_what_it_subscribes_to_refuses_the_mod() {
+    crate::test_stack::on_guest_stack(|| {
+        for (query, callback) in [
+            ("BlockPart::block_subscribed", "BlockPart::random_tick"),
+            (
+                "BlockEntityPart::block_entity_subscribed",
+                "BlockEntityPart::block_entity_tick",
+            ),
+            ("ItemPart::item_subscribed", "ItemPart::use_item"),
+            ("MenuPart::menu_subscribed", "MenuPart::menu_screen"),
+            ("FluidPart::fluid_subscribed", "FluidPart::fluid_rules"),
+        ] {
+            let (key, layout, export) = entry(query);
+            let changed = [(key, layout ^ 1, export)];
+            let lacking = [entry(callback)];
+            for table in [&changed, &lacking] {
+                let bytes = member(&[], table, "unreachable");
+                let refusal = load_using(&bytes, &["BookScreen::add_text"]).err().unwrap();
+                assert_eq!(
+                    refusal,
+                    Refusal::Call {
+                        call: query.into(),
+                        changed: true
+                    }
+                );
+            }
+            let bytes = member(&[], &[entry(query)], "unreachable");
+            assert!(load_using(&bytes, &["BookScreen::add_text"]).is_ok());
+        }
+    })
+}
+
 /// A mod of a published SDK hashes its calls without the codecs they reach; a mod of this build
 /// has them in. Each is compared with the game's calls in its own form.
 #[test]
