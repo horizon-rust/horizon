@@ -307,6 +307,12 @@ pub struct NetConfig {
     /// allowed-connection-ids (empty: no gate): when non-empty, status and login handshakes
     /// must carry a matching `_id` query in their host.
     pub allowed_connection_ids: Vec<String>,
+    /// status-contact-details (empty: omitted): sent in the status response JSON
+    /// under `contact`, so server listings can show how to reach the owners.
+    pub status_contact_details: String,
+    /// enable-legacy-status: answer pre-1.7 (`0xFE`) legacy status pings, on top
+    /// of `enable_status` (vanilla's default is on).
+    pub enable_legacy_status: bool,
     pub hide_online_players: bool,
     /// server-icon.png (64x64 PNG bytes).
     pub favicon: Option<Vec<u8>>,
@@ -394,6 +400,8 @@ impl NetConfig {
             rate_limit: 0,
             enable_status: true,
             allowed_connection_ids: Vec::new(),
+            status_contact_details: String::new(),
+            enable_legacy_status: true,
             hide_online_players: false,
             favicon: None,
             secure_chat: None,
@@ -892,8 +900,8 @@ impl Shared {
             hide_players: false,
         }
     }
-    /// `ServerStatus.CODEC`: the description, players with their sample, version, favicon and
-    /// enforcesSecureChat when true.
+    /// `ServerStatus.CODEC`: the description, players with their sample, version, favicon,
+    /// enforcesSecureChat when true and contact when configured.
     pub fn render_status(&self, parts: &StatusParts, protocol: i32) -> String {
         use crate::server::json::Json;
         let mut status = vec![("description".to_owned(), parts.description.clone())];
@@ -939,6 +947,12 @@ impl Shared {
         }
         if self.config.enforces_secure_chat() {
             status.push(("enforcesSecureChat".to_owned(), Json::Bool(true)));
+        }
+        if !self.config.status_contact_details.is_empty() {
+            status.push((
+                "contact".to_owned(),
+                Json::String(self.config.status_contact_details.clone()),
+            ));
         }
         Json::Object(status).compact()
     }
@@ -3063,6 +3077,105 @@ mod tests {
         }
         let reply = crate::net::ping_legacy(&format!("panel@{address}"), timeout).unwrap();
         assert_eq!(reply.motd, "Allowed");
+    }
+
+    /// status-contact-details: omitted from the status JSON while empty, and
+    /// JSON-escaped under `contact` when set.
+    #[test]
+    fn status_contact_details_omitted_when_empty_and_escaped_when_set() {
+        let plain = Lan::start_with(
+            Arc::new(data::SyncData::empty()),
+            NetConfig::loopback(0, "Plain".into(), 20),
+        )
+        .unwrap();
+        assert!(
+            !plain.shared.status_json().contains("\"contact\""),
+            "an empty contact stays out of the status JSON"
+        );
+
+        let config = NetConfig {
+            status_contact_details: "say \"hi\"\nthen bye".into(),
+            ..NetConfig::loopback(0, "Contacted".into(), 20)
+        };
+        let lan =
+            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let json = lan.shared.status_json();
+        assert!(
+            json.contains("\"contact\":\"say \\\"hi\\\"\\nthen bye\""),
+            "contact is escaped into the status JSON: {json}"
+        );
+    }
+
+    /// enable-legacy-status: off silences only the `0xFE` ping (modern status
+    /// still answers); enable-status off silences both.
+    #[test]
+    fn enable_legacy_status_gates_only_the_legacy_ping() {
+        use std::io::Write;
+
+        let timeout = Duration::from_secs(5);
+        let legacy_reads_empty = |address: &str| {
+            let mut socket = TcpStream::connect(address).unwrap();
+            socket.set_read_timeout(Some(timeout)).unwrap();
+            socket.write_all(&[0xFE, 1]).unwrap();
+            socket.shutdown(std::net::Shutdown::Write).unwrap();
+            let mut byte = [0];
+            socket.read(&mut byte).unwrap()
+        };
+        let modern_status = |address: &str, port: u16| -> Result<String, String> {
+            use horizon_protocol::packets::{Empty, handshake, status};
+
+            let mut c = horizon_protocol::connection::Connection::connect(
+                "127.0.0.1",
+                port,
+                timeout,
+            )
+            .map_err(|error| error.to_string())?;
+            c.reader
+                .set_read_timeout(Some(timeout))
+                .map_err(|error| error.to_string())?;
+            c.send(
+                &handshake::Serverbound::Intention(handshake::Intention {
+                    protocol: horizon_protocol::PROTOCOL_VERSION,
+                    host: address.into(),
+                    port,
+                    intent: handshake::STATUS,
+                })
+                .encode(),
+            )
+            .map_err(|error| error.to_string())?;
+            c.send(&status::Serverbound::StatusRequest(Empty).encode())
+                .map_err(|error| error.to_string())?;
+            let (id, payload) = c.recv().map_err(|error| error.to_string())?;
+            match status::Clientbound::decode(id, &payload) {
+                Ok(status::Clientbound::StatusResponse(response)) => Ok(response.json),
+                Ok(other) => Err(format!("unexpected status packet {other:?}")),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+
+        let config = NetConfig {
+            enable_legacy_status: false,
+            ..NetConfig::loopback(0, "Modern".into(), 20)
+        };
+        let lan =
+            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let address = format!("127.0.0.1:{}", lan.port);
+        assert_eq!(legacy_reads_empty(&address), 0, "the legacy ping gets no reply");
+        let json = modern_status(&address, lan.port).unwrap();
+        assert!(json.contains("Modern"), "modern status still answers: {json}");
+
+        let config = NetConfig {
+            enable_status: false,
+            ..NetConfig::loopback(0, "Quiet".into(), 20)
+        };
+        let lan =
+            Lan::start_with(Arc::new(data::SyncData::empty()), config).unwrap();
+        let address = format!("127.0.0.1:{}", lan.port);
+        assert_eq!(legacy_reads_empty(&address), 0, "the legacy ping gets no reply");
+        assert!(
+            modern_status(&address, lan.port).is_err(),
+            "modern status is silenced too"
+        );
     }
 
     /// allowed-connection-ids gates status and login: a handshake without a matching
