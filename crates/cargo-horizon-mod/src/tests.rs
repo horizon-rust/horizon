@@ -41,6 +41,44 @@ fn a_code_mods_pins_come_from_its_sdk_not_from_the_tool() {
 }
 
 #[test]
+fn an_sdk_with_unusable_pins_leaves_no_new_mod_and_an_old_one_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = "0123456789abcdef0123456789abcdef01234567";
+    let args = |name: &str| {
+        [
+            dir.path().join(name).display().to_string(),
+            "--template".into(),
+            "native".into(),
+            "--horizon".into(),
+            build.into(),
+        ]
+    };
+    new_from(&args("old"), &made_for).unwrap();
+    let old = dir.path().join("old");
+    let before = std::fs::read(old.join(MANIFEST)).unwrap();
+    // Pasted into the TOML, this one lets the mod use the network.
+    let injected = "26.3\"\nhttp = true #";
+    for (game, mixins) in [
+        (injected, MIXINS),
+        ("", MIXINS),
+        ("26.3", ""),
+        ("26.3", "main"),
+    ] {
+        let sdk = |_: Option<&str>| {
+            let mut index = made_for(Some(build))?;
+            index.build.game = game.into();
+            index.mixins.rev = mixins.into();
+            Ok(index)
+        };
+        assert!(new_from(&args("new"), &sdk).is_err(), "{game:?} {mixins:?}");
+        assert!(!dir.path().join("new").exists());
+        let refused = move_pins(&old, &sdk(None).unwrap());
+        assert!(refused.is_err(), "{game:?} {mixins:?}");
+        assert_eq!(std::fs::read(old.join(MANIFEST)).unwrap(), before);
+    }
+}
+
+#[test]
 fn an_sdk_of_another_api_line_is_refused_naming_the_tool_to_install() {
     let dir = tempfile::tempdir().unwrap();
     let build = "0123456789abcdef0123456789abcdef01234567";

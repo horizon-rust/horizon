@@ -532,13 +532,29 @@ fn sdk_index(horizon: Option<&str>) -> Result<Index, String> {
     sdk_fetch::release_index(horizon.unwrap_or(horizon_release_sign::NIGHTLY))
 }
 
-/// Refuses an SDK of another content API line, whose manifest this tool can't write or read.
-fn same_api(index: &Index) -> Result<(), String> {
+/// Refuses an SDK whose pins a manifest can't carry: one of another content API line, which this
+/// tool can't write or read, or one whose game version or mixins revision isn't one.
+fn usable(index: &Index) -> Result<(), String> {
+    let build = &index.build.commit;
+    let (game, mixins) = (&index.build.game, &index.mixins.rev);
+    let version = game.starts_with(|c: char| c.is_ascii_digit())
+        && game
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'));
+    if !version {
+        return Err(format!(
+            "the SDK of build {build} names no Minecraft version: {game:?}"
+        ));
+    }
+    if !horizon_mod_package::manifest::revision(mixins) {
+        return Err(format!(
+            "the SDK of build {build} names no mixins revision: {mixins:?}"
+        ));
+    }
     let (theirs, ours) = (&index.content_api, horizon_mod_package::manifest::API);
     if theirs == ours {
         return Ok(());
     }
-    let build = &index.build.commit;
     Err(format!(
         "the SDK of build {build} has mod API {theirs}, this cargo horizon-mod {ours}. Install that build's: \
          cargo install --locked --git https://github.com/horizon-rust/horizon --rev {build} cargo-horizon-mod"
@@ -555,7 +571,7 @@ fn update(dir: &Path, horizon: Option<&str>) -> Result<(), String> {
 /// Moves the mod's pins to the SDK `index` describes: a native mod's build, game version and mixins
 /// revision, which belong together.
 fn move_pins(dir: &Path, index: &Index) -> Result<(), String> {
-    same_api(index)?;
+    usable(index)?;
     let horizon = index.build.commit.as_str();
     let path = dir.join(MANIFEST);
     let text = std::fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
@@ -595,6 +611,8 @@ fn move_pins(dir: &Path, index: &Index) -> Result<(), String> {
         internals::set_string(doc["native"][key].as_value_mut().expect("native pin"), text);
     }
     let candidate = doc.to_string();
+    // Before anything is written, so a refusal leaves the working manifest as it was.
+    Manifest::parse(&candidate)?;
     internals::atomic_write_manifest(&path, candidate)?;
     // The old pin's SDK goes; the next command fetches this one.
     sdk_fetch::repin(dir, horizon)?;
@@ -610,15 +628,17 @@ fn new_code(
     index: &Index,
     fill: &dyn Fn(&str) -> String,
 ) -> Result<Vec<(String, String)>, String> {
-    same_api(index)?;
+    usable(index)?;
     let horizon = index.build.commit.as_str();
     let (manifest, metadata) = if native {
+        let mut pins = toml_edit::Table::new();
+        pins["game"] = toml_edit::value(&index.build.game);
+        pins["horizon"] = toml_edit::value(horizon);
+        pins["mixins"] = toml_edit::value(&index.mixins.rev);
         (
             format!(
-                "{}\n[native]\ngame = \"{}\"\nhorizon = \"{horizon}\"\nmixins = \"{}\"\n",
+                "{}\n[native]\n{pins}",
                 include_str!("../template/native/horizon-mod.toml"),
-                index.build.game,
-                index.mixins.rev,
             ),
             String::new(),
         )
