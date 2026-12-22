@@ -975,8 +975,14 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
             let manifest = format!(
                 "id = \"zoom\"\nname = \"Zoom\"\nversion = \"{version}\"\napi = \"0.2\"\n\
              capabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"1.99.1\"\n\
-             built_with = \"test\"\n",
-                crate::manifest::sha512_of(&module)
+             {}",
+                crate::manifest::sha512_of(&module),
+                // A package without its source says what built it.
+                if more.iter().any(|(name, _)| *name == "Cargo.toml") {
+                    ""
+                } else {
+                    "built_with = \"test\"\n"
+                }
             );
             let mut files: Vec<(&str, &[u8])> = vec![("mod.wasm", &module)];
             files.extend(more);
@@ -1102,7 +1108,7 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
             ],
         );
         let calls = inspect(&Kind::Mod, &unlisted).unwrap().wasm.unwrap();
-        assert_eq!(!calls.denied_calls.is_empty(), uses, "{source}");
+        assert_eq!(calls.incompatible().is_some(), uses, "{source}");
     }
     let clean_facts = inspect(&Kind::Mod, &clean).unwrap();
     assert_eq!(clean_facts.wasm, Some(Wasm::default()));
