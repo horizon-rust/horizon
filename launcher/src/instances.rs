@@ -1794,7 +1794,7 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
     let data = backend::data_dir();
     let _lock = lock_store(&data)?;
     let settings = backend::Settings::load_checked()?;
-    let mut installed = backend::installed_checked()?;
+    let installed = backend::installed_checked()?;
     let mut store = Store::load(&data)?;
     let all = list_checked_with_store(&backend::game_home(), &mut store)?;
     let selected = settings.selected.as_deref();
@@ -1806,14 +1806,17 @@ pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Res
         .filter(|(i, _)| keep(i))
         .map(|(i, on)| (i.id.clone(), on))
         .collect();
-    if !installed.iter().any(|t| t == tag) {
-        installed.push(tag.to_owned());
-    }
+    let (installed, certain) = backend::installed_with(installed, tag);
+    // Two of one day whose times aren't known: once they are, the new one can be the newest.
+    let may_lead = |next: &str| {
+        let day = nightly::date_of(tag);
+        next == tag || (!certain && day.is_some() && nightly::date_of(next) == day)
+    };
     let mut changed = false;
     for (id, on) in held {
         let channel = all.iter().find(|i| i.id == id).map(|i| i.channel);
         let next = nightly::latest_for(channel.unwrap_or_default(), &installed, selected);
-        if next.as_deref() == Some(tag) {
+        if next.is_some_and(|next| may_lead(&next)) {
             store.instances.entry(id).or_default().held.on = Some(on);
             changed = true;
         }

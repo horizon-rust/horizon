@@ -623,6 +623,7 @@ built_with = "test"
                 folder: folder.path(),
                 progress: &|_, _| {},
                 paths: HashMap::new(),
+                unanswered: Default::default(),
             });
             planner
                 .choose(

@@ -168,10 +168,11 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
     let sdk = sdk_cache::index(&sdk_base, &revision).map_err(|r| r.to_string())?;
     let verdicts = judge_all(&projects, &sdk, &sdk_base).map_err(|r| r.to_string())?;
     let shown = sdk.shown();
-    // Only a mod that doesn't fit needs another version. Without the registry, it is left out.
+    // Only a mod that doesn't fit needs another version. Without an answer from the registry,
+    // whether it has one isn't known: nothing is said yet.
     let fitting = match verdicts.iter().all(|(_, verdict)| verdict.usable()) {
         true => Vec::new(),
-        false => next_build::check(home, to).map_or_else(|_| Vec::new(), |mods| mods.fitting),
+        false => next_build::check(home, to)?.fitting,
     };
     let fitting: Vec<_> = fitting
         .into_iter()

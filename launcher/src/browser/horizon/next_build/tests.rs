@@ -86,3 +86,59 @@ fn an_older_version_is_never_taken_along_with_the_game() {
         assert_eq!(mods.unfit[0].id, "coords_hud");
     });
 }
+
+/// An outage leaves open whether a mod that doesn't load has a version that does: that is no
+/// "left out", and the registry's next answer decides.
+#[test]
+fn a_registry_outage_is_not_a_mod_without_a_version_that_fits() {
+    use horizon_release_sign::dist;
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    on_build(dir.path(), OLD, || {
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+    });
+    let check = |index: &index::Index, files: Files| {
+        check_from(&home, true, || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: files.clone(),
+                at: std::time::Instant::now(),
+            })
+        })
+    };
+    on_build(dir.path(), NEW, || {
+        let refused = check_from(&home, true, || Err("no connection".into())).unwrap_err();
+        assert!(refused.contains("no connection"), "{refused}");
+        assert_eq!(check(&index, Files::LOCAL).unwrap().fitting.len(), 1);
+        // The registry answers, but nothing answers for the version's file.
+        index.projects[0].versions[0].file.url = "https://127.0.0.1:1/coords_hud.hmod".into();
+        let list = dist::List {
+            epoch: 1,
+            seq: 1,
+            digest: String::new(),
+            issued_at: None,
+            body: dist::Body::Registry(dist::Registry {
+                index: dist::Pin {
+                    sha256: String::new(),
+                    size: 0,
+                },
+                bases: vec!["https://127.0.0.1:1/{file}".into()],
+            }),
+            bytes: Vec::new(),
+        };
+        let files = Files {
+            local: false,
+            list: Some(super::super::list::Verified::of(&list).unwrap()),
+        };
+        let refused = check(&index, files).unwrap_err();
+        assert!(refused.contains("No connection"), "{refused}");
+        // An answer without such a version decides: it is left out.
+        index.projects[0].versions.remove(0);
+        let mods = check(&index, Files::LOCAL).unwrap();
+        assert_eq!(mods.unfit[0].id, "coords_hud");
+        assert_eq!(mods.fitting, []);
+    });
+}

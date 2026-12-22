@@ -43,16 +43,20 @@ pub struct Waiting {
     pub state: State,
 }
 
-/// Holds the followers with mods on the builds they play, before build `tag` is installed.
-pub(crate) fn before_install(tag: &str) {
+/// Holds the followers with mods on the builds they play, before build `tag` is installed. When
+/// that can't be saved, the build must not be installed: they would move to it unasked.
+pub(crate) fn before_install(tag: &str) -> Result<(), String> {
     let has_mods = |i: &Instance| {
         let on = crate::browser::java::mods_list(&i.home);
         !next_build::files(&i.home).is_empty()
             && on.lines().any(|line| line.trim_end().ends_with("true"))
     };
-    if let Err(e) = instances::hold_followers(tag, has_mods) {
-        eprintln!("Horizon: could not hold instances before installing {tag}: {e}");
-    }
+    instances::hold_followers(tag, has_mods).map_err(|e| {
+        trf(
+            "The new build wasn't installed: which build your instances stay on couldn't be saved. {error}",
+            &[("error", &e)],
+        )
+    })
 }
 
 /// The build `instance` stays on and the newer installed one it is held back from.
@@ -72,7 +76,11 @@ fn settle_with(check: impl Fn(&Path, &str) -> Result<Mods, String>) -> Vec<Waiti
         .iter()
         .filter_map(|i| {
             let (on, to) = held_back(i)?;
-            let state = match judge(i, &on, &to, &check) {
+            let checked = judge(i, &on, &to, &check).and_then(|check| {
+                forget_fitting(i, &check.mods)?;
+                Ok(check)
+            });
+            let state = match checked {
                 Err(why) => State::Unknown(why),
                 Ok(check) if nothing_new(i, &check.mods) => {
                     return match let_go(&i.id, &on, &to, None) {
@@ -126,6 +134,17 @@ fn judge(
 
 fn left(m: &Unfit) -> String {
     format!("{} {}", m.id, m.version)
+}
+
+/// The player's yes to going on without a mod ends once the mod loads again: when a later build
+/// breaks it, that is asked.
+fn forget_fitting(i: &Instance, mods: &Mods) -> Result<(), String> {
+    let mut off: Vec<String> = mods.unfit.iter().map(left).collect();
+    off.extend(mods.fitting.iter().map(|m| format!("{} {}", m.id, m.from)));
+    if i.held.without.iter().all(|m| off.contains(m)) {
+        return Ok(());
+    }
+    instances::edit(&i.id, |meta| meta.held.without.retain(|m| off.contains(m))).map(|_| ())
 }
 
 /// Nothing to ask: every mod loads, or the player already went on without those that don't.

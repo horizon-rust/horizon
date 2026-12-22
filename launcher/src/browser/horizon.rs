@@ -1424,6 +1424,8 @@ struct Downloads<'a> {
     folder: &'a Path,
     progress: &'a dyn Fn(&str, f32),
     paths: HashMap<String, PathBuf>,
+    /// Why a file couldn't be had, when nobody answered for it ([`download::unanswered`]).
+    unanswered: std::cell::RefCell<Option<String>>,
 }
 
 impl Downloads<'_> {
@@ -1438,7 +1440,11 @@ impl Downloads<'_> {
             .keep();
         let line = format!("{} {}", p.name, v.version);
         let file = &version_of(index, p, v).files[0];
-        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f))
+        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f)).inspect_err(|why| {
+            if download::unanswered(why) {
+                self.unanswered.replace(Some(why.clone()));
+            }
+        })
     }
 }
 
@@ -2062,6 +2068,7 @@ fn update_from(
         folder: staging.path(),
         progress: &|_, _| {},
         paths: HashMap::new(),
+        unanswered: Default::default(),
     });
     let v = match planner.choose(p, None, false) {
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
@@ -2111,6 +2118,7 @@ fn install_planned<G>(
             folder: staging.path(),
             progress,
             paths: HashMap::new(),
+            unanswered: Default::default(),
         });
     }
     let v = if matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod) {

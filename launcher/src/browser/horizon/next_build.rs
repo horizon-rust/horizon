@@ -59,8 +59,8 @@ struct Found {
 }
 
 /// Checks the mods of `home` against installed build `tag`. Workers only: it reads the build's
-/// SDK files and the registry. Err when they can't be compared now, which says nothing about the
-/// mods. One mod that can't be compared is left to the build and the game to try.
+/// SDK files and the registry. Err when they can't be compared now, or the registry doesn't answer
+/// for one that doesn't load, which says nothing about the mods: a later check decides. One mod that can't be compared is left to the build and the game to try.
 pub(crate) fn check(home: &Path, tag: &str) -> Result<Mods, String> {
     let _game = crate::game_shader_api::for_build(home, tag);
     // Only a mod that has to be replaced needs the registry.
@@ -96,8 +96,12 @@ fn check_from(
         let why = match native {
             Some(bundle) => native_refusal(bundle)?,
             None => {
-                let index = index.get_or_insert_with(|| registry().ok()).as_ref();
-                let listed = index.zip(entry).and_then(|(l, e)| {
+                let index = index.get_or_insert_with(&registry);
+                // Only the registry knows which game such a mod was made for.
+                if let (Some(_), false, Err(why)) = (entry, manifest.internals.is_empty(), &index) {
+                    return Err(no_answer(why));
+                }
+                let listed = index.as_ref().ok().zip(entry).and_then(|(l, e)| {
                     let p = l.index.project(&e.project)?;
                     Some((p, p.versions.iter().find(|v| v.version == e.version)?))
                 });
@@ -124,19 +128,19 @@ fn check_from(
     if found.iter().all(|m| m.why.is_none()) {
         return Ok(mods);
     }
-    if index.as_ref().is_none_or(Option::is_none) {
-        index = Some(registry().ok());
-    }
-    let index = index.flatten();
     for m in &found {
         let Some(why) = &m.why else { continue };
         let entry = list.entries.iter().find(|e| {
             e.source == SourceId::Horizon && super::mod_id(e).unwrap_or(&e.project) == m.id
         });
-        let other = index
-            .as_ref()
-            .zip(entry)
-            .and_then(|(l, e)| fitting(l, home, &list, e));
+        // A modpack's own mods move with it, and one from elsewhere has no other version here.
+        let other = match entry.filter(|_| !auto::in_pack(home)) {
+            Some(entry) => {
+                let l = index.get_or_insert_with(&registry).as_ref();
+                fitting(l.map_err(|why| no_answer(why))?, home, &list, entry)?
+            }
+            None => None,
+        };
         match other {
             Some((to, drops)) => mods.fitting.push(Fitting {
                 id: m.id.clone(),
@@ -174,6 +178,13 @@ fn check_from(
         });
     }
     Ok(mods)
+}
+
+fn no_answer(why: &str) -> String {
+    trf(
+        "Horizon's mod registry didn't answer: {error}",
+        &[("error", why)],
+    )
 }
 
 /// Why the build of this operation leaves native mod `bundle` out.
@@ -218,41 +229,54 @@ fn wasm_refusal(
 }
 
 /// The version of `entry` an install for this operation's build would pick, when it is a newer
-/// one, and whether it drops content the installed one has. A modpack's own mods move with it.
+/// one, and whether it drops content the installed one has. Err when nobody answered for a file.
 fn fitting(
     l: &Loaded,
     home: &Path,
     list: &installed::Installed,
     entry: &installed::Entry,
-) -> Option<(String, bool)> {
-    if auto::in_pack(home) {
-        return None;
-    }
-    let p = l.index.project(&entry.project)?;
-    let staging = tempfile::tempdir().ok()?;
+) -> Result<Option<(String, bool)>, String> {
+    let Some(p) = l.index.project(&entry.project) else {
+        return Ok(None);
+    };
+    let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
     let mut planner = InstallPlanner::new(&l.index, home, list);
     planner.downloads = Some(Downloads {
         files: &l.files,
         folder: staging.path(),
         progress: &|_, _| {},
         paths: HashMap::new(),
+        unanswered: Default::default(),
     });
     // A file changed by hand is the player's: never replaced by another version.
-    planner.installed_satisfying(p, None)?;
-    let v = planner.choose(p, None, false).ok().flatten()?;
+    if planner.installed_satisfying(p, None).is_none() {
+        return Ok(None);
+    }
+    let chosen = planner.choose(p, None, false);
+    let downloads = planner.downloads.as_ref();
+    let v = match chosen {
+        Ok(Some(v)) => v,
+        Ok(None) => return Ok(None),
+        // No version fits, unless nobody answered.
+        Err(_) => {
+            let why = downloads.and_then(|d| d.unanswered.take());
+            return why.map_or(Ok(None), |why| Err(no_answer(&why)));
+        }
+    };
     // Going back can lose what the newer version added to worlds: the Mods page asks about that.
     if v.version == entry.version || super::older(&v.version, &entry.version) {
-        return None;
+        return Ok(None);
     }
-    let paths = &planner.downloads.as_ref()?.paths;
     let drops = match p.kind {
         // Not comparable: said as if it dropped some, so its worlds are offered a backup.
-        index::Kind::Mod => paths.get(&v.file.sha256).is_none_or(|new| {
-            auto::dropped(&home.join(&entry.file), new).map_or(true, |d| !d.is_empty())
-        }),
+        index::Kind::Mod => downloads
+            .and_then(|d| d.paths.get(&v.file.sha256))
+            .is_none_or(|new| {
+                auto::dropped(&home.join(&entry.file), new).map_or(true, |d| !d.is_empty())
+            }),
         _ => false,
     };
-    Some((v.version.clone(), drops))
+    Ok(Some((v.version.clone(), drops)))
 }
 
 /// Installs the version of mod `id` that build `tag` loads into `home`.

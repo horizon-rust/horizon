@@ -33,7 +33,7 @@ fn own_home(test: &str) -> Option<PathBuf> {
 }
 
 fn publish(tag: &str) {
-    before_install(tag);
+    before_install(tag).unwrap();
     let dir = backend::version_dir(tag);
     fs::create_dir_all(&dir).unwrap();
     fs::write(dir.join(backend::COMPLETE), "").unwrap();
@@ -166,4 +166,91 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
     // Choosing the newest build by hand ends the hold.
     instances::use_version_for("modded", NOV_24).unwrap();
     assert_eq!(plays("modded"), NOV_24);
+}
+
+/// The release list says `tag` came out on Nov 21 at `time`.
+fn came_out(tag: &str, time: &str) {
+    nightly::note_published(&[backend::Release {
+        tag: tag.into(),
+        name: String::new(),
+        body: String::new(),
+        date: "2026-11-21".into(),
+        time: time.into(),
+        asset: None,
+        prerelease: false,
+        nightly: Some("nightly".into()),
+        minecraft: None,
+    }]);
+}
+
+#[test]
+fn a_second_nightly_of_the_same_day_is_asked_about_too() {
+    let Some(root) = own_home("a_second_nightly_of_the_same_day_is_asked_about_too") else {
+        return;
+    };
+    // Later that day each, with a tag that sorts lower.
+    let (evening, night) = ("nightly-2026-11-21-2222222", "nightly-2026-11-21-1111111");
+    came_out(NOV_21, "08:00");
+    two_instances(&root);
+    came_out(evening, "18:00");
+    publish(evening);
+    assert_eq!(plays("plain"), evening);
+    assert_eq!(plays("modded"), NOV_21);
+    assert_eq!(settle_with(|_, _| Ok(Mods::default())), []);
+    assert_eq!(plays("modded"), evening);
+
+    // Its time is only known once it is installed.
+    publish(night);
+    assert_eq!(plays("plain"), evening);
+    came_out(night, "23:00");
+    assert_eq!(plays("plain"), night);
+    assert_eq!(plays("modded"), evening);
+}
+
+#[test]
+fn a_mod_that_fits_again_is_asked_about_when_it_breaks_later() {
+    let Some(root) = own_home("a_mod_that_fits_again_is_asked_about_when_it_breaks_later") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    let broken = || Ok(mods(vec![], vec![unfit("ores")]));
+    let Some(State::Ask(check)) = settle_with(|_, _| broken()).pop().map(|w| w.state) else {
+        panic!("not asked");
+    };
+    update_with("modded", &check, false, |_, _| Ok(())).unwrap();
+    publish(NOV_23);
+    assert_eq!(settle_with(|_, _| Ok(Mods::default())), []);
+    assert_eq!(plays("modded"), NOV_23);
+    publish(NOV_24);
+    let waiting = settle_with(|_, _| broken());
+    assert!(matches!(waiting[0].state, State::Ask(_)));
+    assert_eq!(plays("modded"), NOV_23);
+}
+
+#[test]
+fn a_build_is_not_installed_when_the_hold_cannot_be_saved() {
+    let Some(root) = own_home("a_build_is_not_installed_when_the_hold_cannot_be_saved") else {
+        return;
+    };
+    two_instances(&root);
+    let store = root.join("launcher/instances.json");
+    fs::write(&store, "damaged").unwrap();
+    let release = backend::Release {
+        tag: NOV_22.into(),
+        name: String::new(),
+        body: String::new(),
+        date: String::new(),
+        time: String::new(),
+        asset: None,
+        prerelease: false,
+        nightly: None,
+        minecraft: None,
+    };
+    let refused = backend::install(&release, |_| {}).unwrap_err();
+    assert!(refused.contains("wasn't installed"), "{refused}");
+    // Once it can be, the next try holds the instance.
+    fs::remove_file(&store).unwrap();
+    publish(NOV_22);
+    assert_eq!(plays("modded"), NOV_21);
 }
