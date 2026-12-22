@@ -477,3 +477,19 @@ from the layout table and content declaration, with one allocation.
 `open_player_view_extras(viewer, target, extras, title, replace)` is `open_player_view` for the inventory in a six-row chest with the target's cursor stack at slot 45 and their 2x2 crafting grid at slots 46 to 49 (`PlayerViewExtras::Cursor`, `Crafting` or `CursorAndCrafting`; slots left out show nothing and take no click). A click moves the stacks by the vanilla rules into the target's own cursor and grid, and their screen is refreshed when they have no other menu open. The grid's result shows at slot 50 and can be taken: the click crafts as the viewer, the ingredients leave the target's grid and the product goes to the viewer. A changed grid clears the target's result until the game makes it again.
 
 `PlayerViewExtras::Workstation` shows the cursor at 45 and the own slots of the workstation or furnace the target has open from slot 46 on (46 to 53, then 5 to 8; inputs first, then the result): an anvil, grindstone, smithing table, stonecutter, loom, cartography table, enchanting table, beacon, furnace, blast furnace or smoker. A click on them is the game's click on that menu with the viewer's inventory, cursor and levels (the viewer pays an anvil's levels, a shift click goes to the viewer's inventory), and the target's screen is updated. With no such menu open the slots show nothing and take no click.
+
+## Slots in the player's inventory
+
+A native mod can register a survival inventory slot with `Registrar::inventory_slot`, using an
+`InventorySlotDefinition` to set its position relative to the inventory origin and its optional
+empty-slot sprite. Implement `InventorySlot::place` to resolve an `ItemPlace::Mod` provider
+and key for each player, and `may_place` to check the stack being inserted. Provider writes must
+participate in the supplied transaction so a refused or redirected transfer can be rolled back.
+
+When provenance tracking is active, implement `provenance_place` with the concrete player slot
+or same-level block-entity slot holding that stack. A click is refused if the backing place is
+unavailable, unsupported, or does not match the mod place. Slots are sent only to clients that
+negotiate the extension; without a registration the inventory remains vanilla. Shift-click,
+creative inventory and controller support are follow-up work.
+
+A provider whose physical storage changes must change its key, unless `provenance_place` exposes the new physical place. With provenance tracking active, compound chest backing is currently refused.

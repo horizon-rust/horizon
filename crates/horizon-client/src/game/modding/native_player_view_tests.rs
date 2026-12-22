@@ -455,6 +455,18 @@ fn the_workstation_view_reaches_the_targets_furnace() {
         };
         assert_eq!(f.items[2], None);
         assert_eq!(f.items[0].as_ref().map(|s| s.count), Some(3));
+        // A drag packet by packet onto the input: the machine's menu is not kept between them.
+        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+            g.carried = Some(ItemStack::new("minecraft:iron_ore", 4));
+        });
+        game.lan_guest_packet(12, raw_click(window, -999, 0, 5));
+        game.lan_guest_packet(12, raw_click(window, 46, 1, 5));
+        game.lan_guest_packet(12, raw_click(window, -999, 2, 5));
+        assert_eq!(game.lan.as_ref().unwrap().hub.guests[0].carried, None);
+        let Some(BlockEntity::Furnace(f)) = game.world.block_entities.get(&pos) else {
+            panic!("no furnace");
+        };
+        assert_eq!(f.items[0].as_ref().map(|s| s.count), Some(7));
     });
 }
 

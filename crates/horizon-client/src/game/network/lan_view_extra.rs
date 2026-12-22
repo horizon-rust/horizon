@@ -227,9 +227,30 @@ impl Game<'_> {
             (0..=4 | 6, Some(s)) => vec![(s as i32, button)],
             _ => return false,
         };
+        // A station's and a crafting table's menus keep the drag between packets. A machine's and a trade's are
+        // made anew for each click, so their end plays the whole drag on one menu.
+        let replay = p.input == 5
+            && p.button & 3 == 2
+            && dragging
+            && self.lan_station_own_slots(target).is_none()
+            && self.lan_crafting_table_own_slots(target).is_none();
         let mut handled = true;
-        for (at, b) in clicks {
-            handled &= self.lan_view_engine_click(viewer, target, at, b, mode);
+        if replay {
+            let mut drag = vec![(OUTSIDE, button - 2)];
+            if let Some(menu) = self.lan.as_ref().and_then(|h| h.menus.get(&viewer)) {
+                drag.extend(
+                    menu.view_drag_slots
+                        .iter()
+                        .filter_map(|&s| station_slot_at(usize::try_from(s).ok()?))
+                        .map(|s| (s as i32, button - 1)),
+                );
+            }
+            drag.push((OUTSIDE, button));
+            handled = self.lan_view_engine_click(viewer, target, &drag, mode);
+        } else {
+            for click in clicks {
+                handled &= self.lan_view_engine_click(viewer, target, &[click], mode);
+            }
         }
         if p.input == 5
             && let Some(host) = self.lan.as_mut()
@@ -237,7 +258,9 @@ impl Game<'_> {
             let menu = host.menus.entry(viewer).or_default();
             menu.view_drag = p.button & 3 == 1;
             if let (1, Some(_)) = (p.button & 3, slot) {
-                menu.view_drag_slots.push(i32::from(p.slot));
+                if !menu.view_drag_slots.contains(&i32::from(p.slot)) {
+                    menu.view_drag_slots.push(i32::from(p.slot));
+                }
             } else if p.button & 3 != 1 {
                 menu.view_drag_slots.clear();
             }
@@ -248,18 +271,19 @@ impl Game<'_> {
         handled
     }
 
-    /// `menu.click(slot, button, mode)` on the menu `target` has open, with `viewer`'s inventory,
+    /// `menu.click(slot, button, mode)` for each of `clicks` on the menu `target` has open, with `viewer`'s inventory,
     /// cursor, levels and hooks: a workstation, a crafting table, a furnace or a brewing stand.
     fn lan_view_engine_click(
         &mut self,
         viewer: u32,
         target: u32,
-        slot: i32,
-        button: i32,
+        clicks: &[(i32, i32)],
         mode: horizon_client::menu::Input,
     ) -> bool {
-        let op = move |menu: &mut Menu, env: &Env| {
-            let _ = menu.click(env, slot, button, mode);
+        let op = |menu: &mut Menu, env: &Env| {
+            for &(slot, button) in clicks {
+                let _ = menu.click(env, slot, button, mode);
+            }
         };
         if self.lan_station_own_slots(target).is_some() {
             self.lan_station_op_as(target, viewer, None, Answer::Whole, op)
@@ -273,7 +297,7 @@ impl Game<'_> {
         {
             // The owner's own take of the result is refused while a payment slot holds a quarantined stack
             // (`lan_merchant_click`): the viewer's is too.
-            if slot == 2
+            if clicks.iter().any(|&(slot, _)| slot == 2)
                 && self
                     .lan
                     .as_ref()
