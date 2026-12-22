@@ -54,6 +54,31 @@ impl Coverage {
     }
 }
 
+/// `[entity] hand`: where the first-person hand and what it holds are drawn.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hand {
+    /// Over the finished frame, after the post stages, with its own depth: post effects,
+    /// `[tonemap]` and `scene_depth` do not see it.
+    #[default]
+    Overlay,
+    /// Into the world picture before the post stages, with its own projection and dedicated
+    /// depth (leaving `scene_depth` intact): post effects and `[tonemap]` run over it, and
+    /// `hand_mask` marks its pixels so temporal passes can leave it out of history.
+    /// Engine TAA and frame generation fall back to the overlay.
+    Scene,
+}
+
+impl Hand {
+    /// The `hand` key of `[entity]` in the manifest.
+    fn parse(stage: Option<&Stage>) -> Result<Self, String> {
+        match stage.and_then(|s| s.hand.as_deref()) {
+            None | Some("overlay") => Ok(Hand::Overlay),
+            Some("scene") => Ok(Hand::Scene),
+            Some(h) => Err(format!("entity.hand {h:?}: overlay or scene")),
+        }
+    }
+}
+
 /// `[frame] fog`: who fogs what the pack's stages draw.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Fog {
@@ -198,9 +223,9 @@ impl Primaries {
 /// copy), which takes about 32. Nothing bounds what they cost: `budget.gpu_ms` is metadata a
 /// pack declares, only its range is checked; the post target memory bounds their outputs.
 pub const MAX_POST_PASSES: usize = 40;
-/// Options a pack may declare: a ray-traced pack with pages for water, clouds, sky, lights and
-/// materials declares about 80.
-pub const MAX_OPTIONS: usize = 128;
+/// Options a pack may declare: a port of a full Iris ray-traced pack (camera and lens presets,
+/// colour grading, cloud styles) offers about 810; the pages still bound what one screen lists.
+pub const MAX_OPTIONS: usize = 1024;
 /// Settings pages a pack may declare, and the items one page may hold.
 pub const MAX_PAGES: usize = 32;
 pub const MAX_PAGE_ITEMS: usize = 64;
@@ -264,6 +289,9 @@ pub struct Manifest {
     pub material_coverage: Coverage,
     /// `[entity] coverage`.
     pub entity_coverage: Coverage,
+    /// 0.2, `[entity] hand`: where the first-person hand and what it holds are drawn (`overlay`
+    /// by default; `scene` draws into the world picture before post stages and binds `hand_mask`).
+    pub entity_hand: Hand,
     /// 0.2, `[entity] surface`: the entity stage gets `set_surface` and writes the post stage's
     /// `scene_surface` where an entity shows, as the material stage does for solid terrain.
     pub entity_surface: bool,
@@ -277,6 +305,10 @@ pub struct Manifest {
     /// 0.2, `[material] surface_albedo`: solid terrain, and under `[entity] surface` the entity
     /// stage, writes the albedo target the post and compute passes read through `albedo_at`.
     pub surface_albedo: bool,
+    /// 0.2, `[material] translucent_surface`: the material stage's translucent terrain also
+    /// writes a surface target, which the post and compute passes read through
+    /// `translucent_surface_at` where it is the frontmost thing.
+    pub translucent_surface: bool,
     /// `[frame] fog`.
     pub fog: Fog,
     /// `[frame] jitter`.
@@ -318,6 +350,9 @@ pub struct Manifest {
     pub motion: Option<Motion>,
     /// Whether post passes may read the color and depth before translucent terrain.
     pub post_opaque: bool,
+    /// 0.2: `blocks = true`: the post, compute and `[[before_world]]` stages whose files name
+    /// them get the blocks around the camera (`block_at`, `stages::BLOCK_NAMES`).
+    pub blocks: bool,
     /// 0.2: kept resources and compute passes.
     pub kept: crate::kept::Kept,
 }
@@ -666,6 +701,10 @@ pub struct Stage {
     /// `Manifest::material_coverage` and `Manifest::entity_coverage`.
     #[serde(default)]
     pub coverage: Option<String>,
+    /// 0.2, the entity stage only: `"overlay"` (when absent) or `"scene"`,
+    /// `Manifest::entity_hand`.
+    #[serde(default)]
+    pub hand: Option<String>,
     /// 0.2, the entity stage only: whether it gets `set_surface` and writes the post stage's
     /// `scene_surface` where an entity shows (false when absent), `Manifest::entity_surface`.
     #[serde(default)]
@@ -684,6 +723,11 @@ pub struct Stage {
     /// `albedo_at` (false when absent), `Manifest::surface_albedo`.
     #[serde(default)]
     pub surface_albedo: Option<bool>,
+    /// 0.2, the material stage only: whether its translucent terrain (water, glass, ice) also
+    /// writes a surface target, which post and compute passes read through
+    /// `translucent_surface_at` (false when absent), `Manifest::translucent_surface`.
+    #[serde(default)]
+    pub translucent_surface: Option<bool>,
     /// The sky stage only: whether Minecraft's clouds still draw (true when absent); false for
     /// a pack whose sky draws its own, an option id while it is not 0, or `{ option, values }`
     /// when the option's value is in `values`.
@@ -881,6 +925,8 @@ struct Raw {
     motion: Option<Motion>,
     #[serde(default)]
     post_opaque: bool,
+    #[serde(default)]
+    blocks: bool,
     kept: Option<crate::kept::RawKept>,
     #[serde(default)]
     resource: Vec<crate::kept::RawResource>,
@@ -930,6 +976,8 @@ pub(crate) fn taken(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    translucent_surface: bool,
+    hand_mask: bool,
 ) -> bool {
     // The post prelude's functions `[ray_tracing]` brings.
     let traced = [
@@ -973,6 +1021,9 @@ pub(crate) fn taken(
                 "scene_albedo",
             ]
             .contains(&name))
+        || (translucent_surface
+            && ["translucent_surface_at", "scene_translucent_surface"].contains(&name))
+        || (hand_mask && name == "hand_mask")
         || naga::keywords::wgsl::RESERVED.contains(&name)
 }
 
@@ -999,6 +1050,8 @@ fn check_post_targets(
     motion: bool,
     surface_material: bool,
     surface_albedo: bool,
+    translucent_surface: bool,
+    hand_mask: bool,
     kept: &[crate::kept::Resource],
 ) -> Result<(), String> {
     let kept_targets = crate::kept::kept_targets(post, kept)?;
@@ -1026,7 +1079,23 @@ fn check_post_targets(
         if kept.iter().any(|r| r.name == *name) {
             continue;
         }
-        if !target_name(name) || taken(name, ray_tracing, motion, surface_material, surface_albedo)
+        let helper = |r: &&crate::kept::Resource| r.is_float_atomic() && r.names().contains(name);
+        if let Some(r) = kept.iter().find(helper) {
+            return Err(format!(
+                "{}: output {name:?} is a function of the atomic<f32> buffer {:?}",
+                p.file, r.name
+            ));
+        }
+        if !target_name(name)
+            || taken(
+                name,
+                ray_tracing,
+                motion,
+                surface_material,
+                surface_albedo,
+                translucent_surface,
+                hand_mask,
+            )
         {
             return Err(format!(
                 "{}: output {name:?} is not a free WGSL name ([a-z][a-z0-9_]*, at most 32)",
@@ -1117,6 +1186,8 @@ impl Manifest {
         };
         let material_coverage = Coverage::parse(raw.material.as_ref(), "material").map_err(err)?;
         let entity_coverage = Coverage::parse(raw.entity.as_ref(), "entity").map_err(err)?;
+        let entity_hand = Hand::parse(raw.entity.as_ref()).map_err(err)?;
+        let hand_mask = entity_hand == Hand::Scene;
         let fog = match raw.frame.as_ref().and_then(|f| f.fog.as_deref()) {
             None | Some("engine") => Fog::Engine,
             Some("pack") => Fog::Pack,
@@ -1195,6 +1266,19 @@ impl Manifest {
             .chain(&raw.post)
             .chain(&raw.tonemap)
             .chain(&raw.before_world)
+            .any(|s| s.hand.is_some())
+        {
+            return Err(err("`hand` is a key of [entity] only".into()));
+        }
+        if raw
+            .sky
+            .iter()
+            .chain(&raw.material)
+            .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.post)
+            .chain(&raw.tonemap)
+            .chain(&raw.before_world)
             .any(|s| s.surface.is_some())
         {
             return Err(err("`surface` is a key of [entity] only".into()));
@@ -1223,14 +1307,22 @@ impl Manifest {
             .chain(&raw.tonemap)
             .chain(&raw.entity)
             .chain(&raw.before_world)
-            .any(|s| s.surface_material.is_some() || s.surface_albedo.is_some())
+            .any(|s| {
+                s.surface_material.is_some()
+                    || s.surface_albedo.is_some()
+                    || s.translucent_surface.is_some()
+            })
         {
             return Err(err(
-                "`surface_material` and `surface_albedo` are keys of [material] only".into(),
+                "`surface_material`, `surface_albedo` and `translucent_surface` are keys of \
+                 [material] only"
+                    .into(),
             ));
         }
         let surface_material = raw.material.as_ref().and_then(|s| s.surface_material) == Some(true);
         let surface_albedo = raw.material.as_ref().and_then(|s| s.surface_albedo) == Some(true);
+        let translucent_surface =
+            raw.material.as_ref().and_then(|s| s.translucent_surface) == Some(true);
         if raw
             .material
             .iter()
@@ -1305,6 +1397,8 @@ impl Manifest {
             moving,
             surface_material,
             surface_albedo,
+            translucent_surface,
+            hand_mask,
             resets,
         )
         .map_err(err)?;
@@ -1319,6 +1413,8 @@ impl Manifest {
             moving,
             surface_material,
             surface_albedo,
+            translucent_surface,
+            hand_mask,
             &kept.resources,
         )
         .map_err(err)?;
@@ -1336,6 +1432,11 @@ impl Manifest {
         if raw.motion.is_some() && raw.post.is_empty() {
             return Err(err(
                 "[motion] needs a [[post]] pass: the motion guide is the post stage's".into(),
+            ));
+        }
+        if raw.blocks && raw.post.is_empty() && kept.before_world.is_empty() {
+            return Err(err(
+                "blocks needs a [[post]] or [[before_world]] pass: `block_at` is theirs".into(),
             ));
         }
         let passes = raw.post.iter().filter(|p| !p.compute).count();
@@ -1476,13 +1577,16 @@ impl Manifest {
             }
         }
         let solid_ids = raw.shadow.iter().any(|s| !s.solid_materials.is_empty());
-        if !raw.materials.is_empty() && raw.material.is_none() && !solid_ids && traced.is_none() {
-            return Err(err(
-                "materials are read by the material stage, `trace` and \
-                 shadow.solid_materials: give it a [material] or a [ray_tracing], or use \
-                 them there"
-                    .into(),
-            ));
+        if !raw.materials.is_empty()
+            && raw.material.is_none()
+            && !solid_ids
+            && traced.is_none()
+            && !raw.blocks
+        {
+            return Err(err("materials are read by the material stage, `trace`, \
+                 shadow.solid_materials and `block_at`: give it a [material], a [ray_tracing] \
+                 or blocks = true, or use them there"
+                .into()));
         }
         if raw.materials.len() > MAX_MATERIALS {
             return Err(err(format!(
@@ -1540,6 +1644,8 @@ impl Manifest {
                 raw.motion.is_some(),
                 surface_material,
                 surface_albedo,
+                translucent_surface,
+                hand_mask,
             );
             if !pack_identifier(&t.id)
                 || reserved
@@ -1934,10 +2040,12 @@ impl Manifest {
             primaries,
             material_coverage,
             entity_coverage,
+            entity_hand,
             entity_surface,
             entity_maps,
             surface_material,
             surface_albedo,
+            translucent_surface,
             fog,
             jitter,
             options,
@@ -1956,6 +2064,7 @@ impl Manifest {
             ray_tracing: raw.ray_tracing,
             motion: raw.motion,
             post_opaque: raw.post_opaque,
+            blocks: raw.blocks,
             kept,
         })
     }

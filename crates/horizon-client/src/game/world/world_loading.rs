@@ -431,9 +431,7 @@ impl WorldRequest {
         let mut world = Game::world_for_mods(res.facts().air, level.seed);
         world.attachments = save.load_attachments();
         world.shape = shape;
-        world.set_alias(horizon_core::chunk_alias::LevelAlias::new(
-            super::chunk_alias::level_chunk_alias_for(dim.id(), level.seed),
-        ));
+        world.set_alias(streaming.alias().clone());
         world.generator_type = Some(generator_type);
         world.fast_lava = horizon_world::dimension_type::DimensionFacts::of_level(
             horizon_core::LevelKey::parse(dim.id()).unwrap_or(horizon_core::LevelKey::OVERWORLD),
@@ -1682,6 +1680,11 @@ pub(super) fn make_streaming(
             generator_type,
         )
     };
+    // The level's alias, asked once here: the forced chunks below are kept by stored chunk, and
+    // the level's world takes the same alias from its streaming.
+    streaming.set_alias(horizon_core::chunk_alias::LevelAlias::new(
+        super::chunk_alias::level_chunk_alias_for(dim.id(), seed),
+    ));
     let slot_of = |id: &str| mod_api::TicketController::from_id(id).map(|c| c.slot());
     streaming.load_forced(
         save.load_forced_chunks(),
@@ -1700,6 +1703,11 @@ pub(super) fn make_streaming(
     streaming.cutout_leaves = settings.cutout_leaves;
     streaming.better_grass_mode = settings.better_grass_mode();
     streaming.opaque_ice = settings.horizon.opaque_ice;
+    horizon_client_render::mesher::set_greedy_meshing(
+        settings
+            .horizon
+            .greedy_meshing_effective(settings.smooth_lighting, settings.biome_blend),
+    );
     streaming.leaf_culling = settings
         .horizon
         .leaf_culling_effective(pack.packs_override_leaves);
