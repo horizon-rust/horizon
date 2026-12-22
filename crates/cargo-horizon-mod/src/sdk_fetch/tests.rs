@@ -13,6 +13,16 @@ fn release(nightly: Option<&str>) -> (tempfile::TempDir, PublicKey) {
 
 /// The release folder `sdk-<build>` in `base`, signed with a fresh key: the key.
 fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
+    release_with(base, build, nightly, |_| {})
+}
+
+/// [`release_in`] with its `sdk.json` changed by `edit` before it is signed.
+fn release_with(
+    base: &Path,
+    build: &str,
+    nightly: Option<&str>,
+    edit: impl FnOnce(&mut Index),
+) -> PublicKey {
     let folder = base.join(format!("sdk-{build}"));
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(SURFACE), r#"{"schema":2,"hash":"ab"}"#).unwrap();
@@ -35,7 +45,8 @@ fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
         date: "2026-11-13".into(),
         nightly: nightly.map(str::to_owned),
     };
-    let index = Index::of_folder(&folder, build_info, "1.99.1".into()).unwrap();
+    let mut index = Index::of_folder(&folder, build_info, "1.99.1".into()).unwrap();
+    edit(&mut index);
     fs::write(folder.join(sdk::INDEX), index.to_json()).unwrap();
     let digest = |name: &str| format!("{:x}", Sha256::digest(fs::read(folder.join(name)).unwrap()));
     let sums = horizon_release_sign::sums_file(
@@ -53,6 +64,18 @@ fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
     )
     .unwrap();
     pair.public_key().as_ref().try_into().unwrap()
+}
+
+/// The verified index of a signed SDK for `build`, made for another game version and with another
+/// mixins revision than this source's.
+pub(crate) fn index_of_another_game(build: &str, game: &str, mixins: &str) -> Index {
+    let base = tempfile::tempdir().unwrap();
+    let key = release_with(base.path(), build, None, |index| {
+        index.build.game = game.into();
+        index.mixins.rev = mixins.into();
+    });
+    let base = Base::Folder(base.path().to_owned());
+    release_index_from(&base, &trusting(key), build).unwrap()
 }
 
 /// SDKs checked by their signatures, against `key` alone.

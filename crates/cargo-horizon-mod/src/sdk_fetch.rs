@@ -414,6 +414,27 @@ pub(crate) fn repin(project: &Path, build: &str) -> Result<(), String> {
     }
 }
 
+/// The verified index of the SDK of the build `text` names ([`resolve`]): what a new mod's pins
+/// come from. Only `sdk.json` is read, and nothing is kept.
+pub(crate) fn release_index(text: &str) -> Result<Index, String> {
+    let base = Base::from_env();
+    let trust = Trust::read(&base, !horizon_mod_package::manifest::revision(text))?;
+    release_index_from(&base, &trust, text)
+}
+
+fn release_index_from(base: &Base, trust: &Trust, text: &str) -> Result<Index, String> {
+    let build = resolve(base, trust, text)?;
+    let trust = trust.refreshed_if_missing(base, &build)?;
+    Ok(verified_index(base, &trust, &build)?.1)
+}
+
+/// The index a fetch verified and left in `sdk`'s folder.
+pub(crate) fn index_of(sdk: &PinnedSdk) -> Result<Index, String> {
+    let path = sdk.dir.join(sdk::INDEX);
+    let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+    Index::read(&bytes, &sdk.build).map_err(|e| format!("{}: {e}", path.display()))
+}
+
 /// The build id `text` names: a full sha as written; `nightly` or `nightly-<date>` through the newest
 /// such Nightly the releases list offers (a `HORIZON_SDK_BASE` override: through that Nightly's
 /// `sdk.json`); a short sha through the releases listed.
@@ -1174,21 +1195,15 @@ fn fresh(
     fetched
 }
 
-/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
-/// surface bytes (read no larger than the size that index lists). `missing` when every host
-/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
-/// `SHA256SUMS` to fetch it by name.
-fn fetch_into(
-    base: &Base,
-    trust: &Trust,
-    build: &str,
-    dir: &Path,
-    api: bool,
-) -> Result<(Index, Vec<u8>), Unread> {
+/// An SDK's `sdk.json`, its parsed index, and for an SDK the releases list doesn't pin, the
+/// `SHA256SUMS` and signature that vouch for it.
+type VerifiedIndex = (Vec<u8>, Index, Option<(Vec<u8>, Vec<u8>)>);
+
+/// `build`'s verified `sdk.json`, from the first host with a copy that checks.
+fn verified_index(base: &Base, trust: &Trust, build: &str) -> Result<VerifiedIndex, Unread> {
     let tag = format!("sdk-{build}");
-    let hosts = base.hosts(trust);
     let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
-    let (bytes, index, proof) = first_of_release(&hosts, |host| {
+    first_of_release(&base.hosts(trust), |host| {
         let (bytes, proof) = match listed {
             Some(entry) => {
                 let pin = entry.file(sdk::INDEX).ok_or_else(|| {
@@ -1203,7 +1218,24 @@ fn fetch_into(
         };
         let index = Index::read(&bytes, build).map_err(|e| format!("{tag}: {e}"))?;
         Ok((bytes, index, proof))
-    })?;
+    })
+}
+
+/// `build`'s SDK verified into the empty folder `dir`, stamped last: its index and the verified
+/// surface bytes (read no larger than the size that index lists). `missing` when every host
+/// answered it has no such release: no `sdk.json` where the releases list pins one, else no
+/// `SHA256SUMS` to fetch it by name.
+fn fetch_into(
+    base: &Base,
+    trust: &Trust,
+    build: &str,
+    dir: &Path,
+    api: bool,
+) -> Result<(Index, Vec<u8>), Unread> {
+    let tag = format!("sdk-{build}");
+    let hosts = base.hosts(trust);
+    let listed = trust.list.as_ref().and_then(|list| list.tag(&tag));
+    let (bytes, index, proof) = verified_index(base, trust, build)?;
     agrees(listed, &index, SURFACE)?;
     let surface = first(&hosts, |host| {
         let size = index

@@ -1,5 +1,70 @@
 use super::*;
 
+/// The mixins revision of [`made_for`]'s SDKs.
+const MIXINS: &str = "fedcba9876543210fedcba9876543210fedcba98";
+
+/// The SDK of the build `horizon`, for a game version this source is not.
+fn made_for(horizon: Option<&str>) -> Result<Index, String> {
+    let build = horizon.expect("a build");
+    Ok(sdk_fetch::tests::index_of_another_game(
+        build, "1.21.5", MIXINS,
+    ))
+}
+
+#[test]
+fn a_code_mods_pins_come_from_its_sdk_not_from_the_tool() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("greeter");
+    let build = "0123456789abcdef0123456789abcdef01234567";
+    let args = [
+        path.display().to_string(),
+        "--template".into(),
+        "native".into(),
+        "--horizon".into(),
+        build.into(),
+    ];
+    new_from(&args, &made_for).unwrap();
+    let native = || {
+        let text = std::fs::read_to_string(path.join(MANIFEST)).unwrap();
+        let native = Manifest::parse(&text).unwrap().native.unwrap();
+        (native.game, native.horizon, native.mixins)
+    };
+    let pins = |game: &str, build: &str, mixins: &str| (game.into(), build.into(), mixins.into());
+    assert_eq!(native(), pins("1.21.5", build, MIXINS));
+
+    // `update` moves the three together.
+    let newer = "89abcdef0123456789abcdef0123456789abcdef";
+    let mixins = "76543210fedcba9876543210fedcba9876543210";
+    let index = sdk_fetch::tests::index_of_another_game(newer, "1.21.6", mixins);
+    move_pins(&path, &index).unwrap();
+    assert_eq!(native(), pins("1.21.6", newer, mixins));
+}
+
+#[test]
+fn an_sdk_of_another_api_line_is_refused_naming_the_tool_to_install() {
+    let dir = tempfile::tempdir().unwrap();
+    let build = "0123456789abcdef0123456789abcdef01234567";
+    for template in ["native", "wasm"] {
+        let path = dir.path().join(template);
+        let args = [
+            path.display().to_string(),
+            "--template".into(),
+            template.into(),
+            "--horizon".into(),
+            build.into(),
+        ];
+        let error = new_from(&args, &|horizon| {
+            let mut index = made_for(horizon)?;
+            index.content_api = "9.7".into();
+            Ok(index)
+        })
+        .unwrap_err();
+        assert!(error.contains("9.7"), "{error}");
+        assert!(error.contains(&format!("--rev {build}")), "{error}");
+        assert!(!path.exists());
+    }
+}
+
 #[test]
 fn native_package_check_keeps_the_json_output_contract() {
     use serde_json::{Value, json};
@@ -144,7 +209,7 @@ fn a_quoted_name_reaches_the_manifest_unchanged_in_every_template() {
         if template != "content" {
             args.extend(["--horizon".into(), commit.into()]);
         }
-        new(&args).unwrap();
+        new_from(&args, &made_for).unwrap();
         let manifest =
             Manifest::parse(&std::fs::read_to_string(path.join(MANIFEST)).unwrap()).unwrap();
         assert_eq!(manifest.name, name, "{template}");
@@ -330,14 +395,14 @@ fn native_build_and_check_share_the_content_executable_boundary() {
         .join(format!("native-content-contract-{}", std::process::id()));
     let path = dir.join("mixed");
     let _ = std::fs::remove_dir_all(&dir);
-    new(&[
+    let args = [
         path.display().to_string(),
         "--template".into(),
         "native".into(),
         "--horizon".into(),
         "0123456789abcdef0123456789abcdef01234567".into(),
-    ])
-    .unwrap();
+    ];
+    new_from(&args, &made_for).unwrap();
     let asset = "assets/mixed/program.bin";
     std::fs::create_dir_all(path.join("assets/mixed")).unwrap();
     std::fs::write(path.join(asset), b"ordinary asset").unwrap();
@@ -388,7 +453,7 @@ fn the_native_template_packs_into_an_hmod_the_registry_accepts() {
         "--horizon".into(),
         commit.into(),
     ];
-    assert_eq!(new(&args).unwrap(), Some(path.clone()));
+    assert_eq!(new_from(&args, &made_for).unwrap(), Some(path.clone()));
     let api = std::fs::read_to_string(path.join("Cargo.toml")).unwrap();
     // The SDK by path, never git: the build is the manifest's pin.
     assert!(
@@ -436,7 +501,7 @@ fn the_native_template_packs_into_an_hmod_the_registry_accepts() {
         .contains("is not a build")
     );
     let newer = "89abcdef0123456789abcdef0123456789abcdef";
-    update(&path, Some(newer)).unwrap();
+    move_pins(&path, &made_for(Some(newer)).unwrap()).unwrap();
     let manifest = Manifest::parse(&std::fs::read_to_string(path.join(MANIFEST)).unwrap()).unwrap();
     assert_eq!(manifest.native.unwrap().horizon, newer);
     assert_eq!(
@@ -458,7 +523,7 @@ fn the_wasm_template_pins_its_build_in_the_cargo_metadata() {
         "--horizon".into(),
         commit.into(),
     ];
-    assert_eq!(new(&args).unwrap(), Some(path.clone()));
+    assert_eq!(new_from(&args, &made_for).unwrap(), Some(path.clone()));
     let manifest = Manifest::parse(&std::fs::read_to_string(path.join(MANIFEST)).unwrap()).unwrap();
     assert!(manifest.native.is_none() && manifest.wasm.is_none());
     assert_eq!(sdk_fetch::pin(&path).unwrap(), commit);
@@ -536,14 +601,14 @@ fn failed_build_unlinks_stale_hmod_only_after_validating_invocation_and_manifest
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("stale");
     let commit = "0123456789abcdef0123456789abcdef01234567";
-    new(&[
+    let args = [
         path.display().to_string(),
         "--template".into(),
         "native".into(),
         "--horizon".into(),
         commit.into(),
-    ])
-    .unwrap();
+    ];
+    new_from(&args, &made_for).unwrap();
 
     let hmod = build_in(&path).unwrap();
     assert!(hmod.is_file());
