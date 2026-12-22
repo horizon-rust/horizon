@@ -1,3 +1,10 @@
-ids = ["type:BiomeSelector", "type:BiomeModifier", "call:Registrar::declare_biome_modifier"]
-why = "Adds BiomeSelector (include, exclude, all) beside BiomeModifier.biomes, so a code-declared biome modifier can target every biome or a tag minus exclusions and resolve against the world's final biomes and tags instead of a hand-maintained biome list. The BiomeModifier layout and the Registrar::declare_biome_modifier host call change with it, so this is a breaking change for compiled mods."
-migrate = "Breaking. Rebuild mods against the new API: BiomeModifier gains the selector field and its compiled layout changes, and Registrar::declare_biome_modifier carries the new layout, so earlier compiled wasm mods are refused at load until rebuilt. Set BiomeModifier.selector to Some(BiomeSelector { include, exclude, all }) to use a selector, with biomes then allowed empty; selector None keeps the previous meaning and rendering once rebuilt. Exclusion wins over inclusion by id, by tag, and by all."
+ids = [
+    "type:BiomeSelector",
+    "type:BiomeModifier",
+    "type:BiomeModifier.selector",
+    "type:BiomeModifierDeclaration",
+    "call:Registrar::declare_biome_modifier",
+    "call:Registrar::declare_biome_modifier_selecting",
+]
+why = "A biome modifier declared in code can target every biome, or ids and tags minus exclusions, with declare_biome_modifier_selecting and a BiomeSelector, which resolve against the world's final biomes and tags. BiomeModifier has the fields of 26.3: mods build it with a literal of every field, so a selector field in it had stopped published mods from compiling."
+migrate = "Code written for 26.3 needs no change. Replace a BiomeModifier with `selector: Some(selector)` by `r.declare_biome_modifier_selecting(path, selector, operation)`, with the names of its `biomes` in the selector's `include`; drop `selector: None`. Exclusion wins over inclusion by id, by tag and by all."
