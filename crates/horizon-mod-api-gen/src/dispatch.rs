@@ -15,6 +15,8 @@ pub(super) struct HookSources {
     /// `(HookId::X, "x"),` for each client-side hook: what a `side = "server"` mod may not hear.
     pub client_hooks: String,
     pub hook_count: usize,
+    /// Each hook's native function path, in `HookId` order.
+    pub hook_targets: String,
 }
 
 /// The most parameters a `native_*` target takes, receiver included (clippy's limit): a hook
@@ -66,6 +68,7 @@ pub(super) fn emit<'a>(
     let mut cancel_hooks = String::new();
     let mut client_hooks = String::new();
     let mut hook_count = 0;
+    let mut hook_targets = String::new();
     let mut traits = String::new();
     let mut dispatch = String::new();
     let mut render_dispatch = String::new();
@@ -362,6 +365,7 @@ pub(super) fn emit<'a>(
                 "pub const {name}: Option<super::HookId> = Some(super::HookId::{hook_id});\n"
             ));
             hook_count += 1;
+            hook_targets.push_str(&format!("{:?},\n", hook.target));
             if hook.side == Side::Client {
                 client_hooks.push_str(&format!("(HookId::{hook_id}, \"{name}\"),\n"));
             }
@@ -994,14 +998,20 @@ pub(super) fn emit<'a>(
                 ),
             ),
             // The one mod the hook names (its `owner` argument) is the only one told.
-            None if matches!(name, "setting_changed" | "http_response") => (
-                String::new(),
-                format!(
-                    "{{ let mut {entered} = super::runtime::ListenerScope::new(); for (_, owner) in super::listening(HookId::{hook_id}) {{ if owner.id != {event}.{field} {{ continue; }} let {mod_item} = {entered}.enter(owner, \"{name}\"); {} }} }}",
-                    call(&mod_item, "break"),
-                    field = hook.owner.as_deref().unwrap_or("mod_id"),
-                ),
-            ),
+            None if matches!(
+                name,
+                "setting_changed" | "http_response" | "client_http_response" | "websocket_event"
+            ) =>
+            {
+                (
+                    String::new(),
+                    format!(
+                        "{{ let mut {entered} = super::runtime::ListenerScope::new(); for (_, owner) in super::listening(HookId::{hook_id}) {{ if owner.id != {event}.{field} {{ continue; }} let {mod_item} = {entered}.enter(owner, \"{name}\"); {} }} }}",
+                        call(&mod_item, "break"),
+                        field = hook.owner.as_deref().unwrap_or("mod_id"),
+                    ),
+                )
+            }
             None if name == "apply_effect_tick" => (
                 String::new(),
                 format!(
@@ -1129,6 +1139,7 @@ pub(super) fn emit<'a>(
         cancel_hooks,
         client_hooks,
         hook_count,
+        hook_targets,
     })
 }
 

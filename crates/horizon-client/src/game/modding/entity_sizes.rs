@@ -77,6 +77,7 @@ pub(in crate::game) fn projectile_vanilla_dims(kind: &ProjectileKind) -> [f32; 3
     match kind {
         ProjectileKind::Arrow { .. } | ProjectileKind::Trident { .. } => [0.5, 0.5, 0.13],
         ProjectileKind::Snowball
+        | ProjectileKind::IceBall
         | ProjectileKind::Egg
         | ProjectileKind::EnderPearl
         | ProjectileKind::LlamaSpit
@@ -714,15 +715,20 @@ mod tests {
         }
     }
 
-    #[test]
-    #[ignore = "daily"]
-    fn a_listeners_size_sizes_the_mobs_box_until_vanilla_changes_it() {
+    fn grow_listener() -> (Calls, mod_api::Mods) {
         let calls = Calls::default();
         let mods = vec![mod_api::ModEntry::new(
             "grow",
             Box::new(Grow(calls.clone())),
         )]
         .into();
+        (calls, mods)
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_listeners_size_sizes_the_mobs_box_until_vanilla_changes_it() {
+        let (calls, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
                 let id = game
@@ -1018,10 +1024,8 @@ mod tests {
                 spawn: play::SpawnInfo {
                     dimension_type: 0,
                     dimension: "minecraft:overworld".into(),
-                    seed: 1,
                     game_type: 0,
                     previous_game_type: None,
-                    debug: false,
                     flat: false,
                     last_death: None,
                     portal_cooldown: 0,
@@ -1145,12 +1149,7 @@ mod tests {
         use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
-        let calls = Calls::default();
-        let mods = vec![mod_api::ModEntry::new(
-            "grow",
-            Box::new(Grow(calls.clone())),
-        )]
-        .into();
+        let (calls, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
                 let pkt = add_entity_packet(game, 51, "minecraft:villager", [3.0, 65.0, 3.0]);
@@ -1185,12 +1184,7 @@ mod tests {
     fn a_client_copy_takes_a_new_scale_at_its_tick() {
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
-        let calls = Calls::default();
-        let mods = vec![mod_api::ModEntry::new(
-            "grow",
-            Box::new(Grow(calls.clone())),
-        )]
-        .into();
+        let (calls, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
                 let pkt = add_entity_packet(game, 52, "minecraft:cow", [4.0, 65.0, 4.0]);
@@ -1232,12 +1226,7 @@ mod tests {
         use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
-        let calls = Calls::default();
-        let mods = vec![mod_api::ModEntry::new(
-            "grow",
-            Box::new(Grow(calls.clone())),
-        )]
-        .into();
+        let (calls, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
                 let pkt = add_entity_packet(game, 53, "minecraft:shulker", [5.0, 65.0, 5.0]);
@@ -1270,12 +1259,7 @@ mod tests {
         use horizon_protocol::entity_data::{Value, serializer};
         use horizon_protocol::packets::play::{self, Clientbound as C};
 
-        let calls = Calls::default();
-        let mods = vec![mod_api::ModEntry::new(
-            "grow",
-            Box::new(Grow(calls.clone())),
-        )]
-        .into();
+        let (_, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
                 // Boat
@@ -1375,12 +1359,7 @@ mod tests {
             trident::ThrownTrident,
         };
 
-        let calls = Calls::default();
-        let mods = vec![mod_api::ModEntry::new(
-            "grow",
-            Box::new(Grow(calls.clone())),
-        )]
-        .into();
+        let (calls, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
                 let mut next_id = 10_000u32;
@@ -1485,14 +1464,16 @@ mod tests {
 
                 // 4. Minecart
                 let cart_id = alloc();
-                game.carts.push(Minecart::new(cart_id, CartKind::Rideable, at));
+                game.carts
+                    .push(Minecart::new(cart_id, CartKind::Rideable, at));
                 let cart_vanilla = game.carts.last().unwrap().vanilla_dims();
                 game.native_cart_sizes();
                 assert_box_size(game, cart_id, cart_vanilla[0] * 2.0, cart_vanilla[1] * 2.0);
 
                 // 5. Projectile (large fireball — also pickable via redirectable_hit)
                 let proj_id = alloc();
-                let mut proj = Projectile::new(ProjectileKind::LargeFireball { power: 1 }, at, None);
+                let mut proj =
+                    Projectile::new(ProjectileKind::LargeFireball { power: 1 }, at, None);
                 proj.id = proj_id;
                 let proj_vanilla = proj.vanilla_dims();
                 game.creatures.projectiles.push(proj);
@@ -1542,6 +1523,7 @@ mod tests {
                     in_water: false,
                     owner: None,
                     guest: None,
+                    primer: None,
                     no_gravity: false,
                     power: 4.0,
                     used_portal: false,

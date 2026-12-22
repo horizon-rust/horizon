@@ -533,13 +533,8 @@ fn own_folders(game_home: &Path) -> Result<Option<Vec<String>>, String> {
             // pays for a stat.
             let is_dir = match entry.file_type() {
                 Ok(t) if t.is_dir() => true,
-                Ok(t) if t.is_symlink() => match fs::metadata(entry.path()) {
-                    Ok(metadata) => metadata.is_dir(),
-                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
-                    Err(e) => return Err(e),
-                },
-                Ok(_) => false,
-                Err(_) => match fs::metadata(entry.path()) {
+                Ok(t) if !t.is_symlink() => false,
+                _ => match fs::metadata(entry.path()) {
                     Ok(metadata) => metadata.is_dir(),
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
                     Err(e) => return Err(e),
@@ -1199,8 +1194,9 @@ fn delete_in(
                 &[("name", &instance.name)],
             ));
         }
+        // Its choices stay: when it comes back, its worlds are still pinned to the version they
+        // were played in rather than opened in a newer one.
         store.default_hidden = true;
-        store.instances.remove(DEFAULT);
         store.save(data)?;
         return Ok((instance, Ok(())));
     }
@@ -1218,6 +1214,23 @@ fn delete_in(
 /// The instance Play starts: the one picked in the launcher, else Horizon.
 pub fn selected() -> Instance {
     selected_with(&backend::Settings::load())
+}
+
+/// Hold instance pins steady from the last check through publication. Unlike `list`, this
+/// must neither repair the store (which takes the lock again) nor default on a read error.
+pub(crate) fn lock_selected() -> Result<(fs::File, Instance), String> {
+    let data = backend::data_dir();
+    let lock = lock_store(&data)?;
+    let home = backend::game_home();
+    let mut store = Store::load(&data)?;
+    let all = list_with_store(
+        &home,
+        own_folders(&home)?.unwrap_or_default(),
+        &mut store,
+        true,
+    );
+    let selected = selected_in(&all, &backend::Settings::load_checked()?);
+    Ok((lock, selected.clone()))
 }
 
 pub(crate) fn selected_with(settings: &backend::Settings) -> Instance {

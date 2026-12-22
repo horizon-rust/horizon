@@ -171,6 +171,22 @@ pub(super) struct SculkState {
     /// first active tick primes instead of replaying what happened while
     /// nothing could hear it.
     trackers_primed: bool,
+    /// Reusable per-tick scratch buffers to avoid reallocating every tick in
+    /// `sculk_step_on` and `tick_mob_sculk_events`.
+    standing_scratch: Vec<Standing>,
+    mob_snapshot_scratch: Vec<(
+        u32,
+        [f64; 3],
+        bool,
+        bool,
+        Species,
+        u64,
+        Option<u32>,
+        u32,
+        bool,
+    )>,
+    mob_slots_scratch: Option<MobSlots>,
+    alive_scratch: FxHashSet<u32>,
 }
 
 /// The player who set a shrieker off, as far as their warden spawn tracker
@@ -652,6 +668,8 @@ impl Game<'_> {
             }
         };
         for (key, old, new) in writes {
+            // The index holds stored positions (`sculk_listeners_near`).
+            let key = self.world.block_entities.stored(key);
             let (old_kind, new_kind) = (self.kind_of_state(old), self.kind_of_state(new));
             if old_kind == new_kind {
                 continue;
@@ -678,6 +696,34 @@ impl Game<'_> {
                 self.sculk.index.insert(key);
             }
         }
+    }
+    /// The listeners within `radius` of `at`, each at its alias nearest `at`. The index holds
+    /// stored positions; with a chunk alias an event at an alias, or near an aliased edge, is
+    /// looked up around its stored position and its aliases beside the stored chunks.
+    fn sculk_listeners_near(&self, at: [i32; 3], radius: i32) -> Vec<(i32, i32, i32)> {
+        let alias = self.world.chunks.alias();
+        if !alias.is_some() {
+            return self.sculk.index.within(at, radius);
+        }
+        let (sx, sz) = alias.block(at[0], at[2]);
+        let mut images = vec![[sx, at[1], sz]];
+        alias.aliases_near(sx >> 4, sz >> 4, 1, |(cx, cz)| {
+            images.push([
+                sx + ((cx - (sx >> 4)) << 4),
+                at[1],
+                sz + ((cz - (sz >> 4)) << 4),
+            ]);
+        });
+        let mut near = Vec::new();
+        for image in images {
+            for key in self.sculk.index.within(image, radius) {
+                let key = (key.0 + at[0] - image[0], key.1, key.2 + at[2] - image[2]);
+                if !near.contains(&key) {
+                    near.push(key);
+                }
+            }
+        }
+        near
     }
     fn sculk_scan_chunk(&mut self, key: (i32, i32)) {
         let Some(chunk) = self.world.chunks.get(&key).cloned() else {
@@ -990,7 +1036,7 @@ impl Game<'_> {
         }
         let at = block_of(pos);
         let radius = sculk::notification_radius(event).min(16);
-        let near = self.sculk.index.within(at, radius);
+        let near = self.sculk_listeners_near(at, radius);
         // The wardens and allays that may hear it, in the mobs' order, while
         // the slots taken for the mobs' events hold; else every mob is asked.
         let mobs = self.sculk.mob_slots.as_ref().and_then(|s| {
@@ -1200,7 +1246,8 @@ impl Game<'_> {
         ctx: &Context,
     ) {
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return;
         };
         let (kind, radius, busy) = (
@@ -1264,6 +1311,14 @@ impl Game<'_> {
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
         };
         let time = self.world.game_time;
+        // Kept in the listener's stored frame, where it is received: heard through an alias, the
+        // source moves by the same whole chunks the listener does.
+        let stored = self.world.block_entities.stored(key);
+        let pos = [
+            pos[0] + f64::from(stored.0 - key.0),
+            pos[1],
+            pos[2] + f64::from(stored.2 - key.2),
+        ];
         if let Some(entity) = self.sculk_entity(key) {
             entity.vibration.schedule(
                 Info {
@@ -1667,7 +1722,8 @@ impl Game<'_> {
         }
         let time = self.world.game_time;
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return Ok(());
         };
         match entity.kind {
@@ -1914,7 +1970,8 @@ impl Game<'_> {
             return;
         }
         self.sculk_step_on_player();
-        let mut standing: Vec<Standing> = Vec::new();
+        let mut standing = std::mem::take(&mut self.sculk.standing_scratch);
+        standing.clear();
         for m in &self.mobs {
             if m.alive() && m.on_ground {
                 standing.push(Standing::of(Who::Mob(m.id).into(), m.position));
@@ -1961,6 +2018,8 @@ impl Game<'_> {
             standing.push(Standing::of(EventSource::Entity(a.id), a.position));
         }
         self.sculk_stand_on(&standing);
+        standing.clear();
+        self.sculk.standing_scratch = standing;
     }
     /// `stepOn` for the player in place: the host, or a guest swapped in
     /// (`guest_server_tick`), as a server has no player of its own.
@@ -1983,7 +2042,8 @@ impl Game<'_> {
         } in standing
         {
             let key = (step.x, step.y, step.z);
-            if !self.sculk.index.contains(&key) {
+            // The listener index is kept by stored position; `key` is where the entity stands.
+            if !self.sculk.index.contains(&self.world.block_entities.stored(key)) {
                 continue;
             }
             let state = self.world.block(key.0, key.1, key.2);
@@ -2446,9 +2506,13 @@ impl Game<'_> {
         // order they were visited in: chunk x, chunk z, section y, then the
         // order they registered in. The first one takes the experience.
         let source = block_of(at);
+        let alias = self.world.chunks.alias().clone();
         let mut candidates: Vec<(f64, (i32, i32, i32), usize, (i32, i32, i32))> = Vec::new();
         for (order, key) in self.sculk.index.iter().copied().enumerate() {
-            if dist_sqr(source, key) > 64 {
+            // The catalyst at its alias nearest the death: the index keeps stored positions.
+            let (nx, nz) = alias.nearest_block(key.0, key.2, &[[at[0], at[2]]]);
+            let near = (nx, key.1, nz);
+            if dist_sqr(source, near) > 64 {
                 continue;
             }
             let is_catalyst = matches!(
@@ -2456,9 +2520,9 @@ impl Game<'_> {
                 Some(BlockEntity::Sculk(e)) if e.kind == SculkKind::Catalyst
             );
             if is_catalyst {
-                let c = center(key);
+                let c = center(near);
                 let d = (at[0] - c[0]).powi(2) + (at[1] - c[1]).powi(2) + (at[2] - c[2]).powi(2);
-                candidates.push((d, (key.0 >> 4, key.2 >> 4, key.1 >> 4), order, key));
+                candidates.push((d, (near.0 >> 4, near.2 >> 4, near.1 >> 4), order, key));
             }
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -3136,50 +3200,45 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn tick_mob_sculk_events(&mut self) {
-        let snapshot: Vec<(
-            u32,
-            [f64; 3],
-            bool,
-            bool,
-            Species,
-            u64,
-            Option<u32>,
-            u32,
-            bool,
-        )> = self
-            .mobs
-            .iter()
-            .filter(|m| m.alive())
-            .map(|m| {
-                (
-                    m.id,
-                    [m.position.x, m.position.y, m.position.z],
-                    m.on_ground,
-                    m.fluids.in_water,
-                    m.species(),
-                    m.combat.damage_count(),
-                    m.extra.mount,
-                    m.age,
-                    m.species() == Species::Bat && horizon_client::mobs::bat::resting(m),
-                )
-            })
-            .collect();
-        let mut by_id = FxHashMap::default();
+        let mut snapshot = std::mem::take(&mut self.sculk.mob_snapshot_scratch);
+        snapshot.clear();
+        snapshot.extend(self.mobs.iter().filter(|m| m.alive()).map(|m| {
+            (
+                m.id,
+                [m.position.x, m.position.y, m.position.z],
+                m.on_ground,
+                m.fluids.in_water,
+                m.species(),
+                m.combat.damage_count(),
+                m.extra.mount,
+                m.age,
+                m.species() == Species::Bat && horizon_client::mobs::bat::resting(m),
+            )
+        }));
+        let mut slots = self
+            .sculk
+            .mob_slots_scratch
+            .take()
+            .unwrap_or_else(|| MobSlots {
+                by_id: FxHashMap::default(),
+                listeners: Vec::new(),
+                next_entity: 0,
+            });
+        slots.by_id.clear();
+        slots.by_id.reserve(self.mobs.len());
         for (i, m) in self.mobs.iter().enumerate() {
-            by_id.entry(m.id).or_insert(i);
+            slots.by_id.entry(m.id).or_insert(i);
         }
-        let listeners = self
-            .mobs
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
-            .map(|(i, m)| (i, m.id))
-            .collect();
-        self.sculk.mob_slots = Some(MobSlots {
-            by_id,
-            listeners,
-            next_entity: self.next_entity,
-        });
+        slots.listeners.clear();
+        slots.listeners.extend(
+            self.mobs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
+                .map(|(i, m)| (i, m.id)),
+        );
+        slots.next_entity = self.next_entity;
+        self.sculk.mob_slots = Some(slots);
         self.sculk.teleported.clear();
         // Steps, landings, splashes, flaps and stepping on redstone ore come
         // from the mob's own tick (Entity.move, LivingEntity.aiStep's
@@ -3189,8 +3248,17 @@ impl Game<'_> {
         // mobs tick). Damage and mounting are raised by `hurt` and
         // `startRiding`, ticking or not.
         let ticking = self.entity_ticking_area();
-        for (id, mut at, mut on_ground, mut in_water, species, mut damaged, mut vehicle, age, resting) in
-            snapshot
+        for &(
+            id,
+            mut at,
+            mut on_ground,
+            mut in_water,
+            species,
+            mut damaged,
+            mut vehicle,
+            age,
+            resting,
+        ) in &snapshot
         {
             // A mob a hook moved after the snapshot ticks from where it is
             // now: `last` was reset there, so no step is walked. Its mount
@@ -3265,8 +3333,12 @@ impl Game<'_> {
                 }
             }
         }
-        self.sculk.mob_slots = None;
-        let alive: FxHashSet<u32> = self.mobs.iter().map(|m| m.id).collect();
+        snapshot.clear();
+        self.sculk.mob_snapshot_scratch = snapshot;
+        self.sculk.mob_slots_scratch = self.sculk.mob_slots.take();
+        let mut alive = std::mem::take(&mut self.sculk.alive_scratch);
+        alive.clear();
+        alive.extend(self.mobs.iter().map(|m| m.id));
         self.sculk.damaged.retain(|id, _| alive.contains(id));
         self.sculk.steps.retain(|who, _| match who {
             Who::Player => true,
@@ -3276,6 +3348,8 @@ impl Game<'_> {
             Who::Player => true,
             Who::Mob(id) => alive.contains(id),
         });
+        alive.clear();
+        self.sculk.alive_scratch = alive;
     }
     /// Where the vehicle `id` stands: a mob, boat, minecart or cushion.
     fn vehicle_position(&mut self, id: u32) -> Option<[f64; 3]> {

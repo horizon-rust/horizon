@@ -639,7 +639,7 @@ impl Game<'_> {
     /// The same write on a mob's or a stand's live map: its base and
     /// permanent modifiers go to the map's saved entries, a transient modifier
     /// to its own list, so a rebuilt map has them again.
-    fn write_live_attributes(
+    pub(in crate::game) fn write_live_attributes(
         &mut self,
         t: Target,
         name: &str,
@@ -671,6 +671,21 @@ impl Game<'_> {
             }
             _ => return,
         };
+        // `AttributeMap.resetBaseValue`: an instance that was never created
+        // stays absent (the reset is a no-op the command still reports as
+        // success); creating one here would pack an entry vanilla's save
+        // does not have.
+        if matches!(write, AttributeWrite::ResetBase) {
+            let has_instance = live.built().is_some_and(|map| {
+                map.key(name)
+                    .is_some_and(|key| map.lookup(Some(&key)).is_some())
+            });
+            if !has_instance && !live.holds(name) && !seed.iter().any(|e| {
+                horizon_client_core::nbt_value::text(e.get("id")).as_deref() == Some(name)
+            }) {
+                return;
+            }
+        }
         let record = write.transient_record().map(|(id, m)| (id.to_owned(), m));
         let done = live
             .edit(

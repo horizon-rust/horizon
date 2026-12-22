@@ -112,6 +112,8 @@ enum TransferredArrivalState {
 struct Arrival {
     /// Teleport-only state; deliberately absent from arrival_tag.
     tnt_used_portal: bool,
+    /// In-memory wait before retrying a missing exit, not the entity's portal cooldown.
+    retry_ticks: u32,
     plan: Plan,
     tag: Tag,
     transferred: Option<TransferredArrivalState>,
@@ -356,6 +358,7 @@ fn arrival_from_tag(a: &Tag) -> Option<Arrival> {
         .unwrap_or(end && dim == Dim::End && (x, y, z) == (ex, ey, ez));
     Some(Arrival {
         tnt_used_portal: false,
+        retry_ticks: 0,
         transferred: None,
         plan: Plan {
             dim,
@@ -696,17 +699,30 @@ impl Game<'_> {
         let mut out = Vec::new();
         for z in z0..=z1 {
             for x in x0..=x1 {
-                match side.world.chunks.get(&(x, z)) {
-                    Some(c) => out.extend(c.blocks_where(is_portal)),
-                    None if include_saved => out.extend_from_slice(&self.save.saved_portal_blocks(
-                        x,
-                        z,
-                        self.pack.assets.registry,
-                        world_biomes!(self),
-                        is_portal,
-                    )),
+                // With a chunk alias the chunk is kept, and saved, at its stored position and names
+                // its blocks there: they move to the alias searched, or a portal at an alias was
+                // somewhere else and the way back built another.
+                let (sx, sz) = side.world.chunks.canonical((x, z));
+                let found = match side.world.chunks.get(&(sx, sz)) {
+                    Some(c) => c.blocks_where(is_portal),
+                    None if include_saved => self
+                        .save
+                        .saved_portal_blocks(
+                            sx,
+                            sz,
+                            self.pack.assets.registry,
+                            world_biomes!(self),
+                            is_portal,
+                        )
+                        .to_vec(),
                     None => return Err(mod_api::PortalError::ChunksNotLoaded),
-                }
+                };
+                let (dx, dz) = ((x - sx) * 16, (z - sz) * 16);
+                out.extend(
+                    found
+                        .into_iter()
+                        .map(|p| BlockPos::new(p.x + dx, p.y, p.z + dz)),
+                );
             }
         }
         Ok(out)
@@ -801,8 +817,10 @@ impl Game<'_> {
     /// `portal_create`. Places no portal ticket.
     pub(super) fn create_exit_portal(&mut self, plan: &Plan) -> Option<FoundRectangle> {
         let target = plan.dim;
-        let to_nether = target == Dim::Nether;
-        let logical = if to_nether { 128 } else { 384 };
+        // `PortalForcer.createPortal` caps the search at the destination
+        // level's `getLogicalHeight` (its dimension type's `logical_height`),
+        // which a data pack can give a different value than vanilla's.
+        let logical = self.level_shapes.get(target.id()).logical_height;
         let border = self.border_bounds_of(target);
         let (approximate, x_axis) = (plan.approximate, plan.entry_x_axis);
         let switched = target != self.dim;
@@ -1113,12 +1131,11 @@ impl Game<'_> {
         // Only consulted per leaving id below: with nothing tracked due,
         // walking every mob for sulfur cubes that blast first would cost
         // the pass this gate exists to avoid.
-        let removed_before_portal: std::collections::HashSet<u32> = if ids.is_empty() {
+        let removed_before_portal: std::collections::HashSet<u32> = if ids.is_empty() || vehicles {
             Default::default()
         } else {
             self.mobs
                 .iter()
-                .filter(|_| !vehicles)
                 .filter(|m| horizon_client::mobs::sulfur_cube::removes_before_portal_tick(m))
                 .map(|m| m.id)
                 .collect()
@@ -1901,6 +1918,7 @@ impl Game<'_> {
             };
             self.portals.arrivals.push(Arrival {
                 tnt_used_portal,
+                retry_ticks: 0,
                 plan,
                 tag,
                 transferred: Some(TransferredArrivalState::Entity(state)),
@@ -1970,6 +1988,7 @@ impl Game<'_> {
         self.remove_portal_vehicle_tree(id);
         self.portals.arrivals.push(Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             plan,
             tag,
             transferred: Some(TransferredArrivalState::VehicleTree(state)),
@@ -2053,6 +2072,20 @@ impl Game<'_> {
             .map(|a| (a.plan.approximate.x >> 4, a.plan.approximate.z >> 4))
             .collect()
     }
+    /// Advance the retry wait only at the start of the active level/region's
+    /// arrival pass, never on a late arrival pass or a direct resolve.
+    pub(super) fn tick_portal_arrivals(&mut self) {
+        if self.remote.is_some() {
+            return;
+        }
+        for arrival in &mut self.portals.arrivals {
+            if arrival.plan.dim == self.dim {
+                arrival.retry_ticks = arrival.retry_ticks.saturating_sub(1);
+            }
+        }
+        self.land_portal_arrivals();
+    }
+
     /// `ServerLevel.addDuringTeleport`: the entities that arrive in the level in
     /// place join it now, before its entities tick, so a vehicle that crossed
     /// from an earlier level this server tick moves in its new level the same
@@ -2077,6 +2110,10 @@ impl Game<'_> {
         }
         let mut i = 0;
         while i < self.portals.arrivals.len() {
+            if self.portals.arrivals[i].retry_ticks != 0 {
+                i += 1;
+                continue;
+            }
             let plan = self.portals.arrivals[i].plan;
             let (cx, cz) = (plan.approximate.x >> 4, plan.approximate.z >> 4);
             // A region's game lands what arrives in its own ground: a chunk of the 3x3 another region holds
@@ -2097,12 +2134,21 @@ impl Game<'_> {
                 mut tag,
                 transferred,
                 tnt_used_portal,
+                retry_ticks,
             } = self.portals.arrivals.remove(i);
             self.portals.dirty = true;
             let motion = horizon_client::entity_nbt::motion(&tag);
             let [yaw, pitch] = horizon_client::entity_nbt::rotation(&tag);
             let was_yaw = yaw;
+            // A golem can shoot indefinitely from a ticking chunk. Snowballs
+            // normally break on impact, but a frozen exit would bank every shot.
+            let snowball = self.exploits.disable_vanilla_chunk_loaders
+                && horizon_client::entity_nbt::kind(&tag).as_deref() == Some("minecraft:snowball");
             let (at, motion, [yaw, pitch], pitch_turn) = if plan.end {
+                // The End exit column is known before rebuilding the platform.
+                if snowball && !self.tickets.levels().entity_ticking(cx, cz) {
+                    continue;
+                }
                 // Relative.DELTA: the motion is kept.
                 let at = self.end_portal_exit(&plan);
                 // EndPortalBlock.getPortalDestination: PLACE_PORTAL_TICKET.
@@ -2141,6 +2187,7 @@ impl Game<'_> {
                             i,
                             Arrival {
                                 tnt_used_portal,
+                                retry_ticks,
                                 plan,
                                 tag,
                                 transferred,
@@ -2152,10 +2199,39 @@ impl Game<'_> {
                     }
                     Exit::Missing => {
                         log::error!("Unable to create a portal, likely target out of worldborder");
+                        let retry_ticks = match tag.get("PortalCooldown") {
+                            Some(Tag::Int(delay)) if *delay > 0 => *delay,
+                            _ => ENTITY_DELAY,
+                        } as u32;
+                        // No exit can be built now (e.g. the destination's
+                        // logical height leaves no placeable height, or the
+                        // target is outside the world border): the traveller
+                        // has already left its source level, so keep its
+                        // arrival queued for a later attempt instead of
+                        // discarding it.
+                        self.portals.arrivals.insert(
+                            i,
+                            Arrival {
+                                tnt_used_portal,
+                                retry_ticks,
+                                plan,
+                                tag,
+                                transferred,
+                            },
+                        );
+                        self.portals.dirty = true;
+                        i += 1;
                         continue;
                     }
                 }
             };
+            if snowball && !plan.end {
+                // Portal search may have chosen a different chunk from the estimate.
+                let (x, z) = Self::chunk_of(at);
+                if !self.tickets.levels().entity_ticking(x, z) {
+                    continue;
+                }
+            }
             set_arrival_pose(
                 &mut tag,
                 at,
@@ -2366,6 +2442,7 @@ impl Game<'_> {
         };
         self.portals.arrivals.push(Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             plan,
             tag,
             transferred,
@@ -2408,18 +2485,20 @@ impl Game<'_> {
         if !self.portals.dirty || self.remote.is_some() || self.regions.link.is_some() {
             return;
         }
-        let list = self
-            .portals
-            .arrivals
-            .iter()
-            .filter(|a| !arrival_unsaved(a))
-            .map(arrival_tag)
-            .collect();
+        let list = arrival_tags(&self.portals.arrivals);
         let root = Tag::compound([("arrivals", Tag::List(list))]);
         if horizon_client::save::write_dat(&self.arrivals_path(), root).is_ok() {
             self.portals.dirty = false;
         }
     }
+}
+
+fn arrival_tags(arrivals: &[Arrival]) -> Vec<Tag> {
+    arrivals
+        .iter()
+        .filter(|a| !arrival_unsaved(a))
+        .map(arrival_tag)
+        .collect()
 }
 
 /// Portal arrivals on their way from one game of a server to another (a region's, the server thread's).
@@ -2526,6 +2605,7 @@ impl Game<'_> {
         self.remove_portal_vehicle_tree(id);
         self.portals.arrivals.push(Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             plan,
             tag,
             transferred: Some(TransferredArrivalState::VehicleTree(state)),
@@ -3114,6 +3194,7 @@ mod tests {
             ),
             tag: Tag::compound([("id", Tag::String("minecraft:tnt".into()))]),
             tnt_used_portal: true,
+            retry_ticks: 0,
             transferred: None,
         };
         assert!(
@@ -3287,6 +3368,7 @@ mod tests {
                 ),
                 tag,
                 tnt_used_portal: false,
+                retry_ticks: 0,
             };
             let restored = arrival_from_tag(&arrival_tag(&arrival)).unwrap();
             let expected = old.filter(|n| *n > 0).unwrap_or(ENTITY_DELAY);
@@ -3303,6 +3385,7 @@ mod tests {
         for (from, dim) in [(Dim::Overworld, Dim::End), (Dim::End, Dim::Overworld)] {
             let arrival = Arrival {
                 tnt_used_portal: false,
+                retry_ticks: 0,
                 transferred: None,
                 plan: Plan::end_portal(from, Dim::Overworld, BlockPos::new(3, 64, -5), 0.9, 1.4),
                 tag: tag.clone(),
@@ -3317,6 +3400,7 @@ mod tests {
         // non-entry destination when saved.
         let arrival = Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             transferred: None,
             plan: Plan::end_portal(Dim::End, Dim::End, BlockPos::new(3, 64, -5), 0.9, 1.4),
             tag: tag.clone(),
@@ -3329,6 +3413,7 @@ mod tests {
         // Arrivals saved before End portals were Nether portal plans.
         let mut old = arrival_tag(&Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             transferred: None,
             plan: Plan::end_portal(
                 Dim::End,
@@ -3348,6 +3433,7 @@ mod tests {
         // entry handling at the End's spawn point.
         let mut old_entry = arrival_tag(&Arrival {
             tnt_used_portal: false,
+            retry_ticks: 0,
             transferred: None,
             plan: Plan::end_portal(
                 Dim::Overworld,

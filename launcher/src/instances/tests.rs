@@ -497,19 +497,23 @@ fn an_instance_keeps_its_own_version_until_it_follows_updates_again() {
 const NOV_21: &str = "nightly-2026-11-21-aaaaaaa";
 const NOV_22: &str = "nightly-2026-11-22-bbbbbbb";
 
+fn run_in_home(root: &Path, test: &str, key: &str, value: impl AsRef<std::ffi::OsStr>) {
+    assert!(Command::new(std::env::current_exe().unwrap())
+        .args(["--include-ignored", "--exact", test])
+        .env(key, value)
+        .env("HORIZON_LAUNCHER_HOME", root.join("launcher"))
+        .env("HORIZON_HOME", root.join("game"))
+        .env("HORIZON_LAUNCHER_LOCATION_FILE", root.join("location.json"))
+        .status()
+        .unwrap()
+        .success());
+}
+
 #[test]
 fn use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it() {
     let Some(root) = std::env::var_os("HORIZON_TEST_USE_VERSION") else {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args(["--include-ignored", "--exact", "instances::tests::use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it"])
-            .env("HORIZON_TEST_USE_VERSION", root.path())
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.path().join("location.json"))
-            .status()
-            .unwrap()
-            .success());
+        run_in_home(root.path(), "instances::tests::use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it", "HORIZON_TEST_USE_VERSION", root.path());
         return;
     };
     let root = PathBuf::from(root);
@@ -568,13 +572,7 @@ fn use_version_pins_only_the_selected_horizon_instance_and_newest_clears_it() {
 fn migration_leaves_both_files_untouched_when_version_or_instance_data_cannot_be_read() {
     if std::env::var_os("HORIZON_TEST_MIGRATION_READ").is_none() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args(["--include-ignored", "--exact", "instances::tests::migration_leaves_both_files_untouched_when_version_or_instance_data_cannot_be_read"])
-            .env("HORIZON_TEST_MIGRATION_READ", root.path())
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.path().join("location.json"))
-            .status().unwrap().success());
+        run_in_home(root.path(), "instances::tests::migration_leaves_both_files_untouched_when_version_or_instance_data_cannot_be_read", "HORIZON_TEST_MIGRATION_READ", root.path());
         return;
     }
     let data = backend::data_dir();
@@ -733,22 +731,12 @@ fn migration_keeps_a_legacy_follower_on_latest_as_new_builds_arrive() {
 fn a_manual_install_for_java_does_not_create_an_instance_identity() {
     if std::env::var_os("HORIZON_TEST_JAVA_INSTALL").is_none() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--include-ignored",
-                "--exact",
-                "instances::tests::a_manual_install_for_java_does_not_create_an_instance_identity"
-            ])
-            .env("HORIZON_TEST_JAVA_INSTALL", "1")
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env(
-                "HORIZON_LAUNCHER_LOCATION_FILE",
-                root.path().join("location.json")
-            )
-            .status()
-            .unwrap()
-            .success());
+        run_in_home(
+            root.path(),
+            "instances::tests::a_manual_install_for_java_does_not_create_an_instance_identity",
+            "HORIZON_TEST_JAVA_INSTALL",
+            "1",
+        );
         return;
     }
     let java = create_java("Java", "26.3").unwrap();
@@ -761,22 +749,12 @@ fn a_manual_install_for_java_does_not_create_an_instance_identity() {
 fn pack_play_uses_its_pin_and_refuses_an_unreadable_manifest() {
     if std::env::var_os("HORIZON_TEST_PACK_PLAY").is_none() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--include-ignored",
-                "--exact",
-                "instances::tests::pack_play_uses_its_pin_and_refuses_an_unreadable_manifest"
-            ])
-            .env("HORIZON_TEST_PACK_PLAY", "1")
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env(
-                "HORIZON_LAUNCHER_LOCATION_FILE",
-                root.path().join("location.json")
-            )
-            .status()
-            .unwrap()
-            .success());
+        run_in_home(
+            root.path(),
+            "instances::tests::pack_play_uses_its_pin_and_refuses_an_unreadable_manifest",
+            "HORIZON_TEST_PACK_PLAY",
+            "1",
+        );
         return;
     }
     let game = backend::game_home();
@@ -842,13 +820,7 @@ fn pack_play_uses_its_pin_and_refuses_an_unreadable_manifest() {
 fn creating_with_a_stale_pin_does_not_publish_an_instance_or_copy_its_worlds() {
     if std::env::var_os("HORIZON_TEST_CREATE_PIN").is_none() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args(["--include-ignored", "--exact", "instances::tests::creating_with_a_stale_pin_does_not_publish_an_instance_or_copy_its_worlds"])
-            .env("HORIZON_TEST_CREATE_PIN", "1")
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.path().join("location.json"))
-            .status().unwrap().success());
+        run_in_home(root.path(), "instances::tests::creating_with_a_stale_pin_does_not_publish_an_instance_or_copy_its_worlds", "HORIZON_TEST_CREATE_PIN", "1");
         return;
     }
     let game = backend::game_home();
@@ -889,13 +861,7 @@ fn creating_with_a_stale_pin_does_not_publish_an_instance_or_copy_its_worlds() {
 fn installation_edit_refuses_a_deleted_build_unless_a_download_is_ready() {
     if std::env::var_os("HORIZON_TEST_INSTALLATION_EDIT").is_none() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new(std::env::current_exe().unwrap())
-            .args(["--include-ignored", "--exact", "instances::tests::installation_edit_refuses_a_deleted_build_unless_a_download_is_ready"])
-            .env("HORIZON_TEST_INSTALLATION_EDIT", "1")
-            .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
-            .env("HORIZON_HOME", root.path().join("game"))
-            .env("HORIZON_LAUNCHER_LOCATION_FILE", root.path().join("location.json"))
-            .status().unwrap().success());
+        run_in_home(root.path(), "instances::tests::installation_edit_refuses_a_deleted_build_unless_a_download_is_ready", "HORIZON_TEST_INSTALLATION_EDIT", "1");
         return;
     }
     let older = backend::version_dir(NOV_21);
@@ -1151,7 +1117,11 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     // Once other instances exist, the default instance can be removed without trashing game_home.
     create_in(&home, &data, "Zeta", None, None).unwrap();
     create_in(&home, &data, "Alpha", None, None).unwrap();
-    edit_in(&home, &data, DEFAULT, |m| m.name = Some("Main".into())).unwrap();
+    edit_in(&home, &data, DEFAULT, |m| {
+        m.name = Some("Main".into());
+        m.version = Some("nightly-1".into());
+    })
+    .unwrap();
 
     let (gone, saved) = delete_in(&home, &data, DEFAULT, true, &to_trash).unwrap();
     saved.unwrap();
@@ -1162,7 +1132,6 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
 
     let store = Store::load(&data).unwrap();
     assert!(store.default_hidden);
-    assert!(!store.instances.contains_key(DEFAULT));
 
     // Remaining instances are sorted from index 0 and no longer include the default.
     let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
@@ -1197,8 +1166,12 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
         .unwrap();
     let store = Store::load(&data).unwrap();
     assert!(!store.default_hidden);
-    let ids: Vec<String> = list_in(&home, &data).into_iter().map(|i| i.id).collect();
-    assert_eq!(ids, [DEFAULT]);
+    let back = list_in(&home, &data);
+    assert_eq!(back.len(), 1);
+    assert_eq!(back[0].id, DEFAULT);
+    // Still pinned, so its worlds don't open in a newer version.
+    assert_eq!(back[0].name, "Main");
+    assert_eq!(back[0].version.as_deref(), Some("nightly-1"));
 
     // The default also comes back for good when the last other one goes some other way.
     let beta = create_in(&home, &data, "Beta", None, None).unwrap();
