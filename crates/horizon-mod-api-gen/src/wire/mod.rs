@@ -14,6 +14,7 @@ mod prepared_tests;
 pub use host::{generate_coverage, generate_host};
 mod trait_roles;
 mod ty;
+mod wrappers;
 
 use crate::capability_providers::key_shapes;
 use crate::index::{Found, Index};
@@ -846,6 +847,7 @@ pub(crate) fn boundary(
                 .map(|def| mod_surface::boundary::Owned {
                     path: surface.types.defs[*def].rust.clone(),
                     shape: None,
+                    older: vec![],
                 })
                 .collect(),
         })
@@ -855,9 +857,16 @@ pub(crate) fn boundary(
         core: format!("{core:016x}"),
         core_owned: core_owned(&abis)
             .into_iter()
-            .map(|path| mod_surface::boundary::Owned { path, shape: None })
+            .map(|path| mod_surface::boundary::Owned {
+                path,
+                shape: None,
+                older: vec![],
+            })
             .collect(),
         calls,
+        wrappers: (wrappers::read(root, &surface.methods)?.into_iter())
+            .map(|(item, calls)| (item, calls.into_iter().collect()))
+            .collect(),
         loads: Some(mod_surface::boundary::Loads::here()),
     })
 }
