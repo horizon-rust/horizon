@@ -1221,6 +1221,8 @@ fn unreachable_downloads_are_not_tools_that_are_not_ready() {
     let fixture = Fixture::new();
     let mut lists = crate::dist::tests::Keys::new().snapshot(serde_json::json!([]));
     lists.releases = None;
+    // The other list was refused: the releases list still never arrived.
+    lists.refused = vec![(horizon_release_sign::dist::Kind::Registry, "too old".into())];
     let read = |lists: crate::dist::Snapshot| {
         let base = Base {
             from: Source::of_lists(&Ok(lists)),
