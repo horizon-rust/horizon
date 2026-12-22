@@ -2889,6 +2889,10 @@ type CachedRegion = (Option<Arc<Mutex<RegionFile>>>, u64, Arc<HeldChunks>);
 #[derive(Default)]
 struct RegionFiles {
     regions: HashMap<(i32, i32), CachedRegion>,
+    /// Held while a file is opened or created and put in `regions`, so that
+    /// there is one handle a file while the cache itself is not locked. Taken
+    /// before the cache's lock, never under it or a region's.
+    opening: Arc<Mutex<()>>,
     clock: u64,
     /// Each region's write stamp (`far_regions::writing`).
     written: HashMap<(i32, i32), u64>,
@@ -2905,6 +2909,17 @@ impl RegionFiles {
     #[cfg(test)]
     fn open(&self) -> usize {
         self.regions.values().filter(|(r, ..)| r.is_some()).count()
+    }
+    /// The region as cached, `None` when its file must be opened first: it was
+    /// not asked for yet, or is missing and `create` makes it.
+    fn find(&mut self, key: (i32, i32), create: bool) -> Option<Option<Arc<Mutex<RegionFile>>>> {
+        self.clock += 1;
+        let (cached, used, _) = self.regions.get_mut(&key)?;
+        if cached.is_none() && create {
+            return None;
+        }
+        *used = self.clock;
+        Some(cached.clone())
     }
     /// Whether the region is in the cache and has no place for `chunk`: known
     /// without its file, which the writer keeps locked while it syncs a batch.
@@ -2957,16 +2972,24 @@ fn cached_region(
     path: &Path,
     create: bool,
 ) -> Result<Option<Arc<Mutex<RegionFile>>>> {
-    let mut cache = cache.lock().map_err(|_| "region cache poisoned")?;
-    cache.clock += 1;
-    let now = cache.clock;
-    if let Some((cached, used, _)) = cache.regions.get_mut(&key)
-        && (cached.is_some() || !create)
+    let lock = || cache.lock().map_err(|_| "region cache poisoned");
+    let opening = {
+        let mut cache = lock()?;
+        if let Some(cached) = cache.find(key, create) {
+            return Ok(cached);
+        }
+        Arc::clone(&cache.opening)
+    };
+    // The disk is not waited for under the cache's lock: other regions, and
+    // this one while it is still known to be missing, are answered meanwhile.
+    let _opening = opening.lock().map_err(|_| "region cache poisoned")?;
     {
-        *used = now;
-        return Ok(cached.clone());
+        let mut cache = lock()?;
+        if let Some(cached) = cache.find(key, create) {
+            return Ok(cached);
+        }
+        cache.make_room();
     }
-    cache.make_room();
     // `open_writable` makes the missing folders, and the region's first
     // sync makes their names durable with the file's.
     // A file this process can't write (a read-only world) is still read.
@@ -2984,6 +3007,9 @@ fn cached_region(
         Err(e) if !create && e.kind() == std::io::ErrorKind::NotFound => (None, Arc::default()),
         Err(e) => return Err(e.into()),
     };
+    let mut cache = lock()?;
+    cache.clock += 1;
+    let now = cache.clock;
     cache.regions.insert(key, (region.clone(), now, held));
     Ok(region)
 }

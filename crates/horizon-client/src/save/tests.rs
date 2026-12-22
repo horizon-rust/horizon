@@ -7590,3 +7590,44 @@ fn an_absent_chunk_does_not_wait_for_the_region_file() {
     assert!(read(2, 1).recv().unwrap().is_err());
     assert!(read(1, 2).recv().unwrap().is_err());
 }
+
+/// While one region's file is being opened, a cached region and one known to
+/// be missing are answered; one not asked for yet waits, and threads that ask
+/// for the same file get the same handle.
+#[test]
+fn cached_regions_are_answered_while_another_file_opens() {
+    use super::*;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let ask = |rx: i32, create: bool| {
+        let (path, cache) = (region_path(&root, "region", rx, 0), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let region = cached_region(&cache, (rx, 0), &path, create);
+            let _ = send.send(region.map_err(|e| e.to_string()).unwrap());
+        });
+        receive
+    };
+    let wait = Duration::from_secs(5);
+    let open = ask(0, true).recv_timeout(wait).unwrap().unwrap();
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+
+    let opening = Arc::clone(&cache.lock().unwrap().opening);
+    let held = opening.lock().unwrap();
+    let cached = ask(0, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&open, &cached));
+    assert!(ask(1, false).recv_timeout(wait).unwrap().is_none());
+    let created: Vec<_> = (0..4).map(|_| ask(1, true)).collect();
+    for region in &created {
+        assert!(region.recv_timeout(Duration::from_millis(20)).is_err());
+    }
+    drop(held);
+    let created: Vec<_> = (created.iter())
+        .map(|region| region.recv_timeout(wait).unwrap().unwrap())
+        .collect();
+    assert!(created.iter().all(|r| Arc::ptr_eq(r, &created[0])));
+    let found = ask(1, false).recv_timeout(wait).unwrap().unwrap();
+    assert!(Arc::ptr_eq(&found, &created[0]));
+}
