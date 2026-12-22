@@ -602,7 +602,8 @@ mod tests {
         let mut cache = RandomTickSections::default();
         cache.get_with((0, 0), &chunk, |id| id != 0);
         let mut cursor = cache.take_cursor((0, 0));
-        assert!(cache.chunks.is_empty());
+        // Taken: the map holds nothing read for the chunk.
+        assert!(cache.chunks[&(0, 0)].read.is_empty());
         // The fresh ask reads the chunk (as the map path would), the next
         // section up is the unchanged ask: same sections, same masks.
         cursor.cached.refresh(&chunk, &mut |id| id != 0);
