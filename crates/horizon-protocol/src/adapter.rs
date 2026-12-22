@@ -8,6 +8,7 @@
 //! ([`ClientSession`], roadmap `older-clients`), when its owner lets such clients join.
 pub mod client_session;
 pub mod ids;
+pub mod layout_1_20_1;
 pub mod layout_26_2;
 mod legacy;
 #[doc(hidden)]
@@ -285,6 +286,7 @@ impl ServerVersion {
                 count_first_templates: true,
                 optional_profile_fields: true,
                 simple_spell_particles: true,
+                bees_without_entity_type: true,
                 blocks_attacks_bypass_is_tag: true,
                 ..BEFORE_26_1
             },

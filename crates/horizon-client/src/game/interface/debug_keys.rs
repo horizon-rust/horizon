@@ -1538,7 +1538,6 @@ fn show_local_server_entity_hitboxes() -> bool {
 /// green (`-16711936`) and with the yellow delta-movement arrow. Both
 /// carry the rider slab when the mob is seated. Debug-only: built only
 /// under the hitboxes entry above.
-#[allow(clippy::too_many_arguments)]
 fn mob_hitbox_views(
     min: [f64; 3],
     max: [f64; 3],
@@ -1755,7 +1754,7 @@ mod tests {
                 vec![format!("Density {}", samples.get())]
             };
             cache
-                .lines(dim, feet, if present { Some(sample) } else { None })
+                .lines(dim, feet, present.then_some(sample))
                 .and_then(|lines| lines.first().cloned())
         };
         // Standing still draws the first sample again and again.

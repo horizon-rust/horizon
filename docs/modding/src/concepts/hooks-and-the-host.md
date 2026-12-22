@@ -153,9 +153,10 @@ state with interior mutability so these calls can share the instance safely. Dat
 hooks can run on any loading thread; item default changes must be identical on every side.
 
 A few hooks do not run on the thread that ticks the world, and their docs say so. The mesher asks the
-`SectionGeometry`, colour resolver and tint source a mod registers (`add_section_geometry`, `register_color_resolvers`,
-`register_block_tint_sources`) on its worker threads, and a `SkinProcessor` (`register_skin_processors`) runs on the
-skin download workers. The worldgen Part methods (`alter_ground`, `mirror`, `rotate`,
+`SectionGeometry`, colour resolver, tint source and face sprite picker a mod registers (`add_section_geometry`,
+`register_color_resolvers`, `register_block_tint_sources`, `register_face_sprite_pickers`) on its worker threads, and a
+`SkinProcessor` (`register_skin_processors`) runs on the skin download workers. The worldgen Part methods
+(`alter_ground`, `mirror`, `rotate`,
 `on_tree_grow`) run on the worldgen worker threads as well as the server thread, and `block_entity_update_tag` runs on
 another thread for a saved chunk sent past the view distance. These get no `Host` that writes, or none at all, so
 keep no mutable state in them that another thread could reach. The worldgen Part methods' `WorldgenHost` reads the
@@ -202,6 +203,8 @@ announces the bound defaults; it does not rebind those defaults.
 
 `LevelHost` also carries redstone signal reads (`try_signal`, `try_direct_signal`, `try_direct_signal_to`, `try_best_neighbor_signal`, `try_has_neighbor_signal`) and `collision_shape(pos)`. The existing `LevelTicksHost` signal methods keep their non-optional results. Each `try_` signal read returns `Option`: `Some` on hosts that carry the simulation's ticks (placement, survival, tick, and shape-update hooks) and `None` where the callback's level has no signal view. `collision_shape(pos)` returns the block-local collision boxes at `pos` (empty for no collision; `None` for unloaded positions or outside the build height, without loading a chunk).
 
+`LevelHost` also provides `block_entity_data_at(pos)`: it reads the current block entity at a position as saved data without identity metadata, the same shape as `block_entity_data(entity)`. It returns `None` when no block entity is there, its chunk is not loaded, or the view cannot read one. This is the read to use from a hook that knows a position without an entity handle, such as `analog_output`.
+
 `LevelHost` has no random access: a draw from a read-only hook inside a level write would shift the level's random sequence away from vanilla's order. A hook that may draw is given a `LevelRandomHost`.
 `LevelRandomHost::with_random` draws from the level on the side running the hook.
 On the server it advances the same stream as `LevelRef::with_random`. On the client
@@ -219,6 +222,17 @@ In a native `BlockPart::tick_block` callback, call `level.game_time()` on the
 `LevelWriteHost` passed to the callback. It returns `Some(tick)` in game ticks
 since the world started, using the same clock as the scheduler. It returns
 `None` if a host has no level clock. This callback host read is native-only.
+
+The level host of `living_incoming_damage` also answers `hit_entity()` for the entity the hit is about: a read-only
+`HitEntity` snapshot of its id, position (`Entity.position`), health and maximum health
+(`LivingEntity.getHealth`/`getMaxHealth`), absorption hearts and whether it is alive. The hurt entity
+is in the middle of its own tick and the level does not own it, so the hook cannot take an entity or
+victim handle for it. The snapshot is read in the same tick, where `living_incoming_damage` runs, so a
+listener can decide the hit on the victim's own state without queueing it to a later tick: to scale
+the damage by its health fraction, read `hit_entity()`, then change `event.container` as usual.
+Only that hook reads it, and only for its call in progress: `hit_entity()` is `None` in every other hook,
+the other damage hooks (`living_damage_pre`, `living_damage_post`, `living_knockback` and the rest)
+and block callbacks included.
 
 Outside a write, a `LevelRef` plays level events, and their global form for every player on the server
 ([Playing level events](../how-to/world/level-events.md)).
