@@ -604,6 +604,14 @@ impl GameLevel<'_> {
     fn boat_trigger_boxes(&self) -> impl Iterator<Item = Aabb> + '_ {
         self.entities().boats.iter().map(boats::Boat::bounds)
     }
+    /// Boat positions gate entity ticking; their bounds determine lily pad collisions.
+    fn boat_trigger_boxes_with_positions(&self) -> impl Iterator<Item = (Vec3, Aabb)> + '_ {
+        self.entities()
+            .boats
+            .iter()
+            .zip(self.boat_trigger_boxes())
+            .map(|(boat, bounds)| (boat.position, bounds))
+    }
     /// How many entities in `area` press plates and tripwires, or with
     /// `LIVING` only the living ones; a constant so a list of other kinds
     /// compiles to no loop at all.
@@ -1196,6 +1204,7 @@ struct Game<'a> {
     world_biomes_base: Option<Arc<Biomes>>,
     streaming: Streaming,
     lod: Option<horizon_client::lod::Lod>,
+    lod_request: Option<integrated::LodRequest>,
     lod_source_attempted: bool,
     lod_cache_invalidated: bool,
     lod_cache_validated: bool,
@@ -1720,6 +1729,7 @@ struct Game<'a> {
     equipment_modifiers_applied: bool,
     experience: Experience,
     orbs: horizon_client::join_seq::JoinList<ExperienceOrb>,
+    orb_grid: item_entities::OrbGrid,
     xp_delay: u32,
     ordered: ordered_tick::OrderedTicks,
     level_up_sound: horizon_client::entities::LevelUpSound,
@@ -2900,7 +2910,7 @@ impl Game<'_> {
     fn closest_space_nudge(&self) -> [Option<f64>; 2] {
         match self.player.as_ref() {
             Some(p) if !p.spectator && self.riding.is_none() => {
-                closest_space_nudge(p, &self.world, self.res.facts(), self.res.collision())
+                closest_space_nudge(p, &self.world, self.mob_suffocation())
             }
             _ => [None; 2],
         }
@@ -3491,7 +3501,12 @@ impl Game<'_> {
                 .test_timelines
                 .get(&self.dim)
                 .map(|(_, env)| env)
-                .or_else(|| self.world_tables.as_ref()?.bound.environment(type_id)),
+                .or_else(|| {
+                    self.world_tables
+                        .as_ref()?
+                        .bound
+                        .environment(self.dim.id(), type_id)
+                }),
         }
         .unwrap_or_else(|| match self.dim {
             Dim::Overworld => self.res.environment(),
@@ -3798,13 +3813,37 @@ impl Game<'_> {
         // must not take the headless fixtures' tick-everywhere case below.
         let any_player = !players.is_empty();
         let sources = (!self.options.execution_role.is_client() || any_player).then(|| {
+            let mut forced = Vec::with_capacity(self.streaming.forced.len());
+            let mut compact = Vec::with_capacity(self.streaming.compact_forced.len());
+            for &c in &self.streaming.forced {
+                if let Some(&cf) = self.streaming.compact_forced.get(&c) {
+                    if cf.also_vanilla {
+                        forced.push(c);
+                    }
+                    if cf.compact_1x1 {
+                        compact.push(horizon_client::ticket_levels::CompactTicket {
+                            center: c,
+                            radius: 0,
+                        });
+                    }
+                    if cf.compact_3x3 {
+                        compact.push(horizon_client::ticket_levels::CompactTicket {
+                            center: c,
+                            radius: 1,
+                        });
+                    }
+                } else {
+                    forced.push(c);
+                }
+            }
             horizon_client::ticket_levels::Sources {
                 players: players
                     .into_iter()
                     .filter(|&(_, spectator)| game_mode::loads_chunks(rule, spectator))
                     .map(|(chunk, _)| chunk)
                     .collect(),
-                forced: self.streaming.forced.iter().copied().collect(),
+                forced,
+                compact,
                 // Filled from the `PORTAL` tickets by `update`.
                 portal: Vec::new(),
                 // EnderDragonFight.tick: while a player watches the fight, the arena holds a
@@ -5693,8 +5732,16 @@ impl Game<'_> {
                             view.as_ref(),
                             reach,
                         ))
+                    && self.block_entity_section_reached(reach, block)
             })
             .map(|(block, _)| block)
+    }
+    /// Sections the cave-culling graph cannot reach from the camera draw no terrain, so a
+    /// block entity in them is not seen either (unless it draws off screen or culling is off).
+    fn block_entity_section_reached(&self, reach: &[u8], block: &([i32; 3], u32)) -> bool {
+        block_entity_off_screen(reach, block.1)
+            || self.occlusion.bypasses(self.entity_culling_mode())
+            || !self.terrain_sections_occlude(entity_culling::block_entity_cull_bounds(block.0))
     }
     /// `LevelRenderer`: entities, then block entities and destruction overlays.
     fn entity_geometry(
@@ -6039,7 +6086,9 @@ impl Game<'_> {
                     );
                     renderer.render_with_gpu_cache_options(
                         &scene,
-                        visible.into_iter(),
+                        visible
+                            .into_iter()
+                            .filter(|block| self.block_entity_section_reached(&reach, block)),
                         candidates.into_iter(),
                         block_entity_cache,
                         r.block_entity_revision(),
@@ -6788,6 +6837,7 @@ impl Game<'_> {
         self.last_hurt_by_player.clear();
         self.dropped.clear();
         self.orbs.clear();
+        self.orb_grid.invalidate();
         self.creatures.projectiles.clear();
         self.falling.clear();
         self.transient_blocks.clear();
@@ -6846,7 +6896,6 @@ impl Game<'_> {
                     && f.fluid_level == 8
                     && !f.fluid_falling
                     && !f.waterlogged
-                    && f.render_shape != horizon_client::blocks::RenderShape::Model
                 {
                     if !first {
                         return Some(Hit {
@@ -11793,6 +11842,7 @@ impl<'a> Game<'a> {
             world,
             streaming,
             lod: None,
+            lod_request: None,
             lod_source_attempted: false,
             lod_cache_invalidated: false,
             lod_cache_validated: false,
@@ -12056,6 +12106,7 @@ impl<'a> Game<'a> {
             equipment_modifiers_applied: false,
             experience: Experience::default(),
             orbs: Default::default(),
+            orb_grid: Default::default(),
             xp_delay: 0,
             ordered: Default::default(),
             level_up_sound: Default::default(),
@@ -12631,7 +12682,9 @@ pub(crate) fn run_with(
         .mods
         .select(&std::env::current_dir()?, &early_settings.mods.enabled);
     let mod_phase = mod_api::__private::PhaseOwner::new(mod_api::__private::ModPhase::Packages);
+    horizon_client::spans::startup::tick("mods.packages");
     api_values::install_packages(options.mods.native.packages(), &options.mods.selected)?;
+    horizon_client::spans::startup::tick("mods.registration_data");
     mods::install_registration_data(&vanilla_root)?;
     {
         use mod_api::__private::game::RegistrationContextNew;
@@ -12641,6 +12694,7 @@ pub(crate) fn run_with(
     }
     horizon_engine_slots::seal().expect("engine registration seals once at startup");
     mod_phase.advance(mod_api::__private::ModPhase::Registration)?;
+    horizon_client::spans::startup::tick("mods.parts");
     crate::game::part_admission::admit_parts(mod_api::__private::mods())?;
     // The structure types those mods registered, handed to the engine before
     // any world opens, as its StructureRegistry reads them.
@@ -12667,6 +12721,7 @@ pub(crate) fn run_with(
     native_density_function::install();
     native_feature_types::install();
     native_holder_set_kinds::install();
+    horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
     mods::register_layer_definitions(options.execution_role, &vanilla_root);
@@ -12675,11 +12730,13 @@ pub(crate) fn run_with(
     mods::register_map_decoration_types();
     mods::register_range_select_item_model_properties(options.execution_role);
     mods::register_select_item_model_properties(options.execution_role);
+    horizon_client::spans::startup::tick("mods.resource_sources");
     mods::register_resource_sources(options.execution_role);
     mods::register_enchantment_damage_effects();
     mods::register_client_presentations(options.execution_role);
     mods::register_meshing(options.execution_role);
     mods::register_particles(options.execution_role);
+    horizon_client::spans::startup::tick("mods.freeze");
     mods::freeze_declarations()?;
     mod_phase.advance(mod_api::__private::ModPhase::Setup)?;
     if let Some(convert) = options.convert.as_ref() {

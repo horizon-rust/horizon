@@ -103,6 +103,7 @@ Game workspace (root `Cargo.toml`); `launcher/` and `crates/horizon-telemetry-se
 | `horizon-command` | Command parsing (Brigadier): the vanilla tree, argument types, selectors, suggestions, the tree's network form. Re-exported as `horizon_client::command` |
 | `horizon-client-core` | The client lib's bottom layer: `text.rs`, `lang.rs`, `snbt.rs`, `nbt_path.rs`, `component.rs`, `scoreboard.rs`, `bossbar.rs`, `gamerules.rs`, `block_entity_nbt.rs`, registry/particle/sound tables. Re-exported under the old paths (`horizon_client::text`...) |
 | `horizon-client-input` | Key bindings and key names, toggle keys, mouse options, controller settings and glyphs, the clipboard, window options (`keybinds.rs`, `gamepad.rs`, `mouse.rs`, `window.rs`...). Re-exported under the old paths |
+| `horizon-controllers` | Controllers' pad code (`pad_cursor.rs` today), re-exported as `horizon_client_render::pad_cursor`. Engine layer for now, like its callers; the rest of the pad joins it and the crate becomes platform (spec #14205) |
 | `horizon-narrator` | Vanilla's narrator (`GameNarrator` over text2speech): platform speech on its own thread and screen-narration state |
 | `horizon-client-render` | The client's world data, rendering and screens (chunks, meshing, light, streaming, `gfx`, HUD, menus, settings), modules that horizon-client re-exports under the same paths. Nothing in it reaches gameplay |
 | `horizon-splitscreen` | Splitscreen's window layouts and Setup map (`split_layout.rs`, `split_map.rs`), re-exported as `horizon_client::split_layout` and `split_map`. Engine layer for now, like its callers; the rest of splitscreen joins it and the crate becomes platform (spec #14206) |
@@ -197,14 +198,14 @@ Other top-level folders: `tools/` (harnesses and dev scripts), `tests/` (Python 
 | Resource packs | L: `packs.rs` + `packs/`, `pack_screen.rs`, `atlas_sources.rs`, `sprites.rs`, `mipmap.rs`, `model_library.rs`, `font.rs`, `mobs/cem.rs` + `mobs/cem_anim.rs` (OptiFine/EMF entity models and their animations); `horizon-client-core/src/lang.rs`; crates `horizon-assets`, `horizon-optifine`; G: `packs.rs` |
 | Agent control | L: `control.rs` (socket), `crates/horizon-ctl/`; G: `runtime/control.rs`, `agent.rs`, `events.rs`, `runtime/ui_control.rs` ([agent-control.md](agent-control.md)) |
 | Mods | crate `horizon-mod-package`; G: `runtime/hot_paths/mods.rs`; L: `mod_content.rs`, `mod_list.rs` |
-| Horizon extras, settings | L: `extras.rs`, `graphics.rs`, `settings.rs`, `minimap.rs`; G: `interface/extras.rs` + `extras/` (each extra's glue: `interface/extras/mouse_tweaks.rs`, `interface/extras/sorting.rs`, `entities/pvp.rs`, `interface/extras/reconnect.rs`), `interface/options.rs` |
+| Horizon extras, settings | L: `extras.rs`, `graphics.rs`, `settings.rs`, `minimap.rs`; G: `interface/extras.rs` + `extras/` (each extra's glue: `entities/pvp.rs`, `interface/extras/reconnect.rs`); Mouse Tweaks and sorting are the built-in `extras/mods/inventory` mod, `interface/options.rs` |
 
 ## How `Game` is organised
 
 - `struct Game` (`game.rs`) holds everything. `game.rs` keeps the core (tick, render, input, inventory, world open/close) and each `game/<feature>.rs` adds an `impl Game<'_>` block for one feature, with its own state types. Fields stay private to the gameplay module and its descendants.
 - Find a feature's code: `grep -rn "fn tick_<thing>\|fn <verb>_<thing>" crates/horizon-client/src/game*`; the file is usually `game/<thing>s.rs`. Who calls it: grep the name in `game.rs`'s `fn tick` / `fn tick_world`.
 - Fields that say which mode runs: `remote` (this window is a client of a server: multiplayer, LAN guest, or single player on its server thread), `lan` (`LanHost`: this world is open to the network), `integrated` (the window's own server thread), `serving` (this `Game` *is* that server thread), `options.dedicated`. `fn tick` returns `tick_remote()` when `remote` is set; a server ticks its levels (`fn tick_world`).
-- A server's players run through the shared gameplay code: `as_guest` swaps the guest's state (position, inventory, mode, mining, item use) into `Game` for one call (`game/lan_actions.rs`), and `levels.rs` swaps whole dimensions in the same way. Changes reach clients through the block log, level events and the entity tracker (`lan/tracking.rs`, `game/network/lan_entities.rs`).
+- A server's players run through the shared gameplay code: `as_guest` swaps the guest's state (position, inventory, mode, mining, item use) into `Game` for one call (`game/network/lan_actions/turns.rs`), and `levels.rs` swaps whole dimensions in the same way. Changes reach clients through the block log, level events and the entity tracker (`lan/tracking.rs`, `game/network/lan_entities.rs`).
 - Shared read-only data: `Resources` (`res`: blocks, items, recipes, mob types, biomes) and `PackResources` (`pack`), both in `game.rs`, their methods in `game/runtime/resource_tables.rs`.
 
 ## Single player runs on a server thread

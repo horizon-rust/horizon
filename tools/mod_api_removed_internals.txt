@@ -616,6 +616,7 @@ horizon_client_lib::lan::anticheat::StrikeStore  kind=struct  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::name  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::reason  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::uuid  kind=field  #25176
+horizon_client::game::lan_actions::eye_columns  #16643
 
 # The server permission service moved from horizon-client into horizon-gameplay (#25480).
 horizon_client::game::permission_service  kind=mod  #25480
@@ -658,3 +659,11 @@ horizon_client::game::permission_service::check_default  kind=fn  #25480
 horizon_polytone::creative_tabs::Addition  kind=struct  #15370
 horizon_polytone::creative_tabs::ItemPredicate  kind=enum  #15370
 horizon_polytone::creative_tabs::TabModifier  kind=struct  #15370
+
+# The graphics benchmark's autotune groups, scene measurements and vsync profile variants.
+horizon_bench::autotune::Group  kind=enum  #25540
+horizon_bench::autotune::SceneMeasurement  kind=struct  #25540
+horizon_client::game::graphics_tuning::Tuning::effective_recommendation  kind=method  #25540
+horizon_client::game::graphics_tuning::Tuning::vsync  kind=field  #25540
+horizon_client::game::graphics_tuning::profile_with_api  kind=fn  #25540
+horizon_client_lib::multiplayer::valid_icon  kind=fn  #18759
