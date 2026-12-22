@@ -108,19 +108,18 @@ fn list_files(dir: &Path, prefix: &str, files: &mut Vec<(PathBuf, String)>) -> R
 /// the process that has to start the game again. A file that doesn't fit in what is left is streamed in turn.
 const IN_FLIGHT: u64 = 256 << 20;
 
-/// Adds `bytes`, the file at `path`, to the zip as `inner`.
+/// Adds `bytes`, the file at `path`, to the zip as `inner`, and says how many there were.
 fn add_file<W: Write + Seek>(
     zip: &mut ZipWriter<W>,
     mut bytes: impl Read,
     path: &Path,
     inner: &str,
-) -> Result<(), String> {
+) -> Result<u64, String> {
     let options = SimpleFileOptions::default()
         .compression_method(CompressionMethod::Deflated)
         .large_file(true);
     zip.start_file(inner, options).map_err(|e| e.to_string())?;
-    std::io::copy(&mut bytes, zip).map_err(|e| format!("{}: {e}", path.display()))?;
-    Ok(())
+    std::io::copy(&mut bytes, zip).map_err(|e| format!("{}: {e}", path.display()))
 }
 
 /// [`add_file`] straight from the disk, holding only a buffer of it.
@@ -130,7 +129,7 @@ fn stream_file<W: Write + Seek>(
     inner: &str,
 ) -> Result<(), String> {
     let file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    add_file(zip, file, path, inner)
+    add_file(zip, file, path, inner).map(drop)
 }
 
 /// A zip of its own holding the file, compressed in memory, and what it took of `left` until the writer is
@@ -147,15 +146,11 @@ fn pack(path: &Path, inner: &str, left: &AtomicU64) -> Result<Option<(Vec<u8>, u
         return Ok(None);
     }
     let packed = (|| {
-        let mut bytes = Vec::with_capacity(size as usize + 1);
-        file.take(size + 1)
-            .read_to_end(&mut bytes)
-            .map_err(failed)?;
-        if bytes.len() as u64 > size {
+        let mut one = ZipWriter::new(Cursor::new(Vec::new()));
+        // One byte past what was taken tells a file that grew.
+        if add_file(&mut one, file.take(size + 1), path, inner)? > size {
             return Ok(None);
         }
-        let mut one = ZipWriter::new(Cursor::new(Vec::new()));
-        add_file(&mut one, bytes.as_slice(), path, inner)?;
         let one = one.finish().map_err(|e| e.to_string())?;
         Ok(Some((one.into_inner(), size)))
     })();
