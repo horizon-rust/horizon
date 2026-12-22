@@ -743,7 +743,7 @@ pub(super) fn uses_raw_internals(project: &api::Project<'_>) -> bool {
 }
 
 /// Whether `project` depends on a crate that is not one of the game's own packages.
-fn registry_dependency(project: &api::Project<'_>) -> bool {
+pub(super) fn registry_dependency(project: &api::Project<'_>) -> bool {
     project.dependency_tables().any(|(_, dependencies)| {
         dependencies.iter().any(|(key, value)| {
             let name = value

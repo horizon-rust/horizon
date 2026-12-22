@@ -1668,20 +1668,29 @@ pub fn compile_failed_mod<'a>(error: &str, ids: &'a [String]) -> Option<&'a Stri
 }
 
 /// The mods `error` stops a build for among those made for another build: the one `refused` before
-/// compiling or the one it names, else, when compiling them all together failed, every one that was only tried (`untested`), so that
-/// a mod that may not fit never costs the player the mods that do.
+/// compiling or the one it names. Else, of those only tried (`untested`), all when compiling the
+/// mods together failed, and the ones with crates of their own (`registry`) when those can't be
+/// locked together. A mod that may not fit never costs the player the mods that do.
 fn failed_mods(
     error: &str,
     fitted: &[String],
     untested: &[String],
     refused: Option<&str>,
+    registry: &[String],
     mods: &[Bundle],
 ) -> Vec<String> {
     let named = compile_failed_mod(error, fitted)
         .or_else(|| compile_failed_mod(error, untested))
-        .or_else(|| untested.iter().find(|id| Some(id.as_str()) == refused));
+        .or_else(|| {
+            let named = refused.or_else(|| mod_id_from_file(error));
+            untested.iter().find(|id| Some(id.as_str()) == named)
+        });
     if let Some(id) = named {
         return vec![id.clone()];
+    }
+    if error.starts_with("Cargo.lock:") {
+        let own = untested.iter().filter(|id| registry.contains(id));
+        return own.cloned().collect();
     }
     let all: Vec<String> = mods.iter().map(|b| b.manifest.id.clone()).collect();
     let compiling = [
@@ -2757,7 +2766,12 @@ fn pipeline(
         .as_ref()
         .map_or_else(|| sdk_cache::shown(&revision, None), |sdk| sdk.shown());
     let blame_on = |e: String, refused: Option<&str>| -> Failed {
-        let failed = failed_mods(&e, &fitted, &untested, refused, &mods);
+        let registry: Vec<String> = projects
+            .iter()
+            .filter(|project| prebuilt::registry_dependency(project))
+            .map(|project| project.bundle.manifest.id.clone())
+            .collect();
+        let failed = failed_mods(&e, &fitted, &untested, refused, &registry, &mods);
         let left: Vec<LeftOut> = mods
             .iter()
             .filter(|b| failed.contains(&b.manifest.id))
@@ -7405,7 +7419,7 @@ mod tests {
         let untested = [id("tried"), id("also_tried")];
         let failed = |step: &str, refused: Option<&str>| {
             let error = failure(step, "exit status: 101", &["error: no".into()], &[]);
-            failed_mods(&error, &[id("fits")], &untested, refused, &mods)
+            failed_mods(&error, &[id("fits")], &untested, refused, &[], &mods)
         };
         assert_eq!(failed(&compiling_mod("tried"), None), ["tried"]);
         assert_eq!(failed(&compiling_mod("fits"), None), ["fits"]);
@@ -7413,6 +7427,17 @@ mod tests {
         assert_eq!(failed("Compiling the game", None), untested);
         assert_eq!(failed("Refused", Some("also_tried")), ["also_tried"]);
         assert!(failed("Refused", Some("fits")).is_empty());
+        // Its own Cargo.toml is refused.
+        let file = "/n/mods.incoming/tried/Cargo.toml: [workspace] is refused";
+        assert_eq!(
+            failed_mods(file, &[], &untested, None, &[], &mods),
+            ["tried"]
+        );
+        // Their crates can't be locked together with the game's: only those that bring some.
+        let lock = "Cargo.lock: game or pinned package log moved or changed its dependency graph";
+        let registry = [id("fits"), id("tried")];
+        let failed_lock = failed_mods(lock, &[id("fits")], &untested, None, &registry, &mods);
+        assert_eq!(failed_lock, ["tried"]);
         // Nothing the mods did.
         assert!(failed("Downloading the SDK", None).is_empty());
         fs::remove_dir_all(root).unwrap();
