@@ -366,22 +366,15 @@ impl Ring {
         });
     }
 
-    /// Whether an incident may open or extend a window at `tick`: one new incident window per
-    /// player-minute, noted here in `incidents` (by player, so it goes with them to another
+    /// Whether an incident may open or extend a window: one new incident window per
+    /// player-minute, noted in `incidents` (by player, so it goes with them to another
     /// region). An open window always goes on.
-    fn may_open(&self, tick: u64, incidents: &Incidents) -> bool {
-        if self.open.is_some() {
-            return true;
-        }
-        let mut incidents = incidents.lock().unwrap_or_else(PoisonError::into_inner);
-        if incidents
-            .get(&self.uuid)
-            .is_some_and(|last| tick.saturating_sub(*last) < 60 * TICKS)
-        {
-            return false;
-        }
-        incidents.insert(self.uuid, tick);
-        true
+    fn may_open(&self, incidents: &Mutex<Incidents>) -> bool {
+        self.open.is_some()
+            || incidents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .admit(self.uuid)
     }
 
     /// A combat focus block (crystal place/detonate, attack) whose surrounding box is kept.
@@ -751,8 +744,52 @@ pub struct PvpDeath<'a> {
     pub nearby_conns: &'a [u32],
 }
 
-/// Each player's last incident window's tick, by UUID.
-type Incidents = Arc<Mutex<FxHashMap<u128, u64>>>;
+/// When each player's last incident window opened. The server's recorders share it, so its
+/// times are the server's one monotonic clock: each region counts its own ticks.
+#[derive(Default)]
+struct Incidents {
+    last: FxHashMap<u128, Instant>,
+    swept: Option<Instant>,
+    /// Set ahead by tests.
+    #[cfg(test)]
+    ahead: Duration,
+}
+
+impl Incidents {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + self.ahead;
+        #[cfg(not(test))]
+        Instant::now()
+    }
+
+    /// Notes a new window of player `uuid`, unless one opened within the last minute.
+    fn admit(&mut self, uuid: u128) -> bool {
+        let now = self.now();
+        if self.last.get(&uuid).is_some_and(|&last| recent(now, last)) {
+            return false;
+        }
+        self.last.insert(uuid, now);
+        true
+    }
+
+    /// Drops the times that limit nothing any more, once a second between all the recorders.
+    fn sweep(&mut self) {
+        let now = self.now();
+        if self
+            .swept
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            self.last.retain(|_, &mut at| recent(now, at));
+            self.swept = Some(now);
+        }
+    }
+}
+
+/// Whether `at` is within the minute before `now`.
+fn recent(now: Instant, at: Instant) -> bool {
+    now.saturating_duration_since(at) < Duration::from_secs(60)
+}
 
 /// The recorder (one per server, in [`super::anticheat::Anticheat`]).
 pub struct Recorder {
@@ -789,7 +826,7 @@ pub struct Recorder {
     /// The tick the load markers were last pruned at.
     pruned: u64,
     /// When each player's last incident window opened, shared by the server's recorders.
-    incidents: Incidents,
+    incidents: Arc<Mutex<Incidents>>,
     spare: Spare,
     /// Something of its own went wrong, or the server stopped: it records nothing more.
     broken: bool,
@@ -861,7 +898,7 @@ impl Recorder {
             flags_cut: 0,
             made: None,
             pruned: 0,
-            incidents: Incidents::default(),
+            incidents: Default::default(),
             spare: Spare::default(),
             broken: false,
         }
@@ -1456,7 +1493,7 @@ impl Recorder {
         }
         for c in involved {
             if let Some(ring) = self.rings.get_mut(&c)
-                && ring.may_open(tick, &self.incidents)
+                && ring.may_open(&self.incidents)
             {
                 ring.trigger_with(
                     "pvp_death",
@@ -1515,7 +1552,7 @@ impl Recorder {
             if self.config.alerts_only
                 && ring.open.is_none()
                 && !kick
-                && (!alert || !ring.may_open(tick, &self.incidents))
+                && (!alert || !ring.may_open(&self.incidents))
             {
                 return;
             }
@@ -1579,7 +1616,7 @@ impl Recorder {
                 if let Some(ring) = self.rings.get_mut(&c)
                     && (!limited
                         || ring.open.is_some()
-                        || ((alert || kick) && ring.may_open(tick, &self.incidents)))
+                        || ((alert || kick) && ring.may_open(&self.incidents)))
                 {
                     ring.trigger_with(
                         "pvp_flag",
@@ -1697,7 +1734,7 @@ impl Recorder {
             self.incidents
                 .lock()
                 .unwrap_or_else(PoisonError::into_inner)
-                .retain(|_, at| tick.saturating_sub(*at) < 60 * TICKS);
+                .sweep();
             self.pruned = tick;
         }
     }
