@@ -1528,6 +1528,9 @@ pub struct LightChanges {
     /// the same level: `beside_unlit` needs them, as the light an unlit neighbour sends in can
     /// differ from what the edit restored.
     touched: FxHashSet<(i32, i32)>,
+    /// Cells a relight was asked for on a column's side face, also where no light changed:
+    /// the edit may have opened the face to light from the column beyond (`beside_unlit`).
+    edges: Vec<Pos>,
 }
 /// The changed cells only: `touched` is a relight's working set, not a change.
 impl PartialEq for LightChanges {
@@ -1752,6 +1755,11 @@ pub fn relight(
     if positions.is_empty() {
         return;
     }
+    changed.edges.extend(
+        positions
+            .iter()
+            .filter(|&&(x, _, z)| matches!(x & 15, 0 | 15) || matches!(z & 15, 0 | 15)),
+    );
     let mut run = |scratch: &mut RelightScratch| {
         scratch.clear();
         {
@@ -1793,12 +1801,8 @@ pub fn relight(
 /// lighting see each other. These columns need a full light job, which
 /// lights them from the blocks of their whole 3x3, that neighbour's included.
 /// Only an edit that reaches such a neighbour asks for them.
-pub fn beside_unlit(
-    changed: &LightChanges,
-    positions: &[Pos],
-    unlit: impl Fn(i32, i32) -> bool,
-) -> Vec<(i32, i32)> {
-    if !reaches_unlit(changed, positions, &unlit) {
+pub fn beside_unlit(changed: &LightChanges, unlit: impl Fn(i32, i32) -> bool) -> Vec<(i32, i32)> {
+    if !reaches_unlit(changed, &unlit) {
         return Vec::new();
     }
     let mut columns: Vec<(i32, i32)> = changed
@@ -1813,15 +1817,11 @@ pub fn beside_unlit(
     });
     columns
 }
-/// Whether the edits at `positions`, or the light they changed, reach a face shared with an
+/// Whether the edited cells, or the light they changed, reach a face shared with an
 /// `unlit` column. Light passes between two columns only through that face, so a relight that
 /// left every cell on it as it was, away from the edits, already holds what a full job would.
-fn reaches_unlit(
-    changed: &LightChanges,
-    positions: &[Pos],
-    unlit: impl Fn(i32, i32) -> bool,
-) -> bool {
-    positions.iter().any(|&(x, _, z)| {
+fn reaches_unlit(changed: &LightChanges, unlit: impl Fn(i32, i32) -> bool) -> bool {
+    changed.edges.iter().any(|&(x, _, z)| {
         let (cx, cz) = (x >> 4, z >> 4);
         (x & 15 == 0 && unlit(cx - 1, cz))
             || (x & 15 == 15 && unlit(cx + 1, cz))
@@ -2570,9 +2570,7 @@ pub(crate) mod tests {
         Arc::make_mut(w.get_mut(&(0, 0)).unwrap()).set(14, 0, 8, AIR);
         let mut changed = LightChanges::default();
         relight(&mut w, &tables, true, &[(14, 0, 8)], false, &mut changed);
-        let again = beside_unlit(&changed, &[(14, 0, 8)], |x, z| {
-            w.get(&(x, z)).is_some_and(|c| !c.lit)
-        });
+        let again = beside_unlit(&changed, |x, z| w.get(&(x, z)).is_some_and(|c| !c.lit));
         for &key in &again {
             let lights = light(&w, key);
             let c = Arc::make_mut(w.get_mut(&key).unwrap());
@@ -2794,7 +2792,7 @@ pub(crate) mod tests {
         let mut changed = LightChanges::default();
         relight(&mut open, &tables, true, &[(8, 5, 8)], false, &mut changed);
         assert!(!changed.is_empty());
-        assert!(beside_unlit(&changed, &[(8, 5, 8)], |x, z| (x, z) == (1, 0)).is_empty());
+        assert!(beside_unlit(&changed, |x, z| (x, z) == (1, 0)).is_empty());
         let mut skipped = 0;
         for trial in 0..300 {
             let mut w = base.clone();
@@ -2815,7 +2813,7 @@ pub(crate) mod tests {
             let mut changed = LightChanges::default();
             relight(&mut w, &tables, true, &positions, false, &mut changed);
             let unlit = |x, z| (x, z) == (1, 0);
-            if !beside_unlit(&changed, &positions, unlit).is_empty() {
+            if !beside_unlit(&changed, unlit).is_empty() {
                 continue;
             }
             skipped += 1;
@@ -4565,10 +4563,9 @@ pub(crate) mod tests {
         // the same level, so no stored light changes.
         assert!(block(&w, 15, 0, 8) > 0);
         let mut changed = LightChanges::default();
-        let edit = [(15, 0, 8)];
-        relight(&mut w, &tables(), false, &edit, false, &mut changed);
+        relight(&mut w, &tables(), false, &[(15, 0, 8)], false, &mut changed);
         assert!(changed.is_empty());
-        assert!(beside_unlit(&changed, &edit, |x, z| (x, z) == (1, 0)).contains(&(0, 0)));
+        assert!(beside_unlit(&changed, |x, z| (x, z) == (1, 0)).contains(&(0, 0)));
     }
 
     #[test]
