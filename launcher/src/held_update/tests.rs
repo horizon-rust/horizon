@@ -547,3 +547,30 @@ fn a_mod_turned_on_during_a_build_download_holds_the_instance() {
     crate::native_mods::tests::install_release(NOV_22, "new").unwrap();
     assert_eq!(plays("plain"), NOV_21);
 }
+
+/// The removed default instance gets no new build unasked either: it is held back when it returns.
+#[test]
+fn the_removed_default_is_held_back_when_it_returns() {
+    let Some(root) = own_home("the_removed_default_is_held_back_when_it_returns") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    fs::remove_file(modded.join("horizon-mods.txt")).unwrap();
+    let home = root.join("game");
+    fs::create_dir_all(home.join("horizon-mods")).unwrap();
+    fs::write(home.join("horizon-mods/maps.hmod"), "maps").unwrap();
+    fs::write(home.join("horizon-mods.txt"), "mod.maps:true\n").unwrap();
+    assert_eq!(plays("horizon"), NOV_21);
+    instances::delete("horizon").unwrap();
+    publish(NOV_22);
+    assert!(instances::removed_default().is_some());
+    // The build it was played in is spared until then.
+    let kept = instances::protected_versions(&backend::installed(), &backend::Settings::load());
+    assert!(kept.unwrap().contains(&NOV_21.to_owned()));
+    instances::restore_default().unwrap();
+    assert_eq!(plays("horizon"), NOV_21);
+    let broken = |_: &Path, _: &str| Ok(mods(vec![], vec![unfit("maps")]));
+    let waiting = settle_with(broken);
+    let asked = waiting.iter().find(|w| w.id == "horizon").unwrap();
+    assert!(matches!(asked.state, State::Ask(_)));
+}
