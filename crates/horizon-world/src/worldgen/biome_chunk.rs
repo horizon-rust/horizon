@@ -433,7 +433,7 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
         // The section's 6x6x6 corners as indices into their distinct biomes.
         let mut palette: Vec<T> = Vec::new();
         let mut corner_ids = [0u8; 6 * 6 * 6];
-        for (column, ids) in corner_ids.chunks_exact_mut(6).enumerate() {
+        for (column, ids) in corner_ids.as_chunks_mut::<6>().0.iter_mut().enumerate() {
             let start = column * y_size + qy_base;
             for (id, value) in ids.iter_mut().zip(&noise[start..start + 6]) {
                 let known = palette.iter().position(|known| known == value);
