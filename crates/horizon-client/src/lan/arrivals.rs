@@ -282,12 +282,6 @@ impl Expectations {
         Ok(self.until.insert(uuid, deadline).is_some())
     }
 
-    /// Whether any player is still expected.
-    pub fn any(&mut self, now: Instant) -> bool {
-        self.expire(now);
-        !self.until.is_empty()
-    }
-
     /// Uses up the expectation of `uuid`, and says whether it was still alive:
     /// the login that starts takes it, and a second login of the same player
     /// finds none.

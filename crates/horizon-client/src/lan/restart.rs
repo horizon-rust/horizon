@@ -145,7 +145,7 @@ impl Hub {
             && self
                 .transfers
                 .as_ref()
-                .is_none_or(|t| !t.expected.lock().unwrap().any(now))
+                .is_none_or(|t| t.expected.lock().unwrap().alive(now) == 0)
     }
 
     /// The dedicated tick loop is the sole consumer, including while paused or empty.
