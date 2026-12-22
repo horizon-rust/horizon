@@ -150,6 +150,8 @@ pub struct UpdateCheck {
     /// The worlds saved with a mod the update would switch off: then backing them up is the
     /// other choice to staying.
     pub worlds: Vec<String>,
+    /// What backing them up agrees to: those worlds, for the mods named.
+    pub agreed: super::BackUp,
 }
 
 /// [`UpdateCheck`] for the native mods turned on in game folder `home`, on the installed release
@@ -205,13 +207,18 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
         .map(|(id, _)| id.clone())
         .collect();
     let all = crate::worlds::list(home);
-    let worlds = crate::worlds::saved_with(&all, &ids)
-        .into_iter()
+    let at_stake = crate::worlds::saved_with(&all, &ids);
+    let worlds = at_stake
+        .iter()
         .map(|(world, _)| world.name.clone())
         .collect();
     Ok(UpdateCheck {
         to: to.to_owned(),
         summary: fit::update_summary(&shown, found.len(), &left, &untested),
+        agreed: match at_stake.is_empty() {
+            true => super::BackUp::Ask,
+            false => super::BackUp::shown(&at_stake),
+        },
         worlds,
     })
 }

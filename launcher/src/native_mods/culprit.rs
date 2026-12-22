@@ -127,6 +127,13 @@ pub(super) struct Errors {
 }
 
 impl Errors {
+    fn of(output: &str) -> Self {
+        let mut errors = Self::default();
+        output.lines().for_each(|line| errors.line(line));
+        errors.finish();
+        errors
+    }
+
     pub(super) fn line(&mut self, text: &str) {
         let trimmed = text.trim_start();
         if self.open.is_some() && trimmed.starts_with("--> ") {
@@ -216,11 +223,8 @@ fn names_the_computer(text: &str) -> bool {
 fn theirs(error: &str) -> bool {
     let failed = |step: &str| error.starts_with(&format!("{step} failed ("));
     let has = |texts: &[&str]| texts.iter().any(|text| error.contains(text));
-    let mut errors = Errors::default();
-    error.lines().for_each(|line| errors.line(line));
-    errors.finish();
     if error == CANCELLED
-        || errors.computer
+        || Errors::of(error).computer
         || has(&[tr("Registry dependency compilation was not approved")])
     {
         return false;
@@ -239,7 +243,14 @@ fn theirs(error: &str) -> bool {
         // The registry answered that it has no such crate.
         return has(&["got 404"]);
     }
-    !error.contains(" failed (") || errors.in_code && !errors.elsewhere
+    !error.contains(" failed (") || code_only(error)
+}
+
+/// Whether every error in the output `error` quotes is one the compiler reports at a place in the
+/// code, and there is one: only then is a mod whose compile failed at fault.
+pub(super) fn code_only(error: &str) -> bool {
+    let errors = Errors::of(error);
+    errors.in_code && !errors.elsewhere && !errors.computer
 }
 
 #[cfg(test)]

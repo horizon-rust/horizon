@@ -1540,7 +1540,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let profile = explicit.then_some(target.native_profile);
             let asked = native_mods::Asked {
                 caller: native_mods::Caller::CommandLine,
-                back_up: back_up_worlds,
+                back_up: match back_up_worlds {
+                    true => native_mods::BackUp::All,
+                    false => native_mods::BackUp::Ask,
+                },
                 diagnostics,
             };
             // The installed mods are staged once this build has its turn: never before a wait.

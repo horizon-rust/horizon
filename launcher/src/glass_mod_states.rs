@@ -87,6 +87,7 @@ fn stake(worlds: &[&str], unbuilt: bool) -> nm::AtStake {
         } else {
             Vec::new()
         },
+        agreed: nm::BackUp::Ask,
         backups: backend::data_dir().join("backups-preview"),
         stay: "nightly-2026-11-10".into(),
         base: "nightly-2026-11-13".into(),
@@ -331,6 +332,7 @@ impl Launcher {
                     to,
                     summary,
                     worlds,
+                    agreed: nm::BackUp::Ask,
                 });
                 self.mod_preview.state = Some(native_status::State::UpToDate);
             }
