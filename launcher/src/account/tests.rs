@@ -2104,7 +2104,10 @@ fn a_keyring_that_never_answers_ends_play_with_what_is_wrong() {
     let status = checking.join().unwrap();
     assert_eq!(status.state, session::State::Retry);
     // Not "sign in with an account that owns Minecraft": the player is signed in.
-    let said = format!("Can't read Notch's sign-in: {KEYCHAIN_AWAY}");
+    let said = format!(
+        "Can't read Notch's sign-in: {}",
+        keyring_no_answer(SILENT_WAIT)
+    );
     assert_eq!(refused.keyring.as_deref(), Some(said.as_str()));
     assert_eq!(
         (refused.to_string(), refused.in_window()),
@@ -2165,6 +2168,61 @@ fn a_keyring_given_up_on_is_not_asked_again_until_it_answers() {
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(keyring.get("A"), Ok(None));
+}
+
+/// A launcher whose wallet shows its unlock prompt at the start, longer than the launcher waits.
+fn launcher_behind_a_prompt(keychain: &Arc<Keychain>, path: &Path) -> Layered {
+    Layered::new(
+        Box::new(Bounded::new(Shared(keychain.clone()), SILENT_WAIT)),
+        FileStore::new(path.to_path_buf()),
+    )
+}
+
+/// Asks for `key` until the call the launcher gave up on has ended.
+fn once_answered(run: &Layered, key: &str) -> Result<Option<String>, String> {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        let answer = run.get(key);
+        if answer != Err(keyring_no_answer(SILENT_WAIT)) || Instant::now() > deadline {
+            return answer;
+        }
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn a_wallet_unlocked_after_the_wait_works_without_a_restart() {
+    let path = secrets_file("unlocked-late");
+    let keychain = Arc::new(Keychain::default());
+    keychain.kept.set("A", "secret-a").unwrap();
+    let run = launcher_behind_a_prompt(&keychain, &path);
+    let prompt = keychain.prompt.lock().unwrap();
+    let before = late_answers();
+    assert_eq!(run.get("A"), Err(keyring_no_answer(SILENT_WAIT)));
+    // The player types the wallet's password at last.
+    drop(prompt);
+    assert_eq!(once_answered(&run, "A"), Ok(Some("secret-a".into())));
+    assert!(late_answers() > before, "the window hears of it");
+    // Renewals go to the wallet again, not to the file.
+    run.set("A", "renewed-a").unwrap();
+    assert_eq!(keychain.kept.get("A").unwrap(), Some("renewed-a".into()));
+    assert!(!path.exists());
+    remove_secrets_dir(&path);
+}
+
+#[test]
+fn a_prompt_dismissed_after_the_wait_is_not_shown_again() {
+    let path = secrets_file("dismissed-late");
+    let keychain = Arc::new(Keychain::default());
+    keychain.set_away(true);
+    let run = launcher_behind_a_prompt(&keychain, &path);
+    let prompt = keychain.prompt.lock().unwrap();
+    assert_eq!(run.get("A"), Err(keyring_no_answer(SILENT_WAIT)));
+    drop(prompt);
+    assert!(once_answered(&run, "A").is_err());
+    assert!(run.get("A").is_err());
+    assert_eq!(keychain.asked(), 1);
+    remove_secrets_dir(&path);
 }
 
 #[test]
