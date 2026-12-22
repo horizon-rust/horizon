@@ -517,37 +517,33 @@ def summarize(results, labels, floor):
 
 
 def make_world(args, binary, folder, out):
-    """Bots spread over a grid, explore outwards, then go back to their spots and stay: saved there."""
+    """Bots spread over a grid and explore outwards (`--explore` seconds); then, on a restarted server, they go
+    back to their spots and stay, so their player data is saved there. An existing `--make-world` folder is
+    carried on from."""
     port = free_port()
     args.world, world = None, Path(args.make_world).resolve()
     prepare(args, binary, folder, port)
-    server = Server(binary, folder, out, "make", trace=False)
-    bots = None
-    try:
-        server.wait_up(port, server.launched, args.timeout)
-        explore_to = args.explore * 22
-        for behaviour, seconds in (("explore", args.explore), ("idle", 0)):
-            bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour,
-                        ["--explore-distance", str(explore_to)] if behaviour == "explore" else [])
+    if world.exists():
+        shutil.move(world, folder / "world")
+    sessions = ([("explore", args.explore)] if args.explore else []) + [("idle", 20)]
+    for behaviour, seconds in sessions:
+        # A server of its own each: the second bots join a freshly started one, as after a restart.
+        server = Server(binary, folder, out, f"make-{behaviour}", trace=False)
+        bots = None
+        try:
+            server.wait_up(port, server.launched, args.timeout)
+            extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
+            bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
             joined = time.time()
             wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
             spread_bots(server, bots, args)
             time.sleep(seconds)
             if behaviour == "idle":
-                moved = time.time()
-                time.sleep(20)
                 wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
-                print(f"bots back on their spots after {time.time() - moved:.0f} s")
-            bots.stop()
-            server.console("save-all")
-            time.sleep(10)
-        server.console("save-all flush")
-        time.sleep(10)
-    finally:
-        if bots:
-            bots.stop()
-        server.stop()
-    shutil.rmtree(world, ignore_errors=True)
+        finally:
+            if bots:
+                bots.stop()
+            server.stop()
     shutil.move(folder / "world", world)
     subprocess.run(["du", "-sh", world], check=True)
 
