@@ -79,6 +79,9 @@ pub(super) fn sign_in_button(id: &'static str, t: &Theme) -> Stateful<Div> {
         )
 }
 
+/// How long the logout page gets before the code page opens after it.
+const LOGOUT_WAIT: Duration = Duration::from_millis(2500);
+
 /// Whether the player's default browser has a private window to open the code page in. The
 /// first call asks the system (`begin_sign_in` warms it).
 pub(super) fn has_private_window() -> bool {
@@ -93,8 +96,14 @@ pub(super) fn open_private(uri: &str, cx: &mut App) {
     }
 }
 
-/// "Use a different Microsoft account": signs out of Microsoft and returns straight to the
-/// device code page in the same tab, without landing on msn.com.
+/// "Use a different Microsoft account": Microsoft's logout page first, then the code page, in
+/// the player's normal browser.
 pub(super) fn use_different_account(uri: &str, cx: &mut App) {
-    cx.open_url(&horizon_launcher::private_window::logout_url(uri));
+    cx.open_url(horizon_launcher::private_window::LOGOUT_URL);
+    let uri = uri.to_owned();
+    cx.spawn(async move |cx| {
+        cx.background_executor().timer(LOGOUT_WAIT).await;
+        cx.update(|cx| cx.open_url(&uri));
+    })
+    .detach();
 }

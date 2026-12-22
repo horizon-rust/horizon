@@ -12,32 +12,8 @@ use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::sync::OnceLock;
 
-/// Microsoft's consumer OAuth 2.0 logout endpoint, matching [`crate::account::Endpoints`].
-/// Unlike `login.live.com/logout.srf`, which drops the player onto `msn.com`, this honors
-/// `post_logout_redirect_uri` and returns the browser straight to the device code page.
-pub const LOGOUT_URL: &str = "https://login.microsoftonline.com/consumers/oauth2/v2.0/logout";
-
-/// Signs the player out of Microsoft and returns their browser straight to `return_to`
-/// (the device code page) in one tab, without landing on `msn.com`.
-pub fn logout_url(return_to: &str) -> String {
-    format!(
-        "{LOGOUT_URL}?post_logout_redirect_uri={}",
-        percent_encode(return_to)
-    )
-}
-
-fn percent_encode(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 16);
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
-            out.push(b as char);
-        } else {
-            use std::fmt::Write as _;
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
-}
+/// Signs the player out of Microsoft in their normal browser, for "Use a different Microsoft account".
+pub const LOGOUT_URL: &str = "https://login.live.com/logout.srf";
 
 /// A browser that has a private-window flag.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -421,13 +397,5 @@ mod tests {
             let err = open(url).unwrap_err();
             assert_eq!(err.kind(), io::ErrorKind::InvalidInput, "{url}");
         }
-    }
-
-    #[test]
-    fn logout_url_returns_to_the_device_code_page() {
-        assert_eq!(
-            logout_url("https://www.microsoft.com/link"),
-            "https://login.microsoftonline.com/consumers/oauth2/v2.0/logout?post_logout_redirect_uri=https%3A%2F%2Fwww.microsoft.com%2Flink"
-        );
     }
 }
