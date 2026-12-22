@@ -165,7 +165,8 @@ def entity_case(case, floor, summon):
 
 
 STEPPED = set()  # the cases player_case reads tick by tick
-COW = 'minecraft:cow {pos} {{active_effects:[{{id:"minecraft:slowness",amplifier:127b,duration:1000}}]}}'
+# The cow must stay where it lands: a slowness effect given this way left it free to walk off the wool and be heard.
+COW = 'minecraft:cow {pos} {{attributes:[{{id:"minecraft:movement_speed",base:0.0d}}]}}'
 CASES = {}
 for floor_name in ('stone', 'wool', 'carpet', 'slab'):
     CASES[f'hurt-{floor_name}'] = player_case(f'hurt-{floor_name}', floor_name, 'hurt')
@@ -298,9 +299,6 @@ def run_side(label, server_command, client_command, build, world):
             try:
                 send('join Alice')
                 server.wait_for(r'Alice joined the game', timeout=120)
-                # The entity cases keep Alice 30 blocks off, far enough for mobs to spawn in the arena and be heard.
-                server.console('gamerule spawn_mobs false')
-                server.console('gamerule spawn_monsters false')
                 wait_ticks(server, 40)
                 for lines in CASES.values():
                     for line in lines:
