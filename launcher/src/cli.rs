@@ -1524,7 +1524,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             };
             let target = match profile {
                 Some(profile) => {
-                    instances::edit(&target.id, |meta| meta.native_profile = Some(profile))?
+                    instances::edit_id(&target.id, |meta| meta.native_profile = Some(profile))?
                 }
                 None => target,
             };
@@ -3063,7 +3063,10 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             copy,
             minecraft: None,
             ..
-        } => changed(instances::create(&name, copy.as_deref())?),
+        } => {
+            let copy = copy.as_deref().map(instances::find).transpose()?;
+            changed(instances::create(&name, copy.as_ref())?)
+        }
         InstanceCmd::Create {
             name,
             minecraft: Some(version),
@@ -3079,7 +3082,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 .transpose()?;
             let made = instances::create_java(&name, id)?;
             match loader {
-                Some(loader) => changed(instances::edit(&made.id, |m| {
+                Some(loader) => changed(instances::edit_id(&made.id, |m| {
                     m.java.get_or_insert_with(Default::default).loader = Some(loader)
                 })?),
                 None => changed(made),

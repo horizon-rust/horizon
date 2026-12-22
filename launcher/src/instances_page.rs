@@ -554,7 +554,7 @@ impl Launcher {
             };
             // Finish fallible picture work before committing the edited metadata and commands.
             if let Some(png) = picture {
-                let instance = instances::find(&id)?;
+                let instance = instances::find_id(&id)?;
                 instances::set_picture(
                     &instance.home,
                     png.as_deref(),

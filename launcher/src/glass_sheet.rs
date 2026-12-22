@@ -919,8 +919,8 @@ impl Launcher {
         }
         let source = from.clone();
         let task = cx.background_spawn(async move {
-            let made = instances::create(&name, Some(&from))?;
-            instances::edit(&made.id, |m| m.name = Some(name))
+            let made = instances::create(&name, Some(&instances::find_id(&from)?))?;
+            instances::edit_id(&made.id, |m| m.name = Some(name))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;

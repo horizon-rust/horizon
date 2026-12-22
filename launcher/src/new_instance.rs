@@ -529,7 +529,7 @@ pub(super) fn create_java(
         .transpose()?;
     let made = instances::create_java(name, minecraft)?;
     match loader {
-        Some(loader) => instances::edit(&made.id, |m| {
+        Some(loader) => instances::edit_id(&made.id, |m| {
             m.java.get_or_insert_with(Default::default).loader = Some(loader)
         }),
         None => Ok(made),

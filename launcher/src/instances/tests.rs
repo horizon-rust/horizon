@@ -1066,7 +1066,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
     let survival = create_in(&home, &data, "Survival", None, None).unwrap();
     put(&survival.home.join("saves/Base/level.dat"), "base");
     edit_in(&home, &data, "Survival", |m| m.group = Some("Mine".into())).unwrap();
-    let (gone, saved) = delete_in(&home, &data, "Survival", false, &to_trash).unwrap();
+    let (gone, saved) = delete_in(&home, &data, "survival", &to_trash).unwrap();
     saved.unwrap();
     assert_eq!(gone.id, "survival");
     assert_eq!(
@@ -1080,7 +1080,7 @@ fn deleted_instances_go_to_the_trash_and_are_forgotten() {
         .contains_key("survival"));
     // An imported pack goes like an instance; the game's home stays on disk.
     assert!(home.join("saves/World/level.dat").is_file());
-    delete_in(&home, &data, "small-pack", false, &to_trash)
+    delete_in(&home, &data, "port:small-pack", &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1109,7 +1109,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     let to_trash = |p: &Path| crate::desktop_seams::to_folder(p, &trash);
 
     // Cannot remove the default instance when it is the only one.
-    assert!(delete_in(&home, &data, DEFAULT, false, &to_trash)
+    assert!(delete_in(&home, &data, DEFAULT, &to_trash)
         .unwrap_err()
         .contains("only instance"));
     assert!(home.join("saves/World/level.dat").is_file());
@@ -1123,7 +1123,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     })
     .unwrap();
 
-    let (gone, saved) = delete_in(&home, &data, DEFAULT, true, &to_trash).unwrap();
+    let (gone, saved) = delete_in(&home, &data, DEFAULT, &to_trash).unwrap();
     saved.unwrap();
     assert_eq!(gone.id, DEFAULT);
     assert_eq!(gone.kind, Kind::Default);
@@ -1140,19 +1140,18 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     // Replaying the reserved "horizon" id never falls through to a custom instance named "Horizon".
     let custom = create_in(&home, &data, "Horizon", None, None).unwrap();
     assert_ne!(custom.id, DEFAULT);
-    assert!(delete_in(&home, &data, DEFAULT, true, &to_trash).is_err());
-    assert!(delete_in(&home, &data, DEFAULT, false, &to_trash).is_err());
+    assert!(delete_in(&home, &data, DEFAULT, &to_trash).is_err());
     assert!(find_in(&list_in(&home, &data), &custom.id).is_ok());
     // Nor does it play or select that one; its own name still does.
     assert!(find_in(&list_in(&home, &data), DEFAULT).is_err());
     assert!(find_in(&list_in(&home, &data), "Horizon").is_ok());
-    delete_in(&home, &data, &custom.id, true, &to_trash)
+    delete_in(&home, &data, &custom.id, &to_trash)
         .unwrap()
         .1
         .unwrap();
 
     // Deleting one keeps the default hidden while another remains.
-    delete_in(&home, &data, "alpha", false, &to_trash)
+    delete_in(&home, &data, "alpha", &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1160,7 +1159,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
     assert_eq!(ids, ["zeta"]);
 
     // Deleting the last remaining instance brings the default back so the list is never empty.
-    delete_in(&home, &data, "zeta", false, &to_trash)
+    delete_in(&home, &data, "zeta", &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1175,7 +1174,7 @@ fn default_instance_can_be_removed_when_others_exist_and_returns_when_last_goes(
 
     // The default also comes back for good when the last other one goes some other way.
     let beta = create_in(&home, &data, "Beta", None, None).unwrap();
-    delete_in(&home, &data, DEFAULT, true, &to_trash)
+    delete_in(&home, &data, DEFAULT, &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1265,14 +1264,11 @@ fn the_default_is_not_removed_while_its_game_runs() {
     create_in(&home, &data, "Other", None, None).unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is deleted") };
     let running = crate::cache_cleanup::claim_instance_in(&home, &data).unwrap();
-    let refused = delete_in(&home, &data, DEFAULT, true, &trash).unwrap_err();
+    let refused = delete_in(&home, &data, DEFAULT, &trash).unwrap_err();
     assert!(refused.contains("running"), "{refused}");
     assert!(!Store::load(&data).unwrap().default_hidden);
     drop(running);
-    delete_in(&home, &data, DEFAULT, true, &trash)
-        .unwrap()
-        .1
-        .unwrap();
+    delete_in(&home, &data, DEFAULT, &trash).unwrap().1.unwrap();
     assert!(Store::load(&data).unwrap().default_hidden);
     fs::remove_dir_all(&root).unwrap();
 }
@@ -1292,7 +1288,7 @@ fn a_folder_named_horizon_never_shares_the_defaults_choices() {
         m.launch.wrapper = "gamescope --".into();
     })
     .unwrap();
-    delete_in(&home, &data, DEFAULT, true, &to_trash)
+    delete_in(&home, &data, DEFAULT, &to_trash)
         .unwrap()
         .1
         .unwrap();
@@ -1305,10 +1301,7 @@ fn a_folder_named_horizon_never_shares_the_defaults_choices() {
 
     // Deleting that one takes its own folder, and none of what the default saved.
     let own = all[0].id.clone();
-    delete_in(&home, &data, &own, true, &to_trash)
-        .unwrap()
-        .1
-        .unwrap();
+    delete_in(&home, &data, &own, &to_trash).unwrap().1.unwrap();
     assert!(!home.join(OWN).join(DEFAULT).exists());
     assert!(home.join("saves/World/level.dat").is_file());
     let back = list_in(&home, &data);
@@ -1325,10 +1318,7 @@ fn migration_pins_a_default_removed_before_it_ran() {
     let (game, data) = (root.join("game"), root.join("data"));
     create_in(&game, &data, "Other", None, None).unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is deleted") };
-    delete_in(&game, &data, DEFAULT, true, &trash)
-        .unwrap()
-        .1
-        .unwrap();
+    delete_in(&game, &data, DEFAULT, &trash).unwrap().1.unwrap();
     let installed = [NOV_22.to_owned(), NOV_21.to_owned()];
     let mut settings = backend::Settings {
         selected: Some(NOV_21.into()),
@@ -1388,10 +1378,7 @@ fn the_removed_defaults_name_stays_taken() {
     })
     .unwrap();
     let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
-    delete_in(&home, &data, DEFAULT, true, &trash)
-        .unwrap()
-        .1
-        .unwrap();
+    delete_in(&home, &data, DEFAULT, &trash).unwrap().1.unwrap();
     assert!(create_in(&home, &data, "survival", None, None).is_err());
     assert!(edit_in(&home, &data, "Other", |m| m.name = Some("Survival".into())).is_err());
     create_in(&home, &data, "Survival 2", None, None).unwrap();
@@ -1400,6 +1387,111 @@ fn the_removed_defaults_name_stays_taken() {
     let named = edit_in(&home, &data, "Survival", |m| m.version = None).unwrap();
     assert_eq!(named.id, DEFAULT);
     fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn a_new_instances_id_is_never_the_removed_defaults_name() {
+    let root = scratch("removed-id");
+    let (home, data) = (root.join("home"), root.join("data"));
+    fs::create_dir_all(&home).unwrap();
+    create_in(&home, &data, "Other", None, None).unwrap();
+    edit_in(&home, &data, DEFAULT, |m| m.name = Some("my-world".into())).unwrap();
+    let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
+    delete_in(&home, &data, DEFAULT, &trash).unwrap().1.unwrap();
+    let made = create_in(&home, &data, "My World", None, None).unwrap();
+    assert_eq!(made.name, "My World");
+
+    restore_default_in(&home, &data).unwrap();
+    let all = list_in(&home, &data);
+    assert_eq!(find_in(&all, "my-world").unwrap().id, DEFAULT);
+    assert_eq!(find_in(&all, "My World").unwrap().id, made.id);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn deleting_by_id_takes_the_folder_with_exactly_that_id() {
+    if std::env::var_os("HORIZON_TEST_EXACT_ID").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::deleting_by_id_takes_the_folder_with_exactly_that_id",
+            "HORIZON_TEST_EXACT_ID",
+            "1",
+        );
+        return;
+    }
+    let own = backend::game_home().join(OWN);
+    for id in ["World", " World"] {
+        fs::create_dir_all(own.join(id)).unwrap();
+    }
+    let trash = |folder: &Path| fs::remove_dir_all(folder).map_err(|e| e.to_string());
+    let (gone, ..) = delete_selecting(" World", true, &trash).unwrap();
+    assert_eq!(gone.id, " World");
+    assert!(own.join("World").is_dir());
+    // A second click on a row that is gone deletes nothing else, a same-named one neither.
+    edit("World", |m| m.name = Some("Gone".into())).unwrap();
+    assert!(delete_selecting(" World", true, &trash).is_err());
+    assert!(delete_selecting("Gone", true, &trash).is_err());
+    assert!(edit_id("Gone", |m| m.group = Some("Wrong".into())).is_err());
+    assert!(own.join("World").is_dir());
+}
+
+#[test]
+fn a_name_two_instances_answer_to_deletes_neither() {
+    if std::env::var_os("HORIZON_TEST_SHARED_NAME").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::a_name_two_instances_answer_to_deletes_neither",
+            "HORIZON_TEST_SHARED_NAME",
+            "1",
+        );
+        return;
+    }
+    let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
+    // An imported pack can have the name of an instance.
+    let mut store = Store::default();
+    for (id, name) in [("a", "Same"), ("b", "Same"), ("c", "d"), ("d", "Other")] {
+        fs::create_dir_all(backend::game_home().join(OWN).join(id)).unwrap();
+        store.instances.entry(id.into()).or_default().name = Some(name.into());
+    }
+    store.save(&backend::data_dir()).unwrap();
+    let refused = delete_selecting("same", false, &trash).unwrap_err();
+    assert!(
+        refused.contains("(a)") && refused.contains("(b)"),
+        "{refused}"
+    );
+    assert!(edit("same", |m| m.group = Some("Wrong".into())).is_err());
+    // One's id is the other's name.
+    assert!(delete_selecting("d", false, &trash).is_err());
+    let done = delete_selecting("Other", false, &|_| Ok(())).unwrap();
+    assert_eq!(done.0.id, "d");
+}
+
+#[test]
+fn unreadable_settings_stop_a_deletion_and_are_kept() {
+    if std::env::var_os("HORIZON_TEST_BAD_SETTINGS").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::unreadable_settings_stop_a_deletion_and_are_kept",
+            "HORIZON_TEST_BAD_SETTINGS",
+            "1",
+        );
+        return;
+    }
+    default_with_choices();
+    let settings = backend::data_dir().join("settings.json");
+    let damaged = "{\"game_args\": \"--mine\", ";
+    put(&settings, damaged);
+    let before = fs::read_to_string(backend::data_dir().join(FILE)).unwrap();
+    let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
+    assert!(delete_selecting(DEFAULT, true, &trash).is_err());
+    assert!(delete_selecting("other", true, &trash).is_err());
+    assert!(select("other").is_err());
+    assert_eq!(fs::read_to_string(&settings).unwrap(), damaged);
+    let after = fs::read_to_string(backend::data_dir().join(FILE)).unwrap();
+    assert_eq!(after, before);
 }
 
 #[test]
@@ -1451,7 +1543,7 @@ fn a_deletion_whose_store_save_fails_still_stands() {
         let _ = fs::create_dir(&data_file);
         moved
     };
-    let (gone, saved) = delete_in(&home, &data, "Survival", false, &sabotage).unwrap();
+    let (gone, saved) = delete_in(&home, &data, "survival", &sabotage).unwrap();
     assert_eq!(gone.id, "survival");
     assert!(
         saved.is_err(),

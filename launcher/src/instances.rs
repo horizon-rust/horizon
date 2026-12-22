@@ -1006,9 +1006,18 @@ fn instance_at(
     }
 }
 
-/// The instance an id, a name (any case) or a pack's folder name names.
+/// The instance an id, a name (any case) or a pack's folder name names, by the saved names: a
+/// store that can't be read is an error, never a list of folder names to match instead.
 pub fn find(query: &str) -> Result<Instance, String> {
-    take_in(list(), query)
+    take_in(launch_instances()?, query)
+}
+
+/// The instance with exactly this id, for what already chose one: once it is gone, its id never
+/// means another instance that has it as a name.
+pub fn find_id(id: &str) -> Result<Instance, String> {
+    let mut all = launch_instances()?;
+    let pos = position_of_id(&all, id)?;
+    Ok(all.swap_remove(pos))
 }
 
 /// Read saved metadata before launching. A damaged store cannot select an unpinned default.
@@ -1044,11 +1053,7 @@ fn ready(instance: Instance) -> Result<Instance, String> {
 
 /// A window's Play button targets the exact instance it displayed.
 pub fn for_launch_id(id: &str) -> Result<Instance, String> {
-    launch_instances()?
-        .into_iter()
-        .find(|i| i.id == id)
-        .ok_or_else(|| instance_unavailable(id))
-        .and_then(ready)
+    find_id(id).and_then(ready)
 }
 
 fn instance_unavailable(id: &str) -> String {
@@ -1107,24 +1112,64 @@ fn folded_name_eq(a: &str, b: &str) -> bool {
         .eq(b.chars().flat_map(char::to_lowercase))
 }
 
-/// Where `query` matches in `all`, by id, then by name (any case), then by a
-/// pack's bare folder name: an exact id anywhere beats a name match anywhere.
 fn bare_id(id: &str) -> &str {
     id.split_once(':').map_or(id, |(_, rest)| rest)
 }
 
-fn position_in(all: &[Instance], query: &str) -> Result<usize, String> {
-    let q = query.trim();
+/// Where the instance with exactly this id is in `all`. An id is a folder name, so its spaces
+/// count: ` World` and `World` are two instances.
+fn position_of_id(all: &[Instance], id: &str) -> Result<usize, String> {
     all.iter()
-        .position(|i| i.id == q)
-        // The default's id is reserved: with the default removed it names nothing, not an
-        // instance that happens to be called the same.
-        .or_else(|| {
-            let other = |i: &Instance| q != DEFAULT && folded_name_eq(&i.name, q);
-            all.iter().position(other)
-        })
-        .or_else(|| all.iter().position(|i| q != DEFAULT && bare_id(&i.id) == q))
-        .ok_or_else(|| format!("No instance {q}: horizon-launcher instance list shows them"))
+        .position(|i| i.id == id)
+        .ok_or_else(|| instance_unavailable(id))
+}
+
+/// Where `query` matches in `all`, by id, then by name (any case), then by a pack's bare folder
+/// name: an exact id anywhere beats a name match anywhere. A name two instances share names
+/// neither.
+fn position_in(all: &[Instance], query: &str) -> Result<usize, String> {
+    if let Ok(pos) = position_of_id(all, query) {
+        return Ok(pos);
+    }
+    // The default's id is reserved: with the default removed it names nothing, not an instance
+    // that happens to be called the same.
+    let matching = |matches: &dyn Fn(&Instance) -> bool| -> Vec<usize> {
+        let found = all.iter().enumerate().filter(|(_, i)| matches(i));
+        found.map(|(pos, _)| pos).collect()
+    };
+    let mut found = Vec::new();
+    if query != DEFAULT {
+        found = matching(&|i| folded_name_eq(&i.name, query));
+        if found.is_empty() {
+            found = matching(&|i| bare_id(&i.id) == query);
+        }
+    }
+    match found[..] {
+        [pos] => Ok(pos),
+        [] => Err(format!(
+            "No instance {query}: horizon-launcher instance list shows them"
+        )),
+        _ => Err(ambiguous(query, found.iter().map(|&pos| &all[pos]))),
+    }
+}
+
+/// [`position_in`] for a deletion, which also refuses the id of one instance that is the name of
+/// another: the player may mean either.
+fn position_to_delete(all: &[Instance], query: &str) -> Result<usize, String> {
+    let pos = position_in(all, query)?;
+    let named = |i: &&Instance| query != DEFAULT && folded_name_eq(&i.name, query);
+    match all.iter().filter(named).find(|i| i.id != all[pos].id) {
+        Some(other) => Err(ambiguous(query, [&all[pos], other].into_iter())),
+        None => Ok(pos),
+    }
+}
+
+fn ambiguous<'a>(query: &str, found: impl Iterator<Item = &'a Instance>) -> String {
+    let found: Vec<String> = found.map(|i| format!("{} ({})", i.name, i.id)).collect();
+    format!(
+        "{query} can mean {}: rename one of them, or use another name or id.",
+        found.join(" or ")
+    )
 }
 
 fn find_in(all: &[Instance], query: &str) -> Result<Instance, String> {
@@ -1193,20 +1238,13 @@ fn delete_selecting(
     exact_id: bool,
     trash: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<DeleteOutcome, String> {
-    let all = list();
-    let gone = match exact_id {
-        true => all.iter().find(|i| i.id == query.trim()),
-        false => Some(&all[position_in(&all, query)?]),
-    }
-    .ok_or_else(|| instance_unavailable(query.trim()))?;
+    let all = launch_instances()?;
+    let gone = &all[match exact_id {
+        true => position_of_id(&all, query),
+        false => position_to_delete(&all, query),
+    }?];
     let ((gone, store_saved), selection_saved) = moving_selection(&all, gone, || {
-        delete_in(
-            &backend::game_home(),
-            &backend::data_dir(),
-            &gone.id,
-            true,
-            trash,
-        )
+        delete_in(&backend::game_home(), &backend::data_dir(), &gone.id, trash)
     })?;
     Ok((gone, store_saved, selection_saved))
 }
@@ -1219,7 +1257,7 @@ fn moving_selection<T>(
     gone: &Instance,
     delete: impl FnOnce() -> Result<T, String>,
 ) -> Result<(T, Result<(), String>), String> {
-    let settings = backend::Settings::load();
+    let settings = settings_to_change()?;
     let was_selected = match &settings.instance {
         Some(id) => *id == gone.id,
         None => gone.kind == Kind::Default,
@@ -1245,7 +1283,7 @@ fn moving_selection<T>(
 /// Removes the modpack in `work` for good ([`modpacks::remove`]); Play then starts another
 /// instance.
 pub fn remove_pack(work: &Path) -> Result<(), String> {
-    let all = list();
+    let all = launch_instances()?;
     let Some(gone) = all.iter().find(|i| i.work == work) else {
         return modpacks::remove(work);
     };
@@ -1259,8 +1297,14 @@ pub fn remove_pack(work: &Path) -> Result<(), String> {
     Ok(())
 }
 
+/// The settings, to save them changed: an error when the file is there but can't be read, or the
+/// save would write defaults over the player's choices.
+fn settings_to_change() -> Result<backend::Settings, String> {
+    backend::Settings::load_checked().map(|_| backend::Settings::load())
+}
+
 fn select_id(id: Option<String>) -> Result<(), String> {
-    let mut settings = backend::Settings::load();
+    let mut settings = settings_to_change()?;
     settings.instance = id;
     settings.save()
 }
@@ -1272,8 +1316,7 @@ fn select_id(id: Option<String>) -> Result<(), String> {
 fn delete_in(
     game_home: &Path,
     data: &Path,
-    query: &str,
-    exact_id: bool,
+    id: &str,
     trash: &dyn Fn(&Path) -> Result<(), String>,
 ) -> Result<(Instance, Result<(), String>), String> {
     let _lock = lock_store(data)?;
@@ -1281,16 +1324,12 @@ fn delete_in(
     let own = own_folders(game_home)?.unwrap_or_default();
     let mut all = list_with_store(game_home, own, &mut store, false);
     let remaining_count = all.len().saturating_sub(1);
-    let instance = if exact_id {
-        let q = query.trim();
-        let pos = all
-            .iter()
-            .position(|i| i.id == q)
-            .ok_or_else(|| instance_unavailable(q))?;
-        all.swap_remove(pos)
-    } else {
-        take_in(all, query)?
-    };
+    let pos = position_of_id(&all, id)?;
+    // A folder named by hand can have a pack's id: which of the two goes would be chance.
+    if let Some(other) = all.iter().skip(pos + 1).find(|i| i.id == id) {
+        return Err(ambiguous(id, [&all[pos], other].into_iter()));
+    }
+    let instance = all.swap_remove(pos);
     if instance.kind == Kind::Default {
         if remaining_count == 0 {
             return Err(crate::i18n::trf(
@@ -1460,7 +1499,7 @@ fn use_version_in(
         false,
     );
     let instance = match id {
-        Some(id) => all.iter().find(|i| i.id == id),
+        Some(id) => position_of_id(&all, id).ok().map(|pos| &all[pos]),
         None => Some(selected_in(&all, &settings)),
     };
     let Some(instance) = instance else {
@@ -1610,7 +1649,7 @@ fn absorb_held_selection_in(
 
 pub fn select(query: &str) -> Result<Instance, String> {
     let instance = find(query)?;
-    let mut settings = backend::Settings::load();
+    let mut settings = settings_to_change()?;
     settings.instance = (instance.kind != Kind::Default).then(|| instance.id.clone());
     settings.save()?;
     Ok(instance)
@@ -1668,19 +1707,19 @@ const PLAYER_FILES: &[&str] = &["options.txt", "horizon-player.txt"];
 
 /// Creates an instance named `name`: empty but for the player's options and offline name, or a
 /// copy of `from`'s game folder (its worlds, options and packs). Nothing of `from` changes.
-pub fn create(name: &str, from: Option<&str>) -> Result<Instance, String> {
-    let from = from.map(find).transpose()?;
+pub fn create(name: &str, from: Option<&Instance>) -> Result<Instance, String> {
     create_in(
         &backend::game_home(),
         &backend::data_dir(),
         name,
-        from.as_ref(),
+        from,
         None,
     )
 }
 
-/// Creates a Horizon instance with its pin. The version is checked under the same lock as
-/// deletion, before any files are copied or the instance is published.
+/// Creates a Horizon instance with its pin, a copy of the instance with id `from`. The version is
+/// checked under the same lock as deletion, before any files are copied or the instance is
+/// published.
 pub fn create_with_installation(
     name: &str,
     from: Option<&str>,
@@ -1688,7 +1727,7 @@ pub fn create_with_installation(
     channel: Channel,
     downloading: Option<&str>,
 ) -> Result<Instance, String> {
-    let from = from.map(find).transpose()?;
+    let from = from.map(find_id).transpose()?;
     create_checked_in(
         &backend::game_home(),
         &backend::data_dir(),
@@ -1779,7 +1818,16 @@ fn create_checked_in(
         ));
     }
     let base = modpacks::slug(name);
-    let taken = |s: &str| s == DEFAULT || game_home.join(OWN).join(s).exists();
+    // The id is what a command matches first: one that is another instance's name, the removed
+    // default's too, would take that name from it.
+    let taken = |s: &str| {
+        let names = all.iter().map(|i| i.name.as_str());
+        s == DEFAULT
+            || game_home.join(OWN).join(s).exists()
+            || names
+                .chain(removed_name(&store))
+                .any(|name| folded_name_eq(name, s))
+    };
     let slug = (1..)
         .map(|n| {
             if n == 1 {
@@ -1934,13 +1982,22 @@ pub fn edit(query: &str, change: impl FnOnce(&mut Meta)) -> Result<Instance, Str
     edit_in(&backend::game_home(), &backend::data_dir(), query, change)
 }
 
+/// [`edit`] for the instance with exactly this id ([`find_id`]).
+pub fn edit_id(id: &str, change: impl FnOnce(&mut Meta)) -> Result<Instance, String> {
+    let (game_home, data) = (backend::game_home(), backend::data_dir());
+    edit_checked_in(&game_home, &data, id, position_of_id, |meta| {
+        change(meta);
+        Ok(())
+    })
+}
+
 fn edit_in(
     game_home: &Path,
     data: &Path,
     query: &str,
     change: impl FnOnce(&mut Meta),
 ) -> Result<Instance, String> {
-    edit_checked_in(game_home, data, query, |meta| {
+    edit_checked_in(game_home, data, query, position_in, |meta| {
         change(meta);
         Ok(())
     })
@@ -1948,29 +2005,41 @@ fn edit_in(
 
 /// Sets a CLI instance pin, validating the requested install under the same lock as deletion.
 pub fn pin_installed_version(query: &str, pin: Option<&str>) -> Result<Instance, String> {
-    edit_checked_in(&backend::game_home(), &backend::data_dir(), query, |meta| {
-        meta.version = pin
-            .map(|tag| backend::resolve_version(Some(tag)))
-            .transpose()?;
-        Ok(())
-    })
+    edit_checked_in(
+        &backend::game_home(),
+        &backend::data_dir(),
+        query,
+        position_in,
+        |meta| {
+            meta.version = pin
+                .map(|tag| backend::resolve_version(Some(tag)))
+                .transpose()?;
+            Ok(())
+        },
+    )
 }
 
-/// Applies a dialog's edits and verifies a new pin before committing them. An absent build can
-/// be pinned only when the dialog has a download ready for it.
+/// Applies a dialog's edits to the instance with exactly this id and verifies a new pin before
+/// committing them. An absent build can be pinned only when the dialog has a download ready for it.
 pub fn edit_installation(
-    query: &str,
+    id: &str,
     downloading: Option<&str>,
     change: impl FnOnce(&mut Meta),
 ) -> Result<Instance, String> {
-    edit_checked_in(&backend::game_home(), &backend::data_dir(), query, |meta| {
-        let before = meta.version.clone();
-        change(meta);
-        if meta.version != before {
-            validate_new_pin(meta.version.as_deref(), downloading)?;
-        }
-        Ok(())
-    })
+    edit_checked_in(
+        &backend::game_home(),
+        &backend::data_dir(),
+        id,
+        position_of_id,
+        |meta| {
+            let before = meta.version.clone();
+            change(meta);
+            if meta.version != before {
+                validate_new_pin(meta.version.as_deref(), downloading)?;
+            }
+            Ok(())
+        },
+    )
 }
 
 fn validate_new_pin(pin: Option<&str>, downloading: Option<&str>) -> Result<(), String> {
@@ -1989,13 +2058,14 @@ fn edit_checked_in(
     game_home: &Path,
     data: &Path,
     query: &str,
+    position: impl Fn(&[Instance], &str) -> Result<usize, String>,
     change: impl FnOnce(&mut Meta) -> Result<(), String>,
 ) -> Result<Instance, String> {
     let _lock = lock_store(data)?;
     let mut store = Store::load(data)?;
     let own = own_folders(game_home)?.unwrap_or_default();
     let mut all = list_with_store(game_home, own.clone(), &mut store, false);
-    let pos = position_in(&all, query)?;
+    let pos = position(&all, query)?;
     let instance = all.swap_remove(pos);
     let removed = removed_name(&store).map(String::from);
     let meta = store.instances.entry(instance.id.clone()).or_default();
@@ -2027,10 +2097,9 @@ fn edit_checked_in(
         }
     }
     store.save(data)?;
-    take_in(
-        list_with_store(game_home, own, &mut store, true),
-        &instance.id,
-    )
+    let mut all = list_with_store(game_home, own, &mut store, true);
+    let pos = position_of_id(&all, &instance.id)?;
+    Ok(all.swap_remove(pos))
 }
 
 /// Adds a finished run of the game to the instance's play time (by id: a renamed instance keeps
