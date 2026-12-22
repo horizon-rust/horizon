@@ -39,6 +39,8 @@ ROOT = Path(__file__).resolve().parents[2]
 NOTES = "crates/horizon-mod-vocab/changes"
 LAYOUTS_EXAMPLE = "crates/horizon-mod-api/examples/wire_layouts.rs"
 LAYOUTS_SCHEMA = 1
+# What a line of a `#[wire(since)]` mark or of the wire revision holds.
+GROWN = "since *=|REVISION: u32"
 # Stored compiled layouts kept in the build folder, newest first; one is about 200 KB.
 LAYOUTS_KEPT = 300
 # GitHub refuses a step summary over 1 MiB; the full report stays in the step log.
@@ -320,6 +322,22 @@ def unchecked(gate_on: bool, why: str) -> tuple[int, str]:
     return 0, f"No surface report: {why}.\n"
 
 
+def notes_and_growth(base: str, run_git=git) -> tuple[bool, bool]:
+    """Whether the change since `base` touches a change note, and a `#[wire(since)]` mark or the wire revision."""
+    def touched(*paths: str) -> bool:
+        return bool(run_git("diff", "--name-only", *paths).strip())
+    return (touched(base, "HEAD", "--", NOTES),
+            touched("-G" + GROWN, base, "HEAD", "--", "crates/horizon-mod-vocab/src"))
+
+
+def unchecked_revision(gate_on: bool, code: int, text: str, why: str) -> tuple[int, str]:
+    """A type grew, and the last published SDK, whose wire revision it must not share, could not be read: a failure
+    with the gate on, which can't pass what it never compared."""
+    text += (f"{'' if gate_on else 'Warning: '}The last published SDK could not be read ({why}), so whether the grown "
+             f"types need a new wire `REVISION` is not known.{' The gate fails without that check.' if gate_on else ''}\n")
+    return (1 if gate_on else code), text
+
+
 def summary(text: str) -> str:
     """The report for the job summary, at most SUMMARY_LIMIT bytes of UTF-8 in all."""
     head, foot = "### Mod API surface\n\n```text\n", "```\n"
@@ -360,15 +378,18 @@ def main() -> int:
             sha, why = None, f"the base could not be fetched: {error}"
         if sha:
             fetched = time.monotonic() - started
-            historical = None
+            historical, unread = None, None
+            # A note may be of a change since that SDK, and a grown type needs a revision it lacks.
+            grown = True
             try:
-                # A note may be of a change since that SDK, and a grown type needs a revision it lacks.
-                grown = git("diff", "--name-only", "-Gsince *(=|[0-9])", sha, "HEAD", "--", "crates/horizon-mod-vocab/src")
-                if git("diff", "--name-only", sha, "HEAD", "--", NOTES).strip() or grown.strip():
+                noted, grown = notes_and_growth(sha)
+                if noted or grown:
                     if previous := previous_sdk(sha):
                         historical = historical_surface(tool, previous, work)
-            except (OSError, subprocess.CalledProcessError, ValueError):
-                pass
+                    else:
+                        unread = "no published SDK's tag was found"
+            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+                unread = str(error)
             store = os.environ.get("WIRE_LAYOUTS_STORE")
             timed = []
 
@@ -382,6 +403,8 @@ def main() -> int:
                 code, text = report(tool, work / "base", ROOT, work, gate_on, layouts)
             else:
                 code, text = report(tool, work / "base", ROOT, work, gate_on, layouts, historical)
+            if unread and grown:
+                code, text = unchecked_revision(gate_on, code, text, unread)
             text = gate_changed(sha) + text
             built = f", compiled layouts {timed[0]:.1f}s" if timed else ""
             text += f"Base {sha}; fetch {fetched:.1f}s{built}, total {time.monotonic() - started:.1f}s\n"

@@ -446,6 +446,7 @@ class MainTests(unittest.TestCase):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),
             unpack=lambda sha, into: fetched.append(sha),
+            notes_and_growth=lambda sha: (False, False),
             compiled_layouts=compiled,
             gate_changed=lambda sha: "",
             report=report)
@@ -455,10 +456,42 @@ class MainTests(unittest.TestCase):
                               r"total \d+\.\ds\n$")
         self.assertTrue(summary.startswith("### Mod API surface\n\n```text\nSurface: breaking\nBase abcd"))
 
+    def test_a_grown_type_the_last_sdk_cannot_be_read_for_fails_the_gate(self):
+        def broken(*args):
+            raise subprocess.CalledProcessError(1, ["git", "fetch"])
+
+        def run(gate_on, touched, **patches):
+            return self.run_main(
+                base_commit=lambda *a: ("abcd", ""), unpack=lambda sha, into: None, gate_changed=lambda sha: "",
+                gate=lambda _: gate_on, notes_and_growth=touched, report=lambda *a: (0, "Surface: additive\n"),
+                **patches)
+
+        grown = lambda sha: (False, True)
+        for patches in ({"previous_sdk": broken}, {"previous_sdk": lambda sha: None},
+                        {"previous_sdk": lambda sha: "sdk", "historical_surface": broken}):
+            code, out, _ = run(True, grown, **patches)
+            self.assertEqual(code, 1, patches)
+            self.assertIn("The gate fails without that check.", out)
+            code, out, _ = run(False, grown, **patches)
+            self.assertEqual(code, 0)
+            self.assertIn("::warning::The last published SDK could not be read", out)
+        # Whether a type grew is itself not known.
+        self.assertEqual(run(True, broken)[0], 1)
+        # A note alone is judged against the base when that SDK cannot be read.
+        self.assertEqual(run(True, lambda sha: (True, False), previous_sdk=broken)[0], 0)
+        seen = []
+        code, _, _ = self.run_main(
+            base_commit=lambda *a: ("abcd", ""), unpack=lambda sha, into: None, gate_changed=lambda sha: "",
+            gate=lambda _: True, notes_and_growth=grown, previous_sdk=lambda sha: "sdk",
+            historical_surface=lambda *a: ("s", "c"),
+            report=lambda *a: (seen.append(a[-1]), (0, "Surface: additive\n"))[1])
+        self.assertEqual((code, seen), (0, [("s", "c")]))
+
     def test_a_warning_leads_the_report_and_is_annotated(self):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),
             unpack=lambda sha, into: None,
+            notes_and_growth=lambda sha: (False, False),
             gate_changed=lambda sha: "Warning: this pull request changes the gate's own code (x).\n",
             report=lambda *a: (0, "Surface: identical\n"))
         self.assertEqual(code, 0)

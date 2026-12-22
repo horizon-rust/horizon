@@ -90,8 +90,10 @@ shape and not the layout, and needs a note. It reports, and fails the check only
   `gate = true` in `tools/ci/surface.toml`;
 - a change makes the game refuse wasm mods built before it, and the note that names it has no `refuses_wasm`. A new
   field or enum case marked `#[wire(since = N, absent = ...)]` refuses none, nor does a new call beside the published
-  one, so `refuses_wasm` is for the rest: a removed or retyped field, a changed argument or answer;
-- a type grew, and the last published SDK has the same `mod_api::wire::REVISION`: raise it.
+  one, so `refuses_wasm` is for the rest: a removed or retyped field, a changed argument or answer, a mark taken
+  off again, which drops a layout that earlier SDKs had and the game still served;
+- a type grew, and the last published SDK has the same `mod_api::wire::REVISION`: raise it. With the gate on, a change to a
+  mark also fails when that SDK cannot be fetched or exported.
 
 ## Wasm mods on a later build
 

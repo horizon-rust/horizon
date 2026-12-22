@@ -163,6 +163,13 @@ impl Owned {
         self.shape == then.shape
             || (then.shape.as_ref()).is_some_and(|shape| self.older.contains(shape))
     }
+
+    /// The earlier hashes the game spoke to when the type was `then`, and no longer does.
+    fn forgets<'a>(&self, then: &'a Self) -> Vec<&'a String> {
+        (then.older.iter())
+            .filter(|was| self.shape.as_ref() != Some(was) && !self.older.contains(was))
+            .collect()
+    }
 }
 
 impl Call {
@@ -331,11 +338,18 @@ pub fn apply(
     // the core as `None`).
     type Layouts = BTreeMap<String, (Option<String>, Option<String>, BTreeSet<Option<String>>)>;
     let mut layouts = Layouts::new();
+    // The earlier layouts a type is no longer read and written as, by its path.
+    let mut forgotten: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut compare = |before: &[Owned], after: &[Owned], by: Option<&str>| {
         for was in before {
-            if let Some(now) = after.iter().find(|o| o.path == was.path)
-                && !now.takes(was)
-            {
+            let Some(now) = after.iter().find(|o| o.path == was.path) else {
+                continue;
+            };
+            let gone = now.forgets(was);
+            if !gone.is_empty() {
+                (forgotten.entry(was.path.clone()).or_default()).extend(gone.into_iter().cloned());
+            }
+            if !now.takes(was) {
                 layouts
                     .entry(was.path.clone())
                     .or_insert((was.shape.clone(), now.shape.clone(), BTreeSet::new()))
@@ -387,6 +401,12 @@ pub fn apply(
                         call.key, call.signature, now.signature
                     ));
                 }
+                for was in call.narrower.iter().filter(|was| !now.takes(was)) {
+                    said.push(format!(
+                        "call `{}`: mods built while fewer phases could make it (`{was}`) are no longer served: {USE_REFUSED}",
+                        call.key
+                    ));
+                }
                 if codecs_told && now.codecs != call.codecs {
                     said.push(format!(
                         "call `{}`: a hand-written codec it reaches changed: {USE_REFUSED}",
@@ -404,6 +424,16 @@ pub fn apply(
                 .or_default()
                 .extend(said);
         }
+    }
+    for (path, was) in forgotten {
+        let was = Vec::from_iter(was.iter().map(|was| format!("`{was}`"))).join(", ");
+        lines
+            .entry(type_id(&path, surfaces))
+            .or_default()
+            .push(format!(
+                "wire layout: no longer read and written as earlier SDKs had it ({was}): a \
+             `#[wire(since)]` mark is gone or changed, so {REFUSED}"
+            ));
     }
     // The owned types whose layout the source shows changed, by what reaches them (the core as `None`).
     let mut changed_types: BTreeMap<Option<String>, Vec<String>> = BTreeMap::new();
@@ -491,7 +521,21 @@ pub fn apply(
                         shown(Some(call.key.clone()))
                     )
                 }
-                Some(_) => continue,
+                // The base served these too: mods of an SDK before the base's.
+                Some(n) => {
+                    let gone: Vec<_> = (call.older.iter())
+                        .filter(|was| n.layout != **was && !n.older.contains(was))
+                        .map(|was| format!("`{was}`"))
+                        .collect();
+                    if gone.is_empty() {
+                        continue;
+                    }
+                    format!(
+                        "call `{}`: the compiled layouts earlier SDKs had ({}) are no longer served: {USE_REFUSED}",
+                        call.key,
+                        gone.join(", ")
+                    )
+                }
             };
             lines
                 .entry(call_id(&call.key, surfaces))

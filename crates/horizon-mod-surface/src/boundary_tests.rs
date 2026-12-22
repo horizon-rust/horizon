@@ -219,6 +219,61 @@ fn a_type_that_grows_after_an_sdk_needs_a_new_wire_revision() {
     );
 }
 
+/// A mark taken off a grown type keeps today's layout and drops the one before it, which mods of
+/// an earlier SDK have.
+#[test]
+fn a_layout_the_game_served_before_stays_served() {
+    let s = surface(&["tick"], vec![]);
+    let with = |older: &[&str], narrower: &[&str]| {
+        let mut calls = vec![call("Hooks::tick", "aa", true, &[("mod_api::Place", "s3")])];
+        calls[0].owned[0].older = older.iter().map(|was| (*was).to_owned()).collect();
+        calls[0].narrower = narrower.iter().map(|was| (*was).to_owned()).collect();
+        boundary("c0", calls)
+    };
+    let was = || with(&["s1", "s2"], &["a0"]);
+    let same = compared((&s, &was()), (&s, &was()));
+    assert_eq!(undeclared(&same), Vec::<&str>::new());
+    let more = compared(
+        (&s, &was()),
+        (&s, &with(&["s0", "s1", "s2"], &["a0", "a1"])),
+    );
+    assert_eq!(undeclared(&more), Vec::<&str>::new());
+
+    let unmarked = compared((&s, &was()), (&s, &with(&["s1"], &["a0"])));
+    assert_eq!(undeclared(&unmarked), ["type:Place"]);
+    assert!(unmarked.changes[0].refuses_wasm);
+    assert!(unmarked.changes[0].what[0].contains("`s2`"));
+    let narrower = compared((&s, &was()), (&s, &with(&["s1", "s2"], &[])));
+    assert_eq!(undeclared(&narrower), ["method:Hooks::tick"]);
+
+    // The compiled tables say so of the whole call, whatever the source shows.
+    let table = |older: &[&str]| Compiled {
+        schema: COMPILED_SCHEMA,
+        core: "c0".into(),
+        calls: vec![CompiledCall {
+            key: "Hooks::tick".into(),
+            layout: "l3".into(),
+            older: older.iter().map(|was| (*was).to_owned()).collect(),
+            export: true,
+        }],
+    };
+    let compiled = |now: &[&str]| {
+        let mut d = diff(&s, &s);
+        let (was_table, now_table) = (table(&["l1", "l2"]), table(now));
+        apply(
+            &mut d,
+            &s,
+            &s,
+            &was(),
+            &was(),
+            Some((&was_table, &now_table)),
+        );
+        d
+    };
+    assert_eq!(undeclared(&compiled(&["l1", "l2"])), Vec::<&str>::new());
+    assert_eq!(undeclared(&compiled(&["l1"])), ["method:Hooks::tick"]);
+}
+
 #[test]
 fn a_change_that_refuses_built_wasm_mods_needs_a_note_that_says_so() {
     let s = surface(&["tick"], vec![]);
