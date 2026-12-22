@@ -12,7 +12,8 @@ use crate::plate::alpha;
 use crate::shell::{c, Action};
 use build_mode::ModKind;
 use horizon_launcher::browser::{
-    horizon, images, installed, java, modrinth, Kind as PackKind, SourceId,
+    horizon, images, installed, java, java_instance::switch_jar, modrinth, Kind as PackKind,
+    SourceId,
 };
 use servers_page::Field;
 use std::collections::{HashMap, HashSet};
@@ -152,6 +153,8 @@ pub(super) struct InstanceMods {
     pub(super) cull: cull::Cull,
     pub(super) shown: (usize, String),
     fingerprint: String,
+    /// A read of this home has delivered a list: while the next one runs, that list stays up.
+    read_once: bool,
     /// Rows ticked for removal together, by file. Pruned to the list on every read, and
     /// reset with the rest of the state when the instance changes.
     pub(super) selected: HashSet<String>,
@@ -174,6 +177,12 @@ pub(super) struct InstanceMods {
 const FINGERPRINT_SETTLE: Duration = Duration::from_millis(250);
 
 impl InstanceMods {
+    /// Whether the list can be drawn: read and current, or read before and only being read again
+    /// (after a switch, say), so the rows stay put instead of blinking to "Reading the mods…".
+    pub(super) fn listed(&self) -> bool {
+        self.fresh || (self.read_once && self.failed.is_none())
+    }
+
     pub(super) fn pending_list(&self, scroll: &gpui::ScrollHandle) -> Div {
         self.cull.column(
             scroll,
@@ -247,6 +256,7 @@ impl InstanceMods {
             self.selected = selected;
             self.list = list;
             self.failed = None;
+            self.read_once = true;
             self.fresh = self.fingerprint == fingerprint;
         }
     }
@@ -589,11 +599,6 @@ fn forget_missing(home: &Path, rows: &[&ModRow]) -> Forgotten {
     done
 }
 
-/// Turns a Java instance's jar on or off by renaming it.
-fn switch_jar(home: &Path, file: &str, on: bool) -> Result<(), String> {
-    horizon_launcher::browser::java_instance::switch_jar(home, file, on)
-}
-
 impl Launcher {
     pub(super) fn instance_mods_changed(&mut self) {
         self.instance_mods.invalidate();
@@ -780,7 +785,7 @@ impl Launcher {
         self.mods_load();
         self.load_instance_mods(cx);
         let m = &self.instance_mods;
-        m.fresh.then_some(m.list.len())
+        m.listed().then_some(m.list.len())
     }
 
     /// How many of the selected instance's rows have their file missing.
@@ -821,7 +826,25 @@ impl Launcher {
         self.instance_mods_changed();
     }
 
+    /// Shows a switch's result on the row at once, so its toggle and status ease over while the
+    /// folder is read again (which confirms it).
+    pub(super) fn mark_switched(&mut self, on: bool, is_row: impl Fn(&ModRow) -> bool) {
+        if matches!(self.mods.message, Some(Err(_))) || self.pending_consent.is_some() {
+            return;
+        }
+        for row in self.instance_mods.list.iter_mut().filter(|r| is_row(r)) {
+            row.on = on;
+        }
+    }
+
     pub(super) fn switch_mod(&mut self, row: &ModRow) {
+        // A row kept up while the folder is read again may be stale: a registry mod's switch
+        // flips what is on disk, which could be the other way from what the row shows. It
+        // waits for the read.
+        if !self.instance_mods.fresh {
+            return;
+        }
+        self.mods.message = None;
         let home = self.instance_mods.home.clone().unwrap_or_default();
         let java_instance = self.selected_instance().is_some_and(|i| i.java.is_some());
         match &row.entry {
@@ -841,6 +864,7 @@ impl Launcher {
                 }
             }
         }
+        self.mark_switched(!row.on, |r| r.file == row.file);
         self.instance_mods.invalidate();
     }
 
@@ -925,13 +949,8 @@ impl Launcher {
                 .py(px(16.))
                 .child(tr(s).to_string())
         };
-        let rule = |row: AnyElement| {
-            div()
-                .border_t_1()
-                .border_color(alpha(n.stroke, n.rule_alpha))
-                .child(row)
-        };
-        let body = if !m.fresh {
+        let rule = |row: AnyElement| div().child(row);
+        let body = if !m.listed() {
             rule(empty("Reading the mods…").into_any_element())
                 .child(m.pending_list(&self.content_scroll.handle))
         } else if m.list.is_empty() {
@@ -993,7 +1012,6 @@ impl Launcher {
             2,
             // Nearly opaque: a list reads over the sunset.
             Some(alpha(n.card, 0.94)),
-            Some((alpha(n.stroke, n.stroke_alpha), 1.)),
         )
         .flex()
         .flex_col()

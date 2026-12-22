@@ -287,6 +287,8 @@ pub struct Manifest {
     pub primaries: Primaries,
     /// `[material] coverage`.
     pub material_coverage: Coverage,
+    /// `[material] translucent_coverage`: defaults to `material_coverage` when omitted.
+    pub material_translucent_coverage: Coverage,
     /// `[entity] coverage`.
     pub entity_coverage: Coverage,
     /// 0.2, `[entity] hand`: where the first-person hand and what it holds are drawn (`overlay`
@@ -350,6 +352,9 @@ pub struct Manifest {
     pub motion: Option<Motion>,
     /// Whether post passes may read the color and depth before translucent terrain.
     pub post_opaque: bool,
+    /// 0.2: `blocks = true`: the post, compute and `[[before_world]]` stages whose files name
+    /// them get the blocks around the camera (`block_at`, `stages::BLOCK_NAMES`).
+    pub blocks: bool,
     /// 0.2: kept resources and compute passes.
     pub kept: crate::kept::Kept,
 }
@@ -698,6 +703,11 @@ pub struct Stage {
     /// `Manifest::material_coverage` and `Manifest::entity_coverage`.
     #[serde(default)]
     pub coverage: Option<String>,
+    /// The material stage only: overrides `coverage` for translucent terrain (`"engine"` or
+    /// `"pack"`), so solid terrain can keep the depth pre-pass while translucent terrain cuts
+    /// its own holes. Defaults to `coverage` when absent.
+    #[serde(default)]
+    pub translucent_coverage: Option<String>,
     /// 0.2, the entity stage only: `"overlay"` (when absent) or `"scene"`,
     /// `Manifest::entity_hand`.
     #[serde(default)]
@@ -922,6 +932,8 @@ struct Raw {
     motion: Option<Motion>,
     #[serde(default)]
     post_opaque: bool,
+    #[serde(default)]
+    blocks: bool,
     kept: Option<crate::kept::RawKept>,
     #[serde(default)]
     resource: Vec<crate::kept::RawResource>,
@@ -1180,6 +1192,20 @@ impl Manifest {
             Some(p) => return Err(err(format!("frame.primaries {p:?}: bt709 or bt2020"))),
         };
         let material_coverage = Coverage::parse(raw.material.as_ref(), "material").map_err(err)?;
+        let material_translucent_coverage = match raw
+            .material
+            .as_ref()
+            .and_then(|s| s.translucent_coverage.as_deref())
+        {
+            None => material_coverage,
+            Some("engine") => Coverage::Engine,
+            Some("pack") => Coverage::Pack,
+            Some(c) => {
+                return Err(err(format!(
+                    "material.translucent_coverage {c:?}: engine or pack"
+                )));
+            }
+        };
         let entity_coverage = Coverage::parse(raw.entity.as_ref(), "entity").map_err(err)?;
         let entity_hand = Hand::parse(raw.entity.as_ref()).map_err(err)?;
         let hand_mask = entity_hand == Hand::Scene;
@@ -1293,6 +1319,21 @@ impl Manifest {
             return Err(err("`entity_maps` is a key of [entity] only".into()));
         }
         let entity_maps = raw.entity.as_ref().and_then(|s| s.entity_maps) == Some(true);
+        if raw
+            .sky
+            .iter()
+            .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.post)
+            .chain(&raw.tonemap)
+            .chain(&raw.entity)
+            .chain(&raw.before_world)
+            .any(|s| s.translucent_coverage.is_some())
+        {
+            return Err(err(
+                "`translucent_coverage` is a key of [material] only".into()
+            ));
+        }
         if raw
             .sky
             .iter()
@@ -1427,6 +1468,11 @@ impl Manifest {
         if raw.motion.is_some() && raw.post.is_empty() {
             return Err(err(
                 "[motion] needs a [[post]] pass: the motion guide is the post stage's".into(),
+            ));
+        }
+        if raw.blocks && raw.post.is_empty() && kept.before_world.is_empty() {
+            return Err(err(
+                "blocks needs a [[post]] or [[before_world]] pass: `block_at` is theirs".into(),
             ));
         }
         let passes = raw.post.iter().filter(|p| !p.compute).count();
@@ -1567,13 +1613,16 @@ impl Manifest {
             }
         }
         let solid_ids = raw.shadow.iter().any(|s| !s.solid_materials.is_empty());
-        if !raw.materials.is_empty() && raw.material.is_none() && !solid_ids && traced.is_none() {
-            return Err(err(
-                "materials are read by the material stage, `trace` and \
-                 shadow.solid_materials: give it a [material] or a [ray_tracing], or use \
-                 them there"
-                    .into(),
-            ));
+        if !raw.materials.is_empty()
+            && raw.material.is_none()
+            && !solid_ids
+            && traced.is_none()
+            && !raw.blocks
+        {
+            return Err(err("materials are read by the material stage, `trace`, \
+                 shadow.solid_materials and `block_at`: give it a [material], a [ray_tracing] \
+                 or blocks = true, or use them there"
+                .into()));
         }
         if raw.materials.len() > MAX_MATERIALS {
             return Err(err(format!(
@@ -2026,6 +2075,7 @@ impl Manifest {
             blend,
             primaries,
             material_coverage,
+            material_translucent_coverage,
             entity_coverage,
             entity_hand,
             entity_surface,
@@ -2051,6 +2101,7 @@ impl Manifest {
             ray_tracing: raw.ray_tracing,
             motion: raw.motion,
             post_opaque: raw.post_opaque,
+            blocks: raw.blocks,
             kept,
         })
     }
