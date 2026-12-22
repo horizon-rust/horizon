@@ -316,8 +316,8 @@ impl Game<'_> {
             show_hud,
             !dialog && in_game_ui(self.screen, self.book.is_some() || self.sign_edit.is_some()),
         );
-        // The mods' layers (`register_gui_layers`) draw among vanilla's while the HUD shows.
-        self.hud_layer_next = show_hud.then_some(0);
+        // The mods' layers and elements (`register_gui_layers`) draw among vanilla's while the HUD shows.
+        self.begin_hud_layers(show_hud, batch);
         self.ui.room = self.hud_room(w, h, show_hud);
         let mut guide_from = 0;
         let mut draws = std::mem::take(&mut self.hud_draws);

@@ -8,7 +8,8 @@ use super::{
 use horizon_client::hud::HudBatch;
 use mod_api::{
     ClientHost, Flow, GuiLayer, GuiLayerDrawEvent, GuiLayerPlacement, GuiLayerPostEvent,
-    GuiLayerPreEvent, Hooks, ModEntry, RegisterGuiLayersEvent,
+    GuiLayerPreEvent, Hooks, HudElement, ModEntry, RegisterGuiLayersEvent,
+    RegisterHudElementsEvent,
 };
 use std::sync::Mutex;
 
@@ -41,6 +42,41 @@ impl Hooks for Compass {
             event.layers.push(GuiLayer {
                 id: id.into(),
                 placement,
+            });
+        }
+    }
+    fn register_hud_elements(
+        &self,
+        _: &mod_api::RegistrationContext,
+        event: &mut RegisterHudElementsEvent<'_>,
+    ) {
+        use GuiLayerPlacement::*;
+        for (id, placement, parent) in [
+            (
+                "compass:badge",
+                Above("compass:bar".into()),
+                "compass:bar",
+            ),
+            (
+                "compass:badge_child",
+                Above("compass:badge".into()),
+                "compass:badge",
+            ),
+            (
+                "compass:early",
+                Below("minecraft:crosshair".into()),
+                "compass:bar",
+            ),
+            (
+                "compass:orphan_badge",
+                Above("minecraft:hotbar".into()),
+                "minecraft:vehicle_health",
+            ),
+        ] {
+            event.elements.push(HudElement {
+                id: id.into(),
+                placement,
+                parent: parent.into(),
             });
         }
     }
@@ -104,23 +140,28 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
 
         // A frame where the crosshair is not drawn (third person): the layer under it still
         // draws, before the hotbar. The bar is hidden by the other mod, so it is not drawn,
-        // but its `post` still fires, as a vanilla layer's does.
-        game.hud_layer_next = Some(0);
+        // but its `post` still fires, as a vanilla layer's does. Elements inherit that cancel:
+        // `early`, placed before its parent `bar`, and `badge` and `badge_child` all skip pre,
+        // draw and post by inheritance, while `orphan_badge` still draws because its
+        // absent parent `minecraft:vehicle_health` was not canceled.
+        game.begin_hud_layers(true, &mut batch);
         vanilla(game, &mut batch, "minecraft:hotbar");
         vanilla(game, &mut batch, "minecraft:effects");
         vanilla(game, &mut batch, "minecraft:chat");
         game.draw_mod_gui_layers(None, &mut batch);
-        game.hud_layer_next = None;
         assert_eq!(
             take(),
             [
+                "pre compass:bar",
                 "pre compass:under_crosshair",
                 "draw compass:under_crosshair",
                 "post compass:under_crosshair",
                 "pre minecraft:hotbar",
                 "vanilla minecraft:hotbar",
                 "post minecraft:hotbar",
-                "pre compass:bar",
+                "pre compass:orphan_badge",
+                "draw compass:orphan_badge",
+                "post compass:orphan_badge",
                 "post compass:bar",
                 "pre minecraft:effects",
                 "vanilla minecraft:effects",
@@ -135,6 +176,7 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
         );
 
         // With the HUD hidden (F1), vanilla's sleep overlay still draws, and no mod layer.
+        game.begin_hud_layers(false, &mut batch);
         vanilla(game, &mut batch, "minecraft:sleep_overlay");
         game.draw_mod_gui_layers(None, &mut batch);
         assert_eq!(
