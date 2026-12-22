@@ -667,8 +667,16 @@ impl Downloader {
                                 && m.etag == validator
                                 && existing_len == Some(size)
                         });
+                        // Bytes one stream left behind are resumed below, not truncated here.
+                        let single_part = saved_meta.as_ref().is_some_and(|m| {
+                            m.chunk.is_none() && validator.is_some() && m.etag == validator
+                        }) && existing_len
+                            .is_some_and(|len| len > 0 && len <= size);
                         // Segments are written into a file that already has its whole length.
-                        if resumed_meta.is_some() || self.preallocate(&partial.data, size).await? {
+                        if !single_part
+                            && (resumed_meta.is_some()
+                                || self.preallocate(&partial.data, size).await?)
+                        {
                             let (chunk, meta_state, completed_set) = if let Some(meta) =
                                 resumed_meta.cloned()
                             {
