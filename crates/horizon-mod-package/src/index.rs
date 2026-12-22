@@ -415,6 +415,21 @@ pub enum Trust {
     Unsigned,
 }
 
+/// How long a dependency chain, and how many builds, one [`Index::missing_dependency`] follows.
+const MAX_WALK_DEPTH: usize = 32;
+const MAX_WALK_STEPS: usize = 4096;
+
+#[derive(Default)]
+struct Walk<'a> {
+    /// The builds chosen on the current path: project id, version and SHA-256.
+    active: Vec<(&'a str, String, String)>,
+    /// Answers that hold on any path.
+    done: std::collections::HashMap<(&'a str, String), Option<MissingDependency>>,
+    /// Counts the cycles met and the bounds reached.
+    partial: usize,
+    steps: usize,
+}
+
 /// Why a version's required dependencies cannot all be satisfied for a game/shader-API profile.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MissingDependency {
@@ -671,8 +686,8 @@ impl Index {
         game: &str,
         served: &[impl AsRef<str>],
     ) -> Option<MissingDependency> {
-        let mut visited = Vec::new();
-        self.missing_dependency_inner(project, v, game, served, &mut visited)
+        let mut walk = Walk::default();
+        self.missing_dependency_inner(project, v, game, served, &mut walk)
     }
 
     fn missing_dependency_inner<'a>(
@@ -681,7 +696,7 @@ impl Index {
         v: &Version,
         game: &str,
         served: &[impl AsRef<str>],
-        visited: &mut Vec<&'a str>,
+        walk: &mut Walk<'a>,
     ) -> Option<MissingDependency> {
         if !matches!(project.kind, Kind::Mod | Kind::NativeMod) {
             return None;
@@ -690,7 +705,19 @@ impl Index {
         if reqs.is_empty() {
             return None;
         }
-        visited.push(project.id.as_str());
+        let key = (project.id.as_str(), v.file.sha256.clone());
+        if let Some(done) = walk.done.get(&key) {
+            return done.clone();
+        }
+        // Past these bounds the check gives up and leaves the answer to the install planner.
+        if walk.active.len() >= MAX_WALK_DEPTH || walk.steps >= MAX_WALK_STEPS {
+            walk.partial += 1;
+            return None;
+        }
+        walk.steps += 1;
+        let partial = walk.partial;
+        walk.active
+            .push((project.id.as_str(), v.version.clone(), key.1.clone()));
         let mut missing = None;
         for r in reqs {
             let Some(dep) = self.project(&r.id) else {
@@ -701,16 +728,28 @@ impl Index {
                 });
                 break;
             };
-            if visited.contains(&dep.id.as_str()) {
-                continue;
-            }
-            let satisfied = if !r.sha256.is_empty() {
+            let selected = walk.active.iter().find(|(id, ..)| *id == dep.id);
+            let satisfied = if let Some((_, version, sha256)) = selected {
+                // A cycle: the build already chosen must be the one asked for.
+                let fits = if r.sha256.is_empty() {
+                    r.version.is_empty()
+                        || semver::VersionReq::parse(&r.version).is_ok_and(|req| {
+                            req == semver::VersionReq::STAR
+                                || crate::dependencies::parse_version(version)
+                                    .is_ok_and(|ver| req.matches(&ver))
+                        })
+                } else {
+                    r.version == *version && r.sha256 == *sha256
+                };
+                walk.partial += 1;
+                fits
+            } else if !r.sha256.is_empty() {
                 dep.versions.iter().any(|w| {
                     w.version == r.version
                         && w.file.sha256 == r.sha256
                         && self.version_own_installable_for(dep, w, game, served)
                         && self
-                            .missing_dependency_inner(dep, w, game, served, visited)
+                            .missing_dependency_inner(dep, w, game, served, walk)
                             .is_none()
                 })
             } else {
@@ -729,7 +768,7 @@ impl Index {
                                     .is_ok_and(|ver| req.matches(&ver))
                             })
                             && self
-                                .missing_dependency_inner(dep, w, game, served, visited)
+                                .missing_dependency_inner(dep, w, game, served, walk)
                                 .is_none()
                     }),
                 }
@@ -743,7 +782,11 @@ impl Index {
                 break;
             }
         }
-        visited.pop();
+        walk.active.pop();
+        // An answer that leaned on the path above it holds only for that path.
+        if walk.partial == partial {
+            walk.done.insert(key, missing.clone());
+        }
         missing
     }
 

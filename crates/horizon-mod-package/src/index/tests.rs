@@ -1182,6 +1182,51 @@ fn missing_dependency_flags_releases_whose_required_dependency_has_no_installabl
 }
 
 #[test]
+fn missing_dependency_checks_cycles_and_shares_completed_answers() {
+    let mut index = sample();
+    let template = index.project("coords_hud").unwrap().clone();
+    let release = |id: &str, version: &str, game: &str, needs: &[(&str, &str)]| {
+        let mut p = template.clone();
+        p.id = id.into();
+        p.name = id.into();
+        p.versions.truncate(1);
+        p.versions[0].version = version.into();
+        p.versions[0].game = game.into();
+        p.versions[0].file.sha256 = sha256(format!("{id} {version}").as_bytes());
+        p.versions[0].dependencies = needs
+            .iter()
+            .map(|(id, version)| Requirement {
+                id: (*id).into(),
+                version: (*version).into(),
+                sha256: String::new(),
+            })
+            .collect();
+        p
+    };
+
+    // A/1 needs B, which needs an A/2 that has no build for this game.
+    let mut a = release("a", "1.0.0", "26.4.1", &[("b", "^1")]);
+    let old = release("a", "2.0.0", "26.1", &[]).versions.remove(0);
+    a.versions.push(old);
+    index.projects = vec![a, release("b", "1.0.0", "26.4.1", &[("a", "^2")])];
+    assert!(index.installable(&index.projects[0], "26.4.1").is_none());
+
+    // Two shared dependencies a level: 2^30 paths, each build checked once.
+    index.projects = (0..60)
+        .map(|i| {
+            let next = [format!("p{}", i / 2 * 2 + 2), format!("p{}", i / 2 * 2 + 3)];
+            let needs: Vec<(&str, &str)> = next
+                .iter()
+                .filter(|_| i < 58)
+                .map(|id| (id.as_str(), ""))
+                .collect();
+            release(&format!("p{i}"), "1.0.0", "26.4.1", &needs)
+        })
+        .collect();
+    assert!(index.installable(&index.projects[0], "26.4.1").is_some());
+}
+
+#[test]
 fn check_release_dependencies_rejects_missing_unsatisfied_and_revoked_providers() {
     let dir = std::env::temp_dir().join(format!("horizon-dep-precheck-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
