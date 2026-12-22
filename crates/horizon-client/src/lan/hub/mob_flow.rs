@@ -10,8 +10,23 @@ use horizon_protocol::{
     packets::play::{Clientbound as C, MoveEntity, MoveEntityPos, VecDelta},
 };
 
-/// The longest a motion or rotation waits, however congested the link stays.
-const MAX_HELD_TICKS: u64 = 20;
+/// Under severe congestion a held motion or turn is sent within this many ticks, each mob on
+/// its own tick, by its id.
+const PERIOD: u64 = 20;
+
+/// The newest motion or rotation packet held for a mob, and the tick of the first one it replaced.
+pub(in crate::lan) struct Latest {
+    body: Body,
+    since: u64,
+}
+
+/// A motion of zero: the mob stopped, which the client has to hear at once.
+fn stops(payload: &[u8]) -> bool {
+    matches!(
+        C::decode(pid::SET_ENTITY_MOTION, payload),
+        Ok(C::SetEntityMotion(p)) if p.velocity == [0.0; 3]
+    )
+}
 
 pub(in crate::lan) struct Pending {
     delta: [i16; 3],
@@ -51,7 +66,7 @@ fn small_step(payload: &[u8]) -> Option<([i16; 3], bool)> {
 
 /// Drops the motion and rotation held for a mob the client no longer tracks.
 pub(in crate::lan) fn forget(
-    latest: &mut crate::fast_hash::FxHashMap<(i32, i32), (Body, u64)>,
+    latest: &mut crate::fast_hash::FxHashMap<(i32, i32), Latest>,
     id: i32,
 ) {
     for kind in [
@@ -72,7 +87,11 @@ pub(super) fn pace(
 ) {
     let held = &mut tracker.held_moves;
     let latest = &mut tracker.held_latest;
-    let due = |id: i32| tick.wrapping_add(id as u64).is_multiple_of(4);
+    let period = if severe { PERIOD } else { 4 };
+    // The age covers a mob whose own tick was skipped.
+    let latest_due = |id: i32, since: u64| {
+        tick.wrapping_add(id as u64).is_multiple_of(period) || tick.saturating_sub(since) >= period
+    };
     let mut filtered = Vec::with_capacity(out.len());
     for body in out.drain(..).flat_map(Body::unpack) {
         let mut r = Reader::new(&body);
@@ -105,12 +124,12 @@ pub(super) fn pace(
         match kind {
             pid::SET_ENTITY_MOTION | pid::ROTATE_HEAD | pid::MOVE_ENTITY_ROT => {
                 // Only the newest one matters, but it must still arrive: a mob
-                // that stops turning or moving sends no replacement.
-                if severe || !due(id) {
-                    latest
-                        .entry((id, kind))
-                        .and_modify(|(held, _)| *held = body.clone())
-                        .or_insert_with(|| (body.clone(), tick));
+                // that stops turning or moving sends no replacement. A stop
+                // goes at once.
+                let stop = kind == pid::SET_ENTITY_MOTION && stops(payload);
+                let since = latest.get(&(id, kind)).map_or(tick, |held| held.since);
+                if !stop && !latest_due(id, since) {
+                    latest.insert((id, kind), Latest { body, since });
                     continue;
                 }
                 latest.remove(&(id, kind));
@@ -161,11 +180,11 @@ pub(super) fn pace(
         filtered.push(p.packet(id));
         false
     });
-    latest.retain(|&(id, _), (body, since)| {
-        if tick.saturating_sub(*since) < MAX_HELD_TICKS && (severe || !due(id)) {
+    latest.retain(|&(id, _), held| {
+        if !latest_due(id, held.since) {
             return true;
         }
-        filtered.push(body.clone());
+        filtered.push(held.body.clone());
         false
     });
     *out = filtered;
@@ -174,7 +193,7 @@ pub(super) fn pace(
 /// Sends everything held, ahead of this tick's newer packets.
 pub(super) fn flush(tracker: &mut Tracker, out: &mut Vec<Body>) {
     if !tracker.held_latest.is_empty() {
-        out.splice(..0, tracker.held_latest.drain().map(|(_, (body, _))| body));
+        out.splice(..0, tracker.held_latest.drain().map(|(_, held)| held.body));
     }
     if !tracker.held_moves.is_empty() {
         out.splice(..0, tracker.held_moves.drain().map(|(id, p)| p.packet(id)));

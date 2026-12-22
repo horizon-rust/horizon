@@ -48,6 +48,7 @@ name = "Soft Light"
 version = "1.0.0"
 api = "0.2"                # the shader API line the WGSL is written for
 post_opaque = true         # optional, let post passes read the world before translucent terrain
+blocks = true              # optional, needs [[post]] or [[before_world]]: `block_at`, the blocks around the camera, in the passes that name it
 description = "..."        # optional, like authors and license
 shared = ["common.wgsl"]   # optional: WGSL put before every stage's file, in order
 
@@ -241,6 +242,9 @@ keeps drawing. What a pack works with:
   returned alpha, translucent terrain is cut on the texture's alpha too and takes the returned alpha as its opacity,
   and the check refuses a `discard` reachable from `material`. Under `"pack"` the returned alpha drives the alpha
   test and the stage may `discard`.
+- **`[material] translucent_coverage`**: `"engine"` or `"pack"`, `coverage` for translucent terrain only; when absent
+  it is `coverage`. `coverage = "engine"` with `translucent_coverage = "pack"` keeps solid terrain on the engine's
+  alpha test and depth pre-pass while the stage cuts holes in translucent terrain.
 - **`[entity] coverage`**: the same for the entity stage. Under `"engine"` (the default) an entity keeps Horizon's
   coverage: the texture's alpha times the layer's opacity is cut below 0.1 and blends, the returned alpha is ignored,
   and the check refuses a `discard` reachable from `entity`. Under `"pack"` the returned alpha is cut and blends, and
@@ -269,6 +273,7 @@ file = "tonemap.wgsl"
 [material]
 file = "material.wgsl"
 coverage = "engine"        # optional: engine (default) or pack, when the material cuts its own holes
+translucent_coverage = "engine"  # optional: engine or pack, for translucent terrain only; the default is coverage's value
 surface_material = true    # optional, default false: `set_surface` packs smoothness, reflectance, porosity, emission, data and the id into the surface target, and the stage gets `set_surface_material`
 surface_albedo = true      # optional, default false: terrain (and, under `[entity] surface`, entities) writes the albedo/light/ao target the post's `albedo_at` reads; terrain draws single-sampled
 translucent_surface = true # optional, default false: the frontmost translucent terrain (water, glass, ice) also writes a surface layer, which post and compute passes read through `translucent_surface_at`
@@ -340,6 +345,7 @@ An overlay showing what each pass draws (F3 already shows what each costs).
 
 ## Changelog
 
+- 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_coverage`.
 - 2026-12-21: API 0.2 (addition, experimental): `[material] translucent_surface = true` (off by default) adds a
   surface layer for the frontmost translucent terrain (water, stained glass, ice): the material's translucent
   fragments also store their `set_surface` values and depth, laid out as the solid terrain's are. Post and compute
@@ -356,6 +362,13 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   holds it when it is made and again whenever its `keep` clears it, in place of zeros, so a pack ships a noise volume,
   a star catalogue or a lookup table instead of generating it. A pack's `.bin` files may take 64 MiB together,
   besides the 8 MiB of the rest (#25550).
+- 2026-12-20: API 0.2 (addition, experimental): `blocks = true` at the manifest root gives the post, compute and
+  `[[before_world]]` passes whose files name them the blocks around the camera: `block_at(cell)` returns a
+  `GridBlock` with the block's `[[materials]]` id (as `RayHit.material` reports it), its fluid and the fluid's amount,
+  and whether it isn't air, over a 128³ grid moved in 16-block steps (`block_cell`, `block_corner`, `block_grid`,
+  bindings 85 and 86). For packs that voxelize the world: caustics, water depth, flood-fill light (#25548). The
+  names are taken only in the passes that name one, and a pack without the key, or whose files name none, binds
+  nothing and builds no grid. An older 0.2 build refuses a pack with the key.
 - 2026-12-20: API 0.2 (addition, experimental; an older 0.2 build refuses a pack that uses it): a kept buffer's
   `element` may be `"atomic<f32>"`, for light splatted by many invocations at once (#25315). A compute pass that writes
   such a buffer `x` gets `x_add(i, value)`, `x_load(i)` and `x_store(i, value)` in place of the array, and a stage that
