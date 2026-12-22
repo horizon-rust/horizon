@@ -156,14 +156,10 @@ impl StartupMenu {
             );
             title.last_server = settings.file.string("lastServer");
             title.skip_multiplayer_warning = settings.file.bool("skipMultiplayerWarning");
-            // Gui.addInitialScreens: the accessibility onboarding comes first,
-            // and having queued it makes the initial title keep its logo
-            // through the fade-in (`new TitleScreen(true, LogoRenderer(keep))`).
-            let onboarding = settings.file.bool("onboardAccessibility");
-            if onboarding {
+            // Gui.addInitialScreens: the accessibility onboarding comes first.
+            if settings.file.bool("onboardAccessibility") {
                 title.start_onboarding();
             }
-            title.start_title_fade(onboarding);
             self.title = Some(title);
         }
         if let Some(title) = &mut self.title {
@@ -1427,11 +1423,21 @@ impl Loading {
     }
 
     pub(super) fn draw_menu(&mut self, batch: &mut HudBatch) {
-        let logs = horizon_client::logging::recent_lines();
         let Some(gui) = &self.gui else {
-            // The pack's screens do not exist yet: the boot screen holds the
-            // window, the wordmark and the console's lines while they load.
-            horizon_client::ui_theme::draw_boot(&self.boot, batch, &logs);
+            // The pack's screens do not exist yet: the boot screen's animated
+            // wordmark holds the window while they load.
+            horizon_client::ui_theme::draw_boot(
+                &self.boot,
+                batch,
+                // The boot sound is a Horizon extra; a fork without them boots silent.
+                if cfg!(feature = "horizon-extras") {
+                    self.settings.master_volume
+                } else {
+                    0.0
+                },
+                &self.vanilla_root,
+                &self.settings.sound_device,
+            );
             return;
         };
         // `Gui.setScreen` clears the focus of the screen it leaves
