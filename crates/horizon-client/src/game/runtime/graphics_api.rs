@@ -3,7 +3,7 @@ use super::*;
 use horizon_client::gfx::api_trial::{self, Start, Trial};
 use horizon_client::graphics::GraphicsApi;
 
-/// At the start, before the renderer: an API that was asked about and never confirmed is taken
+/// At the start, before the renderer and before `startedCleanly` is cleared: an API that was asked about and never confirmed is taken
 /// back, in memory and in both settings files.
 pub(crate) fn try_chosen(dir: &std::path::Path, settings: &mut Settings) {
     let picked_elsewhere = GraphicsApi::from_env().is_some()
@@ -12,7 +12,11 @@ pub(crate) fn try_chosen(dir: &std::path::Path, settings: &mut Settings) {
     if picked_elsewhere || GraphicsApi::choices().len() == 1 {
         return;
     }
-    let start = api_trial::start(dir, settings.horizon.api);
+    let last_finished = !matches!(
+        settings.file.get("startedCleanly"),
+        Some(horizon_client::options_file::V::Bool(false))
+    );
+    let start = api_trial::start(dir, settings.horizon.api, last_finished);
     if let Start::Reverted(Trial { tried, previous }) = start {
         log::warn!(
             "Horizon renderer: {} was not confirmed to show a picture last time; going back to {}",

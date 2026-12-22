@@ -1,8 +1,10 @@
-//! A graphics API the player chose counts only once they have said its picture shows (#11686):
+//! A newly picked graphics API counts only once the player has said its picture shows (#11686):
 //! a window can stay black while the game believes it presents frames. The first window start on
-//! an unconfirmed API notes it in [`FILE`] and asks; a next start that still finds the note goes
-//! back to the last confirmed API. Automatic needs no confirmation. Offscreen, scripted, server
-//! and split-screen guest starts neither ask nor revert, and neither do starts whose API an
+//! another API than the confirmed one notes it in [`FILE`] and asks; a next start that still finds
+//! the note goes back. Never asked about: Automatic; the API already set when there is no [`FILE`]
+//! yet; and one set after a start that never finished loading, which is how the launcher switches
+//! APIs after a crash (going back would crash and switch again, for ever). Offscreen, scripted,
+//! server and split-screen guest starts neither ask nor revert, and neither do starts whose API an
 //! environment variable or a watchdog hold picked.
 use crate::graphics::GraphicsApi;
 use std::path::Path;
@@ -59,25 +61,27 @@ fn write(dir: &Path, accepted: GraphicsApi, trying: Option<GraphicsApi>) -> std:
     std::fs::write(dir.join(FILE), text)
 }
 
-/// Takes `chosen`, the API the settings in `dir` ask for, into this start.
-pub fn start(dir: &Path, chosen: GraphicsApi) -> Start {
+/// Takes `chosen`, the API the settings in `dir` ask for, into this start. `last_finished`:
+/// the previous start finished loading (options.txt `startedCleanly`).
+pub fn start(dir: &Path, chosen: GraphicsApi, last_finished: bool) -> Start {
     let (accepted, trying) = read(dir);
-    if chosen == GraphicsApi::Auto {
-        if dir.join(FILE).exists() {
-            settle(dir, chosen);
-        }
-        return Start::Settled;
-    }
     let trial = Trial {
         tried: chosen,
         previous: accepted,
     };
-    if chosen == accepted {
-        if trying.is_some() {
-            settle(dir, accepted);
+    let unrecorded = !dir.join(FILE).exists();
+    // A trial that crashed or hung goes back too, so it is looked at before `last_finished`.
+    let on_trial = chosen != accepted && trying == Some(chosen);
+    if unrecorded
+        || chosen == GraphicsApi::Auto
+        || chosen == accepted
+        || (!on_trial && !last_finished)
+    {
+        if unrecorded || chosen != accepted || trying.is_some() {
+            settle(dir, chosen);
         }
         Start::Settled
-    } else if trying == Some(chosen) {
+    } else if on_trial {
         settle(dir, accepted);
         Start::Reverted(trial)
     } else if write(dir, accepted, Some(chosen)).is_ok() {
@@ -99,27 +103,55 @@ pub fn settle(dir: &Path, accepted: GraphicsApi) {
 mod tests {
     use super::*;
 
-    #[test]
-    fn an_unconfirmed_graphics_api_goes_back_at_the_next_start() {
-        let dir = std::env::temp_dir().join(format!("horizon-api-trial-{}", std::process::id()));
+    fn folder(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("horizon-api-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn an_unconfirmed_graphics_api_goes_back_at_the_next_start() {
+        let dir = folder("trial");
         let (auto, gl, vk) = (GraphicsApi::Auto, GraphicsApi::OpenGl, GraphicsApi::Vulkan);
         let trial = |tried, previous| Trial { tried, previous };
-        assert_eq!(start(&dir, auto), Start::Settled);
+        assert_eq!(start(&dir, auto, true), Start::Settled);
         // Asked once; closed without an answer: the next start goes back.
-        assert_eq!(start(&dir, gl), Start::Ask(trial(gl, auto)));
-        assert_eq!(start(&dir, gl), Start::Reverted(trial(gl, auto)));
+        assert_eq!(start(&dir, gl, true), Start::Ask(trial(gl, auto)));
+        assert_eq!(start(&dir, gl, true), Start::Reverted(trial(gl, auto)));
         // Chosen again, it is asked about again; kept, it stays.
-        assert_eq!(start(&dir, gl), Start::Ask(trial(gl, auto)));
+        assert_eq!(start(&dir, gl, true), Start::Ask(trial(gl, auto)));
         settle(&dir, gl);
-        assert_eq!(start(&dir, gl), Start::Settled);
-        // The next one goes back to the confirmed one, not to Automatic.
-        assert_eq!(start(&dir, vk), Start::Ask(trial(vk, gl)));
-        assert_eq!(start(&dir, vk), Start::Reverted(trial(vk, gl)));
+        assert_eq!(start(&dir, gl, true), Start::Settled);
+        // The next one goes back to the confirmed one, not to Automatic, also when it hung
+        // while loading.
+        assert_eq!(start(&dir, vk, true), Start::Ask(trial(vk, gl)));
+        assert_eq!(start(&dir, vk, false), Start::Reverted(trial(vk, gl)));
         // Automatic is never asked about, and becomes what to go back to.
-        assert_eq!(start(&dir, auto), Start::Settled);
-        assert_eq!(start(&dir, gl), Start::Ask(trial(gl, auto)));
+        assert_eq!(start(&dir, auto, true), Start::Settled);
+        assert_eq!(start(&dir, gl, true), Start::Ask(trial(gl, auto)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn an_api_already_set_is_not_asked_about() {
+        let dir = folder("existing");
+        let gl = GraphicsApi::OpenGl;
+        assert_eq!(start(&dir, gl, true), Start::Settled);
+        assert_eq!(start(&dir, gl, true), Start::Settled);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_switch_after_a_crash_is_never_taken_back() {
+        let dir = folder("crash");
+        let (auto, dx12) = (GraphicsApi::Auto, GraphicsApi::Dx12);
+        // Automatic crashes at the renderer's start; the launcher writes DirectX 12.
+        assert_eq!(start(&dir, auto, true), Start::Settled);
+        assert_eq!(start(&dir, dx12, false), Start::Settled);
+        // Nobody answered anything, and every later start stays on it: no way back to the crash.
+        assert_eq!(start(&dir, dx12, true), Start::Settled);
+        assert_eq!(start(&dir, dx12, true), Start::Settled);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }
