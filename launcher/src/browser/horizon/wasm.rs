@@ -726,6 +726,7 @@ id = "coords_hud"
 name = "HUD"
 version = "1.0.0"
 api = "0.2"
+capabilities = ["registries"]
 [wasm]
 sha512 = "{}"
 toolchain = "1.99.1"
