@@ -348,6 +348,7 @@ An overlay showing what each pass draws (F3 already shows what each costs).
   `*`, none twice; an entry has `file` or `sprites`, and `depth` goes with `file` only. It counts as one of the 8
   `[[textures]]` and takes one binding, in every stage that reads them. A name no sprite has gives a transparent black
   layer and a warning in the log. An animated sprite gives the one frame its layer shows when the pack is built.
+  On OpenGL one name or a multiple of six gives one more, empty layer, so count the names, not `textureNumLayers`.
   `filter = "linear"` also blends mip levels (a PNG has one). Packs without such an entry are unchanged.
 - 2026-12-20: API 0.2 (addition, experimental; an older 0.2 build refuses a pack that uses it): a kept buffer's
   `element` may be `"atomic<f32>"`, for light splatted by many invocations at once (#25315). A compute pass that writes

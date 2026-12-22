@@ -222,6 +222,8 @@ let ice = textureLoad(glass_sprites, texel, 0, 2);   // layer 0, mip level 2
   16 wide at level 3; read `textureDimensions` for the size).
 - A name no sprite has gives a transparent black layer and one warning in the log with the pack, entry and name.
   The pack still loads.
+- Count the layers by the names you listed, not with `textureNumLayers`: on OpenGL, one name or a multiple of six gives
+  one more layer, which is empty.
 - An animated sprite gives one frame: the one its layer shows when the pack is built. The game rewrites an animated
   layer each tick only while something draws it (on some devices, always), so a sprite out of view gives the frame it
   last showed, and its first frame if it never has been drawn.
