@@ -451,6 +451,20 @@ fn unknown_codec_asks_for_a_newer_launcher() {
         text.contains("unknown codec"),
         "text should name the unknown codec: {text}"
     );
+
+    // Build data listed in an unknown form is not the same as a release without build data.
+    let mut sdk = sdk;
+    let name = horizon_platform::mod_package::build_data::ARCHIVE;
+    let why = sdk::Refusal::Codec {
+        asset: name.into(),
+        codec: "zstd".into(),
+    };
+    sdk.index.skipped_assets.insert(name.into(), why);
+    let refusal = game_fingerprints(&sdk, &fixture.base()).unwrap_err();
+    assert!(
+        matches!(refusal, Refusal::UpdateLauncher { .. }),
+        "expected UpdateLauncher, got {refusal:?}"
+    );
 }
 
 /// A stop during a slice's download ends the fetch as cancelled, its words the build's own, with

@@ -799,12 +799,28 @@ impl Index {
 
     /// The listed asset `name`, or why there is none.
     pub fn asset(&self, name: &str) -> Result<&Asset, Refusal> {
-        if let Some(why) = self.skipped_assets.get(name) {
-            return Err(why.clone());
+        self.assets.get(name).ok_or_else(|| {
+            self.unreadable(name)
+                .cloned()
+                .unwrap_or_else(|| Refusal::Unlisted(name.to_owned()))
+        })
+    }
+
+    /// Why `name` can't be read, when the index lists it in a form this reader does not know:
+    /// under that name, or under another extension (a new codec).
+    fn unreadable(&self, name: &str) -> Option<&Refusal> {
+        fn stem(name: &str) -> &str {
+            name.split_once('.').map_or(name, |(stem, _)| stem)
         }
-        self.assets
-            .get(name)
-            .ok_or_else(|| Refusal::Unlisted(name.to_owned()))
+        self.skipped_assets.get(name).or_else(|| {
+            if self.assets.contains_key(name) {
+                return None;
+            }
+            let mut skipped = self.skipped_assets.iter();
+            skipped
+                .find(|(listed, _)| stem(listed) == stem(name))
+                .map(|(_, why)| why)
+        })
     }
 
     /// The asset names `route` needs on `target` and `side`, refusing with every missing one.
@@ -831,15 +847,7 @@ impl Index {
             .filter(|name| !self.assets.contains_key(*name))
             .cloned()
             .collect();
-        // An asset listed in a form this reader can't read is not missing: it may be under the
-        // same name, or under another extension (a new codec).
-        let stem = |name: &str| name.split_once('.').map(|(stem, _)| stem.to_owned());
-        let unreadable = missing.iter().find_map(|wanted| {
-            let listed = |name: &&String| stem(name) == stem(wanted);
-            let name = self.skipped_assets.keys().find(listed)?;
-            self.skipped_assets.get(name)
-        });
-        if let Some(why) = unreadable {
+        if let Some(why) = missing.iter().find_map(|name| self.unreadable(name)) {
             return Err(why.clone());
         }
         if missing.is_empty() {

@@ -410,6 +410,8 @@ fn an_unknown_codec_refuses_only_what_needs_that_asset() {
             .unwrap_err(),
         refusal(renamed)
     );
+    // Also when it is asked for by name, outside any route.
+    assert_eq!(loaded.asset(api).unwrap_err(), refusal(renamed));
 }
 
 #[test]
