@@ -1667,17 +1667,17 @@ pub fn compile_failed_mod<'a>(error: &str, ids: &'a [String]) -> Option<&'a Stri
         .find(|id| error.contains(&format!("{} failed (", compiling_mod(id))))
 }
 
-/// The mod among `ids` whose build script or features stopped the build `error` describes, and
-/// why: `error` holds that refusal word for word (the build log keeps it).
+/// The mod among `ids` whose build script, features or Cargo.toml sections stopped the build
+/// `error` describes, and why: `error` holds that refusal word for word (the build log keeps it).
 pub fn refused_mod<'a>(error: &str, ids: &'a [String]) -> Option<(&'a String, Refusal)> {
     ids.iter().find_map(|id| {
-        [
-            Refusal::BuildScript { mod_id: id.clone() },
-            Refusal::Features { mod_id: id.clone() },
-        ]
-        .into_iter()
-        .find(|refusal| error.contains(&refusal.to_string()))
-        .map(|refusal| (id, refusal))
+        Refusal::of_mod(id)
+            // The whole line: one mod's id can end another's (`ore`, `fast-ore`).
+            .find(|refusal| {
+                let refusal = refusal.to_string();
+                error.lines().any(|line| line.trim() == refusal)
+            })
+            .map(|refusal| (id, refusal))
     })
 }
 
@@ -1916,7 +1916,6 @@ pub(super) fn unpack_archive_until(
     limit: u64,
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    use std::io::Read;
     stop()?;
     let _ = fs::remove_dir_all(partial);
     fs::create_dir_all(partial).map_err(|e| e.to_string())?;
@@ -1947,7 +1946,6 @@ pub(super) fn unpack_object_until(
     limit: u64,
     stop: &dyn Fn() -> Result<(), String>,
 ) -> Result<PathBuf, String> {
-    use std::io::Read;
     stop()?;
     let lists = lists();
     let snapshot = lists.as_ref().as_ref().map_err(String::clone)?;
@@ -4192,7 +4190,8 @@ mod tests {
             Some(new)
         );
         backend::need_prepared(native).unwrap();
-        assert!(backend::remove_version(old).unwrap_err().contains(native));
+        let refused = backend::remove_version(old).unwrap_err();
+        assert!(refused.contains(native), "{refused}");
         // (c) Switching the selected version leaves the build and its base as they are.
         let mut settings = backend::Settings::load();
         settings.selected = Some(new.into());
