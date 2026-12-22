@@ -41,6 +41,19 @@ const HEIGHT: f32 = 166.0;
 const SWAP_TICKS: f32 = 30.0;
 /// Widest GUI at which the book sits next to the menu (`widthTooNarrow`).
 const NARROW: f32 = 379.0;
+/// `RecipeBookComponent.pirateSpeechForThePeople`: searching `excitedze`
+/// switches the game to Pirate Speak, vanilla's `en_pt` language.
+const EXCITEDZE: &str = "excitedze";
+const PIRATE_SPEAK: &str = "en_pt";
+
+/// Whether a search box change switches to Pirate Speak: vanilla lowercases
+/// the text before the match (so any case counts), switches once, and only
+/// when the language exists and is not selected already.
+fn excitedze_switches(search: &str, pirate_available: bool, selected_language: &str) -> bool {
+    search.to_lowercase() == EXCITEDZE
+        && pirate_available
+        && selected_language != PIRATE_SPEAK
+}
 
 /// `RecipeBookComponent.isOffsetNextToMainGUI`: false in a window narrower than
 /// `NARROW`, where the open book covers the menu. Escape closes only the book
@@ -341,20 +354,42 @@ impl Game<'_> {
     }
     /// Text typed (or one backspace) into the search box.
     pub(super) fn recipe_text(&mut self, text: Option<&str>, backspace: bool) {
-        let Some(search) = self.recipe_ui.search.as_mut() else {
-            return;
-        };
-        if backspace {
-            search.delete_chars(-1);
-        } else if let Some(text) = text {
-            search.insert_text(text);
+        if let Some(search) = self.recipe_ui.search.as_mut() {
+            if backspace {
+                search.delete_chars(-1);
+            } else if let Some(text) = text {
+                search.insert_text(text);
+            }
         }
+        self.recipe_search_responder();
     }
     /// Ctrl+A/C/V/X in the search box.
     pub(super) fn recipe_shortcut(&mut self, shortcut: horizon_client::clipboard::EditShortcut) {
         if let Some(search) = self.recipe_ui.search.as_mut() {
             search.shortcut(shortcut, &mut self.clipboard);
         }
+        self.recipe_search_responder();
+    }
+    /// `RecipeBookComponent.checkSearchStringUpdate` -> `pirateSpeechForThePeople`:
+    /// the responder runs for each search box change, not on Enter. Selecting
+    /// Pirate Speak goes the way of Options -> Language: keep the choice, load
+    /// its translations and save `options.txt`. A missing `en_pt` does nothing.
+    pub(super) fn recipe_search_responder(&mut self) {
+        let Some(search) = self.recipe_ui.search.as_ref() else {
+            return;
+        };
+        if search.value.to_lowercase() != EXCITEDZE {
+            return;
+        }
+        let pirate_available = horizon_client::lang::available(&[&self.pack.source])
+            .iter()
+            .any(|language| language.code == PIRATE_SPEAK);
+        if !excitedze_switches(&search.value, pirate_available, &self.settings.language) {
+            return;
+        }
+        self.settings.language = PIRATE_SPEAK.to_owned();
+        self.load_language(PIRATE_SPEAK);
+        self.settings.save(&Self::options_path());
     }
     /// A key press while the search box has focus.
     pub(super) fn recipe_key(&mut self, event: &winit::event::KeyEvent) {
@@ -387,6 +422,7 @@ impl Game<'_> {
             search.insert_text(&text);
         }
         search.reset_blink();
+        self.recipe_search_responder();
     }
 
     /// `RecipeToast.addOrUpdate` for each display of the recipes just
@@ -2650,6 +2686,34 @@ mod tests {
         assert!(super::escape_closes_book(super::NARROW - 1.0, true));
         assert!(!super::escape_closes_book(super::NARROW, true));
         assert!(!super::escape_closes_book(super::NARROW - 1.0, false));
+    }
+
+    /// `RecipeBookComponent.pirateSpeechForThePeople`: the search is lowercased
+    /// before the match, so `excitedze` in any case picks Pirate Speak, and
+    /// only that exact text.
+    #[test]
+    fn excitedze_matches_in_any_case_and_only_verbatim() {
+        for search in ["excitedze", "EXCITEDZE", "ExcitedZe"] {
+            assert!(
+                super::excitedze_switches(search, true, "en_us"),
+                "{search}"
+            );
+        }
+        for search in ["excitedz", "excitedzee", " excitedze", "excitedze "] {
+            assert!(
+                !super::excitedze_switches(search, true, "en_us"),
+                "{search}"
+            );
+        }
+    }
+
+    /// No switch when `en_pt` is missing from the local resources, or when
+    /// Pirate Speak is already the selected language.
+    #[test]
+    fn excitedze_needs_an_available_other_language() {
+        assert!(super::excitedze_switches("excitedze", true, "fr_fr"));
+        assert!(!super::excitedze_switches("excitedze", false, "fr_fr"));
+        assert!(!super::excitedze_switches("excitedze", true, "en_pt"));
     }
 
     /// `CraftingScreen` has the book; a server's menu without a grid has none.
