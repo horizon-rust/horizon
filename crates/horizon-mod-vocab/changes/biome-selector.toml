@@ -1,10 +1,3 @@
-ids = [
-    "type:BiomeSelector",
-    "type:BiomeModifier",
-    "type:BiomeModifier.selector",
-    "type:BiomeModifierDeclaration",
-    "call:Registrar::declare_biome_modifier",
-    "call:Registrar::declare_biome_modifier_selecting",
-]
-why = "A biome modifier declared in code can target every biome, or ids and tags minus exclusions, with declare_biome_modifier_selecting and a BiomeSelector, which resolve against the world's final biomes and tags. BiomeModifier has the fields of 26.3: mods build it with a literal of every field, so a selector field in it had stopped published mods from compiling."
-migrate = "Code written for 26.3 needs no change. Replace a BiomeModifier with `selector: Some(selector)` by `r.declare_biome_modifier_selecting(path, selector, operation)`, with the names of its `biomes` in the selector's `include`; drop `selector: None`. Exclusion wins over inclusion by id, by tag and by all."
+ids = ["type:BiomeSelector", "call:Registrar::declare_biome_modifier_selecting"]
+why = "A biome modifier declared in code can target every biome, or ids and tags minus exclusions: declare_biome_modifier_selecting takes a BiomeSelector (include, exclude, all), which resolves against the world's final biomes and tags instead of a hand-maintained biome list."
+migrate = "Nothing: a modifier with a plain biome list is declared as before. Exclusion wins over inclusion by id, by tag and by all."
