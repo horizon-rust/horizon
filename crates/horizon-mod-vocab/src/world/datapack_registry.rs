@@ -106,6 +106,7 @@ pub enum DatapackValue {
 impl DatapackValue {
     /// The compact component JSON of a [`DatapackValue::RichText`], for the
     /// vanilla codec parity probe.
+    // hidden: read by the parity probe example only, not part of the mod surface
     #[doc(hidden)]
     pub fn rich_text_json(&self) -> Option<String> {
         match self {
