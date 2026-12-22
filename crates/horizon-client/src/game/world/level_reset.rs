@@ -57,7 +57,7 @@ impl Game<'_> {
         let owner = owner
             .filter(|_| permitted)
             .ok_or(LevelResetError::NotPermitted)?;
-        if horizon_client::save::is_native_world(&self.world_root) {
+        if horizon_world::world_storage::require_no_conversion_journal(&self.world_root).is_err() {
             return Err(LevelResetError::Unavailable);
         }
         if VANILLA.iter().any(|dim| self.level_has_players(*dim)) {
@@ -104,6 +104,20 @@ impl Game<'_> {
             if self.levels.parked.contains_key(&dim) {
                 self.discard_parked_level(dim)?;
             }
+            self.levels.cancel_requested_save(dim);
+        }
+        // Release any server far-terrain seats, queued jobs, worker samplers, or cached saves
+        // still holding a vanilla level's `SaveDir` / native store handles before deleting files.
+        self.settle_far_terrain();
+        if let Some(far) = self.lan.as_ref().and_then(|host| host.far.as_ref()) {
+            let ids = VANILLA.map(Dim::id);
+            far.drop_levels(&ids);
+        }
+        if VANILLA
+            .iter()
+            .any(|dim| self.lod_level.as_deref() == Some(dim.id()))
+        {
+            self.clear_lod();
         }
         // A level that opens while the files go opens from the new seed.
         self.level.seed = seed;
@@ -198,6 +212,12 @@ fn terrain_targets(root: &Path, id: &str) -> std::io::Result<Vec<Target>> {
         .iter()
         .map(|sub| inside(folder.join(sub), true))
         .collect();
+    if horizon_client::save::is_native_world(root) {
+        targets.push(inside(
+            folder.join(horizon_world::world_storage::NATIVE_STORE),
+            true,
+        ));
+    }
     targets.extend(
         TERRAIN_DATA
             .iter()
@@ -215,7 +235,7 @@ fn terrain_targets(root: &Path, id: &str) -> std::io::Result<Vec<Target>> {
 /// The refusals that can be known before anything changes: a link on the way to any path the reset would remove, in
 /// any of the three levels. A reset that passes this can still fail on the disk, but never on a link.
 fn check_terrain(root: &Path) -> std::io::Result<()> {
-    horizon_world::world_storage::require_anvil(root, "reset vanilla terrain")?;
+    horizon_world::world_storage::require_no_conversion_journal(root)?;
     for dim in VANILLA {
         for target in terrain_targets(root, dim.id())? {
             let checked = super::runtime_levels::ensure_no_links(
@@ -310,6 +330,73 @@ mod tests {
             root.join("dimensions/minecraft/the_nether/region/r.0.0.mca")
                 .exists()
         );
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn native_world_reset_removes_chunks_horizon_and_respects_journal_and_anvil_worlds() {
+        use horizon_world::world_storage::{CONVERT_JOURNAL, NATIVE_LEVEL, NATIVE_STORE};
+        let root = std::env::temp_dir().join(format!("level-reset-native-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let overworld = root.join("dimensions/minecraft/overworld");
+        let nether = root.join("dimensions/minecraft/the_nether");
+        let store_file = format!("{NATIVE_STORE}/r.0.0.sr");
+
+        // On an Anvil world, a stray `chunks.horizon` folder is not touched.
+        write(&root.join("level.dat"));
+        write(&overworld.join("region/r.0.0.mca"));
+        write(&overworld.join(&store_file));
+        super::check_terrain(&root).unwrap();
+        erase_terrain(&root, "minecraft:overworld").unwrap();
+        assert!(!overworld.join("region").exists());
+        assert!(overworld.join(&store_file).exists());
+
+        // On a native world, `chunks.horizon` and terrain data are erased while borders,
+        // world metadata, and other dimensions stay intact.
+        write(&root.join(NATIVE_LEVEL));
+        for file in [
+            store_file.as_str(),
+            "data/minecraft/raids.dat",
+            "data/minecraft/chunk_tickets.dat",
+            "data/minecraft/world_border.dat",
+        ] {
+            write(&overworld.join(file));
+            write(&nether.join(file));
+        }
+        // An unfinished conversion journal refuses the reset up front.
+        write(&root.join(CONVERT_JOURNAL));
+        assert!(super::check_terrain(&root).is_err());
+        fs::remove_file(root.join(CONVERT_JOURNAL)).unwrap();
+
+        super::check_terrain(&root).unwrap();
+        erase_terrain(&root, "minecraft:overworld").unwrap();
+        assert!(!overworld.join(NATIVE_STORE).exists());
+        assert!(!overworld.join("data/minecraft/raids.dat").exists());
+        assert!(overworld.join("data/minecraft/world_border.dat").exists());
+        assert!(root.join(NATIVE_LEVEL).exists());
+        assert!(nether.join(&store_file).exists());
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn native_world_reset_refuses_symlinked_native_store_before_erasing() {
+        use horizon_world::world_storage::{NATIVE_LEVEL, NATIVE_STORE};
+        let root =
+            std::env::temp_dir().join(format!("level-reset-native-link-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        write(&root.join(NATIVE_LEVEL));
+        let outside = root.join("outside");
+        write(&outside.join("r.0.0.sr"));
+        let overworld = root.join("dimensions/minecraft/overworld");
+        fs::create_dir_all(&overworld).unwrap();
+        std::os::unix::fs::symlink(&outside, overworld.join(NATIVE_STORE)).unwrap();
+        write(&root.join(format!(
+            "dimensions/minecraft/the_nether/{NATIVE_STORE}/r.0.0.sr"
+        )));
+        assert!(super::check_terrain(&root).is_err());
+        assert!(erase_terrain(&root, "minecraft:overworld").is_err());
+        assert!(outside.join("r.0.0.sr").exists());
         fs::remove_dir_all(&root).unwrap();
     }
 }
