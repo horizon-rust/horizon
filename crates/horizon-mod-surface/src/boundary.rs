@@ -171,9 +171,9 @@ pub struct Compiled {
 pub struct CompiledCall {
     pub key: String,
     pub layout: String,
-    /// The hashes it had while its access was narrower ([`Call::narrower`]).
+    /// Its hashes in earlier builds whose mods the game loads as this one's ([`Call::narrower`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub narrower: Vec<String>,
+    pub older: Vec<String>,
     pub export: bool,
 }
 
@@ -423,7 +423,7 @@ pub fn apply(
                 ),
                 Some(n)
                     if n.export != call.export
-                        || n.layout != call.layout && !n.narrower.contains(&call.layout) =>
+                        || n.layout != call.layout && !n.older.contains(&call.layout) =>
                 {
                     format!(
                         "call `{}`: its compiled layout changed (`{}` → `{}`){}: {USE_REFUSED}",

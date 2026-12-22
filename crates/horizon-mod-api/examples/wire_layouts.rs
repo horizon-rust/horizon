@@ -3,8 +3,8 @@
 //! export, with how many calls it wrote, so a truncated copy is told
 //! apart. `tools/ci/surface_report.py` compares a pull request's with
 //! its base's (`mod_surface::boundary::Compiled`). The hashes leave out the hand-written codecs a call
-//! reaches (`mod_api::call_layouts_before_codecs`): the boundary document names those call by call. `narrower` lists the hashes a call had
-//! while its access was narrower, whose mods the game loads too.
+//! reaches (`mod_api::call_layouts_before_codecs`): the boundary document names those call by call. `older` lists the hashes a call had
+//! in earlier builds whose mods the game loads too: while its access was narrower.
 fn main() {
     let mut calls = mod_api::call_layouts_before_codecs();
     calls.sort();
@@ -23,7 +23,7 @@ fn main() {
             .collect();
         let was = match was.is_empty() {
             true => String::new(),
-            false => format!(" \"narrower\": [{}],", was.join(", ")),
+            false => format!(" \"older\": [{}],", was.join(", ")),
         };
         out.push_str(&format!(
             "{comma}\n    {{ \"key\": {key:?}, \"layout\": \"{hash:016x}\",{was} \"export\": {export} }}"

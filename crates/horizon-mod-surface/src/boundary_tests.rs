@@ -135,7 +135,7 @@ fn built(core: &str, calls: &[(&str, &str)]) -> Compiled {
             .map(|(key, layout)| CompiledCall {
                 key: (*key).into(),
                 layout: (*layout).into(),
-                narrower: vec![],
+                older: vec![],
                 export: true,
             })
             .collect(),
@@ -187,7 +187,7 @@ fn a_call_more_phases_may_make_breaks_nothing_and_fewer_does() {
         now.narrower = narrower.clone();
         let mut hashes = built("k0", &[("Hooks::tick", signature)]);
         hashes.calls[0].export = false;
-        hashes.calls[0].narrower = narrower;
+        hashes.calls[0].older = narrower;
         (boundary("c0", vec![now]), hashes)
     };
     let (narrow, wide) = (with("aa", &[]), with("bb", &["aa"]));

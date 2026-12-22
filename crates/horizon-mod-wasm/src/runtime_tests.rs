@@ -647,6 +647,7 @@ fn a_missing_panicking_function_stops_the_mod_that_calls_it() {
             .call(&mut group.store, ())
             .unwrap_err();
         assert!(format!("{error:#}").contains(UNWRAP), "{error:#}");
+        assert!(link("_RNvNtCslMj7PST8iHo_5alloc7raw_vec12handle_error", "").is_ok());
         for (symbol, result) in [
             (UNWRAP, "(result i32)"),
             ("_RNvNtCs1SJTbsAhpUU_4core6option4take", ""),

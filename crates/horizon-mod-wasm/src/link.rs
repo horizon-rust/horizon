@@ -26,26 +26,27 @@ const STACK: u64 = 256 * 1024;
 const MAX_STATIC: u64 = 1 << 30;
 const MAX_TABLE: u64 = 1 << 20;
 
-/// Whether `symbol` is one of core's functions that only panics (`Option::unwrap`'s and
-/// `Result::expect`'s failure, `core::panicking`). Which of them the std member exports depends on
-/// the std build it was linked from, so a mod built against another may import one it lacks.
+/// Whether `symbol` is one of core's or alloc's functions that only panic (`Option::unwrap`'s
+/// failure, a `Vec`'s too large capacity). Which of them the std member exports depends on the std
+/// build it was linked from, so a mod built against another may import one it lacks.
 fn panics(symbol: &str) -> bool {
-    let Some(path) = symbol
-        .strip_prefix("_RN")
-        .and_then(|rest| rest.split_once("_4core"))
-        .map(|(_, path)| path)
-    else {
-        return false;
-    };
-    ["9panicking", "6option", "6result"]
-        .iter()
-        .filter_map(|module| path.strip_prefix(module))
-        .any(|name| {
-            let name = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
-            ["panic", "unwrap_failed", "expect_failed", "assert_failed"]
-                .iter()
-                .any(|known| name.starts_with(known))
+    const PANICS: [&str; 8] = [
+        "4core9panicking",
+        "4core6option13unwrap_failed",
+        "4core6option13expect_failed",
+        "4core6result13unwrap_failed",
+        "4core5slice5index",
+        "5alloc7raw_vec12handle_error",
+        "5alloc7raw_vec17capacity_overflow",
+        "5alloc5alloc18handle_alloc_error",
+    ];
+    // `_RNvNt…Cs<hash>_4core6option13unwrap_failed`: a plain path, so no closure or generic.
+    symbol.strip_prefix("_RN").is_some_and(|path| {
+        PANICS.iter().any(|known| {
+            path.split_once(known)
+                .is_some_and(|(crate_, _)| crate_.ends_with('_'))
         })
+    })
 }
 
 /// Stands in for a panicking function the group has not: calling it stops the mod, as the panic
