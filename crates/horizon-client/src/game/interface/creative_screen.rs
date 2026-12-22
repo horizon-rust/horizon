@@ -55,50 +55,51 @@ impl Game<'_> {
         self.creative_screen.set_enchantments(enchantments);
 
         let paintings = self.painting_variants();
-        if !paintings.all.is_empty() {
-            let is_placeable = |id: &str| paintings.placeable.iter().any(|p| p.as_ref() == id);
-            if !self.creative_screen.matches_painting_holders(
-                paintings.all.iter().map(|v| {
-                    (
-                        v.id.as_ref(),
-                        v.width,
-                        v.height,
-                        is_placeable(v.id.as_ref()),
-                        v.title.as_ref(),
-                        v.author.as_ref(),
-                    )
-                }),
-            ) {
-                let holders = paintings
-                    .all
-                    .iter()
-                    .map(|v| horizon_client::creative::PaintingHolder {
-                        id: Arc::clone(&v.id),
-                        width: v.width,
-                        height: v.height,
-                        placeable: is_placeable(v.id.as_ref()),
-                        title: v.title.clone(),
-                        author: v.author.clone(),
-                    })
-                    .collect();
-                self.creative_screen.set_painting_holders(Some(holders));
-            }
+        let is_placeable = |id: &str| paintings.placeable.iter().any(|p| p.as_ref() == id);
+        if !self.creative_screen.matches_painting_holders(
+            paintings.all.iter().map(|v| {
+                (
+                    v.id.as_ref(),
+                    v.width,
+                    v.height,
+                    is_placeable(v.id.as_ref()),
+                    v.title.as_ref(),
+                    v.author.as_ref(),
+                )
+            }),
+        ) {
+            let holders = paintings
+                .all
+                .iter()
+                .map(|v| horizon_client::creative::PaintingHolder {
+                    id: Arc::clone(&v.id),
+                    width: v.width,
+                    height: v.height,
+                    placeable: is_placeable(v.id.as_ref()),
+                    title: v.title.clone(),
+                    author: v.author.clone(),
+                })
+                .collect();
+            self.creative_screen.set_painting_holders(Some(holders));
         }
 
+        // A missing `#goat_horns` tag holds no horns.
         let items = self.items();
-        if let Some(horns) = items.instrument_tag_order.get("minecraft:goat_horns")
-            && !self.creative_screen.matches_instrument_holders(
-                horns.iter().map(|id| {
-                    (
-                        id.as_str(),
-                        items
-                            .instruments
-                            .get(id)
-                            .and_then(|i| i.description.as_ref()),
-                    )
-                }),
-            )
-        {
+        let horns = items
+            .instrument_tag_order
+            .get("minecraft:goat_horns")
+            .map_or(&[][..], Vec::as_slice);
+        if !self.creative_screen.matches_instrument_holders(
+            horns.iter().map(|id| {
+                (
+                    id.as_str(),
+                    items
+                        .instruments
+                        .get(id)
+                        .and_then(|i| i.description.as_ref()),
+                )
+            }),
+        ) {
             let holders = horns
                 .iter()
                 .map(|id| horizon_client::creative::InstrumentHolder {

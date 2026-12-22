@@ -275,6 +275,12 @@ pub struct Creative {
     instrument_holders: Option<Vec<InstrumentHolder>>,
 }
 
+/// `Enchantment.EnchantmentDefinition`'s codec keeps `max_level` within 1..=255,
+/// but a server's synced registry reaches the client unchecked.
+const MAX_SEARCH_BOOK_LEVEL: u32 = 255;
+/// The most enchanted books the Search tab builds, whatever the registry holds.
+const MAX_SEARCH_BOOK_STACKS: usize = 1 << 16;
+
 /// A live `minecraft:painting_variant` holder for creative tab generation.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PaintingHolder {
@@ -428,18 +434,14 @@ fn component_plain(value: &Value, translate: &dyn Fn(&str) -> Option<String>) ->
                             .map(str::to_owned)
                     })
                     .unwrap_or_else(|| key.to_owned());
-                if let Some(args) = obj.get("with").and_then(Value::as_array) {
-                    let mut rendered = template;
-                    for arg in args {
-                        let part = component_plain(arg, translate);
-                        if let Some(at) = rendered.find("%s") {
-                            rendered.replace_range(at..at + 2, &part);
-                        }
-                    }
-                    rendered
-                } else {
-                    template
-                }
+                let args: Vec<crate::text::Text> = obj
+                    .get("with")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .map(|arg| crate::text::Text::literal(component_plain(arg, translate)))
+                    .collect();
+                crate::text::format_translation(&template, &args).plain()
             } else {
                 String::new()
             };
@@ -974,8 +976,10 @@ impl Creative {
                 .list
                 .iter()
                 .flat_map(|e| {
-                    (e.min_level..=e.max_level).map(|level| enchanted_book_stack(&e.id, level))
+                    (e.min_level..=e.max_level.min(MAX_SEARCH_BOOK_LEVEL))
+                        .map(|level| enchanted_book_stack(&e.id, level))
                 })
+                .take(MAX_SEARCH_BOOK_STACKS)
                 .collect::<Vec<_>>()
         });
         let mut tabs: Vec<_> = self
@@ -1407,10 +1411,9 @@ impl Creative {
         }
         if let Some(holders) = &self.painting_holders
             && let Some(variant) = preset_painting_variant(stack)
+            && let Some(holder) = holders.iter().find(|h| h.id.as_ref() == variant)
         {
-            return holders
-                .iter()
-                .any(|h| !h.placeable && h.id.as_ref() == variant);
+            return !holder.placeable;
         }
         self.exported_search
             .iter()
@@ -3531,6 +3534,14 @@ mod tests {
             .map(|i| horizon_items::items::instrument_id(&c.search_items()[i]))
             .collect();
         assert_eq!(hits, vec![Some("test:war_horn".into())]);
+    }
+
+    #[test]
+    fn numbered_translation_arguments_are_rendered() {
+        let title = serde_json::json!({
+            "translate": "pack.title", "fallback": "%2$s %1$s 100%%", "with": ["Moon", "Full"]
+        });
+        assert_eq!(component_plain(&title, &|_| None), "Full Moon 100%");
     }
 
     #[test]
