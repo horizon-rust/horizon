@@ -13,7 +13,8 @@ phases of the downtime:
   rejoin  status answered → every bot is back in play, holding the chunks round it
 
 Process spawn and exit are watched on the processes themselves (pidfd). Each `--bin` is a folder holding
-horizon-server, horizon-client and horizon-bots; several are measured in turn (base, branch, base, branch...).
+horizon-server, horizon-client and horizon-bots (and, if it has one, a server.properties whose lines are added
+to the server's); several are measured in turn (base, branch, base, branch...).
 Both game processes write `HORIZON_STARTUP_TRACE`, and the named steps in each phase are printed. Linux only.
 The server needs a large stack: the tool raises its own limit with `sudo -n prlimit`.
 
@@ -232,7 +233,9 @@ def prepare(args, binary, folder, port):
     props = {"level-seed": args.seed, "view-distance": args.view, "simulation-distance": args.view,
              "online-mode": "false", "white-list": "false", "gamemode": "creative", "force-gamemode": "true", "spawn-protection": "0",
              "max-players": "200", "difficulty": "easy", "server-port": port, "server-ip": "127.0.0.1"}
-    (folder / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
+    extra = binary / "server.properties"  # a build's own settings, such as a mod's permission handler
+    (folder / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items())
+                                              + (extra.read_text() if extra.exists() else ""))
     (folder / "eula.txt").write_text("eula=true\n")
     subprocess.run([binary / "horizon-server", "--dir", folder, "import", folder / "server.properties"], check=True,
                    capture_output=True)
