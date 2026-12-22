@@ -164,18 +164,30 @@ impl Game<'_> {
         self.clear_mod_book_placement_screen();
         self.mod_screen = None;
         let block = target.and_then(|pos| self.screen_block_for_menu(pos, menu));
-        let screen = mod_api::RecipeBookLayout::registered_screen(menu).or_else(|| match &block {
-            Some(block) => {
-                let mut screen = None;
-                self.native_screen(block, &mut screen);
-                screen
-            }
-            None => self.blockless_menu_screen(menu),
+        let (screen, answered_extras) = mod_api::wire::published::answered_screen(|| {
+            mod_api::RecipeBookLayout::registered_screen(menu).or_else(|| match &block {
+                Some(block) => {
+                    let mut screen = None;
+                    self.native_screen(block, &mut screen);
+                    screen
+                }
+                None => self.blockless_menu_screen(menu),
+            })
         });
         if let Some(screen) = screen {
             let player_equipment =
                 horizon_client::containers::mod_menu_type(menu).is_some_and(|t| t.player_equipment);
-            let extras = mod_api::__private::parts_installation::menu_screen_extras(menu);
+            let extras = answered_extras.unwrap_or_else(|| {
+                mod_api::__private::parts_installation::menu_screen_extras(menu)
+            });
+            // A registration is checked when it is made; an answer comes as the mod sent it.
+            let equipment = [extras.armor, extras.offhand];
+            if player_equipment && !equipment.as_flattened().iter().all(|at| at.is_finite()) {
+                log::warn!(
+                    "Horizon: screen for {menu} must have finite armor and offhand coordinates"
+                );
+                return Ok(());
+            }
             let sprites = &self.gui.atlas.sprites;
             let slot_icons =
                 resolve_screen_slot_icons_in(sprites, menu, &screen, &extras).ok_or(())?;
@@ -190,7 +202,7 @@ impl Game<'_> {
                 block_origin: block.as_ref().and(target),
                 block,
                 screen,
-                equipment: player_equipment.then_some([extras.armor, extras.offhand]),
+                equipment: player_equipment.then_some(equipment),
                 slot_icons,
                 data: Vec::new(),
                 extra,
