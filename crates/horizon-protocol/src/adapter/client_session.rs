@@ -1786,7 +1786,10 @@ fn down(
         return Ok(sent);
     }
     match id {
-        cb::UPDATE_TAGS
+        // 26.3 reads 26.4's advancement layout, but the icon still carries 26.4's item and data
+        // component ids (26.4 inserted a component at 45: banner_patterns is 75, not 26.3's 74).
+        cb::UPDATE_ADVANCEMENTS
+        | cb::UPDATE_TAGS
         | cb::ADD_ENTITY
         | cb::BLOCK_ENTITY_DATA
         | cb::BLOCK_UPDATE
@@ -3022,6 +3025,67 @@ mod tests {
         r.nbt().unwrap();
         let icon = [(); 2].map(|_| r.varint().unwrap());
         assert_eq!(icon, [1, 443]);
+    }
+
+    /// A 26.3 client reads 26.4's advancement layout, but the icon's item and data component
+    /// ids are 26.4's: 26.4 inserted a component before rarity (banner_patterns is 75, not 74).
+    #[test]
+    fn a_26_3_advancements_icon_takes_its_item_and_component_ids() {
+        use crate::item::Component;
+        let s = ClientSession::new(ServerVersion::V26_3);
+        s.writing.store(to_u8(State::Play), Ordering::Release);
+        let client_ids = ServerVersion::V26_3.ids().unwrap();
+        let pinned_item = 1442; // minecraft:white_banner in 26.4
+        let pinned_component = crate::item::component::BANNER_PATTERNS;
+        let pinned_icon = crate::item::Stack {
+            item: pinned_item,
+            count: 1,
+            added: vec![(pinned_component, Component::BannerPatterns(Vec::new()))],
+            removed: Vec::new(),
+            wire: Default::default(),
+        };
+        let client_item = client_ids.item.down(pinned_item).unwrap();
+        let client_component = client_ids
+            .data_component_type
+            .down(pinned_component)
+            .unwrap();
+        assert_ne!(client_item, pinned_item);
+        assert_ne!(client_component, pinned_component);
+
+        let mut w = Writer::new();
+        w.bool(true);
+        w.varint(1);
+        w.string("minecraft:a");
+        w.bool(false);
+        w.bool(true);
+        w.nbt(&horizon_core::nbt::Tag::String("T".into()));
+        w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+        crate::item::Template::write(&pinned_icon, &mut w);
+        w.varint(0);
+        w.i32(0);
+        w.varint(0);
+        w.bool(false);
+        w.f32(1.0);
+        w.f32(2.0);
+        w.varint(0);
+        w.varint(0);
+        w.bool(true);
+
+        let out = s
+            .clientbound(&body(
+                packet_ids::play::clientbound::UPDATE_ADVANCEMENTS,
+                &w.data,
+            ))
+            .unwrap()
+            .unwrap();
+        let mut r = Reader::new(&out);
+        r.varint().unwrap();
+        // The output is in 26.3's numbering: read it back as 26.4 to compare with the input.
+        let _up = ids::renumbering(client_ids, Way::Up);
+        let packet = play::UpdateAdvancements::read(&mut r).unwrap();
+        let icon = &packet.added[0].display.as_ref().unwrap().icon;
+        assert_eq!(icon.item, pinned_item);
+        assert!(icon.component(pinned_component).is_some());
     }
 
     #[test]
