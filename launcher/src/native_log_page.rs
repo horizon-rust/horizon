@@ -416,14 +416,13 @@ impl Launcher {
         };
         let initial = self.native_log.loaded.is_none();
         let reset = self.native_log.reset.clone();
-        let workspace = backend::build_dir();
-        let path = native_mods::log_path();
         let task = cx.background_executor().spawn(async move {
             if let Some(e) = reset {
                 // This attempt never got a fresh log: its own error replaces the file.
                 return Err(Missing::Failed(e));
             }
-            Log::read_in(&workspace, &path, known)
+            // Both resolve the data folder on disk, so they stay off the UI thread.
+            Log::read_in(&backend::build_dir(), &native_mods::log_path(), known)
         });
         cx.spawn(async move |this, cx| {
             let done = task.await;
