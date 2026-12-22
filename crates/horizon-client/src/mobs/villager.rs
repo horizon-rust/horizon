@@ -394,6 +394,9 @@ pub struct Ext {
     /// `[entities] villager_lobotomize`: whether the last check found the villager stuck
     /// (`villager_lobotomy`). Not saved; `None` until the first check.
     pub lobotomized: Option<bool>,
+    /// `[entities] villager_lobotomize`: cached next recheck/restock timestamps
+    /// (`villager_lobotomy`). Not saved; `None` until the first check.
+    pub lobotomy: Option<lobotomy::State>,
 }
 pub mod lobotomy;
 pub fn ext(m: &Mob) -> Option<&Ext> {
@@ -1586,11 +1589,13 @@ mod tests {
                 states: vec![
                     flat_state("minecraft:air", false),
                     flat_state("minecraft:grass_block", true),
-                ],
+                ]
+                .into(),
                 air: BlockStateId(0),
                 woods: Default::default(),
                 sign_texts: Default::default(),
                 experience: Default::default(),
+                contacts: Default::default(),
             };
             let data = crate::mobs::data::MobData::fallback(&facts);
             Self { facts, data }
@@ -1914,6 +1919,7 @@ mod tests {
             armor_toughness: 0.0,
             knockback_resistance: 0.0,
             jump_strength: 0.42,
+            spawn_reinforcements: 0.0,
             attributes: Arc::default(),
             item_stack_limits: Default::default(),
             attribute_bounds: Default::default(),

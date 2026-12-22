@@ -69,11 +69,13 @@ fn hidden_player_is_untargetable_by_mobs_and_hostile_triggers() {
             outline: Arc::from([]),
             outline_edges: Arc::from([]),
             map_color: 0,
-        }],
+        }]
+        .into(),
         air: BlockStateId(0),
         woods: Default::default(),
         sign_texts: Default::default(),
         experience: Default::default(),
+        contacts: Default::default(),
     };
     let empty = VoxelShape::empty();
     let (min, max) = empty.discrete_bounds();

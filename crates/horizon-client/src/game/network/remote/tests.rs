@@ -1038,6 +1038,278 @@ fn mods_replace_and_cancel_received_chat() {
     });
 }
 
+/// The split chat contracts: `client_chat_receive_game` edits and cancels
+/// non-overlay lines and `client_chat_receive_overlay` edits and cancels
+/// action-bar lines, each without the combined hook.
+#[test]
+#[ignore = "daily"]
+fn split_chat_contracts_edit_and_cancel_by_surface() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_core::nbt::Tag;
+    use horizon_protocol::{
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+
+    struct Split;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Split {
+        fn client_chat_receive_game(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatReceiveGameEvent<'_>,
+        ) -> mod_api::Flow {
+            use mod_api::text::TextContent;
+            let TextContent::Literal(text) = &event.message.content else {
+                return mod_api::Flow::Continue;
+            };
+            if text.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.system {
+                *event.message = mod_api::Text::literal(format!("[game] {text}"));
+            }
+            mod_api::Flow::Continue
+        }
+        fn client_chat_receive_overlay(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatReceiveOverlayEvent<'_>,
+        ) -> mod_api::Flow {
+            use mod_api::text::TextContent;
+            let TextContent::Literal(text) = &event.message.content else {
+                return mod_api::Flow::Continue;
+            };
+            if text.contains("hide") {
+                return mod_api::Flow::Cancel;
+            }
+            *event.message = mod_api::Text::literal(format!("[overlay] {text}"));
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
+        "test-chat-split",
+        Box::new(Split),
+    )]));
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ChatSplitTest").unwrap();
+        let lines = |game: &super::super::Game| -> Vec<String> {
+            game.remote
+                .as_ref()
+                .unwrap()
+                .chat
+                .iter()
+                .map(|(line, _)| line.clone())
+                .collect()
+        };
+        let system = |content: &str, overlay: bool| {
+            C::SystemChat(play::SystemChat {
+                content: Tag::String(content.into()),
+                overlay,
+            })
+        };
+        game.handle_packet(system("hello", false)).unwrap();
+        game.handle_packet(system("drop me", false)).unwrap();
+        assert_eq!(lines(game), ["[game] hello"]);
+
+        game.handle_packet(system("status", true)).unwrap();
+        assert_eq!(
+            game.titles
+                .overlay
+                .as_ref()
+                .map(horizon_client::text::Text::plain)
+                .as_deref(),
+            Some("[overlay] status")
+        );
+        game.titles.overlay = None;
+        game.handle_packet(system("hide this", true)).unwrap();
+        assert!(game.titles.overlay.is_none(), "cancelled overlay never shows");
+        assert_eq!(lines(game), ["[game] hello"], "overlay stays out of chat");
+    });
+}
+
+/// The split send contract dispatches after the combined hook: the
+/// combined edit reaches it, `original_message` stays as typed, its own
+/// edit and cancel apply, and a combined cancel means it is not asked.
+#[test]
+#[ignore = "daily"]
+fn split_chat_send_dispatches_after_combined() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_protocol::connection::Pipe;
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    struct Send;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Send {
+        fn client_chat(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatEvent<'_>,
+        ) -> mod_api::Flow {
+            if event.message.contains("block") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} combined", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+        fn client_chat_send(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatSendEvent<'_>,
+        ) -> mod_api::Flow {
+            SEEN.lock()
+                .unwrap()
+                .push((event.original_message.to_string(), event.message.clone()));
+            if event.message.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} split", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
+        "test-chat-send-split",
+        Box::new(Send),
+    )]));
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ChatSendSplitTest").unwrap();
+        game.send_chat_from_screen("hello");
+        game.send_chat_from_screen("edit me");
+        game.send_chat_from_screen("drop this");
+        game.send_chat_from_screen("block this");
+        assert_eq!(
+            *SEEN.lock().unwrap(),
+            [
+                ("hello".into(), "hello".into()),
+                ("edit me".into(), "edit me combined".into()),
+                ("drop this".into(), "drop this".into()),
+            ],
+            "combined cancel is not asked, original stays as typed"
+        );
+    });
+}
+
+/// With only the split send hook listened to, unchanged and edited
+/// messages reach the server and a cancel sends nothing, so the combined
+/// listener above cannot mask a missing split gate.
+#[test]
+#[ignore = "daily"]
+fn split_chat_send_only_listener_reaches_server() {
+    use super::super::{
+        execution_role::ExecutionRole, native_client_session::tests::logged_client,
+        native_entity_refs::tests::with_game,
+    };
+    use horizon_protocol::packets::{Empty, configuration as cfg, login, play::Serverbound as S};
+    use std::sync::Mutex;
+
+    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    struct SendOnly;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for SendOnly {
+        fn client_chat_send(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatSendEvent<'_>,
+        ) -> mod_api::Flow {
+            SEEN.lock()
+                .unwrap()
+                .push((event.original_message.to_string(), event.message.clone()));
+            if event.message.contains("drop") {
+                return mod_api::Flow::Cancel;
+            }
+            if event.message.contains("edit") {
+                *event.message = format!("{} split", event.message);
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::testing::with_mods(
+        vec![mod_api::ModEntry::new(
+            "test-chat-send-split-only",
+            Box::new(SendOnly),
+        )]
+        .into(),
+        || {
+            with_game(|game| {
+                game.options.execution_role = ExecutionRole::Client;
+                let mut server =
+                    horizon_protocol::connection::Connection::local(logged_client(game));
+                server
+                    .reader
+                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
+                    .unwrap();
+                server.recv().unwrap(); // Intention.
+                server.recv().unwrap(); // Hello.
+                server
+                    .send(
+                        &login::Clientbound::LoginFinished(login::LoginFinished {
+                            profile: login::GameProfile {
+                                uuid: 42,
+                                name: "ChatSendSplitOnlyTest".into(),
+                                properties: vec![],
+                            },
+                            session: 1,
+                            options: 0,
+                        })
+                        .encode(),
+                    )
+                    .unwrap();
+                let (id, payload) = server.recv().unwrap();
+                assert!(matches!(
+                    login::Serverbound::decode(id, &payload).unwrap(),
+                    login::Serverbound::LoginAcknowledged(_)
+                ));
+                server.recv().unwrap(); // Brand.
+                server.recv().unwrap(); // Client information.
+                server
+                    .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
+                    .unwrap();
+                let (id, payload) = server.recv().unwrap();
+                assert!(matches!(
+                    cfg::Serverbound::decode(id, &payload).unwrap(),
+                    cfg::Serverbound::FinishConfiguration(_)
+                ));
+
+                game.send_chat_from_screen("hello");
+                game.send_chat_from_screen("edit me");
+                game.send_chat_from_screen("drop this");
+                // A FIFO punch fences the chat packets ahead of it.
+                game.send(S::Punch(Empty));
+                let mut sent = Vec::new();
+                loop {
+                    let (id, payload) = server.recv().unwrap();
+                    match S::decode(id, &payload).unwrap() {
+                        S::Chat(chat) => sent.push(chat.message),
+                        S::Punch(_) => break,
+                        _ => {}
+                    }
+                }
+                assert_eq!(sent, ["hello", "edit me split"]);
+                assert_eq!(
+                    *SEEN.lock().unwrap(),
+                    [
+                        ("hello".into(), "hello".into()),
+                        ("edit me".into(), "edit me".into()),
+                        ("drop this".into(), "drop this".into()),
+                    ],
+                    "original stays as typed, cancel sends nothing"
+                );
+            });
+        },
+    );
+}
+
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
 /// line's `<Name>` is matched against the player list's discovered names, and a hidden
 /// player's line is dropped even after their player-list entry is gone.
@@ -1240,7 +1512,10 @@ fn a_mods_tagged_chat_line_replaces_and_removes_on_the_windows_own_chat() {
             assert_eq!(NetworkClientHost::chat_remove_tagged(game, "status"), 0);
         }
 
-        assert_eq!(game.ui.chat.recent_lines(10), ["b 1", "untagged", "outside"]);
+        assert_eq!(
+            game.ui.chat.recent_lines(10),
+            ["b 1", "untagged", "outside"]
+        );
     });
 }
 
@@ -1789,6 +2064,7 @@ pub(crate) fn connect_menu_test(
                     properties: vec![],
                 },
                 session: 1,
+                options: 0,
             })
             .encode(),
         )
@@ -1862,10 +2138,8 @@ fn dimension_transition_screen_is_selected_at_entry_drawn_and_dropped() {
                 let mut spawn = horizon_protocol::packets::play::SpawnInfo {
                     dimension_type: 0,
                     dimension: "transition_test:a".into(),
-                    seed: 0,
                     game_type: 0,
                     previous_game_type: None,
-                    debug: false,
                     flat: true,
                     last_death: None,
                     portal_cooldown: 0,
@@ -1907,10 +2181,8 @@ pub(crate) fn spawn_menu_test(
     let spawn = SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: 0,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: true,
         last_death: None,
         portal_cooldown: 0,
@@ -2827,11 +3099,11 @@ fn client_handles_reach_a_custom_level() {
         assert_eq!(game.dimension_facts_for(stale_key).coordinate_scale, 1.0);
         let mut registries = (*game.remote.as_ref().unwrap().registries).clone();
         let json = serde_json::json!({"min_y": 0, "height": 256,
-            "coordinate_scale": 4.0, "ambient_light": 0.3,
-            "attributes": {"minecraft:gameplay/fast_lava": true},
-            "horizon": {"sky": {
-                "hide_sun": true, "hide_moon": true, "hide_sunrise": true
-            }}});
+        "coordinate_scale": 4.0, "ambient_light": 0.3,
+        "attributes": {"minecraft:gameplay/fast_lava": true},
+        "horizon": {"sky": {
+            "hide_sun": true, "hide_moon": true, "hide_sunrise": true
+        }}});
         registries.registries.insert(
             "minecraft:dimension_type".into(),
             vec![(
@@ -2843,10 +3115,8 @@ fn client_handles_reach_a_custom_level() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "test:pocket".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3003,10 +3273,8 @@ fn client_handle_reads_answer_from_the_clients_copy() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: Some(play::GlobalPos {
                 dimension: "minecraft:the_nether".into(),
@@ -3242,10 +3510,8 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
         let mut spawn = play::SpawnInfo {
             dimension_type: 1,
             dimension: "minecraft:the_end".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3458,10 +3724,8 @@ fn client_camera_entity_returns_to_player_after_removal() {
         let mut spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 3,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -3603,10 +3867,8 @@ fn add_entity_refuses_a_player_with_no_player_info_entry() {
             &SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 0,
                 game_type: 3,
                 previous_game_type: None,
-                debug: false,
                 flat: true,
                 last_death: None,
                 portal_cooldown: 0,
@@ -3789,10 +4051,8 @@ fn add_entity_spawns_a_known_but_unlisted_player() {
             &SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 0,
                 game_type: 3,
                 previous_game_type: None,
-                debug: false,
                 flat: true,
                 last_death: None,
                 portal_cooldown: 0,
@@ -3872,10 +4132,8 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4023,10 +4281,8 @@ fn client_epochs_follow_level_replacement_and_logout() {
         let mut spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4126,10 +4382,8 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
         let spawn = SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 1,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
@@ -4446,6 +4700,7 @@ fn tracking_emitters_follow_the_packet_target() {
         path: play::PositionPath::Linear(moved),
         yaw: 0.0,
         pitch: 0.0,
+        head_yaw: 0.0,
         on_ground: true,
     }))
     .unwrap();
@@ -4958,6 +5213,7 @@ fn plugin_player_stack_follows_network_moves_and_local_carriers() {
         path: play::PositionPath::Linear([12.0, 67.0, -4.0]),
         yaw: 45.0,
         pitch: 0.0,
+        head_yaw: 45.0,
         on_ground: true,
     }))
     .unwrap();
@@ -5213,10 +5469,8 @@ fn a_standalone_replay_resolves_the_recorded_world_clock() {
     let spawn = play::SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: 1,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: false,
         last_death: None,
         portal_cooldown: 0,
@@ -5689,10 +5943,8 @@ fn look_at_turns_to_a_boats_live_anchor_and_snaps_the_old_look() {
             spawn: play::SpawnInfo {
                 dimension_type: 0,
                 dimension: "minecraft:overworld".into(),
-                seed: 1,
                 game_type: 0,
                 previous_game_type: None,
-                debug: false,
                 flat: false,
                 last_death: None,
                 portal_cooldown: 0,
@@ -6654,6 +6906,62 @@ fn flint_and_steel_use_on_ends_the_click() {
     assert!(done, "flint and steel useOn must end the click");
 }
 
+/// `LivingEntity.handleDamageEvent`: the hurt player's own client plays its
+/// hurt sound at `(nextFloat() - nextFloat()) * 0.2F + 1.0F` from the player's
+/// own random, not at `getVoicePitch`, which is a constant 1.0 for a player.
+#[test]
+#[ignore = "daily"]
+fn a_damage_event_plays_the_hurt_sound_at_the_player_randoms_pitch() {
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+    mod_platform::testing::with_mods(Vec::new().into(), || {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "hurt-pitch").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::new(3.0, 64.0, 4.0),
+                )
+                .unwrap(),
+            );
+            // A damage type the client's registries do not know: `hurt`'s own sound.
+            let source = 0;
+            // `new Random(42)`'s first four nextFloat()s are 0.7275637, 0.054665208,
+            // 0.6832234 and 0.0479393; handleDamageEvent's
+            // `(random.nextFloat() - random.nextFloat()) * 0.2F + 1.0F` makes these two,
+            // worked out in Java's float arithmetic.
+            game.player.as_mut().unwrap().random = horizon_core::random::EntityRandom::own(
+                horizon_core::random::LegacyRandom::new(42),
+            );
+            let expected = [1.134_579_7_f32, 1.127_056_8_f32];
+            game.audio.capture = Some(Vec::new());
+            for _ in 0..2 {
+                game.handle_packet(C::DamageEvent(play::DamageEvent {
+                    id: 7,
+                    source_type: source,
+                    cause: None,
+                    direct: None,
+                    position: None,
+                }))
+                .unwrap();
+            }
+            let heard: Vec<f32> = game
+                .audio
+                .capture
+                .as_ref()
+                .unwrap()
+                .iter()
+                .filter(|s| s.event == "minecraft:entity.player.hurt")
+                .map(|s| s.pitch)
+                .collect();
+            assert_eq!(heard, expected);
+        });
+    });
+}
+
 /// #19952: an unfocused window doesn't pause a world whose level loading
 /// screen is still up over `Screen::Playing` (vanilla's screen is the
 /// `LevelLoadingScreen` then); once the screen closes, it pauses as before.
@@ -6861,19 +7169,16 @@ fn dropped_item_no_gravity_metadata_reaches_the_client() {
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (client, _server) = horizon_protocol::connection::Pipe::pair();
-        game.connect_local(client, "item-no-gravity-client").unwrap();
-        game.remote
-            .as_mut()
-            .unwrap()
-            .pending_items
-            .insert(
-                67,
-                super::entity_updates::PendingItem {
-                    position: [0.5, 10.0, 0.5],
-                    velocity: Vec3::ZERO,
-                    no_gravity: false,
-                },
-            );
+        game.connect_local(client, "item-no-gravity-client")
+            .unwrap();
+        game.remote.as_mut().unwrap().pending_items.insert(
+            67,
+            super::entity_updates::PendingItem {
+                position: [0.5, 10.0, 0.5],
+                velocity: Vec3::ZERO,
+                no_gravity: false,
+            },
+        );
         let stone = Stack::new(game.item_id("minecraft:stone"), 1);
         let data = |game: &mut Game<'_>, values: Vec<(u8, i32, Value)>| {
             game.handle_packet(C::SetEntityData(play::SetEntityData { id: 67, values }))
@@ -6893,10 +7198,7 @@ fn dropped_item_no_gravity_metadata_reaches_the_client() {
         assert_eq!(&*item(game).stack.item, "minecraft:stone");
 
         // A flag-only packet clears it; the stack is untouched.
-        data(
-            game,
-            vec![(5, serializer::BOOLEAN, Value::Bool(false))],
-        );
+        data(game, vec![(5, serializer::BOOLEAN, Value::Bool(false))]);
         assert!(!item(game).no_gravity, "the clear reaches the client");
 
         // And a later flag-only packet sets it again.
@@ -6985,10 +7287,8 @@ fn npc_skin_survives_same_frame_player_info_remove_and_respawn_clears_weather() 
             spawn: play::SpawnInfo {
                 dimension_type: 1,
                 dimension: "minecraft:the_nether".into(),
-                seed: 123,
                 game_type: 0,
                 previous_game_type: None,
-                debug: false,
                 flat: false,
                 last_death: None,
                 portal_cooldown: 0,
@@ -7561,17 +7861,18 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         let spawn = play::SpawnInfo {
             dimension_type: 0,
             dimension: "minecraft:overworld".into(),
-            seed: 0,
             game_type: 0,
             previous_game_type: None,
-            debug: false,
             flat: true,
             last_death: None,
             portal_cooldown: 0,
             sea_level: 63,
         };
-        game.handle_packet(C::Respawn(play::Respawn { spawn: spawn.clone(), keep: 0 }))
-            .unwrap();
+        game.handle_packet(C::Respawn(play::Respawn {
+            spawn: spawn.clone(),
+            keep: 0,
+        }))
+        .unwrap();
         // Respawn replaces the LocalPlayer (and its listener epoch): read the
         // counters through fresh handles, placing the player if it was dropped.
         if game.player.is_none() {
@@ -7581,8 +7882,12 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         assert_eq!(game.entity(10).unwrap().tick_count(game), Some(0));
         assert_eq!(game.entity(30).unwrap().tick_count(game), Some(2));
         if let Some(path) = std::env::var_os("HORIZON_CLIENT_COUNT_TRACE") {
-            let respawned = [game.entity(10).unwrap(), game.entity(30).unwrap(), game.entity(31).unwrap()]
-                .map(|entity| entity.tick_count(game).unwrap());
+            let respawned = [
+                game.entity(10).unwrap(),
+                game.entity(30).unwrap(),
+                game.entity(31).unwrap(),
+            ]
+            .map(|entity| entity.tick_count(game).unwrap());
             std::fs::write(
                 path,
                 serde_json::to_vec(&[running, frozen, respawned]).unwrap(),
