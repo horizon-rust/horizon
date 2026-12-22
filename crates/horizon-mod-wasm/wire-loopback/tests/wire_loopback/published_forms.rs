@@ -30,8 +30,17 @@ impl Hooks for OlderMod {
                 extract_faces: [false; 6],
                 facing,
             };
-            assert!(send(r, "block_container", key, container).is_empty());
-            assert!(send(r, "block_energy", key, energy).is_empty());
+            assert!(send(r, "block_container", key, container.clone()).is_empty());
+            assert!(send(r, "block_energy", key, energy.clone()).is_empty());
+            // Its first declaration of a block counts, with the facing or the lack of one in it.
+            let facing = Some("axis".to_owned());
+            let later = published::ModContainer {
+                facing: facing.clone(),
+                ..container
+            };
+            assert!(send(r, "block_container", key, later).is_empty());
+            let later = published::ModEnergyBuffer { facing, ..energy };
+            assert!(send(r, "block_energy", key, later).is_empty());
         }
         let book = r.recipe_book_type("older:book").unwrap();
         let mut bytes = Writer::for_revision(3);

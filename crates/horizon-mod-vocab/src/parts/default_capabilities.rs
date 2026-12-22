@@ -55,8 +55,9 @@ pub trait DefaultCapabilitiesRegistrar {
     /// its model would be: `east`, `south` and `west` by `y` 90, 180 and 270, `up` and `down` by
     /// `x` 270 and 90 (vanilla's observer). Without it, or for a property the block's states
     /// don't all have or with a value that isn't a direction (with a warning), the faces are fixed
-    /// to the world. The first enabled mod's property counts. Other storage of the block has its
-    /// own: [`Self::block_energy_facing`], and `facing` of `ModFluidTanks`.
+    /// to the world; an empty `property` says so without a warning. Only the property of the mod
+    /// whose container the block has counts, the first it named. Other storage of the block has
+    /// its own: [`Self::block_energy_facing`], and `facing` of `ModFluidTanks`.
     fn block_container_facing(&mut self, block: &crate::BlockKey, property: &str);
     /// Turn the faces of this mod block's energy buffer ([`Self::block_energy`]) with its
     /// block-state property `property`, as [`Self::block_container_facing`] does its item slots.
@@ -81,9 +82,11 @@ pub trait DefaultCapabilitiesCapabilityProviders {
     fn block_energy(&self, block: &str) -> Option<crate::ModEnergyBuffer>;
     /// Whether an enabled mod keeps this block's container stacks when its block entity goes.
     fn block_container_keeps_contents(&self, block: &str) -> bool;
-    /// First enabled declaration of the property this block's item slot faces turn with.
+    /// The property this block's item slot faces turn with, from the mod whose
+    /// [`Self::block_container`] it has.
     fn block_container_facing(&self, block: &str) -> Option<String>;
-    /// First enabled declaration of the property this block's energy faces turn with.
+    /// The property this block's energy faces turn with, from the mod whose [`Self::block_energy`]
+    /// it has.
     fn block_energy_facing(&self, block: &str) -> Option<String>;
     /// Registered item callbacks in registration order, without a global mod scan.
     fn item_container_provider(
@@ -109,10 +112,18 @@ impl DefaultCapabilitiesCapabilityProviders for InstalledProviders {
             .is_some_and(|mods| first_enabled(mods).is_some())
     }
     fn block_container_facing(&self, block: &str) -> Option<String> {
-        first_enabled(installed()?.keys.block_container_facings.get(block)?)
+        let keys = &installed()?.keys;
+        facing_of(
+            keys.default_block_containers.get(block),
+            keys.block_container_facings.get(block)?,
+        )
     }
     fn block_energy_facing(&self, block: &str) -> Option<String> {
-        first_enabled(installed()?.keys.block_energy_facings.get(block)?)
+        let keys = &installed()?.keys;
+        facing_of(
+            keys.default_block_energy.get(block),
+            keys.block_energy_facings.get(block)?,
+        )
     }
     fn item_container_provider(
         &self,
@@ -130,6 +141,25 @@ impl DefaultCapabilitiesCapabilityProviders for InstalledProviders {
         }
         None
     }
+}
+
+/// The property the mod of the first enabled one of `storages` named first, if any: another mod's
+/// was written for faces of its own. A block whose storage no mod declared here (a content pack's)
+/// takes the first enabled mod's.
+fn facing_of<T>(storages: Option<&Vec<(usize, T)>>, facings: &[(usize, String)]) -> Option<String> {
+    let owner = storages
+        .into_iter()
+        .flatten()
+        .find(|(index, _)| crate::mod_index_on(*index))
+        .map(|(index, _)| *index);
+    facings
+        .iter()
+        .find(|(index, _)| match owner {
+            Some(owner) => *index == owner,
+            None => crate::mod_index_on(*index),
+        })
+        .map(|(_, property)| property.clone())
+        .filter(|property| !property.is_empty())
 }
 
 fn first_enabled<T: Clone>(declarations: &[(usize, T)]) -> Option<T> {
