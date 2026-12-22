@@ -8196,6 +8196,13 @@ impl Game<'_> {
                 } else {
                     map.remove(&"invulnerable_time".into());
                 }
+                // Entity.saveWithoutId writes NoGravity only while set, so the
+                // /data and nbt= selectors see the live flag (as the player file).
+                if p.no_gravity {
+                    map.insert("NoGravity".into(), horizon_core::nbt::Tag::Byte(1));
+                } else {
+                    map.remove(&"NoGravity".into());
+                }
                 // LivingEntity.addAdditionalSaveData: AttributeMap.pack.
                 map.insert("attributes".into(), p.saved_attributes());
             }
@@ -12338,9 +12345,7 @@ impl<'a> Game<'a> {
             debug_refresh: Default::default(),
             gpu_utilization: 0.0,
             gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::with_integrated(
-                horizon_client::gfx::adapter()
-                    .map(|a| a.kind == "integrated")
-                    .unwrap_or(false),
+                horizon_client::gfx::adapter().is_some_and(|a| a.kind == "integrated"),
             ),
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),

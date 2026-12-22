@@ -1488,6 +1488,10 @@ impl Launcher {
         let java = self.mods.java.clone();
         let home = self.mods.home();
         std::thread::spawn(move || {
+            // One for all of them: each would read the game's mod calls again.
+            let _game = java
+                .is_none()
+                .then(|| horizon_launcher::game_shader_api::for_home(&home));
             let mut found = HashMap::new();
             for e in entries {
                 // A Horizon row whose file is missing offers Remove, not an update. (A Java
@@ -1500,7 +1504,7 @@ impl Launcher {
                 };
                 let newer = match &java {
                     Some(target) => java_instance::update_for(&*source, target, &home, &e),
-                    None => installed::update_for(&*source, &e),
+                    None => installed::update_for(&*source, &home, &e),
                 };
                 if let Ok(Some(v)) = newer {
                     found.insert(
@@ -3336,11 +3340,15 @@ mod tests {
     }
 
     fn project(kind: PackKind, source: SourceId) -> Project {
+        named_project(kind, source, "example", "Example")
+    }
+
+    fn named_project(kind: PackKind, source: SourceId, id: &str, title: &str) -> Project {
         Project {
             source,
-            id: "example".into(),
-            slug: "example".into(),
-            title: "Example".into(),
+            id: id.into(),
+            slug: id.into(),
+            title: title.into(),
             summary: String::new(),
             author: String::new(),
             downloads: 0,
@@ -3730,21 +3738,9 @@ mod tests {
     #[test]
     fn show_everything_lists_what_doesnt_run() {
         let project = |id: &str| Project {
-            source: SourceId::Modrinth,
-            id: id.into(),
-            slug: id.into(),
-            title: id.into(),
-            summary: String::new(),
-            author: String::new(),
-            downloads: 0,
-            page: String::new(),
-            icon: None,
-            license: String::new(),
-            kind: PackKind::Mod,
             game_versions: vec!["26.3".into()],
             loaders: vec!["fabric".into()],
-            built_for: None,
-            blocked: None,
+            ..named_project(PackKind::Mod, SourceId::Modrinth, id, id)
         };
         let results: Vec<Project> = ["fabric-api", "ferrite-core", "sodium", "fresh"]
             .into_iter()
@@ -3844,21 +3840,14 @@ mod tests {
             mods.source = SourceId::Modrinth;
 
             let compatible = Project {
-                source: SourceId::Modrinth,
-                id: "faithful".into(),
-                slug: "faithful".into(),
-                title: "Faithful".into(),
-                summary: String::new(),
-                author: String::new(),
-                downloads: 0,
-                page: String::new(),
-                icon: None,
-                license: String::new(),
-                kind: PackKind::ResourcePack,
                 game_versions: vec!["26.3".into()],
                 loaders: vec!["minecraft".into()],
-                blocked: None,
-                built_for: None,
+                ..named_project(
+                    PackKind::ResourcePack,
+                    SourceId::Modrinth,
+                    "faithful",
+                    "Faithful",
+                )
             };
 
             // Fresh default search on page 1 (offset 0) with no compatible results

@@ -72,7 +72,7 @@ const INDEX: [&[&str]; 10] = [
         "Update mods automatically",
         "Memory",
     ],
-    &["Proxy"],
+    &["Proxy", "Custom Certificate"],
     &["Storage", "Disk space", "Cache"],
     &["Data collection", "Telemetry", "Crash reports"],
     &["No AI", "Agents", "MCP"],
@@ -430,6 +430,7 @@ impl Launcher {
         let body = self.settings_page(cx);
         let close = ui::icon_button(
             "settings-close",
+            tr("Close"),
             "cancel-01",
             36.,
             18.,
@@ -693,7 +694,9 @@ impl Launcher {
         let launcher = section(0)
             .child(self.language_row(cx))
             .child(self.while_playing_row(n, cx));
-        let network = section(5).child(self.proxy_row(n, cx));
+        let network = section(5)
+            .child(self.proxy_row(n, cx))
+            .child(self.cert_row(n + 1, cx));
         let game = section(4)
             .child(self.game_architecture_row(n, cx))
             .child(self.game_args_row(n + 1, cx))
@@ -918,6 +921,7 @@ impl Launcher {
                 d.child(
                     ui::icon_button(
                         "settings-search-clear",
+                        tr("Clear the search"),
                         "cancel-01",
                         26.,
                         14.,
@@ -952,6 +956,12 @@ impl Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let field = crate::a11y::text_input(
+            "settings-search",
+            field,
+            tr("Search settings"),
+            self.settings_query.text().to_string(),
+        );
         line_edit::mouse(field, cx, |this| &mut this.settings_query)
     }
 }
