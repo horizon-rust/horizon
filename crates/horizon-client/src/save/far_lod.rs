@@ -441,11 +441,7 @@ impl SaveDir {
             .ok_or(Unread)?
         {
             BackendChunk::Chunk(chunk) => Ok(Some(decode_chunk_lod_surfaces(
-                &chunk,
-                assets,
-                biomes,
-                self.shape.column(),
-                self.shape.sky_light,
+                &chunk, assets, biomes, self.shape,
             ))),
             BackendChunk::Tag(root) => {
                 // Proto saves may still be missing decoration from their neighbors.
@@ -467,7 +463,9 @@ impl SaveDir {
     }
 }
 
-fn chunk_lod_light_layers(chunk: &Chunk, layout: ColumnLayout, sky_light: bool) -> Box<[u8]> {
+fn chunk_lod_light_layers(chunk: &Chunk, shape: LevelShape) -> Box<[u8]> {
+    let layout = shape.column();
+    let sky_light = shape.sky_light;
     let top_sky = chunk
         .lit
         .then(|| {
@@ -483,10 +481,15 @@ fn chunk_lod_light_layers(chunk: &Chunk, layout: ColumnLayout, sky_light: bool) 
     let mut above = [if sky_light { 15u8 } else { 0 }; 256];
     for li in (0..layout.sections()).rev() {
         let section_y = layout_min_section + li as i32;
-        let chunk_si = section_y
-            .checked_sub(chunk_min_section)
-            .and_then(|d| usize::try_from(d).ok())
-            .filter(|&si| si < chunk.sections.len());
+        let chunk_si = shape
+            .has_section(section_y)
+            .then(|| {
+                section_y
+                    .checked_sub(chunk_min_section)
+                    .and_then(|d| usize::try_from(d).ok())
+                    .filter(|&si| si < chunk.sections.len())
+            })
+            .flatten();
         let out = &mut light[li * 4096..(li + 1) * 4096];
         if chunk.lit
             && let Some(si) = chunk_si
@@ -589,17 +592,9 @@ fn decode_chunk_lod_surfaces(
     chunk: &Chunk,
     assets: &crate::assets::Assets,
     biomes: &Biomes,
-    layout: ColumnLayout,
-    sky_light: bool,
+    shape: LevelShape,
 ) -> LodSurfaces {
-    decode_chunk_lod_surfaces_with(
-        chunk,
-        assets.registry,
-        &assets.properties,
-        biomes,
-        layout,
-        sky_light,
-    )
+    decode_chunk_lod_surfaces_with(chunk, assets.registry, &assets.properties, biomes, shape)
 }
 
 fn decode_chunk_lod_surfaces_with(
@@ -607,9 +602,9 @@ fn decode_chunk_lod_surfaces_with(
     registry: &BlockRegistry,
     properties: &crate::assets::Properties,
     biomes: &Biomes,
-    layout: ColumnLayout,
-    sky_light: bool,
+    shape: LevelShape,
 ) -> LodSurfaces {
+    let layout = shape.column();
     let water_state = registry.default_state("minecraft:water");
     let mut columns: Box<[crate::lod::Column; 256]> =
         Box::new(std::array::from_fn(|_| crate::lod::Column {
@@ -617,7 +612,7 @@ fn decode_chunk_lod_surfaces_with(
             spans: crate::lod::Spans::new(),
         }));
     let mut water = [None; 256];
-    let light = chunk_lod_light_layers(chunk, layout, sky_light);
+    let light = chunk_lod_light_layers(chunk, shape);
     let chunk_min_section = chunk.min_y() >> 4;
     let layout_min_section = layout.min_y() >> 4;
     let mut indices = [0u16; 4096];
@@ -630,6 +625,9 @@ fn decode_chunk_lod_surfaces_with(
 
     for li in (0..layout.sections()).rev() {
         let section_y = layout_min_section + li as i32;
+        if !shape.has_section(section_y) {
+            continue;
+        }
         let Some(chunk_si) = section_y
             .checked_sub(chunk_min_section)
             .and_then(|d| usize::try_from(d).ok())
@@ -1083,13 +1081,21 @@ mod tests {
             s4.light = Light::from_slice(&section_light);
         }
 
-        // Global-palette section at y = 16..32 (section 5): >256 distinct block states.
+        // Global-palette section at y = 16..32 (section 5): >256 distinct block states in z >= 8
+        // so columns at z < 5 expose their section-4 surfaces directly.
         let mut global_blocks = [0u32; 4096];
-        for i in 0..270 {
-            global_blocks[i] = (8 + i) as u32;
+        let mut next_state = 8u32;
+        for ly in 0..3usize {
+            let z_end = if ly < 2 { 16 } else { 9 };
+            for z in 8..z_end {
+                for x in 0..16 {
+                    global_blocks[ly * 256 + z * 16 + x] = next_state;
+                    next_state += 1;
+                }
+            }
         }
         let mut quart_biomes = [plains; 64];
-        quart_biomes[0] = desert;
+        quart_biomes[2 * 4] = desert; // quart (x=0..4, ly=0..4, z=8..12)
         {
             let s5 = Arc::make_mut(&mut overworld.sections[5]);
             s5.blocks = PalettedContainer::from_values(block_strategy(), &global_blocks);
@@ -1097,20 +1103,23 @@ mod tests {
             s5.biomes = PalettedContainer::from_values(BIOME_STRATEGY, &quart_biomes);
         }
 
+        let plains_id = biomes.id("minecraft:plains");
+        let desert_id = biomes.id("minecraft:desert");
+        let the_end_id = biomes.id("minecraft:the_end");
+        let stone = BlockStateId(1);
+        let water_id = BlockStateId(2);
+        let lava = BlockStateId(3);
+        let chorus_plant = BlockStateId(5);
+        let chorus_flower = BlockStateId(6);
+
         for (lit, shape) in [
             (true, LevelShape::OVERWORLD),
             (false, LevelShape::OVERWORLD),
         ] {
             let mut chunk = overworld.clone();
             chunk.lit = lit;
-            let direct = decode_chunk_lod_surfaces_with(
-                &chunk,
-                &registry,
-                &properties,
-                &biomes,
-                shape.column(),
-                shape.sky_light,
-            );
+            let direct =
+                decode_chunk_lod_surfaces_with(&chunk, &registry, &properties, &biomes, shape);
             let encoded = encode_with(&chunk, &registry, &biomes, None, shape);
             let via_nbt = decode_lod_surfaces_with(
                 &encoded,
@@ -1122,23 +1131,221 @@ mod tests {
             )
             .expect("nbt decode");
             assert_eq!(direct, via_nbt, "overworld mismatch (lit={lit})");
+
+            // Independent expectations for key Overworld columns (not derived from `via_nbt`).
+            // Section 0 (y=-64..-48) has uniform stone + Light::Uniform(0x04) (block=4, sky=0),
+            // while section 1 above has default Light::Uniform(0xF0) (sky=15). When lit, y=-49
+            // catches sky=15 from section 1, splitting section 0 into [-64..-49] (0x4000) and
+            // [-49..-48] (0x40F0); when unlit, all sky is 15 and block is 0 (0x00F0) so it merges.
+            let s0_spans = if lit { 2 } else { 1 };
+
+            // (0, 0): stone floor at y=0 (block biome desert) over section 0 (uniform desert).
+            let col00 = &direct[0];
+            assert_eq!(
+                col00.surface,
+                Some(crate::lod::Surface {
+                    height: 1,
+                    state: stone,
+                    water: None,
+                    biome: desert_id,
+                })
+            );
+            assert_eq!(col00.spans.len(), s0_spans + 1);
+            if lit {
+                assert_eq!(
+                    (
+                        col00.spans[0].min,
+                        col00.spans[0].max,
+                        col00.spans[0].state,
+                        col00.spans[0].biome,
+                        col00.spans[0].light
+                    ),
+                    (-64, -49, stone, desert_id, 0x4000)
+                );
+                assert_eq!(
+                    (
+                        col00.spans[1].min,
+                        col00.spans[1].max,
+                        col00.spans[1].state,
+                        col00.spans[1].biome,
+                        col00.spans[1].light
+                    ),
+                    (-49, -48, stone, desert_id, 0x40F0)
+                );
+                assert_eq!(
+                    (
+                        col00.spans[2].min,
+                        col00.spans[2].max,
+                        col00.spans[2].state,
+                        col00.spans[2].biome,
+                        col00.spans[2].light
+                    ),
+                    // Section 4 at (0,0,0) has 0x3C (sky=3, block=12) and neighbors 0xA0 (sky=10);
+                    // below is section 3 with default sky=15 -> packed max (block=12, sky=15) = 0xC0F0.
+                    (0, 1, stone, desert_id, 0xC0F0)
+                );
+            } else {
+                assert_eq!(
+                    (
+                        col00.spans[0].min,
+                        col00.spans[0].max,
+                        col00.spans[0].state,
+                        col00.spans[0].biome,
+                        col00.spans[0].light
+                    ),
+                    (-64, -48, stone, desert_id, 0x00F0)
+                );
+                assert_eq!(
+                    (
+                        col00.spans[1].min,
+                        col00.spans[1].max,
+                        col00.spans[1].state,
+                        col00.spans[1].biome,
+                        col00.spans[1].light
+                    ),
+                    (0, 1, stone, desert_id, 0x00F0)
+                );
+            }
+
+            // (0, 8): global-palette blocks at y=16 (8), y=17 (136), y=18 (264) with quart biome desert.
+            let col08 = &direct[8 * 16];
+            assert_eq!(
+                col08.surface,
+                Some(crate::lod::Surface {
+                    height: 19,
+                    state: BlockStateId(264),
+                    water: None,
+                    biome: desert_id,
+                })
+            );
+            assert_eq!(col08.spans.len(), s0_spans + 4);
+            assert_eq!(
+                (
+                    col08.spans[s0_spans + 1].min,
+                    col08.spans[s0_spans + 1].max,
+                    col08.spans[s0_spans + 1].state,
+                    col08.spans[s0_spans + 1].biome
+                ),
+                (16, 17, BlockStateId(8), desert_id)
+            );
+            assert_eq!(
+                (
+                    col08.spans[s0_spans + 2].min,
+                    col08.spans[s0_spans + 2].max,
+                    col08.spans[s0_spans + 2].state,
+                    col08.spans[s0_spans + 2].biome
+                ),
+                (17, 18, BlockStateId(136), desert_id)
+            );
+            assert_eq!(
+                (
+                    col08.spans[s0_spans + 3].min,
+                    col08.spans[s0_spans + 3].max,
+                    col08.spans[s0_spans + 3].state,
+                    col08.spans[s0_spans + 3].biome
+                ),
+                (18, 19, BlockStateId(264), desert_id)
+            );
+
+            // (1, 1): seagrass at y=2 converts to water surface at height 3, water at y=1 has
+            // placeholder biome 999 -> plains fallback, solid stone surface at y=0 (height 1).
+            let col11 = &direct[16 + 1];
+            assert_eq!(
+                col11.surface,
+                Some(crate::lod::Surface {
+                    height: 1,
+                    state: stone,
+                    water: Some((3, water_id)),
+                    biome: plains_id,
+                })
+            );
+            assert_eq!(col11.spans.len(), s0_spans + 2);
+            assert_eq!(
+                (
+                    col11.spans[s0_spans].min,
+                    col11.spans[s0_spans].max,
+                    col11.spans[s0_spans].state
+                ),
+                (0, 1, stone)
+            );
+            assert_eq!(
+                (
+                    col11.spans[s0_spans + 1].min,
+                    col11.spans[s0_spans + 1].max,
+                    col11.spans[s0_spans + 1].state,
+                    col11.spans[s0_spans + 1].biome
+                ),
+                (1, 3, water_id, plains_id)
+            );
+
+            // (2, 2): poppy at y=1 is ignored; surface is stone at y=0 (height 1).
+            let col22 = &direct[2 * 16 + 2];
+            assert_eq!(
+                col22.surface,
+                Some(crate::lod::Surface {
+                    height: 1,
+                    state: stone,
+                    water: None,
+                    biome: plains_id,
+                })
+            );
+            assert_eq!(col22.spans.len(), s0_spans + 1);
+
+            // (3, 3): floating stone overhang at y=5 (height 6) above stone floor at y=0.
+            let col33 = &direct[3 * 16 + 3];
+            assert_eq!(
+                col33.surface,
+                Some(crate::lod::Surface {
+                    height: 6,
+                    state: stone,
+                    water: None,
+                    biome: plains_id,
+                })
+            );
+            assert_eq!(col33.spans.len(), s0_spans + 2);
+            assert_eq!(
+                (col33.spans[s0_spans + 1].min, col33.spans[s0_spans + 1].max),
+                (5, 6)
+            );
+
+            // (4, 4): unknown block id 9999 at y=2 is ignored like air.
+            let col44 = &direct[4 * 16 + 4];
+            assert_eq!(
+                col44.surface,
+                Some(crate::lod::Surface {
+                    height: 1,
+                    state: stone,
+                    water: None,
+                    biome: plains_id,
+                })
+            );
+            assert_eq!(col44.spans.len(), s0_spans + 1);
         }
 
-        // Nether (no sky light, lava + block light) and End (chorus plant & flower).
+        // Nether (no sky light, lava + block light, plus padding sections outside 0..256 ignored).
         let mut nether = Chunk::with_layout(0, 0, LevelShape::NETHER.column());
         nether.lit = true;
         nether.set(4, 31, 4, 3); // lava
         nether.set(4, 30, 4, 1); // stone beneath lava
+        // Put blocks & non-default light in padding sections outside Nether's 0..256 build height
+        // (y=-16 in section -1 and y=256 in section 16) to verify `shape.has_section` filtering.
+        nether.set(4, 256, 4, 1);
+        nether.set(4, -16, 4, 1);
+        Arc::make_mut(&mut nether.sections[20]).light = Light::Uniform(0xFF);
+        Arc::make_mut(&mut nether.sections[3]).light = Light::Uniform(0xFF);
         let mut nether_light = [0x0Fu8; 4096];
         nether_light[15 * 256 + 4 * 16 + 4] = 0x0E;
-        Arc::make_mut(&mut nether.sections[1]).light = Light::from_slice(&nether_light);
+        {
+            let s5 = Arc::make_mut(&mut nether.sections[5]);
+            s5.biomes = PalettedContainer::new(BIOME_STRATEGY, plains);
+            s5.light = Light::from_slice(&nether_light);
+        }
         let direct_nether = decode_chunk_lod_surfaces_with(
             &nether,
             &registry,
             &properties,
             &biomes,
-            LevelShape::NETHER.column(),
-            LevelShape::NETHER.sky_light,
+            LevelShape::NETHER,
         );
         let nbt_nether = decode_lod_surfaces_with(
             &encode_with(&nether, &registry, &biomes, None, LevelShape::NETHER),
@@ -1150,22 +1357,33 @@ mod tests {
         )
         .unwrap();
         assert_eq!(direct_nether, nbt_nether);
+        let nether_col = &direct_nether[4 * 16 + 4];
+        assert_eq!(
+            nether_col.surface,
+            Some(crate::lod::Surface {
+                height: 31,
+                state: stone,
+                water: Some((32, lava)),
+                biome: plains_id,
+            })
+        );
+        assert_eq!(nether_col.spans.len(), 2);
+        assert_eq!((nether_col.spans[0].min, nether_col.spans[0].max), (30, 31));
+        assert_eq!((nether_col.spans[1].min, nether_col.spans[1].max), (31, 32));
+        // Lava at y=31 has block light 14 surrounded by 15 in section 1, and no sky light -> 0xF000.
+        assert_eq!(nether_col.spans[1].light, 0xF000);
 
+        // End (chorus plant & flower, plus out-of-build-height padding section ignored).
         let mut end = Chunk::with_layout(0, 0, LevelShape::END.column());
         end.lit = true;
-        Arc::make_mut(&mut end.sections[3]).biomes =
+        Arc::make_mut(&mut end.sections[7]).biomes =
             PalettedContainer::new(BIOME_STRATEGY, the_end);
         end.set(7, 60, 7, 1);
         end.set(7, 61, 7, 5); // chorus_plant
         end.set(7, 62, 7, 6); // chorus_flower
-        let direct_end = decode_chunk_lod_surfaces_with(
-            &end,
-            &registry,
-            &properties,
-            &biomes,
-            LevelShape::END.column(),
-            LevelShape::END.sky_light,
-        );
+        end.set(7, 256, 7, 1); // padding section above build height: must be ignored
+        let direct_end =
+            decode_chunk_lod_surfaces_with(&end, &registry, &properties, &biomes, LevelShape::END);
         let nbt_end = decode_lod_surfaces_with(
             &encode_with(&end, &registry, &biomes, None, LevelShape::END),
             &registry,
@@ -1176,10 +1394,40 @@ mod tests {
         )
         .unwrap();
         assert_eq!(direct_end, nbt_end);
-        assert_eq!(direct_end[7 * 16 + 7].surface.unwrap().height, 63);
+        let end_col = &direct_end[7 * 16 + 7];
         assert_eq!(
-            direct_end[7 * 16 + 7].surface.unwrap().state,
-            BlockStateId(6)
+            end_col.surface,
+            Some(crate::lod::Surface {
+                height: 63,
+                state: chorus_flower,
+                water: None,
+                biome: the_end_id,
+            })
+        );
+        assert_eq!(end_col.spans.len(), 3);
+        assert_eq!(
+            (
+                end_col.spans[0].min,
+                end_col.spans[0].max,
+                end_col.spans[0].state
+            ),
+            (60, 61, stone)
+        );
+        assert_eq!(
+            (
+                end_col.spans[1].min,
+                end_col.spans[1].max,
+                end_col.spans[1].state
+            ),
+            (61, 62, chorus_plant)
+        );
+        assert_eq!(
+            (
+                end_col.spans[2].min,
+                end_col.spans[2].max,
+                end_col.spans[2].state
+            ),
+            (62, 63, chorus_flower)
         );
     }
 }
