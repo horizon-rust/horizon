@@ -996,7 +996,9 @@ impl H {
             // Greyed out and Off where the device doesn't take it, as Translucent Batching is.
             H::VisibilityBuffer => labelled(
                 "Visibility Buffer",
-                on_off(crate::graphics::visibility_buffer_shown(g.visibility_buffer)),
+                on_off(crate::graphics::visibility_buffer_shown(
+                    g.visibility_buffer,
+                )),
             ),
             H::CacheShulkerBoxes => labelled("Shulker Boxes", on_off(g.cache_shulker_boxes)),
             H::CacheSigns => labelled("Signs", on_off(g.cache_signs)),
