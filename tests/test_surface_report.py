@@ -487,6 +487,32 @@ class MainTests(unittest.TestCase):
             report=lambda *a: (seen.append(a[-1]), (0, "Surface: additive\n"))[1])
         self.assertEqual((code, seen), (0, [("s", "c")]))
 
+    def test_both_spellings_of_a_mark_count_as_growth(self):
+        before = {"mark": "    #[wire(since = 3, absent = 0)]\n", "handwritten": '    layout_fields!("tag" => u32, '
+                  '"9:ReadOnly" => () => since 3);\n', "revision": "pub const REVISION: u32 = 4;\n",
+                  "other": "// Kept since the first one.\n"}
+        with tempfile.TemporaryDirectory() as directory:
+            source = Path(directory) / "crates/horizon-mod-vocab/src"
+            source.mkdir(parents=True)
+
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                                      cwd=directory, check=True, capture_output=True, text=True).stdout
+
+            def commit():
+                git("add", "-A")
+                git("commit", "-q", "--no-verify", "-m", "x")
+                return git("rev-parse", "HEAD").strip()
+            git("init", "-q")
+            for name, line in before.items():
+                (source / f"{name}.rs").write_text(line)
+            commit()
+            for name, line in before.items():
+                base = git("rev-parse", "HEAD").strip()
+                (source / f"{name}.rs").write_text(line.replace("3", "4").replace("= 4;", "= 5;").replace("one", "two"))
+                commit()
+                self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other"), name)
+
     def test_a_warning_leads_the_report_and_is_annotated(self):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),

@@ -228,6 +228,10 @@ pub const COMPILED_SCHEMA: u32 = 1;
 pub struct Compiled {
     pub schema: u32,
     pub core: String,
+    /// How many revisions of the wire form the build speaks; 0 in the documents before
+    /// [`CompiledCall::revisions`].
+    #[serde(default)]
+    pub revisions: usize,
     pub calls: Vec<CompiledCall>,
 }
 
@@ -238,7 +242,60 @@ pub struct CompiledCall {
     /// Its hashes in earlier builds whose mods the game loads as this one's ([`Call::narrower`]).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub older: Vec<String>,
+    /// The hashes the game takes from mods of each revision of the wire form, by revision; empty
+    /// when it is `layout` alone for all of them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revisions: Vec<Vec<String>>,
     pub export: bool,
+}
+
+impl CompiledCall {
+    /// The hashes the game takes from mods of `revision`.
+    fn at(&self, revision: usize) -> &[String] {
+        match self.revisions.is_empty() {
+            true => std::slice::from_ref(&self.layout),
+            false => self.revisions.get(revision).map_or(&[], Vec::as_slice),
+        }
+    }
+}
+
+/// The calls that keep the mods of a revision `was` spoke from having one in `now`, by key, with
+/// that revision. The game speaks to a mod in one revision, so every call has to be there in the
+/// same. A call `now` no longer has in some form is left out: it is told by itself.
+fn split_revisions<'a>(was: &'a Compiled, now: &Compiled) -> BTreeMap<&'a str, Vec<usize>> {
+    let mut split = BTreeMap::<_, Vec<_>>::new();
+    // The newest revision may still grow until an SDK has it (`grown_in_a_published_revision`).
+    let settled = match was.revisions == now.revisions {
+        true => was.revisions.saturating_sub(1),
+        false => was.revisions,
+    };
+    if now.revisions == 0 {
+        return split;
+    }
+    let after: BTreeMap<&str, &CompiledCall> =
+        now.calls.iter().map(|c| (c.key.as_str(), c)).collect();
+    for revision in 0..settled {
+        let served: Vec<_> = (was.calls.iter())
+            .filter_map(|call| Some((call, *after.get(call.key.as_str())?)))
+            .filter(|(call, now_call)| {
+                (call.at(revision).iter())
+                    .all(|hash| (0..now.revisions).any(|to| now_call.at(to).contains(hash)))
+            })
+            .collect();
+        let missing = |to: usize| -> Vec<&str> {
+            (served.iter())
+                .filter(|(call, now)| !call.at(revision).iter().all(|h| now.at(to).contains(h)))
+                .map(|(call, _)| call.key.as_str())
+                .collect()
+        };
+        let nearest = (0..now.revisions)
+            .map(|to| (missing(to), to.abs_diff(revision)))
+            .min_by_key(|(missing, distance)| (missing.len(), *distance));
+        for key in nearest.into_iter().flat_map(|(missing, _)| missing) {
+            split.entry(key).or_default().push(revision);
+        }
+    }
+    split
 }
 
 impl Compiled {
@@ -541,6 +598,16 @@ pub fn apply(
                 .entry(call_id(&call.key, surfaces))
                 .or_default()
                 .push(line);
+        }
+        for (key, revisions) in split_revisions(was, now) {
+            lines
+                .entry(call_id(key, surfaces))
+                .or_default()
+                .push(format!(
+                    "call `{key}`: no wire revision has it and every other call as mods of revision {} \
+                     do (a `#[wire(since)]` mark moved): {USE_REFUSED}",
+                    reachers(&revisions.iter().map(usize::to_string).collect())
+                ));
         }
         // A call only the new build compiled (a new hook, or another call the generator now
         // emits for a method that was there) refuses no mod built before: additive.

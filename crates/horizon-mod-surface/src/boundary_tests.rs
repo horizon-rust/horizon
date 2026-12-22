@@ -133,12 +133,14 @@ fn built(core: &str, calls: &[(&str, &str)]) -> Compiled {
     Compiled {
         schema: COMPILED_SCHEMA,
         core: core.into(),
+        revisions: 0,
         calls: calls
             .iter()
             .map(|(key, layout)| CompiledCall {
                 key: (*key).into(),
                 layout: (*layout).into(),
                 older: vec![],
+                revisions: vec![],
                 export: true,
             })
             .collect(),
@@ -250,10 +252,12 @@ fn a_layout_the_game_served_before_stays_served() {
     let table = |older: &[&str]| Compiled {
         schema: COMPILED_SCHEMA,
         core: "c0".into(),
+        revisions: 0,
         calls: vec![CompiledCall {
             key: "Hooks::tick".into(),
             layout: "l3".into(),
             older: older.iter().map(|was| (*was).to_owned()).collect(),
+            revisions: vec![],
             export: true,
         }],
     };
@@ -272,6 +276,49 @@ fn a_layout_the_game_served_before_stays_served() {
     };
     assert_eq!(undeclared(&compiled(&["l1", "l2"])), Vec::<&str>::new());
     assert_eq!(undeclared(&compiled(&["l1"])), ["method:Hooks::tick"]);
+}
+
+/// The game speaks to a mod in one revision: a call whose addition moves to a later one leaves the
+/// mods that use it beside another grown call without any, though every hash is still served.
+#[test]
+fn every_earlier_revision_keeps_one_that_has_all_its_calls() {
+    let s = surface(&["place", "tick"], vec![]);
+    // Per revision, the hash of `Hooks::place` and of `Hooks::tick`.
+    let table = |rows: &[[&str; 2]]| Compiled {
+        schema: COMPILED_SCHEMA,
+        core: "c0".into(),
+        revisions: rows.len(),
+        calls: (["Hooks::place", "Hooks::tick"].iter().enumerate())
+            .map(|(call, key)| CompiledCall {
+                key: (*key).into(),
+                layout: rows.last().unwrap()[call].into(),
+                older: rows.iter().map(|row| row[call].to_owned()).collect(),
+                revisions: rows.iter().map(|row| vec![row[call].to_owned()]).collect(),
+                export: true,
+            })
+            .collect(),
+    };
+    let said = |was: &[[&str; 2]], now: &[[&str; 2]]| {
+        let mut d = diff(&s, &s);
+        let b = boundary("c0", vec![]);
+        apply(&mut d, &s, &s, &b, &b, Some((&table(was), &table(now))));
+        (undeclared(&d).into_iter().map(str::to_owned)).collect::<Vec<_>>()
+    };
+    let was = [["p0", "t0"], ["p1", "t0"], ["p1", "t1"]];
+    assert_eq!(said(&was, &was), [""; 0]);
+    // The addition to `place` moved from revision 1 to 2.
+    let moved = [["p0", "t0"], ["p0", "t0"], ["p1", "t1"]];
+    assert_eq!(said(&was, &moved), ["method:Hooks::place"]);
+    // A new revision, and a call more in the newest one.
+    let next = [was[0], was[1], was[2], ["p2", "t1"]];
+    assert_eq!(said(&was, &next), [""; 0]);
+    assert_eq!(
+        said(&next, &[was[0], was[1], was[2], ["p2", "t2"]]),
+        [""; 0]
+    );
+    // The newest revision counts too once there is a later one.
+    let apart = [was[0], was[1], ["p1", "t2"], ["p2", "t1"]];
+    assert_eq!(said(&was, &apart), ["method:Hooks::tick"]);
 }
 
 #[test]
