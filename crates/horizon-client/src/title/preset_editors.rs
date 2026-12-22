@@ -241,7 +241,11 @@ impl WorldOptions {
         // The cycle tag controls choices, not which saved settings can be kept.
         if self.restored_preset.is_none()
             && self.preset_id() != crate::save::WorldPreset::Debug.id()
-            && !self.preset_order.iter().any(|id| id == self.preset_id())
+            && !self
+                .preset_order
+                .iter()
+                .chain(&self.alt_preset_order)
+                .any(|id| id == self.preset_id())
         {
             self.custom_preset = self.preset_order.first().cloned();
             if let Some(preset) = self

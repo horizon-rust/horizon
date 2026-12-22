@@ -607,6 +607,12 @@ fn alt_cycling_uses_extended_world_preset_tag_from_selected_packs() {
     options.cycle_preset(-1);
     assert_eq!(options.preset_id(), "example:secret");
     assert!(options.dimensions().is_some());
+    let packs = options.data_packs.clone();
+    f.title.set_data_packs(packs);
+    let Mode::Create { options, .. } = &f.title.mode else {
+        panic!("create")
+    };
+    assert_eq!(options.preset_id(), "example:secret", "kept on refresh");
 }
 impl Drop for Fixture {
     fn drop(&mut self) {

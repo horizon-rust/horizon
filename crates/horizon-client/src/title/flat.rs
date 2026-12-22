@@ -521,20 +521,16 @@ fn load_builtin_flat_preset_tags(
 }
 fn preset_settings(value: &Value) -> Option<FlatSettings> {
     let settings = value.get("settings")?;
-    let layers = settings
-        .get("layers")?
-        .as_array()?
+    let list = settings.get("layers")?.as_array()?;
+    let layers = list
         .iter()
-        .filter_map(|layer| {
+        .map(|layer| {
             Some(FlatLayer {
                 block: layer.get("block")?.as_str()?.to_owned(),
                 height: layer.get("height")?.as_i64()? as i32,
             })
         })
-        .collect::<Vec<_>>();
-    if layers.is_empty() {
-        return None;
-    }
+        .collect::<Option<Vec<_>>>()?;
     let structure_overrides = settings
         .get("structure_overrides")
         .map(|value| match value {
@@ -1437,7 +1433,7 @@ mod tests {
         );
         write(
             "root/data/minecraft/worldgen/flat_level_generator_preset/the_void.json",
-            r#"{"display":"minecraft:barrier","settings":{"biome":"minecraft:the_void","layers":[{"block":"minecraft:air","height":1}]}}"#,
+            r#"{"display":"minecraft:barrier","settings":{"biome":"minecraft:the_void","layers":[]}}"#,
         );
         write("pack_a/pack.mcmeta", r#"{"pack":{"description":"a"}}"#);
         write(
