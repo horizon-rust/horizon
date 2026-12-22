@@ -1926,7 +1926,11 @@ mod tests {
             &Dynamic::default(),
             &horizon_world::loot::PackOverlay::NONE,
         );
-        let sent: Vec<&str> = tags.registries.iter().map(|r| r.registry.as_str()).collect();
+        let sent: Vec<&str> = tags
+            .registries
+            .iter()
+            .map(|r| r.registry.as_str())
+            .collect();
         assert_eq!(sent, ["minecraft:entity_type"]);
     }
 
