@@ -3718,15 +3718,15 @@ impl Game<'_> {
         self.with_level(|_, level, _| level.new_block_entity_for_state(state))
     }
     /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
-    /// mod block, made once, shared by its states. A table of a block with a `facing` property
-    /// (`Registrar::block_storage_facing`, or `facing` for the table's own; written for the block
-    /// facing north) is turned for each state by that property's value (`machines::turned_faces`);
-    /// a block whose states don't all give a direction there keeps it unturned, with a warning.
+    /// mod block, made once, shared by its states. A table with a `facing` property (given the
+    /// block; the table is written for the block facing north) is turned for each state by that
+    /// property's value (`machines::turned_faces`); a block whose states don't all give a
+    /// direction there keeps it unturned, with a warning.
     fn mod_tables_by_state<T>(
         &self,
         kind: &str,
         mut table: impl FnMut(&str) -> Option<T>,
-        facing: impl Fn(&T) -> Option<String>,
+        facing: impl Fn(&str, &T) -> Option<String>,
         turn: impl Fn(&T, Direction) -> T,
     ) -> FxHashMap<u32, Arc<T>> {
         use crate::game::machines::dir_from_name;
@@ -3747,8 +3747,7 @@ impl Game<'_> {
             let Some(base) = table(block) else {
                 continue;
             };
-            let block_facing = || mod_api::__private::parts_installation::block_storage_facing(block);
-            let Some(property) = facing(&base).or_else(block_facing) else {
+            let Some(property) = facing(block, &base) else {
                 let base = Arc::new(base);
                 out.extend(states.iter().map(|&(i, _)| (i, Arc::clone(&base))));
                 continue;
@@ -3796,7 +3795,7 @@ impl Game<'_> {
                 }
                 container.and_then(|c| checked_block_container(block, c))
             },
-            |_| None,
+            |block, _| mod_api::__private::parts_installation::block_container_facing(block),
             |c, toward| ModContainer {
                 faces: crate::game::machines::turned_faces(&c.faces, toward),
                 ..c.clone()
@@ -3832,7 +3831,7 @@ impl Game<'_> {
                     f
                 })
             },
-            |f| f.facing.clone(),
+            |_, f| f.facing.clone(),
             |f, toward| {
                 let mut turned = f.clone();
                 turned.faces = crate::game::machines::turned_faces(&f.faces, toward);
@@ -3854,7 +3853,7 @@ impl Game<'_> {
                     e
                 })
             },
-            |_| None,
+            |block, _| mod_api::__private::parts_installation::block_energy_facing(block),
             |e, toward| ModEnergyBuffer {
                 insert_faces: crate::game::machines::turned_faces(&e.insert_faces, toward),
                 extract_faces: crate::game::machines::turned_faces(&e.extract_faces, toward),
