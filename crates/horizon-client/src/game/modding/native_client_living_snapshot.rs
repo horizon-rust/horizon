@@ -41,19 +41,7 @@ impl Game<'_> {
             return None;
         }
         let kind = self.entity_kind(entity);
-        let mut snapshot = ClientLivingSnapshot {
-            entity,
-            kind,
-            health: None,
-            max_health: None,
-            absorption: None,
-            alive: None,
-            baby: None,
-            tamed: None,
-            sitting: None,
-            equipment: None,
-            effects: None,
-        };
+        let mut snapshot = ClientLivingSnapshot::new(entity, kind);
         match self.native_client_entity_target(entity)? {
             Target::Player => {
                 let living = LivingRef::new(entity);

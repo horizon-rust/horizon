@@ -1451,6 +1451,26 @@ pub struct ClientLivingSnapshot {
     pub effects: Option<Vec<ActiveEffect>>,
 }
 
+impl ClientLivingSnapshot {
+    /// A snapshot of `entity` of type `kind` with every field unknown; the
+    /// game fills in what this client holds before handing it to a mod.
+    pub fn new(entity: EntityRef, kind: Option<EntityTypeKey>) -> Self {
+        Self {
+            entity,
+            kind,
+            health: None,
+            max_health: None,
+            absorption: None,
+            alive: None,
+            baby: None,
+            tamed: None,
+            sitting: None,
+            equipment: None,
+            effects: None,
+        }
+    }
+}
+
 /// A custom boss bar (vanilla's `CustomBossEvent`, the `/bossbar` ones) of an
 /// open server world. It holds the world's epoch and the bar's UUID, so a bar
 /// that was removed (even if its id was added again) or a handle from an
