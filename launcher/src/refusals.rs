@@ -80,6 +80,73 @@ pub fn crash_report<T>(leases_refused: bool, lookup: impl FnOnce() -> Option<T>)
     lookup()
 }
 
+/// How many of the run's last lines may say why it ended. An error further back was survived.
+const CAUSE_LINES: usize = 20;
+
+/// What the crash card says of a run that ended with `error` and left no crash report. A line of
+/// its output is shown only when it says why: whatever happens to be last can be a notice that has
+/// nothing to do with it (#23275). `code` is the exit code, when the run ended with one.
+pub fn crash_text<'a>(
+    error: &str,
+    leases_refused: bool,
+    code: Option<i32>,
+    lines: impl DoubleEndedIterator<Item = &'a str>,
+) -> String {
+    let mut last = lines.rev().map(str::trim).filter(|line| !line.is_empty());
+    if leases_refused {
+        // The game refused before anything else: its last line is the reason, and `error` a
+        // full sentence that reads on into it.
+        return match last.next() {
+            Some(reason) => format!("{error} {reason}"),
+            None => error.into(),
+        };
+    }
+    // The launcher's own error, such as a game that couldn't be started, is the reason itself.
+    if !error.starts_with("Exited with") {
+        return error.into();
+    }
+    let last: Vec<&str> = last.take(CAUSE_LINES).collect();
+    match cause(&last, code) {
+        Some(cause) => format!("{error}: {cause}"),
+        None => trf(
+            "The game closed unexpectedly: {error}. Its log may say more.",
+            &[("error", error.trim_end_matches('.'))],
+        ),
+    }
+}
+
+/// The reason among a run's last lines, `last` the newest first.
+fn cause(last: &[&str], code: Option<i32>) -> Option<String> {
+    /// How the game exits on a start it refuses, its reason on a `Horizon: ` line
+    /// (`launch_api::exit_code::USAGE`).
+    const USAGE: i32 = 2;
+    /// What ends a process, in the words of Rust, the system's loader and Java.
+    const FATAL: [&str; 8] = [
+        "fatal runtime error",
+        "has overflowed its stack",
+        "memory allocation of ",
+        "error while loading shared libraries",
+        "symbol lookup error",
+        "Exception in thread ",
+        "Could not find or load main class",
+        "a patched copy was already installed",
+    ];
+    last.iter().enumerate().find_map(|(at, line)| {
+        // The panic's message is on the line after its place.
+        if let Some(start) = line.find("panicked at ") {
+            let place = &line[start..];
+            return Some(match at.checked_sub(1).map(|next| last[next]) {
+                Some(message) if place.ends_with(':') => format!("{place} {message}"),
+                _ => place.into(),
+            });
+        }
+        let says = FATAL.iter().any(|words| line.contains(words))
+            || crate::backend::crash_needs_prepare(line)
+            || (code == Some(USAGE) && line.starts_with("Horizon: "));
+        says.then(|| (*line).into())
+    })
+}
+
 /// The crash card's line on what to report: with a crash report, without one, or after a lease
 /// refusal. The game refuses before its log starts, so then the launcher's log is the one to
 /// share; `glass` picks the label the look gives its tab (`home_tabs`, `glass_home_tabs`).
@@ -354,6 +421,72 @@ mod tests {
         assert_eq!(
             exit_text(true, None, "signal: 9"),
             generic("Exited with signal: 9")
+        );
+    }
+
+    #[test]
+    fn the_crash_card_shows_a_line_only_when_it_is_the_cause() {
+        let text = |error: &str, code, lines: &[&str]| {
+            crash_text(error, false, code, lines.iter().copied())
+        };
+        // The report in #23275: a harmless notice was the last line before an access violation.
+        let notice =
+            "Horizon: minecraft:ambient_entity_effect: no such vanilla particle in this version";
+        let native = "Exited with exit code: 0xc0000005";
+        assert_eq!(
+            text(native, Some(0xC000_0005_u32 as i32), &["Horizon: first frame", notice, ""]),
+            "The game closed unexpectedly: Exited with exit code: 0xc0000005. Its log may say more."
+        );
+        // A panic is, with the message under its place and lines printed after it.
+        assert_eq!(
+            text(
+                "Exited with exit code: 101",
+                Some(101),
+                &[
+                    "thread 'main' (7) panicked at src/game.rs:10:5:",
+                    "no chunk here",
+                    "note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace",
+                ]
+            ),
+            "Exited with exit code: 101: panicked at src/game.rs:10:5: no chunk here"
+        );
+        // One the game went on from is not.
+        let mut survived = vec!["thread 'Worker' panicked at src/map.rs:1:1:", "lost"];
+        survived.extend([notice; CAUSE_LINES]);
+        assert!(text(native, None, &survived).contains("closed unexpectedly"));
+        // The launcher's own error stands alone.
+        let own = "Could not run horizon: access denied";
+        assert_eq!(text(own, None, &[notice]), own);
+        // A start the game refuses says why, and exits with its own code for it.
+        let refused = "Horizon: unknown option --wrold";
+        assert_eq!(
+            text("Exited with exit code: 2", Some(2), &[refused]),
+            format!("Exited with exit code: 2: {refused}")
+        );
+        // Refused resources are still prepared again by themselves.
+        let stale = "Prepare them again with the launcher, or: horizon-prepare --prepare";
+        assert!(crate::backend::crash_needs_prepare(&text(
+            "Exited with exit code: 1",
+            Some(1),
+            &[stale]
+        )));
+    }
+
+    #[test]
+    fn a_lease_refusal_reads_on_into_the_games_reason() {
+        let refused = "Horizon stopped before starting. Press Play again.";
+        assert_eq!(
+            crash_text(
+                refused,
+                true,
+                Some(78),
+                ["", "Horizon: the folder is busy"].into_iter()
+            ),
+            format!("{refused} Horizon: the folder is busy")
+        );
+        assert_eq!(
+            crash_text(refused, true, Some(78), std::iter::empty()),
+            refused
         );
     }
 
