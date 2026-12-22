@@ -167,23 +167,19 @@ fn a_failed_version_leaves_every_file_as_it_was() {
     };
     on_build(dir.path(), NEW, || {
         let mods = check_from(&home, true, || load(&index)).unwrap();
-        let install = |index: &index::Index, before: &dyn Fn() -> Result<(), String>| {
-            install_all(&home, &mods.fitting, || load(index), before, &|_, _| {})
+        let install = |index: &index::Index, shown: &Mods, before: Before<'_>| {
+            install_all(&home, true, shown, &|| load(index), before, &|_, _| {})
         };
+        let never = |_: &Mods| panic!("nothing to install");
         // The worlds' backup fails, after the download and before any change.
-        let NotInstalled::Failed(failed) = install(&index, &|| Err("no space".into())).unwrap_err()
-        else {
-            panic!("changed");
-        };
-        assert_eq!(failed, [("coords_hud".to_owned(), "no space".to_owned())]);
+        let full = || NotInstalled::Stopped("no space".into());
+        assert_eq!(install(&index, &mods, &|_| Err(full())), Err(full()));
         assert_eq!(fs::read(&file).unwrap(), ours);
         // The file is gone: no backup is made for nothing.
         let url = index.projects[0].versions[0].file.url.clone();
         index.projects[0].versions[0].file.url = "file:///nowhere/coords_hud.hmod".into();
-        let NotInstalled::Failed(failed) =
-            install(&index, &|| panic!("nothing to install")).unwrap_err()
-        else {
-            panic!("changed");
+        let Err(NotInstalled::Failed(failed)) = install(&index, &mods, &never) else {
+            panic!("didn't fail");
         };
         assert_eq!(failed[0].0, "coords_hud");
         assert_eq!(fs::read(&file).unwrap(), ours);
@@ -191,22 +187,130 @@ fn a_failed_version_leaves_every_file_as_it_was() {
         assert_eq!(left.fitting, []);
         let ids: Vec<_> = left.unfit.iter().map(|m| m.id.as_str()).collect();
         assert_eq!(ids, ["coords_hud", "addon"]);
-
+        // Going on without it is a plan of its own, also once the version could be had again.
         index.projects[0].versions[0].file.url = url;
+        assert_eq!(install(&index, &left, &|_| Ok(())), Ok(()));
+        assert_eq!(fs::read(&file).unwrap(), ours);
+
         // Only what the player was shown is installed, over what it was shown for.
-        let shown = &mods.fitting[0];
-        let other = |from: &str, to: &str| Fitting {
-            from: from.into(),
-            to: to.into(),
-            ..shown.clone()
-        };
-        for other in [other(&shown.from, "1.9.0"), other("0.9.0", &shown.to)] {
-            let before = || panic!("nothing to install");
-            let done = install_all(&home, &[other], || load(&index), &before, &|_, _| {});
-            assert_eq!(done, Err(NotInstalled::Changed));
+        for change in [
+            |m: &mut Fitting| m.to = "1.9.0".into(),
+            |m: &mut Fitting| m.from = "0.9.0".into(),
+            |m: &mut Fitting| m.sha256 = "0".repeat(64),
+        ] {
+            let mut other = mods.clone();
+            change(&mut other.fitting[0]);
+            let done = install(&index, &other, &never);
+            assert_eq!(done, Err(NotInstalled::Changed(mods.clone())));
         }
         assert_eq!(fs::read(&file).unwrap(), ours);
-        install(&index, &|| Ok(())).unwrap();
+        install(&index, &mods, &|_| Ok(())).unwrap();
         assert_ne!(fs::read(&file).unwrap(), ours);
     });
+}
+
+type Before<'a> = &'a dyn Fn(&Mods) -> Result<(), NotInstalled>;
+
+/// A library that a fitting version replaces is part of what the player is asked, and goes with
+/// the mod that needs it.
+#[test]
+fn a_library_that_is_replaced_too_is_part_of_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let mut library = index.projects[0].clone();
+    library.id = "library".into();
+    library.name = "Library".into();
+    for v in library.versions.iter_mut() {
+        let manifest = format!(
+            "id = \"library\"\nname = \"Library\"\nversion = \"{}\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n",
+            v.version
+        );
+        let bytes = Package::write_files(&manifest, &[]).unwrap();
+        v.file.name = format!("library-{}.hmod", v.version);
+        let path = dir.path().join(&v.file.name);
+        fs::write(&path, &bytes).unwrap();
+        v.file.url = format!("file://{}", path.display());
+        v.file.size = bytes.len() as u64;
+        v.file.sha256 = index::sha256(&bytes);
+    }
+    index.projects[0].versions[0].requires = vec![index::Requirement {
+        id: "library".into(),
+        version: "2.0.0".into(),
+        sha256: library.versions[0].file.sha256.clone(),
+    }];
+    index.projects.push(library);
+    on_build(dir.path(), OLD, || {
+        for p in &index.projects[..] {
+            if ["coords_hud", "library"].contains(&p.id.as_str()) {
+                let old = &p.versions[1];
+                install_version(&index, &Files::LOCAL, p, old, &home, &|_, _| {}).unwrap();
+            }
+        }
+    });
+    on_build(dir.path(), NEW, || {
+        let load = || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        };
+        let mods = check_from(&home, true, load).unwrap();
+        let mut planned: Vec<_> = (mods.fitting.iter())
+            .map(|m| (m.id.as_str(), m.from.as_str(), m.to.as_str(), m.wanted))
+            .collect();
+        planned.sort();
+        let both = [
+            ("coords_hud", "1.0.0", "2.0.0", true),
+            ("library", "1.0.0", "2.0.0", false),
+        ];
+        assert_eq!(planned, both);
+        let failed = [("coords_hud".to_owned(), "no space".to_owned())];
+        assert_eq!(without(&home, &mods, &failed).fitting, []);
+        // A plan that didn't say so isn't what the player agreed to.
+        let mut untold = mods.clone();
+        untold.fitting.retain(|m| m.wanted);
+        let done = install_all(&home, true, &untold, &load, &|_| panic!(), &|_, _| {});
+        assert_eq!(done, Err(NotInstalled::Changed(mods)));
+    });
+}
+
+/// The build's SDK is here, but not what tells whether the game code the mod changes is the same:
+/// that isn't known, and no reason to move on.
+#[test]
+fn a_mod_that_cannot_be_compared_now_is_not_taken_to_load() {
+    use super::super::fit::tests::{game_data, native_table, PIN, PLAYED};
+    use crate::native_mods::sdk_cache::LocalFit;
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path().join("profile");
+    let mods = home.join(crate::native_mods::INSTALLED);
+    fs::create_dir_all(&mods).unwrap();
+    let uses = serde_json::json!({
+        "schema": horizon_platform::mod_package::mod_surface::uses::USES_SCHEMA,
+        "made_for": PIN,
+        "entries": [{"id": "game:fn:game::tick", "hash": "right"}],
+    });
+    native_table(dir.path(), "1.0.0", Some(uses.to_string()));
+    fs::copy(dir.path().join("1.0.0.hmod"), mods.join("coords_hud.hmod")).unwrap();
+    crate::browser::java::set_enabled(&home, "coords_hud", true).unwrap();
+    let check = |archive: Option<&[u8]>| {
+        let mut found = None;
+        crate::game_shader_api::tests::with_game(&[], || {
+            let sdk = dir.path().join(format!("sdk-{}", archive.is_some()));
+            let build = LocalFit::registry_sdk(&sdk, PLAYED, "same", archive);
+            if archive.is_some() {
+                let data = horizon_platform::mod_package::build_data::ARCHIVE;
+                fs::remove_file(sdk.join("kept").join(PLAYED).join(data)).unwrap();
+            }
+            let target = crate::game_shader_api::wasm_target().unwrap();
+            target.plays_native(build);
+            found = Some(check_from(&home, true, || Err("no connection".into())));
+        });
+        found.unwrap()
+    };
+    assert!(check(Some(&game_data())).is_err());
+    // A build published without it never can tell: that is asked.
+    assert_eq!(check(None).unwrap().unfit[0].id, "coords_hud");
 }

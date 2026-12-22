@@ -4,9 +4,9 @@ use horizon_platform::mod_package::mod_surface::uses;
 use std::io::Write;
 
 const ID: &str = "coords_hud";
-const PLAYED: &str = "1111111111111111111111111111111111111111";
+pub(in super::super) const PLAYED: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
-const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in super::super) const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MIXINS: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn browser(index: Index, build: LocalFit) -> Browser {
@@ -25,7 +25,7 @@ fn native(dir: &Path, version: &str, hash: &str) -> Index {
     native_table(dir, version, Some(serde_json::json!({"schema":uses::USES_SCHEMA, "made_for":PIN, "entries":[{"id":"fn:give", "hash":hash}]}).to_string()))
 }
 
-fn native_table(dir: &Path, version: &str, table: Option<String>) -> Index {
+pub(in super::super) fn native_table(dir: &Path, version: &str, table: Option<String>) -> Index {
     let mut index = sample();
     let p = &mut index.projects[0];
     p.kind = index::Kind::NativeMod;
@@ -232,12 +232,16 @@ fn a_missing_broken_or_foreign_uses_table_is_not_a_proven_mismatch() {
     }
 }
 
+/// USTAR + xz: the four build-data files for [`PLAYED`], with game::tick = "right".
+pub(in super::super) fn game_data() -> Vec<u8> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap()
+}
+
 #[test]
 fn game_code_answers_come_from_the_signed_archive_not_a_same_length_edit() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     use horizon_platform::mod_package::build_data::{ARCHIVE, FUNCTIONS};
-    // USTAR + xz: the four build-data files for PLAYED, with game::tick = "right".
-    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+    let archive = game_data();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let bundle = |hash: &str| {

@@ -70,7 +70,8 @@ fn fitting(id: &str) -> Fitting {
         name: id.into(),
         from: "1.0".into(),
         to: "1.1".into(),
-        drops: false,
+        wanted: true,
+        ..Fitting::default()
     }
 }
 
@@ -79,6 +80,7 @@ fn mods(fitting: Vec<Fitting>, unfit: Vec<Unfit>) -> Mods {
         total: 3,
         fitting,
         unfit,
+        ..Mods::default()
     }
 }
 
@@ -147,7 +149,7 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
     };
     // A version that was promised can't be installed: nothing moves, and nothing was agreed to.
     let before = instances::find("modded").unwrap().held;
-    let failing = |_: &Path, _: &[Fitting], _: Before<'_>| {
+    let failing = |_: &Path, _: &Mods, _: Before<'_>| {
         let failed = vec![("tools".to_owned(), "no space".to_owned())];
         Err(NotInstalled::Failed(failed))
     };
@@ -162,17 +164,17 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
         State::Ask(_)
     ));
     // Going on without it is the player's own choice, with the other version still installed.
-    let left_out: Vec<_> = failed.mods.unfit.iter().map(|m| m.id.as_str()).collect();
+    let left_out: Vec<_> = failed
+        .plan
+        .mods
+        .unfit
+        .iter()
+        .map(|m| m.id.as_str())
+        .collect();
     assert_eq!(left_out, ["ores", "tools"]);
-    let without = Check {
-        mods: failed.mods,
-        worlds: failed.worlds,
-        ..check
-    };
-    let done = update_with("modded", &without, |_, mods, before| {
-        assert_eq!(mods, [fitting("maps")]);
-        before().unwrap();
-        Ok(())
+    let done = update_with("modded", &failed.plan, |_, mods, before| {
+        assert_eq!(mods.fitting, [fitting("maps")]);
+        before(mods)
     });
     assert_eq!(done, Ok(Outcome::Done));
     assert_eq!(plays("modded"), NOV_22);
@@ -322,11 +324,11 @@ fn an_update_cut_short_after_its_mod_files_is_finished_at_the_next_start() {
     };
     // Cut short before the files change: nothing moved, and nothing is left behind.
     let record = modded.join("mod-browser/update.json");
-    let cut = update_with("modded", &check, |_, _, before| {
-        before().unwrap();
-        Err(NotInstalled::Changed)
+    let cut = update_with("modded", &check, |_, mods, before| {
+        before(mods).unwrap();
+        Err(NotInstalled::Stopped("cut short".into()))
     });
-    assert_eq!(cut, Ok(Outcome::Changed));
+    assert_eq!(cut, Err("cut short".into()));
     assert!(record.is_file());
     finish_started();
     assert!(!record.exists());
@@ -335,8 +337,8 @@ fn an_update_cut_short_after_its_mod_files_is_finished_at_the_next_start() {
     // The files changed, and the instance couldn't be saved.
     let store = root.join("launcher/instances.json");
     let saved = fs::read(&store).unwrap();
-    let cut = update_with("modded", &check, |home, _, before| {
-        before().unwrap();
+    let cut = update_with("modded", &check, |home, mods, before| {
+        before(mods).unwrap();
         list_maps(home, "1.1");
         fs::write(&store, "damaged").unwrap();
         Ok(())
@@ -353,46 +355,110 @@ fn an_update_cut_short_after_its_mod_files_is_finished_at_the_next_start() {
     assert!(!record.exists());
 }
 
-/// Worlds are backed up by folder: one renamed since the check is, and one that can't be stops
-/// the update.
+/// Saves `folder` in `home` as the world `name`, last played with the mod `ores`.
+fn world(home: &Path, folder: &str, name: &str) -> PathBuf {
+    use horizon_platform::world::nbt::{self, Tag};
+    let dir = home.join("saves").join(folder);
+    fs::create_dir_all(&dir).unwrap();
+    let text = |s: &str| Tag::String(s.into());
+    let list = Tag::List(vec![Tag::compound([("ModId", text("ores"))])]);
+    let root = nbt::NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("Data", Tag::compound([("LevelName", text(name))])),
+            ("fml", Tag::compound([("LoadingModList", list)])),
+        ]),
+    };
+    let bytes = nbt::write_named(&root, nbt::Limits::default()).unwrap();
+    fs::write(dir.join("level.dat"), bytes).unwrap();
+    dir
+}
+
+/// The worlds are listed again right before the backup: one made since the check is asked about
+/// first, one renamed since is still backed up, and one that can't be stops the update.
 #[test]
 fn a_world_at_stake_is_backed_up_or_nothing_is_updated() {
-    use horizon_platform::world::nbt::{self, Tag};
     let Some(root) = own_home("a_world_at_stake_is_backed_up_or_nothing_is_updated") else {
         return;
     };
     let modded = two_instances(&root);
     publish(NOV_22);
-    let world = modded.join("saves/hills");
-    fs::create_dir_all(&world).unwrap();
-    let name = |name: &str| {
-        let text = |s: &str| Tag::String(s.into());
-        let list = Tag::List(vec![Tag::compound([("ModId", text("ores"))])]);
-        let root = nbt::NamedTag {
-            name: "".into(),
-            tag: Tag::compound([
-                ("Data", Tag::compound([("LevelName", text(name))])),
-                ("fml", Tag::compound([("LoadingModList", list)])),
-            ]),
-        };
-        let bytes = nbt::write_named(&root, nbt::Limits::default()).unwrap();
-        fs::write(world.join("level.dat"), bytes).unwrap();
-    };
-    name("Hollow Hills");
+    world(&modded, "hills", "Hollow Hills");
     let found = |_: &Path, _: &str| Ok(mods(vec![], vec![unfit("ores")]));
     let Some(State::Ask(check)) = settle_with(found).pop().map(|w| w.state) else {
         panic!("not asked");
     };
     assert_eq!(world_names(&check.worlds), ["Hollow Hills"]);
-    name("Renamed");
-    let elsewhere = modded.join("moved");
-    fs::rename(&world, &elsewhere).unwrap();
-    let refused = update("modded", &check, &|_, _| {}).unwrap_err();
-    assert!(refused.contains("Hollow Hills"), "{refused}");
-    assert_eq!(plays("modded"), NOV_21);
+    let try_it = |check: &Check| update_with("modded", check, |_, mods, before| before(mods));
 
-    fs::rename(&elsewhere, &world).unwrap();
-    assert_eq!(update("modded", &check, &|_, _| {}), Ok(Outcome::Done));
+    let lakes = world(&modded, "lakes", "Lakes");
+    let Ok(Outcome::Changed(now)) = try_it(&check) else {
+        panic!("not asked again");
+    };
+    let mut names = world_names(&now.worlds);
+    names.sort();
+    assert_eq!(names, ["Hollow Hills", "Lakes"]);
+    assert_eq!(plays("modded"), NOV_21);
+    assert!(!modded.join("backups").exists());
+    fs::remove_dir_all(&lakes).unwrap();
+
+    world(&modded, "hills", "Renamed");
+    let lock = modded.join("saves/hills/session.lock");
+    fs::create_dir(&lock).unwrap();
+    let refused = try_it(&check).unwrap_err();
+    assert!(refused.contains("Renamed"), "{refused}");
+    assert_eq!(plays("modded"), NOV_21);
+    fs::remove_dir(&lock).unwrap();
+    assert_eq!(try_it(&check), Ok(Outcome::Done));
     assert_eq!(plays("modded"), NOV_22);
     assert_eq!(fs::read_dir(modded.join("backups")).unwrap().count(), 1);
+}
+
+/// The first save of a renamed instance writes the channel it already followed.
+#[test]
+fn renaming_an_instance_keeps_the_answer_to_stay() {
+    let Some(root) = own_home("renaming_an_instance_keeps_the_answer_to_stay") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    stay("modded", NOV_22).unwrap();
+    let rename = |channel| {
+        let edit = |meta: &mut instances::Meta| {
+            meta.name = Some("Other".into());
+            meta.channel = Some(channel);
+        };
+        instances::edit("modded", edit).unwrap();
+        plays("modded")
+    };
+    assert_eq!(rename(instances::Channel::default()), NOV_21);
+    // Following another channel is a choice of what it plays.
+    assert_ne!(instances::Channel::Stable, instances::Channel::default());
+    rename(instances::Channel::Stable);
+    assert_eq!(instances::find("modded").unwrap().held.on, None);
+}
+
+/// Trying again does what was tried, not what a check found meanwhile; the window shows what going
+/// on without the failed mod does.
+#[test]
+fn trying_again_keeps_the_plan_that_was_shown() {
+    let plan = |mods| Check {
+        on: NOV_21.into(),
+        to: NOV_22.into(),
+        mods,
+        worlds: Vec::new(),
+    };
+    let tried = plan(mods(vec![fitting("maps")], vec![]));
+    let left = plan(mods(vec![], vec![unfit("maps")]));
+    let failed = Failed {
+        said: vec!["maps".into()],
+        count: 1,
+        plan: left.clone(),
+    };
+    let again = Again::of("modded", &tried, Outcome::Failed(failed)).unwrap();
+    assert_eq!((&again.check, again.shown()), (&tried, &left));
+    // A plan that changed is shown as it is now, and that is what the next yes is for.
+    let again = Again::of("modded", &tried, Outcome::Changed(left.clone())).unwrap();
+    assert_eq!((&again.check, again.shown()), (&left, &left));
+    assert_eq!(Again::of("modded", &tried, Outcome::Done), None);
 }

@@ -23,6 +23,18 @@ pub struct Check {
     pub worlds: Vec<World>,
 }
 
+impl Check {
+    /// The same move doing `mods` to them.
+    fn with(&self, home: &Path, mods: Mods) -> Result<Self, String> {
+        Ok(Check {
+            on: self.on.clone(),
+            to: self.to.clone(),
+            worlds: at_stake(home, &mods)?,
+            mods,
+        })
+    }
+}
+
 /// Where an instance held back from a newer build stands.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum State {
@@ -213,34 +225,31 @@ pub struct Failed {
     pub said: Vec<String>,
     /// How many of them.
     pub count: usize,
-    /// What going on without them does to the mods, and the worlds then at stake.
-    pub mods: Mods,
-    pub worlds: Vec<World>,
+    /// What going on without them does.
+    pub plan: Check,
 }
 
 impl Failed {
-    fn of(home: &Path, mods: &Mods, failed: &[(String, String)]) -> Result<Self, String> {
+    fn of(home: &Path, check: &Check, failed: &[(String, String)]) -> Result<Self, String> {
         let said = failed.iter().map(|(id, why)| {
-            let m = mods.fitting.iter().find(|m| m.id == *id);
+            let m = check.mods.fitting.iter().find(|m| m.id == *id);
             trf(
                 "{title} wasn't updated: {error}",
                 &[("title", m.map_or(id, |m| &m.name)), ("error", why)],
             )
         });
         let said = said.collect();
-        let mods = next_build::without(home, mods, failed);
         Ok(Failed {
             said,
             count: failed.len(),
-            worlds: at_stake(home, &mods)?,
-            mods,
+            plan: check.with(home, next_build::without(home, &check.mods, failed))?,
         })
     }
 }
 
 /// The button that goes on after `failed`: worlds at stake are backed up first.
 pub fn go_on_without(failed: &Failed) -> &'static str {
-    match (failed.worlds.is_empty(), failed.count) {
+    match (failed.plan.worlds.is_empty(), failed.count) {
         (true, 1) => tr("Go on without it"),
         (true, _) => tr("Go on without them"),
         (false, 1) => tr("Back up worlds and go on without it"),
@@ -248,7 +257,7 @@ pub fn go_on_without(failed: &Failed) -> &'static str {
     }
 }
 
-type Before<'a> = &'a dyn Fn() -> Result<(), String>;
+type Before<'a> = &'a dyn Fn(&Mods) -> Result<(), NotInstalled>;
 
 /// How an update that could be tried ended.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -256,8 +265,40 @@ pub enum Outcome {
     Done,
     /// A promised version couldn't be installed: nothing changed.
     Failed(Failed),
-    /// The mods aren't what the player was shown any more: nothing changed, ask again.
-    Changed,
+    /// The mods, their versions or the worlds aren't what the player was shown any more: nothing
+    /// changed, and this is to be asked now.
+    Changed(Check),
+}
+
+/// What the window asks after an update that changed nothing, instead of what the last check found.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Again {
+    /// The instance.
+    pub id: String,
+    /// What was tried, or what it is now ([`Outcome::Changed`]): trying again does this.
+    pub check: Check,
+    pub failed: Option<Failed>,
+}
+
+impl Again {
+    /// None when the update is done.
+    pub fn of(id: &str, tried: &Check, outcome: Outcome) -> Option<Self> {
+        let (check, failed) = match outcome {
+            Outcome::Done => return None,
+            Outcome::Failed(failed) => (tried.clone(), Some(failed)),
+            Outcome::Changed(now) => (now, None),
+        };
+        Some(Again {
+            id: id.to_owned(),
+            check,
+            failed,
+        })
+    }
+
+    /// The plan the window shows: going on without what failed, or the one that is tried again.
+    pub fn shown(&self) -> &Check {
+        self.failed.as_ref().map_or(&self.check, |f| &f.plan)
+    }
 }
 
 /// What is said of [`Outcome::Changed`].
@@ -265,9 +306,11 @@ pub fn changed() -> &'static str {
     tr("Your mods or their versions changed since they were checked, so nothing was updated. Look at the list again.")
 }
 
-/// Updates anyway: installs the versions that fit, with the worlds at stake backed up right
-/// before, then lets the instance go. A mod with none stays installed, and the game or the build
-/// leaves it out. Err when a world can't be backed up or a change can't be saved. Workers only.
+/// Updates anyway, once the player agreed to `check`: plans it once more, and when nothing differs
+/// does exactly that. The versions that fit are installed, with the worlds at stake backed up right
+/// before, then the instance is let go. A mod with none stays installed, and the game or the build
+/// leaves it out. Err when a world can't be backed up, the mods can't be checked or a change can't
+/// be saved. Workers only.
 pub fn update(id: &str, check: &Check, progress: &dyn Fn(&str, f32)) -> Result<Outcome, String> {
     update_with(id, check, |home, mods, before| {
         next_build::install_fitting(home, &check.to, mods, before, progress)
@@ -277,7 +320,7 @@ pub fn update(id: &str, check: &Check, progress: &dyn Fn(&str, f32)) -> Result<O
 fn update_with(
     id: &str,
     check: &Check,
-    install: impl Fn(&Path, &[Fitting], Before<'_>) -> Result<(), NotInstalled>,
+    install: impl Fn(&Path, &Mods, Before<'_>) -> Result<(), NotInstalled>,
 ) -> Result<Outcome, String> {
     let home = &instances::find(id)?.home;
     let started = Started {
@@ -288,37 +331,34 @@ fn update_with(
             .map(|m| (m.id.clone(), m.to.clone()))
             .collect(),
     };
-    let back_up = || {
-        check.worlds.iter().try_for_each(|world| {
-            worlds::backup(home, world).map(|_| ()).map_err(|why| {
-                trf(
+    let before = |mods: &Mods| {
+        // As they are now: one can have been made, or saved with such a mod, since the check.
+        let worlds = at_stake(home, mods).map_err(NotInstalled::Stopped)?;
+        let folders = |worlds: &[World]| -> std::collections::BTreeSet<_> {
+            worlds.iter().map(|w| w.path.clone()).collect()
+        };
+        if folders(&worlds) != folders(&check.worlds) {
+            return Err(NotInstalled::Changed(mods.clone()));
+        }
+        for world in &worlds {
+            worlds::backup(home, world).map_err(|why| {
+                NotInstalled::Stopped(trf(
                     "{world} couldn't be backed up, so nothing was updated: {error}",
                     &[("world", &world.name), ("error", &why)],
-                )
-            })
-        })
+                ))
+            })?;
+        }
+        match mods.fitting.is_empty() {
+            true => Ok(()),
+            false => started.save(home).map_err(NotInstalled::Stopped),
+        }
     };
-    if check.mods.fitting.is_empty() {
-        back_up()?;
-    } else {
-        let unsaved = std::cell::RefCell::new(None);
-        let before = || {
-            back_up()
-                .and_then(|()| started.save(home))
-                .inspect_err(|why| {
-                    unsaved.replace(Some(why.clone()));
-                })
-        };
-        match install(home, &check.mods.fitting, &before) {
-            Ok(()) => {}
-            Err(NotInstalled::Changed) => return Ok(Outcome::Changed),
-            Err(NotInstalled::Failed(failed)) => {
-                // A world that can't be backed up is no mod's failure.
-                return match unsaved.take() {
-                    Some(why) => Err(why),
-                    None => Failed::of(home, &check.mods, &failed).map(Outcome::Failed),
-                };
-            }
+    match install(home, &check.mods, &before) {
+        Ok(()) => {}
+        Err(NotInstalled::Stopped(why)) => return Err(why),
+        Err(NotInstalled::Changed(mods)) => return check.with(home, mods).map(Outcome::Changed),
+        Err(NotInstalled::Failed(failed)) => {
+            return Failed::of(home, check, &failed).map(Outcome::Failed)
         }
     }
     let_go(id, &check.on, &check.to, Some(started.without.clone()))?;
@@ -404,11 +444,12 @@ pub fn lines(w: &Waiting) -> Vec<String> {
         State::Unknown(why) => out.push(unknown(&to, why)),
         State::Ask(check) | State::Stayed(check) => {
             out.push(headline(check));
-            out.extend(check.mods.fitting.iter().map(|m| {
-                trf(
+            out.extend(check.mods.fitting.iter().map(|m| match added(m) {
+                Some(added) => format!("{}: {added}", m.name),
+                None => trf(
                     "{mod}: {from} is replaced with {to}, which fits",
                     &[("mod", &m.name), ("from", &m.from), ("to", &m.to)],
-                )
+                ),
             }));
             out.extend(check.mods.unfit.iter().map(|m| {
                 trf(
@@ -423,6 +464,16 @@ pub fn lines(w: &Waiting) -> Vec<String> {
         _ => how(&w.name),
     });
     out
+}
+
+/// What is said of a library that wasn't installed, or was turned off; None for a replaced mod.
+pub fn added(m: &Fitting) -> Option<String> {
+    (m.from.is_empty() || m.from == m.to).then(|| {
+        trf(
+            "{version} is added, as another mod needs it",
+            &[("version", &m.to)],
+        )
+    })
 }
 
 /// A reason on its own: elsewhere it follows a mod's name.
@@ -497,10 +548,19 @@ fn update_named_with(
         lines(&waiting(&i, on.clone(), to.clone(), state)).join("\n")
     })?;
     let mut said = Vec::new();
+    let mut tries = 0;
     loop {
+        tries += 1;
         let failed = match update(&i.id, &check, progress)? {
             Outcome::Done => break,
-            Outcome::Changed => return Err(format!("{}\n{}", changed(), check_again(&i.name))),
+            // Nothing was shown here yet: the command asks for the update as it is now.
+            Outcome::Changed(now) if tries < 5 => {
+                check = now;
+                continue;
+            }
+            Outcome::Changed(_) => {
+                return Err(format!("{}\n{}", changed(), check_again(&i.name)));
+            }
             Outcome::Failed(failed) => failed,
         };
         said.extend(failed.said);
@@ -516,7 +576,7 @@ fn update_named_with(
             ));
             return Err(said.join("\n"));
         }
-        (check.mods, check.worlds) = (failed.mods, failed.worlds);
+        check = failed.plan;
     }
     if !check.mods.unfit.is_empty() {
         let names: Vec<&str> = check.mods.unfit.iter().map(|m| m.name.as_str()).collect();

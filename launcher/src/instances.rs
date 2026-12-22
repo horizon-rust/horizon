@@ -1869,10 +1869,10 @@ fn edit_checked_in(
     let pos = position_in(&all, query)?;
     let instance = all.swap_remove(pos);
     let meta = store.instances.entry(instance.id.clone()).or_default();
-    let before = (meta.version.clone(), meta.channel);
+    let before = (meta.version.clone(), meta.channel.unwrap_or_default());
     change(meta)?;
     // Choosing what it plays ends a hold on what it played.
-    if (meta.version.as_ref(), meta.channel) != (before.0.as_ref(), before.1) {
+    if (&meta.version, meta.channel.unwrap_or_default()) != (&before.0, before.1) {
         meta.held.on = None;
     }
     meta.name = meta.name.take().map(|n| n.trim().to_string());
