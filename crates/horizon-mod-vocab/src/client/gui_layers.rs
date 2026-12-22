@@ -14,7 +14,10 @@ pub struct GuiLayer {
 /// A HUD element a native mod registers once at start (Fabric's `HudElement`): a layer
 /// like a `GuiLayer`, plus the layer or element it inherits its visibility from. When
 /// the parent is canceled in `gui_layer_pre` for a frame, this element skips pre, draw
-/// and post that frame. Inheritance follows cancel only: a parent that simply does not
+/// and post that frame. A child placed before a mod layer or element parent still skips
+/// when that parent is canceled; a child placed before a vanilla parent keeps drawing in
+/// order, and vanilla cancel applies to children placed after it. Inheritance follows
+/// cancel only: a parent that simply does not
 /// draw this frame, such as vehicle health off a mount, leaves the element drawing.
 /// Placement keeps its existing meaning and changes only where the element sits in the
 /// layer order, never whether it draws.

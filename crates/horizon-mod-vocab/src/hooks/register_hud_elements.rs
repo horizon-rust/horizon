@@ -7,8 +7,11 @@ pub trait Hooks {
     /// parent, the layer or element id whose cancel hides it. Asked once at start, on the
     /// client. `gui_layer_draw` draws each element between `gui_layer_pre` and
     /// `gui_layer_post` like a layer; canceling the parent in `gui_layer_pre` hides the element
-    /// that frame, while canceling the element leaves the parent untouched. Inheritance
-    /// follows cancel only, not a parent that simply does not draw this frame. An unknown
+    /// that frame, while canceling the element leaves the parent untouched. A child placed
+    /// before a mod layer or element parent still skips when that parent is canceled; a child
+    /// placed before a vanilla parent keeps drawing in order, and vanilla cancel applies to
+    /// children placed after it. Inheritance follows cancel only, not a parent that simply
+    /// does not draw this frame. An unknown
     /// parent, the element itself or a parent cycle is logged and the element is left out.
     /// Registration order between layers and elements does not matter: resolution happens
     /// after all are collected.
@@ -26,8 +29,10 @@ out.
 
 Each frame the HUD shows, every element is drawn in the layer order. Cancel the parent in
 `Hooks::gui_layer_pre` and the element skips pre, draw and post that frame; cancel the element
-and the parent is untouched. A child placed before its parent still skips when the parent is
-canceled. Grandchildren inherit through the chain, while sibling subtrees are independent.
+and the parent is untouched. A child placed before a mod layer or element parent still skips
+when that parent is canceled; a child placed before a vanilla parent keeps drawing in order,
+and vanilla cancel applies to children placed after it. Grandchildren inherit through the
+chain, while sibling subtrees are independent.
 Inheritance follows cancel only: a parent that simply does not draw this frame, such as
 vehicle health off a mount, leaves the element drawing. Existing `gui_layer_pre` handlers need
 no knowledge of children. Camera overlays are not GUI layers and cannot be parents.

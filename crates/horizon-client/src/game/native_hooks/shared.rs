@@ -2973,7 +2973,26 @@ impl Game<'_> {
                 next = order.parent(parent);
             }
         }
-        resolve.sort_by_key(|ancestor| order.position(ancestor).unwrap_or(usize::MAX));
+        // Ancestors before descendants, so a descendant Pre never fires before an
+        // inherited cancel from a mod ancestor is known; paint order breaks ties.
+        let depth = |id: &str| {
+            let mut depth = 0;
+            let mut next = order.parent(id);
+            for _ in 0..order.len() {
+                let Some(parent) = next else {
+                    break;
+                };
+                depth += 1;
+                next = order.parent(parent);
+            }
+            depth
+        };
+        resolve.sort_by_key(|ancestor| {
+            (
+                depth(ancestor),
+                order.position(ancestor).unwrap_or(usize::MAX),
+            )
+        });
         for ancestor in resolve {
             if order.ancestor_canceled(&ancestor, &self.hud_layers_canceled) {
                 self.hud_layers_canceled.push(ancestor.clone());
@@ -3000,10 +3019,14 @@ impl Game<'_> {
         draw: impl FnOnce(&mut Self, &mut HudBatch) -> R,
     ) -> Option<R> {
         self.draw_mod_gui_layers(Some(layer), batch);
-        let canceled = if self
-            .hud_layers_pre_fired
-            .iter()
-            .any(|fired| fired == layer)
+        // The pre-fired cache is scoped to a HUD pass, which begin_hud_layers clears;
+        // a direct dispatch outside a pass fires Pre every time.
+        let in_pass = self.hud_layer_next.is_some();
+        let canceled = if in_pass
+            && self
+                .hud_layers_pre_fired
+                .iter()
+                .any(|fired| fired == layer)
         {
             self.hud_layers_canceled
                 .iter()
@@ -3011,9 +3034,11 @@ impl Game<'_> {
         } else {
             let mut canceled = false;
             self.native_gui_layer_pre(layer, batch, &mut canceled);
-            self.hud_layers_pre_fired.push(layer.to_owned());
-            if canceled {
-                self.hud_layers_canceled.push(layer.to_owned());
+            if in_pass {
+                self.hud_layers_pre_fired.push(layer.to_owned());
+                if canceled {
+                    self.hud_layers_canceled.push(layer.to_owned());
+                }
             }
             canceled
         };

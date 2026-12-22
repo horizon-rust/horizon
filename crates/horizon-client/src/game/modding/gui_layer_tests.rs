@@ -72,6 +72,17 @@ impl Hooks for Compass {
                 Above("minecraft:hotbar".into()),
                 "minecraft:vehicle_health",
             ),
+            ("compass:root", AboveAll, "compass:top"),
+            (
+                "compass:mid",
+                Below("compass:root".into()),
+                "compass:root",
+            ),
+            (
+                "compass:leaf",
+                Below("compass:mid".into()),
+                "compass:mid",
+            ),
         ] {
             event.elements.push(HudElement {
                 id: id.into(),
@@ -99,7 +110,7 @@ struct Hider;
 #[mod_api::__subscriptions]
 impl Hooks for Hider {
     fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
-        if event.layer == "compass:bar" {
+        if event.layer == "compass:bar" || event.layer == "compass:root" {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -143,7 +154,9 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
         // but its `post` still fires, as a vanilla layer's does. Elements inherit that cancel:
         // `early`, placed before its parent `bar`, and `badge` and `badge_child` all skip pre,
         // draw and post by inheritance, while `orphan_badge` still draws because its
-        // absent parent `minecraft:vehicle_health` was not canceled.
+        // absent parent `minecraft:vehicle_health` was not canceled. The `leaf` before `mid`
+        // before the canceled `root` chain also skips pre: ancestors resolve first, so `mid`
+        // never fires pre before `root` cancel is known, and only `root` posts.
         game.begin_hud_layers(true, &mut batch);
         vanilla(game, &mut batch, "minecraft:hotbar");
         vanilla(game, &mut batch, "minecraft:effects");
@@ -153,6 +166,7 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
             take(),
             [
                 "pre compass:bar",
+                "pre compass:root",
                 "pre compass:under_crosshair",
                 "draw compass:under_crosshair",
                 "post compass:under_crosshair",
@@ -172,6 +186,7 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
                 "pre compass:top",
                 "draw compass:top",
                 "post compass:top",
+                "post compass:root",
             ]
         );
 

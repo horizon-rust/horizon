@@ -104,6 +104,7 @@ impl Hooks for Listener {
 
 fn draw(game: &mut Game<'_>, indicator: &Indicator) -> Reads {
     let mut batch = HudBatch::new([320, 240], game.settings.gui_scale_inputs());
+    game.begin_hud_layers(true, &mut batch);
     assert!(
         game.gui_layer("minecraft:crosshair", &mut batch, |_, _| {})
             .is_some()
