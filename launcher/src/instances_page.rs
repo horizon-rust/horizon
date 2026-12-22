@@ -74,6 +74,8 @@ pub(super) struct InstanceDialog {
 #[derive(Default)]
 pub(super) struct Instances {
     pub(super) list: Vec<Instance>,
+    /// The default instance's name while it is removed: the new-instance dialog offers it back.
+    pub(super) removed: Option<String>,
     pub(super) dialog: Option<InstanceDialog>,
     /// A new-instance dialog just closed, drawn on while it eases out ([`Instances::close_dialog`]).
     pub(super) leaving: Option<InstanceDialog>,
@@ -105,6 +107,7 @@ impl Instances {
 impl Launcher {
     pub(super) fn reload_instances(&mut self) {
         self.instances.list = instances::list();
+        self.instances.removed = instances::removed_default();
         // A picture may have come or gone with the change.
         self.instances
             .icons
@@ -1072,10 +1075,7 @@ impl Launcher {
         let is_default = instance.kind == InstanceKind::Default;
         let line = match &self.instances.delete_error {
             Some(e) => e.clone(),
-            None if is_default => trf(
-                "Remove {name} from the launcher? Horizon's shared game folder stays on disk.",
-                &[("name", &instance.name)],
-            ),
+            None if is_default => removal_note(&instance.name),
             None => trf(
                 "Move {name} to the Trash, with its worlds and settings? You can get it back from there.",
                 &[("name", &instance.name)],
@@ -1159,6 +1159,34 @@ impl Launcher {
             Err(e) => self.instances.delete_error = Some(e),
         }
     }
+}
+
+impl Launcher {
+    /// Puts the removed default instance back and selects it, so its worlds show at once.
+    pub(super) fn restore_default(&mut self) {
+        match instances::restore_default() {
+            Ok(back) => {
+                self.instances.close_dialog();
+                self.reload_instances();
+                self.select_instance(&back);
+                self.go(Page::Play);
+                crate::glass_toast::say(trf("{name} is back", &[("name", &back.name)]));
+            }
+            Err(e) => {
+                if let Some(d) = &mut self.instances.dialog {
+                    d.error = Some(e);
+                }
+            }
+        }
+    }
+}
+
+/// What removing the default instance keeps, and how it comes back.
+pub(super) fn removal_note(name: &str) -> String {
+    trf(
+        "Its worlds stay on disk. To bring it back: Add instance, then Restore {name}.",
+        &[("name", name)],
+    )
 }
 
 /// "3 h 05 min in total · last played today", or "Not played yet".

@@ -276,9 +276,12 @@ enum InstanceCmd {
     /// Rename an instance (its folder stays)
     Rename { instance: String, name: String },
     /// Delete an instance: its folder (worlds, options, packs) goes to the Trash, where you can
-    /// get it back. Horizon's own instance is only taken off the list, once you have another,
-    /// and its folder stays
+    /// get it back. Horizon's own instance is only taken off the list, once you have another:
+    /// its worlds stay on disk, and `instance restore` brings it back
     Delete { instance: String },
+    /// Put Horizon's own instance back on the list after it was removed, with its worlds,
+    /// version, name and launch options
+    Restore,
     /// Set an instance's icon: a block or item name from your prepared files (grass_block),
     /// a colour (#3fa7d6), or none
     Icon { instance: String, icon: String },
@@ -3160,13 +3163,21 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             match as_json {
                 true => json(serde_json::json!({"deleted": gone.id, "trashed": trashed})),
                 false if gone.kind == instances::Kind::Default => {
-                    let name = [("name", gone.name.as_str())];
-                    let text = "{name} was removed from the launcher.";
-                    println!("{}", crate::i18n::trf(text, &name));
+                    println!(
+                        "{}",
+                        trf(
+                            "{name} was removed from the launcher. Its worlds stay on disk; bring it back with {command}.",
+                            &[
+                                ("name", &gone.name),
+                                ("command", "horizon-launcher instance restore"),
+                            ],
+                        )
+                    );
                 }
                 false => println!("{} is in the Trash.", gone.name),
             }
         }
+        InstanceCmd::Restore => changed(instances::restore_default()?),
         InstanceCmd::Rename { instance, name } => {
             changed(instances::edit(&instance, |m| m.name = Some(name))?)
         }

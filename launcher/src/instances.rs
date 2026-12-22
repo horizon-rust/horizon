@@ -20,6 +20,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 /// The default instance's id: the game's home itself.
 pub const DEFAULT: &str = "horizon";
+/// The id of a folder somebody named `instances/horizon`: the bare name is [`DEFAULT`]'s, whose
+/// saved choices it must neither show nor take with it when it is deleted.
+const OWN_HORIZON: &str = "instance:horizon";
 const FILE: &str = "instances.json";
 const IDENTITY: &str = ".horizon-instance-id";
 /// Where new instances live, in the game's home.
@@ -514,6 +517,44 @@ fn list_in(game_home: &Path, data: &Path) -> Vec<Instance> {
     list
 }
 
+/// [`list`] with the default instance even while it is removed: its folder, worlds and mods are
+/// still there, so what looks after every folder must not pass over it.
+pub fn list_with_removed() -> Vec<Instance> {
+    let mut store = Store::load(&backend::data_dir()).unwrap_or_default();
+    store.default_hidden = false;
+    let game_home = backend::game_home();
+    let own = own_folders(&game_home).ok().flatten().unwrap_or_default();
+    list_with_store(&game_home, own, &mut store, true)
+}
+
+/// The name of the default instance while it is removed from the list ([`restore_default`]).
+pub fn removed_default() -> Option<String> {
+    let store = Store::load(&backend::data_dir()).ok()?;
+    store.default_hidden.then(|| {
+        let name = store.instances.get(DEFAULT).and_then(|m| m.name.clone());
+        name.unwrap_or_else(|| "Horizon".into())
+    })
+}
+
+/// Puts the default instance back on the list, with the choices it had. Its folder never moved.
+pub fn restore_default() -> Result<Instance, String> {
+    restore_default_in(&backend::game_home(), &backend::data_dir())
+}
+
+fn restore_default_in(game_home: &Path, data: &Path) -> Result<Instance, String> {
+    let _lock = lock_store(data)?;
+    let mut store = Store::load(data)?;
+    if store.default_hidden {
+        store.default_hidden = false;
+        store.save(data)?;
+    }
+    let own = own_folders(game_home)?.unwrap_or_default();
+    let all = list_with_store(game_home, own, &mut store, true);
+    all.into_iter()
+        .find(|i| i.kind == Kind::Default)
+        .ok_or_else(|| instance_unavailable(DEFAULT))
+}
+
 fn own_folders(game_home: &Path) -> Result<Option<Vec<String>>, String> {
     let path = game_home.join(OWN);
     let read = || -> std::io::Result<Option<Vec<String>>> {
@@ -611,6 +652,7 @@ fn list_with_packs(
         let ids = default_iter
             .chain(own.iter().map(|id| match id.split_once(':') {
                 Some(pair @ ("port" | "pack", _)) => pair,
+                _ if id == DEFAULT => ("", OWN_HORIZON),
                 _ => ("", id.as_str()),
             }))
             .chain(ports.iter().map(|p| ("port", p.slug.as_str())))
@@ -631,15 +673,11 @@ fn list_with_packs(
     }
     out.extend(own.into_iter().map(|slug| {
         let dir = game_home.join(OWN).join(&slug);
-        instance_at(
-            store,
-            slug,
-            NameFallback::Id,
-            Kind::Own,
-            dir.clone(),
-            dir,
-            take_next(),
-        )
+        let (id, name) = match slug == DEFAULT {
+            true => (OWN_HORIZON.into(), NameFallback::Text(DEFAULT)),
+            false => (slug, NameFallback::Id),
+        };
+        instance_at(store, id, name, Kind::Own, dir.clone(), dir, take_next())
     }));
     out.extend(
         ports
@@ -1137,28 +1175,58 @@ pub fn delete_id_with_selection(id: &str) -> Result<DeleteOutcome, String> {
 }
 
 fn delete_with_selection_mode(query: &str, exact_id: bool) -> Result<DeleteOutcome, String> {
-    let (gone, store_saved) = delete_in(
-        &backend::game_home(),
-        &backend::data_dir(),
-        query,
-        exact_id,
-        &crate::desktop_seams::to_trash,
-    )?;
-    let mut settings = backend::Settings::load();
-    let was_selected = settings.instance.as_ref() == Some(&gone.id)
-        || (gone.kind == Kind::Default && settings.instance.is_none());
+    let done = delete_selecting(query, exact_id, &crate::desktop_seams::to_trash)?;
+    crate::storage::eviction::request_cleanup();
+    Ok(done)
+}
+
+/// The selection moves on before anything is deleted: a launcher stopped in between leaves Play
+/// an instance that is there, never the one that went. It goes back when nothing was deleted.
+fn delete_selecting(
+    query: &str,
+    exact_id: bool,
+    trash: &dyn Fn(&Path) -> Result<(), String>,
+) -> Result<DeleteOutcome, String> {
+    let all = list();
+    let gone = match exact_id {
+        true => all.iter().find(|i| i.id == query.trim()),
+        false => Some(&all[position_in(&all, query)?]),
+    }
+    .ok_or_else(|| instance_unavailable(query.trim()))?;
+    let settings = backend::Settings::load();
+    let was_selected = match &settings.instance {
+        Some(id) => *id == gone.id,
+        None => gone.kind == Kind::Default,
+    };
     let selection_saved = if was_selected {
-        let next = list()
-            .into_iter()
-            .next()
-            .and_then(|i| (i.kind != Kind::Default).then_some(i.id));
-        settings.instance = next;
-        settings.save()
+        let next = all.iter().find(|i| i.id != gone.id);
+        let next = next.filter(|i| i.kind != Kind::Default);
+        select_id(next.map(|i| i.id.clone()))
     } else {
         Ok(())
     };
-    crate::storage::eviction::request_cleanup();
-    Ok((gone, store_saved, selection_saved))
+    let deleted = delete_in(
+        &backend::game_home(),
+        &backend::data_dir(),
+        &gone.id,
+        true,
+        trash,
+    );
+    match deleted {
+        Ok((gone, store_saved)) => Ok((gone, store_saved, selection_saved)),
+        Err(e) => {
+            if was_selected {
+                select_id(settings.instance)?;
+            }
+            Err(e)
+        }
+    }
+}
+
+fn select_id(id: Option<String>) -> Result<(), String> {
+    let mut settings = backend::Settings::load();
+    settings.instance = id;
+    settings.save()
 }
 
 /// Deletes the instance's folder to the Trash, then forgets it in the store. The
@@ -1194,6 +1262,7 @@ fn delete_in(
                 &[("name", &instance.name)],
             ));
         }
+        let _idle = default_idle(game_home, data, &instance.name)?;
         // Its choices stay: when it comes back, its worlds are still pinned to the version they
         // were played in rather than opened in a newer one.
         store.default_hidden = true;
@@ -1209,6 +1278,26 @@ fn delete_in(
     }
     let saved = if dirty { store.save(data) } else { Ok(()) };
     Ok((instance, saved))
+}
+
+/// Keeps the default instance's game from starting while it is removed, and refuses when it
+/// already runs, started by any launcher (`run_leases::shared`).
+fn default_idle(
+    game_home: &Path,
+    data: &Path,
+    name: &str,
+) -> Result<Option<crate::run_leases::Claim>, String> {
+    if !game_home.is_dir() {
+        return Ok(None);
+    }
+    match crate::cache_cleanup::claim_instance_in(game_home, data) {
+        Ok(claim) => Ok(Some(claim)),
+        Err(crate::cache_cleanup::Error::Busy) => Err(crate::i18n::trf(
+            "{name} is running: close the game before removing it.",
+            &[("name", name)],
+        )),
+        Err(e) => Err(crate::native_mods::cache_error(e)),
+    }
 }
 
 /// The instance Play starts: the one picked in the launcher, else Horizon.
@@ -1377,6 +1466,8 @@ fn used_versions(
 ) -> Result<impl Iterator<Item = (String, String)>, String> {
     let game_home = backend::game_home();
     let mut store = Store::load(&backend::data_dir())?;
+    // A removed default keeps its worlds and can come back: so does the build they were played in.
+    store.default_hidden = false;
     let all = list_checked_with_store(&game_home, &mut store)?;
     let mut used = Vec::new();
     for instance in all {
@@ -1453,7 +1544,10 @@ fn absorb_held_selection_in(
         .or_else(|| installed.first());
     let newest = nightly::latest_for(Channel::Nightly, installed, None);
     let mut store = Store::load(data)?;
+    // A default removed before this ran is carried over too: its worlds are still there.
+    let hidden = std::mem::take(&mut store.default_hidden);
     let instances = list_checked_with_store(game_home, &mut store)?;
+    store.default_hidden = hidden;
     let mut changed = false;
     for instance in instances.into_iter().filter(Instance::follows_horizon) {
         let old = match instance.channel {

@@ -899,7 +899,7 @@ impl Launcher {
                                     ui::text(13., FontWeight::NORMAL, ink::NOTE)
                                         .mt(px(2.))
                                         .child(if editing.kind == InstanceKind::Default {
-                                            tr("Removes it from the launcher list. Horizon's shared game folder stays on disk.")
+                                            tr("Takes it off the launcher's list. Its worlds, mods and settings stay on disk.")
                                         } else {
                                             tr("Its mods, settings and worlds go to the Trash. Back up worlds you want to keep first.")
                                         }),

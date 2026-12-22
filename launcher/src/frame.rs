@@ -1323,7 +1323,13 @@ impl Launcher {
         // ends 6 px inside the row and sits in the row's middle.
         let x = f32::from(row.origin.x + row.size.width) - 6. + 12.;
         let button_top = f32::from(row.origin.y) + (f32::from(row.size.height) - 32.) / 2.;
-        let y = (button_top - 8.).min(height - 330.).max(8.);
+        // The note under Remove… takes a few lines more.
+        let tall = if confirm && instance.kind == InstanceKind::Default {
+            420.
+        } else {
+            330.
+        };
+        let y = (button_top - 8.).min(height - tall).max(8.);
         let item = |key: &'static str, icon: &'static str, label: String| {
             ui::menu_row(format!("row-menu-{key}"), icon, label, false, &t)
         };
@@ -1353,7 +1359,7 @@ impl Launcher {
             },
             if instance.kind == InstanceKind::Default {
                 if confirm {
-                    tr("Click again to remove (folder stays)")
+                    tr("Click again to remove")
                 } else {
                     tr("Remove…")
                 }
@@ -1457,6 +1463,15 @@ impl Launcher {
             delete.opacity(0.4).cursor_default()
         };
         menu = menu.child(div().mt(px(4.)).child(delete));
+        if confirm && instance.kind == InstanceKind::Default {
+            menu = menu.child(
+                ui::text(12.5, FontWeight::NORMAL, ink::NOTE)
+                    .px(px(12.))
+                    .pb(px(8.))
+                    .line_height(px(18.))
+                    .child(crate::instances_page::removal_note(&instance.name)),
+            );
+        }
         Some(
             deferred(anchored().position(point(px(x), px(y))).child(menu))
                 .with_priority(1)
