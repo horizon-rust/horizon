@@ -1814,6 +1814,8 @@
   "The installed pack changed while this update was being checked.": "检查此次更新时，已安装的整合包发生了变化。",
   "The instance's folder as it is, in one zip file.": "此实例的文件夹原样打包为一个 zip 文件。",
   "The instance's version changed. Press Play again.": "该实例的版本已更改。请再次点击开始游戏。",
+  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet ({size}). Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具（{size}）也尚未下载。请检查网络连接，然后重试。",
+  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet. Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具也尚未下载。请检查网络连接，然后重试。",
   "The mod tools for {build} are older than this launcher can build with. Pick a newer version.\n(Rust {rust}; this launcher builds with {ours})": "{build} 的模组工具太旧，此启动器无法用它构建。请选择更新的版本。\n（Rust {rust}；此启动器使用 {ours} 构建）",
   "The mod tools for {build} aren't ready yet. Pick another version, or try again later.": "{build} 的模组工具尚不可用。请选择其他版本，或稍后重试。",
   "The mod tools for {build} didn't pass Horizon's safety check, so nothing was installed and your game is untouched. Try again later; if it keeps happening, please report it.": "{build} 的模组工具未通过 Horizon 安全检查，因此未安装任何内容，您的游戏未受影响。请稍后重试；如果问题持续出现，请报告给我们。",
@@ -2151,7 +2153,5 @@
   "Hide compiler output": "隐藏编译器输出",
   "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
   "Show compiler output": "显示编译器输出",
-  "Waiting for compiler output…": "正在等待编译器输出…",
-  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet ({size}). Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具（{size}）也尚未下载。请检查网络连接，然后重试。",
-  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet. Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具也尚未下载。请检查网络连接，然后重试。"
+  "Waiting for compiler output…": "正在等待编译器输出…"
 }

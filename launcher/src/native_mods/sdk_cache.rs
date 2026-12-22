@@ -304,16 +304,25 @@ impl Source {
     /// The bases the releases list in `lists` names. Without a usable list there is nowhere to
     /// ask, which says nothing about whether a build has an SDK (#26794).
     fn of_lists(lists: &Result<crate::dist::Snapshot, String>) -> Self {
-        // Another list's refusal says nothing about this one.
-        let refused = |snapshot: &crate::dist::Snapshot| {
-            let releases = horizon_release_sign::dist::Kind::Releases;
-            snapshot.refused.iter().any(|(kind, _)| *kind == releases)
+        // What became of another list says nothing about this one.
+        let of_releases = |(kind, _): &&(horizon_release_sign::dist::Kind, String)| {
+            *kind == horizon_release_sign::dist::Kind::Releases
         };
         match lists {
             Err(why) => Self::Refused(why.clone()),
             Ok(snapshot) => match snapshot.releases() {
                 Ok(releases) => Self::Listed(releases.bases.clone()),
-                Err(_) if snapshot.releases.is_none() && !refused(snapshot) => Self::Unreachable,
+                Err(_)
+                    if snapshot.releases.is_none()
+                        && !snapshot.refused.iter().any(|r| of_releases(&r)) =>
+                {
+                    // A host that answered with an error was reached: that is why.
+                    let mut failed = snapshot.failed.iter().filter(of_releases);
+                    match failed.find(|(_, why)| why.contains(" answered ")) {
+                        Some((_, why)) => Self::Refused(why.clone()),
+                        None => Self::Unreachable,
+                    }
+                }
                 Err(why) => Self::Refused(why),
             },
         }

@@ -1243,6 +1243,26 @@ fn unreachable_downloads_are_not_tools_that_are_not_ready() {
     for said in read(lists) {
         assert!(said.contains("too old"), "{said}");
     }
+    // A host that answers with an error was reached, whatever the other one did.
+    for status in [403, 451, 503] {
+        let done = horizon_release_sign::dist_store::refresh(
+            &fixture.scratch.path().join(format!("dist-{status}")),
+            &horizon_release_sign::dist_store::Anchor::built_in(),
+            &[
+                "https://a.example/{tag}/{file}",
+                "https://b.example/{tag}/{file}",
+            ]
+            .map(String::from),
+            |url, _| match url.contains("a.example") {
+                true => Err(format!("{url} answered {status}")),
+                false => Err("No connection: timed out".into()),
+            },
+        );
+        for said in read(done.unwrap().snapshot) {
+            assert!(said.contains(&format!("answered {status}")), "{said}");
+            assert!(!said.contains("can't be reached"), "{said}");
+        }
+    }
 }
 
 /// A Nightly the lists offer is published under its full version only: its index is read there.
