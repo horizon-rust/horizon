@@ -1149,6 +1149,13 @@ fn host_reply(mut caller: Caller<'_, State>, ptr: u32) -> wasmtime::Result<()> {
 
 impl WasmMod {
     pub(crate) fn check_prepared_hooks(&self, hooks: &[Option<HookId>]) -> Result<(), String> {
+        // Asking a handler for its subscriptions can stop the mod (`refuse_changed`).
+        if self.is_stopped() {
+            return Err(format!(
+                "wasm mod {} has stopped: its log line says why",
+                self.id
+            ));
+        }
         for (hook, entries) in crate::boundary::PREPARED_EXPORTS {
             if !hooks.iter().flatten().any(|id| {
                 crate::boundary::hook_id(hook).is_some_and(|wanted| wanted as usize == *id as usize)

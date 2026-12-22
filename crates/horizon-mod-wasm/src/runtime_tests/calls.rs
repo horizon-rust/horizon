@@ -263,6 +263,8 @@ fn a_changed_export_is_never_called() {
             let module = load_using(&bytes, &["BookScreen::add_text"]).unwrap();
             assert_eq!(run(&module, id(&key)), None, "{key}");
             assert_eq!(module.is_stopped(), stops, "{key}");
+            // A part it gives the game now is refused, not registered dead.
+            assert_eq!(module.check_prepared_hooks(&[]).is_err(), stops, "{key}");
             assert!(load_using(&bytes, &[key.as_str()]).is_err(), "{key}");
         }
     })
