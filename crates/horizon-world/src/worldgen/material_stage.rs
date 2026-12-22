@@ -1132,6 +1132,27 @@ where
                                 if water == i32::MIN {
                                     water = y.wrapping_add(1);
                                 }
+                                // Where nothing is carved, the rest of a run of one
+                                // fluid only needs its blocks and update marks.
+                                if fresh
+                                    && column_runs.is_empty()
+                                    && !chunk.block_properties(state).is_air()
+                                {
+                                    let low = cells[..iu]
+                                        .iter()
+                                        .rposition(|&cell| cell != NoiseCellView::Fluid(state))
+                                        .map_or(0, |below| below + 1);
+                                    let len = (iu - low + 1) as i32;
+                                    chunk.fill_solid_run(bx, y, bz, len, state)?;
+                                    for marked in (low..=iu).rev() {
+                                        if fluid_updates[marked] {
+                                            let y = by0.wrapping_add(marked as i32);
+                                            chunk.mark_postprocessing(bx, y, bz);
+                                        }
+                                    }
+                                    next = low as i32 - 1;
+                                    continue;
+                                }
                                 if in_bounds {
                                     chunk.set_block_raw(bx, y, bz, state)?;
                                     if fluid_updates[iu] {

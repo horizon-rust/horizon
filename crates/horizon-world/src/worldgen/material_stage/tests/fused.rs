@@ -251,6 +251,10 @@ impl<'a> Case<'a> {
         let mut carved = BTreeSet::new();
         for x in 0..16 {
             for z in 0..16 {
+                // About half the columns are not carved at all.
+                if hash(salt + 13, [x >> 2, 0, z >> 2]) < 0.0 {
+                    continue;
+                }
                 for y in MIN_Y + 1..MIN_Y + HEIGHT {
                     if hash(salt + 3, [x >> 1, y >> 2, z >> 1]) > 0.8 {
                         carved.insert([x, y, z]);
