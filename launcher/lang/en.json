@@ -2054,5 +2054,6 @@
   "Install {version} for this Horizon version": "Install {version} for this Horizon version",
   "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.": "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
   "Go back": "Go back",
-  "Update this instance, or ask its author for an update made for this game.": "Update this instance, or ask its author for an update made for this game."
+  "Update this instance, or ask its author for an update made for this game.": "Update this instance, or ask its author for an update made for this game.",
+  "The game closed unexpectedly: {error}. Its log may say more.": "The game closed unexpectedly: {error}. Its log may say more."
 }
