@@ -28,7 +28,7 @@ while the runner is idle.
 
 Blacksmith's runners (outside GitHub's 20-job pool) took over from GitHub's on 2026-11-17 for jobs that hold no
 secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`,
-`cargo-horizon-mod`'s `plan`, `needs-info`, `stale pull requests`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
+`cargo-horizon-mod`'s `plan`, `needs-info`, `stale pull requests`, `l10n (changed paths)`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
 One exception holds secrets there: [hosted parity](#hosted-parity), started by hand, whose fetch step reads the
 maintainers' vanilla data.
 
@@ -218,9 +218,11 @@ gh workflow run parity-hosted.yml --ref <branch> -f full=true                   
 
 - **The game's data.** Horizon's code never downloads the game. The data comes from `horizon-rust/vanilla-data`, a
   private repository of the maintainers' own Minecraft files.
-  - It holds them encrypted (AES-256, zstd) in datasets made with `lab.py prepare`. Today there is one,
-    `26.3-linux-x64`: the jars and libraries, without sources, sounds or other languages.
-  - A read-only deploy key (`VANILLA_DATA_DEPLOY_KEY`) clones it, and `VANILLA_DATA_PASSPHRASE` decrypts it.
+  - It holds them encrypted (AES-256, zstd) in datasets made with `lab.py prepare`. The current dataset,
+    `26.4.1-linux-x64`, contains jars and libraries without sources, sounds or other languages.
+  - A read-only deploy key (`VANILLA_DATA_DEPLOY_KEY`) clones it. Workflows pass
+    `VANILLA_DATA_PASSPHRASE_26_4_1` to the isolated fetch and cache scripts as `VANILLA_DATA_PASSPHRASE`.
+    Older branches still use the original secret and `26.3-linux-x64`.
   - Those two secrets reach the step that runs `tools/ci/fetch-vanilla-data.sh`, and the passphrase also reaches
     the steps that run `tools/ci/sealed-cache.sh` (below). The scripts write them to a private folder, remove that
     folder before they end, and print only sizes, counts and timings.
