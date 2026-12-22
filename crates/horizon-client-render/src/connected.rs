@@ -134,6 +134,12 @@ fn sprite_name(resource: &str) -> String {
 }
 
 impl ConnectedTextures {
+    /// Whether a face may read the block two above it (`horizon.connectHeight`'s probe over a
+    /// neighbour diagonally above), so a write reaches further than a face's own neighbours.
+    pub fn reads_two_above(&self) -> bool {
+        !self.collision_heights.is_empty()
+    }
+
     /// The sprites `rules` match by name (`matchTiles`, `connectTiles`), for
     /// [`Sprites::keep_apart`]: before the models insert theirs.
     pub fn matched_sprites(rules: &[Rule]) -> Vec<String> {
