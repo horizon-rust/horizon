@@ -718,7 +718,7 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
                 },
             }),
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
         }
     }
     let (saved, unsaved) = (key("saved"), key("unsaved"));
@@ -803,7 +803,7 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
     let mark = |n: i32| {
         Tag::compound([(

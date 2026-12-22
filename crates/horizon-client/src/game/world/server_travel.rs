@@ -3084,7 +3084,7 @@ mod transfer_lifetime_tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
 
     fn removal<T: Rideable + horizon_client::join_seq::Joined + HasAttachmentLifetime>(

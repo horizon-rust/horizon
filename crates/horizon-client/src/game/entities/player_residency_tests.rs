@@ -359,7 +359,7 @@ fn actual_dragon_admits_exactly_eight_checked_parts_with_independent_uuids() {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
     crate::game::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());
@@ -483,7 +483,7 @@ fn dragon_part_registrations_retire_on_replacement_command_and_chunk_unload() {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
     for operation in 0..3 {
         crate::game::native_entity_refs::tests::with_game(|game| {
@@ -551,7 +551,7 @@ fn parked_mob_attachment_values_survive_other_level_cleanup() {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
     crate::game::native_entity_refs::tests::with_game(|game| {
         game.options.dedicated = Some(Vec::new());

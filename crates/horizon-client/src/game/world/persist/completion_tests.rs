@@ -723,7 +723,7 @@ fn mixed_transfer_pairs_runtime_state_with_exact_objects_not_uuid_or_mob_vec_ord
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
         };
         let mut first = passenger_record("cow", 993, vec![]);
         let mut second = first.clone();
