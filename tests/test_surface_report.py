@@ -31,6 +31,8 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 class BaseCommitTests(unittest.TestCase):
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
         answers = {
+            ("rev-parse", "--is-shallow-repository"): "false\n",
+            ("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*"): "",
             ("for-each-ref", "--merged", "base", "--format=%(refname:strip=2)", "refs/tags/sdk-*"): "sdk-a\nsdk-b\n",
             ("rev-parse", "sdk-a^{}"): "a\n",
             ("rev-parse", "sdk-b^{}"): "b\n",
@@ -548,6 +550,16 @@ class MainTests(unittest.TestCase):
                 report=lambda *a: (0, "Surface: additive\n"))
             self.assertEqual((code, seen), (0, [sdk]), out)
             self.assertEqual(git("rev-parse", "--is-shallow-repository").strip(), "false")
+
+            # An SDK published after the clone is the one to compare with, and without its tags there is no answer.
+            newer = commit("pub a: u32,\n// Two more.\n")
+            git("tag", f"sdk-{newer}", cwd=origin)
+            git("fetch", "-q", "--no-tags", "origin")
+            with mock.patch.object(surface_report, "ROOT", clone):
+                self.assertEqual(surface_report.previous_sdk(newer), newer)
+                git("remote", "set-url", "origin", (Path(directory) / "gone").as_uri())
+                with self.assertRaises(subprocess.CalledProcessError):
+                    surface_report.previous_sdk(newer)
 
             # So it is in a shallow checkout, which lacks the base as well.
             shallow = Path(directory) / "shallow"

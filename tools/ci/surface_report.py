@@ -89,27 +89,16 @@ def git(*args: str) -> str:
 
 
 def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when there is none. A shallow checkout without one gets its
-    whole history and the tags."""
-    def tags() -> list[str]:
-        return run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines()
-
-    sdk_tags = tags()
-    if not sdk_tags:
-        try:
-            shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
-            run_git("fetch", "-q", "--tags", *(["--unshallow"] if shallow else []), "origin")
-            sdk_tags = tags()
-        except subprocess.CalledProcessError:
-            pass
+    """The nearest published SDK tag on `base`, or None when there is none. The tags are always those of `origin`: a
+    checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history. A fetch or a
+    tag that cannot be read raises, as the answer would then be a guess."""
+    shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
+    run_git("fetch", "-q", "--no-tags", *(["--unshallow"] if shallow else []), "origin",
+            "refs/tags/sdk-*:refs/tags/sdk-*")
     candidates = []
-    for tag in sdk_tags:
-        try:
-            sha = run_git("rev-parse", f"{tag}^{{}}").strip()
-            distance = int(run_git("rev-list", "--count", f"{sha}..{base}").strip())
-        except (ValueError, subprocess.CalledProcessError):
-            continue
-        candidates.append((distance, sha))
+    for tag in run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines():
+        sha = run_git("rev-parse", f"{tag}^{{}}").strip()
+        candidates.append((int(run_git("rev-list", "--count", f"{sha}..{base}")), sha))
     return min(candidates)[1] if candidates else None
 
 
