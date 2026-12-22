@@ -48,7 +48,8 @@ made them, undo them:
   takes a `&dyn ClientHost` and runs on the client only.
 
 `PlacementContext` has `yaw`, `pitch` and `sneaking` beside `source`. They repeat what `source` says, so change it
-with `set_source`. Read `source` to tell a player from a dispenser.
+with `set_source`. A changed `yaw`, `pitch` or `sneaking` wins over `source`, as in 26.3-era code. Read `placer()` to
+tell a player from a dispenser.
 
 ## `living_breathe` is server-side with a mutable host (1 mod)
 
