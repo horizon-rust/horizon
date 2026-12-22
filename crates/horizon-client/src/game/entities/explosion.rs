@@ -23,7 +23,7 @@ use mod_api::ExplosionStart;
 use mod_api::ItemDrop;
 use std::{cmp::Ordering, collections::HashSet, io, sync::LazyLock};
 use {
-    horizon_core::java_hash_map::{JavaHashMap, JavaKey},
+    horizon_core::java_hash_map::{self, JavaKey},
     horizon_world::{
         block_collision::BlockCollisionRegistry,
         collision_context::{CollisionContext, CollisionEntity, CollisionItem},
@@ -1093,7 +1093,10 @@ impl Game<'_> {
             && matches!(settings.source_calculator, SourceCalculator::Default);
         let hooked = mod_api::__private::has_scoped_hook(mod_api::HookId::ExplosionResistance);
         let mut grid = RayGrid::new(center, radius);
-        let mut set: JavaHashMap<Key, ()> = JavaHashMap::default();
+        // `toBlow` in the order the rays add to it, each position once: the grid marks the
+        // cells that are in, `outside` holds those it does not keep.
+        let mut added: Vec<Key> = Vec::with_capacity(512);
+        let mut outside = HashSet::new();
         for step in RAY_STEPS.iter() {
             let mut power = radius * (0.7 + self.world.random.next_float() * 0.6);
             let mut at = center;
@@ -1140,16 +1143,20 @@ impl Game<'_> {
                 };
                 power -= taken;
                 if power > 0.0 && flags & (RayCell::SPARED | RayCell::IN_SET) == 0 {
-                    set.put(Key(pos), ());
                     if let Some(i) = i {
                         grid.cells[i].flags |= RayCell::IN_SET;
+                        added.push(Key(pos));
+                    } else if outside.insert(pos) {
+                        added.push(Key(pos));
                     }
                 }
                 at = [at[0] + step[0], at[1] + step[1], at[2] + step[2]];
                 power -= 0.225_000_01;
             }
         }
-        set.entries().map(|(k, _)| k.0).collect()
+        // Java iterates its `HashSet`, whose order the shuffle then starts from.
+        let order = java_hash_map::put_order(added);
+        order.into_iter().map(|k| k.0).collect()
     }
     /// `ServerExplosion.hurtEntities` for the player: damage scaled by
     /// distance and exposure, through a raised shield (`hurtServer` blocks
@@ -2814,6 +2821,7 @@ fn blast_resistance(base: f32, cap: Option<f32>, kept: bool) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_core::java_hash_map::JavaHashMap;
 
     struct DropProbe {
         edit: bool,
