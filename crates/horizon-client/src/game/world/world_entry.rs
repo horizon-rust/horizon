@@ -190,9 +190,14 @@ impl BoundWorld {
         let Some((json, names, _)) = self.level_type(key.id(), &facts.id) else {
             return;
         };
-        let clock = json["default_clock"]
-            .as_str()
-            .and_then(horizon_client_core::identifier::parse_identifier);
+        // A held time's clock is already settled: the type's JSON may name none, or a
+        // shared one that must not be held.
+        let clock = match facts.fixed_time {
+            Some(_) => facts.default_clock.clone(),
+            None => json["default_clock"]
+                .as_str()
+                .and_then(horizon_client_core::identifier::parse_identifier),
+        };
         if facts.timelines != *names || facts.default_clock != clock {
             let mut resolved = facts.clone();
             resolved.timelines.clone_from(names);
@@ -361,6 +366,11 @@ impl Game<'_> {
         );
         if std::mem::take(&mut self.pending_pack_reload) {
             self.reload_packs();
+        }
+        // Before the entry takes the title, and the answer on it, away.
+        self.answer_graphics_api();
+        if self.graphics_api_shown() {
+            return Ok(());
         }
         match self.pending_entry.take() {
             Some(PendingWorldEntry::Local {
@@ -786,7 +796,7 @@ impl Game<'_> {
                     (&sources, &recipes),
                 )
             });
-            self.prepare_professions(&items, &mut stations)?;
+            self.prepare_professions(&items, &mut stations, root, &overlay)?;
             (
                 Arc::new(recipes),
                 Arc::new(stations),

@@ -297,7 +297,7 @@ impl Game<'_> {
         if let Err(error) = startup::quiet_time("save.level", || {
             self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
         }) {
-            if error.is::<super::persist::LimboEntityReadError>() {
+            if super::persist::is_partial_save(error.as_ref()) {
                 limbo_error = Some(error);
             } else {
                 return Err(error);
@@ -306,7 +306,7 @@ impl Game<'_> {
         if let Err(error) = startup::quiet_time("save.parked_levels", || {
             self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
         }) {
-            if error.is::<super::persist::LimboEntityReadError>() {
+            if super::persist::is_partial_save(error.as_ref()) {
                 if limbo_error.is_none() {
                     limbo_error = Some(error);
                 }
@@ -334,7 +334,13 @@ impl Game<'_> {
         self.pending_autosave_notification = false;
         let players = startup::quiet_time("save.players", || self.finish_player_autosaves(wait));
         if wait {
-            let players_finished = players?;
+            let players_finished = match (players, &limbo_error) {
+                (Err(error), Some(partial)) => {
+                    log::error!("the save also failed in part: {partial}");
+                    return Err(error);
+                }
+                (players, _) => players?,
+            };
             if let Some(round) = region_round {
                 startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
             }
@@ -355,6 +361,9 @@ impl Game<'_> {
             }
         } else if let Err(error) = players {
             // Taken by `writes_finished`: not a success the caller may count.
+            if let Some(partial) = limbo_error {
+                log::error!("the save also failed in part: {partial}");
+            }
             return Err(error);
         } else if matches!(players, Ok(true)) {
             // Publish the held census and flush its seals, then announce:
@@ -412,6 +421,12 @@ impl Game<'_> {
         }
         match self.save_game_inner(wait, terminal_shutdown) {
             Err(error) if error.is::<horizon_client::save::StorageFailed>() => Ok(false),
+            // One level's tickets don't stop a running server: they stay in memory for the
+            // next save, and only a shutdown fails with them.
+            Err(error) if !terminal_shutdown && error.is::<super::persist::TicketSaveError>() => {
+                log::error!("{error}; the next save tries again");
+                Ok(false)
+            }
             result => result.map(|()| true),
         }
     }
