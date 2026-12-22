@@ -1432,6 +1432,7 @@ fn publish_batch_rolls_back_all_files_and_settings_on_mid_batch_fault() {
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: Vec::new(),
+        pinned_deps: Default::default(),
     };
     let initial = Installed {
         entries: vec![entry("core", "1.0.0")],
