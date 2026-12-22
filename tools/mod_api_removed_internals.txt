@@ -268,7 +268,6 @@ horizon_client::game::Game<'_>::location_armor  kind=field  #21822
 horizon_client::game::enchant_effects::armor_changes  kind=fn  #21822
 horizon_items::primary_items::PrimaryAnswerTable  #22848
 horizon_items::primary_items::PrimaryAnswers  #22848
-horizon_client::game::world_entry::Game<'_>::resolve_parts  kind=method  #22848
 horizon_client_render::gfx::Frame<'_>::pvp  kind=field  #15379
 horizon_client_render::pvp::Frame  kind=struct  #15379
 horizon_client::game::load_conditions::Game<'_>::condition_root_needs_reload  #19801
@@ -517,6 +516,8 @@ horizon_client::game::recipe_book::Game<'_>::recipe_craftable  #15395
 horizon_client::game::recipe_book::Game<'_>::recipe_entry_index  #15395
 horizon_client::game::recipe_book::Game<'_>::recipe_results  #15395
 horizon_client::game::recipe_book::Game<'_>::recipe_stable_key  #15395
+horizon_client::game::Game<'_>::tell_sleeper  kind=method  #11857
+horizon_client::game::Game<'_>::tick_sleep  kind=method  #11857
 horizon_client::game::Game<'_>::candle_offsets  kind=method  #11857
 horizon_client::game::Game<'_>::candle_smoke  kind=method  #11857
 horizon_client::game::Game<'_>::lever_puff  kind=method  #11857
@@ -617,6 +618,7 @@ horizon_client_lib::lan::anticheat::StrikeStore  kind=struct  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::name  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::reason  kind=field  #25176
 horizon_client_lib::lan::hub::HostEvent::Ban::uuid  kind=field  #25176
+horizon_client::game::lan_actions::eye_columns  #16643
 
 # The server permission service moved from horizon-client into horizon-gameplay (#25480).
 horizon_client::game::permission_service  kind=mod  #25480
@@ -653,3 +655,22 @@ horizon_client::game::permission_service::PermissionService::register_node  kind
 horizon_client::game::permission_service::PermissionService::set_level_source  kind=method  #25480
 horizon_client::game::permission_service::PermissionService::unanswered  kind=method  #25480
 horizon_client::game::permission_service::check_default  kind=fn  #25480
+
+# Creative now stores pack_hooks::TabModifier trait objects. The Polytone layouts
+# behind that hook are no longer reachable from the game's internals.
+horizon_polytone::creative_tabs::Addition  kind=struct  #15370
+horizon_polytone::creative_tabs::ItemPredicate  kind=enum  #15370
+horizon_polytone::creative_tabs::TabModifier  kind=struct  #15370
+horizon_client::game::persist::Game<'_>::clear_crystal_fire  kind=method  #16909
+
+# The graphics benchmark's autotune groups, scene measurements and vsync profile variants.
+horizon_bench::autotune::Group  kind=enum  #25540
+horizon_bench::autotune::SceneMeasurement  kind=struct  #25540
+horizon_client::game::graphics_tuning::Tuning::effective_recommendation  kind=method  #25540
+horizon_client::game::graphics_tuning::Tuning::vsync  kind=field  #25540
+horizon_client::game::graphics_tuning::profile_with_api  kind=fn  #25540
+horizon_client_lib::multiplayer::valid_icon  kind=fn  #18759
+
+# A blast's collider table is a lazily read bit mask per column (`ColumnMask`), not a summed volume built up front.
+horizon_client::game::combat::AirMemo::built  kind=field  #26085
+horizon_core::geometry::summed_volume::SummedVolume  kind=struct  #26085

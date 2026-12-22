@@ -28,7 +28,7 @@ use crate::health::DamageLevel;
 use crate::powder_snow::particle_velocity as powder_snow_particle_velocity;
 use horizon_core::jmath::Floor;
 use horizon_core::{
-    geometry::{Aabb, ShapeOp, Vec3, VoxelShape},
+    geometry::{Aabb, Vec3},
     random::RandomSource,
 };
 use horizon_world::native_load_context::LoopContext;
@@ -396,10 +396,8 @@ mod inside_walk_tests {
                     effects_from_blocks(&mut mob, w, &mut level.level(), &mut events);
                 });
                 let contacts = CONTACTS.lock().unwrap().clone();
-                let x_first: Vec<_> = contacts.iter().filter(|p| p[2] == 1).collect();
-                let z_last: Vec<_> = contacts.iter().filter(|p| p[2] == 2).collect();
                 assert_eq!(
-                    x_first.len(),
+                    contacts.iter().filter(|p| p[2] == 1).count(),
                     2,
                     "the x cells of the move come first: {contacts:?}"
                 );
@@ -408,7 +406,6 @@ mod inside_walk_tests {
                         > contacts.iter().rposition(|p| p[2] == 1),
                     "the z cell the box enters comes after the x cells: {contacts:?}"
                 );
-                let _ = z_last;
             },
         );
         assert!(ran, "the vanilla test resources must be available");
@@ -489,6 +486,9 @@ pub struct Ai {
     pub zza: f32,
     pub speed: f32,
     pub target: Option<Who>,
+    /// Last guest lent to this mob. Only used to reconnect the same combat
+    /// binding when a player returns on a new connection.
+    pub guest_identity: Option<(u32, [i32; 4])>,
     pub last_hurt_by: Option<Who>,
     pub last_hurt_by_time: i32,
     /// The bare UUID of an unresolved `lastHurtByMob` (see `hurt_by`).
@@ -1118,6 +1118,12 @@ pub fn hostile_species(s: Species) -> bool {
 /// invulnerable ability is off stays its target (the sweep goal keeps its own
 /// creative check in `canContinueToUse`).
 pub(super) fn drop_invalid_player_target(m: &mut Mob, w: &MobWorld) {
+    // A group alert can assign a target with no target goal running to
+    // release it. Leave persistent anger and kill credit to their own timers.
+    if m.ai.target == Some(Who::Player) && w.selected_player().is_none_or(|p| !p.alive) {
+        m.set_ai_target(w, None);
+        return;
+    }
     let phantom = m.species() == Species::Phantom;
     if m.ai.target == Some(Who::Player)
         && w.selected_player().is_some_and(|p| {
@@ -1225,6 +1231,9 @@ pub fn tick_until_consumption(
         m.ai.last_hurt_by_player_ref = None;
     }
     drop_invalid_player_target(m, w);
+    if m.species() == Species::ZombifiedPiglin {
+        super::undead::validate_piglin_anger(m, w);
+    }
     // Mob.tick pre-update hooks (Creeper.tick swells before super.tick).
     pre_tick(m, w, events);
     if m.removed {
@@ -1401,7 +1410,7 @@ fn ai_and_finish_tick(
         drop_tiny_motion(m);
         let ridden = m.alive() && !m.ai.ai_paused && super::equine::controlled(m);
         if ridden {
-            super::equine::ridden_step(m, w.loop_context);
+            super::equine::ridden_step(m, w.loop_context, Some(w));
         }
         // A mod asked this mob's navigation and move control to run on (`BehaviourFlags::
         // navigation_ticks`): what `serverAiStep` does after the decisions, then the jump and
@@ -1589,36 +1598,16 @@ pub fn finish_tick(
 
 /// `Entity.isInWall`: whether a suffocating block collision shape intersects the mob's eye box.
 fn mob_in_wall(m: &Mob, w: &MobWorld) -> bool {
-    let mut scene = crate::collisions::SceneCollisions {
-        world: w.world,
-        binding: w.collision,
-        subject: None,
-    };
     in_wall(
         m.width(),
         [m.position.x, m.eye_y(), m.position.z],
         |x, y, z, eye_bounds| {
-            let p = [x, y, z];
-            let state = w.world.block(x, y, z);
-            if !w
-                .suffocation
-                .is_suffocating(&mut scene, state, p)
-                .unwrap_or(false)
-            {
-                return false;
-            }
-            w.collision
-                .collision_shape(&mut scene, state, p)
-                .ok()
-                .is_some_and(|shape| {
-                    let Ok(eye_shape) = VoxelShape::from_box(*eye_bounds) else {
-                        return false;
-                    };
-                    shape
-                        .moved(Vec3::new(f64::from(x), f64::from(y), f64::from(z)))
-                        .join_is_not_empty(&eye_shape, ShapeOp::AND)
-                        .unwrap_or(false)
-                })
+            crate::mobs::suffocation::suffocating_shape_intersects(
+                w.world,
+                w.suffocation,
+                [x, y, z],
+                eye_bounds,
+            )
         },
     )
 }
@@ -2533,27 +2522,7 @@ mod noai_refill_air_tests {
     }
 }
 
-/// `Entity.isInWall` (minus the noPhysics early-out, which the caller applies):
-/// visit every cell covered by the thin eye box and ask whether a suffocating
-/// collision shape actually intersects it. Width multiplication is a float.
-fn in_wall(
-    width: f32,
-    eye: [f64; 3],
-    mut intersects: impl FnMut(i32, i32, i32, &Aabb) -> bool,
-) -> bool {
-    let side = f64::from(width * 0.8_f32);
-    let half = [side / 2.0, 1.0e-6 / 2.0, side / 2.0];
-    let lo = [0, 1, 2].map(|i| eye[i] - half[i]);
-    let hi = [0, 1, 2].map(|i| eye[i] + half[i]);
-    let bounds = Aabb::new(
-        Vec3::new(lo[0], lo[1], lo[2]),
-        Vec3::new(hi[0], hi[1], hi[2]),
-    );
-    let c0 = lo.map(|v| v.floor_i32());
-    let c1 = hi.map(|v| v.floor_i32());
-    (c0[0]..=c1[0])
-        .any(|x| (c0[1]..=c1[1]).any(|y| (c0[2]..=c1[2]).any(|z| intersects(x, y, z, &bounds))))
-}
+use crate::mobs::suffocation::in_wall;
 fn extinguish_if_wet(m: &mut Mob, w: &MobWorld, was_on_fire: bool, events: &mut Vec<MobEvent>) {
     // Entity.applyEffectsFromBlocks snapshots burning before contact ignition.
     // Rain also clears newly ignited fire, but only a previously burning mob
@@ -2959,7 +2928,6 @@ pub(super) fn play_ambient(m: &mut Mob, w: &MobWorld, events: &mut Vec<MobEvent>
         Species::Zoglin if m.ai.target.is_some() => "entity.zoglin.angry",
         _ => super::entity_sounds::voices(m)[0],
     };
-    let _ = w;
     if !sound.is_empty() {
         m.voice(sound, events);
     }
@@ -3735,7 +3703,7 @@ pub(super) fn server_ai_step(
     }
     // A saddled mount follows its rider instead of its goals.
     if super::equine::controlled(m) {
-        super::equine::ridden_step(m, w.loop_context);
+        super::equine::ridden_step(m, w.loop_context, Some(w));
         return;
     }
     // React to hits and dead targets before the selectors can replace them,
@@ -7678,7 +7646,8 @@ mod age_up_tests {
 
 #[cfg(test)]
 mod in_wall_tests {
-    use super::{Aabb, ShapeOp, Vec3, VoxelShape, in_wall};
+    use super::{Aabb, Vec3, in_wall};
+    use horizon_core::geometry::{ShapeOp, VoxelShape};
 
     #[test]
     fn a_suffocating_partial_shape_must_reach_the_eye() {
@@ -7723,30 +7692,35 @@ mod in_wall_tests {
 }
 
 #[cfg(test)]
+fn build_with(
+    block: &'static str,
+) -> impl FnOnce(&mut crate::world::World, &horizon_world::registry::BlockRegistry) {
+    use std::sync::Arc;
+
+    move |world, registry| {
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let state = registry.default_state(block).unwrap();
+        for cx in -1..1 {
+            for cz in -1..1 {
+                world
+                    .chunks
+                    .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+            }
+        }
+        for x in -4..4 {
+            for z in -4..4 {
+                world.set(x, 63, z, stone).unwrap();
+            }
+        }
+        world.set(0, 64, 0, state).unwrap();
+    }
+}
+
+#[cfg(test)]
 mod burn_and_rose_tests {
     use super::*;
     use horizon_world::registry::BlockRegistry;
     use std::sync::Arc;
-
-    fn build_with(block: &'static str) -> impl FnOnce(&mut crate::world::World, &BlockRegistry) {
-        move |world, registry| {
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            let state = registry.default_state(block).unwrap();
-            for cx in -1..1 {
-                for cz in -1..1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
-                }
-            }
-            for x in -4..4 {
-                for z in -4..4 {
-                    world.set(x, 63, z, stone).unwrap();
-                }
-            }
-            world.set(0, 64, 0, state).unwrap();
-        }
-    }
 
     fn golem(types: &crate::mobs::MobTypes) -> Mob {
         let kind = Arc::new(types.types["minecraft:iron_golem"].clone());
@@ -8245,28 +8219,7 @@ mod burn_and_rose_tests {
 mod wither_block_slowdown_tests {
     use super::*;
     use crate::mobs::world::with_built_test_world;
-    use horizon_world::registry::BlockRegistry;
     use std::sync::Arc;
-
-    fn build_with(block: &'static str) -> impl FnOnce(&mut crate::world::World, &BlockRegistry) {
-        move |world, registry| {
-            let stone = registry.default_state("minecraft:stone").unwrap();
-            let state = registry.default_state(block).unwrap();
-            for cx in -1..1 {
-                for cz in -1..1 {
-                    world
-                        .chunks
-                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
-                }
-            }
-            for x in -4..4 {
-                for z in -4..4 {
-                    world.set(x, 63, z, stone).unwrap();
-                }
-            }
-            world.set(0, 64, 0, state).unwrap();
-        }
-    }
 
     fn mob(types: &crate::mobs::MobTypes, id: &str) -> Mob {
         let kind = Arc::new(types.types[id].clone());

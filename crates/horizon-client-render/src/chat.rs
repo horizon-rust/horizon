@@ -895,6 +895,13 @@ impl Chat {
     pub fn shows(&self, source: ChatSource) -> bool {
         self.abilities.shows(source)
     }
+    /// ChatComponent.clearMessages(true) reloads command history after
+    /// clearing the ordinary messages typed on this connection.
+    pub fn clear_with_history(&mut self) {
+        self.clear();
+        self.recent.clear();
+        self.recent.extend(self.commands.iter().cloned());
+    }
     pub fn clear(&mut self) {
         self.messages.clear();
         self.lines.clear();
@@ -2547,10 +2554,8 @@ impl ChatScreen {
         if parse.can_read() {
             let start = (chars(parse.cursor) - offset as isize).max(0);
             if start < len {
-                let remaining = (full.len() - parse.cursor.min(full.len())) as isize;
                 let end = (start + full[parse.cursor.min(full.len())..].chars().count() as isize)
                     .min(len);
-                let _ = remaining;
                 out.push(Text::styled(piece(unformatted, start), gray.clone()));
                 out.push(Text::styled(piece(start, end), Style::color(text::RED)));
                 unformatted = end;
