@@ -108,7 +108,10 @@ pub(super) fn spawn(cmd: &mut Command) -> Result<Child, String> {
 /// `error`, why `cmd`'s process wasn't created, led by what to do when Windows' Smart App Control
 /// refused Horizon's game: Windows' own words name no way on (#10354).
 pub fn app_control(cmd: &Command, error: String) -> String {
+    // A player's wrapper around the game carries the game's mark too: its block is its own.
+    let program = std::path::Path::new(cmd.get_program()).file_name();
     match crate::run_leases::is_horizon(cmd)
+        && program == std::path::Path::new(super::CLIENT).file_name()
         && crate::rust_toolchain::blocked_by_app_control(&error)
     {
         true => format!(
@@ -129,7 +132,7 @@ mod tests {
     fn a_game_smart_app_control_blocked_says_how_to_play() {
         let blocked = "An Application Control policy has blocked this file. (os error 4551); \
                        diagnostic log: launch-failure.log";
-        let mut game = Command::new("horizon-client");
+        let mut game = Command::new(crate::backend::CLIENT);
         crate::run_leases::mark(&mut game, std::path::Path::new("versions/nightly"));
         let said = app_control(&game, blocked.into());
         assert!(said.starts_with("Windows' Smart App Control"), "{said}");
@@ -138,5 +141,8 @@ mod tests {
         let missing = "The system cannot find the file specified. (os error 2)";
         assert_eq!(app_control(&game, missing.into()), missing);
         assert_eq!(app_control(&Command::new("java"), blocked.into()), blocked);
+        let mut wrapper = Command::new("wrapper");
+        crate::run_leases::mark(&mut wrapper, std::path::Path::new("versions/nightly"));
+        assert_eq!(app_control(&wrapper, blocked.into()), blocked);
     }
 }

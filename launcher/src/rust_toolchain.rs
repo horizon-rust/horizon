@@ -1197,7 +1197,8 @@ pub fn smart_app_control_game() -> String {
     crate::i18n::tr("Windows' Smart App Control is blocking Horizon (os error 4551). \
 It only lets programs run that are signed or that Microsoft knows, and this game build is neither. To \
 play, turn it off in Windows Security > App & browser control > Smart App Control settings, then \
-press Play again. On some Windows versions it can't be turned back on without reinstalling Windows.")
+press Play again. On some Windows versions it can't be turned back on without reinstalling Windows. On a \
+computer an organization manages, its administrator may be blocking it instead.")
     .to_string()
 }
 
