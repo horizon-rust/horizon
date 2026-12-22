@@ -780,7 +780,7 @@ impl Launcher {
             (None, None) => trf("Local file · {file}", &[("file", &row.file)]),
         };
         slot_row(
-            Some(blocks::slot(None, &row.id, 40., &t)),
+            Some(blocks::slot(None, &row.id, 40., slot_radius(), &t)),
             row.id.clone(),
             Some(
                 div()

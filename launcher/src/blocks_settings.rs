@@ -947,7 +947,10 @@ impl Launcher {
             });
             n += 1;
             rows = rows.child(account_row(
-                Some(self.profile_heads.draw(Some(&a.uuid), 32., self.scale, &t)),
+                Some(
+                    self.profile_heads
+                        .draw(Some(&a.uuid), 32., 0., self.scale, &t),
+                ),
                 a.name.clone(),
                 Some(
                     div()
