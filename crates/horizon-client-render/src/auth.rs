@@ -6,7 +6,7 @@
 use std::{
     path::Path,
     sync::{Arc, Mutex, OnceLock},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 /// MinecraftServicesEnvironment.PROD.
@@ -287,11 +287,59 @@ pub fn discovery_url() -> String {
         .unwrap_or_else(|| DEFAULT_DISCOVERY.to_owned())
 }
 
+/// An idle connection older than this is not reused: a NAT or load balancer
+/// may have dropped it without saying, and the request would wait out its timeout.
+const IDLE_REUSE: Duration = Duration::from_secs(60);
+
+/// The shared agent, so connections (and their TLS handshakes) are reused.
 pub(crate) fn agent() -> ureq::Agent {
-    ureq::AgentBuilder::new()
-        .timeout(Duration::from_secs(15))
-        .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
-        .build()
+    static AGENT: Mutex<Option<(ureq::Agent, Instant)>> = Mutex::new(None);
+    let mut shared = AGENT.lock().unwrap();
+    let agent = match shared.take() {
+        Some((agent, used)) if used.elapsed() < IDLE_REUSE => agent,
+        _ => ureq::AgentBuilder::new()
+            .timeout(Duration::from_secs(15))
+            .max_idle_connections_per_host(8)
+            .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
+            .build(),
+    };
+    *shared = Some((agent.clone(), Instant::now()));
+    agent
+}
+
+/// Held while [`warm_session`] opens the session service's connection, so the
+/// join waits for it instead of opening a second one.
+static WARMING: Mutex<()> = Mutex::new(());
+
+/// Open the session service's connection ahead of [`join_server`], in the
+/// background: a join starting means one is likely.
+pub fn warm_session() {
+    let (held, holding) = std::sync::mpsc::sync_channel(1);
+    let spawned = std::thread::Builder::new()
+        .name("Session connect".into())
+        .spawn(move || {
+            let _warming = WARMING.lock().unwrap_or_else(|e| e.into_inner());
+            let _ = held.send(());
+            let Some(url) = discovery()
+                .ok()
+                .and_then(|doc| endpoint(&doc, "session", "join"))
+            else {
+                return;
+            };
+            // The origin only: nothing is asked of the join endpoint itself.
+            let origin_end = url
+                .find("://")
+                .and_then(|i| url[i + 3..].find('/').map(|j| i + 3 + j))
+                .unwrap_or(url.len());
+            let _ = agent()
+                .head(&format!("{}/", &url[..origin_end]))
+                .timeout(Duration::from_secs(5))
+                .call();
+        });
+    // So that a join right behind this call finds the lock taken.
+    if spawned.is_ok() {
+        let _ = holding.recv();
+    }
 }
 
 /// Whether `HORIZON_API_DISCOVERY` names another services environment.
@@ -402,6 +450,7 @@ pub fn join_server(session: &AuthSession, server_hash: &str) -> Result<(), JoinE
 }
 
 fn join_server_once(session: &AuthSession, server_hash: &str) -> Result<(), JoinError> {
+    drop(WARMING.lock().unwrap_or_else(|e| e.into_inner()));
     let doc = discovery()?;
     let url = endpoint(&doc, "session", "join").ok_or(JoinError::Unavailable)?;
     match agent()
@@ -755,6 +804,27 @@ mod tests {
             Duration::ZERO,
         );
         (result, asked)
+    }
+
+    #[test]
+    fn requests_share_a_kept_alive_connection() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/", listener.local_addr().unwrap());
+        // Serves one connection only: a second one is never answered.
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut lines = BufReader::new(stream.try_clone().unwrap()).lines();
+            while let Some(Ok(line)) = lines.next() {
+                if line.is_empty() {
+                    let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok");
+                }
+            }
+        });
+        for _ in 0..2 {
+            let answer = agent().get(&url).timeout(Duration::from_secs(5)).call();
+            assert_eq!(answer.unwrap().into_string().unwrap(), "ok");
+        }
     }
 
     #[test]
