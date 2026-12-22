@@ -1,6 +1,6 @@
-mod stubs {
+mod api {
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-    pub(super) enum ScreenInstancePhase {
+    pub enum ScreenInstancePhase {
         Initialized,
         Removed,
     }
