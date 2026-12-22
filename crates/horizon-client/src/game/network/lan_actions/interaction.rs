@@ -1469,6 +1469,7 @@ impl Game<'_> {
         id: i32,
     ) -> Result<bool, ActionRefused> {
         if self.refuse_quarantined_hand(gi, Hand::Main) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
 
@@ -1477,6 +1478,7 @@ impl Game<'_> {
         };
         let attacker = &host.hub.guests[gi];
         if attacker.spectator() {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         // Reject attacks on players hidden from this attacker (`player_hide` / `player_hide_node` /
@@ -1509,9 +1511,11 @@ impl Game<'_> {
         // player action (`guest_jab`), so a raw Attack packet naming a
         // mob, a player or a fireball lands nothing.
         if self.as_guest_at(gi, conn, |g| g.holds_piercing_weapon()) == Ok(true) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         if self.guest_attack_stops(gi, id) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         // Only now does the recorder learn who and where the target is.

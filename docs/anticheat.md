@@ -166,7 +166,9 @@ record_pvp_deaths = true    # also persist involved participants' windows on PvP
 ```
 
 A `max_total_mb` above 0 deletes the oldest windows to stay under it, ones written before it was set
-included. With `alerts_only`, a PvP death records nothing.
+included. It does so when the next window is written, so nothing goes while none is (too little
+disk free, say). With `alerts_only`, a PvP death opens no window; a window an alert opened still
+holds it.
 
 While it runs, each player's last turns of the replay are kept in memory (at most 8 MB a player, places and flags
 included; the flags at most 1 MB of it, and any over that are counted as "flags not kept"), with a
