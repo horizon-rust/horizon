@@ -776,6 +776,18 @@ fn estimated_mesh_memory_gb(distance: i32) -> u32 {
     (columns * 300.0 * 1024.0 / 1e9).round() as u32
 }
 
+fn displayed_pipeline(mode: TerrainPipelineMode) -> TerrainPipelineMode {
+    match mode {
+        TerrainPipelineMode::Flat if !crate::graphics::flat_pipeline_offered() => {
+            TerrainPipelineMode::Mdi
+        }
+        TerrainPipelineMode::Mesh if crate::graphics::mesh_pipeline_offer().reason().is_some() => {
+            TerrainPipelineMode::Mdi
+        }
+        other => other,
+    }
+}
+
 /// The description beside `item` where it depends on [`setup`]; `text` otherwise.
 fn description(
     item: Item,
@@ -807,18 +819,7 @@ fn description(
             "Auto: tries it where your CPU limits the frame, keeps it if frames get faster."
         }
         (Item::Horizon(H::TerrainPipeline), _) => {
-            let effective = match s.horizon.terrain_pipeline {
-                TerrainPipelineMode::Flat if !crate::graphics::flat_pipeline_offered() => {
-                    TerrainPipelineMode::Mdi
-                }
-                TerrainPipelineMode::Mesh
-                    if crate::graphics::mesh_pipeline_offer().reason().is_some() =>
-                {
-                    TerrainPipelineMode::Mdi
-                }
-                other => other,
-            };
-            match effective {
+            match displayed_pipeline(s.horizon.terrain_pipeline) {
                 TerrainPipelineMode::Auto => {
                     "Auto: benchmarks MDI, Flat, and Mesh Shaders (when supported) on your GPU. Next start."
                 }
@@ -1088,17 +1089,9 @@ impl H {
             H::GraphicsApi => labelled("Graphics API", g.api.label()),
             H::TerrainPipeline => labelled(
                 "Terrain Pipeline",
-                match g.terrain_pipeline {
+                match displayed_pipeline(g.terrain_pipeline) {
                     TerrainPipelineMode::Auto => {
                         crate::graphics::mesh_pipeline_auto_pick().auto_label()
-                    }
-                    TerrainPipelineMode::Flat if !crate::graphics::flat_pipeline_offered() => {
-                        TerrainPipelineMode::Mdi.label()
-                    }
-                    TerrainPipelineMode::Mesh
-                        if crate::graphics::mesh_pipeline_offer().reason().is_some() =>
-                    {
-                        TerrainPipelineMode::Mdi.label()
                     }
                     other => other.label(),
                 },
@@ -2097,13 +2090,19 @@ mod tests {
         assert_eq!(ui.current_page(&s, SIZE), Some(Page::Quality));
         // Groups sit apart: each name follows the gap under the panel before it.
         let (lines, _) = ui.lines_at(&s, SIZE);
-        let names: Vec<_> = lines.iter().filter(|l| l.group.is_some()).collect();
+        let names: Vec<_> = (0..lines.len())
+            .filter(|&i| lines[i].group.is_some())
+            .collect();
         assert!(names.len() > 1);
         for pair in names.windows(2) {
-            let (_, panel) = pair[0].group.unwrap();
+            let rows = lines[pair[0] + 1..pair[1]]
+                .iter()
+                .filter(|l| l.setting.is_some())
+                .count();
+            let panel = rows as f32 * style::ROW;
             assert_eq!(
-                pair[1].y,
-                pair[0].y + style::GROUP_ROW + panel + style::GROUP_GAP
+                lines[pair[1]].y,
+                lines[pair[0]].y + style::GROUP_ROW + panel + style::GROUP_GAP
             );
         }
         // Opened at a page (Advanced..., the HDR key), it shows that page.
