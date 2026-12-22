@@ -1265,7 +1265,7 @@ impl Launcher {
         };
         let (tx, search) = (m.tx.clone(), m.search);
         let discovery = Arc::downgrade(&m.discovery);
-        let retained = (offset == 0 && source == SourceId::Horizon)
+        let retained = (source == SourceId::Horizon)
             .then(|| m.shown.as_ref().map(|p| p.id.clone()))
             .flatten();
         std::thread::spawn(move || {
