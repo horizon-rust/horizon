@@ -150,9 +150,10 @@ class Watcher(threading.Thread):
                         continue
                     seen = time.time()
                     try:
-                        # A child between fork and exec still has the supervisor's name.
-                        if "horizon-client" not in os.readlink(f"/proc/{pid}/exe"):
-                            continue
+                        # Only the game itself: not the `--help` check before it, nor a child between fork and exec.
+                        with open(f"/proc/{pid}/cmdline", "rb") as f:
+                            if b"\0--dedicated\0" not in f.read():
+                                continue
                         fds[pid] = os.pidfd_open(pid)
                     except OSError:
                         continue
@@ -228,7 +229,7 @@ def prepare(args, binary, folder, port):
         path = folder / name
         shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
     props = {"level-seed": args.seed, "view-distance": args.view, "simulation-distance": args.view,
-             "online-mode": "false", "gamemode": "creative", "force-gamemode": "true", "spawn-protection": "0",
+             "online-mode": "false", "white-list": "false", "gamemode": "creative", "force-gamemode": "true", "spawn-protection": "0",
              "max-players": "200", "difficulty": "easy", "server-port": port, "server-ip": "127.0.0.1"}
     (folder / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
     (folder / "eula.txt").write_text("eula=true\n")
@@ -281,7 +282,7 @@ class Server:
         prober = threading.Thread(target=probe, daemon=True)
         prober.start()
         done = wait_for("`Done (`", lambda: self.output.first("Done (", since), timeout, self.process)
-        return done, wait_for("status answer", lambda: answered and answered[0], timeout, self.process)
+        return done, wait_for("status answer", lambda: answered[0] if answered else None, timeout, self.process)
 
     def stop(self):
         if self.process.poll() is None:
@@ -426,7 +427,7 @@ def run_once(args, binary, folder, out, label):
                 t0 = trigger
             old = wait_for("the old process to exit",
                            lambda: first if first["exited"] is not None else None, args.timeout, server.process)
-            new = wait_for("the new process", lambda: server.watcher.games[1:] and server.watcher.games[1],
+            new = wait_for("the new process", lambda: server.watcher.games[1] if len(server.watcher.games) > 1 else None,
                            args.timeout, server.process)
             done2, answered2 = server.wait_up(port, new["spawned"], args.timeout)
             back = wait_for("every bot back in play", lambda: bots.all_ready_at(t0, need_lost=True), args.timeout,
