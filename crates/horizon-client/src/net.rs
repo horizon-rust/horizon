@@ -1251,6 +1251,21 @@ fn pinned_older_server(
     Some((version != ServerVersion::Current).then_some(version))
 }
 
+/// The older release a server speaks, by its status ping, when Horizon can translate it; `None` for the
+/// pinned version, an unknown one, a failed ping, or with the feature off.
+fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersion> {
+    if !older_servers_enabled() {
+        return None;
+    }
+    // Behind a proxy (Velocity) the ping reports the client's own protocol: let the user pin the server's.
+    if let Some(pinned) =
+        pinned_older_server(std::env::var("HORIZON_SERVER_PROTOCOL").ok().as_deref())
+    {
+        return pinned;
+    }
+    server_version::ask(address)
+}
+
 /// `Connection.exceptionCaught`: a read that timed out ends with
 /// `disconnect.timeout`, any other failure with `disconnect.genericReason`
 /// ("Internal Exception: ...") and the exception kept for its report
@@ -1440,7 +1455,9 @@ fn login_once(
     reached: &AtomicU8,
     cancelled: &AtomicBool,
     rate_limit_waits: &mut usize,
-    // The release joined as, when it was a guess ([`server_version::changed`]).
+    // In: the release the server named when asked again. Out, in `guess`: the one joined as
+    // when it was a guess ([`server_version::changed`]).
+    asked: Option<Option<horizon_protocol::adapter::ServerVersion>>,
     guess: &mut Option<Option<horizon_protocol::adapter::ServerVersion>>,
 ) -> Result<LoginAttempt, Reason> {
     let fresh_socket = local.is_none();
@@ -1484,7 +1501,12 @@ fn login_once(
         if auth.is_some() {
             crate::auth::warm_session();
         }
-        let lookup = (!address.starts_with(FRIEND)).then(|| server_version::Lookup::start(address));
+        let lookup = (!address.starts_with(FRIEND)).then(|| {
+            asked.map_or_else(
+                || server_version::Lookup::start(address),
+                server_version::Lookup::Settled,
+            )
+        });
         let (mut c, host, port) =
             connect_tcp(&host, port, address.starts_with(FRIEND), READ_TIMEOUT)
                 .map_err(|e| connect_failed(&e, lang))?;
@@ -1793,7 +1815,7 @@ fn run(
     // join in place instead ([`login_once`]).
     let mut local = local;
     let mut rate_limit_waits = 0usize;
-    let mut asked_again = false;
+    let mut asked = None;
     let (mut c, profile) = loop {
         if cancelled.load(Ordering::Acquire) {
             return Err(aborted(lang));
@@ -1813,16 +1835,17 @@ fn run(
             reached,
             cancelled,
             &mut rate_limit_waits,
+            asked,
             &mut guess,
         );
         // A server updated since it was pinged refuses the version it used to speak.
         if matches!(attempt, Err(_) | Ok(LoginAttempt::Ended(_)))
-            && !asked_again
+            && asked.is_none()
             && !cancelled.load(Ordering::Acquire)
             && let Some(used) = guess
-            && server_version::changed(address, used)
+            && let Some(version) = server_version::changed(address, used)
         {
-            asked_again = true;
+            asked = Some(version);
             reached.store(Reached::Connecting as u8, Ordering::Release);
             continue;
         }

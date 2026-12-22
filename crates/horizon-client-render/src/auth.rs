@@ -5,7 +5,7 @@
 //! process's memory: it is never logged, printed or written anywhere.
 use std::{
     path::Path,
-    sync::{Arc, Mutex, OnceLock},
+    sync::{Arc, Mutex, OnceLock, TryLockError},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -287,22 +287,25 @@ pub fn discovery_url() -> String {
         .unwrap_or_else(|| DEFAULT_DISCOVERY.to_owned())
 }
 
-/// An idle connection older than this is not reused: a NAT or load balancer
-/// may have dropped it without saying, and the request would wait out its timeout.
-const IDLE_REUSE: Duration = Duration::from_secs(60);
+/// How long one agent's connections are kept: a NAT or load balancer may drop an idle one
+/// without saying, and the request would wait out its timeout. Counted from the agent's start,
+/// so requests to other hosts cannot stretch it.
+const POOL_LIFE: Duration = Duration::from_secs(60);
 
 /// The shared agent, so connections (and their TLS handshakes) are reused.
 pub(crate) fn agent() -> ureq::Agent {
     static AGENT: Mutex<Option<(ureq::Agent, Instant)>> = Mutex::new(None);
     let mut shared = AGENT.lock().unwrap();
-    let agent = match shared.take() {
-        Some((agent, used)) if used.elapsed() < IDLE_REUSE => agent,
-        _ => ureq::AgentBuilder::new()
-            .timeout(Duration::from_secs(15))
-            .max_idle_connections_per_host(8)
-            .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
-            .build(),
-    };
+    if let Some((agent, made)) = shared.as_ref()
+        && made.elapsed() < POOL_LIFE
+    {
+        return agent.clone();
+    }
+    let agent = ureq::AgentBuilder::new()
+        .timeout(Duration::from_secs(15))
+        .max_idle_connections_per_host(8)
+        .user_agent(&format!("Horizon/{}", horizon_core::release::VERSION))
+        .build();
     *shared = Some((agent.clone(), Instant::now()));
     agent
 }
@@ -314,17 +317,21 @@ static WARMING: Mutex<()> = Mutex::new(());
 /// Open the session service's connection ahead of [`join_server`], in the
 /// background: a join starting means one is likely.
 pub fn warm_session() {
-    let (held, holding) = std::sync::mpsc::sync_channel(1);
-    let spawned = std::thread::Builder::new()
+    let _ = std::thread::Builder::new()
         .name("Session connect".into())
-        .spawn(move || {
-            let _warming = WARMING.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = held.send(());
+        .spawn(|| {
+            // Outside the lock: a discovery that fails must not hold the join up too.
             let Some(url) = discovery()
                 .ok()
                 .and_then(|doc| endpoint(&doc, "session", "join"))
             else {
                 return;
+            };
+            // One warm-up at a time is enough.
+            let _warming = match WARMING.try_lock() {
+                Ok(guard) => guard,
+                Err(TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
+                Err(TryLockError::WouldBlock) => return,
             };
             // The origin only: nothing is asked of the join endpoint itself.
             let origin_end = url
@@ -336,10 +343,6 @@ pub fn warm_session() {
                 .timeout(Duration::from_secs(5))
                 .call();
         });
-    // So that a join right behind this call finds the lock taken.
-    if spawned.is_ok() {
-        let _ = holding.recv();
-    }
 }
 
 /// Whether `HORIZON_API_DISCOVERY` names another services environment.
