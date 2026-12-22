@@ -42,6 +42,7 @@ pub enum Op {
     Pinged(u64),
     TickEnd(u8, bool),
     Used(i32),
+    BlockUsed(i32),
     Judged(i32, Option<(f32, bool)>),
     Launched(u8, bool),
     Released,
@@ -76,6 +77,7 @@ impl Op {
                 record.tick_end(*input, *sprinting);
             }
             Self::Used(sequence) => record.used(*sequence),
+            Self::BlockUsed(sequence) => record.block_used(*sequence),
             Self::Judged(sequence, slowed) => record.judged(*sequence, *slowed),
             Self::Launched(level, lift) => record.launched(*level, *lift),
             Self::Released => record.released(),
@@ -169,6 +171,10 @@ impl Op {
                     w.bool(slows);
                 });
             }
+            Self::BlockUsed(sequence) => {
+                w.u8(18);
+                w.i32(*sequence);
+            }
             Self::Lag(lag) => {
                 w.u8(17);
                 w.opt(lag.left, W::u32);
@@ -204,6 +210,7 @@ impl Op {
                 left: r.opt(R::u32)?,
                 topped_up: r.opt(R::u64)?,
             }),
+            18 => Self::BlockUsed(r.i32()?),
             o => return Err(format!("no record call {o}")),
         })
     }
@@ -1402,6 +1409,13 @@ pub fn play(
         )?)),
         None => None,
     };
+    // The file doesn't carry it: take what the last tick played had seen.
+    if let Some(replay) = &mut replay {
+        replay.paid = replay
+            .played
+            .checked_sub(1)
+            .and_then(|last| record.since(last)?.next()?.seen);
+    }
     let b = &window.blocks;
     let states: Vec<u32> = b
         .palette
