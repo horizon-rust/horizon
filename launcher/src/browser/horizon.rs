@@ -725,6 +725,7 @@ fn version_of(index: &Index, p: &index::Project, v: &index::Version) -> Version 
         required: v.requirements().iter().map(|r| r.id.clone()).collect(),
         optional: Vec::new(),
         dependencies: dependencies_of(index, v),
+        pinned: Vec::new(),
         blocked: index
             .revoked(&p.id, &v.file.sha256)
             .map(|r| format!("taken down: {}", r.reason))
@@ -1820,16 +1821,20 @@ fn update_from(
     };
     let installed = installed::Installed::load(home)?;
     let mut planner = InstallPlanner::new(index, home, &installed);
-    let current = planner.installed_satisfying(p, None);
-    let Some(current) = current.filter(|_| p.kind == index::Kind::Mod && !auto::in_pack(home))
-    else {
+    // Only a plain file is read: a pipe in its place would block here.
+    let plain = p.kind == index::Kind::Mod
+        && !auto::in_pack(home)
+        && fs::symlink_metadata(home.join(&entry.file)).is_ok_and(|m| m.is_file());
+    let current = plain.then(|| planner.installed_satisfying(p, None));
+    let Some(current) = current.flatten() else {
         return Ok(other(listed));
     };
     // What an install would choose: whether a version fits shows only in its own file. Asked once
-    // for this game, file and list, as the Mods page checks each time it opens.
+    // for this game, file and offered versions, as the Mods page checks each time it opens.
     static CHOSEN: Mutex<BTreeMap<[String; 4], String>> = Mutex::new(BTreeMap::new());
     let chosen = || CHOSEN.lock().unwrap_or_else(|e| e.into_inner());
     let list = p.versions.iter().map(|v| v.file.sha256.as_str());
+    let list = list.filter(|sha256| index.revoked(&p.id, sha256).is_none());
     let list = index::sha256(list.collect::<String>().as_bytes());
     let key = wasm::game_tag().map(|tag| [tag, p.id.clone(), current.file.sha256.clone(), list]);
     let known = key.as_ref().and_then(|key| chosen().get(key).cloned());
@@ -1849,7 +1854,8 @@ fn update_from(
             return Ok(None);
         }
     }
-    let staging = installed::staging(home)?;
+    // Outside the game folder: without its lock, an install could clear a staging folder in it.
+    let staging = tempfile::tempdir().map_err(|e| e.to_string())?;
     planner.downloads = Some(Downloads {
         files,
         folder: staging.path(),
@@ -2486,6 +2492,7 @@ fn install_version_with_jars_and_dep(
         skipped: Vec::new(),
         namespaces: Vec::new(),
         required_deps: v.requirements().iter().map(|r| r.id.clone()).collect(),
+        pinned_deps: Default::default(),
     };
     list.entries.retain(|e| !ours(e));
     list.entries.push(entry.clone());
