@@ -14,6 +14,7 @@ mod prepared_tests;
 pub use host::{generate_coverage, generate_host};
 mod trait_roles;
 mod ty;
+mod wrappers;
 
 use crate::capability_providers::key_shapes;
 use crate::index::{Found, Index};
@@ -295,6 +296,8 @@ pub(super) struct Method {
     /// The area trait that declares it, when it is a part of `owner` (`host::items::ItemsHost`).
     pub(super) via: Option<String>,
     pub(super) name: String,
+    /// The hook name a published SDK had it under, where that is another.
+    pub(super) wire: Option<String>,
     pub(super) access: Option<String>,
     /// `Some(mutable)` for a `self` receiver.
     pub(super) receiver: Option<bool>,
@@ -314,7 +317,7 @@ pub(super) struct Surface<'a> {
     /// The methods that mention a type that does not cross: the traits still need them, and
     /// each answers that it is not available.
     pub(super) dropped: Vec<Method>,
-    /// The variants of the generated `HookId`, each with its hook's name.
+    /// The variants of the generated `HookId`, each with its hook's name on the wire.
     pub(super) hooks: Vec<(String, String)>,
     pub(super) types: Types<'a>,
     pub(super) methods: Vec<Method>,
@@ -324,6 +327,18 @@ pub(super) struct Surface<'a> {
     /// Each imported trait with the area traits that are parts of it.
     pub(super) parts: Vec<(&'static str, String)>,
 }
+
+/// The calls that cross with a type as a published SDK had it, though the API's own has another
+/// shape: the type, and the call itself is served by `mod_api::wire::published::<owner>_<method>`.
+/// The type names its published form as its `#[wire(via)]`, so both sides hash the call as that
+/// SDK did.
+pub(super) const PUBLISHED_FORMS: &[(&str, &str, &str)] = &[
+    ("CapabilityProviders", "block_container", "ModContainer"),
+    ("CapabilityProviders", "block_energy", "ModEnergyBuffer"),
+    ("Registrar", "block_container", "ModContainer"),
+    ("Registrar", "block_energy", "ModEnergyBuffer"),
+    ("Registrar", "menu_recipe_book", "Screen"),
+];
 
 /// The calls a wasm mod is denied, with the reply the host gives a binary that still imports
 /// one. Their trait methods are `#[cfg(not(target_arch = "wasm32"))]`, so the wasm guest has no
@@ -393,7 +408,11 @@ pub(super) fn surface_with_index<'a>(
     let mut unbound = Vec::new();
     let mut excused = Vec::new();
     let mut parts = Vec::new();
-    let hooks = hook_ids(&mut types)?;
+    let mut hooks = hook_ids(&mut types)?;
+    let renamed: std::collections::HashMap<String, String> = (crate::Catalog::load(root)?.hooks)
+        .into_iter()
+        .filter_map(|hook| Some((hook.name, hook.wire?)))
+        .collect();
     for owner in imports().iter().chain(exports()) {
         let (path, args) = owner_parts(owner)?;
         let id = match (types.index.resolve_path(api, &path), missing.as_deref_mut()) {
@@ -466,6 +485,9 @@ pub(super) fn surface_with_index<'a>(
             match method(&mut types, *module, owner, function, &subst) {
                 Ok(mut method) => {
                     method.via = via.clone();
+                    if exports().contains(owner) {
+                        method.wire = renamed.get(&method.name).cloned();
+                    }
                     methods.push(method);
                 }
                 Err(why) => unbound.push(Unbound { owner, name, why }),
@@ -488,6 +510,11 @@ pub(super) fn surface_with_index<'a>(
         excused.iter().any(|(o, n)| *o == m.owner && *n == m.name)
             || (m.owner == "LevelHost" && m.name == "tags" && frame_accessor(m))
     });
+    for (_, name) in &mut hooks {
+        if let Some(wire) = renamed.get(name) {
+            name.clone_from(wire);
+        }
+    }
     let target = root.join("target");
     std::fs::create_dir_all(&target).map_err(|e| format!("creating wire report directory: {e}"))?;
     // Track the source of checked codecs as a build-script dependency. Module
@@ -646,6 +673,7 @@ fn method(
         owner,
         via: None,
         name: sig.ident.to_string(),
+        wire: None,
         access: function
             .attrs
             .iter()
@@ -831,6 +859,7 @@ pub(crate) fn boundary(
                 .map(|def| mod_surface::boundary::Owned {
                     path: surface.types.defs[*def].rust.clone(),
                     shape: None,
+                    older: vec![],
                 })
                 .collect(),
         })
@@ -840,9 +869,16 @@ pub(crate) fn boundary(
         core: format!("{core:016x}"),
         core_owned: core_owned(&abis)
             .into_iter()
-            .map(|path| mod_surface::boundary::Owned { path, shape: None })
+            .map(|path| mod_surface::boundary::Owned {
+                path,
+                shape: None,
+                older: vec![],
+            })
             .collect(),
         calls,
+        wrappers: (wrappers::read(root, &surface.methods)?.into_iter())
+            .map(|(item, calls)| (item, calls.into_iter().collect()))
+            .collect(),
         loads: Some(mod_surface::boundary::Loads::here()),
     })
 }
