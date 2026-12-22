@@ -512,7 +512,7 @@ mod tests {
     #[test]
     fn a_placement_crosses_to_wasm_as_its_placer() {
         let mut context =
-            PlacementContext::new(BlockPos::new(4, 64, -2), Direction::Up, Some(ItemKey(7)));
+            PlacementContext::new(BlockPos::new(4, 64, -2), Direction::Up, None);
         context.hit_pos = BlockPos::new(4, 63, -2);
         context.inside = true;
         context.replace_clicked = true;
