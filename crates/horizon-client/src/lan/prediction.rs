@@ -717,6 +717,7 @@ impl Replay {
             let boundary_before = self.boundaries.agreed;
             let before_use = record.before_use(self.played);
             let release_ahead = record.released_at().is_some_and(|at| at > self.played);
+            let stood = self.body.ground.on_ground;
             let played = self.play(tick, server, before_use, release_ahead, tolerance, &mut run)?;
             let offset = played.offset;
             // Only effects already applied to this replay tick can excuse it. Future effect
@@ -825,7 +826,7 @@ impl Replay {
                 self.drift -= 1;
                 self.agree();
                 exempted = true;
-            } else if let Some(share) = self.short(&played, tolerance).filter(|_| !beyond) {
+            } else if let Some(share) = self.short(&played, stood, tolerance).filter(|_| !beyond) {
                 // Less than it may move is no advantage, and no setback. The body keeps only
                 // the share of its own velocity across that the client used, as the client's
                 // does: what it did not move is not there to move later.
@@ -919,8 +920,11 @@ impl Replay {
     /// The share of the replay's move across that `played` went, where the client only fell
     /// short of it: at the same height, no farther than the replay the way it went (within
     /// `tolerance`), or not at all. None after a push from the server, where moving less is
-    /// ignoring it, and where the move carries on by itself (water, lava, a glide, a launch).
-    fn short(&self, played: &Played, tolerance: f64) -> Option<f64> {
+    /// ignoring it, and where the move carries on by itself (water, lava, a glide, a launch). In
+    /// the air (`stood`: the body was on the ground before the tick) momentum carries it on too,
+    /// and a client that dropped it for a tick could brake and turn round: there, only what was
+    /// lost along an axis the replay hit something on is forgiven.
+    fn short(&self, played: &Played, stood: bool, tolerance: f64) -> Option<f64> {
         const CARRIED: u8 =
             Played::WATER | Played::GLIDING | Played::SWIMMING | Played::FLYING | Played::RIDING;
         if self.shoved > 0
@@ -932,6 +936,16 @@ impl Replay {
             return None;
         }
         let [x, _, z] = played.client;
+        let grounded = stood && played.state & Played::GROUND != 0;
+        let v = self.body.velocity;
+        let hit = |off: f64, v: f64| off.abs() <= AGREED || v == 0.0;
+        if !grounded
+            && !(self.body.ground.horizontal_collision
+                && hit(played.off[0], v.x)
+                && hit(played.off[2], v.z))
+        {
+            return None;
+        }
         let (px, pz) = (x - played.off[0], z - played.off[2]);
         let square = px * px + pz * pz;
         let share = if square > 0.0 {
@@ -1120,11 +1134,6 @@ impl Replay {
         // the next use already.
         if tick.used.is_some() {
             self.held = tick.used;
-        }
-        // A release stands until the server has handled it, and no longer: the next use may start
-        // through a block (food that plants, a brush), which no use packet tells of.
-        if self.held == Some(false) && server.item_use_speed.is_none() {
-            self.held = None;
         }
         // What that use slows, as the server judged it when it heard it: an earlier use's own item,
         // not the one the server has by the time it plays a burst.
@@ -1592,6 +1601,8 @@ mod tests {
     /// One tick of the script as the server saw it.
     struct Step {
         played: Played,
+        /// Every tick of this step's catch-up, `played` the last.
+        every: Vec<Played>,
         over: Over,
         /// Where the client said it was, and where the replay last agreed.
         said: [f64; 3],
@@ -1646,7 +1657,7 @@ mod tests {
         /// it does.
         item_use: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
         /// The use in `item_use` starts through a block (ServerboundUseItemOnPacket: food that
-        /// plants, a brush): no use packet tells of it.
+        /// plants, a brush), with no use packet.
         use_on: bool,
         /// The client lets go of an item on this tick.
         released: Option<usize>,
@@ -1818,8 +1829,12 @@ mod tests {
                     (speed(on_client), speed(on_server));
                 (client.item_use_slows_sprint, server.item_use_slows_sprint) =
                     (on_client.contains(&i), on_server.contains(&i));
-                if on_client.start == i && !run.use_on {
-                    record.used(i as i32);
+                if on_client.start == i {
+                    if run.use_on {
+                        record.block_used(i as i32);
+                    } else {
+                        record.used(i as i32);
+                    }
                     record.judged(i as i32, Some((0.2, true)));
                 }
             }
@@ -1873,12 +1888,19 @@ mod tests {
                 replay = Replay::rebased(&server, [p.x, p.y, p.z], &record);
                 continue;
             }
+            let from = replay.played();
             let over = replay.catch_up(&record, &server, 0.03, run).unwrap();
+            let new = (replay.played() - from) as usize;
             if over.ticks > 0 && push.as_ref().is_some_and(|p| p.excused) {
                 replay.excuse();
             }
             played.push(Step {
                 played: *replay.ticks.back().unwrap(),
+                every: replay
+                    .ticks
+                    .range(replay.ticks.len() - new..)
+                    .copied()
+                    .collect(),
                 over,
                 said: [p.x, p.y, p.z],
                 agreed: replay.agreed(),
@@ -2613,10 +2635,10 @@ mod tests {
     }
 
     /// A client that goes the way the replay does, but less far or not at all, is never counted:
-    /// walking, sneaking, sprinting, backing off, and in the air of a jump.
+    /// walking, sneaking, sprinting and backing off on the ground.
     #[test]
     fn a_move_shorter_than_the_replays_is_not_counted() {
-        let keys = [1, 1 | 32, 1 | 64, 2, 4, 1 | 16 | 64];
+        let keys = [1, 1 | 32, 1 | 64, 2, 4];
         for (keys, share) in keys
             .into_iter()
             .flat_map(|k| [0.0, 0.2, 0.5].map(|share| (k, share)))
@@ -2659,11 +2681,32 @@ mod tests {
         }
     }
 
+    /// A sprint-jump that stops dead for a tick in the air, to drop its momentum, and then backs
+    /// off counts.
+    #[test]
+    fn a_stop_and_turn_in_the_air_counts() {
+        let mut script = vec![(1 | 64, 0.0); 12];
+        script.push((1 | 16 | 64, 0.0));
+        script.extend([(1 | 64, 0.0); 3]);
+        script.extend([(2, 0.0); 14]);
+        let run = Run {
+            start: Vec3::new(25.5, 5.0, 11.5),
+            script,
+            short: Some((16..17, 0.0)),
+            ..Run::walk()
+        };
+        let Some(counted) = counted_ticks(run, |_, _, honest| honest, None) else {
+            return;
+        };
+        // The tick after may take the client's velocity ([`Replay::meet`]): the stop counts.
+        assert!(counted.contains(&16), "{counted:?}");
+    }
+
     /// Stopping dead in a knockback's flight counts; a second after landing, standing still is
     /// forgiven again.
     #[test]
     fn a_move_cut_short_right_after_a_hit_counts() {
-        for (stop, counts) in [(13, true), (45, false)] {
+        for (stop, lift, counts) in [(13, 0.4, true), (12, 0.0, true), (45, 0.4, false)] {
             let run = Run {
                 start: Vec3::new(25.5, 5.0, 11.5),
                 script: vec![(1, 0.0); 60],
@@ -2672,7 +2715,7 @@ mod tests {
             };
             let push = Push {
                 tick: 10,
-                velocity: [0.0, 0.4, -0.6],
+                velocity: [0.0, lift, -0.6],
                 heard: true,
                 taken: true,
                 excused: false,
@@ -2800,10 +2843,33 @@ mod tests {
         let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
             return;
         };
-        let counted: Vec<usize> = (0..steps.len())
-            .filter(|&i| steps[i].over.ticks > 0)
-            .collect();
-        assert_eq!(counted, [0usize; 0]);
+        // The replay itself, not only the verdict: a meal walked at full speed is forgiven as
+        // a move shorter than the replay's.
+        for (i, step) in steps.iter().enumerate() {
+            assert!(step.played.offset <= 1e-3, "step {i}: {:?}", step.played);
+        }
+    }
+
+    /// A release and a new meal through a block heard together: the server shows the new use
+    /// when the ticks are played, and the release must end on the tick of the block packet.
+    #[test]
+    fn a_release_and_a_block_use_in_one_catch_up_are_each_played_from_their_tick() {
+        let run = Run {
+            script: forward(),
+            burst: Some((1, 12)),
+            released: Some(3),
+            item_use: Some((5..30, 5..30)),
+            use_on: true,
+            ..Run::walk()
+        };
+        let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
+            return;
+        };
+        let every: Vec<Played> = steps.into_iter().flat_map(|s| s.every).collect();
+        assert_eq!(every.len(), 70);
+        for (i, played) in every.iter().enumerate() {
+            assert!(played.offset <= 1e-3, "tick {i}: {played:?}");
+        }
     }
 
     /// A second of lag while sprint-jumping, and a meal started at its end: the server hears the
@@ -2812,23 +2878,28 @@ mod tests {
     /// 0.235 blocks, and a faster one was gross (the fuzzer's: a landing at 0.34 blocks a tick).
     #[test]
     fn a_burst_that_ends_with_a_use_is_played_at_full_speed_before_it() {
-        let run = Run {
-            start: Vec3::new(25.5, 5.0, 11.5),
-            script: vec![(1 | 16 | 64, 0.0); 50],
-            burst: Some((10, 35)),
-            item_use: Some((35..50, 35..50)),
-            ..Run::walk()
-        };
-        let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
-            return;
-        };
-        for (i, step) in steps.iter().enumerate() {
-            assert_eq!(
-                (step.over.ticks, step.over.gross),
-                (0, 0),
-                "step {i}: {:?}",
-                step.over
-            );
+        // Also a use started on a block, after the client once let go of an item.
+        for (released, use_on) in [(None, false), (Some(5), true)] {
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 11.5),
+                script: vec![(1 | 16 | 64, 0.0); 50],
+                burst: Some((10, 35)),
+                item_use: Some((35..50, 35..50)),
+                released,
+                use_on,
+                ..Run::walk()
+            };
+            let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
+                return;
+            };
+            for (i, step) in steps.iter().enumerate() {
+                assert_eq!(
+                    (step.over.ticks, step.over.gross),
+                    (0, 0),
+                    "step {i}: {:?}",
+                    step.over
+                );
+            }
         }
     }
 

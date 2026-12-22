@@ -717,7 +717,10 @@ impl Game<'_> {
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
                 let observation = self.provenance_pot_before(conn, hit.pos);
+                let using = self.guest_using(conn);
                 let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                // A use this packet started (food that plants, a brush), for the prediction.
+                self.guest_block_use_judged(conn, p.sequence, hand, using);
                 if let Some(host) = self.lan.as_mut() {
                     host.hub.guests.update(gi, |g| g.use_on_waiting = None);
                 }
