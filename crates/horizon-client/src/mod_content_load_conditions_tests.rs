@@ -338,8 +338,23 @@ fn terrain_root(mods: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, PathBuf
     let scratch = tempfile::tempdir().unwrap();
     let base = scratch.path().join("base");
     fs::create_dir_all(base.join("worldgen")).unwrap();
-    fs::write(base.join("facts.json"), r#"{"states":[],"defaults":{}}"#).unwrap();
-    fs::write(base.join("items.json"), "{}").unwrap();
+    for (name, text) in [
+        (
+            "facts.json",
+            r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+        ),
+        (
+            "gameplay-facts.json",
+            r#"{"states":[{"item":"minecraft:stone"}]}"#,
+        ),
+        ("items.json", r#"{"minecraft:stone":{}}"#),
+        (
+            "registries.json",
+            r#"{"minecraft:item":{"entries":{"minecraft:stone":{"protocol_id":0}}},"minecraft:block":{"entries":{"minecraft:stone":{"protocol_id":0}}}}"#,
+        ),
+    ] {
+        fs::write(base.join(name), text).unwrap();
+    }
     for name in ["noises", "densities", "settings", "world_presets"] {
         fs::write(base.join(format!("worldgen/{name}.json")), "{}").unwrap();
     }
