@@ -2185,6 +2185,8 @@ impl Behaviours {
         // still in flight, as `PistonBaseBlock.checkIfExtend`
         // (PistonBaseBlock.java:108) asks.
         let (min_x, min_z) = (chunk.x * 16, chunk.z * 16);
+        // The precipitation draws name their chunk only where one hits.
+        horizon_threads::work::set_chunk(chunk.x, chunk.z);
         let mut from = level.min_y();
         let mut mask = None;
         while let Some((min_y, update)) = next_ticking(level, from) {
