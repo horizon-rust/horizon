@@ -290,7 +290,14 @@ enum InstanceCmd {
     /// Make Play start this instance
     Select { instance: String },
     /// Keep an instance on one installed Horizon version, or "latest" to follow updates again
-    Version { instance: String, version: String },
+    Version {
+        instance: String,
+        version: String,
+        /// With "latest": when a mod's version that fits the new build can't be installed, go on
+        /// without that mod instead of staying
+        #[arg(long)]
+        without_failed: bool,
+    },
     /// Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds
     /// named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never
     /// logs, screenshots or account data; worlds go without their per-player files.
@@ -3200,12 +3207,16 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             changed(instances::edit(&instance, |m| m.group = group)?)
         }
         InstanceCmd::Select { instance } => changed(instances::select(&instance)?),
-        InstanceCmd::Version { instance, version } => {
+        InstanceCmd::Version {
+            instance,
+            version,
+            without_failed,
+        } => {
             let pin = (version != "latest").then_some(version.as_str());
             if pin.is_none() {
                 let label = "Updating mods".to_string();
                 let bar = progress(label);
-                let said = held_update::update_named(&instance, &|_, f| bar(f))?;
+                let said = held_update::update_named(&instance, without_failed, &|_, f| bar(f))?;
                 said.into_iter()
                     .flatten()
                     .for_each(|line| eprintln!("{line}"));

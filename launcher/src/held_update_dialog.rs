@@ -1,7 +1,7 @@
 //! The question before an instance moves to a build some of its mods don't load on
 //! (`horizon_launcher::held_update`), and Home's notice while it stays where it is.
 use super::*;
-use horizon_launcher::held_update::{self, Check, Fitting, Mods, State, Unfit, Waiting};
+use horizon_launcher::held_update::{self, Check, Failed, Fitting, Mods, State, Unfit, Waiting};
 use horizon_theme::glass::radius;
 
 /// What the window knows of the instances held back from a newer build.
@@ -15,10 +15,13 @@ pub(crate) struct Held {
     /// The update under way: its last step.
     busy: Option<String>,
     error: Option<String>,
+    /// The update that changed nothing: of which instance, to which build, and what failed.
+    failed: Option<(String, String, Failed)>,
     preview: bool,
     focus: FocusHandle,
     stay_focus: FocusHandle,
     update_focus: FocusHandle,
+    without_focus: FocusHandle,
 }
 
 impl Held {
@@ -30,10 +33,12 @@ impl Held {
             open: None,
             busy: None,
             error: None,
+            failed: None,
             preview: false,
             focus: cx.focus_handle(),
             stay_focus: cx.focus_handle().tab_stop(true),
             update_focus: cx.focus_handle().tab_stop(true),
+            without_focus: cx.focus_handle().tab_stop(true),
         }
     }
 
@@ -94,7 +99,14 @@ impl Launcher {
         (w.on == on && w.to == to).then_some(w)
     }
 
+    /// What failed in the last try of the update `w` is about.
+    fn held_failed(&self, w: &Waiting) -> Option<&Failed> {
+        let (id, to, failed) = self.held.failed.as_ref()?;
+        (*id == w.id && *to == w.to).then_some(failed)
+    }
+
     fn stay_held(&mut self) {
+        self.held.failed = None;
         let Some(w) = self.held_now().cloned() else {
             return;
         };
@@ -119,16 +131,25 @@ impl Launcher {
         self.reload_instances();
     }
 
-    fn update_held(&mut self) {
+    /// Updates the selected instance; `without_failed`, going on without the mods whose versions
+    /// couldn't be installed the last time.
+    fn update_held(&mut self, without_failed: bool) {
         let Some(w) = self.held_now().cloned() else {
             return;
         };
         if self.held.busy.is_some() || self.held.preview {
             return;
         }
-        let check = match w.state {
-            State::Ask(check) | State::Stayed(check) => check,
-            State::Unknown(_) => Check {
+        let failed = self.held_failed(&w).filter(|_| without_failed).cloned();
+        let check = match (failed, w.state) {
+            (Some(failed), _) => Check {
+                on: w.on,
+                to: w.to,
+                mods: failed.mods,
+                worlds: failed.worlds,
+            },
+            (None, State::Ask(check) | State::Stayed(check)) => check,
+            (None, State::Unknown(_)) => Check {
                 on: w.on,
                 to: w.to,
                 mods: Mods::default(),
@@ -137,6 +158,7 @@ impl Launcher {
         };
         self.held.busy = Some(tr("Updating…").to_string());
         self.held.error = None;
+        self.held.failed = None;
         let tx = self.tx.clone();
         std::thread::spawn(move || {
             let step = |line: &str, f: f32| {
@@ -144,6 +166,7 @@ impl Launcher {
             };
             let back_up = !check.worlds.is_empty();
             let result = held_update::update(&w.id, &check, back_up, &step);
+            let result = result.map(|failed| failed.map(|failed| (w.id, check.to, failed)));
             let _ = tx.send(Msg::HeldUpdated(result));
         });
     }
@@ -154,14 +177,15 @@ impl Launcher {
         }
     }
 
-    pub(crate) fn held_updated(&mut self, result: Result<Vec<String>, String>) {
+    pub(crate) fn held_updated(
+        &mut self,
+        result: Result<Option<(String, String, Failed)>, String>,
+    ) {
         self.held.busy = None;
         match result {
-            Ok(failed) => {
+            Ok(Some(failed)) => self.held.failed = Some(failed),
+            Ok(None) => {
                 self.held.open = None;
-                if !failed.is_empty() {
-                    self.client_error = Some(failed.join("\n"));
-                }
                 self.reload_instances();
                 self.native_look_again(None, None);
             }
@@ -179,7 +203,9 @@ impl Launcher {
         let opened = self.held.open.clone();
         let w = self.held_now()?.clone();
         let opened = opened.as_deref() == Some(w.id.as_str()) && !self.held.checking;
-        let asks = matches!(w.state, State::Ask(_)) && self.page == Page::Play;
+        let failed = self.held_failed(&w).cloned();
+        let asks =
+            (matches!(w.state, State::Ask(_)) || failed.is_some()) && self.page == Page::Play;
         let busy = self.held.busy.is_some();
         let elsewhere = self.client.is_some()
             || self.starting_client.is_some()
@@ -196,13 +222,25 @@ impl Launcher {
         }
         let t = self.theme;
         let (on, to) = held_update::names(&w.on, &w.to);
-        let check = match &w.state {
-            State::Ask(check) | State::Stayed(check) => Some(check),
-            State::Unknown(_) => None,
+        // After a failed try: what going on without the mods that failed does.
+        let check = match (&failed, &w.state) {
+            (Some(failed), _) => Some(Check {
+                on: w.on.clone(),
+                to: w.to.clone(),
+                mods: failed.mods.clone(),
+                worlds: failed.worlds.clone(),
+            }),
+            (None, State::Ask(check) | State::Stayed(check)) => Some(check.clone()),
+            (None, State::Unknown(_)) => None,
         };
-        let lead = match &w.state {
-            State::Unknown(why) => held_update::unknown(&to, why),
-            State::Ask(check) | State::Stayed(check) => held_update::headline(check),
+        let check = check.as_ref();
+        let lead = match (&failed, &w.state) {
+            (Some(_), _) => trf(
+                "Nothing was changed: {instance} stays on {on}. You can try again, or go on without what failed.",
+                &[("instance", &w.name), ("on", &on)],
+            ),
+            (None, State::Unknown(why)) => held_update::unknown(&to, why),
+            (None, State::Ask(check) | State::Stayed(check)) => held_update::headline(check),
         };
         let worlds = check.map_or(&[][..], |c| &c.worlds);
         // Staying is the way that loses nothing: the main choice whenever a mod is left out.
@@ -211,7 +249,12 @@ impl Launcher {
             true => (Kind::Secondary, Kind::Primary),
             false => (Kind::Primary, Kind::Secondary),
         };
+        let (stay_kind, update_kind) = match failed {
+            Some(_) => (Kind::Secondary, Kind::Primary),
+            None => (stay_kind, update_kind),
+        };
         let update_label = match (worlds.len(), safe) {
+            _ if failed.is_some() => tr("Try again"),
             (0, true) => tr("Update"),
             (0, false) => tr("Update anyway"),
             (n, _) => native_mods::fit::back_up_and_update(n),
@@ -280,10 +323,19 @@ impl Launcher {
                     button("held-update-take", update_label, update_kind, &t)
                         .track_focus(&self.held.update_focus)
                         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                            this.update_held();
+                            this.update_held(false);
                             cx.notify();
                         })),
-                ),
+                )
+                .children(failed.as_ref().map(|failed| {
+                    let label = held_update::go_on_without(failed);
+                    button("held-update-without", label, Kind::Secondary, &t)
+                        .track_focus(&self.held.without_focus)
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.update_held(true);
+                            cx.notify();
+                        }))
+                })),
         };
         let plate = if t.glass {
             crate::glass_ui::dialog_plate(radius::MODAL)
@@ -303,11 +355,16 @@ impl Launcher {
                         "escape" if this.held.busy.is_none() => this.stay_held(),
                         "tab" => {
                             KEYBOARD.store(true, Ordering::Relaxed);
-                            let next = match this.held.stay_focus.is_focused(window) {
-                                true => &this.held.update_focus,
-                                false => &this.held.stay_focus,
+                            let mut stops = vec![&this.held.stay_focus, &this.held.update_focus];
+                            let failed = this.held_now().and_then(|w| this.held_failed(w));
+                            stops.extend(failed.map(|_| &this.held.without_focus));
+                            let at = stops.iter().position(|stop| stop.is_focused(window));
+                            let next = match (at, ev.keystroke.modifiers.shift) {
+                                (None, _) => 0,
+                                (Some(at), false) => (at + 1) % stops.len(),
+                                (Some(at), true) => (at + stops.len() - 1) % stops.len(),
                             };
-                            window.focus(next, cx);
+                            window.focus(stops[next], cx);
                         }
                         _ => return,
                     }
@@ -336,6 +393,12 @@ impl Launcher {
                         .child(div().text_size(px(15.)).child(lead))
                         .child(body)
                         .child(notes)
+                        .children(
+                            failed
+                                .iter()
+                                .flat_map(|f| &f.said)
+                                .map(|e| note(e.clone(), t.danger)),
+                        )
                         .children(self.held.error.clone().map(|e| note(e, t.danger)))
                         .child(foot),
                 ),
@@ -400,7 +463,7 @@ impl Launcher {
         )
     }
 
-    /// `HORIZON_LAUNCHER_PAGE=held-update` (or `-fits`, `-worlds`, `-stayed`, `-unknown`) in debug
+    /// `HORIZON_LAUNCHER_PAGE=held-update` (or `-fits`, `-worlds`, `-stayed`, `-unknown`, `-failed`) in debug
     /// builds: Home with the question for made-up mods, for screenshots.
     pub(crate) fn held_preview_from_env(&mut self) {
         let page = std::env::var("HORIZON_LAUNCHER_PAGE").unwrap_or_default();
@@ -431,7 +494,7 @@ impl Launcher {
             ],
             unfit: Vec::new(),
         };
-        if kind != "-fits" {
+        if !matches!(kind, "-fits" | "-failed") {
             mods.unfit = vec![
                 unfit(
                     "deep-caves",
@@ -465,6 +528,19 @@ impl Launcher {
             return;
         };
         self.held.preview = true;
+        if kind == "-failed" {
+            let why = "No connection: timed out";
+            let mut left = check.mods.clone();
+            left.fitting.remove(0);
+            left.unfit = vec![unfit("lanterns", "Lanterns", why.into())];
+            let failed = Failed {
+                said: vec![format!("Lanterns wasn't updated: {why}")],
+                count: 1,
+                mods: left,
+                worlds: vec!["Hollow Hills".into()],
+            };
+            self.held.failed = Some((id.clone(), to.into(), failed));
+        }
         self.held.waiting = vec![Waiting {
             id,
             name,

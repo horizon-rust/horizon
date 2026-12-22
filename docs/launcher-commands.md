@@ -539,6 +539,7 @@ Keep an instance on one installed Horizon version, or "latest" to follow updates
 
 - `INSTANCE`
 - `VERSION`
+- `--without-failed`: With "latest": when a mod's version that fits the new build can't be installed, go on without that mod instead of staying
 
 MCP: `instance_version`.
 

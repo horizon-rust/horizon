@@ -4,7 +4,7 @@ use super::{auto, installed, loaded, package_refusal, trf, wasm};
 use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
 use crate::native_mods::{fit, needing};
-use horizon_platform::mod_package::{dependencies, index, manifest::Side, Package};
+use horizon_platform::mod_package::{dependencies, index, manifest::Side, Manifest, Package};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +58,47 @@ struct Found {
     why: Option<String>,
 }
 
+/// The mod at `path`, when it is turned on and can be read: a file no build can read is the Mods
+/// page's to report.
+#[allow(clippy::type_complexity)]
+fn read<'a>(
+    home: &Path,
+    list: &'a installed::Installed,
+    on: &str,
+    path: &Path,
+) -> Option<(
+    Option<&'a installed::Entry>,
+    Option<index::native::Bundle>,
+    Manifest,
+    Found,
+)> {
+    let entry = list
+        .entries
+        .iter()
+        .find(|e| e.source == SourceId::Horizon && home.join(&e.file) == path);
+    let native = index::native::Bundle::read(path).ok();
+    let manifest = match &native {
+        Some(bundle) => bundle.manifest.clone(),
+        None => Package::read(path).ok()?.manifest,
+    };
+    if !crate::browser::java::is_enabled_in(on, &manifest.id) {
+        return None;
+    }
+    let name = match (entry, manifest.name.trim()) {
+        (Some(entry), _) => entry.title.clone(),
+        (None, "") => manifest.id.clone(),
+        (None, name) => name.to_owned(),
+    };
+    let found = Found {
+        needs: dependencies::from_manifest(&manifest.dependencies, Side::Both),
+        id: manifest.id.clone(),
+        name,
+        version: manifest.version.clone(),
+        why: None,
+    };
+    Some((entry, native, manifest, found))
+}
+
 /// Checks the mods of `home` against installed build `tag`. Workers only: it reads the build's
 /// SDK files and the registry. Err when they can't be compared now, or the registry doesn't answer
 /// for one that doesn't load, which says nothing about the mods: a later check decides. One mod that can't be compared is left to the build and the game to try.
@@ -77,23 +118,10 @@ fn check_from(
     let mut index = None;
     let mut found = Vec::new();
     for path in files(home) {
-        let entry = list
-            .entries
-            .iter()
-            .find(|e| e.source == SourceId::Horizon && home.join(&e.file) == path);
-        let native = index::native::Bundle::read(&path).ok();
-        // A file no build can read is the Mods page's to report.
-        let manifest = match &native {
-            Some(bundle) => bundle.manifest.clone(),
-            None => match Package::read(&path) {
-                Ok(package) => package.manifest,
-                Err(_) => continue,
-            },
-        };
-        if !crate::browser::java::is_enabled_in(&on, &manifest.id) {
+        let Some((entry, native, manifest, mut m)) = read(home, &list, &on, &path) else {
             continue;
-        }
-        let why = match native {
+        };
+        m.why = match native {
             Some(bundle) => native_refusal(bundle)?,
             None => {
                 let index = index.get_or_insert_with(&registry);
@@ -108,18 +136,7 @@ fn check_from(
                 wasm_refusal(&path, listed, published)?
             }
         };
-        let name = match (entry, manifest.name.trim()) {
-            (Some(entry), _) => entry.title.clone(),
-            (None, "") => manifest.id.clone(),
-            (None, name) => name.to_owned(),
-        };
-        found.push(Found {
-            needs: dependencies::from_manifest(&manifest.dependencies, Side::Both),
-            id: manifest.id,
-            name,
-            version: manifest.version,
-            why,
-        });
+        found.push(m);
     }
     let mut mods = Mods {
         total: found.len(),
@@ -157,6 +174,12 @@ fn check_from(
             }),
         }
     }
+    leave_dependents(&mut mods, &found);
+    Ok(mods)
+}
+
+/// A mod that needs one of `mods.unfit` is left out with it.
+fn leave_dependents(mods: &mut Mods, found: &[Found]) {
     let named = |id: &str| found.iter().find(|m| m.id == id);
     let gone: Vec<String> = mods.unfit.iter().map(|m| m.id.clone()).collect();
     let needs: Vec<_> = found
@@ -177,7 +200,36 @@ fn check_from(
             ),
         });
     }
-    Ok(mods)
+}
+
+/// `mods` when the promised versions of `failed` (ids, and why) can't be had: those are left out,
+/// and with them the mods that need them. Nothing is asked or downloaded.
+pub(crate) fn without(home: &Path, mods: &Mods, failed: &[(String, String)]) -> Mods {
+    let mut mods = mods.clone();
+    let (gone, stay) = mods
+        .fitting
+        .into_iter()
+        .partition(|m| failed.iter().any(|(id, _)| *id == m.id));
+    mods.fitting = stay;
+    mods.unfit.extend(Vec::into_iter(gone).map(|m: Fitting| {
+        Unfit {
+            why: (failed.iter().find(|(id, _)| *id == m.id))
+                .map(|(_, why)| why.clone())
+                .unwrap_or_default(),
+            id: m.id,
+            name: m.name,
+            version: m.from,
+        }
+    }));
+    let on = crate::browser::java::mods_list(home);
+    let list = installed::Installed::for_display(home);
+    let found: Vec<Found> = files(home)
+        .iter()
+        .filter_map(|path| read(home, &list, &on, path))
+        .map(|(_, _, _, found)| found)
+        .collect();
+    leave_dependents(&mut mods, &found);
+    mods
 }
 
 fn no_answer(why: &str) -> String {
@@ -279,23 +331,95 @@ fn fitting(
     Ok(Some((v.version.clone(), drops)))
 }
 
-/// Installs the version of mod `id` that build `tag` loads into `home`.
+/// Installs the versions of `mods` that build `tag` loads into `home`, all of them or none.
+/// `before` runs once everything is downloaded and checked, right before the first file changes.
+/// Err names the mods that failed, and why; when the reason isn't one mod's, all of them.
 pub(crate) fn install_fitting(
     home: &Path,
     tag: &str,
-    id: &str,
+    mods: &[Fitting],
+    before: &dyn Fn() -> Result<(), String>,
     progress: &dyn Fn(&str, f32),
-) -> Result<(), String> {
+) -> Result<(), Vec<(String, String)>> {
     let _game = crate::game_shader_api::for_build(home, tag);
-    let l = loaded()?;
-    let list = installed::Installed::load(home)?;
+    install_all(home, mods, loaded, before, progress)
+}
+
+fn install_all(
+    home: &Path,
+    mods: &[Fitting],
+    registry: impl Fn() -> Result<Loaded, String>,
+    before: &dyn Fn() -> Result<(), String>,
+    progress: &dyn Fn(&str, f32),
+) -> Result<(), Vec<(String, String)>> {
+    let every =
+        |why: String| -> Vec<_> { mods.iter().map(|m| (m.id.clone(), why.clone())).collect() };
+    let l = registry().map_err(|why| every(no_answer(&why)))?;
+    let _lock = crate::browser::lock_home(home).map_err(|e| every(e.to_string()))?;
+    let list = installed::Installed::load(home).map_err(every)?;
+    let staging = installed::staging(home).map_err(every)?;
+    let mut planner = InstallPlanner::new(&l.index, home, &list);
+    planner.downloads = Some(Downloads {
+        files: &l.files,
+        folder: staging.path(),
+        progress,
+        paths: HashMap::new(),
+        unanswered: Default::default(),
+    });
+    let mut failed = Vec::new();
+    for m in mods {
+        if let Err(why) = add_fitting(&mut planner, &l.index, &list, m) {
+            failed.push((m.id.clone(), why));
+        }
+    }
+    if !failed.is_empty() {
+        return Err(failed);
+    }
+    let paths = &planner.downloads.as_ref().expect("set above").paths;
+    let steps: Vec<_> = planner
+        .steps
+        .iter()
+        .map(|step| super::StagedStep {
+            project: step.project,
+            version: step.version,
+            as_dependency: Some(step.dependency),
+            staged: paths.get(&step.version.file.sha256).map(PathBuf::as_path),
+        })
+        .collect();
+    let on = |_: usize, _: &Path| Ok(Some(true));
+    super::install_staged(&l.index, &l.files, &steps, home, on, before, progress)
+        .map(|_| ())
+        .map_err(every)
+}
+
+/// Plans the version of `m` the build loads and what it needs, with their files downloaded.
+fn add_fitting<'a>(
+    planner: &mut InstallPlanner<'a>,
+    index: &'a index::Index,
+    list: &installed::Installed,
+    m: &Fitting,
+) -> Result<(), String> {
     let p = list
         .entries
         .iter()
-        .find(|e| e.source == SourceId::Horizon && super::mod_id(e).unwrap_or(&e.project) == id)
-        .and_then(|e| l.index.project(&e.project))
-        .ok_or_else(|| format!("{id} isn't in Horizon's registry."))?;
-    super::install_planned(&l.index, &l.files, p, home, true, || Ok(()), progress).map(|_| ())
+        .find(|e| e.source == SourceId::Horizon && super::mod_id(e).unwrap_or(&e.project) == m.id)
+        .and_then(|e| index.project(&e.project))
+        .ok_or_else(|| format!("{} isn't in Horizon's registry.", m.id))?;
+    let v = match planner.choose(p, None, false)? {
+        Some(v) => v,
+        None => super::newest(index, p)?,
+    };
+    let planned = planner.steps.len();
+    planner.add(p, v, false, 0)?;
+    for at in planned..planner.steps.len() {
+        let (project, version) = (planner.steps[at].project, planner.steps[at].version);
+        let old = list.find(SourceId::Horizon, &project.id);
+        if let Some(old) = old.filter(|old| super::goes_back(old, &version.version)) {
+            return Err(super::only_older(old, &version.version));
+        }
+        planner.checked_file(project, version)?;
+    }
+    Ok(())
 }
 
 #[cfg(test)]

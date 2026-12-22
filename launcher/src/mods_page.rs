@@ -253,6 +253,8 @@ pub(super) struct Mods {
     pub(super) update_stayed: std::cell::RefCell<Option<String>>,
     /// The versions of the native mods that fit the newer build are being installed.
     pub(super) update_taking: bool,
+    /// The update that changed nothing: of which instance, to which build, and what failed.
+    pub(super) update_failed: Option<(String, String, horizon_launcher::held_update::Failed)>,
     /// Installed wasm declarations, reread only when the instance's files or enable list change.
     /// The mod whose route menu is open.
     pub(super) route_open: Option<String>,
@@ -432,6 +434,7 @@ impl Mods {
             native_update: Default::default(),
             update_stayed: Default::default(),
             update_taking: false,
+            update_failed: None,
             route_open: None,
             unbuilt: None,
             native_files: Default::default(),

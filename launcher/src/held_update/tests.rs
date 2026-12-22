@@ -145,11 +145,34 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
     let Some(State::Ask(check)) = settle_with(|_, _| Ok(both())).pop().map(|w| w.state) else {
         panic!("not asked");
     };
-    let failed = update_with("modded", &check, false, |_, m| match m.id.as_str() {
-        "tools" => Err("no space".into()),
-        _ => Ok(()),
+    // A version that was promised can't be installed: nothing moves, and nothing was agreed to.
+    let before = instances::find("modded").unwrap().held;
+    let failing = |_: &Path, _: &[Fitting], _: Before<'_>| {
+        Err(vec![("tools".to_owned(), "no space".to_owned())])
+    };
+    let failed = update_with("modded", &check, false, failing);
+    let failed = failed.unwrap().unwrap();
+    assert_eq!(failed.said, ["tools wasn't updated: no space"]);
+    assert_eq!(plays("modded"), NOV_21);
+    assert_eq!(instances::find("modded").unwrap().held, before);
+    assert!(matches!(
+        settle_with(|_, _| Ok(both()))[0].state,
+        State::Ask(_)
+    ));
+    // Going on without it is the player's own choice, with the other version still installed.
+    let left_out: Vec<_> = failed.mods.unfit.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(left_out, ["ores", "tools"]);
+    let without = Check {
+        mods: failed.mods,
+        worlds: failed.worlds,
+        ..check
+    };
+    let done = update_with("modded", &without, false, |_, mods, before| {
+        assert_eq!(mods, [fitting("maps")]);
+        before().unwrap();
+        Ok(())
     });
-    assert_eq!(failed.unwrap(), ["tools wasn't updated: no space"]);
+    assert_eq!(done, Ok(None));
     assert_eq!(plays("modded"), NOV_22);
     assert!(modded.join("horizon-mods/ores.hmod").is_file());
 
@@ -218,7 +241,7 @@ fn a_mod_that_fits_again_is_asked_about_when_it_breaks_later() {
     let Some(State::Ask(check)) = settle_with(|_, _| broken()).pop().map(|w| w.state) else {
         panic!("not asked");
     };
-    update_with("modded", &check, false, |_, _| Ok(())).unwrap();
+    update_with("modded", &check, false, |_, _, _| Ok(())).unwrap();
     publish(NOV_23);
     assert_eq!(settle_with(|_, _| Ok(Mods::default())), []);
     assert_eq!(plays("modded"), NOV_23);

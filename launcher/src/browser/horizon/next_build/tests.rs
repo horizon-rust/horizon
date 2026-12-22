@@ -142,3 +142,51 @@ fn a_registry_outage_is_not_a_mod_without_a_version_that_fits() {
         assert_eq!(mods.fitting, []);
     });
 }
+
+/// The versions that come along with a game update are installed all together or not at all, and a
+/// mod that needs one that failed is left out with it.
+#[test]
+fn a_failed_version_leaves_every_file_as_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    on_build(dir.path(), OLD, || {
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+        needs(&home, "addon", "coords_hud");
+    });
+    let file = home.join("horizon-mods/coords_hud.hmod");
+    let ours = fs::read(&file).unwrap();
+    let load = |index: &index::Index| {
+        Ok(Loaded {
+            index: std::sync::Arc::new(index.clone()),
+            files: Files::LOCAL,
+            at: std::time::Instant::now(),
+        })
+    };
+    on_build(dir.path(), NEW, || {
+        let mods = check_from(&home, true, || load(&index)).unwrap();
+        let install = |index: &index::Index, before: &dyn Fn() -> Result<(), String>| {
+            install_all(&home, &mods.fitting, || load(index), before, &|_, _| {})
+        };
+        // The worlds' backup fails, after the download and before any change.
+        let failed = install(&index, &|| Err("no space".into())).unwrap_err();
+        assert_eq!(failed, [("coords_hud".to_owned(), "no space".to_owned())]);
+        assert_eq!(fs::read(&file).unwrap(), ours);
+        // The file is gone: no backup is made for nothing.
+        let url = index.projects[0].versions[0].file.url.clone();
+        index.projects[0].versions[0].file.url = "file:///nowhere/coords_hud.hmod".into();
+        let failed = install(&index, &|| panic!("nothing to install")).unwrap_err();
+        assert_eq!(failed[0].0, "coords_hud");
+        assert_eq!(fs::read(&file).unwrap(), ours);
+        let left = without(&home, &mods, &failed);
+        assert_eq!(left.fitting, []);
+        let ids: Vec<_> = left.unfit.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["coords_hud", "addon"]);
+
+        index.projects[0].versions[0].file.url = url;
+        install(&index, &|| Ok(())).unwrap();
+        assert_ne!(fs::read(&file).unwrap(), ours);
+    });
+}

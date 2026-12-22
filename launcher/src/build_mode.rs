@@ -357,6 +357,7 @@ impl Launcher {
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             *this.mods.update_stayed.borrow_mut() = Some(key.clone());
+            this.mods.update_failed = None;
             // Kept for the next start too; in this window the answer holds even unsaved.
             let id = this.selected_instance().map(|i| i.id.clone());
             if let Some(Err(e)) = id.map(|id| held_update::stay(&id, &stayed)) {
@@ -370,7 +371,9 @@ impl Launcher {
         let back_up = !check.worlds.is_empty();
         let take = button(
             "native-update-take",
-            if back_up {
+            if self.mods.update_failed.is_some() {
+                tr("Try again")
+            } else if back_up {
                 native_mods::fit::back_up_and_update(check.worlds.len())
             } else {
                 native_mods::fit::update()
@@ -402,6 +405,34 @@ impl Launcher {
                 text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),
             );
         }
+        let failed = self.mods.update_failed.as_ref().filter(|(id, to, _)| {
+            *to == check.to && self.selected_instance().is_some_and(|i| i.id == *id)
+        });
+        let without = failed.map(|(_, to, failed)| {
+            body = std::mem::replace(&mut body, div()).children(
+                failed
+                    .said
+                    .iter()
+                    .map(|why| text_in(13., pal.warn).child(why.clone())),
+            );
+            if !failed.worlds.is_empty() {
+                body = std::mem::replace(&mut body, div()).child(
+                    text_in(13., pal.warn).child(native_mods::fit::update_worlds(&failed.worlds)),
+                );
+            }
+            let (to, fitting) = (to.clone(), failed.mods.fitting.clone());
+            let back_up = back_up || !failed.worlds.is_empty();
+            button(
+                "native-update-without",
+                held_update::go_on_without(failed),
+                Kind::Secondary,
+                &t,
+            )
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.update_native(to.clone(), fitting.clone(), back_up, cx);
+                cx.notify();
+            }))
+        });
         // The default choice first.
         let choices = div().flex().flex_wrap().gap(px(8.));
         let choices = if back_up {
@@ -409,7 +440,7 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        self.panel().child(body.child(choices))
+        self.panel().child(body.child(choices.children(without)))
     }
 
     /// After the player chose to stay: the update is one press away.
@@ -441,8 +472,8 @@ impl Launcher {
         )
     }
 
-    /// Installs the versions of the mods that fit build `to`, then builds on it. One that can't
-    /// be installed is left out by the build, as the others without a version that fits.
+    /// Installs the versions of the mods that fit build `to`, then builds on it. When one can't be
+    /// installed nothing changes, and the card offers to try again or to go on without it.
     fn update_native(
         &mut self,
         to: String,
@@ -450,6 +481,7 @@ impl Launcher {
         back_up: bool,
         cx: &mut Context<Self>,
     ) {
+        self.mods.update_failed = None;
         let Some(instance) = self.selected_instance().cloned() else {
             return;
         };
@@ -460,6 +492,7 @@ impl Launcher {
             return;
         }
         let (home, build) = (instance.home.clone(), to.clone());
+        let id = instance.id.clone();
         let work = cx
             .background_executor()
             .spawn(async move { held_update::install_fitting(&home, &build, &fitting) });
@@ -467,10 +500,10 @@ impl Launcher {
             let failed = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.mods.update_taking = false;
-                if !failed.is_empty() {
-                    this.client_error = Some(failed.join("\n"));
+                match failed {
+                    Some(failed) => this.mods.update_failed = Some((id, to, failed)),
+                    None => this.build_native_for(instance, Some(to), back_up),
                 }
-                this.build_native_for(instance, Some(to), back_up);
                 cx.notify();
             });
         })
