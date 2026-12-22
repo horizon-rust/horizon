@@ -4314,11 +4314,14 @@ impl SaveDir {
                 ))
                 .into());
             };
-            let mut src = fs::File::open(&path)?;
-            std::io::copy(&mut src, &mut out)?;
-            out.sync_all()?;
+            let copied = fs::File::open(&path)
+                .and_then(|mut src| std::io::copy(&mut src, &mut out))
+                .and_then(|_| out.sync_all());
             drop(out);
-            drop(src);
+            if let Err(error) = copied {
+                let _ = fs::remove_file(&aside);
+                return Err(error.into());
+            }
             log::warn!(
                 "{}: {why}; the file is kept as {} before the tickets are saved",
                 path.display(),

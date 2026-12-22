@@ -567,6 +567,19 @@ fn absent_controller_tickets_survive_reopen_and_save() {
 }
 
 #[test]
+fn a_failed_ticket_backup_leaves_no_partial_recovery_file() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let path = save.mod_tickets_path();
+    fs::create_dir_all(&path).unwrap();
+    let tickets = ModTickets::default();
+    assert!(save.save_mod_tickets(&tickets, |_| None).is_err());
+    assert!(path.is_dir());
+    assert!(!path.with_extension("dat.corrupt").exists());
+}
+
+#[test]
 fn unreadable_mod_tickets_file_is_kept_aside_before_save() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
