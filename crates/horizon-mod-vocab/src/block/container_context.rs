@@ -435,7 +435,7 @@ mod tests {
         let context = ContainerContext::new(main, vec![slot(7)]);
         assert_eq!(insert_in_tx(&mut host, &context, dirt, 2), 2);
         assert_eq!(slot(7).stack(&mut host).map(|s| s.count()), Some(2));
-        assert!(host.players.get(STEVE).unwrap().slots.get(&0).is_none());
+        assert!(!host.players.get(STEVE).unwrap().slots.contains_key(&0));
         assert!(host.players.get(STEVE).unwrap().given.is_empty());
     }
 }
