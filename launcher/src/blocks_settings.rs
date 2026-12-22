@@ -949,7 +949,7 @@ impl Launcher {
             rows = rows.child(account_row(
                 Some(
                     self.profile_heads
-                        .draw(Some(&a.uuid), 32., 0., self.scale, &t),
+                        .draw(Some(&a.uuid), 32., slot_radius(), self.scale, &t),
                 ),
                 a.name.clone(),
                 Some(
