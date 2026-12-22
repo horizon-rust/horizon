@@ -186,6 +186,7 @@ pub struct DimensionSettings {
     /// holds it at this value: the level's sky, light and clock reads answer this time while the
     /// Overworld's clock runs on. None leaves the level on its `day_cycle` clock. Naming a time
     /// here also sets `has_fixed_time`.
+    #[wire(since = 4, absent = None)]
     pub fixed_time: Option<i64>,
     /// `DimensionType.hasEnderDragonFight`: the level runs the End's dragon fight.
     pub has_ender_dragon_fight: bool,
@@ -349,6 +350,7 @@ pub struct LevelDimensionType {
     pub has_fixed_time: bool,
     /// The time of day the level holds still, if its type names one; every clock read of the
     /// level answers it.
+    #[wire(since = 4, absent = None)]
     pub fixed_time: Option<i64>,
     /// Whether the level runs the End's dragon fight.
     pub has_ender_dragon_fight: bool,
