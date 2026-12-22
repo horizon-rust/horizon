@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-pub(crate) mod wasm;
+pub mod wasm;
 
 /// The registry's pages on the website, `<SITE>/<id>`.
 const SITE: &str = "https://playhorizon.dev/mods";
@@ -1644,6 +1644,15 @@ impl<'a> InstallPlanner<'a> {
         })
     }
 
+    /// The installed version of `dep` when `v` would step it back.
+    fn newer_installed(&self, dep: &index::Project, v: &index::Version) -> Option<&'a str> {
+        let version = horizon_platform::mod_package::dependencies::parse_version;
+        let e = self.installed.find(SourceId::Horizon, &dep.id)?;
+        let back =
+            matches!((version(&v.version), version(&e.version)), (Ok(v), Ok(now)) if v < now);
+        (back && !installed::file_missing(self.home, e)).then_some(e.version.as_str())
+    }
+
     fn add(
         &mut self,
         p: &'a index::Project,
@@ -1745,6 +1754,23 @@ impl<'a> InstallPlanner<'a> {
                             )
                         })?
                 };
+                // Another installed mod may need the newer one: going back is only ever the
+                // player's own choice, for that mod itself.
+                if let Some(now) = self.newer_installed(dep, dep_version) {
+                    let needs = match req.version.as_str() {
+                        "" | "*" => &dep_version.version,
+                        range => range,
+                    };
+                    return Err(trf(
+                        "{pack} needs {dep} {version}, but the newer {dep} {installed} is installed, which other mods may need.",
+                        &[
+                            ("pack", &p.name),
+                            ("dep", &dep.name),
+                            ("version", needs),
+                            ("installed", now),
+                        ],
+                    ));
+                }
                 if !req.sha256.is_empty() && !self.selected.contains_key(dep.id.as_str()) {
                     if !self.installable_now(dep, dep_version) {
                         return Err(trf(
