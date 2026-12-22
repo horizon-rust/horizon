@@ -1862,7 +1862,11 @@ fn update_from(
         progress: &|_, _| {},
         paths: HashMap::new(),
     });
-    let v = planner.choose(p, None, false)?;
+    let v = match planner.choose(p, None, false) {
+        // Not checked (offline, say): a newer version stays on offer, and installing it says why.
+        Err(_) if listed.is_some_and(|v| v.version != current.version) => return Ok(other(listed)),
+        v => v?,
+    };
     if let (Some(key), Some(v)) = (key, v) {
         chosen().insert(key, v.version.clone());
     }

@@ -49,9 +49,11 @@ impl Target {
     }
 }
 
-/// The installed version the running operation picks for.
+/// The installed version the running operation picks for, when mods can be compared with it.
 pub(super) fn game_tag() -> Option<String> {
-    crate::game_shader_api::wasm_target()?.tag.clone()
+    let target = crate::game_shader_api::wasm_target()?;
+    target.game()?;
+    target.tag.clone()
 }
 
 struct Game {
