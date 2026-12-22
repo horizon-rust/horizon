@@ -83,7 +83,7 @@ impl mod_api::AttachmentStore for Store {
         holder: mod_api::Holder,
         namespace: &str,
         name: &str,
-        _: bool,
+        _: mod_api::AttachmentSyncAudience,
     ) -> Result<(), mod_api::AttachmentError> {
         self.values.remove(&(holder, namespace.into(), name.into()));
         Ok(())

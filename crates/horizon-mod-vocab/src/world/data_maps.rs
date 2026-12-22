@@ -1,7 +1,7 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
+    AttachmentCodec, AttachmentError, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
     BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync, DataMapType, EffectKey,
     EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier, ItemKey, NoBackend,
     ProfessionKey, ServerHost,
@@ -597,6 +597,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AttachmentSyncAudience;
 
     /// A host whose data maps hold `test:emc` for items, coal at 10 and a stick at a string,
     /// and `test:hardness` for blocks, stone at 3; every other read answers no value.
