@@ -11,9 +11,9 @@ use horizon_client::world::World;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::sync::mpsc::{Receiver, sync_channel};
 use std::mem::size_of;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, sync_channel};
 
 const MB: f64 = 1048576.0;
 /// Entity types and players listed apart; the rest only count in the totals.
@@ -1060,7 +1060,10 @@ mod tests {
                 ["Section buffer arena", 1.0],
             ] } },
         });
-        let paths: Vec<_> = flatten_report(&report).into_iter().map(|(p, _)| p).collect();
+        let paths: Vec<_> = flatten_report(&report)
+            .into_iter()
+            .map(|(p, _)| p)
+            .collect();
         for expected in [
             "players.send_queue[p2]",
             "players.chunks_waiting[p1]",
