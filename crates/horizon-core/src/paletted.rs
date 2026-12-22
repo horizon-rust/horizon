@@ -181,30 +181,45 @@ thread_local! {
     static DENSE_IDS: std::cell::RefCell<Vec<u32>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 /// The distinct `values` in first-occurrence order and each value's index in
-/// them. A run of one value (most of a section) is matched once, a scan finds
-/// up to 16 distinct values faster than any lookup, and past that a table
-/// indexed by value finds them without hashing.
+/// them. A run of one value (most of a section) is matched once and its whole
+/// rows are compared and written 16 at a time, a scan finds up to 16 distinct
+/// values faster than any lookup, and past that a table indexed by value finds
+/// them without hashing.
 fn palette_ids(values: &[u32]) -> (Vec<u32>, Vec<u32>) {
-    let mut palette: Vec<u32> = Vec::new();
-    let mut ids = Vec::with_capacity(values.len());
-    let mut last: Option<(u32, u32)> = None;
-    let mut rest = values;
-    while let Some((&value, tail)) = rest.split_first() {
-        let id = match last {
-            Some((v, id)) if v == value => id,
-            _ if palette.len() > 16 => break,
-            _ => match palette.iter().position(|&v| v == value) {
-                Some(id) => id as u32,
-                None => {
-                    palette.push(value);
-                    palette.len() as u32 - 1
+    /// A row of a section along x.
+    const ROW: usize = 16;
+    let Some(&first) = values.first() else {
+        return (Vec::new(), Vec::new());
+    };
+    let mut palette = Vec::with_capacity(ROW);
+    palette.push(first);
+    let mut ids: Vec<u32> = Vec::with_capacity(values.len());
+    let (mut last, mut last_id) = (first, 0);
+    'rows: for row in values.chunks(ROW) {
+        if let Ok(row) = <&[u32; ROW]>::try_from(row)
+            && row.iter().fold(0, |differ, &v| differ | (v ^ last)) == 0
+        {
+            ids.extend_from_slice(&[last_id; ROW]);
+            continue;
+        }
+        for &value in row {
+            if value != last {
+                if palette.len() > 16 {
+                    break 'rows;
                 }
-            },
-        };
-        last = Some((value, id));
-        ids.push(id);
-        rest = tail;
+                last_id = match palette.iter().position(|&v| v == value) {
+                    Some(id) => id as u32,
+                    None => {
+                        palette.push(value);
+                        palette.len() as u32 - 1
+                    }
+                };
+                last = value;
+            }
+            ids.push(last_id);
+        }
     }
+    let rest = &values[ids.len()..];
     if rest.is_empty() {
         return (palette, ids);
     }

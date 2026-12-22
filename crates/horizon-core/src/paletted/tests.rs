@@ -1108,6 +1108,30 @@ fn palette_ids_match_first_occurrence_order() {
     }
     DENSE_IDS.with(|t| assert!(t.borrow().iter().all(|&slot| slot == 0)));
 }
+/// Runs of every length around a row of 16, over few and many distinct values, in slices that do
+/// not end on a whole row: a run may start, end or meet the 17th value anywhere in a row.
+#[test]
+fn palette_ids_match_for_runs_across_rows() {
+    let mut state = 0x5DEE_CE66_D1CE_4E5Bu64;
+    for distinct in [1, 2, 5, 16, 17, 18, 40] {
+        for len in [0, 1, 15, 16, 17, 64, 100, 4095, 4096] {
+            for longest in [1, 3, 20, 70] {
+                let mut values = Vec::with_capacity(len);
+                while values.len() < len {
+                    let r = rng(&mut state);
+                    let run = 1 + (r % longest) as usize;
+                    let value = ((r >> 32) % distinct) as u32 * 7;
+                    values.extend(std::iter::repeat_n(value, run.min(len - values.len())));
+                }
+                assert_eq!(
+                    palette_ids(&values),
+                    baseline_palette_ids(&values),
+                    "{distinct} values, {len} long, runs up to {longest}"
+                );
+            }
+        }
+    }
+}
 /// `palette_ids` against the pre-optimization implementation over the
 /// cases above. 25 measured rounds alternate order and report the median
 /// microseconds per call.
