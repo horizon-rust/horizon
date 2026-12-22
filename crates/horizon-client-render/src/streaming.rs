@@ -4090,7 +4090,7 @@ impl Streaming {
         self.waiting.clear();
         self.edge_since = None;
         self.meshing.clear();
-        self.lighting.clear();
+        // `lighting` stays: the save still owes those columns their light (`settle_light`).
         self.jobs.notify_all();
     }
     /// `abort_generation` for a crash stop: a worker that panicked cannot
@@ -4235,7 +4235,7 @@ impl Streaming {
         }
         // A crash save does no more work on a world that may be half-changed.
         if !self.crash_stopping() {
-            self.settle_light(world);
+            self.settle_light(world, || false);
         }
         let written: Vec<_> = self.written.drain().collect();
         SaveStep::Protos(self.checkout_protos(written))
@@ -4299,7 +4299,9 @@ impl Streaming {
         if self.save_waits() {
             return SaveStep::Pending;
         }
-        self.settle_light(world);
+        if !self.settle_light(world, || now() >= deadline) {
+            return SaveStep::Pending;
+        }
         let written: Vec<_> = self.written.drain().collect();
         SaveStep::Protos(self.checkout_protos(written))
     }

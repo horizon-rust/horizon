@@ -19,8 +19,13 @@ impl Streaming {
     /// Before a draining save: the light block edits still owe, worked out on this thread, as
     /// vanilla's `stopServer` runs its light engine dry before the last `saveAllChunks`. A
     /// column that can't be lit whole (a neighbour isn't resident) stays owed
-    /// ([`Streaming::owes_light`]).
-    pub(super) fn settle_light(&mut self, world: &mut World) {
+    /// ([`Streaming::owes_light`]). `stop` is asked after each column lit; false when it said
+    /// to go on in a later call.
+    pub(super) fn settle_light(
+        &mut self,
+        world: &mut World,
+        mut stop: impl FnMut() -> bool,
+    ) -> bool {
         self.relight_edits(world);
         let mut owed: Vec<(i32, i32)> = world
             .dirty_light
@@ -49,7 +54,11 @@ impl Streaming {
             self.lighting.remove(&key);
             self.light_snapshots.remove(&key);
             self.apply_lit(world, x, z, sections, self.light_edit_sequence);
+            if stop() {
+                return false;
+            }
         }
+        true
     }
 
     /// Takes a lit column's light into its chunk (`Done::Lit`), `snapshot` being

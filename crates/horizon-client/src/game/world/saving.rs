@@ -360,6 +360,16 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Light a draining save couldn't work out is saved as not correct (no `isLightOn`), so
+    /// loading lights the chunk again. The level's own chunk is left as it is.
+    fn mark_owed_light(&self, chunks: &mut [std::sync::Arc<horizon_client::chunk::Chunk>]) {
+        for chunk in chunks {
+            if chunk.lit && self.streaming.owes_light(&self.world, (chunk.x, chunk.z)) {
+                std::sync::Arc::make_mut(chunk).lit = false;
+            }
+        }
+    }
+
     /// `true` means the window can exit. The session lock stays in Game until
     /// every snapshot has been queued and every writer has synced its files.
     pub(super) fn poll_closing_save(&mut self) -> Result<bool> {
@@ -421,7 +431,8 @@ impl Game<'_> {
                     let started = Instant::now();
                     for _ in 0..SNAPSHOTS_PER_FRAME {
                         let Some(&key) = keys.front() else { break };
-                        let chunks = self.with_entities(self.world.chunks.get(&key));
+                        let mut chunks = self.with_entities(self.world.chunks.get(&key));
+                        self.mark_owed_light(&mut chunks);
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
@@ -813,14 +824,8 @@ impl Game<'_> {
             return Err(super::region_saves::RegionAbandoned.into());
         }
         let mut chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
-        // Light a draining save couldn't work out is saved as not correct (no
-        // `isLightOn`), so loading lights the chunk again.
         if drain {
-            for chunk in &mut chunks {
-                if chunk.lit && self.streaming.owes_light(&self.world, (chunk.x, chunk.z)) {
-                    std::sync::Arc::make_mut(chunk).lit = false;
-                }
-            }
+            self.mark_owed_light(&mut chunks);
         }
         self.native_full_chunk_snapshots(&chunks);
         let poi_claims = self.poi_claim_snapshot();
