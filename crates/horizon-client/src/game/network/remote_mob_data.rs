@@ -410,7 +410,7 @@ pub(super) fn apply(
                 m.extra.variant2 = (*spell).max(0) as u8;
             }
             // Villager.DATA_VILLAGER_DATA and ZombieVillager's (after
-            // Zombie's three): what VillagerProfessionLayer draws.
+            // Zombie's four): what VillagerProfessionLayer draws.
             (Species::Villager, 19, Value::Ids(data))
             | (Species::ZombieVillager, 21, Value::Ids(data)) => villager_data(m, data, builtin),
             // Mannequin.DATA_PROFILE (after Avatar's two): whose skin it
@@ -1786,11 +1786,11 @@ mod tests {
             )],
         );
         assert_eq!(name(&m), ("desert", "librarian", 123456));
-        // A zombie villager's data comes after Zombie's three entries.
+        // A zombie villager's data comes after Zombie's four entries.
         let mut z = mob("minecraft:zombie_villager").unwrap();
         apply(
             &mut z,
-            &[(20, s::VILLAGER_DATA, Value::Ids(vec![desert, farmer, 3]))],
+            &[(21, s::VILLAGER_DATA, Value::Ids(vec![desert, farmer, 3]))],
         );
         assert_eq!(name(&z), ("desert", "farmer", 3));
     }
