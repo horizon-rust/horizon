@@ -24,6 +24,7 @@ pub(super) fn world_pass_after_culling<'e>(
 pub(super) fn pack_translucent_pass<'e>(
     encoder: &'e mut wgpu::CommandEncoder,
     view: &wgpu::TextureView,
+    surface: Option<&wgpu::TextureView>,
     mask: &wgpu::TextureView,
     depth: &wgpu::TextureView,
     mut timing: Option<&mut pack_timing::PassTiming>,
@@ -34,23 +35,20 @@ pub(super) fn pack_translucent_pass<'e>(
         load,
         store: wgpu::StoreOp::Store,
     };
-    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
-        label: Some("Horizon world, pack translucent"),
-        timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes(name)),
-        color_attachments: &[
+    let targets: Vec<_> = ([Some(view), surface, Some(mask)].into_iter().flatten())
+        .map(|view| {
             Some(wgpu::RenderPassColorAttachment {
                 view,
                 resolve_target: None,
                 depth_slice: None,
                 ops: keep(wgpu::LoadOp::Load),
-            }),
-            Some(wgpu::RenderPassColorAttachment {
-                view: mask,
-                resolve_target: None,
-                depth_slice: None,
-                ops: keep(wgpu::LoadOp::Load),
-            }),
-        ],
+            })
+        })
+        .collect();
+    let pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
+        label: Some("Horizon world, pack translucent"),
+        timestamp_writes: timing.as_deref_mut().and_then(|t| t.writes(name)),
+        color_attachments: &targets,
         depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
             view: depth,
             depth_ops: Some(wgpu::Operations {
