@@ -1613,7 +1613,11 @@ impl Game<'_> {
                 listed_at += 1;
                 self.blast_handle(id).map(|handle| (id, handle))
             } else {
-                let Some(next) = self.next_entity_id(&mut cursor) else {
+                // Out of reach, `blast_hit` answers `None` and only a
+                // projectile is looked at again.
+                let Some(next) = self.next_entity_id(&mut cursor, |p| {
+                    blast_distance(center, [p.x, p.y, p.z]) / diameter > 1.0
+                }) else {
                     break;
                 };
                 Some(next)
@@ -2277,13 +2281,17 @@ impl Game<'_> {
         let block_count = targets.len();
         let small = radius < 2.0 || interaction == BlockInteraction::Keep;
         let emitter = effects.emitter(small);
-        self.particles.explosion(
-            center,
-            emitter,
-            block_count,
-            radius,
-            &effects.block_particles,
-        );
+        // A server with no window never draws these (each client makes its own
+        // from the packet), and ticking the debris costs a chain reaction.
+        if self.serving.is_none() && self.options.dedicated.is_none() {
+            self.particles.explosion(
+                center,
+                emitter,
+                block_count,
+                radius,
+                &effects.block_particles,
+            );
+        }
         self.lan_explode(center, small, radius, block_count, pushed, effects);
         Ok(())
     }
