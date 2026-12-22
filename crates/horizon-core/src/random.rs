@@ -208,20 +208,61 @@ impl LegacyRandom {
         self.sync();
         // Java redraws while `bits - value + bound - 1` overflows i32.
         let limit = (1u32 << 31) - bound;
+        // Four steps at once from one state: none of them needs the one before. A draw
+        // whose low bits are not those of a multiple of `bound`, too small to be redrawn,
+        // is a miss with no remainder taken; `bits` is the state from bit 17 up.
+        let low = u64::from((1u32 << bound.trailing_zeros()) - 1) << 17;
+        let ceiling = (u64::from(limit) + 1) << 17;
         let mut draws = 0;
         while draws < max {
-            let bits = self.stepped(31) as u32;
-            let value = bits % bound;
-            if bits - value > limit {
-                continue;
+            #[cfg(not(feature = "rng-trace"))]
+            if low != 0 && max - draws >= 4 {
+                let state = self.state;
+                let next: [u64; 4] = std::array::from_fn(|i| {
+                    state
+                        .wrapping_mul(Self::JUMPS[i].0)
+                        .wrapping_add(Self::JUMPS[i].1)
+                        & Self::MASK
+                });
+                if next
+                    .iter()
+                    .fold(true, |miss, &s| miss & (s & low != 0) & (s < ceiling))
+                {
+                    self.state = next[3];
+                    draws += 4;
+                    continue;
+                }
             }
-            if value == 0 {
-                return Some(draws);
+            let until = max.min(draws + 4);
+            while draws < until {
+                let bits = self.stepped(31) as u32;
+                let value = bits % bound;
+                if bits - value > limit {
+                    continue;
+                }
+                if value == 0 {
+                    return Some(draws);
+                }
+                draws += 1;
             }
-            draws += 1;
         }
         None
     }
+
+    /// The multiplier and addend of one to four steps of the generator taken at once.
+    const JUMPS: [(u64, u64); 4] = {
+        let mut jumps = [(Self::MULTIPLIER, 11u64); 4];
+        let mut i = 1;
+        while i < 4 {
+            let (a, c) = jumps[i - 1];
+            jumps[i] = (
+                a.wrapping_mul(Self::MULTIPLIER),
+                c.wrapping_mul(Self::MULTIPLIER).wrapping_add(11),
+            );
+            i += 1;
+        }
+        jumps
+    };
 
     fn bits(&mut self, count: u32) -> i32 {
         self.sync();
@@ -457,7 +498,7 @@ mod tests {
         for bound in [3u32, 48, 3 << 28] {
             let mut skipping = LegacyRandom::new(i64::from(bound));
             let mut drawing = skipping.clone();
-            for max in (0..200).chain([5000]) {
+            for max in (0..200).chain([5000, 100_000]) {
                 let skipped = skipping.skip_nonzero_draws(bound, max);
                 let drawn = (0..max).find(|_| drawing.next_int_bound(bound as i32).unwrap() == 0);
                 assert_eq!(skipped, drawn, "bound {bound}, max {max}");
