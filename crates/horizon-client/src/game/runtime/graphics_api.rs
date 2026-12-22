@@ -33,6 +33,11 @@ pub(crate) fn try_chosen(dir: &std::path::Path, settings: &mut Settings) {
 impl Game<'_> {
     /// Once the title is up: asks about the API on trial, or says one was taken back.
     pub(crate) fn show_graphics_api_notice(&mut self) {
+        // Behind the Options a failed resource pack opens at the start, the countdown would
+        // run unseen: it waits until they close.
+        if self.screen == Screen::Options {
+            return;
+        }
         let Some(start) = api_trial::take_notice() else {
             return;
         };
@@ -68,6 +73,7 @@ impl Game<'_> {
     /// Takes the player's answer: Keep confirms the API; Go Back writes the previous one for
     /// the next start.
     pub(crate) fn answer_graphics_api(&mut self) {
+        self.show_graphics_api_notice();
         let Some(title) = &mut self.title else {
             return;
         };
