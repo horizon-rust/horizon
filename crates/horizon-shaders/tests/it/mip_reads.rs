@@ -133,8 +133,8 @@ fn helper_specializes_distinct_image_arguments() {
 }
 
 /// Checks `module_mip_read_bindings` across every translated program of a real-pack corpus:
-/// every reported `(0, binding)` matches a declared sampler, and at least one real pack contains
-/// a `MipmapEnabled` pass whose own shader only reads level 0.
+/// every reported `(0, binding)` belongs to a declared sampler (vertex, fragment, or compute),
+/// and at least one real pack contains both level-0-only and mip-reading `MipmapEnabled` passes.
 #[test]
 fn real_packs_mip_reads_corpus() {
     let Some(dir) = std::env::var_os("HORIZON_TEST_SHADER_PACKS") else {
@@ -155,11 +155,25 @@ fn real_packs_mip_reads_corpus() {
         let folder = dimension_folder(&pack, 0);
         let post = load_post(&pack, &folder, &props, &macros, &Default::default());
 
+        let assert_declared =
+            |pass: &str,
+             bindings: &std::collections::BTreeSet<(u32, u32)>,
+             samplers: &[horizon_shaders::Sampler]| {
+                for &(group, binding) in bindings {
+                    assert!(
+                        group == 0 && samplers.iter().any(|s| s.binding == binding),
+                        "{}: {pass}: mip-read binding ({group}, {binding}) not in declared samplers",
+                        found.name
+                    );
+                }
+            };
+
         for p in &post.programs {
             let mut own_reads = 0u16;
             if let Some(prog) = &p.program {
                 let mut bindings = module_mip_read_bindings(&prog.vertex);
                 bindings.extend(module_mip_read_bindings(&prog.fragment));
+                assert_declared(&p.name, &bindings, &prog.interface.samplers);
                 for s in &prog.interface.samplers {
                     if bindings.contains(&(0, s.binding))
                         && let Some(b) = buffer_index(&s.name)
@@ -168,8 +182,9 @@ fn real_packs_mip_reads_corpus() {
                     }
                 }
             }
-            for (_, c) in &p.compute {
-                let _ = module_mip_read_bindings(&c.module);
+            for (cname, c) in &p.compute {
+                let bindings = module_mip_read_bindings(&c.module);
+                assert_declared(cname, &bindings, &c.interface.samplers);
             }
             for b in 0..BUFFERS {
                 if p.mipmaps & (1 << b) != 0 {

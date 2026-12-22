@@ -889,6 +889,7 @@ mod tests {
         let mut module = Module::default();
         let (img_ty, samp_ty) = base_image_types(&mut module);
         let gv = add_global(&mut module, "t0", 2, img_ty);
+        let _unused = add_global(&mut module, "t1", 4, img_ty);
         let samp = add_global(&mut module, "s0", 3, samp_ty);
 
         let wrap_blocks = |mut body: Block, depth: usize| -> Block {

@@ -444,11 +444,37 @@ fn forced_flip_without_write_retains_earlier_side_mipmap() {
 
 /// Verifies `fs_down_even` (hardware bilinear) and `fs_down` (odd box filter) transition cleanly
 /// on mixed even-then-odd dimensions (12x20 -> 6x10 -> 3x5 -> 1x2 -> 1x1) across RGBA16F,
-/// R11F_G11F_B10F, and RGBA8 targets, preserving the exact bright-texel weight down to 1x1.
+/// native R11F_G11F_B10F (when `RG11B10UFLOAT_RENDERABLE` is supported), and RGBA8 targets,
+/// preserving the exact bright-texel weight down to 1x1.
 #[test]
 fn even_bilinear_and_odd_box_preserve_exact_mean_across_formats() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let Some(gpu) = Fixture::new() else { return };
+    let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        return;
+    };
+    let want_r11f = adapter
+        .features()
+        .contains(wgpu::Features::RG11B10UFLOAT_RENDERABLE);
+    let required_features = if want_r11f {
+        wgpu::Features::RG11B10UFLOAT_RENDERABLE
+    } else {
+        wgpu::Features::empty()
+    };
+    let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+        &adapter,
+        &wgpu::DeviceDescriptor {
+            required_features,
+            required_limits: adapter.limits(),
+            ..Default::default()
+        },
+    ) else {
+        return;
+    };
+    let gpu = Fixture {
+        adapter,
+        device,
+        queue,
+    };
     // For floating-point targets, 2 lit texels out of 240 (1/120) scaled by 60 -> 0.5 (128).
     // For 8-bit unorm (`RGBA8`), 1/120 quantizes to 2/255 before scaling, so light 30 texels
     // (3x10 block = 1/8 of 240) and scale by 4 -> 0.5 (128) across both even and odd levels.
@@ -457,15 +483,26 @@ fn even_bilinear_and_odd_box_preserve_exact_mean_across_formats() {
             "RGBA16F",
             "(p == ivec2(11, 19) || p == ivec2(0, 0))",
             "60.0",
+            wgpu::TextureFormat::Rgba16Float,
         ),
         (
             "R11F_G11F_B10F",
             "(p == ivec2(11, 19) || p == ivec2(0, 0))",
             "60.0",
+            if want_r11f {
+                wgpu::TextureFormat::Rg11b10Ufloat
+            } else {
+                wgpu::TextureFormat::Rgba16Float
+            },
         ),
-        ("RGBA8", "(p.x < 3 && p.y < 10)", "4.0"),
+        (
+            "RGBA8",
+            "(p.x < 3 && p.y < 10)",
+            "4.0",
+            wgpu::TextureFormat::Rgba8Unorm,
+        ),
     ];
-    for (format_decl, red_cond, red_scale) in cases {
+    for (format_decl, red_cond, red_scale, expected_format) in cases {
         let comp = format!(
             "#version 330 compatibility\n\
              /*\nconst int colortex1Format = {format_decl};\n*/\n\
@@ -496,6 +533,11 @@ fn even_bilinear_and_odd_box_preserve_exact_mean_across_formats() {
             "",
         );
         let mut pack = gpu.build(post);
+        assert_eq!(
+            pack.formats[1], expected_format,
+            "{format_decl} should resolve to {expected_format:?}, got {:?}",
+            pack.formats[1]
+        );
         let pixels = gpu.render(&mut pack, [12, 20]);
         let [r, g, b, _] = pixels[0];
         assert!(
