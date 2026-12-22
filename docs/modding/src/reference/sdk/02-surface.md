@@ -99,9 +99,9 @@ call of it answers that the mod has none.
 
 Every mod imports and exports its whole SDK: the generated guest hands out `dyn` host traits, and a vtable keeps
 every method of its trait. So a call that changed or is gone does not refuse a mod by itself. The game looks at the
-package's `uses.json`, or, in a package without one, at every name in its own Rust files:
+package's `uses.json`:
 
-- the mod names the call, or says neither: the game refuses it, naming the call;
+- the mod names the call, or has no `uses.json` the game can read: the game refuses it, naming the call;
 - the mod doesn't name it: the mod loads. If it makes the call anyway (through an API method that uses it inside, say),
   that stops the mod and the log names the call. The game never reads or sends the changed layout.
 

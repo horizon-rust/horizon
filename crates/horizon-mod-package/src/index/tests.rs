@@ -966,34 +966,29 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
     let dir = tempfile::tempdir().unwrap();
     let dylink = r#"(@custom "dylink.0" "\01\04\00\00\00\00")"#;
     let exports = r#"(func (export "horizon_layout")) (func (export "horizon_in")) (func (export "horizon_hook"))"#;
-    let write_wasm_hmod_with =
-        |file: &str, version: &str, imports: &str, more: &[(&str, &[u8])]| {
-            let module = wat::parse_str(format!(
-                r#"(module {dylink} (import "env" "memory" (memory 1)) {imports} {exports})"#
-            ))
-            .unwrap();
-            let manifest = format!(
-                "id = \"zoom\"\nname = \"Zoom\"\nversion = \"{version}\"\napi = \"0.2\"\n\
-             capabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"1.99.1\"\n\
-             {}",
-                crate::manifest::sha512_of(&module),
-                // A package without its source says what built it.
-                if more.iter().any(|(name, _)| *name == "Cargo.toml") {
-                    ""
-                } else {
-                    "built_with = \"test\"\n"
-                }
-            );
-            let mut files: Vec<(&str, &[u8])> = vec![("mod.wasm", &module)];
-            files.extend(more);
-            let bytes = Package::write_files(&manifest, &files).unwrap();
-            let path = dir.path().join(file);
-            std::fs::write(&path, bytes).unwrap();
-            path
-        };
     let write_wasm_hmod = |file: &str, version: &str, imports: &str, uses: Option<&[u8]>| {
-        let uses = uses.map(|uses| (mod_surface::uses::USES_FILE, uses));
-        write_wasm_hmod_with(file, version, imports, uses.as_slice())
+        let module = wat::parse_str(format!(
+            r#"(module {dylink} (import "env" "memory" (memory 1)) {imports} {exports})"#
+        ))
+        .unwrap();
+        let manifest = format!(
+            "id = \"zoom\"\nname = \"Zoom\"\nversion = \"{version}\"\napi = \"0.2\"\n\
+             capabilities = [\"registries\"]\n[wasm]\nsha512 = \"{}\"\ntoolchain = \"1.99.1\"\n",
+            crate::manifest::sha512_of(&module)
+        );
+        // Source that names no call at all: it never stands in for the list.
+        let mut files: Vec<(&str, &[u8])> = vec![
+            ("mod.wasm", &module),
+            ("Cargo.toml", b"[package]\nname = 'zoom'\n"),
+            ("src/lib.rs", b"fn other() {}"),
+        ];
+        if let Some(uses) = uses {
+            files.push((mod_surface::uses::USES_FILE, uses));
+        }
+        let bytes = Package::write_files(&manifest, &files).unwrap();
+        let path = dir.path().join(file);
+        std::fs::write(&path, bytes).unwrap();
+        path
     };
 
     let uses_json = serde_json::json!({
@@ -1087,28 +1082,13 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
         logging_only_facts.wasm.as_ref().unwrap().incompatible(),
         None
     );
-    // Without a uses table the package's own source says what it can use.
-    for (source, uses) in [
-        (
-            "fn f(host: &dyn ClientHost) { host.clipboard_text(); }",
-            true,
-        ),
-        (
-            "fn f(host: &dyn ClientHost) { host.playing(); } // clipboard_text",
-            false,
-        ),
-    ] {
-        let unlisted = write_wasm_hmod_with(
-            "zoom-3.0.7.hmod",
-            "3.0.7",
-            CLIPBOARD,
-            &[
-                ("Cargo.toml", b"[package]\nname = 'zoom'\n"),
-                ("src/lib.rs", source.as_bytes()),
-            ],
-        );
-        let calls = inspect(&Kind::Mod, &unlisted).unwrap().wasm.unwrap();
-        assert_eq!(calls.incompatible().is_some(), uses, "{source}");
+    // A package that doesn't say what it uses, or not readably, counts as using all it imports.
+    for uses in [None, Some(&b"{"[..])] {
+        let unlisted = write_wasm_hmod("zoom-3.0.7.hmod", "3.0.7", CLIPBOARD, uses);
+        assert!(Package::used_calls(&unlisted).is_none());
+        let facts = inspect(&Kind::Mod, &unlisted).unwrap().wasm.unwrap();
+        assert!(facts.incompatible_with(true).is_some());
+        assert!(facts.incompatible_with(false).is_some());
     }
     let clean_facts = inspect(&Kind::Mod, &clean).unwrap();
     assert_eq!(clean_facts.wasm, Some(Wasm::default()));

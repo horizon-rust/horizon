@@ -11,7 +11,7 @@ pub struct Wasm {
     /// `Owner::method` imports this Horizon refuses to link (e.g. removed Wasm calls).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub denied_calls: Vec<String>,
-    /// Those of `denied_calls` the mod's source doesn't use ([`Package::used_calls`]): they refuse it only
+    /// Those of `denied_calls` the mod's source doesn't use, by its `uses.json`: they refuse it only
     /// to a game that doesn't load mods by what they use ([`Loads::unused_calls`]).
     ///
     /// [`Loads::unused_calls`]: mod_surface::boundary::Loads::unused_calls
@@ -139,7 +139,7 @@ pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<Wasm>, St
         Package::entry(path, mod_surface::uses::USES_FILE, manifest::MAX_USES)?
     };
     let uses = uses_bytes.and_then(|bytes| mod_surface::uses::UsesTable::read(&bytes).ok());
-    let calls = Package::used_calls(path);
+    let calls = uses.as_ref().map(|uses| uses.calls());
     let sdk = uses
         .map(|table| table.made_for)
         .filter(|sdk| valid_text(sdk));
