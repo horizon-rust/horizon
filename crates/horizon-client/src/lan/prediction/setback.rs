@@ -26,9 +26,7 @@ use horizon_world::{
 
 /// Same inset `move_collision` uses so touching a floor or wall flush is unobstructed.
 const SHRINK: f64 = 1.0e-5_f32 as f64;
-/// Maximum upward ejection onto any obstructing block's top face.
-const MAX_STEP_UP: f64 = 1.05;
-/// Maximum upward ejection onto a feet-level extended shape (e.g. a 1.5-block dynamic block entity).
+/// Maximum upward ejection onto a feet-level shape (e.g. a 1.5-block dynamic block entity).
 const MAX_FEET_SHAPE_UP: f64 = 1.55;
 /// Maximum downward ejection below a head-level obstruction.
 const MAX_DROP_DOWN: f64 = 1.05;
@@ -141,15 +139,13 @@ pub fn safe_setback_position(
         for by in y_lo..=y_hi {
             for bz in z_lo..=z_hi {
                 let block_pos = BlockPos::new(bx, by, bz);
-                if exclusions.spares(block_pos) {
-                    continue;
-                }
                 let state = world.block(bx, by, bz);
                 let Ok(shape) =
                     collision.collision_shape_with_context(&mut scene, state, block_pos, &ctx)
                 else {
                     continue;
                 };
+                let shape = collision_exclusions::cut(shape, block_pos, exclusions.boxes());
                 if shape.is_empty() {
                     continue;
                 }
@@ -187,9 +183,7 @@ pub fn safe_setback_position(
 
         // Upward onto the obstructing box's top face (never through a ceiling block above mid-calf).
         let dy_up = bmax.y - agreed[1];
-        if dy_up > 0.0
-            && (dy_up <= MAX_STEP_UP || (bmin.y < agreed[1] + 0.5 && dy_up <= MAX_FEET_SHAPE_UP))
-        {
+        if dy_up > 0.0 && bmin.y < agreed[1] + 0.5 && dy_up <= MAX_FEET_SHAPE_UP {
             candidates.push([agreed[0], bmax.y, agreed[2]]);
         }
 

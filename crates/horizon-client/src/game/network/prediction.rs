@@ -289,14 +289,7 @@ impl Game<'_> {
         let g = host.hub.guest(conn).expect("found above");
         let replay = g.replay.as_deref().expect("played above");
         let (agreed, boundary) = (replay.agreed(), replay.blatant_boundary());
-        let dimensions = g.motion.as_deref().map_or(
-            horizon_client::pose::Dimensions {
-                width: 0.6,
-                height: 1.8,
-                eye_height: 1.62,
-            },
-            |m| m.dimensions,
-        );
+        let dimensions = g.dimensions();
         let border = self.border.geometry();
         let agreed = horizon_client::lan::prediction::setback::safe_setback_position(
             &self.world,
