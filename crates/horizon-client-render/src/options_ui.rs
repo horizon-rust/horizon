@@ -8782,11 +8782,12 @@ mod tests {
                     && (t.rect[1] - header_y).abs() < 0.5),
             "a header target at the header's row: {targets:?}"
         );
-        let at = targets
+        let rect = targets
             .iter()
             .find(|t| t.rect[3] == 17.0 && (t.rect[1] - header_y).abs() < 0.5)
-            .map(|t| (t.rect[0] + 1.0, t.rect[1] + 1.0))
-            .unwrap();
+            .unwrap()
+            .rect;
+        let at = (rect[0] + 1.0, rect[1] + 1.0);
         let mut hovered = HudBatch::scratch([854, 480]);
         ui.draw_test_frame(&s, NONE, &mut hovered, &atlas, at, &mut |_, _| {});
         assert_eq!(hovered.vertices.len(), unfocused, "hover draws no box");
@@ -8797,6 +8798,14 @@ mod tests {
             focused.vertices.len() > unfocused,
             "focused header draws its fill ({} vs {unfocused})",
             focused.vertices.len()
+        );
+        ui.focus = None;
+        ui.nav_focus = Some(rect);
+        let mut navigated = HudBatch::scratch([854, 480]);
+        ui.draw_test_frame(&s, NONE, &mut navigated, &atlas, (-1.0, -1.0), &mut |_, _| {});
+        assert!(
+            navigated.vertices.len() > unfocused,
+            "a header under the shared nav focus draws its fill"
         );
     }
 
