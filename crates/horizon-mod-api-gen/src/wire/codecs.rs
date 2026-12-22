@@ -821,18 +821,16 @@ pub struct Plain { x: u8 } use crate::Row as Line; pub struct Lines { line: Line
             .map(|(name, text)| format!("{name} {:016x}", fnv(text)))
             .collect();
         let kept = include_str!("../../../horizon-mod-surface/compatible-codecs.txt");
-        let name = |line: &str| line.split(' ').next().unwrap().to_owned();
-        let changed: Vec<_> = (now.iter())
-            .filter(|line| {
-                kept.lines()
-                    .any(|old| name(old) == name(line) && old != line.as_str())
-            })
+        // A pinned codec that is gone or renamed is as changed as one that writes other bytes.
+        let changed: Vec<_> = (kept.lines())
+            .filter(|pinned| !now.iter().any(|line| line == pinned))
             .collect();
         assert!(
             mod_surface::boundary::COMPATIBLE_CORES.is_empty() || changed.is_empty(),
-            "a published wasm mod still carries the old form of these codecs. Keep their bytes and \
-             write the new line to crates/horizon-mod-surface/compatible-codecs.txt, or drop the \
-             entries of COMPATIBLE_CORES: {changed:#?}"
+            "a published wasm mod still carries these codecs, which changed, are gone or have another \
+             name. Keep their bytes and write the new lines (HORIZON_LIST_CODECS=1 prints them) to \
+             crates/horizon-mod-surface/compatible-codecs.txt, or drop the entries of \
+             COMPATIBLE_CORES: {changed:#?}"
         );
         if std::env::var_os("HORIZON_LIST_CODECS").is_some() {
             println!("{}", now.join("\n"));

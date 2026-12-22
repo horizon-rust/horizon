@@ -54,6 +54,9 @@ impl WasmImports {
             return Some("the Wasm transport layout changed".into());
         }
         let uses = uses.filter(|_| loads.is_some_and(|loads| loads.unused_calls));
+        if let Some(key) = self.refused_calls(uses).first() {
+            return Some(format!("the current Wasm sandbox blocks {key}"));
+        }
         let used = |key: &str| uses.is_none_or(|uses| uses.may_use(key));
         let target: std::collections::BTreeMap<_, _> = target
             .calls
@@ -82,7 +85,7 @@ impl WasmImports {
     }
 
     /// The [`DENIED_CALLS`] it imports that refuse it: those its source uses, or all when nothing
-    /// says what it uses.
+    /// says what it uses. A game that doesn't load by use refuses all it imports.
     pub fn refused_calls(&self, uses: Option<&UsedCalls>) -> Vec<String> {
         (self.denied_calls.iter())
             .filter(|key| uses.is_none_or(|uses| uses.may_use(key)))
@@ -582,6 +585,23 @@ mod fit_tests {
         assert_eq!(imports.mismatch("built", &built, &game, None), None);
         assert!(imports.mismatch("other", &built, &game, None).is_some());
         game.calls[0].signature = "changed".into();
+        assert!(imports.mismatch("built", &built, &game, None).is_some());
+    }
+
+    /// The clipboard calls an older SDK links refuse a mod to a game that judges it by its imports.
+    #[test]
+    fn an_unused_denied_call_fits_only_a_game_that_loads_by_use() {
+        let (mut imports, built) = fixture();
+        imports.denied_calls = vec![DENIED_CALLS[0].to_owned()];
+        let uses: UsedCalls = std::iter::once("Host::other").collect();
+        let mut game = built.clone();
+        let why = imports.mismatch("built", &built, &game, Some(&uses));
+        assert!(why.unwrap().contains(DENIED_CALLS[0]));
+        game.loads = Some(Loads {
+            sdks: vec![],
+            unused_calls: true,
+        });
+        assert_eq!(imports.mismatch("built", &built, &game, Some(&uses)), None);
         assert!(imports.mismatch("built", &built, &game, None).is_some());
     }
 

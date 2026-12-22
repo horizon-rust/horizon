@@ -1,6 +1,7 @@
 //! Registry versions can target the same Minecraft release and different Horizon wire
 //! layouts. Use the instance's signed SDK descriptions. Never execute a guest to check it.
 use super::{incompatible_wasm, index, installed, tr, trf};
+use crate::native_mods::sdk_cache::LocalFit;
 use horizon_platform::mod_package::{manifest, mod_surface::boundary::Boundary, Package};
 use horizon_release_sign::dist::{File, Releases};
 use std::cell::{OnceCell, RefCell};
@@ -15,6 +16,8 @@ use std::rc::Rc;
 pub(crate) struct Target {
     tag: Option<String>,
     game: OnceCell<Option<Game>>,
+    /// The same game, for the fit of native mods.
+    native: OnceCell<Option<LocalFit>>,
 }
 
 impl Target {
@@ -23,6 +26,18 @@ impl Target {
             tag,
             ..Self::default()
         }
+    }
+
+    /// The build native mods are compared with. Workers only: naming it can read its release.
+    pub(super) fn native(&self) -> Option<&LocalFit> {
+        self.native
+            .get_or_init(|| LocalFit::for_version(self.tag.clone()?))
+            .as_ref()
+    }
+
+    #[cfg(test)]
+    pub(super) fn plays_native(&self, build: LocalFit) {
+        assert!(self.native.set(Some(build)).is_ok());
     }
 
     fn game(&self) -> Option<&Game> {
@@ -62,6 +77,8 @@ struct Game {
     bases: Vec<String>,
     cache: PathBuf,
     loaded: RefCell<HashMap<String, Option<Rc<Boundary>>>>,
+    /// Descriptions that couldn't be fetched, with why: not asked for again in this operation.
+    failed: RefCell<HashMap<String, String>>,
 }
 
 impl Game {
@@ -95,6 +112,7 @@ impl Game {
             bases: releases.bases.clone(),
             cache,
             loaded: RefCell::default(),
+            failed: RefCell::default(),
         })
     }
 
@@ -115,6 +133,9 @@ impl Game {
             .and_then(|_| fs::read(&path).ok())
             .filter(|b| valid(b));
         if bytes.is_none() && fetch {
+            if let Some(why) = self.failed.borrow().get(id) {
+                return Err(why.clone());
+            }
             let error = || tr("Could not verify the mod SDK for this game. Try again.").to_string();
             let body = crate::dist::small_from(
                 &self.bases,
@@ -122,8 +143,11 @@ impl Game {
                 "calls.json",
                 pin.size,
                 |b| valid(b).then_some(()).ok_or_else(error),
-            )?
-            .ok_or_else(error)?;
+            )
+            .and_then(|body| body.ok_or_else(error))
+            .inspect_err(|why| {
+                self.failed.borrow_mut().insert(id.to_owned(), why.clone());
+            })?;
             if fs::create_dir_all(&self.cache).is_ok() {
                 let _ = installed::write_atomic(&self.cache, "calls-", ".tmp", &path, &body);
             }
@@ -138,6 +162,13 @@ impl Game {
             .borrow_mut()
             .insert(id.to_owned(), calls.clone());
         Ok(calls)
+    }
+
+    /// Whether the game loads mods by the calls they use, not by all they import. `None` while its
+    /// description isn't at hand.
+    fn loads_by_use(&self, fetch: bool) -> Result<Option<bool>, String> {
+        let calls = self.calls(&self.build, fetch)?;
+        Ok(calls.map(|calls| calls.loads.as_ref().is_some_and(|loads| loads.unused_calls)))
     }
 
     fn mismatch(
@@ -181,28 +212,88 @@ pub(super) fn listed(v: &index::Version) -> Option<String> {
     if let Some(why) = v.wasm_incompatible() {
         return Some(incompatible_wasm(&why));
     }
-    let sdk = v.wasm.as_ref()?.sdk.as_deref()?;
-    crate::game_shader_api::wasm_target()?
-        .game()?
-        .mismatch(sdk, None)
-        .ok()
-        .flatten()
+    let wasm = v.wasm.as_ref()?;
+    let target = crate::game_shader_api::wasm_target()?;
+    let game = target.game()?;
+    if game.loads_by_use(false).ok().flatten() == Some(false) {
+        if let Some(why) = wasm.incompatible_with(false) {
+            return Some(incompatible_wasm(&why));
+        }
+    }
+    game.mismatch(wasm.sdk.as_deref()?, None).ok().flatten()
 }
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
 pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<String>, String> {
+    inspect_on(
+        crate::game_shader_api::wasm_target().as_deref(),
+        package,
+        path,
+    )
+}
+
+/// As [`inspect`], for the game `target` instead of the one the running operation picks for.
+fn inspect_on(
+    target: Option<&Target>,
+    package: &Package,
+    path: &Path,
+) -> Result<Option<String>, String> {
     let Some(wasm) = index::Wasm::inspect(package, path)? else {
         return Ok(None);
     };
     if let Some(why) = wasm.incompatible() {
         return Ok(Some(incompatible_wasm(&why)));
     }
-    if let (Some(sdk), Some(target)) = (wasm.sdk, crate::game_shader_api::wasm_target()) {
-        if let Some(game) = target.game() {
-            return game.mismatch(&sdk, Some((package, path)));
+    let game = target.and_then(|target| target.game());
+    // A game that says nothing of it judges the mod by all it imports.
+    let by_use = match game {
+        Some(game) if !wasm.unused_denied_calls.is_empty() => game.loads_by_use(true)?,
+        _ => None,
+    };
+    if let Some(why) = wasm.incompatible_with(by_use == Some(true)) {
+        return Ok(Some(incompatible_wasm(&why)));
+    }
+    match (wasm.sdk, game) {
+        (Some(sdk), Some(game)) => game.mismatch(&sdk, Some((package, path))),
+        _ => Ok(None),
+    }
+}
+
+/// What the installed files of WebAssembly mods say about a game ([`refused`]).
+#[derive(Debug, Default)]
+pub struct Refused {
+    /// The files the game refuses to load, with why: what an install of them would say.
+    pub files: HashMap<String, String>,
+    /// Something couldn't be compared now (offline, say): asking again later may tell more.
+    pub open: bool,
+}
+
+/// Which of the WebAssembly mods `files` in the game folder `home` installed version `version`
+/// refuses to load. Workers only: it can fetch one small file per SDK, once.
+pub fn refused(version: &str, home: &Path, files: &[String]) -> Refused {
+    refused_on(&Target::new(Some(version.to_owned())), home, files)
+}
+
+fn refused_on(target: &Target, home: &Path, files: &[String]) -> Refused {
+    let mut found = Refused {
+        open: target.game().is_none(),
+        ..Refused::default()
+    };
+    for file in files {
+        let path = home.join(file);
+        // A file that isn't a mod is the list's to tell.
+        let Ok(package) = Package::read(&path) else {
+            continue;
+        };
+        match inspect_on(Some(target), &package, &path) {
+            Ok(Some(why)) => {
+                found.files.insert(file.clone(), why);
+            }
+            Ok(None) => {}
+            Err(_) => found.open = true,
         }
     }
-    Ok(None)
+    found
 }
 
 /// Whether the game's SDK description is published and the package's is not, so nothing shows
@@ -225,9 +316,12 @@ mod tests {
         tests::{sample, wasm_importing},
         update_from, Files,
     };
+    use horizon_platform::mod_package::mod_surface::boundary::Loads;
     use horizon_release_sign::dist::Tag;
 
+    /// Refuses a mod by all it imports.
     const OLD: &str = "1111111111111111111111111111111111111111";
+    /// Loads a mod by the calls it uses.
     const NEW: &str = "2222222222222222222222222222222222222222";
 
     fn game(cache: &Path, build: &str) -> Game {
@@ -253,7 +347,10 @@ mod tests {
                 core: id.into(),
                 core_owned: vec![],
                 calls: vec![],
-                loads: None,
+                loads: (id == NEW).then(|| Loads {
+                    sdks: vec![],
+                    unused_calls: true,
+                }),
             }
             .to_json();
             let pin = file("calls.json", bytes.as_bytes());
@@ -285,11 +382,15 @@ mod tests {
     }
 
     fn registry_with_internals(dir: &Path, internals: bool) -> index::Index {
+        registry_of(dir, internals, [("2.0.0", NEW), ("1.0.0", OLD)])
+    }
+
+    fn registry_of(dir: &Path, internals: bool, versions: [(&str, &str); 2]) -> index::Index {
         let mut index = sample();
         let mut p = index.project("coords_hud").unwrap().clone();
         p.key = None;
         let module = wasm_importing("ClientHost::example#00000000000000ff");
-        p.versions = [("2.0.0", NEW), ("1.0.0", OLD)]
+        p.versions = versions
             .map(|(version, sdk)| {
                 let mut v = p.versions[0].clone();
                 let mut manifest = format!(
@@ -389,6 +490,40 @@ built_with = "test"
     }
 
     #[test]
+    fn installed_files_are_checked_for_the_version_asked_about() {
+        let dir = tempfile::tempdir().unwrap();
+        registry(dir.path());
+        fs::write(dir.path().join("broken.hmod"), "broken").unwrap();
+        let names = ["2.0.0", "1.0.0"].map(|v| format!("coords_hud-{v}.hmod"));
+        let files = [
+            names[0].clone(),
+            names[1].clone(),
+            "broken.hmod".into(),
+            "gone.hmod".into(),
+        ];
+        for (build, unfit) in [(OLD, &names[0]), (NEW, &names[1])] {
+            let target = Target::default();
+            assert!(target.game.set(Some(game(dir.path(), build))).is_ok());
+            let found = refused_on(&target, dir.path(), &files);
+            assert!(!found.open);
+            let refused = found.files;
+            assert_eq!(refused.keys().collect::<Vec<_>>(), [unfit]);
+            assert!(refused[unfit].contains(&build[..7]), "{refused:?}");
+        }
+        // A description that can't be fetched leaves the answer open.
+        let target = Target::default();
+        assert!(target.game.set(Some(game(dir.path(), OLD))).is_ok());
+        for pin in target.game().unwrap().pins.values() {
+            fs::remove_file(dir.path().join(&pin.sha256)).unwrap();
+        }
+        let unfetched = refused_on(&target, dir.path(), &files);
+        assert!(unfetched.open && unfetched.files.is_empty());
+        // Without a release to compare with, nothing is known yet.
+        let unknown = refused_on(&Target::default(), dir.path(), &files);
+        assert!(unknown.open && unknown.files.is_empty());
+    }
+
+    #[test]
     fn the_browser_installs_the_version_that_fits_unless_the_game_changed_meanwhile() {
         let dir = tempfile::tempdir().unwrap();
         let index = registry(dir.path());
@@ -397,12 +532,88 @@ built_with = "test"
         let install = |publish: Result<(), String>| {
             let p = &index.projects[0];
             let check = || publish.clone();
-            install_planned(&index, &Files::LOCAL, p, &home, check, &|_, _| {})
+            install_planned(&index, &Files::LOCAL, p, &home, false, check, &|_, _| {})
         };
         on_build(dir.path(), OLD, || {
             assert_eq!(install(Err("changed".into())).unwrap_err(), "changed");
             assert!(!home.join("horizon-mods/coords_hud.hmod").exists());
             assert_eq!(install(Ok(())).unwrap()[0].version, "1.0.0");
+        });
+    }
+
+    #[test]
+    fn a_mod_is_not_offered_when_its_dependency_does_not_fit_the_installed_game() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = registry(dir.path());
+        for (v, sdk) in index.projects[0].versions.iter_mut().zip([NEW, OLD]) {
+            v.wasm = Some(index::Wasm {
+                sdk: Some(sdk.into()),
+                ..Default::default()
+            });
+        }
+        let mut app = index.projects[0].clone();
+        app.id = "app".into();
+        app.name = "App".into();
+        app.versions.truncate(1);
+        app.versions[0].wasm = None;
+        app.versions[0].dependencies = vec![index::Requirement {
+            id: "coords_hud".into(),
+            version: "^2".into(),
+            sha256: String::new(),
+        }];
+        index.projects.push(app);
+        let app = |index: &index::Index| index.project("app").unwrap().clone();
+        on_build(dir.path(), OLD, || {
+            assert!(installable(&index, &app(&index)).is_none());
+            let why = project_of(&index, &app(&index)).unwrap();
+            let crate::browser::Support::No(why) = why.support() else {
+                panic!("offered, though the installer refuses its dependency");
+            };
+            assert!(why.contains("HUD") && why.contains("^2"), "{why}");
+        });
+        on_build(dir.path(), NEW, || {
+            assert!(installable(&index, &app(&index)).is_some());
+        });
+        // Any version will do: the older build fits the older game.
+        index.projects[1].versions[0].dependencies[0].version = String::new();
+        on_build(dir.path(), OLD, || {
+            assert!(installable(&index, &app(&index)).is_some());
+        });
+    }
+
+    /// The offer is remembered for a run of the launcher, but not past what is published since
+    /// for its dependencies.
+    #[test]
+    fn an_update_shows_as_soon_as_its_dependency_is_published() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = registry_of(dir.path(), false, [("2.0.0", NEW), ("1.0.0", NEW)]);
+        let mut core = index.projects[0].clone();
+        core.id = "core".into();
+        core.name = "Core".into();
+        core.versions.truncate(1);
+        core.versions[0].version = "1.0.0".into();
+        index.projects[0].versions[0].dependencies = vec![index::Requirement {
+            id: "core".into(),
+            version: "^1".into(),
+            sha256: String::new(),
+        }];
+        let home = dir.path().join("profile");
+        fs::create_dir_all(&home).unwrap();
+        let target = Target::new(Some("an-update-shows".into()));
+        assert!(target.game.set(Some(game(dir.path(), NEW))).is_ok());
+        crate::game_shader_api::tests::with_target(&[], Rc::new(target), || {
+            assert!(game_tag().is_some(), "the offer is remembered");
+            let p = &index.projects[0];
+            install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+            let entry = installed::Installed::load(&home).unwrap().entries[0].clone();
+            assert_eq!(entry.version, "1.0.0");
+            let offer = |index: &index::Index| {
+                let offer = update_from(index, &Files::LOCAL, &home, &entry).unwrap();
+                offer.map(|v| v.number)
+            };
+            assert_eq!(offer(&index), None);
+            index.projects.push(core);
+            assert_eq!(offer(&index).as_deref(), Some("2.0.0"));
         });
     }
 
@@ -500,6 +711,44 @@ built_with = "test"
         fs::write(dir.path().join(&pin.sha256), vec![0; pin.size as usize]).unwrap();
         assert!(g.calls(NEW, false).unwrap().is_none());
         assert!(g.calls(NEW, true).is_err());
+    }
+
+    /// Every mod of an older SDK imports the clipboard calls; only a game that loads mods by what
+    /// they use takes one whose source never makes them.
+    #[test]
+    fn an_unused_denied_import_is_offered_only_to_a_game_that_loads_by_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = wasm_importing("ClientHost::clipboard_text#00000000000000ff");
+        for (build, fits) in [(OLD, false), (NEW, true)] {
+            let manifest = format!(
+                r#"
+id = "coords_hud"
+name = "HUD"
+version = "1.0.0"
+api = "0.2"
+[wasm]
+sha512 = "{}"
+toolchain = "1.99.1"
+built_with = "test"
+"#,
+                manifest::sha512_of(&module)
+            );
+            let uses = serde_json::json!({"schema":1,"made_for":build,"entries":[]}).to_string();
+            let bytes = Package::write_files(
+                &manifest,
+                &[("mod.wasm", &module), ("uses.json", uses.as_bytes())],
+            )
+            .unwrap();
+            let path = dir.path().join("coords_hud.hmod");
+            fs::write(&path, bytes).unwrap();
+            let package = Package::read(&path).unwrap();
+            let mut version = sample().project("coords_hud").unwrap().versions[0].clone();
+            version.wasm = index::Wasm::inspect(&package, &path).unwrap();
+            on_build(dir.path(), build, || {
+                assert_eq!(inspect(&package, &path).unwrap().is_none(), fits, "{build}");
+                assert_eq!(listed(&version).is_none(), fits, "{build}");
+            });
+        }
     }
 
     #[test]

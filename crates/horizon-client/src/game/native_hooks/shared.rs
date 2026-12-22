@@ -1430,10 +1430,8 @@ impl Game<'_> {
         let button = if self.pad_synthetic_input() {
             if self.pad.menu.held[1] {
                 Some(MouseButton::Right)
-            } else if self.pad.menu.held[0] {
-                Some(MouseButton::Left)
             } else {
-                None
+                self.pad.menu.held[0].then_some(MouseButton::Left)
             }
         } else {
             self.drag_button
@@ -2456,10 +2454,8 @@ pub(super) fn mod_container_zero_crossing_event(
 ) -> Option<&'static str> {
     if previous == 0 && count > 0 {
         Some("minecraft:container_open")
-    } else if previous > 0 && count == 0 && block_present {
-        Some("minecraft:container_close")
     } else {
-        None
+        (previous > 0 && count == 0 && block_present).then_some("minecraft:container_close")
     }
 }
 

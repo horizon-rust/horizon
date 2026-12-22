@@ -187,7 +187,7 @@ pub(crate) fn unused(call: &str, uses: Option<&UsedCalls>) -> bool {
 /// `Owner::method`; `unlinked` maps those the game changed or, `false`, doesn't have) and each
 /// export of the mod. Every mod imports and exports its whole SDK, so a call the game changed
 /// refuses the mod only if `uses`, the calls its source names, has it. Without that list any
-/// changed call does.
+/// changed call does, and a changed query for what a handler subscribes to always does.
 pub(crate) fn check(
     game: &Calls,
     table: &[(String, u64, bool)],
@@ -218,6 +218,19 @@ pub(crate) fn check(
         if !(mine.get(call.as_str())).is_some_and(|mine| game.same(call, *mine)) {
             tolerate(call, true)?;
             older.stale.insert(call.clone());
+        }
+    }
+    // Asked what a handler subscribes to, a mod without the answer would run with every callback
+    // of it silently off, so an unused query is no reason to load it.
+    for &(owner, query) in crate::boundary::SUBSCRIPTION_QUERIES {
+        let has = table.iter().any(|(key, _, export)| {
+            *export && key.split_once("::").is_some_and(|(of, _)| of == owner)
+        });
+        if has && mine.get(query) != game.get(query) {
+            return Err(Refusal::Call {
+                call: query.to_owned(),
+                changed: true,
+            });
         }
     }
     // By the mod's own word for what it exports: one the game dropped, its trait's last
