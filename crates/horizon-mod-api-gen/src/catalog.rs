@@ -763,7 +763,7 @@ impl Catalog {
         #[derive(Clone, Copy)]
         enum ModuleOrder {
             Numbered(usize),
-            Append,
+            Append(usize),
         }
         let mut order = std::collections::HashMap::new();
         for module in &modules {
@@ -774,7 +774,18 @@ impl Catalog {
                 .find_map(|line| line.strip_prefix("// catalog-order: "))
             {
                 if value == "append" {
-                    order.insert(module.clone(), ModuleOrder::Append);
+                    order.insert(module.clone(), ModuleOrder::Append(0));
+                    continue;
+                }
+                if let Some(suffix) = value.strip_prefix("append-") {
+                    let ordinal =
+                        suffix
+                            .parse::<usize>()
+                            .map_err(|e| CatalogError::Declaration {
+                                path: path.display().to_string(),
+                                error: format!("invalid catalog-order: {e}"),
+                            })?;
+                    order.insert(module.clone(), ModuleOrder::Append(ordinal));
                     continue;
                 }
                 let ordinal = value
@@ -799,7 +810,7 @@ impl Catalog {
                 let (kind, ordinal) = match order.get(module) {
                     Some(ModuleOrder::Numbered(ordinal)) => (0, *ordinal),
                     None => (1, 0),
-                    Some(ModuleOrder::Append) => (2, 0),
+                    Some(ModuleOrder::Append(ordinal)) => (2, *ordinal),
                 };
                 (module != "base", kind, ordinal)
             };
@@ -1290,6 +1301,8 @@ mod tests {
         fs::write(dir.join("b.rs"), "// catalog-order: append\n").unwrap();
         fs::write(dir.join("c.rs"), "// catalog-order: append\n").unwrap();
         assert_eq!(Catalog::modules(&dir).unwrap(), ["z", "a", "b", "c"]);
+        fs::write(dir.join("a.rs"), "// catalog-order: append-1\n").unwrap();
+        assert_eq!(Catalog::modules(&dir).unwrap(), ["z", "b", "c", "a"]);
         fs::remove_dir_all(dir).unwrap();
     }
 }
