@@ -5,7 +5,7 @@ use super::{Downloads, InstallPlanner, Loaded};
 use crate::browser::SourceId;
 use crate::native_mods::{fit, needing};
 use horizon_platform::mod_package::{dependencies, index, manifest::Side, Manifest, Package};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 
 /// A mod file that is replaced or added along with the build: a mod it doesn't load as it is
@@ -80,7 +80,8 @@ struct Found {
     id: String,
     name: String,
     version: String,
-    needs: Vec<dependencies::Dependency>,
+    manifest: Manifest,
+    native: bool,
     /// Why the build doesn't load it, when it is known not to.
     why: Option<String>,
 }
@@ -96,7 +97,6 @@ fn read<'a>(
 ) -> Option<(
     Option<&'a installed::Entry>,
     Option<index::native::Bundle>,
-    Manifest,
     Found,
 )> {
     let entry = list
@@ -117,13 +117,22 @@ fn read<'a>(
         (None, name) => name.to_owned(),
     };
     let found = Found {
-        needs: dependencies::from_manifest(&manifest.dependencies, Side::Both),
         id: manifest.id.clone(),
         name,
         version: manifest.version.clone(),
+        native: native.is_some(),
+        manifest,
         why: None,
     };
-    Some((entry, native, manifest, found))
+    Some((entry, native, found))
+}
+
+/// The mods `manifest` can't do without.
+fn required(manifest: &Manifest) -> impl Iterator<Item = &String> {
+    let needs = manifest.dependencies.iter();
+    needs
+        .filter(|(_, d)| !d.details().optional)
+        .map(|(id, _)| id)
 }
 
 /// Checks the mods of `home` against installed build `tag`: all an update would do to them. Workers
@@ -203,6 +212,7 @@ fn plan<R>(
     }
     let l = ask().map_err(|why| Stopped(no_answer(why)))?;
     let mut planner = InstallPlanner::new(&l.index, home, &list);
+    planner.only_compared = true;
     planner.downloads = Some(Downloads {
         files: &l.files,
         folder: place.folder,
@@ -210,6 +220,8 @@ fn plan<R>(
         paths: HashMap::new(),
         unanswered: Default::default(),
     });
+    let overrides = dependencies::Overrides::read(&home.join(crate::browser::java::MODS_DIR));
+    let overrides = overrides.map_err(Stopped)?;
     // The mods without a version that fits. Each one found starts the plan over: what was
     // planned for it, or for a mod that needs it, isn't installed.
     let mut without: Vec<&str> = Vec::new();
@@ -217,12 +229,14 @@ fn plan<R>(
         planner.selected.clear();
         planner.steps.clear();
         let mut failed = Vec::new();
+        // Each mod something was planned for, and where its steps end.
+        let mut planned: Vec<(&str, usize)> = Vec::new();
         for m in &wanted {
             if without.contains(&m.id.as_str()) {
                 continue;
             }
             match add_fitting(&mut planner, &l.index, &list, m) {
-                Ok(true) => {}
+                Ok(true) => planned.push((&m.id, planner.steps.len())),
                 Ok(false) => without.push(&m.id),
                 Err(why) => {
                     let unanswered = planner.downloads.as_ref().and_then(|d| d.unanswered.take());
@@ -240,23 +254,91 @@ fn plan<R>(
         if !failed.is_empty() {
             return Err(NotInstalled::Failed(failed));
         }
-        mods.fitting = planner
-            .steps
-            .iter()
-            .map(|step| planned_file(&planner, &found, step))
+        let manifests = new_manifests(&mut planner).map_err(Stopped)?;
+        let steps = planner.steps.iter().zip(&manifests);
+        mods.fitting = steps
+            .map(|(step, new)| planned_file(&planner, &found, step, new.as_ref()))
             .collect();
         mods.unfit.clear();
         let has_none =
             |m: &Found| without.contains(&m.id.as_str()) || !wanted.iter().any(|w| w.id == m.id);
         leave_out(&mut mods, &found, has_none);
-        let more = wanted.iter().filter(|m| {
-            !without.contains(&m.id.as_str()) && mods.unfit.iter().any(|u| u.id == m.id)
-        });
-        let more: Vec<&str> = more.map(|m| m.id.as_str()).collect();
-        if more.is_empty() {
+        let left = |new: &Option<Manifest>| {
+            let id = new.as_ref().map(|new| &new.id);
+            id.is_some_and(|id| mods.unfit.iter().any(|u| u.id == *id))
+        };
+        let refused = manifests.iter().position(left);
+        let Some(step) = refused.or_else(|| clash(&found, &manifests, &overrides)) else {
             return then(mods, Some((l, &planner)));
+        };
+        // The mod the file was planned for goes without: what is installed stays as it is.
+        let planned_for = planned.iter().find(|(_, end)| step < *end);
+        without.push(planned_for.expect("every step was planned for a mod").0);
+    }
+}
+
+/// The manifest of each planned file; None for one that isn't a mod.
+fn new_manifests(planner: &mut InstallPlanner<'_>) -> Result<Vec<Option<Manifest>>, String> {
+    let steps = planner.steps.iter().map(|s| (s.project, s.version));
+    let steps: Vec<_> = steps.collect();
+    let read = |(p, v): (&index::Project, &index::Version)| {
+        let path = match p.kind {
+            index::Kind::Mod | index::Kind::NativeMod => planner.checked_file(p, v)?,
+            _ => return Ok(None),
+        };
+        let manifest = match p.kind {
+            index::Kind::NativeMod => index::native::Bundle::read(&path)?.manifest,
+            _ => Package::read(&path)?.manifest,
+        };
+        Ok(Some(manifest))
+    };
+    steps.into_iter().map(read).collect()
+}
+
+/// The first planned file that breaks a requirement among the mods turned on once `planned` are
+/// installed, by the rules the game starts by: with one broken it doesn't start. What was broken
+/// before isn't the plan's.
+fn clash(
+    found: &[Found],
+    planned: &[Option<Manifest>],
+    overrides: &dependencies::Overrides,
+) -> Option<usize> {
+    use dependencies::Error;
+    let at = |id: &str| {
+        let is = |new: &Option<Manifest>| new.as_ref().is_some_and(|new| new.id == id);
+        planned.iter().position(is)
+    };
+    // The game still counts a Wasm or content mod it doesn't load; a native one isn't built.
+    let stays = |m: &&Found| at(&m.id).is_none() && !(m.native && m.why.is_some());
+    let mut seen = HashSet::new();
+    let mut manifests: Vec<Manifest> = planned
+        .iter()
+        .flatten()
+        .chain(found.iter().filter(stays).map(|m| &m.manifest))
+        .filter(|m| seen.insert(m.id.as_str()))
+        .cloned()
+        .collect();
+    loop {
+        let all: Vec<&Manifest> = manifests.iter().collect();
+        let error = dependencies::resolve_manifests(&all, Side::Client, overrides).err()?;
+        let between = match error {
+            Error::Cycle { mods } => mods,
+            Error::Manifest { owner, target, .. }
+            | Error::Missing { owner, target, .. }
+            | Error::NoApi { owner, target, .. }
+            | Error::CargoConflict { owner, target }
+            | Error::Version { owner, target, .. }
+            | Error::Incompatible { owner, target, .. } => vec![owner, target],
+            Error::Duplicate(_) => return None,
+        };
+        if let Some(step) = between.iter().find_map(|id| at(id)) {
+            return Some(step);
         }
-        without.extend(more);
+        for m in manifests.iter_mut().filter(|m| between.contains(&m.id)) {
+            m.dependencies.retain(|id, _| !between.contains(id));
+            m.incompatible.retain(|id, _| !between.contains(id));
+            m.load_before.retain(|id| !between.contains(id));
+        }
     }
 }
 
@@ -270,7 +352,7 @@ fn look<'a>(
     let on = crate::browser::java::mods_list(place.home);
     let mut found = Vec::new();
     for path in files(place.home) {
-        let Some((entry, native, manifest, mut m)) = read(place.home, list, &on, &path) else {
+        let Some((entry, native, mut m)) = read(place.home, list, &on, &path) else {
             continue;
         };
         let skip = skipped.iter().find(|(id, _)| *id == m.id);
@@ -280,7 +362,8 @@ fn look<'a>(
             (None, None) => {
                 let index = registry();
                 // Only the registry knows which game such a mod was made for.
-                if let (Some(_), false, Err(why)) = (entry, manifest.internals.is_empty(), &index) {
+                if let (Some(_), false, Err(why)) = (entry, m.manifest.internals.is_empty(), &index)
+                {
                     return Err(no_answer(why));
                 }
                 let listed = index.ok().zip(entry).and_then(|(l, e)| {
@@ -323,6 +406,7 @@ fn planned_file(
     planner: &InstallPlanner<'_>,
     found: &[Found],
     step: &super::InstallStep<'_>,
+    manifest: Option<&Manifest>,
 ) -> Fitting {
     let (p, v) = (step.project, step.version);
     let old = planner.installed.find(SourceId::Horizon, &p.id);
@@ -353,17 +437,28 @@ fn planned_file(
         sha256: v.file.sha256.clone(),
         drops,
         wanted: m.is_some_and(|m| m.why.is_some()),
-        needs: v.requirements().iter().map(|r| r.id.clone()).collect(),
+        needs: (v.requirements().iter().map(|r| &r.id))
+            .chain(manifest.into_iter().flat_map(required))
+            .cloned()
+            .collect(),
     }
 }
 
-/// A mod that needs one of `mods.unfit` is left out with it.
+/// A mod that needs one of `mods.unfit` is left out with it: what a replaced one needs is up to its
+/// new version.
 fn leave_dependents(mods: &mut Mods, found: &[Found]) {
     let named = |id: &str| found.iter().find(|m| m.id == id);
     let gone: Vec<String> = mods.unfit.iter().map(|m| m.id.clone()).collect();
     let needs: Vec<_> = found
         .iter()
-        .map(|m| (m.id.as_str(), m.needs.as_slice()))
+        .map(|m| {
+            let new = mods.fitting.iter().find(|f| f.id == m.id);
+            let needs = match new {
+                Some(new) => new.needs.iter().map(String::as_str).collect(),
+                None => required(&m.manifest).map(String::as_str).collect(),
+            };
+            (m.id.as_str(), needs)
+        })
         .collect();
     for (id, needed) in needing(&gone, &needs) {
         let Some(m) = named(&id) else { continue };
@@ -404,7 +499,7 @@ pub(crate) fn without(home: &Path, mods: &Mods, failed: &[(String, String)]) -> 
     let found: Vec<Found> = files(home)
         .iter()
         .filter_map(|path| read(home, &list, &on, path))
-        .map(|(_, _, _, found)| found)
+        .map(|(_, _, found)| found)
         .collect();
     leave_dependents(&mut mods, &found);
     loop {
@@ -438,7 +533,7 @@ fn native_refusal(bundle: index::native::Bundle) -> Result<Option<String>, Strin
     })?;
     Ok(match build.compare(bundle)? {
         Some(verdict) => fit::left_out_why(&verdict),
-        None => Some(crate::i18n::tr("it can't be compared with this build").to_owned()),
+        None => Some(wasm::not_comparable().to_owned()),
     })
 }
 
@@ -450,20 +545,24 @@ fn wasm_refusal(
     published: bool,
 ) -> Result<Option<String>, String> {
     let package = Package::read(path)?;
-    let sdk = index::Wasm::inspect(&package, path)?.and_then(|wasm| wasm.sdk);
-    if published && sdk.is_some() && !wasm::comparable() {
+    let code = index::Wasm::inspect(&package, path)?.is_some();
+    if published && code && !wasm::comparable() {
         return Err(crate::i18n::tr(
             "The build's mod tools couldn't be read. Check your internet connection.",
         )
         .to_owned());
     }
-    match listed {
-        Some((p, v)) => Ok(package_refusal(p, v, &package, path)?.map(|why| {
+    let why = match listed {
+        Some((p, v)) => package_refusal(p, v, &package, path)?.map(|why| {
             why.strip_prefix(&format!("{}: ", p.name))
                 .map_or(why.clone(), str::to_owned)
-        })),
-        None => wasm::inspect(&package, path),
+        }),
+        None => wasm::inspect(&package, path)?,
+    };
+    if why.is_none() && wasm::unverified(&package, path)? {
+        return Ok(Some(wasm::not_comparable().to_owned()));
     }
+    Ok(why)
 }
 
 /// Why [`install_fitting`] changed nothing.

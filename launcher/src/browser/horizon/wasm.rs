@@ -292,6 +292,11 @@ pub(super) fn unverified(package: &Package, path: &Path) -> Result<bool, String>
         .is_some_and(|game| sdk.is_none_or(|sdk| !game.pins.contains_key(&sdk))))
 }
 
+/// Why a mod is left out that can never be compared with the game's build.
+pub(super) fn not_comparable() -> &'static str {
+    tr("it can't be compared with this build")
+}
+
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -362,7 +367,11 @@ pub(super) mod tests {
         registry_of(dir, internals, [("2.0.0", NEW), ("1.0.0", OLD)])
     }
 
-    fn registry_of(dir: &Path, internals: bool, versions: [(&str, &str); 2]) -> index::Index {
+    pub(in super::super) fn registry_of(
+        dir: &Path,
+        internals: bool,
+        versions: [(&str, &str); 2],
+    ) -> index::Index {
         let mut index = sample();
         let mut p = index.project("coords_hud").unwrap().clone();
         p.key = None;

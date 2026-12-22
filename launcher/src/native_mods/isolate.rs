@@ -104,7 +104,13 @@ pub(super) fn with_dependents(left: &[LeftOut], mods: &[(&Bundle, &[Dependency])
     let gone: Vec<String> = left.iter().map(|l| l.id.clone()).collect();
     let needs: Vec<_> = mods
         .iter()
-        .map(|(bundle, deps)| (bundle.manifest.id.as_str(), *deps))
+        .map(|(bundle, deps)| {
+            let needed = deps.iter().filter(|d| !d.optional);
+            (
+                bundle.manifest.id.as_str(),
+                needed.map(|d| d.id.as_str()).collect(),
+            )
+        })
         .collect();
     let more = needing(&gone, &needs)
         .into_iter()
@@ -115,15 +121,15 @@ pub(super) fn with_dependents(left: &[LeftOut], mods: &[(&Bundle, &[Dependency])
     left.iter().cloned().chain(more).collect()
 }
 
-/// Every mod of `mods` (its id and what it needs) that needs one of `gone` (not optionally),
-/// transitively, each once and with the one it needs.
-pub(crate) fn needing(gone: &[String], mods: &[(&str, &[Dependency])]) -> Vec<(String, String)> {
+/// Every mod of `mods` (its id and the ids it needs) that needs one of `gone`, transitively, each
+/// once and with the one it needs.
+pub(crate) fn needing(gone: &[String], mods: &[(&str, Vec<&str>)]) -> Vec<(String, String)> {
     let mut out: Vec<(String, String)> = Vec::new();
     let mut gone: BTreeSet<String> = gone.iter().cloned().collect();
     loop {
         let next = mods.iter().find_map(|(id, deps)| {
-            let needed = deps.iter().find(|d| !d.optional && gone.contains(&d.id))?;
-            (!gone.contains(*id)).then(|| ((*id).to_owned(), needed.id.clone()))
+            let needed = deps.iter().find(|d| gone.contains(**d))?;
+            (!gone.contains(*id)).then(|| ((*id).to_owned(), (*needed).to_owned()))
         });
         let Some(next) = next else {
             return out;

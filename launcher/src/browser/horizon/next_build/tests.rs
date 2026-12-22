@@ -1,12 +1,12 @@
-use super::super::wasm::tests::{on_build, registry, NEW, OLD};
+use super::super::wasm::tests::{on_build, registry, registry_of, NEW, OLD};
 use super::super::{install_version, Files};
 use super::*;
 use std::fs;
 
-/// Writes content mod `id`, which needs `on`, and turns it on.
-fn needs(home: &Path, id: &str, on: &str) {
+/// Writes content mod `id`, which needs `versions` of `on`, and turns it on.
+fn needs(home: &Path, id: &str, on: &str, versions: &str) {
     let manifest = format!(
-        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n[dependencies]\n{on} = \"*\"\n"
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n[dependencies]\n{on} = \"{versions}\"\n"
     );
     let bytes = Package::write_files(&manifest, &[]).unwrap();
     fs::write(home.join(format!("horizon-mods/{id}.hmod")), bytes).unwrap();
@@ -33,7 +33,7 @@ fn a_build_that_refuses_an_installed_mod_names_the_version_that_fits_or_leaves_i
     on_build(dir.path(), OLD, || {
         let p = &index.projects[0];
         install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
-        needs(&home, "addon", "coords_hud");
+        needs(&home, "addon", "coords_hud", "*");
         let mods = check(&index);
         assert_eq!((mods.total, mods.fitting, mods.unfit), (2, vec![], vec![]));
     });
@@ -154,7 +154,7 @@ fn a_failed_version_leaves_every_file_as_it_was() {
     on_build(dir.path(), OLD, || {
         let p = &index.projects[0];
         install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
-        needs(&home, "addon", "coords_hud");
+        needs(&home, "addon", "coords_hud", "*");
     });
     let file = home.join("horizon-mods/coords_hud.hmod");
     let ours = fs::read(&file).unwrap();
@@ -211,14 +211,9 @@ fn a_failed_version_leaves_every_file_as_it_was() {
 
 type Before<'a> = &'a dyn Fn(&Mods) -> Result<(), NotInstalled>;
 
-/// A library that a fitting version replaces is part of what the player is asked, and goes with
-/// the mod that needs it.
-#[test]
-fn a_library_that_is_replaced_too_is_part_of_the_plan() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut index = registry(dir.path());
-    let home = dir.path().join("profile");
-    fs::create_dir_all(&home).unwrap();
+/// Adds content mod `library` to the registry, which loads on both builds, and makes `coords_hud`
+/// 2.0.0 need its 2.0.0. Both are installed in `home` as 1.0.0.
+fn with_library(dir: &Path, index: &mut index::Index, home: &Path) {
     let mut library = index.projects[0].clone();
     library.id = "library".into();
     library.name = "Library".into();
@@ -229,7 +224,7 @@ fn a_library_that_is_replaced_too_is_part_of_the_plan() {
         );
         let bytes = Package::write_files(&manifest, &[]).unwrap();
         v.file.name = format!("library-{}.hmod", v.version);
-        let path = dir.path().join(&v.file.name);
+        let path = dir.join(&v.file.name);
         fs::write(&path, &bytes).unwrap();
         v.file.url = format!("file://{}", path.display());
         v.file.size = bytes.len() as u64;
@@ -241,14 +236,25 @@ fn a_library_that_is_replaced_too_is_part_of_the_plan() {
         sha256: library.versions[0].file.sha256.clone(),
     }];
     index.projects.push(library);
-    on_build(dir.path(), OLD, || {
+    on_build(dir, OLD, || {
         for p in &index.projects[..] {
             if ["coords_hud", "library"].contains(&p.id.as_str()) {
                 let old = &p.versions[1];
-                install_version(&index, &Files::LOCAL, p, old, &home, &|_, _| {}).unwrap();
+                install_version(index, &Files::LOCAL, p, old, home, &|_, _| {}).unwrap();
             }
         }
     });
+}
+
+/// A library that a fitting version replaces is part of what the player is asked, and goes with
+/// the mod that needs it.
+#[test]
+fn a_library_that_is_replaced_too_is_part_of_the_plan() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    with_library(dir.path(), &mut index, &home);
     on_build(dir.path(), NEW, || {
         let load = || {
             Ok(Loaded {
@@ -313,4 +319,65 @@ fn a_mod_that_cannot_be_compared_now_is_not_taken_to_load() {
     assert!(check(Some(&game_data())).is_err());
     // A build published without it never can tell: that is asked.
     assert_eq!(check(None).unwrap().unfit[0].id, "coords_hud");
+}
+
+/// Nothing tells whether a Wasm mod fits when its SDK was never published: that is asked, and
+/// another version like it is no way out.
+#[test]
+fn a_wasm_mod_from_an_unpublished_sdk_is_left_out() {
+    let unpublished = "3333333333333333333333333333333333333333";
+    let dir = tempfile::tempdir().unwrap();
+    let versions = [("2.0.0", unpublished), ("1.0.0", unpublished)];
+    let index = registry_of(dir.path(), false, versions);
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    on_build(dir.path(), NEW, || {
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+        let load = || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        };
+        let mods = check_from(&home, true, load).unwrap();
+        assert_eq!(mods.fitting, []);
+        assert_eq!(mods.unfit[0].id, "coords_hud");
+        assert!(mods.unfit[0].why.contains("can't be compared"));
+    });
+}
+
+/// The game doesn't start with a requirement broken: a version that would break one of another mod
+/// isn't taken.
+#[test]
+fn a_version_another_mod_cannot_be_used_with_is_not_planned() {
+    // What `addon` needs, and what is left out for it.
+    let cases: [(&str, &str, &[&str]); 3] = [
+        ("library", ">=1", &[]),
+        ("library", "^1", &["coords_hud"]),
+        ("coords_hud", "^1", &["coords_hud", "addon"]),
+    ];
+    for (on, versions, left) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut index = registry(dir.path());
+        let home = dir.path().join("profile");
+        fs::create_dir_all(&home).unwrap();
+        with_library(dir.path(), &mut index, &home);
+        needs(&home, "addon", on, versions);
+        on_build(dir.path(), NEW, || {
+            let load = || {
+                Ok(Loaded {
+                    index: std::sync::Arc::new(index.clone()),
+                    files: Files::LOCAL,
+                    at: std::time::Instant::now(),
+                })
+            };
+            let mods = check_from(&home, true, load).unwrap();
+            let unfit: Vec<_> = mods.unfit.iter().map(|m| m.id.as_str()).collect();
+            assert_eq!(unfit, left, "{on} {versions}");
+            let replaced = if left.is_empty() { 2 } else { 0 };
+            assert_eq!(mods.fitting.len(), replaced, "{on} {versions}");
+        });
+    }
 }
