@@ -259,6 +259,8 @@ impl<T: Clone> BiomeChunk<T> {
             .map_err(BiomeFillError::Resolve)?;
             self.store(section, values);
         }
+        // A section added and merged away again leaves room behind.
+        self.values.shrink_to_fit();
         Ok(())
     }
 }
