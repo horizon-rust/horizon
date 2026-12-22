@@ -1245,7 +1245,10 @@ mod level_facts_tests {
         let filter = crate::pack_filter::PackFilter::from_meta(
             "file/b",
             &serde_json::json!({
-                "filter": {"block": [{"path": "^worldgen/(noise_settings|world_preset)/.*$"}]}
+                "filter": {"block": [
+                    {"path": "^worldgen/noise_settings/"},
+                    {"path": "^worldgen/world_preset/"}
+                ]}
             }),
         )
         .unwrap();
