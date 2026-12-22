@@ -744,7 +744,7 @@ impl<'r, 'a, W: FeatureWorld + PlacementContext, R: RandomSource> ModCanopy<'r, 
     fn grow(
         run: &'r mut Run<'a, W, R>,
         tree: &'r TreeFeature,
-        place: impl FnOnce(&mut dyn ModFoliage),
+        place: impl FnOnce(&mut dyn ModFoliage) -> Result<(), String>,
     ) -> TreeResult<(), W::Error> {
         let mut canopy = Self {
             run,
@@ -752,11 +752,14 @@ impl<'r, 'a, W: FeatureWorld + PlacementContext, R: RandomSource> ModCanopy<'r, 
             invalid: None,
             error: None,
         };
-        place(&mut canopy);
+        let placed = place(&mut canopy);
         if let Some(error) = canopy.error {
             return Err(error);
         }
-        canopy.invalid.map_or(Ok(()), |invalid| Err(invalid.into()))
+        if let Some(invalid) = canopy.invalid {
+            return Err(invalid.into());
+        }
+        placed.map_err(FeatureExecutionError::ModFailed)
     }
     fn keep<T>(&mut self, result: TreeResult<T, W::Error>, failed: T) -> T {
         result.unwrap_or_else(|error| {
@@ -851,7 +854,8 @@ mod tests {
             _: ModFoliageAttachment,
             _: i32,
             _: i32,
-        ) {
+        ) -> Result<(), String> {
+            Ok(())
         }
     }
     struct DrawingType;

@@ -68,7 +68,9 @@ pub trait FoliagePlacer: std::fmt::Debug + Send + Sync {
     /// The public `createFoliage(level, setter, random, tree, treeHeight, attachment,
     /// foliageHeight, leafRadius)`: sample the placer's `offset` first, as vanilla's does, then
     /// place the canopy at `attachment` through `foliage`. [`place_leaves_row`] is vanilla's
-    /// `placeLeavesRow` around the placer's own `shouldSkipLocation`.
+    /// `placeLeavesRow` around the placer's own `shouldSkipLocation`. An `Err` fails the tree
+    /// (what it already wrote stays); a `mod.wasm` call that traps or runs out of budget answers
+    /// one.
     fn create_foliage(
         &self,
         foliage: &mut dyn FoliageContext,
@@ -76,7 +78,7 @@ pub trait FoliagePlacer: std::fmt::Debug + Send + Sync {
         attachment: FoliageAttachment,
         foliage_height: i32,
         leaf_radius: i32,
-    );
+    ) -> Result<(), String>;
 }
 crate::wire::wire_handlers::handler!(dyn FoliagePlacer, "FoliagePlacer");
 

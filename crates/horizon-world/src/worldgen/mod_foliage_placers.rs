@@ -21,7 +21,8 @@ pub trait ModFoliagePlacer: Send + Sync {
     fn foliage_height(&self, random: &mut dyn FoliageRandom, tree_height: i32) -> i32;
     /// `foliageRadius(random, trunkHeight)`.
     fn foliage_radius(&self, random: &mut dyn FoliageRandom, trunk_height: i32) -> i32;
-    /// The public `createFoliage`: the placer samples its own offset, then places.
+    /// The public `createFoliage`: the placer samples its own offset, then places. An `Err`
+    /// fails the tree.
     fn create_foliage(
         &self,
         foliage: &mut dyn ModFoliage,
@@ -29,7 +30,7 @@ pub trait ModFoliagePlacer: Send + Sync {
         attachment: ModFoliageAttachment,
         foliage_height: i32,
         leaf_radius: i32,
-    );
+    ) -> Result<(), String>;
 }
 
 /// `FoliagePlacer.FoliageAttachment`.

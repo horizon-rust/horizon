@@ -72,6 +72,11 @@ def corpus(facts,resources):
             for s,seed in enumerate(seeds):
                 extra=dict(world);origin=list(origins[(s+w)%len(origins)]);origin[1]=extra.pop('origin_y',extra.get('height',65))
                 yield fixture(name,seed=seed,legacy=s%3==2,origin=origin,**extra)
+                # Again with the probe's mod placer built on `place_leaves_row` in vanilla's place:
+                # blob canopies sit on single trunks, mega jungle ones on double trunks.
+                kind=json.loads(resources['features'][name]).get('foliage_placer',{}).get('type')
+                if kind in ('minecraft:blob_foliage_placer','minecraft:jungle_foliage_placer'):
+                    yield fixture(name,seed=seed,legacy=s%3==2,origin=origin,mod_foliage=True,**extra)
     ore_worlds=[
         {'layers':[[-1,get('deepslate')],[250,get('stone')]],'height':251},
         {'layers':[[-1,get('deepslate')],[250,get('stone')]],'height':251,'hole_mod':5,'hole_state':get('air')},
@@ -146,7 +151,7 @@ def main():
     if fixture_hashes(fixtures)!=tested_fixtures:raise ValueError('fixtures changed during the run')
     report={'schema':1,'minecraft':lock['minecraft']['version'],'manifest_sha1':lock['minecraft']['manifest_sha1'],'platform':platform.platform(),'java':subprocess.check_output(['java','--version'],text=True).splitlines()[0],
             'rustc':subprocess.check_output(['rustc','--version'],text=True).strip(),'fixtures':count,'sources_sha256':tested_sources,'fixtures_sha256':tested_fixtures,'rust_output_sha256':lab.digest(build/'rust.txt','sha256'),'references':references,
-            'scope':'Every vanilla 26.3 minecraft:tree (except pale-moss decorated), minecraft:fallen_tree, minecraft:ore and minecraft:scattered_ore configured feature, decoded from the authenticated JAR data, placed with both random kinds over layered synthetic worlds (open ground, leaf/stone/vine obstacles, flooded mud, near the build limit, podzol with grass) backed by native proto-chunk sections. Ordered level writes and flags, beehive occupants, post-processing marks, results, random tails and the final block diff of every touched chunk are compared, including native leaf distances and edge shape updates. Pale-moss ground patches, real WorldGenRegion write policy, heightmaps and decoration scheduling remain covered elsewhere or pending.'}
+            'scope':'Every vanilla 26.3 minecraft:tree (except pale-moss decorated), minecraft:fallen_tree, minecraft:ore and minecraft:scattered_ore configured feature, decoded from the authenticated JAR data (blob and mega jungle canopies also through a mod placer on `place_leaves_row`), placed with both random kinds over layered synthetic worlds (open ground, leaf/stone/vine obstacles, flooded mud, near the build limit, podzol with grass) backed by native proto-chunk sections. Ordered level writes and flags, beehive occupants, post-processing marks, results, random tails and the final block diff of every touched chunk are compared, including native leaf distances and edge shape updates. Pale-moss ground patches, real WorldGenRegion write policy, heightmaps and decoration scheduling remain covered elsewhere or pending.'}
     lab.write_json(report_path,report);print(f'Scoped tree/ore feature parity passed: {report_path}',flush=True)
 
 

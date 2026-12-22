@@ -34,7 +34,9 @@ tree's one random:
 | `create_foliage(foliage, tree_height, attachment, foliage_height, leaf_radius)` | `createFoliage` | Once per `FoliageAttachment` the trunk leaves |
 
 `create_foliage` is vanilla's public `createFoliage`: sample your offset first, as vanilla's samples
-its `offset`, then place. `FoliageAttachment` carries `pos`, `radius_offset`, `height_offset` and
+its `offset`, then place. Return `Ok(())`, or an `Err` with a message to fail the tree; blocks
+already written stay. In `mod.wasm`, a call that traps or runs out of budget fails the tree the same
+way. `FoliageAttachment` carries `pos`, `radius_offset`, `height_offset` and
 `size`; `double_trunk()` is true over a two-by-two trunk.
 
 | `FoliageContext` access | Vanilla |

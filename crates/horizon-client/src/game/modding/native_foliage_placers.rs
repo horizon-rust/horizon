@@ -109,13 +109,12 @@ impl ModFoliagePlacer for PlacerAdapter {
         attachment: ModFoliageAttachment,
         foliage_height: i32,
         leaf_radius: i32,
-    ) {
+    ) -> Result<(), String> {
         // The states convert through the server's published index, as the worldgen Parts' do.
         let Some(worker) = super::native_worldgen_parts::registry()
             .and_then(|registry| WorkerResources::get(registry).ok())
         else {
-            log::warn!("Horizon: a mod foliage placer ran before the server published its blocks");
-            return;
+            return Err("ran before the server published its blocks".into());
         };
         let attachment = FoliageAttachment {
             pos: attachment.pos,
@@ -133,7 +132,7 @@ impl ModFoliagePlacer for PlacerAdapter {
             attachment,
             foliage_height,
             leaf_radius,
-        );
+        )
     }
 }
 
@@ -192,7 +191,7 @@ mod tests {
             attachment: FoliageAttachment,
             _: i32,
             leaf_radius: i32,
-        ) {
+        ) -> Result<(), String> {
             mod_api::place_leaves_row(
                 foliage,
                 attachment.pos,
@@ -209,6 +208,7 @@ mod tests {
             {
                 foliage.set([x, y - 1, z], fruit);
             }
+            Ok(())
         }
     }
     struct RingType(BlockKey);
@@ -316,7 +316,9 @@ mod tests {
                 height_offset: 0,
                 size: [1, 1],
             };
-            placer.create_foliage(&mut tree, 6, attachment, 3, 2);
+            placer
+                .create_foliage(&mut tree, 6, attachment, 3, 2)
+                .unwrap();
             // A 5 by 5 row without the four corners its draws skipped, one draw per corner.
             assert_eq!(tree.leaves.len(), 21);
             assert!(!tree.leaves.contains(&[2, 64, 2]));

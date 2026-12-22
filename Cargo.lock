@@ -3599,6 +3599,7 @@ dependencies = [
  "horizon-assets",
  "horizon-core",
  "horizon-mod-api-macros",
+ "horizon-mod-vocab",
  "horizon-simd",
  "horizon-threads",
  "indexmap",

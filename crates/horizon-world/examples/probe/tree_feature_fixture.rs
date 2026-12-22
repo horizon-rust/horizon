@@ -3,6 +3,10 @@ use horizon_core::{
     geometry::{Direction, VoxelShape},
     random::{LegacyRandom, RandomSource, XoroshiroRandom},
 };
+use mod_api::{
+    BlockMetadata, BlockState, FoliageAttachment, FoliageContext, FoliagePlacer, StructureRandom,
+    place_leaves_row,
+};
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap},
@@ -33,6 +37,10 @@ use {
             block_feature::FeatureBlockBindings,
             feature::{FeatureBlocks, FeatureWorld},
             feature_catalog::FeatureCatalog,
+            mod_foliage_placers::{
+                FoliageRandom, ModFoliage, ModFoliageAttachment, ModFoliagePlacer,
+                ModFoliagePlacerType, install_mod_foliage_placer_types,
+            },
             placement::{PlacementContext, PlacementQueryError},
             state_provider::{StateProviderBindings, StateProviderCatalog},
             tags::TagDefinitions,
@@ -408,6 +416,174 @@ impl<W: Write> PlacementContext for World<'_, '_, W> {
     }
 }
 
+/// Vanilla's blob and mega jungle placers as a mod would write them on `place_leaves_row`, so the
+/// oracle's vanilla output checks the helper's positions, skip arguments and draws.
+#[derive(Debug)]
+struct RowPlacer {
+    jungle: bool,
+    radius: i32,
+    offset: i32,
+    height: i32,
+}
+impl FoliagePlacer for RowPlacer {
+    fn foliage_height(&self, _: &mut dyn StructureRandom, _: i32) -> i32 {
+        self.height
+    }
+    fn foliage_radius(&self, _: &mut dyn StructureRandom, _: i32) -> i32 {
+        self.radius
+    }
+    fn create_foliage(
+        &self,
+        foliage: &mut dyn FoliageContext,
+        _: i32,
+        at: FoliageAttachment,
+        foliage_height: i32,
+        leaf_radius: i32,
+    ) -> Result<(), String> {
+        let double = at.double_trunk();
+        let height = if !self.jungle || double {
+            foliage_height
+        } else {
+            1 + foliage.random().next_int_bound(2)
+        } + at.height_offset;
+        for yo in (self.offset - height..=self.offset).rev() {
+            let base = leaf_radius + at.radius_offset;
+            let r = if self.jungle {
+                base + 1 - yo
+            } else {
+                0.max(base - 1 - yo / 2)
+            };
+            place_leaves_row(foliage, at.pos, r, yo, double, |random, dx, y, dz, r, _| {
+                if self.jungle {
+                    dx + dz >= 7 || dx * dx + dz * dz > r * r
+                } else {
+                    dx == r && dz == r && (random.next_int_bound(2) == 0 || y == 0)
+                }
+            });
+        }
+        Ok(())
+    }
+}
+
+/// `harness:row`, over the fields of the vanilla placer it stands in for.
+struct RowType;
+impl ModFoliagePlacerType for RowType {
+    fn decode(&self, json: &str) -> Result<Arc<dyn ModFoliagePlacer>, String> {
+        let json: Value = serde_json::from_str(json).map_err(|error| error.to_string())?;
+        let int = |key: &str| json[key].as_i64().ok_or(format!("{key} is not constant"));
+        Ok(Arc::new(RowAdapter(RowPlacer {
+            jungle: json["vanilla"] == "minecraft:jungle_foliage_placer",
+            radius: int("radius")? as i32,
+            offset: int("offset")? as i32,
+            height: int("height")? as i32,
+        })))
+    }
+}
+
+/// The engine side, as the executable's adapter does it.
+struct RowAdapter(RowPlacer);
+impl ModFoliagePlacer for RowAdapter {
+    fn foliage_height(&self, random: &mut dyn FoliageRandom, tree_height: i32) -> i32 {
+        self.0.foliage_height(&mut Draws(random), tree_height)
+    }
+    fn foliage_radius(&self, random: &mut dyn FoliageRandom, trunk_height: i32) -> i32 {
+        self.0.foliage_radius(&mut Draws(random), trunk_height)
+    }
+    fn create_foliage(
+        &self,
+        foliage: &mut dyn ModFoliage,
+        tree_height: i32,
+        attachment: ModFoliageAttachment,
+        foliage_height: i32,
+        leaf_radius: i32,
+    ) -> Result<(), String> {
+        let attachment = FoliageAttachment {
+            pos: attachment.pos,
+            radius_offset: attachment.radius_offset,
+            height_offset: attachment.height_offset,
+            size: attachment.size,
+        };
+        self.0.create_foliage(
+            &mut Canopy(foliage),
+            tree_height,
+            attachment,
+            foliage_height,
+            leaf_radius,
+        )
+    }
+}
+
+struct Draws<'a>(&'a mut dyn FoliageRandom);
+impl StructureRandom for Draws<'_> {
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        self.0.int(bound)
+    }
+    fn next_long(&mut self) -> i64 {
+        self.0.long()
+    }
+    fn next_float(&mut self) -> f32 {
+        self.0.float()
+    }
+    fn next_double(&mut self) -> f64 {
+        self.0.double()
+    }
+    fn next_boolean(&mut self) -> bool {
+        self.0.boolean()
+    }
+}
+
+/// What the row helper reaches: the random and `try_place_leaf`.
+struct Canopy<'a>(&'a mut dyn ModFoliage);
+impl StructureRandom for Canopy<'_> {
+    fn next_int_bound(&mut self, bound: i32) -> i32 {
+        self.0.random().int(bound)
+    }
+    fn next_long(&mut self) -> i64 {
+        self.0.random().long()
+    }
+    fn next_float(&mut self) -> f32 {
+        self.0.random().float()
+    }
+    fn next_double(&mut self) -> f64 {
+        self.0.random().double()
+    }
+    fn next_boolean(&mut self) -> bool {
+        self.0.random().boolean()
+    }
+}
+impl FoliageContext for Canopy<'_> {
+    fn metadata(&self) -> &dyn BlockMetadata {
+        unreachable!("the row reads no block")
+    }
+    fn random(&mut self) -> &mut dyn StructureRandom {
+        self
+    }
+    fn block(&mut self, _: [i32; 3]) -> Option<BlockState> {
+        unreachable!("the row reads no block")
+    }
+    fn valid_tree_pos(&mut self, pos: [i32; 3]) -> bool {
+        self.0.valid_tree_pos(pos)
+    }
+    fn try_place_leaf(&mut self, pos: [i32; 3]) -> bool {
+        self.0.try_place_leaf(pos)
+    }
+    fn set(&mut self, _: [i32; 3], _: BlockState) {
+        unreachable!("the row writes leaves only")
+    }
+    fn is_set(&mut self, pos: [i32; 3]) -> bool {
+        self.0.is_set(pos)
+    }
+}
+
+/// The feature with its foliage placer handed to `RowType`.
+fn with_row_placer(text: &str) -> String {
+    let mut feature: Value = serde_json::from_str(text).unwrap();
+    let placer = &mut feature["foliage_placer"];
+    placer["vanilla"] = placer["type"].take();
+    placer["type"] = "harness:row".into();
+    feature.to_string()
+}
+
 fn fixture<R: RandomSource>(
     f: &Value,
     mut random: R,
@@ -419,7 +595,12 @@ fn fixture<R: RandomSource>(
 ) -> io::Result<()> {
     let name = f["feature"].as_str().unwrap();
     writeln!(world.out, "fixture {name}")?;
-    let feature = match catalog.feature_with_blocks(&features[name], bindings) {
+    let text = if f["mod_foliage"] == true {
+        with_row_placer(&features[name])
+    } else {
+        features[name].clone()
+    };
+    let feature = match catalog.feature_with_blocks(&text, bindings) {
         Ok(feature) => feature,
         Err(error) => {
             eprintln!("decode {name}: {error}");
@@ -643,6 +824,11 @@ pub fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     let air = registry.default_state("minecraft:air").unwrap().0;
     let void_air = registry.default_state("minecraft:void_air").unwrap();
+    install_mod_foliage_placer_types(BTreeMap::from([(
+        "harness:row".to_owned(),
+        Arc::new(RowType) as Arc<dyn ModFoliagePlacerType>,
+    )]))
+    .map_err(|_| "foliage placer types already installed")?;
     let mut out = io::BufWriter::new(fs::File::create(dir.join("rust.txt"))?);
     for line in io::BufReader::new(fs::File::open(dir.join("inputs.txt"))?).lines() {
         let f: Value = serde_json::from_str(&line?)?;
