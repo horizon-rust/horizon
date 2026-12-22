@@ -802,18 +802,9 @@ pub(super) fn mob_meta_sync(
             }
             defaults.push((19, serializer::BYTE, Value::Byte(0)));
         }
-        "minecraft:parrot" => {
-            tame_owner_meta(e.owner, meta, defaults);
-            // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
-            let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
-            if flags != 0 {
-                meta.push((18, serializer::BYTE, Value::Byte(flags)));
-            }
-            defaults.push((18, serializer::BYTE, Value::Byte(0)));
-        }
         // AbstractNautilus extends TamableAnimal, so its flags and owner take
         // the same entries (its DASH follows at 20, the zombie's variant at 21).
-        "minecraft:nautilus" | "minecraft:zombie_nautilus" => {
+        "minecraft:parrot" | "minecraft:nautilus" | "minecraft:zombie_nautilus" => {
             tame_owner_meta(e.owner, meta, defaults);
             // TamableAnimal.DATA_FLAGS_ID: in the sitting pose 1, tame 4.
             let flags = i8::from(e.sitting_pose) | if e.tame { 4 } else { 0 };
@@ -1091,9 +1082,9 @@ pub(super) fn mob_meta_sync(
             }
             defaults.push((18, serializer::BYTE, Value::Byte(16)));
         }
-        // Vex.DATA_FLAGS_ID: charging in bit 0 (the arms and the glowing
-        // texture).
-        "minecraft:vex" => {
+        // DATA_FLAGS_ID bit 0: a vex is charging (arms and glowing texture)
+        // or a blaze is charged (burning).
+        "minecraft:vex" | "minecraft:blaze" => {
             if e.flag {
                 meta.push((16, serializer::BYTE, Value::Byte(1)));
             }
@@ -1246,13 +1237,6 @@ pub(super) fn mob_meta_sync(
                 meta.push((index, serializer::BOOLEAN, Value::Bool(true)));
             }
             defaults.push((index, serializer::BOOLEAN, Value::Bool(false)));
-        }
-        // Blaze.DATA_FLAGS_ID: charged 1, which makes it burn.
-        "minecraft:blaze" => {
-            if e.flag {
-                meta.push((16, serializer::BYTE, Value::Byte(1)));
-            }
-            defaults.push((16, serializer::BYTE, Value::Byte(0)));
         }
         // Turtle.HAS_EGG and LAYING_EGG (after AgeableMob's two).
         "minecraft:turtle" => {
@@ -3502,6 +3486,11 @@ impl Game<'_> {
                 // Player packets may already have been drained before
                 // scheduled block ticks (`tick_lan_packets`).
                 Self::sync_hub_mod_flags(&mut host.hub);
+                // Tracking pairs entities by this level's alias: the level in place's, before
+                // the pass (each level of a server takes its turn here).
+                if !host.hub.level_alias.same(ctx.world.chunks.alias()) {
+                    host.hub.level_alias = ctx.world.chunks.alias().clone();
+                }
                 let pass = self.level_pass;
                 // Even paused worlds completed their ordered input segments at
                 // entry, before world sync/physics or any scheduled work.
@@ -4471,6 +4460,11 @@ impl Game<'_> {
 
     /// Keep the chunks around every guest loaded.
     pub(super) fn lan_update_streaming(&mut self) {
+        if let Some(host) = self.lan.as_mut()
+            && !host.hub.level_alias.same(self.world.chunks.alias())
+        {
+            host.hub.level_alias = self.world.chunks.alias().clone();
+        }
         let Some(host) = self.lan.as_ref() else {
             return;
         };
