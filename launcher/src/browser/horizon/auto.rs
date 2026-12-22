@@ -99,17 +99,22 @@ pub fn decide<'a>(index: &'a Index, entry: &installed::Entry, ctx: &Context) -> 
     let Some(target) = super::installable(index, p) else {
         return Decision::Skip;
     };
+    match moves(p, entry, target) {
+        true => Decision::Update(target),
+        false => Decision::Skip,
+    }
+}
+
+/// Whether automatic updates may move `entry` to `target`, a version of its project `p`: a newer
+/// one for the same Minecraft, never a native mod.
+fn moves(p: &index::Project, entry: &installed::Entry, target: &index::Version) -> bool {
     // Versions are newest first: only forward, from a version the index still lists.
     let at = |version: &str| p.versions.iter().position(|v| v.version == version);
     let (Some(now), Some(next)) = (at(&entry.version), at(&target.version)) else {
-        return Decision::Skip;
+        return false;
     };
     let same_game = p.versions[now].game == target.game;
-    let native_next = p.kind == index::Kind::NativeMod;
-    if next >= now || !same_game || native_next {
-        return Decision::Skip;
-    }
-    Decision::Update(target)
+    next < now && same_game && p.kind != index::Kind::NativeMod
 }
 
 /// The blocks, items, entities, effects, menus and creative tabs a content mod adds.
@@ -512,31 +517,17 @@ fn run_until(
             continue;
         };
         let p = index.project(&entry.project).expect("decide found it");
-        let better = || better(index, files, p, &entry, home);
-        let update = |v| update(index, files, p, v, &entry, home, progress);
-        let mut target = v;
-        // Whether a code mod fits the game is asked first: it is only ever announced.
-        let code = runs_code(home, &entry);
-        if code {
-            match better() {
+        // Only a version with code, or made for another Minecraft, can turn out not to load: what
+        // loads is asked before anything is tried, so every failure after it is a real one.
+        let mut v = v;
+        if v.wasm.is_some() || v.game != super::GAME || runs_code(home, &entry) {
+            match better(index, files, p, &entry, home) {
                 Better::None => continue,
-                Better::Newer(v) => target = v,
+                Better::Newer(next) => v = next,
                 Better::Unknown => {}
             }
         }
-        let mut done = update(target);
-        if done.is_err() && !code {
-            match better() {
-                Better::None => continue,
-                Better::Newer(v) if v.version != target.version => {
-                    target = v;
-                    done = update(target);
-                }
-                _ => {}
-            }
-        }
-        let v = target;
-        match done {
+        match update(index, files, p, v, &entry, home, progress) {
             Ok(None) => {
                 report.updated.push(format!("{} {}", p.name, v.version));
             }
@@ -550,13 +541,13 @@ fn run_until(
     report
 }
 
-/// What there is to update an installed mod to, when its newest version can't be taken as it is.
+/// What there is to update an installed mod to, going by the files themselves.
 enum Better<'a> {
-    /// The installed version is the newest one the game loads: nothing to do, nothing to say.
+    /// No newer version loads that automatic updates may take: nothing to do, nothing to say.
     None,
-    /// The newest version that the game loads.
+    /// The newest version that loads.
     Newer(&'a index::Version),
-    /// The game doesn't load the installed one either, or that can't be told: said as it is.
+    /// The installed version doesn't load either, or that can't be told: trying says why.
     Unknown,
 }
 
@@ -567,14 +558,17 @@ fn better<'a>(
     entry: &installed::Entry,
     home: &Path,
 ) -> Better<'a> {
-    let at = |version: &str| p.versions.iter().position(|v| v.version == version);
-    match super::update_from(index, files, home, entry) {
-        Ok(None) => Better::None,
-        Ok(Some(v)) => match (at(&v.id), at(&entry.version)) {
-            (Some(next), Some(now)) if next < now => Better::Newer(&p.versions[next]),
-            _ => Better::Unknown,
-        },
-        Err(_) => Better::Unknown,
+    let Ok(next) = super::update_from(index, files, home, entry) else {
+        return Better::Unknown;
+    };
+    let Some(next) = next else {
+        return Better::None;
+    };
+    match p.versions.iter().find(|v| v.version == next.id) {
+        Some(v) if moves(p, entry, v) => Better::Newer(v),
+        // The installed version doesn't load, and only going back would help.
+        _ if super::goes_back(entry, &next.id) => Better::Unknown,
+        _ => Better::None,
     }
 }
 

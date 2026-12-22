@@ -1127,7 +1127,7 @@ impl Launcher {
                 .child(
                     shell::text(night::CAPTION, c(n.warn))
                         .font_weight(FontWeight::SEMIBOLD)
-                        .child(trf("Update {version}", &[("version", &number)])),
+                        .child(self.mods.offer_label(e, &number, "Update {version}")),
                 );
             Some(match busy {
                 true => chip.opacity(theme::DISABLED),

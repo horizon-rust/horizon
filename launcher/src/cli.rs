@@ -2830,6 +2830,9 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                         )
                     ),
                     None => println!("{} {}: up to date.", e.title, e.number),
+                    Some(v) if horizon::goes_back(e, &v.number) => {
+                        println!("{}", horizon::only_older(e, &v.number))
+                    }
                     Some(v) if check => {
                         println!("{} {}: {} is available.", e.title, e.number, v.number)
                     }
@@ -2839,7 +2842,7 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                             Some(target) => {
                                 java_instance::install(&*source, target, &p, &home, &line)?
                             }
-                            None => installed::install(&*source, &p, true, &home, &line)?,
+                            None => installed::update(&*source, &p, &home, &line)?,
                         };
                         for done in done {
                             println!("{} {}: {}", done.title, done.number, done.file);
