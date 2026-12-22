@@ -590,8 +590,8 @@ fn carry_out(
 }
 
 /// Ends the updates a crash or a failed write left between their instance and their mod files:
-/// with the new files in place the instance goes on with them, otherwise it is as before. At every start, before anything
-/// can play an instance.
+/// with the new files in place the instance goes on with them, otherwise it is as before. At every
+/// start, before anything can play an instance.
 pub fn finish_started() {
     for i in instances::list() {
         if let Err(e) = finish(&i) {

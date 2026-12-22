@@ -46,6 +46,7 @@ impl Launcher {
             return self.build_native_for(instance, Some(to), back_up);
         };
         self.native_for = Some(instance.id.clone());
+        self.native_failed_request = Some((instance.id.clone(), Some(to.clone()), back_up.clone()));
         self.native_error = None;
         self.native_done = None;
         self.native_progress = None;

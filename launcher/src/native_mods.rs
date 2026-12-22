@@ -1380,6 +1380,8 @@ impl Step {
         match self {
             Self::Rust(_) => tr("Downloading the compiler").into(),
             Self::Tool => tr("Getting the mod tools ready").into(),
+            // The last step when the build is already there.
+            Self::Plan(Plan::UpToDate, _) => tr("Up to date (no build needed)").into(),
             Self::Source(_) | Self::Crates | Self::Plan(..) => tr("Getting ready to build").into(),
             Self::Mixins | Self::CachedMixins | Self::PrebuiltMods => {
                 tr("Preparing your mods").into()
