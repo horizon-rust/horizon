@@ -159,22 +159,21 @@ pub(super) enum Job<'scope, T> {
     Running(std::thread::ScopedJoinHandle<'scope, T>),
 }
 impl<'scope, T: Send + 'scope> Job<'scope, T> {
-    /// `make`, on its own thread when `parallel`, else here and now.
+    /// `make`, on its own thread when `parallel` and the system gives one, else here and now.
     pub(super) fn start<'env>(
         scope: &'scope std::thread::Scope<'scope, 'env>,
         parallel: bool,
-        make: impl FnOnce() -> T + Send + 'scope,
+        make: impl FnOnce() -> T + Copy + Send + 'scope,
     ) -> Self {
         if !parallel {
             return Self::Done(make());
         }
-        let thread = std::thread::Builder::new()
+        std::thread::Builder::new()
             .name("horizon-worker-pipeline".into())
             // Drivers' shader compilers expect a main thread's stack.
             .stack_size(8 << 20)
             .spawn_scoped(scope, make)
-            .expect("a thread to compile a pipeline");
-        Self::Running(thread)
+            .map_or_else(|_| Self::Done(make()), Self::Running)
     }
     pub(super) fn finish(self) -> T {
         match self {
