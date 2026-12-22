@@ -1222,9 +1222,10 @@ impl Bounded {
                     let refused = answer.err();
                     let answered = refused.is_none();
                     *refused_late.lock().unwrap_or_else(|e| e.into_inner()) = refused;
-                    stuck.fetch_sub(1, SeqCst);
-                    // Last: who reads again on it must find the keyring asked again.
-                    if answered {
+                    let last = stuck.fetch_sub(1, SeqCst) == 1;
+                    // Last: who reads again on it must find the keyring asked again, so not while
+                    // another call is still out.
+                    if answered && last {
                         LATE_ANSWERS.fetch_add(1, SeqCst);
                     }
                 } else {

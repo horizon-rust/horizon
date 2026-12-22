@@ -2202,6 +2202,11 @@ fn a_wallet_unlocked_after_the_wait_works_without_a_restart() {
     // The player types the wallet's password at last.
     drop(prompt);
     assert_eq!(once_answered(&run, "A"), Ok(Some("secret-a".into())));
+    // Counted just after the keyring is free again.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while late_answers() == before && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(late_answers() > before, "the window hears of it");
     // Renewals go to the wallet again, not to the file.
     run.set("A", "renewed-a").unwrap();
@@ -2219,7 +2224,8 @@ fn a_prompt_dismissed_after_the_wait_is_not_shown_again() {
     let prompt = keychain.prompt.lock().unwrap();
     assert_eq!(run.get("A"), Err(keyring_no_answer(SILENT_WAIT)));
     drop(prompt);
-    assert!(once_answered(&run, "A").is_err());
+    let refused = once_answered(&run, "A").unwrap_err();
+    assert_ne!(refused, keyring_no_answer(SILENT_WAIT), "the late refusal");
     assert!(run.get("A").is_err());
     assert_eq!(keychain.asked(), 1);
     remove_secrets_dir(&path);
