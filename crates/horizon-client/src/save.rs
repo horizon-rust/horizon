@@ -4189,8 +4189,7 @@ impl SaveDir {
             ticket
         }));
         put(&mut data, "tickets", Tag::List(tickets));
-        write_saved_data(&self.root, "chunk_tickets", data);
-        Ok(())
+        write_saved_data_checked(&self.root, "chunk_tickets", data)
     }
     /// The saved records of the mods' chunk tickets (`data/horizon/mod_chunk_tickets.dat`), kept
     /// out of vanilla's `chunk_tickets.dat` because vanilla decodes its ticket

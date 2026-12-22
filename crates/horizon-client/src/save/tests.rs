@@ -794,6 +794,21 @@ fn a_failed_mod_ticket_save_leaves_the_file_and_nothing_else() {
 }
 
 #[test]
+fn a_failed_chunk_ticket_save_is_an_error() {
+    use super::*;
+    let root = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(root.path().to_path_buf(), LevelShape::OVERWORLD);
+    let path = saved_data_path(root.path(), "chunk_tickets");
+    let staged = path.with_extension("dat_new");
+    fs::create_dir_all(&staged).unwrap();
+    let forced = HashSet::from([(1, 2)]);
+    assert!(save.save_chunk_tickets(&forced, &[]).is_err());
+    fs::remove_dir(&staged).unwrap();
+    save.save_chunk_tickets(&forced, &[]).unwrap();
+    assert_eq!(save.load_forced_chunks(), forced);
+}
+
+#[test]
 fn a_failed_ticket_backup_leaves_no_partial_recovery_file() {
     use super::*;
     let root = tempfile::tempdir().unwrap();
