@@ -6684,7 +6684,7 @@ pub(super) mod tests {
                 pickup_delay: 40,
                 bob_offset: 0.0,
                 ticks: 0,
-                needs_sync: false,
+                needs_sync: AttachmentSyncAudience::NotSynced,
                 stuck: Vec3::ZERO,
                 was_touching_water: false,
                 support: Default::default(),
@@ -7665,7 +7665,7 @@ pub(super) mod tests {
             pickup_delay: 40,
             bob_offset: 0.0,
             ticks: 0,
-            needs_sync: false,
+            needs_sync: AttachmentSyncAudience::NotSynced,
             stuck: horizon_core::geometry::Vec3::ZERO,
             was_touching_water: false,
             support: Default::default(),
@@ -7979,7 +7979,7 @@ pub(super) mod tests {
     #[ignore = "daily"]
     fn general_row_indexed_attachments_rebind_across_lend_parcel_and_return() {
         use horizon_core::geometry::Vec3;
-        use mod_api::{AttachmentQueries, AttachmentType, Holder};
+        use mod_api::{AttachmentQueries, AttachmentSyncAudience, AttachmentType, Holder};
 
         static TAG: AttachmentType<i32> = AttachmentType {
             namespace: "rebindtest",
@@ -7987,7 +7987,7 @@ pub(super) mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
 
         struct GeneralMod;

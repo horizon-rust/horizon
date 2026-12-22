@@ -12,7 +12,7 @@ static VALUE: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
 };
 #[derive(Default)]
 struct Store {

@@ -13,7 +13,7 @@
 //! frame limits, not by a body cap of its own.
 use {
     horizon_core::{nbt, nbt::Tag},
-    horizon_mod_runtime::attachments::{AttachmentSync, Holder},
+    horizon_mod_runtime::attachments::{AttachmentSync, AttachmentSyncAudience, Holder},
 };
 
 use crate::{
@@ -130,6 +130,9 @@ pub fn decode(data: &[u8]) -> Result<Message> {
             namespace: namespace.as_str().into(),
             name: name.as_str().into(),
             value,
+            // The audience routed this change on the server; a client that
+            // received it holds it as an ordinary synced value.
+            audience: AttachmentSyncAudience::AllTracking,
         });
     }
     if r.remaining() > 0 {
@@ -152,11 +155,13 @@ mod tests {
                 namespace: "mana".into(),
                 name: "pool".into(),
                 value: Some([("value".into(), Tag::Int(12))].into()),
+                audience: AttachmentSyncAudience::AllTracking,
             },
             AttachmentSync {
                 namespace: "mana".into(),
                 name: "gone".into(),
                 value: None,
+                audience: AttachmentSyncAudience::AllTracking,
             },
         ]
     }
@@ -247,6 +252,7 @@ mod tests {
                 namespace: "a".into(),
                 name: "b".into(),
                 value: None,
+                audience: AttachmentSyncAudience::AllTracking,
             }],
         };
         assert_eq!(encode(&removal).unwrap(), [4, 0, 1, 1, b'a', 1, b'b', 0]);
@@ -280,6 +286,7 @@ mod tests {
                 namespace: "a".into(),
                 name: "b".into(),
                 value: Some(value),
+                audience: AttachmentSyncAudience::AllTracking,
             }],
         };
         assert!(encode(&past).is_err(), "the writer refuses it");

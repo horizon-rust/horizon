@@ -13,7 +13,9 @@ use crate::lan::{
     hub::{AttachmentSnapshot, Hub},
 };
 use horizon_client::{fast_hash::FxHashMap, raw_payloads::Endpoint};
-use horizon_mod_runtime::attachments::{Attachments, Holder};
+use horizon_mod_runtime::attachments::{
+    AttachmentSync, AttachmentSyncAudience, Attachments, Holder,
+};
 use horizon_protocol::attachment_sync::{self, Message};
 use mod_api::{PayloadBytes, PayloadId, PayloadSendError};
 
@@ -124,6 +126,35 @@ impl<'a> RecipientIndex<'a> {
             })
             .collect()
     }
+
+    /// The holder's own client's sender, for self-only changes: a player
+    /// holder's guest, reading attachment sync. Any other holder has no own
+    /// client, so its self-only changes are sent nowhere.
+    fn owner_sender(&self, holder: Holder) -> Option<PlayerSender> {
+        let Holder::Player(uuid) = holder else {
+            return None;
+        };
+        self.owners
+            .get(&uuid)
+            .filter(|g| reads_attachment_sync(g))
+            .map(|g| g.sender.clone())
+    }
+}
+
+/// A holder's drained changes split by audience: what every recipient gets,
+/// and what only the holder's own client gets. A change whose type no longer
+/// syncs is in neither.
+fn split_audiences(changes: Vec<AttachmentSync>) -> (Vec<AttachmentSync>, Vec<AttachmentSync>) {
+    let mut tracking = Vec::new();
+    let mut self_only = Vec::new();
+    for change in changes {
+        match change.audience {
+            AttachmentSyncAudience::AllTracking => tracking.push(change),
+            AttachmentSyncAudience::SelfOnly => self_only.push(change),
+            _ => {}
+        }
+    }
+    (tracking, self_only)
 }
 
 /// What a pass does with the queued snapshots, resolved against the hub once: the
@@ -133,7 +164,7 @@ impl<'a> RecipientIndex<'a> {
 fn plan_snapshots(
     hub: &mut Hub,
     snapshots: Vec<AttachmentSnapshot>,
-) -> Vec<(Holder, u32, PlayerSender)> {
+) -> Vec<(Holder, u32, PlayerSender, bool)> {
     if snapshots.is_empty() {
         return Vec::new();
     }
@@ -182,7 +213,11 @@ fn plan_snapshots(
                 map
             });
             if let Some(g) = first.get(&snapshot.player) {
-                planned.push((holder, g.conn, g.sender.clone()));
+                // The recipient is the holder's own client only for its own
+                // player holder; a tracker of another player is not, so its
+                // snapshot omits that player's self-only values.
+                let owner = holder == Holder::Player(snapshot.player);
+                planned.push((holder, g.conn, g.sender.clone(), owner));
             }
         }
     }
@@ -211,7 +246,7 @@ impl Game<'_> {
     /// own, and for a chunk those of its block entities. A player holder or a
     /// resident general entity with none still gives one, to drop what the
     /// client holds or mark a newly spawned general entity ready to show.
-    fn attachment_snapshot(&mut self, holder: Holder) -> Vec<Message> {
+    fn attachment_snapshot(&mut self, holder: Holder, owner: bool) -> Vec<Message> {
         let general_entity =
             matches!(holder, Holder::Entity(id) if self.is_resident_general_entity(id));
         let changes = match holder {
@@ -221,13 +256,16 @@ impl Game<'_> {
                 .chunks
                 .get(&(x, z))
                 .and_then(|chunk| chunk.saved.as_ref())
-                .map(|extras| extras.attachments.synced()),
+                .map(|extras| extras.attachments.synced_for(owner)),
             // Read in place: lending the map would give the entity one.
-            Holder::Entity(id) => self.entity_attachments.get(&id).map(|map| map.synced()),
+            Holder::Entity(id) => self
+                .entity_attachments
+                .get(&id)
+                .map(|map| map.synced_for(owner)),
             _ => self
                 .attachment_map_quiet(holder, mod_api::AttachmentAccess::Existing)
                 .ok()
-                .map(|map| map.synced()),
+                .map(|map| map.synced_for(owner)),
         }
         .unwrap_or_default();
         let mut holders = vec![(holder, changes)];
@@ -237,7 +275,9 @@ impl Game<'_> {
                     .block_entities
                     .chunk_attachments(x, z)
                     .into_iter()
-                    .map(|((x, y, z), map)| (Holder::BlockEntity([x, y, z]), map.synced())),
+                    .map(|((x, y, z), map)| {
+                        (Holder::BlockEntity([x, y, z]), map.synced_for(false))
+                    }),
             );
         }
         holders
@@ -264,8 +304,8 @@ impl Game<'_> {
             return;
         };
         let snapshots = std::mem::take(&mut host.hub.attachment_snapshots);
-        for (holder, conn, sender) in plan_snapshots(&mut host.hub, snapshots) {
-            for message in self.attachment_snapshot(holder) {
+        for (holder, conn, sender, owner) in plan_snapshots(&mut host.hub, snapshots) {
+            for message in self.attachment_snapshot(holder, owner) {
                 if !self.send_attachment_sync(std::slice::from_ref(&sender), &message)
                     && let Holder::Entity(id) = holder
                     && self.is_resident_general_entity(id)
@@ -282,7 +322,7 @@ impl Game<'_> {
         // A landed block entity is a new holder: what its clients held of it
         // went with their moving piston's copy.
         for holder in landings {
-            let messages = self.attachment_snapshot(holder);
+            let messages = self.attachment_snapshot(holder, false);
             let senders = self
                 .lan
                 .as_ref()
@@ -316,10 +356,35 @@ impl Game<'_> {
         let batches: Vec<(Vec<PlayerSender>, Message)> = match self.lan.as_ref() {
             Some(host) => {
                 let index = RecipientIndex::new(&host.hub);
-                messages
-                    .into_iter()
-                    .map(|message| (index.senders(message.holder, &mut retries), message))
-                    .collect()
+                let mut batches = Vec::new();
+                for message in messages {
+                    let (tracking, self_only) = split_audiences(message.changes);
+                    if !tracking.is_empty() {
+                        batches.push((
+                            index.senders(message.holder, &mut retries),
+                            Message {
+                                holder: message.holder,
+                                replace: message.replace,
+                                changes: tracking,
+                            },
+                        ));
+                    }
+                    // Self-only changes go to the holder's own client alone,
+                    // and nowhere when the holder has none.
+                    if !self_only.is_empty()
+                        && let Some(owner) = index.owner_sender(message.holder)
+                    {
+                        batches.push((
+                            vec![owner],
+                            Message {
+                                holder: message.holder,
+                                replace: message.replace,
+                                changes: self_only,
+                            },
+                        ));
+                    }
+                }
+                batches
             }
             None => return,
         };
@@ -327,7 +392,7 @@ impl Game<'_> {
             self.send_attachment_sync(senders, message);
         }
         for (id, conn, sender) in retries {
-            for message in self.attachment_snapshot(Holder::Entity(id)) {
+            for message in self.attachment_snapshot(Holder::Entity(id), false) {
                 if self.send_attachment_sync(std::slice::from_ref(&sender), &message)
                     && let Some(host) = self.lan.as_mut()
                 {
@@ -473,6 +538,37 @@ impl Game<'_> {
         {
             map.bind_index(self.attachment_indexes.entry(self.dim).or_default(), scoped);
         }
+    }
+}
+
+#[cfg(test)]
+mod audience_tests {
+    use super::*;
+
+    fn change(name: &str, audience: AttachmentSyncAudience) -> AttachmentSync {
+        AttachmentSync {
+            namespace: "test".into(),
+            name: name.into(),
+            value: None,
+            audience,
+        }
+    }
+
+    #[test]
+    fn changes_split_by_audience_and_unsynced_go_nowhere() {
+        let (tracking, self_only) = split_audiences(vec![
+            change("all", AttachmentSyncAudience::AllTracking),
+            change("own", AttachmentSyncAudience::SelfOnly),
+            change("none", AttachmentSyncAudience::NotSynced),
+        ]);
+        let names = |changes: &[AttachmentSync]| {
+            changes
+                .iter()
+                .map(|c| c.name.to_string().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(names(&tracking), ["all"]);
+        assert_eq!(names(&self_only), ["own"]);
     }
 }
 

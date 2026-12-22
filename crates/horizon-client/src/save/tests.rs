@@ -940,7 +940,7 @@ fn poi_records_encode_their_taken_tickets() {
 #[test]
 fn level_attachments_survive_save_and_load() {
     use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentType, Attachments,
+        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
     };
     let dir =
         std::env::temp_dir().join(format!("horizon-level-attachments-{}", std::process::id()));
@@ -957,7 +957,7 @@ fn level_attachments_survive_save_and_load() {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     let mut map = Attachments::default();
     key.set(&mut map, horizon_mod_runtime::attachments::Holder::Level, 7)
@@ -1538,7 +1538,7 @@ fn chunk_attachments_survive_save_and_load() {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     let mut chunk = Chunk::empty(2, 3);
     let mut extras = ChunkExtras::default();

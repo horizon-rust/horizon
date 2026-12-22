@@ -3426,14 +3426,14 @@ mod mod_capability_tests {
     fn entity_and_player_attachments_stay_on_commit_and_go_back_on_abort() {
         use horizon_client::entities::ArmorStand;
         use horizon_core::geometry::Vec3;
-        use mod_api::{AttachmentType, Holder};
+        use mod_api::{AttachmentSyncAudience, AttachmentType, Holder};
         const ENERGY: AttachmentType<i32> = AttachmentType {
             namespace: "robot",
             name: "energy",
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());

@@ -7,7 +7,7 @@ use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_core::nbt::{Compound, Tag};
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentType, EntityPart, EntityTickListenedEvent,
+    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, EntityPart, EntityTickListenedEvent,
     EntityTickPreEvent, Flow, GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy,
     Holder, Hooks, Registrar, ServerHost,
 };
@@ -27,7 +27,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 /// What the part saw, in call order: each row's id.

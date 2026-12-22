@@ -2652,7 +2652,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn natural_carrier_moves_full_objects_and_readmits_the_tree_in_order() {
-        use mod_api::{AttachmentType, EntityConstructingEvent, Holder, Hooks, HostSide};
+        use mod_api::{AttachmentSyncAudience, AttachmentType, EntityConstructingEvent, Holder, Hooks, HostSide};
         use std::sync::Mutex;
         const STATE: AttachmentType<i32> = AttachmentType {
             namespace: "natural_tree",
@@ -2660,7 +2660,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         struct Constructed(Arc<Mutex<Vec<Holder>>>);
         #[mod_api::__subscriptions]
@@ -3084,7 +3084,7 @@ mod transfer_lifetime_tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
 
     fn removal<T: Rideable + horizon_client::join_seq::Joined + HasAttachmentLifetime>(

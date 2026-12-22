@@ -1,7 +1,7 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
+    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
     BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync, DataMapType, EffectKey,
     EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier, ItemKey, NoBackend,
     ProfessionKey, ServerHost,
@@ -456,7 +456,7 @@ pub enum DataMapProjectionError {
         /// The full id of the offending entry.
         entry: String,
     },
-    /// The attachment was not declared with `sync: true`.
+    /// The attachment was not declared with a syncing audience.
     NotSync,
     /// The projection's encoded form is too large to send safely.
     TooLarge {
@@ -542,7 +542,7 @@ where
     /// unsent, so keep this well below a payload frame.
     pub const DEFAULT_MAX_BYTES: usize = 256 * 1024;
 
-    /// A projection of `map` into `attachment`, which must have `sync: true` and a codec.
+    /// A projection of `map` into `attachment`, which must sync and have a codec.
     pub fn new(map: M, attachment: AttachmentType<BTreeMap<String, M::Value>>) -> Self {
         Self::with_limit(map, attachment, Self::DEFAULT_MAX_BYTES)
     }
@@ -561,7 +561,7 @@ where
     }
 
     /// Read the map now, replace the projection at `holder` and queue its sync.
-    /// `set` already queues the sync of a `sync: true` attachment, so this does
+    /// `set` already queues the sync of a syncing attachment, so this does
     /// not send a second notification. Call this from a server hook after the
     /// data load, not from a client.
     ///
@@ -573,7 +573,7 @@ where
         host: &mut dyn ServerHost,
         holder: Holder,
     ) -> Result<(), DataMapProjectionError> {
-        if !self.attachment.sync {
+        if !self.attachment.sync.syncs() {
             return Err(DataMapProjectionError::NotSync);
         }
         let projected = project_data_map(&*host, &self.map)?;
@@ -793,7 +793,7 @@ mod tests {
             default: BTreeMap::new,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         let mut host = NoBackendServer;
         assert_eq!(

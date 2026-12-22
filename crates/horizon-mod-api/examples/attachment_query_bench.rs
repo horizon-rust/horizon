@@ -25,7 +25,7 @@ static VALUE: AttachmentType<u32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
 };
 struct BenchHost {
     index: Arc<Mutex<AttachmentIndex<AttachmentHolder>>>,
@@ -280,7 +280,7 @@ static VECTOR: AttachmentType<Vec<i32>> = AttachmentType {
     default: || vec![0; 8],
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
 };
 fn map_probes() {
     let mut host = BenchHost::new(false, false);

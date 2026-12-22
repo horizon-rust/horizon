@@ -5,7 +5,7 @@ use crate::game::api_values::TryIntoApi;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::{chunk::Chunk, items::ItemStack};
 use mod_api::{
-    AttachedEnergy, AttachedItems, AttachmentType, EnergyHandler, HostTransaction, ITEM_STACKS,
+    AttachedEnergy, AttachedItems, AttachmentSyncAudience, AttachmentType, EnergyHandler, HostTransaction, ITEM_STACKS,
     ItemResource, ResourceHandler, ServerHost, StackList,
 };
 
@@ -15,7 +15,7 @@ static ITEMS: AttachmentType<StackList<ItemResource>> = AttachmentType {
     default: Vec::new,
     codec: Some(ITEM_STACKS),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 static ENERGY: AttachmentType<u32> = AttachmentType {
     namespace: "storage_test",
@@ -23,7 +23,7 @@ static ENERGY: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 const CHUNK: Holder = Holder::Chunk([2, 3]);
 

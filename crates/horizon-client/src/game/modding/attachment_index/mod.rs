@@ -137,7 +137,7 @@ mod tests {
     #[ignore = "daily"]
     fn chunk_residency_uses_the_owning_level_through_cow_and_swaps() {
         use horizon_client::chunk::{Chunk, ChunkExtras};
-        use horizon_mod_runtime::attachments::{AttachmentError, AttachmentType, Holder};
+        use horizon_mod_runtime::attachments::{AttachmentError, AttachmentSyncAudience, AttachmentType, Holder};
         use mod_api::HostTransaction;
         static VALUE: AttachmentType<i32> = AttachmentType {
             namespace: "test",
@@ -145,7 +145,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());

@@ -40,7 +40,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
     impl BlockEntityPartState for Session {
         type Data = u32;
@@ -86,7 +86,7 @@ mod tests {
                 default,
                 codec: None,
                 copy_on_death: false,
-                sync: false,
+                sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
             }
         }
         with_porter(|| {

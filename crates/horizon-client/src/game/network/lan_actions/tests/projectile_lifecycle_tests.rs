@@ -7,7 +7,7 @@ use horizon_client::{
 };
 use horizon_core::geometry::Vec3;
 use horizon_mod_runtime::attachments::{
-    AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+    AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
 };
 use std::sync::{Arc, Mutex};
 
@@ -31,7 +31,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 #[test]

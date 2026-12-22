@@ -5,7 +5,10 @@ chunk or level. Declare a type once, then pass the hook's host and a `Holder`
 to read or update its value.
 
 ```rust,ignore
-use mod_api::{AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, Tag};
+use mod_api::{
+    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Compound, Holder,
+    Tag,
+};
 
 static COUNTER: AttachmentType<i32> = AttachmentType {
     namespace: "example", name: "counter", default: || 0,
@@ -16,7 +19,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 // Inside a server hook, or mixin code, with `host: &mut dyn ServerHost`:
 if !COUNTER.has(host, Holder::Chunk([0, 0]))? { /* no counter stored */ }
@@ -90,7 +93,8 @@ the acting player. Mutable level
 hosts can access their level, loaded chunks and block entities; read-only level hosts
 cannot access attachments. Unserialized values disappear on unload or restart. A saved
 value is stored under `horizon:attachments`, then the mod namespace and attachment name,
-as `{value: <compound>, copy_on_death: 1b, sync: 1b}` (a flag is omitted when false).
+as `{value: <compound>, copy_on_death: 1b, sync: 1b}` (a flag is omitted when false; `sync: 2b`
+marks a self-only audience, below).
 Unknown mods' saved entries survive load and save without being decoded. Level
 attachments use the dimension's `data/horizon/attachments.dat` SavedData
 file, not `level.dat`.
@@ -110,19 +114,28 @@ see [runtime levels](../how-to/world/runtime-levels.md).
 ## Synchronization
 
 You cannot supply a holder-aware default, custom copy handler, conditional serialization,
-recipient predicate or partial synchronization updates. The default is `fn() -> T`;
+recipient predicate beyond the sync audience, or partial synchronization updates. The default is `fn() -> T`;
 copying uses the declared policy, and synchronization uses the disk codec rather
 than a separate wire codec.
 
-A type with `sync: true` sends its value to Horizon clients when `get` creates the
-default, on `set` and `remove`, and on demand with `AttachmentType::sync_data(host,
-holder)`; changes made in one tick are sent once, at its end. The recipients are the
-players who track the holder: guests who were sent a chunk for a chunk or block entity,
-who track an entity for an entity, the player and those tracking them for a player, and
-everyone in the level for the level. A client also gets all of a holder's synced values
-when it starts seeing it: a chunk sent (with its block entities), a level joined or
-re-entered, an entity tracked, and its own player. The wire form is the codec's compound, so `sync` requires
-a codec.
+The `sync` field names who receives the value: `AttachmentSyncAudience::NotSynced`
+sends it nowhere, `AllTracking` sends it to every client that sees the holder, and
+`SelfOnly` sends it only to the holder's own client. A syncing type sends its value to
+Horizon clients when `get` creates the default, on `set` and `remove`, and on demand
+with `AttachmentType::sync_data(host, holder)`; changes made in one tick are sent once,
+at its end. The all-tracking recipients are the players who track the holder: guests who
+were sent a chunk for a chunk or block entity, who track an entity for an entity, the
+player and those tracking them for a player, and everyone in the level for the level. A
+self-only value reaches only the holder player's own client, in changes and in the
+snapshot a client gets when it starts seeing the holder; a tracking client's snapshot
+omits it, and on a holder with no own client (a mob, a block entity, a chunk, the
+level) it is sent nowhere rather than falling back to trackers. Use it for owner-only
+player state, such as progression a player's own HUD draws. The audience is saved with
+the value, so a restored self-only entry stays out of tracking snapshots even before
+its type is redeclared after a restart. A client also gets all of a holder's synced
+values it may receive when it starts seeing it: a chunk sent (with its block entities),
+a level joined or re-entered, an entity tracked, and its own player. The wire form is
+the codec's compound, so a syncing audience requires a codec.
 
 Values travel on `horizon:attachment_sync`, an engine declaration in the negotiated
 payload table (play, to the client, version 1, optional): only a client whose connection

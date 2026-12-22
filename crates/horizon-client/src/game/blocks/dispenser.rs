@@ -3342,7 +3342,7 @@ mod tests {
     #[ignore = "daily"]
     fn bucket_ambient_extraction_keeps_the_bound_mob_owner() {
         use horizon_mod_runtime::attachments::{
-            AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+            AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
         };
         use std::sync::{Arc, Mutex};
         static VALUE: AttachmentType<i32> = AttachmentType {
@@ -3351,7 +3351,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         super::super::native_entity_refs::tests::with_game(|game| {
             let kind = game.res.mob_types().get("minecraft:cod").unwrap().clone();

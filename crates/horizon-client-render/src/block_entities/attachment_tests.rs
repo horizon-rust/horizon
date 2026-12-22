@@ -1,6 +1,7 @@
 use super::*;
 use horizon_mod_runtime::attachments::{
-    AttachmentType, Holder, index::AttachmentIndex, observer::IndexedAttachmentObserver,
+    AttachmentSyncAudience, AttachmentType, Holder, index::AttachmentIndex,
+    observer::IndexedAttachmentObserver,
 };
 use std::sync::{Mutex, Weak};
 
@@ -11,7 +12,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 fn observe(entities: &mut BlockEntities) -> Index {
     let index = Index::default();
@@ -192,7 +193,7 @@ fn all_retirement_paths_drop_payloads_after_the_index_guard() {
         default: || unreachable!(),
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     let mut entities = BlockEntities::default();
     let index = observe(&mut entities);

@@ -944,7 +944,7 @@ pub(crate) mod tests {
     use super::*;
     use horizon_core::nbt::Tag;
     use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentType, index::AttachmentIndex,
+        AttachmentCodec, AttachmentSyncAudience, AttachmentType, index::AttachmentIndex,
         observer::IndexedAttachmentObserver,
     };
     use mod_api::{AttachmentHolder, ChunkRef, DimensionKey, LevelRef, WorldEpoch};
@@ -963,7 +963,7 @@ pub(crate) mod tests {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     fn observe(map: &mut ChunkMap, index: &Index, dimension: DimensionKey) -> Arc<AtomicUsize> {
         let calls = Arc::new(AtomicUsize::new(0));
@@ -1144,7 +1144,7 @@ pub(crate) mod tests {
             default: || unreachable!(),
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         let index = Index::default();
         let drops = Arc::new(Mutex::new(Vec::new()));

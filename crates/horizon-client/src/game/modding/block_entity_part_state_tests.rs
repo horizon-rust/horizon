@@ -9,7 +9,7 @@ use horizon_client::{
 use horizon_core::nbt::{Compound, Tag};
 use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, Attachments, Holder};
 use mod_api::{
-    AttachmentType, BlockEntityPart, BlockEntityPartState, BlockEntityRef, BlockEntityTickEvent,
+    AttachmentSyncAudience, AttachmentType, BlockEntityPart, BlockEntityPartState, BlockEntityRef, BlockEntityTickEvent,
     BlockPart, Hooks, HostTransaction, PartStateError, Registrar, ServerHost, edit_part_state,
     read_state,
 };
@@ -28,7 +28,7 @@ static PROGRESS: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 /// Kept for the session only: no codec.
@@ -38,7 +38,7 @@ static SCRATCH: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 /// Counts its block entity's ticks in its state.

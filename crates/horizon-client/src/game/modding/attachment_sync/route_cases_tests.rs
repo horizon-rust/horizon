@@ -5,7 +5,7 @@ use super::transport_tests::{
     Route, VALUE, peer, set_level, store, sync_packets_within, values_until, wait_server_ticks,
 };
 use horizon_core::nbt::Tag;
-use horizon_mod_runtime::attachments::{AttachmentSync, Holder};
+use horizon_mod_runtime::attachments::{AttachmentSync, AttachmentSyncAudience, Holder};
 use horizon_protocol::{
     attachment_sync,
     buf::{Codec, Ident, Reader},
@@ -181,6 +181,7 @@ fn a_dedicated_server_sends_only_trackers_in_packet_order() {
                             namespace: "sync_route".into(),
                             name: "value".into(),
                             value: Some([("n".into(), Tag::Int(22))].into()),
+                            audience: AttachmentSyncAudience::AllTracking,
                         }],
                     };
                     server.send_attachment_sync(std::slice::from_ref(&sender), &message);

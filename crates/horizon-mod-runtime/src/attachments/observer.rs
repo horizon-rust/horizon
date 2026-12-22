@@ -68,7 +68,9 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
+    use crate::attachments::{
+        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
+    };
     use horizon_core::nbt::Tag;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -103,7 +105,7 @@ mod tests {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     fn key() -> super::super::index::AttachmentKey {
         ("observer".into(), "value".into())
@@ -233,7 +235,7 @@ mod tests {
             default: || unreachable!(),
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         let index = Arc::new(Mutex::new(AttachmentIndex::default()));
         let events = Arc::new(Events::default());

@@ -605,13 +605,14 @@ mod tests {
 
     #[test]
     fn studio_recording_keeps_attachment_sync_without_other_player_identities() {
-        use horizon_mod_runtime::attachments::{AttachmentSync, Holder};
+        use horizon_mod_runtime::attachments::{AttachmentSync, AttachmentSyncAudience, Holder};
         use horizon_protocol::attachment_sync::{CHANNEL, Message, decode, encode};
 
         let change = AttachmentSync {
             namespace: "mana".into(),
             name: "pool".into(),
             value: Some([("value".into(), Tag::Int(12))].into()),
+            audience: AttachmentSyncAudience::AllTracking,
         };
         let packet_for = |holder| {
             let message = Message {

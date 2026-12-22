@@ -289,7 +289,7 @@ macro_rules! host_attachment_store {
             fn store(&mut self, holder: Holder, namespace: &str, name: &str, value: AttachmentValue, form: AttachmentForm) -> AttachmentResult<()> {
                 self.attachments().store(holder, namespace, name, value, form)
             }
-            fn discard(&mut self, holder: Holder, namespace: &str, name: &str, sync: bool) -> AttachmentResult<()> {
+            fn discard(&mut self, holder: Holder, namespace: &str, name: &str, sync: AttachmentSyncAudience) -> AttachmentResult<()> {
                 self.attachments().discard(holder, namespace, name, sync)
             }
             fn queue_sync(&mut self, holder: Holder, namespace: &str, name: &str) -> AttachmentResult<()> {

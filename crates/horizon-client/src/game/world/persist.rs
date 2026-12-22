@@ -5860,7 +5860,7 @@ mod camel_pose_saved_tests {
 #[cfg(test)]
 mod restored_vehicle_transfer_tests {
     use super::*;
-    use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentType, Attachments, Holder};
+    use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentSyncAudience, AttachmentType, Attachments, Holder};
 
     #[test]
     #[ignore = "daily"]
@@ -5872,7 +5872,7 @@ mod restored_vehicle_transfer_tests {
                 default: || 0,
                 codec: None,
                 copy_on_death: false,
-                sync: false,
+                sync: AttachmentSyncAudience::NotSynced,
             };
             let saved = AttachmentType {
                 namespace: "test",
@@ -5892,7 +5892,7 @@ mod restored_vehicle_transfer_tests {
                     },
                 }),
                 copy_on_death: false,
-                sync: false,
+                sync: AttachmentSyncAudience::NotSynced,
             };
             let tag = |kind: &str, n: i32| {
                 Tag::compound([

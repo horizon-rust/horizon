@@ -2,7 +2,7 @@
 use std::{fmt, hash::Hash, slice, sync::Arc};
 
 use super::{
-    AttachmentError, AttachmentType,
+    AttachmentError, AttachmentSyncAudience, AttachmentType,
     index::{AttachmentIndex, AttachmentOwner, AttachmentRow, AttachmentSnapshot},
 };
 
@@ -226,7 +226,7 @@ mod tests {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     pub(super) fn key() -> super::super::index::AttachmentKey {
         ("query".into(), "value".into())
@@ -238,7 +238,7 @@ mod tests {
                 encoded: None,
                 policy: AttachmentPolicy {
                     copy_on_death: false,
-                    sync: false,
+                    sync: AttachmentSyncAudience::NotSynced,
                 },
             }),
         })
@@ -440,7 +440,7 @@ mod tests {
             default: || unreachable!(),
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         let batch = AttachmentBatch::new(index.lock().unwrap().snapshot(&key()))
             .query::<Probe>(&probe_key)

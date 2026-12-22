@@ -53,7 +53,7 @@ mod tests {
     #[ignore = "daily"]
     fn real_hook_lifetime_survives_a_body_loan_and_retires_only_at_physical_sweep() {
         use horizon_mod_runtime::attachments::{
-            AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+            AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
         };
         use std::sync::{Arc, Mutex};
         static VALUE: AttachmentType<i32> = AttachmentType {
@@ -62,7 +62,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());

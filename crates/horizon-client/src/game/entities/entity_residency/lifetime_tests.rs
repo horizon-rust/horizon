@@ -1,7 +1,7 @@
 use super::{super::native_entity_refs::tests::with_game, SlotAccess};
 use horizon_client::{items::ItemStack, join_seq::RestoreOrder};
 use horizon_mod_runtime::attachments::{
-    AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+    AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
 };
 use mod_api::DimensionKey;
 use std::{
@@ -15,7 +15,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 // All cases use one resource graph. Keep both the external map and the old

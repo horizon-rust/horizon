@@ -2029,7 +2029,7 @@ mod nested_vehicle_discard_tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
 
     fn bind_vehicle_test_attachment(game: &mut Game<'_>, cart: bool) {

@@ -2,7 +2,7 @@
 //! block entity and edits its state in transactions, every call crossing.
 use super::*;
 use mod_api::{
-    AttachmentType, BlockEntityPart, BlockEntityPartState, BlockEntityRef, BlockEntityTickEvent,
+    AttachmentSyncAudience, AttachmentType, BlockEntityPart, BlockEntityPartState, BlockEntityRef, BlockEntityTickEvent,
     HostTransaction, LevelRef, ServerHost,
 };
 use std::cell::RefCell;
@@ -20,7 +20,7 @@ static TICKS: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 type Key = (mod_api::Holder, String, String);

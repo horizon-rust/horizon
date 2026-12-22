@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use {
     horizon_core::nbt::{Compound, Tag},
     horizon_mod_runtime::attachments::{
-        ATTACHMENTS_KEY, AttachmentCodec, AttachmentError, AttachmentType, Attachments,
+        ATTACHMENTS_KEY, AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
     },
 };
 
@@ -21,7 +21,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 static OTHER: AttachmentType<i32> = AttachmentType {
     namespace: "test",
@@ -29,7 +29,7 @@ static OTHER: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 fn painting(uuid: [i32; 4], contents: Tag) -> Tag {
@@ -234,7 +234,7 @@ fn first_write_painting_publication_and_rollback() {
             default: || 0i32,
             codec: None,
             copy_on_death: true,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         let store: &mut dyn horizon_mod_runtime::attachments::AttachmentStore = game;
         assert_eq!(

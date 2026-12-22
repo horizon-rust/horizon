@@ -2,7 +2,7 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::chunk::Chunk;
-use mod_api::{AttachmentQueries, AttachmentQueriesMut, AttachmentType, HostTransaction};
+use mod_api::{AttachmentQueries, AttachmentQueriesMut, AttachmentSyncAudience, AttachmentType, HostTransaction};
 
 static VALUE: AttachmentType<u32> = AttachmentType {
     namespace: "query_test",
@@ -10,7 +10,7 @@ static VALUE: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 fn values(game: &Game<'_>) -> Vec<u32> {
     let host: &dyn mod_api::Host = game;

@@ -7,7 +7,8 @@ counter on the level that survives a save.
 ## A counter on the level
 
 ```rust,ignore
-use mod_api::{AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, Hooks,
+use mod_api::{AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
+    Compound, Holder, Hooks,
     ServerHost, ServerTickEvent, Tag};
 
 #[derive(Default)]
@@ -26,7 +27,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 #[mod_api::horizon_mod]

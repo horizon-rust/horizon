@@ -161,7 +161,7 @@ impl Game<'_> {
 mod tests {
     use super::*;
     use crate::game::{Dim, native_guest_turn_tests::with_guests};
-    use mod_api::{AttachmentType, Holder, Hooks, PlayerCloneEvent, ServerHost};
+    use mod_api::{AttachmentSyncAudience, AttachmentType, Holder, Hooks, PlayerCloneEvent, ServerHost};
     use std::sync::{Arc, Mutex};
 
     const VALUE: AttachmentType<i32> = AttachmentType {
@@ -170,7 +170,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     const RETAINED: AttachmentType<i32> = AttachmentType {
         namespace: "clone",
@@ -184,7 +184,7 @@ mod tests {
             },
         }),
         copy_on_death: true,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
 
     const SAVED: AttachmentType<i32> = AttachmentType {

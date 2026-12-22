@@ -100,7 +100,7 @@ const VALUE: horizon_mod_runtime::attachments::AttachmentType<i32> =
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: false,
+        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
     };
 
 #[test]

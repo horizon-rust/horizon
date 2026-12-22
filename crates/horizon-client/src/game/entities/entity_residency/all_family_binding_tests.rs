@@ -5,7 +5,7 @@ use horizon_client::{
     join_seq::residency::{Kind, table::EntityLookup},
 };
 use horizon_mod_runtime::attachments::{
-    AttachmentType, Attachments, Holder, index::AttachmentIndex,
+    AttachmentSyncAudience, AttachmentType, Attachments, Holder, index::AttachmentIndex,
 };
 use mod_api::DimensionKey;
 use std::{
@@ -19,7 +19,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 #[test]

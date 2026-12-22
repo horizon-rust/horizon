@@ -2,7 +2,10 @@
 //! `ANCHOR` comments, so a change to the mod API that breaks it fails the build instead of
 //! leaving a stale page.
 
-use mod_api::{AttachmentError, AttachmentType, Holder, Hooks, ServerHost, ServerTickEvent};
+use mod_api::{
+    AttachmentError, AttachmentSyncAudience, AttachmentType, Holder, Hooks, ServerHost,
+    ServerTickEvent,
+};
 
 #[derive(Default)]
 struct Mod;
@@ -15,7 +18,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 // ANCHOR_END: counter
 

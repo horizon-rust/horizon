@@ -8,7 +8,7 @@ use horizon_client::{
     },
 };
 use horizon_core::random::{LegacyRandom, RandomSource};
-use horizon_mod_runtime::attachments::{AttachmentType, Holder};
+use horizon_mod_runtime::attachments::{AttachmentSyncAudience, AttachmentType, Holder};
 use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering},
@@ -20,7 +20,7 @@ const LEVEL_VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

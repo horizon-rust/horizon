@@ -1,6 +1,6 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_game;
-use mod_api::{AttachmentRowError, AttachmentType, AttachmentWriteToken};
+use mod_api::{AttachmentRowError, AttachmentSyncAudience, AttachmentType, AttachmentWriteToken};
 
 static VALUE: AttachmentType<u32> = AttachmentType {
     namespace: "boundary",
@@ -8,7 +8,7 @@ static VALUE: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: false,
+    sync: AttachmentSyncAudience::NotSynced,
 };
 
 fn capture(game: &Game<'_>) -> Vec<(AttachmentHolder, u32, AttachmentWriteToken)> {

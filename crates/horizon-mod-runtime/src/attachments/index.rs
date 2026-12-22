@@ -465,7 +465,8 @@ mod tests {
     }
     use super::*;
     use crate::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
+        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
+        Holder,
     };
     use horizon_core::nbt::Tag;
 
@@ -481,7 +482,7 @@ mod tests {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
 
     fn key(name: &str) -> AttachmentKey {
@@ -793,7 +794,7 @@ mod tests {
             default: || unreachable!(),
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
         fn apply<T>(
             index: &Mutex<AttachmentIndex<u32>>,

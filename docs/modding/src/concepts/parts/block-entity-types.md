@@ -48,7 +48,7 @@ chunk through the attachment codec and kept by transactions.
 ```rust,ignore
 static PROGRESS: AttachmentType<u32> = AttachmentType {
     namespace: "mymod", name: "press_progress", default: || 0,
-    codec: Some(PROGRESS_CODEC), copy_on_death: false, sync: false,
+    codec: Some(PROGRESS_CODEC), copy_on_death: false, sync: AttachmentSyncAudience::NotSynced,
 };
 impl BlockEntityPartState for Press {
     type Data = u32;

@@ -656,7 +656,7 @@ fn passengers(tag: &Tag) -> Vec<String> {
 #[test]
 fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
     use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
+        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments, Holder,
     };
     let key = AttachmentType {
         namespace: "test",
@@ -670,7 +670,7 @@ fn entity_attachment_boundary_does_not_alias_equal_uuid_passengers() {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     let root_id = [1, 2, 3, 4];
     let child_id = root_id;
@@ -718,7 +718,7 @@ fn saved_attachments_read_over_a_constructed_map_but_not_a_live_one() {
                 },
             }),
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         }
     }
     let (saved, unsaved) = (key("saved"), key("unsaved"));
@@ -803,7 +803,7 @@ fn an_older_save_loads_its_entities_attachments_back_onto_them() {
             },
         }),
         copy_on_death: false,
-        sync: false,
+        sync: AttachmentSyncAudience::NotSynced,
     };
     let mark = |n: i32| {
         Tag::compound([(

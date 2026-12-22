@@ -1765,7 +1765,7 @@ mod orb_pickup_tests {
     use horizon_client::entities::ExperienceOrb;
     use horizon_core::{geometry::Vec3, random::RandomSource};
     use horizon_mod_runtime::attachments::{
-        AttachmentType, Attachments, Holder, index::AttachmentIndex,
+        AttachmentSyncAudience, AttachmentType, Attachments, Holder, index::AttachmentIndex,
     };
     use std::sync::{Arc, Mutex};
 
@@ -1778,7 +1778,7 @@ mod orb_pickup_tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: false,
+            sync: AttachmentSyncAudience::NotSynced,
         };
 
         let mut resources = None;
