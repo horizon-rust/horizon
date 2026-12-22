@@ -101,9 +101,9 @@ pub struct Parts {
     /// with the mods that said so ([`DefaultCapabilitiesRegistrar::block_container_keeps_contents`]).
     pub(crate) kept_block_containers: HashMap<Box<str>, Vec<(usize, ())>>,
     /// The block-state property a mod block's item slot faces turn with, by block.
-    pub(crate) block_container_facings: HashMap<Box<str>, Vec<(usize, String)>>,
+    pub(crate) block_container_facings: HashMap<Box<str>, Vec<(usize, StorageFacing)>>,
     /// The block-state property a mod block's energy faces turn with, by block.
-    pub(crate) block_energy_facings: HashMap<Box<str>, Vec<(usize, String)>>,
+    pub(crate) block_energy_facings: HashMap<Box<str>, Vec<(usize, StorageFacing)>>,
     pub(crate) default_item_containers:
         HashMap<Box<str>, Vec<(usize, Arc<dyn crate::ItemContainerProvider>)>>,
     /// Item capability providers by capability name, then by item, in registration order.
