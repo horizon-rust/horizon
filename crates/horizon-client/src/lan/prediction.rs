@@ -113,6 +113,13 @@ const AGREED: f64 = 1e-3;
 /// teleport is far beyond the slack either way.
 pub(crate) const WATER_SLACK: f64 = 0.125;
 
+/// The client ticks after a push from the server during which a move shorter than the replay's
+/// counts as any other ([`Replay::short`]): a second, a knockback's whole flight and slide; longer
+/// while the body is still in the air.
+const SHOVED: u8 = 20;
+/// The least of a push across, in blocks a tick, that a client could fall short of by ignoring it.
+const SHOVE: f64 = 0.01;
+
 /// How many of the server's pings a client tick may be behind the last one before it counts as a
 /// lag spike's backlog: a second of them ([`Replay::lag_credit`]).
 pub(crate) const LAG_PINGS: u64 = 20;
@@ -445,6 +452,8 @@ pub struct Replay {
     pub(crate) lag_drift: bool,
     /// The ping answered by the last tick that earned credit back: only a newer one earns again.
     paid: Option<u64>,
+    /// Client ticks left in which a push from the server still moves the player ([`SHOVED`]).
+    shoved: u8,
     /// The last ticks played, oldest first, at most [`KEPT`].
     pub ticks: VecDeque<Played>,
 }
@@ -509,6 +518,7 @@ impl Replay {
             lag_credit: LAG_CREDIT,
             lag_drift: false,
             paid: None,
+            shoved: 0,
             launch: None,
             held: None,
             seen_use: None,
@@ -692,6 +702,13 @@ impl Replay {
             while let Some(&&(sent, change)) = changes.peek()
                 && tick.seen.is_some_and(|seen| sent <= seen)
             {
+                // The velocity the push leaves across; a sweet berry bush's hurt leaves none,
+                // which a client that ignores it outruns rather than falls short of.
+                if let Change::Velocity(v) | Change::Knockback(v) = change
+                    && v[0].hypot(v[2]) > SHOVE
+                {
+                    self.shoved = SHOVED;
+                }
                 self.apply(change, record.worn(self.applied, change), server);
                 self.applied += 1;
                 changes.next();
@@ -808,6 +825,15 @@ impl Replay {
                 self.drift -= 1;
                 self.agree();
                 exempted = true;
+            } else if let Some(share) = self.short(&played, tolerance).filter(|_| !beyond) {
+                // Less than it may move is no advantage, and no setback. The body keeps only
+                // the share of its own velocity across that the client used, as the client's
+                // does: what it did not move is not there to move later.
+                if !counted && !met {
+                    self.agree();
+                }
+                let v = self.body.velocity;
+                self.body.velocity = Vec3::new(v.x * share, v.y, v.z * share);
             } else {
                 counted = true;
                 over.ticks += 1;
@@ -826,6 +852,13 @@ impl Replay {
             }
             if exempted {
                 self.air_hover_ticks = 0;
+            }
+            // A push wears off a tick at a time, but not in the air; a current pushes on for a
+            // while after the body left it.
+            if played.state & Played::WATER != 0 || self.body.is_in_lava() {
+                self.shoved = SHOVED;
+            } else if self.shoved > 1 || played.state & Played::GROUND != 0 {
+                self.shoved = self.shoved.saturating_sub(1);
             }
             let hover_fly = self.air_hover_ticks >= AIR_HOVER_TICKS;
             let answered = record
@@ -881,6 +914,32 @@ impl Replay {
             };
         }
         Some(over)
+    }
+
+    /// The share of the replay's move across that `played` went, where the client only fell
+    /// short of it: at the same height, no farther than the replay the way it went (within
+    /// `tolerance`), or not at all. None after a push from the server, where moving less is
+    /// ignoring it, and where the move carries on by itself (water, lava, a glide, a launch).
+    fn short(&self, played: &Played, tolerance: f64) -> Option<f64> {
+        const CARRIED: u8 =
+            Played::WATER | Played::GLIDING | Played::SWIMMING | Played::FLYING | Played::RIDING;
+        if self.shoved > 0
+            || self.launch.is_some()
+            || played.state & CARRIED != 0
+            || self.body.is_in_lava()
+            || played.off[1].abs() > AGREED
+        {
+            return None;
+        }
+        let [x, _, z] = played.client;
+        let (px, pz) = (x - played.off[0], z - played.off[2]);
+        let square = px * px + pz * pz;
+        let share = if square > 0.0 {
+            ((x * px + z * pz) / square).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        ((x - share * px).hypot(z - share * pz) <= tolerance).then_some(share)
     }
 
     /// The ticks just caught up landed off for a reason the replay can't play yet: they count for
@@ -1061,6 +1120,11 @@ impl Replay {
         // the next use already.
         if tick.used.is_some() {
             self.held = tick.used;
+        }
+        // A release stands until the server has handled it, and no longer: the next use may start
+        // through a block (food that plants, a brush), which no use packet tells of.
+        if self.held == Some(false) && server.item_use_speed.is_none() {
+            self.held = None;
         }
         // What that use slows, as the server judged it when it heard it: an earlier use's own item,
         // not the one the server has by the time it plays a burst.
@@ -1581,6 +1645,16 @@ mod tests {
         /// The ticks the client uses an item (slowed to 0.2, no sprint), and those the server thinks
         /// it does.
         item_use: Option<(std::ops::Range<usize>, std::ops::Range<usize>)>,
+        /// The use in `item_use` starts through a block (ServerboundUseItemOnPacket: food that
+        /// plants, a brush): no use packet tells of it.
+        use_on: bool,
+        /// The client lets go of an item on this tick.
+        released: Option<usize>,
+        /// On ticks `.0` the client goes only the share `.1` of its move across, and keeps only
+        /// that of its velocity, as a client slower than the replay does.
+        short: Option<(std::ops::Range<usize>, f64)>,
+        /// The share of a push across that the client takes (all of it, unless it cheats).
+        takes: f64,
         /// The player may fly (creative, or flight given): its client toggles flight with a double
         /// jump and stops flying when it lands, and tells the server, which takes it with the tick.
         may_fly: bool,
@@ -1608,6 +1682,10 @@ mod tests {
                 keep_sprint: false,
                 frozen: 0,
                 item_use: None,
+                use_on: false,
+                released: None,
+                short: None,
+                takes: 1.0,
                 may_fly: false,
                 grounded: None,
                 slow_falling: false,
@@ -1701,7 +1779,8 @@ mod tests {
                     record.changed(tick, Change::Velocity(velocity));
                 }
                 if push.taken {
-                    client.velocity = Vec3::new(velocity[0], velocity[1], velocity[2]);
+                    let t = run.takes;
+                    client.velocity = Vec3::new(velocity[0] * t, velocity[1], velocity[2] * t);
                 }
             }
             if let Some((_, sprint)) = run_attributes.filter(|&(at, _)| at == i) {
@@ -1739,15 +1818,25 @@ mod tests {
                     (speed(on_client), speed(on_server));
                 (client.item_use_slows_sprint, server.item_use_slows_sprint) =
                     (on_client.contains(&i), on_server.contains(&i));
-                if on_client.start == i {
+                if on_client.start == i && !run.use_on {
                     record.used(i as i32);
                     record.judged(i as i32, Some((0.2, true)));
                 }
+            }
+            if run.released == Some(i) {
+                record.released();
             }
             if i >= run_frozen {
                 world(&mut client, &mut |w| {
                     w.controlled_simulation_tick(keys(input)).unwrap()
                 });
+                if let Some((_, share)) = run.short.as_ref().filter(|(at, _)| at.contains(&i)) {
+                    let to = client.position;
+                    client.position.x = before.x + (to.x - before.x) * share;
+                    client.position.z = before.z + (to.z - before.z) * share;
+                    client.velocity.x *= share;
+                    client.velocity.z *= share;
+                }
                 client.position = cheat(i, before, client.position);
                 // ServerboundPlayerAbilitiesPacket, heard before the tick's end.
                 server.flying = client.flying;
@@ -2509,6 +2598,165 @@ mod tests {
     }
 
     /// Walking forward the whole script.
+    /// The ticks of `run` that counted, `cheat` moving the client on top of it.
+    fn counted_ticks(
+        run: Run,
+        cheat: impl Fn(usize, Vec3, Vec3) -> Vec3,
+        push: Option<Push>,
+    ) -> Option<Vec<usize>> {
+        let steps = steps_in(run, cheat, push)?;
+        Some(
+            (0..steps.len())
+                .filter(|&i| steps[i].over.ticks > 0 || steps[i].over.gross > 0)
+                .collect(),
+        )
+    }
+
+    /// A client that goes the way the replay does, but less far or not at all, is never counted:
+    /// walking, sneaking, sprinting, backing off, and in the air of a jump.
+    #[test]
+    fn a_move_shorter_than_the_replays_is_not_counted() {
+        let keys = [1, 1 | 32, 1 | 64, 2, 4, 1 | 16 | 64];
+        for (keys, share) in keys
+            .into_iter()
+            .flat_map(|k| [0.0, 0.2, 0.5].map(|share| (k, share)))
+        {
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 16.5),
+                script: vec![(keys, 0.0); 40],
+                short: Some((10..40, share)),
+                ..Run::walk()
+            };
+            let Some(counted) = counted_ticks(run, |_, _, honest| honest, None) else {
+                return;
+            };
+            assert_eq!(counted, [0usize; 0], "keys {keys}, share {share}");
+        }
+    }
+
+    /// A client that takes none, half or nine tenths of a knockback across, and all of its
+    /// lift, moves less than the replay all the way: that still counts.
+    #[test]
+    fn a_knockback_taken_short_still_counts() {
+        for takes in [0.0, 0.5, 0.9] {
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 16.5),
+                script: vec![(0, 0.0); 50],
+                takes,
+                ..Run::walk()
+            };
+            let push = Push {
+                tick: 10,
+                velocity: [0.0, 0.4, 0.6],
+                heard: true,
+                taken: true,
+                excused: false,
+            };
+            let Some(counted) = counted_ticks(run, |_, _, honest| honest, Some(push)) else {
+                return;
+            };
+            assert!(counted.contains(&10), "takes {takes}: {counted:?}");
+        }
+    }
+
+    /// Stopping dead in a knockback's flight counts; a second after landing, standing still is
+    /// forgiven again.
+    #[test]
+    fn a_move_cut_short_right_after_a_hit_counts() {
+        for (stop, counts) in [(13, true), (45, false)] {
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 11.5),
+                script: vec![(1, 0.0); 60],
+                short: Some((stop..60, 0.0)),
+                ..Run::walk()
+            };
+            let push = Push {
+                tick: 10,
+                velocity: [0.0, 0.4, -0.6],
+                heard: true,
+                taken: true,
+                excused: false,
+            };
+            let Some(counted) = counted_ticks(run, |_, _, honest| honest, Some(push)) else {
+                return;
+            };
+            assert_eq!(
+                counted.contains(&stop),
+                counts,
+                "stop at {stop}: {counted:?}"
+            );
+        }
+    }
+
+    /// A sneaking client stops at an edge, as the replay does; one that says it sneaks and walks
+    /// on past it counts.
+    #[test]
+    fn sneaking_stops_at_an_edge() {
+        let run = || Run {
+            start: Vec3::new(20.5, 5.0, 39.5),
+            script: vec![(1 | 32, 0.0); 40],
+            ..Run::walk()
+        };
+        let Some(counted) = counted_ticks(run(), |_, _, honest| honest, None) else {
+            return;
+        };
+        assert_eq!(counted, [0usize; 0]);
+        let walks_on = |i: usize, before: Vec3, honest: Vec3| match i {
+            0..25 => honest,
+            _ => Vec3::new(before.x, before.y, before.z + 0.065),
+        };
+        let counted = counted_ticks(run(), walks_on, None).unwrap();
+        assert!(counted.len() > 10, "{counted:?}");
+    }
+
+    /// A hundred ticks of standing with the key held save up nothing: neither a leap nor the
+    /// speed of a walk under way.
+    #[test]
+    fn short_ticks_save_nothing_up() {
+        for leap in [0.216, 0.6, 2.0] {
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 11.5),
+                script: vec![(1, 0.0); 115],
+                short: Some((5..105, 0.0)),
+                ..Run::walk()
+            };
+            let cheat = move |i: usize, before: Vec3, honest: Vec3| match i {
+                105 => Vec3::new(before.x, before.y, before.z + leap),
+                _ => honest,
+            };
+            let Some(counted) = counted_ticks(run, cheat, None) else {
+                return;
+            };
+            assert_eq!(counted.first(), Some(&105), "leap {leap}: {counted:?}");
+        }
+    }
+
+    /// Short ticks among too long ones: only the long ones count.
+    #[test]
+    fn a_long_tick_among_short_ones_counts() {
+        let run = Run {
+            start: Vec3::new(25.5, 5.0, 11.5),
+            script: vec![(1, 0.0); 50],
+            short: Some((5..50, 0.3)),
+            ..Run::walk()
+        };
+        let cheat = |i: usize, _: Vec3, honest: Vec3| match i {
+            20 | 35 => Vec3::new(honest.x, honest.y, honest.z + 0.3),
+            _ => honest,
+        };
+        let Some(counted) = counted_ticks(run, cheat, None) else {
+            return;
+        };
+        assert!(
+            counted.contains(&20) && counted.contains(&35),
+            "{counted:?}"
+        );
+        assert!(
+            counted.iter().all(|i| [20, 21, 35, 36].contains(i)),
+            "{counted:?}"
+        );
+    }
+
     fn forward() -> Vec<(u8, f32)> {
         vec![(1, 0.0); 70]
     }
@@ -2534,6 +2782,28 @@ mod tests {
         };
         let steps = steps_in(run, |_, _, honest| honest, None).unwrap();
         assert!(steps.iter().all(|s| s.over.ticks == 0));
+    }
+
+    /// A meal started through a block (a carrot that can't be planted here, a brush) after the
+    /// client once let go of an item: it is slowed all the same. The release stood for good, so
+    /// the replay walked such a meal at full speed: most of the live log's flags of a client that
+    /// moved less than the replay.
+    #[test]
+    fn a_use_started_on_a_block_after_a_release_is_slowed() {
+        let run = Run {
+            script: forward(),
+            released: Some(5),
+            item_use: Some((20..60, 20..60)),
+            use_on: true,
+            ..Run::walk()
+        };
+        let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
+            return;
+        };
+        let counted: Vec<usize> = (0..steps.len())
+            .filter(|&i| steps[i].over.ticks > 0)
+            .collect();
+        assert_eq!(counted, [0usize; 0]);
     }
 
     /// A second of lag while sprint-jumping, and a meal started at its end: the server hears the
