@@ -8802,7 +8802,14 @@ mod tests {
         ui.focus = None;
         ui.nav_focus = Some(rect);
         let mut navigated = HudBatch::scratch([854, 480]);
-        ui.draw_test_frame(&s, NONE, &mut navigated, &atlas, (-1.0, -1.0), &mut |_, _| {});
+        ui.draw_test_frame(
+            &s,
+            NONE,
+            &mut navigated,
+            &atlas,
+            (-1.0, -1.0),
+            &mut |_, _| {},
+        );
         assert!(
             navigated.vertices.len() > unfocused,
             "a header under the shared nav focus draws its fill"
