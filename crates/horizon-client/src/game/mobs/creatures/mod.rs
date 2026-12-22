@@ -1668,7 +1668,7 @@ impl Game<'_> {
         let mut guest_events = Vec::new();
         let mut player_credit = std::mem::take(&mut self.last_hurt_by_player);
         // The block writes since the last tick: mobs re-path around them.
-        let mut path_writes = std::mem::take(self.world.path_writes.get_or_insert_with(Vec::new));
+        let mut path_writes = std::mem::take(self.world.path_writes.get_or_insert_default());
         // The mobs whose bodies go this tick: (id, feet, width, height, split).
         // 🤖 Agent: the last field is the grown slime, magma cube or sulfur
         // cube the body leaves behind (`AbstractCubeMob.remove`), captured as
@@ -1736,7 +1736,7 @@ impl Game<'_> {
             }
             self.world
                 .path_writes
-                .get_or_insert_with(Vec::new)
+                .get_or_insert_default()
                 .extend(path_writes);
         }
         self.died = died;
@@ -6323,7 +6323,6 @@ impl Game<'_> {
         event: horizon_client::arrows::ArrowEvent,
     ) {
         use horizon_client::arrows::{ArrowEvent, ArrowParticle, ArrowSound, BlockReaction};
-        use horizon_client::particles::{ParticleOptions, ParticleType};
         let kind = |k| match k {
             ArrowParticle::Bubble => ParticleType::Bubble,
             ArrowParticle::Crit => ParticleType::Crit,
@@ -9397,7 +9396,6 @@ impl Game<'_> {
     /// never draws them, so the mob's own random stays untouched.
     pub(super) fn guardian_bubbles(&mut self) {
         use horizon_client::mobs::guardian;
-        use horizon_client::particles::{ParticleOptions, ParticleType};
         let mut swimming = Vec::new();
         let mut beams = Vec::new();
         for m in &self.mobs {

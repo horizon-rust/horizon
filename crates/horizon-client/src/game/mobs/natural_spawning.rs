@@ -41,6 +41,9 @@ use {
 #[path = "natural_spawning/parallel.rs"]
 mod parallel;
 
+#[path = "natural_spawning/loader.rs"]
+mod loader;
+
 use horizon_client::spawn_chunk_order::{SpawnChunkTracker, shuffle_spawning_chunks};
 
 /// A level's natural spawning policy, as mods set it through its `LevelRef`
@@ -380,12 +383,7 @@ impl SpawnScratch {
     ) -> i32 {
         self.track(players);
         self.prepare(players);
-        let (dense, origin, w, h) = (
-            self.union_dense,
-            self.grid_origin,
-            self.grid_w,
-            self.grid_h,
-        );
+        let (dense, origin, w, h) = (self.union_dense, self.grid_origin, self.grid_w, self.grid_h);
         let Self {
             candidates,
             tracker,
@@ -445,16 +443,11 @@ impl SpawnScratch {
                 if dx < 0 || dx >= w || dz < 0 || dz >= h {
                     false
                 } else {
-                    match grid.get((dx * h + dz) as usize) {
-                        Some(&slot) if slot != u32::MAX => close[slot as usize],
-                        _ => false,
-                    }
+                    grid.get((dx * h + dz) as usize)
+                        .is_some_and(|&slot| slot != u32::MAX && close[slot as usize])
                 }
             } else {
-                match slot_index.get(&c) {
-                    Some(&slot) => close[slot as usize],
-                    None => false,
-                }
+                slot_index.get(&c).is_some_and(|&slot| close[slot as usize])
             };
             if (near || forced(c)) && keep(c) {
                 candidates.push(c);
@@ -1387,6 +1380,9 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
     fn structure_spawns(&self) -> &StructureSpawns {
         self.host.structure_spawns
     }
+    fn loader_distance_sqr(&self, pos: Vec3) -> Option<f64> {
+        self.w.loader_spawn_distance_sqr(pos)
+    }
     fn nearest_player_positions(&self) -> &[[f64; 3]] {
         &self.nearest
     }
@@ -1846,7 +1842,13 @@ impl<'a> Game<'a> {
         let levels = self.tickets.levels();
         scratch.collect(
             players,
-            |chunk| tickets.forces_natural_spawning(chunk),
+            |chunk| {
+                if self.is_dedicated_server() {
+                    tickets.forces_ordinary_spawning(chunk)
+                } else {
+                    tickets.forces_natural_spawning(chunk)
+                }
+            },
             |(cx, cz)| levels.loaded_ticking(cx, cz) && super::ticking_chunk(&self.world, cx, cz),
         )
     }
@@ -2001,6 +2003,7 @@ impl<'a> Game<'a> {
         }
         let mut laps = horizon_client::spans::laps();
         let players = self.spawning_players();
+        let loaders = self.spawn_loader_monsters(&players);
         let mut scratch = std::mem::take(&mut self.spawn_scratch);
         if players.is_empty() {
             // The last player left: the counter drops the chunks it held for
@@ -2067,7 +2070,10 @@ impl<'a> Game<'a> {
         let extras = {
             let level = self.natural_level();
             laps.lap("sn_level");
-            let counted = self.natural_counted();
+            let mut counted = self.natural_counted();
+            if !self.streaming.compact_forced.is_empty() {
+                counted.retain(|e| loaders.player_counted(e));
+            }
             scratch.spawn_players.clear();
             scratch
                 .spawn_players
