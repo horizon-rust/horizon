@@ -70,22 +70,32 @@ pub(super) enum Event {
 
 pub(super) struct UpdateOffer {
     installed_version: String,
-    number: String,
+    offer: installed::Offer,
 }
 
 fn current_offers(
     found: HashMap<(SourceId, String), UpdateOffer>,
     installed: &installed::Installed,
-) -> HashMap<(SourceId, String), String> {
+) -> HashMap<(SourceId, String), installed::Offer> {
     found
         .into_iter()
         .filter_map(|((source, id), offer)| {
             installed
                 .find(source, &id)
                 .filter(|entry| entry.version == offer.installed_version)
-                .map(|_| ((source, id), offer.number))
+                .map(|_| ((source, id), offer.offer))
         })
         .collect()
+}
+
+/// Whether Update all updates `entry`.
+fn goes_forward(
+    updates: &HashMap<(SourceId, String), installed::Offer>,
+    entry: &installed::Entry,
+) -> bool {
+    updates
+        .get(&(entry.source, entry.project.clone()))
+        .is_some_and(|offer| !offer.back)
 }
 
 fn confirm_pack(tx: &Sender<Event>, title: String, reason: &str, action: &'static str) -> bool {
@@ -217,7 +227,7 @@ pub(super) struct Mods {
     /// The last auto-update or takedown report: while it is the message, it stays on the page
     /// to be read rather than passing as a toast.
     report: Option<String>,
-    pub(super) updates: HashMap<(SourceId, String), String>,
+    pub(super) updates: HashMap<(SourceId, String), installed::Offer>,
     update_check: u64,
     /// Generation of the latest background installed-list reload: results
     /// of older reloads are dropped.
@@ -783,22 +793,6 @@ impl Mods {
             }
             _ => Support::Partial(tr("Checking its jar…").into()),
         }
-    }
-
-    /// Whether the version offered for installed `e` is an older one.
-    fn goes_back(&self, e: &installed::Entry) -> bool {
-        let offered = self.updates.get(&(e.source, e.project.clone()));
-        self.java.is_none() && offered.is_some_and(|number| horizon::goes_back(e, number))
-    }
-
-    /// What the button for the version `number` offered for `e` says: `update`, unless that one is
-    /// older than the installed one.
-    pub(super) fn offer_label(&self, e: &installed::Entry, number: &str, update: &str) -> String {
-        let label = match self.goes_back(e) {
-            true => "Install {version} for this Horizon version",
-            false => update,
-        };
-        trf(label, &[("version", number)])
     }
 
     pub(super) fn needs_pack_review(&self, p: &Project) -> bool {
@@ -1532,11 +1526,12 @@ impl Launcher {
                     None => installed::update_for(&*source, &home, &e),
                 };
                 if let Ok(Some(v)) = newer {
+                    let offer = installed::Offer::new(&e, &v);
                     found.insert(
                         (e.source, e.project),
                         UpdateOffer {
                             installed_version: e.version,
-                            number: v.number,
+                            offer,
                         },
                     );
                 }
@@ -1546,8 +1541,8 @@ impl Launcher {
     }
 
     /// What Update all updates and what its button counts: each installed pack a newer version
-    /// was found for, but not a Horizon mod whose file is gone now (its row offers Remove), nor one
-    /// only an older version fits (its row offers that).
+    /// was found for, but not a Horizon mod whose file is gone now (its row offers Remove), nor
+    /// one that could only go back to an older version (its row offers that).
     pub(super) fn mods_updatable(&self) -> Vec<&installed::Entry> {
         if self.mods.updates.is_empty() {
             return Vec::new();
@@ -1557,12 +1552,7 @@ impl Launcher {
             .mods
             .installed
             .iter()
-            .filter(|e| {
-                self.mods
-                    .updates
-                    .contains_key(&(e.source, e.project.clone()))
-            })
-            .filter(|e| !self.mods.goes_back(e))
+            .filter(|e| goes_forward(&self.mods.updates, e))
             .filter(|e| self.mods.java.is_some() || !installed::file_missing(&home, e))
             .collect();
         todo.dedup_by(|a, b| a.source == b.source && a.project == b.project);
@@ -1794,10 +1784,10 @@ impl Launcher {
         let update = known.is_none();
         let key = (source, id.clone());
         let offered = self.mods.updates.get(&key).filter(|_| update);
-        let back = offered.and_then(|number| {
+        let back = offered.filter(|offer| offer.back).and_then(|offer| {
             let mut entries = self.mods.installed.iter();
             let entry = entries.find(|e| e.source == source && e.project == id)?;
-            horizon::goes_back(entry, number).then(|| (entry.clone(), number.clone()))
+            Some((entry.clone(), offer.number.clone()))
         });
         // Offered until it is installed: the player can still say no.
         if back.is_none() {
@@ -2664,10 +2654,10 @@ impl Launcher {
                 .justify_end()
                 .gap(px(8.))
                 .max_w(gpui::relative(0.6));
-            if let Some(number) = self.mods.updates.get(&key) {
+            if let Some(offer) = self.mods.updates.get(&key) {
                 let mut update = button(
                     SharedString::from(format!("mods-update-{}", e.project)),
-                    self.mods.offer_label(e, number, "Update to {version}"),
+                    offer.label(),
                     Kind::Secondary,
                     &t,
                 );
@@ -3372,6 +3362,52 @@ mod tests {
         });
     }
 
+    fn offer(number: &str, back: bool) -> installed::Offer {
+        installed::Offer {
+            number: number.into(),
+            back,
+        }
+    }
+
+    #[test]
+    fn update_all_leaves_out_a_step_back() {
+        let mod_at = |version: &str| -> installed::Entry {
+            serde_json::from_value(serde_json::json!({
+                "source": "horizon", "kind": "mod", "project": "app", "slug": "app",
+                "title": "App", "version": version, "number": version,
+                "file": "horizon-mods/app.hmod", "checksum": "", "page": ""
+            }))
+            .unwrap()
+        };
+        let offered = named_version("1.0.0");
+        for (installed, label, all) in [
+            ("2.0.0", "Install 1.0.0 for this Horizon version", false),
+            ("0.9.0", "Update to 1.0.0", true),
+        ] {
+            let entry = mod_at(installed);
+            let offer = installed::Offer::new(&entry, &offered);
+            assert_eq!(offer.label(), label);
+            let updates = HashMap::from([((SourceId::Horizon, "app".to_owned()), offer)]);
+            assert_eq!(goes_forward(&updates, &entry), all, "{installed}");
+        }
+    }
+
+    fn named_version(number: &str) -> browser::Version {
+        browser::Version {
+            id: number.into(),
+            number: number.into(),
+            published: String::new(),
+            game_versions: Vec::new(),
+            loaders: Vec::new(),
+            files: Vec::new(),
+            required: Vec::new(),
+            optional: Vec::new(),
+            dependencies: Vec::new(),
+            pinned: Vec::new(),
+            blocked: None,
+        }
+    }
+
     #[test]
     fn stale_discovery_keeps_only_offers_for_the_still_installed_versions() {
         let entries = ["updated", "unchanged"].map(|id| serde_json::json!({
@@ -3388,14 +3424,14 @@ mod tests {
                     (SourceId::Modrinth, id.into()),
                     UpdateOffer {
                         installed_version: "v1".into(),
-                        number: "2".into(),
+                        offer: offer("2", false),
                     },
                 )
             })
             .collect();
         assert_eq!(
             current_offers(found, &installed),
-            HashMap::from([((SourceId::Modrinth, "unchanged".into()), "2".into())])
+            HashMap::from([((SourceId::Modrinth, "unchanged".into()), offer("2", false))])
         );
     }
 
