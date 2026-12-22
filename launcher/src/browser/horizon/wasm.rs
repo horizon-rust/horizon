@@ -169,6 +169,18 @@ impl Game {
         Ok(calls)
     }
 
+    /// Whether its description is on this machine.
+    fn described(&self) -> bool {
+        matches!(self.calls(&self.build, false), Ok(Some(_)))
+    }
+
+    /// Whether the game loads mods by the calls they use, not by all they import. `None` while its
+    /// description isn't at hand.
+    fn loads_by_use(&self, fetch: bool) -> Result<Option<bool>, String> {
+        let calls = self.calls(&self.build, fetch)?;
+        Ok(calls.map(|calls| calls.loads.as_ref().is_some_and(|loads| loads.unused_calls)))
+    }
+
     fn mismatch(
         &self,
         sdk: &str,
@@ -186,13 +198,17 @@ impl Game {
         };
         // Without the binary we can only rule out changes to the common transport and
         // callbacks. A removed host call matters only if this binary imports it.
-        let imports = match package {
-            Some((p, path)) => {
-                manifest::inspect_wasm_imports(&p.wasm(path)?).map_err(|e| e.to_string())?
-            }
-            None => manifest::WasmImports::default(),
+        // Likewise a changed callback matters only if the mod uses it, to a game that says so.
+        let (imports, uses) = match package {
+            Some((p, path)) => (
+                manifest::inspect_wasm_imports(&p.wasm(path)?).map_err(|e| e.to_string())?,
+                Package::used_calls(path),
+            ),
+            None => Default::default(),
         };
-        Ok(imports.mismatch(&built, &game).map(|_| {
+        let uses = uses.or_else(|| package.is_none().then(Default::default));
+        let mismatch = imports.mismatch(sdk, &built, &game, uses.as_ref());
+        Ok(mismatch.map(|_| {
             trf(
                 "This mod is incompatible with Horizon {build}.",
                 &[("build", &self.build[..7])],
@@ -201,17 +217,39 @@ impl Game {
     }
 }
 
+/// The installed version the running operation picks for, while its description isn't on this
+/// machine: until [`describe`] fetched it, [`listed`] shows a mod that may fit as one that doesn't.
+pub fn undescribed() -> Option<String> {
+    let target = crate::game_shader_api::wasm_target()?;
+    let described = target.game()?.described();
+    target.tag.clone().filter(|_| !described)
+}
+
+/// Fetches the description of installed version `version`, one small file. Workers only. True when
+/// the next operation will read it: asking again after a false would only fail the same way.
+pub fn describe(version: &str) -> bool {
+    describe_with(|| Target::new(Some(version.to_owned())))
+}
+
+fn describe_with(target: impl Fn() -> Target) -> bool {
+    let fetched = (target().game()).is_some_and(|game| game.calls(&game.build, true).is_ok());
+    fetched && target().game().is_some_and(Game::described)
+}
+
 /// No network while listing versions. Missing evidence leaves the runtime checks in force.
 pub(super) fn listed(v: &index::Version) -> Option<String> {
     if let Some(why) = v.wasm_incompatible() {
         return Some(incompatible_wasm(&why));
     }
-    let sdk = v.wasm.as_ref()?.sdk.as_deref()?;
-    crate::game_shader_api::wasm_target()?
-        .game()?
-        .mismatch(sdk, None)
-        .ok()
-        .flatten()
+    let wasm = v.wasm.as_ref()?;
+    let target = crate::game_shader_api::wasm_target();
+    let game = target.as_ref().and_then(|target| target.game());
+    // As the install judges it: a game that says nothing of it takes no unused denied call.
+    let by_use = game.and_then(|game| game.loads_by_use(false).ok().flatten());
+    if let Some(why) = wasm.incompatible_with(by_use == Some(true)) {
+        return Some(incompatible_wasm(&why));
+    }
+    game?.mismatch(wasm.sdk.as_deref()?, None).ok().flatten()
 }
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
@@ -235,12 +273,19 @@ fn inspect_on(
     if let Some(why) = wasm.incompatible() {
         return Ok(Some(incompatible_wasm(&why)));
     }
-    if let (Some(sdk), Some(target)) = (wasm.sdk, target) {
-        if let Some(game) = target.game() {
-            return game.mismatch(&sdk, Some((package, path)));
-        }
+    let game = target.and_then(|target| target.game());
+    // A game that says nothing of it judges the mod by all it imports.
+    let by_use = match game {
+        Some(game) if !wasm.unused_denied_calls.is_empty() => game.loads_by_use(true)?,
+        _ => None,
+    };
+    if let Some(why) = wasm.incompatible_with(by_use == Some(true)) {
+        return Ok(Some(incompatible_wasm(&why)));
     }
-    Ok(None)
+    match (wasm.sdk, game) {
+        (Some(sdk), Some(game)) => game.mismatch(&sdk, Some((package, path))),
+        _ => Ok(None),
+    }
 }
 
 /// What the installed files of WebAssembly mods say about a game ([`refused`]).
@@ -305,9 +350,12 @@ pub(super) mod tests {
         tests::{sample, wasm_importing},
         update_from, Files,
     };
+    use horizon_platform::mod_package::mod_surface::boundary::Loads;
     use horizon_release_sign::dist::Tag;
 
+    /// Refuses a mod by all it imports.
     pub(in super::super) const OLD: &str = "1111111111111111111111111111111111111111";
+    /// Loads a mod by the calls it uses.
     pub(in super::super) const NEW: &str = "2222222222222222222222222222222222222222";
 
     fn game(cache: &Path, build: &str) -> Game {
@@ -333,6 +381,10 @@ pub(super) mod tests {
                 core: id.into(),
                 core_owned: vec![],
                 calls: vec![],
+                loads: (id == NEW).then(|| Loads {
+                    sdks: vec![],
+                    unused_calls: true,
+                }),
             }
             .to_json();
             let pin = file("calls.json", bytes.as_bytes());
@@ -769,6 +821,102 @@ built_with = "test"
         fs::write(dir.path().join(&pin.sha256), vec![0; pin.size as usize]).unwrap();
         assert!(g.calls(NEW, false).unwrap().is_none());
         assert!(g.calls(NEW, true).is_err());
+    }
+
+    /// The browser asks again only after a fetch that worked, or it would ask forever.
+    #[test]
+    fn a_game_counts_as_described_only_once_its_file_is_there() {
+        use std::io::{BufRead, BufReader, Write};
+        let dir = tempfile::tempdir().unwrap();
+        let cached = dir.path().join(&game(dir.path(), NEW).pins[NEW].sha256);
+        let body = fs::read(&cached).unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}/{{tag}}/{{file}}", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let lines = BufReader::new(stream.try_clone().unwrap()).lines();
+                lines
+                    .take_while(|line| line.as_ref().is_ok_and(|line| !line.is_empty()))
+                    .count();
+                let head = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length:";
+                write!(stream, "{head} {}\r\n\r\n", body.len()).unwrap();
+                stream.write_all(&body).unwrap();
+            }
+        });
+        let _ = fs::remove_file(&cached);
+        let described = |bases: Vec<String>, cache: &Path| {
+            describe_with(|| {
+                // `game` writes what a fetch would leave: only what was there before counts.
+                let before = fs::read(&cached).ok();
+                let mut game = game(dir.path(), NEW);
+                match before {
+                    Some(bytes) => fs::write(&cached, bytes).unwrap(),
+                    None => fs::remove_file(&cached).unwrap(),
+                }
+                game.bases = bases.clone();
+                game.cache = cache.to_owned();
+                let target = Target::default();
+                assert!(target.game.set(Some(game)).is_ok());
+                target
+            })
+        };
+        assert!(!described(vec![], dir.path()), "offline");
+        let file = dir.path().join("a file, no folder");
+        fs::write(&file, b"").unwrap();
+        assert!(!described(vec![base.clone()], &file), "nowhere to keep it");
+        assert!(described(vec![base], dir.path()));
+        assert!(cached.exists());
+    }
+
+    /// Every mod of an older SDK imports the clipboard calls; only a game that loads mods by what
+    /// they use takes one whose source never makes them.
+    #[test]
+    fn an_unused_denied_import_is_offered_only_to_a_game_that_loads_by_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = wasm_importing("ClientHost::clipboard_text#00000000000000ff");
+        let mut version = sample().project("coords_hud").unwrap().versions[0].clone();
+        for (build, fits) in [(OLD, false), (NEW, true)] {
+            let manifest = format!(
+                r#"
+id = "coords_hud"
+name = "HUD"
+version = "1.0.0"
+api = "0.2"
+capabilities = ["registries"]
+[wasm]
+sha512 = "{}"
+toolchain = "1.99.1"
+built_with = "test"
+"#,
+                manifest::sha512_of(&module)
+            );
+            let uses = serde_json::json!({"schema":1,"made_for":build,"entries":[]}).to_string();
+            let bytes = Package::write_files(
+                &manifest,
+                &[("mod.wasm", &module), ("uses.json", uses.as_bytes())],
+            )
+            .unwrap();
+            let path = dir.path().join("coords_hud.hmod");
+            fs::write(&path, bytes).unwrap();
+            let package = Package::read(&path).unwrap();
+            version.wasm = index::Wasm::inspect(&package, &path).unwrap();
+            on_build(dir.path(), build, || {
+                assert_eq!(inspect(&package, &path).unwrap().is_none(), fits, "{build}");
+                assert_eq!(listed(&version).is_none(), fits, "{build}");
+            });
+            // Neither offers it before the game's rule is known.
+            assert!(listed(&version).is_some(), "{build}");
+            assert!(inspect(&package, &path).unwrap().is_some(), "{build}");
+        }
+        // The game's description is published but not on this machine yet.
+        let uncached = game(dir.path(), NEW);
+        fs::remove_file(dir.path().join(&uncached.pins[NEW].sha256)).unwrap();
+        crate::game_shader_api::tests::with_game(&[], || {
+            let target = crate::game_shader_api::wasm_target().unwrap();
+            assert!(target.game.set(Some(uncached)).is_ok());
+            assert!(listed(&version).is_some());
+        });
     }
 
     #[test]
