@@ -103,6 +103,12 @@ const CHUNK_INITIAL_PER_TICK: f32 = 9.0;
 /// Maximum multiplicative step per `ChunkBatchReceived` ACK on network links so a single small
 /// batch cannot jump immediately from 9 to 64 chunks in one tick.
 const CHUNK_MAX_RATE_GROWTH: f32 = 2.0;
+/// `PlayerChunkSender.MAX_CHUNKS_PER_TICK`: the most a vanilla client is sent in a tick, whatever it asks for.
+const MAX_CHUNKS_PER_TICK: f32 = 64.0;
+/// The most a Horizon client is sent in a tick, while the far ring says the server has time to spare
+/// (`Far::spare`). The rate it asks for and its link set the pace; the rate is the client's word, so this
+/// keeps one that asks for anything well inside the bytes a connection may have waiting.
+const HORIZON_MAX_CHUNKS_PER_TICK: f32 = 512.0;
 
 fn chunk_excess_pings(g: &Guest) -> u64 {
     let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
@@ -593,6 +599,9 @@ pub struct Hub {
     pub ops: std::collections::HashMap<u128, u8>,
     /// `entity-broadcast-range-percentage` (dedicated servers).
     pub entity_range_percent: i32,
+    /// The chunk alias of the level in place, which the game sets each tick: entity tracking
+    /// measures range to the alias of an entity nearest each player (`Entities::alias`).
+    pub level_alias: horizon_core::chunk_alias::LevelAlias,
     /// `spawn-protection` (dedicated servers): the radius around the world
     /// spawn that only operators may change.
     pub spawn_protection: i32,
@@ -1358,6 +1367,7 @@ impl Hub {
             stepping: 0,
             ops: Default::default(),
             entity_range_percent: 100,
+            level_alias: Default::default(),
             spawn_protection: 0,
             chat_spam_threshold: 0,
             command_spam_threshold: 0,
@@ -4868,12 +4878,18 @@ impl Hub {
         world: &'w World,
         streaming: Option<&crate::streaming::Streaming>,
     ) -> Option<Batch<'w>> {
+        let most = if self.far.as_ref().is_some_and(|far| far.spare()) {
+            HORIZON_MAX_CHUNKS_PER_TICK
+        } else {
+            MAX_CHUNKS_PER_TICK
+        };
         let budget = self.guests.update(i, |g| {
             if self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
                 return None;
             }
             let pace_cap = chunk_pacing_cap(g)?;
-            g.batch_quota = (g.batch_quota + g.chunks_per_tick).min(g.chunks_per_tick.max(1.0));
+            let rate = g.chunks_per_tick.min(most);
+            g.batch_quota = (g.batch_quota + rate).min(rate.max(1.0));
             if g.batch_quota < 1.0 || (g.chunk_queue.is_empty() && g.far_queue.is_empty()) {
                 return None;
             }
@@ -4938,6 +4954,12 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
+            ring.serve(g.conn);
+            // The columns not sent yet that the next batches need are looked for, unless the view
+            // filled this one.
+            let window = ring.window(if near.len() < budget { budget } else { 0 });
+            let looks = super::far::LOOKS.max(2 * window);
+            let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
             // Offsets from the retry point keep both ranges disjoint across a wrap.
@@ -4950,11 +4972,15 @@ impl Hub {
             let revisit = if g.far_retry_deferred {
                 0
             } else {
-                forward.min(super::far::LOOKS / 2)
+                forward.min(looks / 2)
             };
             let mut next = 0;
-            for offset in (0..revisit).chain(forward..len).take(super::far::LOOKS) {
-                if left == 0 {
+            // Where the scan stood when the batch filled: the cursor goes no further for
+            // what is only read ahead.
+            let mut filled = (left == 0).then_some(0);
+            for offset in (0..revisit).chain(forward..len).take(looks) {
+                // A batch with quota left scans on whatever is waiting.
+                if left == 0 && pending >= window {
                     break;
                 }
                 if next < offset {
@@ -4966,6 +4992,7 @@ impl Hub {
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
+                ring.ahead = left == 0;
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
@@ -4973,9 +5000,10 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > super::far::LOOKS {
+                        if len > looks || window > 0 {
                             retry.get_or_insert(idx);
                         }
+                        pending += 1;
                         continue;
                     }
                     _ => match if let Some(rules) = &rules {
@@ -4986,20 +5014,30 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > super::far::LOOKS {
+                            if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
+                            pending += 1;
                             continue;
                         }
                     },
                 };
+                if left == 0 {
+                    // Read ahead: it waits for the next batch, which starts here.
+                    retry.get_or_insert(idx);
+                    pending += 1;
+                    continue;
+                }
                 left -= 1;
+                if left == 0 {
+                    filled = Some(next);
+                }
                 far.push((idx, column));
             }
             if next < forward {
                 retry.get_or_insert((start + next) % len);
             }
-            cursor = (start + next.max(forward)) % len.max(1);
+            cursor = (start + filled.unwrap_or(next).max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
@@ -5702,6 +5740,7 @@ impl Hub {
             (dimension, &mut views),
         );
         level.range_percent = Some(self.entity_range_percent);
+        level.alias = self.level_alias.clone();
         let mut lost_cameras = Vec::new();
         if !disguise_dirty.is_empty() {
             let uuids: Vec<u128> = disguise_dirty.iter().map(|d| d.0).collect();
@@ -5935,9 +5974,14 @@ impl Hub {
                 if now.1.to_bits() != g.sent_air.1.to_bits() {
                     values.push((17, serializer::FLOAT, Value::Float(now.1)));
                 }
+                // Entity.DATA_NO_GRAVITY_ID (5): the player's own client stops falling too.
+                if m.no_gravity != g.sent_no_gravity {
+                    values.push((5, serializer::BOOLEAN, Value::Bool(m.no_gravity)));
+                }
                 if !values.is_empty() {
                     g.sent_air = now;
                     g.sent_frozen = frozen;
+                    g.sent_no_gravity = m.no_gravity;
                     g.send(&C::SetEntityData(play::SetEntityData {
                         id: g.entity_id,
                         values,
@@ -6567,7 +6611,6 @@ impl Hub {
                 }
                 // PlayerChunkSender.onChunkBatchReceivedByClient.
                 S::ChunkBatchReceived(p) => {
-                    const MAX_CHUNKS_PER_TICK: f32 = 64.0;
                     self.guests.update(i, |g| {
                         g.unacknowledged = g.unacknowledged.saturating_sub(1);
                         // Worker decoding can put a batch's start and finish on different
@@ -6588,10 +6631,15 @@ impl Hub {
                             }
                             return;
                         }
+                        let most = if g.is_horizon() {
+                            HORIZON_MAX_CHUNKS_PER_TICK
+                        } else {
+                            MAX_CHUNKS_PER_TICK
+                        };
                         let requested = if p.chunks_per_tick.is_nan() {
                             0.01
                         } else {
-                            p.chunks_per_tick.clamp(0.01, MAX_CHUNKS_PER_TICK)
+                            p.chunks_per_tick.clamp(0.01, most)
                         };
                         let congested = chunk_is_throttled(g);
                         if congested {
@@ -6813,18 +6861,15 @@ impl Hub {
                     // Sprinting persists after the sprint key is released (or
                     // starts with a double tap); PlayerCommand changes it.
                 }
-                // OPEN_INVENTORY (the ridden mount's inventory) and
-                // START_FALL_FLYING (checked against the guest's chest slot
-                // and effects) are the game's.
-                // START_RIDING_JUMP and STOP_RIDING_JUMP: the vehicle's
-                // PlayerRideableJumping (handleStartJump / handleStopJump).
-                S::PlayerCommand(p) if matches!(p.action, 3 | 4) => {
-                    events.push(HostEvent::Packet(conn, Box::new(S::PlayerCommand(p))));
-                }
-                S::PlayerCommand(p) if matches!(p.action, 5 | 6) => {
-                    events.push(HostEvent::Packet(conn, Box::new(S::PlayerCommand(p))));
-                }
                 S::PlayerCommand(p) => match p.action {
+                    // OPEN_INVENTORY (the ridden mount's inventory) and
+                    // START_FALL_FLYING (checked against the guest's chest slot
+                    // and effects) are the game's.
+                    // START_RIDING_JUMP and STOP_RIDING_JUMP: the vehicle's
+                    // PlayerRideableJumping (handleStartJump / handleStopJump).
+                    3..=6 => {
+                        events.push(HostEvent::Packet(conn, Box::new(S::PlayerCommand(p))));
+                    }
                     1 | 2 => {
                         let sprinting = p.action == 1;
                         let changed = self.guests[i].sprinting != sprinting;
@@ -6924,7 +6969,12 @@ impl Hub {
                 S::UseItemOn(p) => {
                     self.block_used(i, p.pos, p.face);
                     let waiting = self.guests[i].awaiting_teleport.is_some();
-                    self.guests.update(i, |g| g.use_on_waits.push_back(waiting));
+                    self.guests.update(i, |g| {
+                        g.use_on_waits.push_back(waiting);
+                        if let Some(record) = g.record.as_mut() {
+                            record.block_used(p.sequence);
+                        }
+                    });
                     events.push(HostEvent::Packet(conn, Box::new(S::UseItemOn(p))));
                     *held = self.move_queued(i);
                 }
@@ -8588,6 +8638,7 @@ impl Hub {
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
             g.sent_frozen = 0;
+            g.sent_no_gravity = false;
             // Respawn KEEP_ALL_DATA copies the old player's tracked values,
             // including shared flags. Preserve the publication baseline so a
             // flag cleared after the level change is still sent to that client.

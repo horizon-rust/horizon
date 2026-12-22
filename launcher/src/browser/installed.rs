@@ -10,7 +10,7 @@ use std::fs;
 use std::path::{Component, Path, PathBuf};
 
 mod transaction;
-pub(super) use transaction::{checked, move_new, staging, write_atomic};
+pub(super) use transaction::{checked, move_new, staging, write_atomic, FileChange};
 
 pub(crate) const MANIFEST: &str = "mod-browser.json";
 /// The folders the browser installs into: an entry's `file` is always inside one of them.
@@ -649,8 +649,16 @@ pub fn forget_missing(home: &Path, entry: &Entry) -> Result<bool, String> {
     Ok(true)
 }
 
-/// The newer version `entry` can be updated to, if any.
-pub fn update_for(source: &dyn Source, entry: &Entry) -> Result<Option<Version>, String> {
+/// The version `entry` of game folder `home` can be updated to, if any: a newer one, or an older
+/// one in place of a registry mod the game refuses ([`super::horizon::update_for`]).
+pub fn update_for(
+    source: &dyn Source,
+    home: &Path,
+    entry: &Entry,
+) -> Result<Option<Version>, String> {
+    if entry.source == SourceId::Horizon && entry.kind == Kind::Mod {
+        return super::horizon::update_for(home, entry);
+    }
     let project = source.project(&entry.project)?;
     let versions = source.versions(&project)?;
     Ok(pick(project.kind, &versions, true)
