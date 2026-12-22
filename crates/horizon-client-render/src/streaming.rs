@@ -6417,6 +6417,38 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "daily"]
+    fn passes_between_ticks_do_not_bring_the_unload_sweep_forward() {
+        use horizon_world::registry::BlockStateId;
+        struct Unused;
+        impl ChunkGenerator for Unused {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+                Box::new(())
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+        }
+        let mut streaming = Streaming::new(Arc::new(Unused), resources_context(), 1);
+        streaming.radius = -1;
+        let mut world = World::new(BlockStateId(0), 0);
+        let _ = streaming.update(&mut world);
+        world.chunks.insert((100, 0), Arc::new(Chunk::empty(100, 0)));
+        streaming.between_ticks = true;
+        for _ in 0..40 {
+            let _ = streaming.update(&mut world);
+        }
+        assert!(world.chunks.contains_key(&(100, 0)));
+        streaming.between_ticks = false;
+        for _ in 0..9 {
+            let _ = streaming.update(&mut world);
+        }
+        assert!(!world.chunks.contains_key(&(100, 0)));
+    }
+
+    #[test]
     fn checked_out_proto_is_the_read_only_state_given_to_the_save_job() {
         struct Access;
         impl ProtoAccess for Access {
