@@ -3883,7 +3883,7 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
             .map_err(|error| error.to_string())?;
             return attached_with_recheck(cmd, recheck);
         }
-        ModpackCmd::Remove { pack } => modpacks::remove(&work(&pack)?)?,
+        ModpackCmd::Remove { pack } => instances::remove_pack(&work(&pack)?)?,
     }
     Ok(0)
 }

@@ -1906,6 +1906,7 @@
   "{name} is not the file Horizon's releases list pins": "{name} is not the file Horizon's releases list pins",
   "{name} is off.": "{name} is off.",
   "{name} is on.": "{name} is on.",
+  "{name} is the name of the instance you removed. Restore it, or choose another name.": "{name} is the name of the instance you removed. Restore it, or choose another name.",
   "{name} is running: close the game before removing it.": "{name} is running: close the game before removing it.",
   "{name} is your only instance: create another instance before removing it.": "{name} is your only instance: create another instance before removing it.",
   "{name} moved to the trash.": "{name} moved to the trash.",

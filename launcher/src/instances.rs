@@ -530,9 +530,15 @@ pub fn list_with_removed() -> Vec<Instance> {
 /// The name of the default instance while it is removed from the list ([`restore_default`]).
 pub fn removed_default() -> Option<String> {
     let store = Store::load(&backend::data_dir()).ok()?;
+    removed_name(&store).map(Into::into)
+}
+
+/// [`removed_default`] in `store`. The name stays taken: a second instance by it would be the one
+/// a command names, or not, once the default is back.
+fn removed_name(store: &Store) -> Option<&str> {
     store.default_hidden.then(|| {
-        let name = store.instances.get(DEFAULT).and_then(|m| m.name.clone());
-        name.unwrap_or_else(|| "Horizon".into())
+        let meta = store.instances.get(DEFAULT);
+        meta.and_then(|m| m.name.as_deref()).unwrap_or("Horizon")
     })
 }
 
@@ -1193,6 +1199,26 @@ fn delete_selecting(
         false => Some(&all[position_in(&all, query)?]),
     }
     .ok_or_else(|| instance_unavailable(query.trim()))?;
+    let ((gone, store_saved), selection_saved) = moving_selection(&all, gone, || {
+        delete_in(
+            &backend::game_home(),
+            &backend::data_dir(),
+            &gone.id,
+            true,
+            trash,
+        )
+    })?;
+    Ok((gone, store_saved, selection_saved))
+}
+
+/// Runs `delete`, which removes `gone`, with the selection already on what is left: another
+/// instance, else the default one, which comes back when nothing else is left. The second result
+/// is whether that was saved.
+fn moving_selection<T>(
+    all: &[Instance],
+    gone: &Instance,
+    delete: impl FnOnce() -> Result<T, String>,
+) -> Result<(T, Result<(), String>), String> {
     let settings = backend::Settings::load();
     let was_selected = match &settings.instance {
         Some(id) => *id == gone.id,
@@ -1205,15 +1231,8 @@ fn delete_selecting(
     } else {
         Ok(())
     };
-    let deleted = delete_in(
-        &backend::game_home(),
-        &backend::data_dir(),
-        &gone.id,
-        true,
-        trash,
-    );
-    match deleted {
-        Ok((gone, store_saved)) => Ok((gone, store_saved, selection_saved)),
+    match delete() {
+        Ok(done) => Ok((done, selection_saved)),
         Err(e) => {
             if was_selected {
                 select_id(settings.instance)?;
@@ -1221,6 +1240,23 @@ fn delete_selecting(
             Err(e)
         }
     }
+}
+
+/// Removes the modpack in `work` for good ([`modpacks::remove`]); Play then starts another
+/// instance.
+pub fn remove_pack(work: &Path) -> Result<(), String> {
+    let all = list();
+    let Some(gone) = all.iter().find(|i| i.work == work) else {
+        return modpacks::remove(work);
+    };
+    let ((), selection_saved) = moving_selection(&all, gone, || modpacks::remove(work))?;
+    if let Err(e) = selection_saved {
+        eprintln!(
+            "Removed {}, but the selection could not be saved: {e}",
+            gone.name
+        );
+    }
+    Ok(())
 }
 
 fn select_id(id: Option<String>) -> Result<(), String> {
@@ -1688,6 +1724,14 @@ pub fn name_taken(name: &str) -> String {
     )
 }
 
+/// [`name_taken`] when the default instance has `name`, and is removed from the list.
+fn name_of_removed(name: &str) -> String {
+    crate::i18n::trf(
+        "{name} is the name of the instance you removed. Restore it, or choose another name.",
+        &[("name", name)],
+    )
+}
+
 /// `name_taken` for `instance copy-from`, whose flag for another name is `--as`.
 pub fn name_taken_with_flag(name: &str) -> String {
     format!("{} (`--as NAME`)", name_taken(name))
@@ -1724,6 +1768,9 @@ fn create_checked_in(
     let all = list_with_store(game_home, own.unwrap_or_default(), &mut store, false);
     if all.iter().any(|i| folded_name_eq(&i.name, name)) {
         return Err(name_taken(name));
+    }
+    if removed_name(&store).is_some_and(|removed| folded_name_eq(removed, name)) {
+        return Err(name_of_removed(name));
     }
     if let Some(from) = from.filter(|f| matches!(f.kind, Kind::Port | Kind::Pack)) {
         return Err(format!(
@@ -1950,6 +1997,7 @@ fn edit_checked_in(
     let mut all = list_with_store(game_home, own.clone(), &mut store, false);
     let pos = position_in(&all, query)?;
     let instance = all.swap_remove(pos);
+    let removed = removed_name(&store).map(String::from);
     let meta = store.instances.entry(instance.id.clone()).or_default();
     change(meta)?;
     meta.name = meta.name.take().map(|n| n.trim().to_string());
@@ -1973,6 +2021,9 @@ fn edit_checked_in(
                 .any(|i| i.id != instance.id && folded_name_eq(&i.name, name))
         {
             return Err(name_taken(name));
+        }
+        if renamed && removed.is_some_and(|removed| folded_name_eq(&removed, name)) {
+            return Err(name_of_removed(name));
         }
     }
     store.save(data)?;

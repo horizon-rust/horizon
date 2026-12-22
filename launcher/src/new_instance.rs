@@ -133,6 +133,7 @@ impl Launcher {
             .list
             .iter()
             .map(|i| i.name.as_str())
+            .chain(self.instances.removed.as_deref())
             .collect();
         Some(free_name(base, &taken))
     }

@@ -894,6 +894,7 @@
   "Takes it off the launcher's list. Its worlds, mods and settings stay on disk.": "将其从启动器列表中移除。它的世界、模组和设置会保留在磁盘上。",
   "You removed it. Its worlds are still here.": "你已将其移除。它的世界仍在这里。",
   "{name} is back": "{name} 已恢复",
+  "{name} is the name of the instance you removed. Restore it, or choose another name.": "{name} 是你已移除的实例的名称。请将其恢复，或选择其他名称。",
   "{name} is running: close the game before removing it.": "{name} 正在运行：请先关闭游戏再移除。",
   "{name} was removed from the launcher. Its worlds stay on disk; bring it back with {command}.": "已从启动器中移除 {name}。它的世界会保留在磁盘上；可使用 {command} 将其恢复。",
   "Remove…": "移除…",

@@ -1376,6 +1376,63 @@ fn play_starts_after_a_deletion_was_cut_off() {
     assert_eq!(next.version.as_deref(), Some(NOV_21));
 }
 
+#[test]
+fn the_removed_defaults_name_stays_taken() {
+    let root = scratch("removed-name");
+    let (home, data) = (root.join("home"), root.join("data"));
+    fs::create_dir_all(&home).unwrap();
+    create_in(&home, &data, "Other", None, None).unwrap();
+    edit_in(&home, &data, DEFAULT, |m| {
+        m.name = Some("Survival".into());
+        m.version = Some(NOV_21.into());
+    })
+    .unwrap();
+    let trash = |_: &Path| -> Result<(), String> { panic!("nothing is trashed") };
+    delete_in(&home, &data, DEFAULT, true, &trash)
+        .unwrap()
+        .1
+        .unwrap();
+    assert!(create_in(&home, &data, "survival", None, None).is_err());
+    assert!(edit_in(&home, &data, "Other", |m| m.name = Some("Survival".into())).is_err());
+    create_in(&home, &data, "Survival 2", None, None).unwrap();
+
+    restore_default_in(&home, &data).unwrap();
+    let named = edit_in(&home, &data, "Survival", |m| m.version = None).unwrap();
+    assert_eq!(named.id, DEFAULT);
+    fs::remove_dir_all(&root).unwrap();
+}
+
+#[test]
+fn play_starts_the_default_once_the_last_modpack_is_removed() {
+    if std::env::var_os("HORIZON_TEST_LAST_PACK").is_none() {
+        let root = tempfile::tempdir().unwrap();
+        run_in_home(
+            root.path(),
+            "instances::tests::play_starts_the_default_once_the_last_modpack_is_removed",
+            "HORIZON_TEST_LAST_PACK",
+            "1",
+        );
+        return;
+    }
+    let work = modpacks::ports_dir().join("family");
+    let pack = horizon_port_pack::import::Pack {
+        name: "Family".into(),
+        ..Default::default()
+    };
+    put(
+        &work.join("pack.json"),
+        &serde_json::to_string(&pack).unwrap(),
+    );
+    edit(DEFAULT, |m| m.version = Some(NOV_21.into())).unwrap();
+    delete(DEFAULT).unwrap();
+    assert_eq!(for_launch(None).unwrap().id, "port:family");
+
+    remove_pack(&work).unwrap();
+    let next = for_launch(None).unwrap();
+    assert_eq!(next.id, DEFAULT);
+    assert_eq!(next.version.as_deref(), Some(NOV_21));
+}
+
 /// The folder goes to the Trash before the store save runs: when that save
 /// fails, the deletion still stands and the failure rides along separately
 /// for the caller to report (the GUI reloads instead of keeping a stale row).
