@@ -4898,7 +4898,6 @@ impl Hub {
             .filter(|(_, c)| terrain_ready(c))
             .take(near_take)
             .collect();
-        let alone = self.guests.len() == 1 && g.chunk_queue.is_empty();
         let mut far = Vec::new();
         let mut cursor = g.far_cursor;
         let mut retry = None;
@@ -4906,9 +4905,11 @@ impl Hub {
             // What the view left of the vanilla quota. A first-view burst can take more than that.
             let mut left = budget.saturating_sub(near.len());
             let len = g.far_queue.len();
-            // A player alone, on a server with time to spare: read ahead of their quota.
-            let lead = ring.read_ahead(alone, budget);
-            let looks = lead.map_or(super::far::LOOKS, |_| super::far::ALONE_LOOKS);
+            ring.serve(g.conn);
+            // The columns not sent yet that the next batches need are looked for, unless the view
+            // filled this one.
+            let window = ring.window(if near.len() < budget { budget } else { 0 });
+            let looks = super::far::LOOKS.max(2 * window);
             let mut pending = 0;
             // Walk from the first waiting column, including reads that could not join
             // the full queue. Reserve half the scan for advancing past stalled reads.
@@ -4925,9 +4926,12 @@ impl Hub {
                 forward.min(looks / 2)
             };
             let mut next = 0;
+            // Where the scan stood when the batch filled: the cursor goes no further for
+            // what is only read ahead.
+            let mut filled = (left == 0).then_some(0);
             for offset in (0..revisit).chain(forward..len).take(looks) {
                 // A batch with quota left scans on whatever is waiting.
-                if left == 0 && lead.is_none_or(|lead| pending >= lead) {
+                if left == 0 && pending >= window {
                     break;
                 }
                 if next < offset {
@@ -4939,6 +4943,7 @@ impl Hub {
                 if !tracked(cx, cz, ring.limit(), x, z) {
                     continue;
                 }
+                ring.ahead = left == 0;
                 let column = match world.chunks.get(&(x, z)) {
                     // Far columns carry all their own saved light layers. They need no
                     // neighbour views, including at the edge of the level's loading buffer.
@@ -4946,7 +4951,7 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > looks || lead.is_some() {
+                        if len > looks || window > 0 {
                             retry.get_or_insert(idx);
                         }
                         pending += 1;
@@ -4960,7 +4965,7 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > looks || lead.is_some() {
+                            if len > looks || window > 0 {
                                 retry.get_or_insert(idx);
                             }
                             pending += 1;
@@ -4975,12 +4980,15 @@ impl Hub {
                     continue;
                 }
                 left -= 1;
+                if left == 0 {
+                    filled = Some(next);
+                }
                 far.push((idx, column));
             }
             if next < forward {
                 retry.get_or_insert((start + next) % len);
             }
-            cursor = (start + next.max(forward)) % len.max(1);
+            cursor = (start + filled.unwrap_or(next).max(forward)) % len.max(1);
             // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }

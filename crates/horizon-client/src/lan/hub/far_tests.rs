@@ -286,7 +286,6 @@ fn columns_read_ahead_are_sent_closest_first() {
     }
     hub.guests
         .update(0, |g| g.far_queue = (12..18).map(|x| (x, 0)).collect());
-    hub.far.as_mut().unwrap().idle();
     for first in [12, 14, 16] {
         hub.guests.update(0, |g| g.unacknowledged = 0);
         send_chunks(&mut hub, &mut world);
@@ -299,7 +298,7 @@ fn columns_read_ahead_are_sent_closest_first() {
 
 /// Reads still out don't keep a batch with quota from the columns behind them.
 #[test]
-fn waiting_reads_don_t_hold_back_ready_columns_while_reading_ahead() {
+fn waiting_reads_don_t_hold_back_ready_columns() {
     let (mut hub, rx) = far_hub(|_, _| None);
     let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
     for x in 14..16 {
@@ -309,7 +308,6 @@ fn waiting_reads_don_t_hold_back_ready_columns_while_reading_ahead() {
         g.chunks_per_tick = 1.0;
         g.far_queue = (12..16).map(|x| (x, 0)).collect();
     });
-    hub.far.as_mut().unwrap().idle();
     send_chunks(&mut hub, &mut world);
     assert_eq!(received(&rx).iter().map(|p| p.x).collect::<Vec<_>>(), [14]);
 }
@@ -327,8 +325,9 @@ fn wrapped_far_batch_resumes_at_the_next_unsent_column() {
     }
     for (ready, expected) in [
         (&[][..], vec![13, 16]),
-        (&[12, 14, 15, 17], vec![14, 15]),
-        (&[], vec![12, 17]),
+        // The first column it had to wait for, then on from there.
+        (&[12, 14, 15, 17], vec![15, 17]),
+        (&[], vec![12, 14]),
     ] {
         for &x in ready {
             lit(&mut world, (x, 0));
