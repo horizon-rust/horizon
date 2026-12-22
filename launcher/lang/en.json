@@ -1547,6 +1547,7 @@
   "Update this instance to {made_for} to use it: instance settings, Installation, Game version.": "Update this instance to {made_for} to use it: instance settings, Installation, Game version.",
   "Update this launcher with your package manager.": "Update this launcher with your package manager.",
   "Update to {version}": "Update to {version}",
+  "Go back to {version}": "Go back to {version}",
   "Update {pack} to {version} in {instance}?": "Update {pack} to {version} in {instance}?",
   "Update {version}": "Update {version}",
   "Updated": "Updated",

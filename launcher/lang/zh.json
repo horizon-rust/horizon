@@ -1135,6 +1135,7 @@
   "Update registry mods automatically": "自动更新注册表模组",
   "Update this launcher with your package manager.": "请使用软件包管理器更新此启动器。",
   "Update to {version}": "更新至 {version}",
+  "Go back to {version}": "退回到 {version}",
   "Update {version}": "更新到 {version}",
   "Updated": "最近更新",
   "Updated automatically: {list}.": "已自动更新：{list}。",

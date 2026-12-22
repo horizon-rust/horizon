@@ -3479,6 +3479,13 @@ fn update_never_offers_an_older_version_in_place_of_one_that_still_runs() {
         .insert(0, version("app", "3.0.0", vec![]));
     assert_eq!(offer(&newer).as_deref(), Some("3.0.0"));
 
+    // Nor for a native mod.
+    let mut native = index.clone();
+    native.projects[0].kind = index::Kind::NativeMod;
+    let listed = installable(&native, &native.projects[0]);
+    assert_eq!(listed.unwrap().version, "1.0.0");
+    assert_eq!(offer(&native), None);
+
     // The installed build itself was taken down: the one that works stands in for it.
     let revoked = taken_down(&index, "app", 0);
     index.revoked.push(revoked);
