@@ -96,7 +96,7 @@ pub const PACK_KINDS: [&str; 5] = [
 ];
 
 #[cfg(test)]
-use horizon_core::level_id::valid_level_id;
+use horizon_core::{identifier::parse_or_keep, level_id::valid_level_id};
 
 /// A level a mod registered at startup: a level stem and a dimension type
 /// that sit below every data pack, which can replace either.
@@ -241,17 +241,21 @@ impl LevelHeight {
     /// packs' `types` over the vanilla ones.
     pub fn of_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
         match ty {
-            // An id without a namespace is vanilla's.
-            Value::String(id) if !id.contains(':') => {
-                Self::of_type(&format!("minecraft:{id}").into(), types)
+            Value::String(id) => {
+                let id = parse_or_keep(id);
+                match types.get(&id) {
+                    Some(json) => Self::of_json(&Self::type_json(&id, json)?),
+                    None => Self::vanilla(&id),
+                }
             }
-            Value::String(id) => match types.get(id) {
-                Some(json) => Self::of_json(&Self::type_json(id, json)?),
-                None => Self::vanilla(id),
-            },
             inline @ Value::Object(_) => Self::of_json(inline),
             _ => None,
         }
+    }
+    /// The range a level of type `ty` has: `of_type`'s, or vanilla's for a vanilla type that a
+    /// pack breaks.
+    pub fn of_level_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
+        Self::of_type(ty, types).or_else(|| Self::vanilla(&parse_or_keep(ty.as_str()?)))
     }
 }
 
@@ -498,16 +502,23 @@ impl WorldgenOverrides {
     /// `minecraft:the_nether`, `minecraft:the_end`) with these packs: the
     /// dimension type its level stem names (a pack's stem, else the
     /// preset's, whose type has the level's name), a pack's file for that
-    /// type over the vanilla one. `None` when the packs give it a range the
-    /// codec refuses.
+    /// type over the vanilla one unless the codec refuses its range. `None`
+    /// when the type is gone or gives no range.
     pub fn level_height(&self, level: &str) -> Option<LevelHeight> {
         let none = BTreeMap::new();
         let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
-        let ty = match self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) {
-            Some(stem) => serde_json::from_str::<Value>(stem).ok()?["type"].clone(),
-            None => Value::String(level.to_owned()),
+        LevelHeight::of_level_type(&self.level_type(level).ok()?, types)
+    }
+    /// The `type` of `level`'s stem, an id with its namespace; a level without a stem has the type
+    /// of its own name.
+    fn level_type(&self, level: &str) -> serde_json::Result<Value> {
+        let Some(stem) = self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) else {
+            return Ok(level.into());
         };
-        LevelHeight::of_type(&ty, types)
+        Ok(match &serde_json::from_str::<Value>(stem)?["type"] {
+            Value::String(id) => parse_or_keep(id).into(),
+            ty => ty.clone(),
+        })
     }
     /// The `type` of `level`'s stem, refused when it is gone or gives no build range, as the
     /// generator refuses it before it builds a level (`checked_height`).
@@ -517,10 +528,7 @@ impl WorldgenOverrides {
     ) -> Result<Value, super::generator::GeneratorError> {
         let none = BTreeMap::new();
         let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
-        let Some(stem) = self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) else {
-            return Ok(level.into());
-        };
-        let ty = serde_json::from_str::<Value>(stem)?["type"].clone();
+        let ty = self.level_type(level)?;
         super::generator::checked_height(types, &ty)?;
         Ok(ty)
     }
@@ -529,11 +537,7 @@ impl WorldgenOverrides {
     pub fn level_type_json(&self, level: &str) -> Option<(String, Value)> {
         let none = BTreeMap::new();
         let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
-        let ty = match self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) {
-            Some(stem) => serde_json::from_str::<Value>(stem).ok()?["type"].clone(),
-            None => Value::String(level.to_owned()),
-        };
-        match &ty {
+        match &self.level_type(level).ok()? {
             Value::String(id) => Some((id.clone(), LevelHeight::type_json(id, types.get(id)?)?)),
             inline @ Value::Object(_) => Some((level.to_owned(), inline.clone())),
             _ => None,
@@ -549,9 +553,9 @@ impl WorldgenOverrides {
     ) -> Option<Result<crate::dimension_type::DimensionFacts, String>> {
         use crate::dimension_type::DimensionFacts;
         let Some((id, json)) = self.level_type_json(level) else {
-            let stem = self.entries.get(DIMENSIONS)?.get(level)?;
-            let stem: Value = serde_json::from_str(stem).ok()?;
-            return Some(Ok(DimensionFacts::vanilla(stem["type"].as_str()?)?.clone()));
+            self.entries.get(DIMENSIONS)?.get(level)?;
+            let ty = self.level_type(level).ok()?;
+            return Some(Ok(DimensionFacts::vanilla(ty.as_str()?)?.clone()));
         };
         // A pack's type for a vanilla id changes that type; any other starts from the Overworld's.
         let base = DimensionFacts::base_for_type(&id);
@@ -1065,7 +1069,18 @@ mod tests {
             r#"{"min_y":0,"height":256,"logical_height":300}"#,
         ] {
             o.set(DIMENSION_TYPES, "minecraft:overworld", bad.into());
-            assert_eq!(o.level_height("minecraft:overworld"), None, "{bad}");
+            assert_eq!(o.level_height("minecraft:overworld"), overworld, "{bad}");
+        }
+        // A level of another vanilla type keeps that type's range, not its own.
+        o.set(DIMENSION_TYPES, "minecraft:the_nether", "{}".into());
+        for ty in ["minecraft:the_nether", "the_nether", ":the_nether"] {
+            let stem = serde_json::json!({"type": ty}).to_string();
+            o.set(DIMENSIONS, "minecraft:the_end", stem);
+            assert_eq!(o.level_height("minecraft:the_end"), Some(nether), "{ty}");
+            assert_eq!(
+                o.checked_level_type("minecraft:the_end").unwrap(),
+                "minecraft:the_nether"
+            );
         }
         // The codec requires has_ceiling: a type without it keeps the pack's
         // fields and the open-sky default.

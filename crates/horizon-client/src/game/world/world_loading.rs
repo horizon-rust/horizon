@@ -1127,9 +1127,16 @@ fn set_level_types(
     for level in &levels {
         match overrides.level_facts(level) {
             Some(Ok(found)) => facts.extend(LevelKey::parse(level).ok().map(|key| (key, found))),
-            Some(Err(why)) => log::warn!(
-                "Horizon: data pack worldgen: the dimension type of {level} sets a field the game                  refuses ({why}); the level keeps the type it would have without it"
-            ),
+            Some(Err(why)) => {
+                // A vanilla type without the pack's file is vanilla's.
+                let vanilla = overrides.checked_level_type(level).ok().and_then(|ty| {
+                    horizon_world::dimension_type::DimensionFacts::vanilla(ty.as_str()?).cloned()
+                });
+                facts.extend(LevelKey::parse(level).ok().zip(vanilla));
+                log::warn!(
+                    "Horizon: data pack worldgen: the dimension type of {level} sets a field the game                  refuses ({why}); the level keeps the type it would have without it"
+                );
+            }
             None => {}
         }
     }

@@ -613,6 +613,20 @@ fn terrain_in_another_mods_namespace_is_its_owners() {
 }
 
 #[test]
+fn a_parameter_list_names_one_of_vanillas_presets() {
+    let read = |preset: &str| {
+        let text = format!(r#"{{"preset":"{preset}"}}"#);
+        readable_terrain(MULTI_NOISE_PARAMETER_LISTS, text.into_bytes())
+    };
+    for preset in ["overworld", ":overworld", "minecraft:nether"] {
+        assert!(read(preset).is_ok(), "{preset}");
+    }
+    for preset in ["", "minecraft:end", "litho:overworld"] {
+        assert!(read(preset).is_err(), "{preset}");
+    }
+}
+
+#[test]
 fn terrain_that_is_not_utf_8_is_refused_with_a_reason() {
     assert!(readable_terrain(DIMENSION_TYPES, vec![b'"', 0xff, b'"']).is_err());
     assert_eq!(

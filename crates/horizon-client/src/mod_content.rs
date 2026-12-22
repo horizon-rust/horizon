@@ -3039,8 +3039,9 @@ fn readable_terrain(bundle: &str, bytes: Vec<u8>) -> std::result::Result<String,
     let text = String::from_utf8(bytes).map_err(|e| e.to_string())?;
     let value: serde_json::Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
     let preset = value["preset"].as_str().unwrap_or_default();
-    let preset = preset.strip_prefix("minecraft:").unwrap_or(preset);
-    if bundle == MULTI_NOISE_PARAMETER_LISTS && !matches!(preset, "overworld" | "nether") {
+    let preset = horizon_core::identifier::parse_or_keep(preset);
+    let known = ["minecraft:overworld", "minecraft:nether"].contains(&preset.as_str());
+    if bundle == MULTI_NOISE_PARAMETER_LISTS && !known {
         return Err(format!("unknown preset {preset:?}"));
     }
     Ok(text)

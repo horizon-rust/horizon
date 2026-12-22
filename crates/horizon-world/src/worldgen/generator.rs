@@ -121,23 +121,18 @@ pub(super) fn checked_height(
     types: &BTreeMap<String, String>,
     ty: &Value,
 ) -> Result<overrides::LevelHeight, GeneratorError> {
-    if let Some(height) = overrides::LevelHeight::of_type(ty, types) {
-        return Ok(height);
-    }
-    let id = match ty {
-        // An id without a namespace is vanilla's.
-        Value::String(id) if !id.contains(':') => format!("minecraft:{id}"),
-        Value::String(id) => id.clone(),
-        Value::Object(_) => return Err(GeneratorError::BuildRange("(inline)".to_owned())),
-        _ => return Err(GeneratorError::BuildRange(ty.to_string())),
-    };
-    if let Some(height) = overrides::LevelHeight::vanilla(&id) {
-        Ok(height)
-    } else if types.contains_key(&id) {
-        Err(GeneratorError::BuildRange(id))
-    } else {
-        Err(GeneratorError::Missing("dimension type", id))
-    }
+    overrides::LevelHeight::of_level_type(ty, types).ok_or_else(|| match ty {
+        Value::String(id) => {
+            let id = horizon_core::identifier::parse_or_keep(id);
+            if types.contains_key(&id) {
+                GeneratorError::BuildRange(id)
+            } else {
+                GeneratorError::Missing("dimension type", id)
+            }
+        }
+        Value::Object(_) => GeneratorError::BuildRange("(inline)".to_owned()),
+        _ => GeneratorError::BuildRange(ty.to_string()),
+    })
 }
 /// The namespace of `id` when it is not vanilla's.
 fn added_namespace(id: &str) -> Option<&str> {
@@ -8871,6 +8866,7 @@ mod missing_resource_tests {
             ("minecraft:overworld".into(), (-64, 384)),
             ("minecraft:the_end".into(), (0, 256)),
             ("overworld".into(), (-64, 384)),
+            (":overworld".into(), (-64, 384)),
             (serde_json::json!({"min_y": 0, "height": 256}), (0, 256)),
         ] {
             let height = check(ty.clone()).unwrap();

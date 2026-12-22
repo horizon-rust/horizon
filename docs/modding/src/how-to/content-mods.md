@@ -1397,7 +1397,8 @@ below the world's data packs, so a pack replaces them, and a pack's `filter` hid
 change ordinary worlds; ship that as a world data pack. Terrain in a mod's jar under another enabled mod's namespace
 is not read either. Each worldgen file left unread is listed in the content root's
 `horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,
-so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. A world saved
+so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. That check can't see a world's packs: a pack's `filter` that hides a density function
+another one still names stops the world from opening. A world saved
 with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid `min_y` and `height`.
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
