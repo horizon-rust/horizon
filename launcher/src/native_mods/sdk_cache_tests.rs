@@ -235,15 +235,9 @@ fn served(fixture: &Fixture, template: String) -> Base {
 
 #[test]
 fn a_base_is_a_url_or_a_folder() {
-    let listed = vec!["https://dl.example/{tag}/{file}".to_owned()];
-    assert_eq!(
-        Source::parse(None, listed.clone()),
-        Source::Listed(listed.clone())
-    );
-    assert_eq!(
-        Source::parse(Some("".into()), listed.clone()),
-        Source::Listed(listed.clone())
-    );
+    let listed = Source::Listed(vec!["https://dl.example/{tag}/{file}".to_owned()]);
+    assert_eq!(Source::parse(None, listed.clone()), listed);
+    assert_eq!(Source::parse(Some("".into()), listed.clone()), listed);
     assert_eq!(
         Source::parse(Some("https://mirror.example/sdk/".into()), listed.clone()),
         Source::Url("https://mirror.example/sdk/{tag}/{file}".into())
@@ -1217,6 +1211,36 @@ fn kept_entries_follow_todays_roles_without_a_current_list() {
     let mut rotated = crate::dist::tests::Keys::new().snapshot(serde_json::json!([]));
     rotated.releases = Some(Record::Superseded { epoch: 0 });
     assert!(read_under(rotated).is_err());
+}
+
+/// #26794: before any download host has answered there is nowhere to ask for a build's tools. That
+/// reads as the connection's problem, with Try again, not as tools that aren't published. A list
+/// that arrived and was refused says why instead.
+#[test]
+fn unreachable_downloads_are_not_tools_that_are_not_ready() {
+    let fixture = Fixture::new();
+    let mut lists = crate::dist::tests::Keys::new().snapshot(serde_json::json!([]));
+    lists.releases = None;
+    let read = |lists: crate::dist::Snapshot| {
+        let base = Base {
+            from: Source::of_lists(&Ok(lists)),
+            ..fixture.base()
+        };
+        let version = "nightly-2026-12-06-0123456";
+        let build = build_of_in(&fixture.scratch.path().join("versions"), version, &base);
+        let sdk = index_in(&fixture.kept(), &base, COMMIT);
+        [build.unwrap_err(), sdk.unwrap_err()].map(|refusal| refusal.to_string())
+    };
+    for said in read(lists) {
+        assert!(said.contains("download server can't be reached"), "{said}");
+        assert_eq!(way_on(&said), Some(WayOn::Retry));
+    }
+    let mut lists = crate::dist::tests::Keys::new().snapshot(serde_json::json!([]));
+    lists.releases = None;
+    lists.refused = vec![(horizon_release_sign::dist::Kind::Releases, "too old".into())];
+    for said in read(lists) {
+        assert!(said.contains("too old"), "{said}");
+    }
 }
 
 /// A Nightly the lists offer is published under its full version only: its index is read there.
