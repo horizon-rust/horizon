@@ -2822,13 +2822,15 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     None => installed::update_for(&*source, &home, e)?,
                 };
                 match newer {
-                    None if e.source == SourceId::Horizon && horizon::newer_listed(e) => println!(
-                        "{}",
-                        trf(
-                            "{mod} {version}: the newest version for this build is installed.",
-                            &[("mod", &e.title), ("version", &e.number)],
+                    None if e.source == SourceId::Horizon && horizon::newer_listed(&home, e) => {
+                        println!(
+                            "{}",
+                            trf(
+                                "{mod} {version}: the newest version for this build is installed.",
+                                &[("mod", &e.title), ("version", &e.number)],
+                            )
                         )
-                    ),
+                    }
                     None => println!("{} {}: up to date.", e.title, e.number),
                     Some(v) if horizon::goes_back(e, &v.number) => {
                         println!("{}", horizon::only_older(e, &v.number))
