@@ -12,6 +12,13 @@ impl Launcher {
             self.game_packs.stale();
             changed = true;
         }
+        // A worker found the native mods' files changed: what is drawn from them is read again.
+        horizon_launcher::native_status::refresh();
+        let answers = horizon_launcher::native_status::answers();
+        if answers != self.native_answers {
+            self.native_answers = answers;
+            changed = true;
+        }
         self.perf.tick();
         match self.bench.as_mut().map(|b| b.tick(&self.perf)) {
             Some(perf::Step::Go(page)) => {
@@ -423,7 +430,7 @@ impl Launcher {
                     self.refresh_installed();
                     self.reload_instances();
                     // A build attempt ended: an open panel reads the log it left.
-                    self.native_log.stale = true;
+                    self.native_log_mark_stale();
                     // No permission: the question is the answer, not the refusal's words —
                     // but only for the build's own instance, still selected, and only for
                     // mods that can be read. Another instance selected meanwhile keeps the
@@ -797,6 +804,7 @@ impl Launcher {
         changed |= self.github_tick();
         changed |= self.native_log_read(cx);
         changed |= self.toast_tick();
+        changed |= self.mods_message_tick();
         changed |= self.console.tick_copy(Instant::now());
         if self.page == Page::Play && self.home_tab == home_tabs::HomeTab::Console {
             self.refresh_console(cx);
@@ -828,7 +836,7 @@ impl Launcher {
                 .checked
                 .is_some_and(|at| at.elapsed() > backend::CHECK_EVERY)
         {
-            self.check_updates();
+            self.check_updates(false);
             // The tiles switch to "Checking…": redraw without waiting for
             // the answer.
             changed = true;

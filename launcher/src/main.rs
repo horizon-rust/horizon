@@ -98,6 +98,8 @@ mod shortcut_page;
 mod specimen;
 mod sticky;
 mod switch_page;
+#[cfg(test)]
+mod test_lock;
 mod theme;
 mod themes_page;
 mod titlebar;
@@ -275,6 +277,8 @@ struct Launcher {
     /// How many times the page changed, for the page transition.
     switches: usize,
     content_scroll: Scrollbar,
+    /// The page's elastic edge past its top and end (`glide::Rubber`).
+    rubber: glide::Rubber,
     /// The instance sheet's body.
     sheet_scroll: Scrollbar,
     /// The top bar's page tabs, including their horizontal overflow controls.
@@ -530,6 +534,8 @@ struct Launcher {
     /// The window's own focus, so Tab reaches the controls when nothing else has the keyboard.
     /// The palette (⌘K), while open (`glass_palette`).
     palette: Option<glass_palette::Palette>,
+    /// The palette just closed, drawn on while it eases out.
+    palette_leaving: Option<glass_palette::Palette>,
     /// The toast last drawn (`glass_toast`), by its number.
     toast_seen: Option<u64>,
     root_focus: FocusHandle,
@@ -687,6 +693,8 @@ struct Launcher {
     game_packs: packs_page::Packs,
     /// The games' answers about their shader API seen so far (`game_shader_api::answers`).
     shader_answers: u64,
+    /// `native_status::answers` when last drawn: native mod files a worker found changed.
+    native_answers: u64,
     world_packs: datapacks_page::WorldPacks,
     export: Option<export_page::ExportPanel>,
     launch: Option<launch_page::LaunchPanel>,

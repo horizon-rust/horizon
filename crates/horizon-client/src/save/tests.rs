@@ -1626,18 +1626,22 @@ fn saved_scattered_starts_reload_chests_traps_and_continue_placement() {
     }
 }
 
+fn chunk_assets() -> Option<(crate::assets::Assets, Biomes)> {
+    let root = PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES")?);
+    let assets = crate::assets::Assets::load(&root).expect("assets");
+    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
+        root,
+    ))
+    .expect("biomes");
+    Some((assets, biomes))
+}
+
 #[test]
 fn chunk_attachments_survive_save_and_load() {
     use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let key = AttachmentType {
         namespace: "test",
         name: "counter",
@@ -1697,15 +1701,9 @@ fn chunk_attachments_survive_save_and_load() {
 
 #[test]
 fn unopened_pending_containers_save_their_loot_table() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let tables = SaveTables::new(&assets);
     let chest = assets.registry.default_state("minecraft:chest").unwrap();
     let mut slots = vec![None; 27];
@@ -1780,15 +1778,9 @@ fn unopened_pending_containers_save_their_loot_table() {
 
 #[test]
 fn a_tall_level_saves_and_loads_its_whole_height() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let tables = SaveTables::new(&assets);
     let stone = assets.registry.default_state("minecraft:stone").unwrap();
     // To The Max's Overworld: -64..2032, 131 sections.
@@ -1849,15 +1841,9 @@ fn a_tall_level_saves_and_loads_its_whole_height() {
 /// block.
 #[test]
 fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.clone(),
-    ))
-    .expect("biomes");
     // The destination must contain a chest: the fork validates saved block
     // entity membership before loading, independently of position repair.
     // The current saved block-state codec uses `id`, not the old `Name` key.
@@ -1893,15 +1879,9 @@ fn a_block_entity_saved_under_another_chunks_coordinates_moves_here() {
 
 #[test]
 fn nether_and_end_chunks_save_with_their_own_height() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let tables = SaveTables::new(&assets);
     let rack = assets
         .registry
@@ -1955,15 +1935,9 @@ fn nether_and_end_chunks_save_with_their_own_height() {
 /// cache; none for a chunk not saved, or saved without its light.
 #[test]
 fn far_reads_take_saved_lit_chunks_only() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let stone = assets.registry.default_state("minecraft:stone").unwrap();
     let mut lit = Chunk::empty(4, -7);
     lit.set(1, 70, 2, stone.0);
@@ -1989,15 +1963,9 @@ fn far_reads_take_saved_lit_chunks_only() {
 
 #[test]
 fn saved_far_surface_reads_builds_and_water_without_gameplay_chunks() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.to_path_buf(),
-    ))
-    .expect("biomes");
     let stone = assets.registry.default_state("minecraft:stone").unwrap();
     let water = assets.registry.default_state("minecraft:water").unwrap();
     let sand = assets.registry.default_state("minecraft:sand").unwrap();
@@ -2264,15 +2232,9 @@ fn saved_far_surface_rejects_invalid_packed_palettes() {
 #[test]
 #[ignore = "daily"]
 fn saved_far_surface_checks_packed_indices_against_their_palettes() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.clone(),
-    ))
-    .expect("biomes");
     let stone = assets.registry.default_state("minecraft:stone").unwrap();
     let forest = biomes.id("minecraft:forest");
     let desert = biomes.id("minecraft:desert");
@@ -2344,15 +2306,9 @@ fn saved_far_surface_checks_packed_indices_against_their_palettes() {
 #[test]
 #[ignore = "daily"]
 fn saved_far_surface_reads_a_section_once_not_once_a_block() {
-    let Some(root) = std::env::var_os("HORIZON_TEST_RESOURCES") else {
+    let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
-    let root = PathBuf::from(root);
-    let assets = crate::assets::Assets::load(&root).expect("assets");
-    let biomes = Biomes::load(&horizon_assets::resource_source::ResourceRoot::directory(
-        root.clone(),
-    ))
-    .expect("biomes");
     let dandelion = assets
         .registry
         .default_state("minecraft:dandelion")
@@ -4757,6 +4713,7 @@ fn level_round_trips_through_the_vanilla_files() {
         dimension: "minecraft:the_nether".into(),
         world_spawn: Some([8, 64, 8]),
         world_spawn_angle: [45.0, -10.0],
+        world_spawn_dimension: Some("minecraft:the_nether".into()),
         spawn: Some([20.0, 70.0, 20.0]),
         difficulty_locked: true,
         flying: true,
@@ -4795,6 +4752,10 @@ fn level_round_trips_through_the_vanilla_files() {
     assert_eq!(back.dimension, "minecraft:the_nether");
     assert_eq!(back.world_spawn, Some([8, 64, 8]));
     assert_eq!(back.world_spawn_angle, [45.0, -10.0]);
+    assert_eq!(
+        back.world_spawn_dimension.as_deref(),
+        Some("minecraft:the_nether")
+    );
     assert_eq!(back.spawn, Some([8.0, 64.0, 8.0]));
     assert_eq!(
         back.respawn_elsewhere,

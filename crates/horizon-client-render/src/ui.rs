@@ -384,7 +384,6 @@ pub fn tiled(
     tiled_sized(batch, atlas, sprite, x, y, w, h, [size, size], color);
 }
 /// Repeat a texture using its width and height in GUI pixels.
-#[allow(clippy::too_many_arguments)]
 pub fn tiled_sized(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -485,7 +484,6 @@ fn scrolled_left(left: f32, overflow: f32, now_ms: i64) -> f32 {
 /// draws it, at `now_ms`: centred between `left` and `right` when it fits,
 /// else drawn from the left and slid (`defaultScrollingHelper`) inside the
 /// widget's box. `y` is the label's top line.
-#[allow(clippy::too_many_arguments)]
 pub fn scrolling_text_at(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -512,7 +510,6 @@ pub fn scrolling_text_at(
 /// (`Mth.clamp(centerX, left + lineWidth / 2, right - lineWidth / 2)`), so
 /// beside an icon it ends where the icon's room begins. A wider one is drawn
 /// from the left and slid inside the box.
-#[allow(clippy::too_many_arguments)]
 pub fn scrolling_text_around_at(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -542,7 +539,6 @@ pub fn scrolling_text_around_at(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scrolling_text_around_offset_at(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -581,7 +577,6 @@ fn scrolling_text_around_offset_at(
 }
 
 /// [`scrolling_text_at`] at `Util.getMillis`.
-#[allow(clippy::too_many_arguments)]
 pub fn scrolling_text(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -670,7 +665,6 @@ pub fn button(
 }
 
 /// Button with optional custom GUI atlas sprites and label-only offset.
-#[allow(clippy::too_many_arguments)]
 pub fn button_with_sprites(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -697,7 +691,6 @@ pub fn button_with_sprites(
 }
 /// A [`button`] with a job on its screen: its controller button and glyph come from `action`, so
 /// a new screen gets them by drawing this for its Done, Back, Cancel or Apply.
-#[allow(clippy::too_many_arguments)]
 pub fn action_button(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -725,7 +718,6 @@ pub fn action_button(
 /// A [`button`] that vanilla narrates as another widget (a `CycleButton`, a
 /// `LockIconButton`): `narration` builds what it records from its rectangle,
 /// and only while the narrator records.
-#[allow(clippy::too_many_arguments)]
 pub fn button_as(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -753,7 +745,6 @@ pub fn button_as(
 }
 /// A button with optional keyboard focus, controller action and agent-facing id.
 /// `AbstractWidget.handleCursor` tests hover, not `isHoveredOrFocused`.
-#[allow(clippy::too_many_arguments)]
 pub fn focused_button(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -789,7 +780,6 @@ pub fn focused_button(
     );
 }
 /// A button whose label keeps `room` free at its left.
-#[allow(clippy::too_many_arguments)]
 fn button_with_room(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -818,7 +808,6 @@ fn button_with_room(
     );
 }
 
-#[allow(clippy::too_many_arguments)]
 fn button_with_room_and_sprites(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -1583,7 +1572,6 @@ impl Caret {
     }
     /// Draw field `id` at `rect`: the focused one with its caret, the others
     /// showing the end of their text.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw(
         &mut self,
         batch: &mut HudBatch,
@@ -1628,7 +1616,6 @@ impl Caret {
     }
     /// [`Self::draw`] with the text in `color` (`EditBox.setTextColor`): the
     /// settings tab turns an invalid Realm name red.
-    #[allow(clippy::too_many_arguments)]
     pub fn draw_color(
         &mut self,
         batch: &mut HudBatch,
@@ -1687,7 +1674,6 @@ impl Caret {
 /// `setInvertHighlightedTextColor`), and the cursor, blinking from when the
 /// field took the focus (`TextCursorUtils.isCursorVisible`): an underscore,
 /// or a bar once the value is `max_chars` long. `shadow` is `setTextShadow`.
-#[allow(clippy::too_many_arguments)]
 pub fn append_field(
     batch: &mut HudBatch,
     atlas: &HudAtlas,
@@ -2081,7 +2067,8 @@ impl EditBox {
             .unwrap_or([self.x, self.y, self.width, self.height]);
         crate::widgets::target_as(rect, crate::widgets::Kind::Field);
         crate::widgets::narratable(|| {
-            crate::widgets::Narratable::edit_box(self.message.clone(), self.value.clone(), rect)
+            let value = format.map_or_else(|| self.value.clone(), Text::plain);
+            crate::widgets::Narratable::edit_box(self.message.clone(), value, rect)
                 .focused(self.focused)
         });
         if self.bordered {
@@ -2938,6 +2925,37 @@ mod tests {
             draw_caret(&mut caret, &value, &atlas, true),
             Cursor::NotAllowed
         );
+    }
+    #[test]
+    fn formatted_edit_box_narrates_formatted_value() {
+        let atlas = HudAtlas::build(&horizon_assets::resource_source::ResourceSource::directory(
+            (Path::new("/nonexistent/horizon-test-assets")).to_owned(),
+        ))
+        .unwrap();
+        let mut edit = EditBox::new(10.0, 10.0, 100.0, 20.0);
+        edit.message = "Password".into();
+        edit.focused = true;
+        edit.set_value("secret");
+        let masked = Text::literal("******");
+
+        crate::widgets::set_narrating(true);
+        crate::widgets::begin_screen(|| crate::widgets::ScreenInfo::new("login", "Login"));
+        edit.draw_hovered(
+            &mut HudBatch::scratch([640, 480]),
+            &atlas,
+            Some(&masked),
+            false,
+        );
+        crate::widgets::end_frame(1);
+        let narration = crate::widgets::take_last_narration();
+        crate::widgets::set_narrating(false);
+
+        assert_eq!(narration.items.len(), 1);
+        assert!(matches!(
+            &narration.items[0].what,
+            crate::widgets::What::EditBox { message, value, .. }
+                if message == "Password" && value == "******"
+        ));
     }
     #[test]
     fn held_scrollbars_follow_the_pointer_and_stop_at_the_ends() {
