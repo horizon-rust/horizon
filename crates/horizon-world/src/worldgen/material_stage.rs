@@ -1111,6 +1111,9 @@ where
                     // Re-resolve after crossing a band boundary, including
                     // when air or fluid has skipped several bands at once.
                     let mut band: Option<(i32, Option<BandRule>)> = None;
+                    // Whether this solid run is below every floor depth range,
+                    // and so has its band's shorter rule.
+                    let mut below_floors = false;
                     let mut found_surface = false;
                     let mut next = top_index;
                     while next >= 0 {
@@ -1159,9 +1162,22 @@ where
                                     continue;
                                 }
                                 let depth = i.wrapping_sub(ceiling).wrapping_add(1);
+                                // A block under a carved surface may have the rule
+                                // applied again as the run's first: keep its floors.
+                                let below = !found_surface
+                                    && above > 1
+                                    && (below_floors || worker.below_floors(&variants, above));
+                                if below != below_floors {
+                                    below_floors = below;
+                                    band = None;
+                                }
                                 let (band_low, band_rule) = match band {
                                     Some(active) if y >= active.0 => active,
-                                    _ => *band.insert(worker.descending_band(&mut variants, y)),
+                                    _ => *band.insert(worker.descending_band(
+                                        &mut variants,
+                                        y,
+                                        below_floors,
+                                    )),
                                 };
                                 // A fill is a fixed block preceded only by possible
                                 // ore veins. Stay inside this solid span and stop

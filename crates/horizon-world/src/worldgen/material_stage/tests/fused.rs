@@ -487,3 +487,49 @@ fn fused_terrain_matches_a_per_block_walk_over_the_whole_volume() {
         }
     }
 }
+
+/// Rules whose floor depths read the surface depth and the secondary noise,
+/// start above the run or lie outside the surface condition, mixed with
+/// ceilings and steep columns; and one whose last block is dirt, which is asked
+/// again as the first of its run under a carved surface.
+#[test]
+fn fused_terrain_matches_a_per_block_walk_around_the_end_of_floor_depths() {
+    let ceiling = MaterialCondition::StoneDepth {
+        offset: 1,
+        add_surface_depth: false,
+        secondary_depth_range: 0,
+        ceiling: true,
+    };
+    let surface = MaterialRule::Sequence(vec![
+        condition(stone_depth(0, false, 0), MaterialRule::Block(GRASS)),
+        condition(stone_depth(0, true, 0), MaterialRule::Block(DIRT)),
+        condition(stone_depth(-2, true, 6), MaterialRule::Block(MYCELIUM)),
+        condition(
+            MaterialCondition::Not(Box::new(stone_depth(3, false, 30))),
+            condition(MaterialCondition::Steep, MaterialRule::Block(ORE)),
+        ),
+    ]);
+    let with_surface = MaterialRule::Sequence(vec![
+        condition(MaterialCondition::AbovePreliminarySurface, surface),
+        condition(stone_depth(-1, true, 0), MaterialRule::Block(DIRT)),
+        condition(ceiling.clone(), MaterialRule::Block(MYCELIUM)),
+        MaterialRule::Block(STONE),
+    ]);
+    let without_surface = MaterialRule::Sequence(vec![
+        condition(stone_depth(0, false, 0), MaterialRule::Block(GRASS)),
+        condition(ceiling, MaterialRule::Block(MYCELIUM)),
+        MaterialRule::Block(DIRT),
+    ]);
+    let registry = registry();
+    for rule in [with_surface, without_surface] {
+        let mut shared = None;
+        for seed in 0..4 {
+            let case = Case::new(seed * 64, "minecraft:plains", &registry);
+            let expected = case.per_block(rule.clone());
+            for state in [GRASS, DIRT, MYCELIUM] {
+                assert_ne!(count(&expected, state), 0, "{seed} {state:?}");
+            }
+            assert_same(&case.fused(&rule, &mut shared), &expected);
+        }
+    }
+}
