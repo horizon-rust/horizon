@@ -4067,7 +4067,7 @@ impl Game<'_> {
             .slots
             .get(slot)?
             .as_ref()
-            .map(|s| (s.position[0], s.position[1]))
+            .map(|s| (s[0], s[1]))
     }
     /// The container slots the open mod screen shows (300.. ids), plus
     /// 560..565 when the menu declares `player_equipment`.
