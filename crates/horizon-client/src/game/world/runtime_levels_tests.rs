@@ -1596,3 +1596,52 @@ fn a_reset_regenerates_the_vanilla_levels_from_the_new_seed_and_keeps_the_world_
         assert!(game.level.world_spawn.is_some());
     });
 }
+
+/// A native world is reset only once nothing holds a vanilla level's save: the far ring that read it for its
+/// players and the generator the server published to its window let go of theirs.
+#[test]
+#[ignore = "daily"]
+fn a_native_reset_is_not_held_up_by_the_far_ring_or_the_published_generator() {
+    for (name, id, far_ring) in [
+        ("rst3", "rst3:hold", true),
+        ("rst4", "rst4:hold", false),
+    ] {
+        with_opener(name, id, flat(), |game, seen| {
+            tick_post(game);
+            game.apply_runtime_levels();
+            let hold = super::Dim::extra(id).unwrap();
+            // Kept for as long as the server runs, as the window's handle is.
+            let window = (!far_ring).then(|| super::integrated::serve_in_place(game));
+            // This window draws no far terrain: it has answered every eviction already.
+            if let Some(window) = &window {
+                window.ack_lod_eviction(u64::MAX);
+            }
+            let _packets = far_ring.then(|| crate::game::lan::world_spawn_sync_tests::host_for(game));
+            // Nobody is left in a vanilla level.
+            game.player = None;
+            if let Some(host) = game.lan.as_mut() {
+                host.hub.guests = Default::default();
+            }
+            // Opened from the save, so its generator reads it.
+            game.enter_level(super::Dim::Nether).unwrap();
+            if far_ring {
+                let (registry, biomes) = (game.pack.assets.registry, game.res.biomes().clone());
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.far = Some(horizon_client::lan::far::Far::new(24, registry, biomes));
+                hub.far_level(&game.save);
+            } else {
+                game.publish_terrain_for_test();
+            }
+            game.enter_level(hold).unwrap();
+            write_file(&game.world_root.join(horizon_client::save::NATIVE_LEVEL));
+            let region = game
+                .world_root
+                .join("dimensions/minecraft/the_nether/region/r.0.0.mca");
+            write_file(&region);
+            assert_eq!(game.check_level_reset(Some(name), 99, true), Ok(()));
+            game.apply_runtime_levels();
+            assert!(!region.exists(), "{name}: the terrain is removed");
+            assert_eq!(seen.resets.lock().unwrap().len(), 1, "{name}");
+        });
+    }
+}

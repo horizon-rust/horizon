@@ -459,6 +459,15 @@ impl Pool {
         self.wake.notify_one();
     }
 
+    /// The columns listed to be read from `source` are read no more.
+    pub fn abandon(&self, source: &Arc<Source>) {
+        for demand in self.lock().players.values_mut() {
+            demand
+                .wants
+                .retain(|want| !Arc::ptr_eq(&want.source, source));
+        }
+    }
+
     /// The body kept for any ring, for `ring` to send; marked as taken unless it only looks
     /// ahead.
     pub fn find(&self, column: Column, ring: u32, take: bool) -> Found {

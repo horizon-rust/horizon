@@ -390,6 +390,20 @@ impl Far {
         self.pool.forget(self.levels[level].id, self.id);
     }
 
+    /// Let go of every level this ring read, its saves and what is queued to be read of them: a level's terrain
+    /// is about to be removed, or the ring's game no longer holds a level. `set_level` takes one up again. A read
+    /// already running ends by itself.
+    pub fn release(&mut self) {
+        for level in 0..self.levels.len() {
+            self.here = Some(level);
+            self.forget_level();
+            self.pool.abandon(&self.levels[level].source);
+        }
+        self.here = None;
+        self.levels.clear();
+        self.order.clear();
+    }
+
     /// Once a second, with the average tick (`Brake::step`); what was kept too long is let go.
     pub fn brake(&mut self, mspt: f64, view: i32) {
         self.brake.step(mspt, view, self.max);

@@ -9,6 +9,7 @@
 use super::{Dim, Game};
 use mod_api::LevelResetError;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 /// The levels every world has, which a reset regenerates.
 const VANILLA: [Dim; 3] = [Dim::Overworld, Dim::Nether, Dim::End];
@@ -115,9 +116,19 @@ impl Game<'_> {
         // Release any server far-terrain seats, queued jobs, worker samplers, or cached saves
         // still holding a vanilla level's `SaveDir` / native store handles before deleting files.
         self.settle_far_terrain();
-        if let Some(far) = self.lan.as_ref().and_then(|host| host.far.as_ref()) {
-            let ids = VANILLA.map(Dim::id);
-            far.drop_levels(&ids);
+        let ids = VANILLA.map(Dim::id);
+        if let Some(host) = self.lan.as_mut() {
+            if let Some(far) = host.far.as_ref() {
+                far.drop_levels(&ids);
+            }
+            // The far ring of `max_view_distance`, which reads the saves itself.
+            if let Some(ring) = host.hub.far.as_mut() {
+                ring.release();
+            }
+        }
+        // The generators the window was given read their level's save too.
+        if let Some(serving) = self.serving.as_ref() {
+            serving.forget_terrain(&ids);
         }
         if self.lod.is_some() || self.lod_request.is_some() {
             self.clear_lod();
@@ -131,9 +142,18 @@ impl Game<'_> {
             || (native_world && discarded_saves.len() < VANILLA.len());
         let mut client_evicted = true;
         if need_client_evict && let Some(serving) = self.serving.as_ref() {
-            client_evicted = serving.evict_client_lod(std::time::Duration::from_secs(2));
+            client_evicted = serving.evict_client_lod(Duration::from_secs(2));
         }
         if native_world {
+            // A far chunk being read or a generator's search in the background ends by itself.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            while discarded_saves
+                .iter()
+                .any(|(_, save)| save.strong_count() > 0)
+                && Instant::now() < deadline
+            {
+                std::thread::sleep(Duration::from_millis(1));
+            }
             let held: Vec<&'static str> = discarded_saves
                 .iter()
                 .filter(|(_, save)| save.strong_count() > 0)
