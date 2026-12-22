@@ -154,7 +154,10 @@ mod tests {
             vec![ModEntry::new("overlays", Box::new(Overlays(heard.clone())))].into();
         with_mods(mods, || {
             with_client_game(|game| {
+                game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+                game.screen = crate::game::Screen::Playing;
                 game.inventory[game.selected] = Some(ItemStack::new("minecraft:spyglass", 1));
+                assert!(game.hud_reusable());
                 game.using = Some((game.selected, 0));
                 let draw = |game: &mut Game<'_>, answer| {
                     heard.lock().unwrap().answer = Some(answer);
@@ -162,6 +165,7 @@ mod tests {
                     game.draw_spyglass(&mut batch);
                     batch.vertices.len()
                 };
+                assert!(!game.hud_reusable(), "the scope is asked about every frame");
                 assert!(draw(game, Answer::Keep) > 0);
                 assert_eq!(draw(game, Answer::Cancel), 0);
                 assert!(
