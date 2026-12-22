@@ -271,7 +271,7 @@ impl Launcher {
                         &instances::selected(),
                         None,
                         needs.clone(),
-                        false,
+                        nm::BackUp::Ask,
                         true,
                     ),
                     needs,
