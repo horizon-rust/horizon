@@ -213,14 +213,14 @@ pub(super) fn listed(v: &index::Version) -> Option<String> {
         return Some(incompatible_wasm(&why));
     }
     let wasm = v.wasm.as_ref()?;
-    let target = crate::game_shader_api::wasm_target()?;
-    let game = target.game()?;
-    if game.loads_by_use(false).ok().flatten() == Some(false) {
-        if let Some(why) = wasm.incompatible_with(false) {
-            return Some(incompatible_wasm(&why));
-        }
+    let target = crate::game_shader_api::wasm_target();
+    let game = target.as_ref().and_then(|target| target.game());
+    // As the install judges it: a game that says nothing of it takes no unused denied call.
+    let by_use = game.and_then(|game| game.loads_by_use(false).ok().flatten());
+    if let Some(why) = wasm.incompatible_with(by_use == Some(true)) {
+        return Some(incompatible_wasm(&why));
     }
-    game.mismatch(wasm.sdk.as_deref()?, None).ok().flatten()
+    game?.mismatch(wasm.sdk.as_deref()?, None).ok().flatten()
 }
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
@@ -719,6 +719,7 @@ built_with = "test"
     fn an_unused_denied_import_is_offered_only_to_a_game_that_loads_by_use() {
         let dir = tempfile::tempdir().unwrap();
         let module = wasm_importing("ClientHost::clipboard_text#00000000000000ff");
+        let mut version = sample().project("coords_hud").unwrap().versions[0].clone();
         for (build, fits) in [(OLD, false), (NEW, true)] {
             let manifest = format!(
                 r#"
@@ -743,13 +744,23 @@ built_with = "test"
             let path = dir.path().join("coords_hud.hmod");
             fs::write(&path, bytes).unwrap();
             let package = Package::read(&path).unwrap();
-            let mut version = sample().project("coords_hud").unwrap().versions[0].clone();
             version.wasm = index::Wasm::inspect(&package, &path).unwrap();
             on_build(dir.path(), build, || {
                 assert_eq!(inspect(&package, &path).unwrap().is_none(), fits, "{build}");
                 assert_eq!(listed(&version).is_none(), fits, "{build}");
             });
+            // Neither offers it before the game's rule is known.
+            assert!(listed(&version).is_some(), "{build}");
+            assert!(inspect(&package, &path).unwrap().is_some(), "{build}");
         }
+        // The game's description is published but not on this machine yet.
+        let uncached = game(dir.path(), NEW);
+        fs::remove_file(dir.path().join(&uncached.pins[NEW].sha256)).unwrap();
+        crate::game_shader_api::tests::with_game(&[], || {
+            let target = crate::game_shader_api::wasm_target().unwrap();
+            assert!(target.game.set(Some(uncached)).is_ok());
+            assert!(listed(&version).is_some());
+        });
     }
 
     #[test]

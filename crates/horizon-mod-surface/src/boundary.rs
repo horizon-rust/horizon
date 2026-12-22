@@ -64,6 +64,17 @@ pub const COMPATIBLE_CORES: &[CompatibleCore] = &[
     },
 ];
 
+/// The exported traits that list the hooks they subscribe to, and the method listing them. The game
+/// loads no mod that answers one of these differently, whether or not its source names it.
+pub const SUBSCRIBED: &[(&str, &str)] = &[
+    ("Hooks", "subscribed"),
+    ("BlockPart", "block_subscribed"),
+    ("BlockEntityPart", "block_entity_subscribed"),
+    ("ItemPart", "item_subscribed"),
+    ("MenuPart", "menu_subscribed"),
+    ("FluidPart", "fluid_subscribed"),
+];
+
 /// The calls of one build and its core fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Boundary {
