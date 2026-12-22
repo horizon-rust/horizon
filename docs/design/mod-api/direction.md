@@ -26,8 +26,10 @@ editing match arms.
 
 Once an SDK is published, its functions, hooks and types keep their shape. Something new gets a name of its own:
 
-- **A function or hook** keeps its arguments and its answer. One that needs more is a second one beside it. A
-  mod can have both, to support older games too: then the game calls the newer one only.
+- **A function or hook** keeps its arguments and its answer. One that needs more is a second one beside it.
+  `neighbor_changed_v2` and `use_animation_v2` replace the hooks they are named after: one part of a mod that has both
+  forms, to support older games too, is asked at the newer one only. The other pairs do what their docs say: both run,
+  or, as with `can_eat`, the older one is asked when no `can_eat_v2` answers.
 - **A closure or trait method the mod writes** keeps its arguments, as the mod's source names them.
 - **A struct mods write as a literal** gets no new field, not even one with a default: a literal that lists every field
   stops compiling. A new call or a type of its own carries the value. A type mods only read can be `#[non_exhaustive]`
