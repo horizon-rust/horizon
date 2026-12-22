@@ -804,7 +804,10 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         if self.failed {
             return Ok(());
         }
-        if self.collect_inner_cells(out)? {
+        if self
+            .collect_inner_cells(out)
+            .inspect_err(|_| self.failed = true)?
+        {
             return Ok(());
         }
         loop {
@@ -843,8 +846,15 @@ impl<'w, 'c, W: BlockCollisionWorld> BlockCollisionScan<'w, 'c, W> {
         ) else {
             return Ok(false);
         };
-        let (x0, y0, z0) = (start.x + 1, start.y + 1, start.z + 1);
-        let (x1, y1, z1) = (end_x - 1, end_y - 1, end_z - 1);
+        // A cursor that wraps past the integer range is narrower than the box: the walk takes it.
+        let inner = |a: i32, b: i32| Some((a.checked_add(1)?, b.checked_sub(1)?));
+        let (Some((x0, x1)), Some((y0, y1)), Some((z0, z1))) = (
+            inner(start.x, end_x),
+            inner(start.y, end_y),
+            inner(start.z, end_z),
+        ) else {
+            return Ok(false);
+        };
         // The sections of the whole cursor, outer cells included, by column then height.
         let (cx0, cx1) = (start.x >> 4, end_x >> 4);
         let (cz0, cz1) = (start.z >> 4, end_z >> 4);
