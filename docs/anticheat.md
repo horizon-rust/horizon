@@ -77,6 +77,12 @@ alerts or temporary restrictions. Every flag records bounded structured context 
 In chat an alert is one short line, `[AC] Steve failed prediction (VL 12.4), sent back`; hover it for the severity,
 confidence, ping and what it saw.
 
+A moderator who finds the chat lines too many turns their own off with `/anticheat alerts off` (and back on with
+`/anticheat alerts on`; it lasts until the server stops, the flags still go to the log and the console). To see
+who flagged lately instead, `/anticheat top [minutes]` lists the players with the most flags in the last 15
+minutes (up to 60), each with their checks and highest level. Both need `alert_level` (at least 1); `alerts = false` in
+`server.toml` stops the chat lines for everyone.
+
 Every flag goes to `log`, with the time, the player, the check, its level, what it saw and what was done:
 
 ```
@@ -108,6 +114,28 @@ which slows the replay as any item in use.
 
 More checks (aim, world, anti-xray) come in their own pull requests; this table lists the
 ones in this version.
+
+## Reviewing prediction corrections
+
+Set `log_only_unanswered = true` in `[anticheat.prediction]` to log delayed
+ping replies without adding violation points. Replay history stays bounded.
+Set `alerts_only = true` in `[anticheat.recorder]` to open windows on alerts
+(at most once per minute per player ring). Clean samples still apply.
+Both default to false.
+
+Run `python3 tools/anticheat_review.py logs/anticheat.log --split YYYY-MM-DD`
+with logs oldest first. Supply `--since` to restrict the reference period to
+the same correction settings. Use `--details` privately to see names and
+client labels. Brand and build are self-reported. Old logs share an unknown group.
+
+The report groups flags separated by at most ten seconds, excludes ping incidents
+and uses the first logged movement discrepancy per group. It measures horizontal
+distance minus replay distance and signed height difference. For each measure it
+ranks the observation against earlier account medians for that client, ground/air,
+sprint and jump state, excluding the subject. It reports the median rank over at
+least three matched incidents with at least ten peers each. These are ranks among
+flagged players. Logs select the worst tick, omit clean turns and cannot establish
+intent, actual gain, independence or the probability of cheating.
 
 ## Flag windows
 

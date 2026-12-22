@@ -404,18 +404,15 @@ fn global_any_at_least(blocks: &PalettedContainer, limit: u64) -> bool {
         })
 }
 
-/// Frees `columns` (`count` of them) on a short-lived thread of its own
-/// when there are many: a teleport or a dimension change drops a few
-/// thousand columns at once, and freeing their sections took the frame
-/// 15-20 ms. A few are freed here.
+/// Frees `columns` (`count` of them) on the persistent background freeing
+/// worker when there are many: a teleport, dimension change, or high render
+/// distance border crossing drops dozens to thousands of columns at once, and
+/// freeing their sections took the frame 15-20 ms. A few are freed inline here.
 pub fn free_columns<T: Send + 'static>(columns: T, count: usize) {
     if count < 64 {
         return;
     }
-    // Should the thread not start, the closure drops `columns` here.
-    let _ = std::thread::Builder::new()
-        .name("Chunk freeing".into())
-        .spawn(move || drop(columns));
+    crate::background_free::defer(columns);
 }
 
 /// Sizes the block states' global palette for a registry of `states`.
@@ -613,10 +610,8 @@ impl Light {
     }
     /// Both kinds kept per block, whether or not they vary (tests and fixtures that need the form).
     pub fn full(light: &[u8; 4096]) -> Self {
-        Self::Full(Box::new(FullLight {
-            sky: NibbleRows::from_high(light),
-            block: NibbleRows::from_low(light),
-        }))
+        let (sky, block) = NibbleRows::from_high_and_low(light);
+        Self::Full(Box::new(FullLight { sky, block }))
     }
     fn classify(light: &[u8; 4096]) -> (bool, bool, u8) {
         let first = light[0];
@@ -646,10 +641,7 @@ impl Light {
             Self::Uniform(v) => out.fill(*v),
             Self::Sky(rows, block) => rows.copy_run(at, out, 4, *block, false),
             Self::Block(rows, sky) => rows.copy_run(at, out, 0, *sky << 4, false),
-            Self::Full(full) => {
-                full.sky.copy_run(at, out, 4, 0, false);
-                full.block.copy_run(at, out, 0, 0, true);
-            }
+            Self::Full(full) => NibbleRows::copy_both_runs(&full.sky, &full.block, at, out),
         }
     }
     /// The packed light of every block, in index order.
@@ -663,23 +655,30 @@ impl Light {
             }
         }
     }
-    /// One kind of light as `DataLayer` bytes appended to `out` (2,048 of them).
-    pub fn extend_layer(&self, sky: bool, out: &mut Vec<u8>) {
+    /// One kind of light as `DataLayer` bytes into `out` (2,048 bytes, zero allocation).
+    pub fn write_layer(&self, sky: bool, out: &mut [u8; 2048]) {
         let rows = match (self, sky) {
             (Self::Sky(rows, _), true) | (Self::Block(rows, _), false) => rows,
             (Self::Full(full), true) => &full.sky,
             (Self::Full(full), false) => &full.block,
             (Self::Uniform(v), _) => {
                 let v = if sky { v >> 4 } else { v & 15 };
-                out.resize(out.len() + 2048, v | v << 4);
+                out.fill(v | (v << 4));
                 return;
             }
             (Self::Sky(_, v), false) | (Self::Block(_, v), true) => {
-                out.resize(out.len() + 2048, v | v << 4);
+                out.fill(v | (v << 4));
                 return;
             }
         };
-        rows.extend_layer(out);
+        rows.write_layer(out);
+    }
+    /// One kind of light as `DataLayer` bytes appended to `out` (2,048 of them).
+    pub fn extend_layer(&self, sky: bool, out: &mut Vec<u8>) {
+        let start = out.len();
+        out.resize(start + 2048, 0);
+        let dst: &mut [u8; 2048] = (&mut out[start..]).try_into().expect("resized by 2048");
+        self.write_layer(sky, dst);
     }
     /// Whether any block's packed light has a bit of `mask` set.
     pub fn any(&self, mask: u8) -> bool {
