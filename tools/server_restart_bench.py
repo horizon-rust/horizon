@@ -40,8 +40,10 @@ import threading
 import time
 
 try:
+    from . import lab
     from .startup_trace import read_trace
 except ImportError:
+    import lab
     from startup_trace import read_trace
 
 PHASES = ("stop", "gap", "start", "ready", "rejoin", "downtime")
@@ -216,7 +218,7 @@ def wait_for(what, probe, timeout, process=None, interval=0.005):
 
 
 def server_env(trace):
-    env = dict(os.environ, HORIZON_NO_AUDIO="1", HORIZON_TELEMETRY_URL="off")
+    env = lab.game_env(HORIZON_TELEMETRY_URL="off")
     if trace:
         env["HORIZON_STARTUP_TRACE"] = str(trace)
     return env
