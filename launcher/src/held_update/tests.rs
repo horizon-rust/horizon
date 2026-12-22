@@ -14,7 +14,11 @@ fn own_home(test: &str) -> Option<PathBuf> {
     }
     let root = tempfile::tempdir().unwrap();
     assert!(std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", &format!("held_update::tests::{test}")])
+        .args([
+            "--include-ignored",
+            "--exact",
+            &format!("held_update::tests::{test}")
+        ])
         .env("HORIZON_TEST_HELD", root.path())
         .env("HORIZON_LAUNCHER_HOME", root.path().join("launcher"))
         .env("HORIZON_HOME", root.path().join("game"))
