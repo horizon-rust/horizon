@@ -2011,9 +2011,14 @@ fn update_from(
     }
     let current = plain.then(|| planner.installed_satisfying(p, None));
     let Some(current) = current.flatten() else {
-        return Ok(other(listed.filter(|v| {
-            !matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod) || !older(v)
-        })));
+        let now = p.versions.iter().find(|v| v.version == entry.version);
+        let stays = match p.kind {
+            index::Kind::Mod => true,
+            // Its dependency taken down doesn't stop a native mod from running either.
+            index::Kind::NativeMod => now.is_none_or(|v| fits(index, p, v)),
+            _ => false,
+        };
+        return Ok(other(listed.filter(|v| !(stays && older(v)))));
     };
     // What an install would choose: whether a version fits shows only in its own file. Asked once
     // for this game, file and offered versions, as the Mods page checks each time it opens.
