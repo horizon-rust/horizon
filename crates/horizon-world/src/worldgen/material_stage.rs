@@ -1016,7 +1016,10 @@ where
         let fresh = (0..chunk.height() as usize / 16)
             .all(|i| chunk.section(i).and_then(|s| s.uniform_state()) == Some(air));
         let mut cells = vec![NoiseCellView::Air; sy];
+        // Read only for fluid cells, and written with each of them.
         let mut fluid_updates = vec![false; sy];
+        // `cells` from here up are air.
+        let mut air_from = 0usize;
         let result = (|| -> Result<(), SurfaceError> {
             for xi in 0..sx {
                 let bx = bx0.wrapping_add(xi as i32);
@@ -1026,33 +1029,47 @@ where
                     // NoiseChunk.prepareColumn: aquifer substances bottom-up
                     // to the column top, capturing each fluid cell's
                     // pending-update flag.
-                    cells.fill(NoiseCellView::Air);
-                    fluid_updates.fill(false);
-                    for i in 0..=(col_top.max(-1) as usize) {
-                        if i as i32 > col_top {
-                            break;
+                    let filled = (col_top + 1) as usize;
+                    let bottom = index(xi, 0, zi);
+                    // `note_skipped` only clears a flag that is read right
+                    // after a substance, so one call after the column's last
+                    // skipped cells leaves what a call per cell left.
+                    let mut skipped = false;
+                    for (i, (&value, cell)) in density[bottom..bottom + filled]
+                        .iter()
+                        .zip(&mut cells)
+                        .enumerate()
+                    {
+                        if value > 0.0 {
+                            *cell = NoiseCellView::Solid;
+                            skipped = true;
+                            continue;
                         }
                         let y = by0.wrapping_add(i as i32);
-                        let value = density[index(xi, i, zi)];
-                        if value > 0.0 {
-                            cells[i] = NoiseCellView::Solid;
-                            aquifer.note_skipped();
-                        } else if air_above.is_some_and(|limit| y > limit) {
-                            aquifer.note_skipped();
-                        } else {
-                            match aquifer.compute_substance(
-                                worker.sampler_context_mut(),
-                                [bx, y, bz],
-                                f64::from(value),
-                            )? {
-                                None => cells[i] = NoiseCellView::Solid,
-                                Some(state) if state == air => {}
-                                Some(state) => {
-                                    cells[i] = NoiseCellView::Fluid(state);
-                                    fluid_updates[i] = aquifer.should_schedule_fluid_update();
-                                }
-                            }
+                        if air_above.is_some_and(|limit| y > limit) {
+                            *cell = NoiseCellView::Air;
+                            skipped = true;
+                            continue;
                         }
+                        skipped = false;
+                        *cell = match aquifer.compute_substance(
+                            worker.sampler_context_mut(),
+                            [bx, y, bz],
+                            f64::from(value),
+                        )? {
+                            None => NoiseCellView::Solid,
+                            Some(state) if state == air => NoiseCellView::Air,
+                            Some(state) => {
+                                fluid_updates[i] = aquifer.should_schedule_fluid_update();
+                                NoiseCellView::Fluid(state)
+                            }
+                        };
+                    }
+                    if skipped {
+                        aquifer.note_skipped();
+                    }
+                    if filled < air_from {
+                        cells[filled..air_from].fill(NoiseCellView::Air);
                     }
                     let top_plus_one = by0.wrapping_add(col_top).wrapping_add(1);
                     // Only the extension hooks read the column's biome.
@@ -1075,6 +1092,8 @@ where
                             )
                         };
                     }
+                    // The badlands hook returns the highest cell it filled.
+                    air_from = (top_index + 1) as usize;
                     let column_runs = &runs[(xi as i32 * 16 + zi as i32) as usize];
                     let carved_at = |y: i32, filter: &mut dyn FnMut([i32; 3]) -> bool| {
                         column_runs.iter().any(|&(lo, hi)| y >= lo && y <= hi)
