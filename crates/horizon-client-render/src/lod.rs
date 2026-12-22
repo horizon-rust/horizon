@@ -5190,8 +5190,6 @@ impl Lod {
         self.removed_pending
             .retain(|key| !self.active.contains(key));
     }
-    /// Queues every dirty active tile with a shared immutable snapshot. One
-    /// batch used to clone all maps and serialize the whole view on one worker.
     /// Whether a dirty tile is waiting out [`REFINE_REMESH`].
     fn waits_to_remesh(&self, key: &TileKey) -> bool {
         self.refining.contains(key)
@@ -5200,6 +5198,8 @@ impl Lod {
                 .get(key)
                 .is_some_and(|at| at.elapsed() < REFINE_REMESH)
     }
+    /// Queues every dirty active tile with a shared immutable snapshot. One
+    /// batch used to clone all maps and serialize the whole view on one worker.
     fn dispatch_meshes(&mut self, camera: [i32; 2]) {
         if self.dirty.is_empty() || self.held() {
             return;
