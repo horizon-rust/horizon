@@ -320,7 +320,16 @@ impl Scan {
             c.skip(4)?;
             let size = c.u4()? as usize;
             let code = c.take(size)?;
-            if c.u2()? != 0 || size > 65535 {
+            let handlers = c.u2()?;
+            if handlers != 0 || size > 65535 {
+                if item && matches!(name, "finishUsingItem" | "m_5922_") && desc == FINISH {
+                    let why = if handlers != 0 {
+                        "exception handlers"
+                    } else {
+                        "oversized code"
+                    };
+                    action = Some(Err(format!("unsupported finishUsingItem {why}")));
+                }
                 continue;
             }
             if name == "<clinit>" && desc == "()V" && flags == 8 {

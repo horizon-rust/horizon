@@ -90,12 +90,17 @@ def build(root, output):
         for key, body in stubs.items():
             package, name = (base + "." + key).rsplit(".", 1)
             write(package, name, body)
-    for name, extra in [("First", ""), ("Second", "extra();")]:
+    for name, extra in [
+        ("First", ""),
+        ("Second", "extra();"),
+        ("Third", "try { extra(); } catch (RuntimeException ignored) {}"),
+    ]:
         write("sample", name + " extends Item", ITEM.replace("NAME", name).replace("EXTRA", extra))
     write("sample", "Registration", """
         static final DeferredRegister<Item> ITEMS = DeferredRegister.create(ForgeRegistries.ITEMS, "timed");
         static final RegistryObject<Item> A = ITEMS.register("token", First::new);
         static final RegistryObject<Item> B = ITEMS.register("unsupported", Second::new);
+        static final RegistryObject<Item> C = ITEMS.register("caught", Third::new);
     """)
     subprocess.run(["javac", "--release", "17", "-d", root, *root.glob("*.java")], check=True)
     jar = io.BytesIO()
@@ -103,7 +108,7 @@ def build(root, output):
         z.writestr("META-INF/mods.toml", TOML)
         for path in (root / "sample").glob("*.class"):
             z.write(path, path.relative_to(root))
-        for item in ["token", "unsupported"]:
+        for item in ["token", "unsupported", "caught"]:
             z.writestr(f"assets/timed/models/item/{item}.json", '{"parent":"minecraft:item/stick"}')
     with zipfile.ZipFile(output, "x") as pack:
         pack.writestr("mmc-pack.json", '{"components":[{"uid":"net.minecraft","version":"1.20.1"},'

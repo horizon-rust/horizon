@@ -59,13 +59,17 @@ pub(super) fn interact_vibrations(stack: &ItemStack, default: Option<bool>) -> b
 
 // The translated ItemStack.shrink(1) is unconditional on the logical server,
 // including for instabuild. A hook may have replaced the stack in the meantime.
-fn finish_shrink(held: &mut Option<ItemStack>, used: &ItemStack, local: bool) {
-    if local && held.as_ref() == Some(used) {
-        *held = (used.count > 1).then(|| {
-            let mut left = used.clone();
-            left.count -= 1;
-            left
-        });
+fn finish_shrink(held: &mut Option<ItemStack>, used: &ItemStack, local: bool) -> Option<ItemStack> {
+    if !local || held.as_ref() != Some(used) {
+        return None;
+    }
+    let stack = held.as_mut()?;
+    if stack.count > 1 {
+        stack.count -= 1;
+        None
+    } else {
+        // Preserve the actual stack's provenance for the destruction ledger.
+        held.take()
     }
 }
 
@@ -73,13 +77,13 @@ fn finish_shrink(held: &mut Option<ItemStack>, used: &ItemStack, local: bool) {
 fn timed_shrink_only_changes_the_original_server_stack() {
     let used = ItemStack::new("test:token", 2);
     let mut held = Some(used.clone());
-    finish_shrink(&mut held, &used, false);
+    assert!(finish_shrink(&mut held, &used, false).is_none());
     assert_eq!(held.as_ref().unwrap().count, 2);
-    finish_shrink(&mut held, &used, true);
-    finish_shrink(&mut held, &used, true);
+    assert!(finish_shrink(&mut held, &used, true).is_none());
+    assert!(finish_shrink(&mut held, &used, true).is_none());
     let last = held.clone().unwrap();
     assert_eq!(last.count, 1);
-    finish_shrink(&mut held, &last, true);
+    assert!(finish_shrink(&mut held, &last, true) == Some(last));
     assert!(held.is_none());
 }
 
@@ -273,7 +277,15 @@ impl Game<'_> {
             self.stop_spyglass();
         } else if info.shrink_after_ticks.is_some() && slot == self.held_slot() {
             let local = self.remote.is_none();
-            finish_shrink(self.held_mut(), stack, local);
+            if let Some(gone) = finish_shrink(self.held_mut(), stack, local)
+                && self.provenance_player_destruction_on()
+            {
+                self.provenance_record_gone(
+                    self.provenance_hand_slot(),
+                    gone,
+                    horizon_core::provenance::Destroy::Used,
+                );
+            }
         }
         self.use_item_finished(stack);
         // `LivingEntity.completeUsingItem` ends with `stopUsingItem`.
