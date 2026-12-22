@@ -2487,6 +2487,11 @@ impl Game<'_> {
                         }
                         _ => None,
                     })
+            })
+            .or_else(|| {
+                // A cart standing in a portal lets the rider off in place too.
+                let cart = self.cart_object(v)?;
+                self.in_portal(cart.position).then_some(cart.position.y)
             });
         if let Some(y) = removed_y {
             return Some((

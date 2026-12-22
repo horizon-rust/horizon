@@ -308,8 +308,11 @@ fn a_mob_gets_out_into_a_ladder_and_stays_put_in_a_portal() {
             let mut rider = Mob::new(id, chicken.clone(), seat, 0.0);
             rider.extra.mount = Some(71);
             game.mobs.push(rider);
+            let asked = game.mob_dismount_point(71, id).unwrap();
             game.dismount_mob(id);
-            game.mobs.iter().find(|m| m.id == id).unwrap().position
+            let at = game.mobs.iter().find(|m| m.id == id).unwrap().position;
+            assert_eq!(asked, at, "the query answers the game's own placement");
+            at
         };
         // The search's first cell, west of the cart, holds a ladder (north
         // face, clear of the chicken's box): its floor is the stone below.
