@@ -1,7 +1,9 @@
 //! The question before an instance moves to a build some of its mods don't load on
 //! (`horizon_launcher::held_update`), and Home's notice while it stays where it is.
 use super::*;
-use horizon_launcher::held_update::{self, Check, Failed, Fitting, Mods, State, Unfit, Waiting};
+use horizon_launcher::held_update::{
+    self, Check, Failed, Fitting, Mods, Outcome, State, Unfit, Waiting,
+};
 use horizon_theme::glass::radius;
 
 /// What the window knows of the instances held back from a newer build.
@@ -132,7 +134,8 @@ impl Launcher {
     }
 
     /// Updates the selected instance; `without_failed`, going on without the mods whose versions
-    /// couldn't be installed the last time.
+    /// couldn't be installed the last time. A check that couldn't be made is made again first:
+    /// nothing is updated on a guess.
     fn update_held(&mut self, without_failed: bool) {
         let Some(w) = self.held_now().cloned() else {
             return;
@@ -149,12 +152,10 @@ impl Launcher {
                 worlds: failed.worlds,
             },
             (None, State::Ask(check) | State::Stayed(check)) => check,
-            (None, State::Unknown(_)) => Check {
-                on: w.on,
-                to: w.to,
-                mods: Mods::default(),
-                worlds: Vec::new(),
-            },
+            (None, State::Unknown(_)) => {
+                self.held.failed = None;
+                return self.ask_held(w.id);
+            }
         };
         self.held.busy = Some(tr("Updating…").to_string());
         self.held.error = None;
@@ -164,9 +165,12 @@ impl Launcher {
             let step = |line: &str, f: f32| {
                 let _ = tx.send(Msg::HeldStep(format!("{line} {:.0}%", f * 100.)));
             };
-            let back_up = !check.worlds.is_empty();
-            let result = held_update::update(&w.id, &check, back_up, &step);
-            let result = result.map(|failed| failed.map(|failed| (w.id, check.to, failed)));
+            let result = match held_update::update(&w.id, &check, &step) {
+                Ok(Outcome::Done) => Ok(None),
+                Ok(Outcome::Failed(failed)) => Ok(Some((w.id, check.to, failed))),
+                Ok(Outcome::Changed) => Err(held_update::changed().to_owned()),
+                Err(e) => Err(e),
+            };
             let _ = tx.send(Msg::HeldUpdated(result));
         });
     }
@@ -255,6 +259,7 @@ impl Launcher {
         };
         let update_label = match (worlds.len(), safe) {
             _ if failed.is_some() => tr("Try again"),
+            _ if check.is_none() => tr("Check again"),
             (0, true) => tr("Update"),
             (0, false) => tr("Update anyway"),
             (n, _) => native_mods::fit::back_up_and_update(n),
@@ -293,7 +298,10 @@ impl Launcher {
             ));
         }
         if !worlds.is_empty() {
-            notes = notes.child(note(native_mods::fit::update_worlds(worlds), t.warn));
+            notes = notes.child(note(
+                native_mods::fit::update_worlds(&held_update::world_names(worlds)),
+                t.warn,
+            ));
         }
         notes = notes.child(note(
             tr("If you stay, you can update later from Home.").into(),
@@ -517,7 +525,7 @@ impl Launcher {
             to: to.into(),
             mods,
             worlds: match kind {
-                "-worlds" => vec!["Hollow Hills".into()],
+                "-worlds" => vec![hollow_hills()],
                 _ => Vec::new(),
             },
         };
@@ -537,7 +545,7 @@ impl Launcher {
                 said: vec![format!("Lanterns wasn't updated: {why}")],
                 count: 1,
                 mods: left,
-                worlds: vec!["Hollow Hills".into()],
+                worlds: vec![hollow_hills()],
             };
             self.held.failed = Some((id.clone(), to.into(), failed));
         }
@@ -555,6 +563,21 @@ impl Launcher {
                 _ => State::Ask(check),
             },
         }];
+    }
+}
+
+/// The preview's world.
+fn hollow_hills() -> horizon_launcher::worlds::World {
+    horizon_launcher::worlds::World {
+        folder: "hollow".into(),
+        path: "hollow".into(),
+        name: "Hollow Hills".into(),
+        mode: "Survival",
+        last_played: std::time::UNIX_EPOCH,
+        version: None,
+        size: 0,
+        icon: None,
+        mods: Vec::new(),
     }
 }
 

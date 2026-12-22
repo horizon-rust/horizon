@@ -357,7 +357,6 @@ impl Launcher {
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             *this.mods.update_stayed.borrow_mut() = Some(key.clone());
-            this.mods.update_failed = None;
             // Kept for the next start too; in this window the answer holds even unsaved.
             let id = this.selected_instance().map(|i| i.id.clone());
             if let Some(Err(e)) = id.map(|id| held_update::stay(&id, &stayed)) {
@@ -367,13 +366,10 @@ impl Launcher {
             cx.notify();
         }));
         let to = check.to.clone();
-        let fitting = check.fitting.clone();
         let back_up = !check.worlds.is_empty();
         let take = button(
             "native-update-take",
-            if self.mods.update_failed.is_some() {
-                tr("Try again")
-            } else if back_up {
+            if back_up {
                 native_mods::fit::back_up_and_update(check.worlds.len())
             } else {
                 native_mods::fit::update()
@@ -386,53 +382,19 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.update_native(to.clone(), fitting.clone(), back_up, cx);
+            this.build_native_on(Some(to.clone()), back_up);
             cx.notify();
         }));
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text_in(13., pal.ink).child(check.summary.clone()))
-            .children(check.fitting.iter().map(|m| {
-                text_in(13., pal.ink).child(trf(
-                    "{mod}: {from} is replaced with {to}, which fits",
-                    &[("mod", &m.name), ("from", &m.from), ("to", &m.to)],
-                ))
-            }));
+            .child(text_in(13., pal.ink).child(check.summary.clone()));
         if back_up {
             body = body.child(
                 text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),
             );
         }
-        let failed = self.mods.update_failed.as_ref().filter(|(id, to, _)| {
-            *to == check.to && self.selected_instance().is_some_and(|i| i.id == *id)
-        });
-        let without = failed.map(|(_, to, failed)| {
-            body = std::mem::replace(&mut body, div()).children(
-                failed
-                    .said
-                    .iter()
-                    .map(|why| text_in(13., pal.warn).child(why.clone())),
-            );
-            if !failed.worlds.is_empty() {
-                body = std::mem::replace(&mut body, div()).child(
-                    text_in(13., pal.warn).child(native_mods::fit::update_worlds(&failed.worlds)),
-                );
-            }
-            let (to, fitting) = (to.clone(), failed.mods.fitting.clone());
-            let back_up = back_up || !failed.worlds.is_empty();
-            button(
-                "native-update-without",
-                held_update::go_on_without(failed),
-                Kind::Secondary,
-                &t,
-            )
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.update_native(to.clone(), fitting.clone(), back_up, cx);
-                cx.notify();
-            }))
-        });
         // The default choice first.
         let choices = div().flex().flex_wrap().gap(px(8.));
         let choices = if back_up {
@@ -440,7 +402,7 @@ impl Launcher {
         } else {
             choices.child(take).child(stay)
         };
-        self.panel().child(body.child(choices.children(without)))
+        self.panel().child(body.child(choices))
     }
 
     /// After the player chose to stay: the update is one press away.
@@ -470,44 +432,6 @@ impl Launcher {
                 .child(text_in(13., pal.ink).child(tr("A newer game build is installed.")))
                 .child(again),
         )
-    }
-
-    /// Installs the versions of the mods that fit build `to`, then builds on it. When one can't be
-    /// installed nothing changes, and the card offers to try again or to go on without it.
-    fn update_native(
-        &mut self,
-        to: String,
-        fitting: Vec<held_update::Fitting>,
-        back_up: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.mods.update_failed = None;
-        let Some(instance) = self.selected_instance().cloned() else {
-            return;
-        };
-        if fitting.is_empty() {
-            return self.build_native_for(instance, Some(to), back_up);
-        }
-        if std::mem::replace(&mut self.mods.update_taking, true) {
-            return;
-        }
-        let (home, build) = (instance.home.clone(), to.clone());
-        let id = instance.id.clone();
-        let work = cx
-            .background_executor()
-            .spawn(async move { held_update::install_fitting(&home, &build, &fitting) });
-        cx.spawn(async move |this, cx| {
-            let failed = work.await;
-            let _ = this.update(cx, |this, cx| {
-                this.mods.update_taking = false;
-                match failed {
-                    Some(failed) => this.mods.update_failed = Some((id, to, failed)),
-                    None => this.build_native_for(instance, Some(to), back_up),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
     }
 
     /// Where the instance's native mods stand, read again only when what it depends on changes.

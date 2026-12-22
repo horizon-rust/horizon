@@ -148,10 +148,12 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
     // A version that was promised can't be installed: nothing moves, and nothing was agreed to.
     let before = instances::find("modded").unwrap().held;
     let failing = |_: &Path, _: &[Fitting], _: Before<'_>| {
-        Err(vec![("tools".to_owned(), "no space".to_owned())])
+        let failed = vec![("tools".to_owned(), "no space".to_owned())];
+        Err(NotInstalled::Failed(failed))
     };
-    let failed = update_with("modded", &check, false, failing);
-    let failed = failed.unwrap().unwrap();
+    let Ok(Outcome::Failed(failed)) = update_with("modded", &check, failing) else {
+        panic!("didn't fail");
+    };
     assert_eq!(failed.said, ["tools wasn't updated: no space"]);
     assert_eq!(plays("modded"), NOV_21);
     assert_eq!(instances::find("modded").unwrap().held, before);
@@ -167,12 +169,12 @@ fn updating_anyway_keeps_the_mods_and_asks_only_about_new_ones_later() {
         worlds: failed.worlds,
         ..check
     };
-    let done = update_with("modded", &without, false, |_, mods, before| {
+    let done = update_with("modded", &without, |_, mods, before| {
         assert_eq!(mods, [fitting("maps")]);
         before().unwrap();
         Ok(())
     });
-    assert_eq!(done, Ok(None));
+    assert_eq!(done, Ok(Outcome::Done));
     assert_eq!(plays("modded"), NOV_22);
     assert!(modded.join("horizon-mods/ores.hmod").is_file());
 
@@ -241,7 +243,7 @@ fn a_mod_that_fits_again_is_asked_about_when_it_breaks_later() {
     let Some(State::Ask(check)) = settle_with(|_, _| broken()).pop().map(|w| w.state) else {
         panic!("not asked");
     };
-    update_with("modded", &check, false, |_, _, _| Ok(())).unwrap();
+    update_with("modded", &check, |_, _, _| Ok(())).unwrap();
     publish(NOV_23);
     assert_eq!(settle_with(|_, _| Ok(Mods::default())), []);
     assert_eq!(plays("modded"), NOV_23);
@@ -276,4 +278,121 @@ fn a_build_is_not_installed_when_the_hold_cannot_be_saved() {
     fs::remove_file(&store).unwrap();
     publish(NOV_22);
     assert_eq!(plays("modded"), NOV_21);
+}
+
+/// Going on is the player's answer to what a check found: without one there is nothing to answer.
+#[test]
+fn a_check_that_could_not_be_made_never_lets_the_instance_go() {
+    let Some(root) = own_home("a_check_that_could_not_be_made_never_lets_the_instance_go") else {
+        return;
+    };
+    two_instances(&root);
+    publish(NOV_22);
+    for without_failed in [false, true] {
+        let offline = |_: &Path, _: &str| Err("no connection".to_owned());
+        let said = update_named_with("modded", without_failed, offline, &|_, _| {}).unwrap_err();
+        assert!(said.contains("no connection"), "{said}");
+        assert_eq!(plays("modded"), NOV_21);
+    }
+}
+
+/// The versions of `maps` the browser's list in `home` has.
+fn list_maps(home: &Path, version: &str) {
+    let list = serde_json::json!({"entries": [{
+        "source": "horizon", "project": "maps", "slug": "maps", "title": "Maps", "kind": "mod",
+        "version": version, "number": version, "file": "horizon-mods/maps.hmod",
+        "checksum": "SHA-256:00", "page": "",
+    }]});
+    fs::write(home.join("mod-browser.json"), list.to_string()).unwrap();
+}
+
+#[test]
+fn an_update_cut_short_after_its_mod_files_is_finished_at_the_next_start() {
+    let Some(root) =
+        own_home("an_update_cut_short_after_its_mod_files_is_finished_at_the_next_start")
+    else {
+        return;
+    };
+    let modded = two_instances(&root);
+    list_maps(&modded, "1.0");
+    publish(NOV_22);
+    let found = |_: &Path, _: &str| Ok(mods(vec![fitting("maps")], vec![unfit("ores")]));
+    let Some(State::Ask(check)) = settle_with(found).pop().map(|w| w.state) else {
+        panic!("not asked");
+    };
+    // Cut short before the files change: nothing moved, and nothing is left behind.
+    let record = modded.join("mod-browser/update.json");
+    let cut = update_with("modded", &check, |_, _, before| {
+        before().unwrap();
+        Err(NotInstalled::Changed)
+    });
+    assert_eq!(cut, Ok(Outcome::Changed));
+    assert!(record.is_file());
+    finish_started();
+    assert!(!record.exists());
+    assert_eq!(plays("modded"), NOV_21);
+
+    // The files changed, and the instance couldn't be saved.
+    let store = root.join("launcher/instances.json");
+    let saved = fs::read(&store).unwrap();
+    let cut = update_with("modded", &check, |home, _, before| {
+        before().unwrap();
+        list_maps(home, "1.1");
+        fs::write(&store, "damaged").unwrap();
+        Ok(())
+    });
+    assert!(cut.is_err(), "{cut:?}");
+    fs::write(&store, saved).unwrap();
+    assert_eq!(plays("modded"), NOV_21);
+    finish_started();
+    assert_eq!(plays("modded"), NOV_22);
+    assert_eq!(
+        instances::find("modded").unwrap().held.without,
+        ["ores 1.0"]
+    );
+    assert!(!record.exists());
+}
+
+/// Worlds are backed up by folder: one renamed since the check is, and one that can't be stops
+/// the update.
+#[test]
+fn a_world_at_stake_is_backed_up_or_nothing_is_updated() {
+    use horizon_platform::world::nbt::{self, Tag};
+    let Some(root) = own_home("a_world_at_stake_is_backed_up_or_nothing_is_updated") else {
+        return;
+    };
+    let modded = two_instances(&root);
+    publish(NOV_22);
+    let world = modded.join("saves/hills");
+    fs::create_dir_all(&world).unwrap();
+    let name = |name: &str| {
+        let text = |s: &str| Tag::String(s.into());
+        let list = Tag::List(vec![Tag::compound([("ModId", text("ores"))])]);
+        let root = nbt::NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("Data", Tag::compound([("LevelName", text(name))])),
+                ("fml", Tag::compound([("LoadingModList", list)])),
+            ]),
+        };
+        let bytes = nbt::write_named(&root, nbt::Limits::default()).unwrap();
+        fs::write(world.join("level.dat"), bytes).unwrap();
+    };
+    name("Hollow Hills");
+    let found = |_: &Path, _: &str| Ok(mods(vec![], vec![unfit("ores")]));
+    let Some(State::Ask(check)) = settle_with(found).pop().map(|w| w.state) else {
+        panic!("not asked");
+    };
+    assert_eq!(world_names(&check.worlds), ["Hollow Hills"]);
+    name("Renamed");
+    let elsewhere = modded.join("moved");
+    fs::rename(&world, &elsewhere).unwrap();
+    let refused = update("modded", &check, &|_, _| {}).unwrap_err();
+    assert!(refused.contains("Hollow Hills"), "{refused}");
+    assert_eq!(plays("modded"), NOV_21);
+
+    fs::rename(&elsewhere, &world).unwrap();
+    assert_eq!(update("modded", &check, &|_, _| {}), Ok(Outcome::Done));
+    assert_eq!(plays("modded"), NOV_22);
+    assert_eq!(fs::read_dir(modded.join("backups")).unwrap().count(), 1);
 }

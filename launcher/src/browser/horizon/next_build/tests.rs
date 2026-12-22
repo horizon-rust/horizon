@@ -171,13 +171,20 @@ fn a_failed_version_leaves_every_file_as_it_was() {
             install_all(&home, &mods.fitting, || load(index), before, &|_, _| {})
         };
         // The worlds' backup fails, after the download and before any change.
-        let failed = install(&index, &|| Err("no space".into())).unwrap_err();
+        let NotInstalled::Failed(failed) = install(&index, &|| Err("no space".into())).unwrap_err()
+        else {
+            panic!("changed");
+        };
         assert_eq!(failed, [("coords_hud".to_owned(), "no space".to_owned())]);
         assert_eq!(fs::read(&file).unwrap(), ours);
         // The file is gone: no backup is made for nothing.
         let url = index.projects[0].versions[0].file.url.clone();
         index.projects[0].versions[0].file.url = "file:///nowhere/coords_hud.hmod".into();
-        let failed = install(&index, &|| panic!("nothing to install")).unwrap_err();
+        let NotInstalled::Failed(failed) =
+            install(&index, &|| panic!("nothing to install")).unwrap_err()
+        else {
+            panic!("changed");
+        };
         assert_eq!(failed[0].0, "coords_hud");
         assert_eq!(fs::read(&file).unwrap(), ours);
         let left = without(&home, &mods, &failed);
@@ -186,6 +193,19 @@ fn a_failed_version_leaves_every_file_as_it_was() {
         assert_eq!(ids, ["coords_hud", "addon"]);
 
         index.projects[0].versions[0].file.url = url;
+        // Only what the player was shown is installed, over what it was shown for.
+        let shown = &mods.fitting[0];
+        let other = |from: &str, to: &str| Fitting {
+            from: from.into(),
+            to: to.into(),
+            ..shown.clone()
+        };
+        for other in [other(&shown.from, "1.9.0"), other("0.9.0", &shown.to)] {
+            let before = || panic!("nothing to install");
+            let done = install_all(&home, &[other], || load(&index), &before, &|_, _| {});
+            assert_eq!(done, Err(NotInstalled::Changed));
+        }
+        assert_eq!(fs::read(&file).unwrap(), ours);
         install(&index, &|| Ok(())).unwrap();
         assert_ne!(fs::read(&file).unwrap(), ours);
     });

@@ -331,16 +331,24 @@ fn fitting(
     Ok(Some((v.version.clone(), drops)))
 }
 
-/// Installs the versions of `mods` that build `tag` loads into `home`, all of them or none.
+/// Why [`install_fitting`] changed nothing.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum NotInstalled {
+    /// A mod or what the registry has for it isn't what the check found.
+    Changed,
+    /// The mods that failed, and why; when the reason isn't one mod's, all of them.
+    Failed(Vec<(String, String)>),
+}
+
+/// Installs the versions `mods` names, which build `tag` loads, into `home`, all of them or none.
 /// `before` runs once everything is downloaded and checked, right before the first file changes.
-/// Err names the mods that failed, and why; when the reason isn't one mod's, all of them.
 pub(crate) fn install_fitting(
     home: &Path,
     tag: &str,
     mods: &[Fitting],
     before: &dyn Fn() -> Result<(), String>,
     progress: &dyn Fn(&str, f32),
-) -> Result<(), Vec<(String, String)>> {
+) -> Result<(), NotInstalled> {
     let _game = crate::game_shader_api::for_build(home, tag);
     install_all(home, mods, loaded, before, progress)
 }
@@ -351,9 +359,10 @@ fn install_all(
     registry: impl Fn() -> Result<Loaded, String>,
     before: &dyn Fn() -> Result<(), String>,
     progress: &dyn Fn(&str, f32),
-) -> Result<(), Vec<(String, String)>> {
-    let every =
-        |why: String| -> Vec<_> { mods.iter().map(|m| (m.id.clone(), why.clone())).collect() };
+) -> Result<(), NotInstalled> {
+    let every = |why: String| {
+        NotInstalled::Failed(mods.iter().map(|m| (m.id.clone(), why.clone())).collect())
+    };
     let l = registry().map_err(|why| every(no_answer(&why)))?;
     let _lock = crate::browser::lock_home(home).map_err(|e| every(e.to_string()))?;
     let list = installed::Installed::load(home).map_err(every)?;
@@ -368,12 +377,14 @@ fn install_all(
     });
     let mut failed = Vec::new();
     for m in mods {
-        if let Err(why) = add_fitting(&mut planner, &l.index, &list, m) {
-            failed.push((m.id.clone(), why));
+        match add_fitting(&mut planner, &l.index, &list, home, m) {
+            Ok(true) => {}
+            Ok(false) => return Err(NotInstalled::Changed),
+            Err(why) => failed.push((m.id.clone(), why)),
         }
     }
     if !failed.is_empty() {
-        return Err(failed);
+        return Err(NotInstalled::Failed(failed));
     }
     let paths = &planner.downloads.as_ref().expect("set above").paths;
     let steps: Vec<_> = planner
@@ -392,23 +403,36 @@ fn install_all(
         .map_err(every)
 }
 
-/// Plans the version of `m` the build loads and what it needs, with their files downloaded.
+/// Plans the version `m` names and what it needs, with their files downloaded. False when the
+/// installed version or the one an install picks now is another one than the player was shown.
 fn add_fitting<'a>(
     planner: &mut InstallPlanner<'a>,
     index: &'a index::Index,
     list: &installed::Installed,
+    home: &Path,
     m: &Fitting,
-) -> Result<(), String> {
-    let p = list
+) -> Result<bool, String> {
+    let entry = list
         .entries
         .iter()
         .find(|e| e.source == SourceId::Horizon && super::mod_id(e).unwrap_or(&e.project) == m.id)
-        .and_then(|e| index.project(&e.project))
-        .ok_or_else(|| format!("{} isn't in Horizon's registry.", m.id))?;
+        .filter(|e| version_at(&home.join(&e.file)).as_ref() == Some(&m.from));
+    let Some(entry) = entry else {
+        return Ok(false);
+    };
+    let p = index
+        .project(&entry.project)
+        .ok_or_else(|| trf("{mod} isn't in Horizon's registry.", &[("mod", &m.name)]))?;
     let v = match planner.choose(p, None, false)? {
         Some(v) => v,
         None => super::newest(index, p)?,
     };
+    if v.version != m.to {
+        // An older one is also what is left when nobody answered for the promised one's file.
+        let downloads = planner.downloads.as_ref();
+        let why = downloads.and_then(|d| d.unanswered.take());
+        return why.map_or(Ok(false), |why| Err(no_answer(&why)));
+    }
     let planned = planner.steps.len();
     planner.add(p, v, false, 0)?;
     for at in planned..planner.steps.len() {
@@ -419,7 +443,90 @@ fn add_fitting<'a>(
         }
         planner.checked_file(project, version)?;
     }
-    Ok(())
+    Ok(true)
+}
+
+/// The version the mod file at `path` says it is.
+fn version_at(path: &Path) -> Option<String> {
+    let manifest = match index::native::Bundle::read(path) {
+        Ok(bundle) => bundle.manifest,
+        Err(_) => Package::read(path).ok()?.manifest,
+    };
+    Some(manifest.version)
+}
+
+/// An update whose mod files may be in place while its instance isn't on the new build yet. The
+/// files change in one step and the instance in another: this is written before the first and
+/// removed after the second, so a crash in between is finished at the next start.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct Started {
+    pub on: String,
+    pub to: String,
+    /// The mods the player goes on without, as `instances::Held` keeps them.
+    pub without: Vec<String>,
+    /// The mods that are replaced, and with which version.
+    pub mods: Vec<(String, String)>,
+}
+
+/// In the game folder, under its lock, as the files it is about.
+const STARTED: &str = "mod-browser/update.json";
+
+impl Started {
+    /// Called by [`install_fitting`]'s `before`, which holds the folder's lock.
+    pub(crate) fn save(&self, home: &Path) -> Result<(), String> {
+        let path = home.join(STARTED);
+        let dir = home.join("mod-browser");
+        std::fs::create_dir_all(&dir)
+            .and_then(|()| {
+                let bytes = serde_json::to_vec_pretty(self)?;
+                installed::write_atomic(&dir, ".update.", ".part", &path, &bytes)
+            })
+            .map_err(|e| format!("{}: {e}", path.display()))
+    }
+
+    /// The one left in `home`, and whether its mod files are in place. None also while another
+    /// operation changes the folder: an update under way ends itself.
+    pub(crate) fn left_in(home: &Path) -> Result<Option<(Self, bool)>, String> {
+        let path = home.join(STARTED);
+        if !path.exists() {
+            return Ok(None);
+        }
+        let Some(_lock) = crate::browser::try_lock_home(home) else {
+            return Ok(None);
+        };
+        let bytes = match std::fs::read(&path) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            read => read.map_err(|e| format!("{}: {e}", path.display()))?,
+        };
+        let started: Self =
+            serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        // Puts back what an interrupted install moved, so the files are all old or all new.
+        let list = installed::Installed::load(home)?;
+        let in_place = started.mods.iter().all(|(id, to)| {
+            list.entries.iter().any(|e| {
+                e.source == SourceId::Horizon
+                    && super::mod_id(e) == Some(id.as_str())
+                    && e.version == *to
+            })
+        });
+        Ok(Some((started, in_place)))
+    }
+
+    /// Removes it from `home`. When the folder is busy it stays, and the next start removes it.
+    pub(crate) fn forget(&self, home: &Path) -> Result<(), String> {
+        let path = home.join(STARTED);
+        let Some(_lock) = crate::browser::try_lock_home(home) else {
+            return Ok(());
+        };
+        let ours = std::fs::read(&path)
+            .ok()
+            .and_then(|bytes| serde_json::from_slice::<Self>(&bytes).ok())
+            .is_some_and(|there| there == *self);
+        match ours {
+            true => std::fs::remove_file(&path).map_err(|e| format!("{}: {e}", path.display())),
+            false => Ok(()),
+        }
+    }
 }
 
 #[cfg(test)]

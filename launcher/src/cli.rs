@@ -1269,6 +1269,7 @@ pub fn run() -> Option<i32> {
     // Best effort here: a build or a pack install runs the migration again and refuses to
     // proceed when its save fails, so nothing builds on an unpersisted migration.
     let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    held_update::finish_started();
     let result = instances::absorb_held_selection().and_then(|()| match command {
         Cmd::Mcp | Cmd::AgentConfig { .. } if no_ai => Err(horizon_platform::no_ai::REFUSAL.into()),
         Cmd::Mcp => crate::mcp::serve().map(|()| 0),
@@ -3214,7 +3215,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         } => {
             let pin = (version != "latest").then_some(version.as_str());
             if pin.is_none() {
-                let label = "Updating mods".to_string();
+                let label = tr("Updating mods").to_string();
                 let bar = progress(label);
                 let said = held_update::update_named(&instance, without_failed, &|_, f| bar(f))?;
                 said.into_iter()
