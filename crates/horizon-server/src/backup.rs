@@ -7,8 +7,9 @@ use horizon_platform::world::{session_lock::SessionLock, world_storage};
 use horizon_server_launch::config::Config;
 use std::{
     fs::File,
-    io::{BufWriter, Write},
+    io::{BufWriter, Cursor, Seek, Write},
     path::{Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
     time::SystemTime,
 };
 use zip::{CompressionMethod, ZipArchive, ZipWriter, write::SimpleFileOptions};
@@ -68,14 +69,11 @@ fn stamped(time: SystemTime, name: &str) -> Result<String, String> {
     Ok(format!("{}-{name}.zip", stamp(time)))
 }
 
-/// Adds a folder to the zip, under `prefix`, skipping the game's session lock. Only regular files and
-/// folders are taken, and links are not followed: vanilla worlds hold no symlinks (vanilla refuses a world
-/// with one unless allow-listed), while a link in an extracted archive could pull a file from outside the
-/// server folder into the zip, and a FIFO or device would make the copy never finish.
-fn add_dir(zip: &mut ZipWriter<BufWriter<File>>, dir: &Path, prefix: &str) -> Result<(), String> {
-    let options = SimpleFileOptions::default()
-        .compression_method(CompressionMethod::Deflated)
-        .large_file(true);
+/// The files of a folder, under `prefix`, skipping the game's session lock: each with its name in the zip.
+/// Only regular files and folders are taken, and links are not followed: vanilla worlds hold no symlinks
+/// (vanilla refuses a world with one unless allow-listed), while a link in an extracted archive could pull a
+/// file from outside the server folder into the zip, and a FIFO or device would make the copy never finish.
+fn list_files(dir: &Path, prefix: &str, files: &mut Vec<(PathBuf, String)>) -> Result<(), String> {
     let mut entries: Vec<_> = std::fs::read_dir(dir)
         .map_err(|e| format!("{}: {e}", dir.display()))?
         .flatten()
@@ -89,20 +87,102 @@ fn add_dir(zip: &mut ZipWriter<BufWriter<File>>, dir: &Path, prefix: &str) -> Re
             .file_type()
             .map_err(|e| format!("{}: {e}", path.display()))?;
         if kind.is_dir() {
-            add_dir(zip, &path, &inner)?;
+            list_files(&path, &inner, files)?;
         } else if !kind.is_file() {
             eprintln!(
                 "horizon-server: backup skips {}: not a regular file or folder",
                 path.display()
             );
         } else if name != "session.lock" {
-            zip.start_file(inner.as_str(), options)
-                .map_err(|e| e.to_string())?;
-            let mut file = File::open(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-            std::io::copy(&mut file, zip).map_err(|e| format!("{}: {e}", path.display()))?;
+            files.push((path, inner));
         }
     }
     Ok(())
+}
+
+/// A file up to this size is compressed in memory by a worker; a larger one is streamed in turn.
+const IN_MEMORY: u64 = 64 << 20;
+
+/// Streams one file into the zip.
+fn add_file<W: Write + Seek>(
+    zip: &mut ZipWriter<W>,
+    path: &Path,
+    inner: &str,
+) -> Result<(), String> {
+    let options = SimpleFileOptions::default()
+        .compression_method(CompressionMethod::Deflated)
+        .large_file(true);
+    zip.start_file(inner, options).map_err(|e| e.to_string())?;
+    let mut file = File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    std::io::copy(&mut file, zip).map_err(|e| format!("{}: {e}", path.display()))?;
+    Ok(())
+}
+
+/// Adds `files` to the zip in their order, compressing up to `threads` of them at once: each into a zip of
+/// its own in memory, whose compressed bytes are then copied over as they are.
+fn add_files(
+    zip: &mut ZipWriter<BufWriter<File>>,
+    files: &[(PathBuf, String)],
+    threads: usize,
+) -> Result<(), String> {
+    if threads < 2 {
+        return files
+            .iter()
+            .try_for_each(|(path, inner)| add_file(zip, path, inner));
+    }
+    // `None`: too large to hold, the writer streams it.
+    type Packed = Result<Option<Vec<u8>>, String>;
+    let pack = |path: &Path, inner: &str| -> Packed {
+        let size = std::fs::metadata(path)
+            .map_err(|e| format!("{}: {e}", path.display()))?
+            .len();
+        if size > IN_MEMORY {
+            return Ok(None);
+        }
+        let mut one = ZipWriter::new(Cursor::new(Vec::new()));
+        add_file(&mut one, path, inner)?;
+        Ok(Some(one.finish().map_err(|e| e.to_string())?.into_inner()))
+    };
+    std::thread::scope(|scope| {
+        // The files' results in their order, a few ahead of the writer: what bounds the memory held.
+        let (order, ordered) = mpsc::sync_channel::<mpsc::Receiver<Packed>>(threads);
+        let next = Arc::new(Mutex::new((files.iter(), order)));
+        for _ in 0..threads {
+            let next = next.clone();
+            scope.spawn(move || {
+                loop {
+                    let (file, done) = {
+                        let mut next = next.lock().unwrap();
+                        let Some(file) = next.0.next() else { break };
+                        let (done, result) = mpsc::sync_channel(1);
+                        // The writer gave up: nothing left to compress for.
+                        if next.1.send(result).is_err() {
+                            break;
+                        }
+                        (file, done)
+                    };
+                    let _ = done.send(pack(&file.0, &file.1));
+                }
+            });
+        }
+        drop(next);
+        let mut files = files.iter();
+        for result in ordered {
+            let (path, inner) = files.next().ok_or("more results than files")?;
+            match result.recv().map_err(|e| e.to_string())?? {
+                Some(bytes) => {
+                    let mut one = ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+                    let entry = one.by_index_raw(0).map_err(|e| e.to_string())?;
+                    zip.raw_copy_file(entry).map_err(|e| e.to_string())?;
+                }
+                None => add_file(zip, path, inner)?,
+            }
+        }
+        if files.next().is_some() {
+            return Err("the backup stopped before the last file".into());
+        }
+        Ok(())
+    })
 }
 
 /// Zips the world and the settings into `backups/<file_name>`. The zip is written under a temporary name
@@ -122,7 +202,9 @@ pub fn create(dir: &Path, config: &Config, file_name: &str) -> Result<PathBuf, S
     } else {
         None
     };
-    create_archive(dir, config, file_name, session.is_some())
+    // Nothing else runs on the world: compressing may take every core.
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    create_archive(dir, config, file_name, session.is_some(), threads)
 }
 
 /// Only after the running game, which owns session.lock, has paused and flushed Anvil.
@@ -133,7 +215,8 @@ pub(crate) fn create_live_anvil(
 ) -> Result<PathBuf, String> {
     let world = dir.join(&config.world.name);
     world_storage::require_anvil(&world, "back up a running world").map_err(|e| e.to_string())?;
-    create_archive(dir, config, file_name, world.is_dir())
+    // The game is running: one thread, the ticks keep the others.
+    create_archive(dir, config, file_name, world.is_dir(), 1)
 }
 
 fn create_archive(
@@ -141,6 +224,7 @@ fn create_archive(
     config: &Config,
     file_name: &str,
     include_world: bool,
+    threads: usize,
 ) -> Result<PathBuf, String> {
     let backups = dir.join(DIR);
     std::fs::create_dir_all(&backups).map_err(|e| format!("{}: {e}", backups.display()))?;
@@ -185,7 +269,9 @@ fn create_archive(
         }
         let mut zip = ZipWriter::new(BufWriter::new(file));
         if include_world {
-            add_dir(&mut zip, &world, &config.world.name)?;
+            let mut files = Vec::new();
+            list_files(&world, &config.world.name, &mut files)?;
+            add_files(&mut zip, &files, threads)?;
         }
         let options = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
         for name in FILES {
