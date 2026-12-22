@@ -63,6 +63,28 @@ impl WasmImports {
             .iter()
             .map(|call| (call.key.as_str(), call))
             .collect();
+        let same = |now: &mod_surface::boundary::Call, was: &mod_surface::boundary::Call| {
+            now.takes(&was.signature)
+                && (now.export, &now.owned) == (was.export, &was.owned)
+                && (listed || now.codecs == was.codecs)
+        };
+        // Asked whatever its source uses: without the answer every callback would be silently off.
+        for (owner, method) in mod_surface::boundary::SUBSCRIBED {
+            let of = |key: &str| key.split_once("::").is_some_and(|(of, _)| of == *owner);
+            if !built.calls.iter().any(|call| call.export && of(&call.key)) {
+                continue;
+            }
+            let query = format!("{owner}::{method}");
+            let was = built.calls.iter().find(|call| call.key == query);
+            let fits = match (was, target.get(query.as_str())) {
+                (Some(was), Some(now)) => same(now, was),
+                (None, None) => true,
+                _ => false,
+            };
+            if !fits {
+                return Some(format!("the Wasm layout of {query} changed"));
+            }
+        }
         for key in self.calls.iter().filter(|key| used(key)) {
             if target.get(key.as_str()).is_none_or(|call| call.export) {
                 return Some(format!("this game lacks the Wasm import {key}"));
@@ -73,10 +95,7 @@ impl WasmImports {
                 continue;
             }
             match target.get(call.key.as_str()) {
-                Some(other)
-                    if other.takes(&call.signature)
-                        && (other.export, &other.owned) == (call.export, &call.owned)
-                        && (listed || other.codecs == call.codecs) => {}
+                Some(other) if same(other, call) => {}
                 Some(_) => return Some(format!("the Wasm layout of {} changed", call.key)),
                 None => return Some(format!("this game lacks the Wasm callback {}", call.key)),
             }
@@ -586,6 +605,40 @@ mod fit_tests {
         assert!(imports.mismatch("other", &built, &game, None).is_some());
         game.calls[0].signature = "changed".into();
         assert!(imports.mismatch("built", &built, &game, None).is_some());
+    }
+
+    /// The game refuses a mod it can't ask what a part subscribes to, whatever its source names.
+    #[test]
+    fn a_changed_or_missing_subscription_query_never_fits() {
+        let (imports, mut built) = fixture();
+        let uses: UsedCalls = std::iter::once("Host::other").collect();
+        let query = Call {
+            key: "BlockPart::block_subscribed".into(),
+            ..built.calls[2].clone()
+        };
+        let callback = Call {
+            key: "BlockPart::tick_block".into(),
+            ..query.clone()
+        };
+        built.calls.extend([query, callback]);
+        let mut game = built.clone();
+        game.loads = Some(Loads {
+            sdks: vec![],
+            unused_calls: true,
+        });
+        let mismatch =
+            |built: &Boundary, game: &Boundary| imports.mismatch("built", built, game, Some(&uses));
+        assert_eq!(mismatch(&built, &game), None);
+        let mut changed = game.clone();
+        changed.calls[3].signature = "changed".into();
+        let mut lacking = built.clone();
+        lacking.calls.remove(3);
+        for why in [mismatch(&built, &changed), mismatch(&lacking, &game)] {
+            assert!(why.unwrap().contains("BlockPart::block_subscribed"));
+        }
+        // An SDK without the part has nothing to ask.
+        lacking.calls.pop();
+        assert_eq!(mismatch(&lacking, &game), None);
     }
 
     /// The clipboard calls an older SDK links refuse a mod to a game that judges it by its imports.

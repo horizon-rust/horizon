@@ -226,7 +226,8 @@ pub(crate) fn check(
         let has = table.iter().any(|(key, _, export)| {
             *export && key.split_once("::").is_some_and(|(of, _)| of == owner)
         });
-        if has && mine.get(query) != game.get(query) {
+        let answers = (mine.get(query)).is_some_and(|theirs| game.same(query, *theirs));
+        if has && !answers {
             return Err(Refusal::Call {
                 call: query.to_owned(),
                 changed: true,
