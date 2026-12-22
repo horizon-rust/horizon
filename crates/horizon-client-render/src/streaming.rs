@@ -2296,6 +2296,21 @@ impl Streaming {
     fn owns(&self, x: i32, z: i32) -> bool {
         self.tenure(x, z).is_some_and(|t| t.open)
     }
+    /// Whether the square of chunks out to `radius` round `center` has ground of this streamer's own
+    /// ([`Streaming::own`]): all of it, without one. A ticket of the level asks for its square only then:
+    /// otherwise every streamer of the level reads the square, and all but its owner throw it away.
+    pub fn holds_any(&self, (x, z): (i32, i32), radius: i32) -> bool {
+        // Ground changes hands in squares at least 4 chunks wide, so every 4th chunk and the far edge
+        // meet each one.
+        let steps = || (-radius..radius).step_by(4).chain([radius]);
+        self.own.is_none()
+            || steps().any(|dx| {
+                steps().any(|dz| {
+                    let (x, z) = self.stored(x.saturating_add(dx), z.saturating_add(dz));
+                    self.tenure(x, z).is_some()
+                })
+            })
+    }
     fn tenure(&self, x: i32, z: i32) -> Option<Tenure> {
         match &self.own {
             Some(own) => own(x, z),
