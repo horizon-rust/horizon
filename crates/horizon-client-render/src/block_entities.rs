@@ -1102,7 +1102,8 @@ impl BlockEntities {
     /// far ones are skipped whole; the caller checks each distance).
     pub fn mods_near(&self, x: f64, z: f64, radius: f64) -> impl Iterator<Item = &Pos> {
         let far = move |c: i32, at: f64| {
-            let (lo, hi) = (f64::from(c * 16), f64::from(c * 16 + 16));
+            let lo = f64::from(c) * 16.0;
+            let hi = lo + 16.0;
             at < lo - radius || at > hi + radius
         };
         self.mods
@@ -2285,6 +2286,10 @@ mod tests {
         assert!(b.get(&none).is_some());
         b.remove(&none);
         assert!(b.get(&none).is_none() && b.is_asleep(&asleep));
+        let last = (i32::MAX, 0, 0);
+        b.insert(last, BlockEntity::Mod(Box::default()));
+        assert_eq!(near(&b, f64::from(i32::MAX), 0.0, 8.0), [last]);
+        assert!(near(&b, 0.0, 0.0, 8.0).is_empty());
     }
 
     fn near(b: &BlockEntities, x: f64, z: f64, radius: f64) -> Vec<Pos> {
