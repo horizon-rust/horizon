@@ -11,6 +11,7 @@ use horizon_client::world::World;
 use serde::Serialize;
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::mpsc::{Receiver, sync_channel};
 use std::mem::size_of;
 use std::sync::Arc;
 
@@ -310,7 +311,7 @@ struct Renderer {
 }
 
 /// A serving game's own parts: the columns it holds, its generation, entities, players, chunk send caches and queues.
-struct ServerSide {
+pub(in crate::game) struct ServerSide {
     columns: Columns,
     addresses: FxHashSet<usize>,
     generation: Generation,
@@ -720,20 +721,50 @@ impl Game<'_> {
     }
 
     pub(super) fn memory_report(&self) -> MemoryReport {
-        let (commit, peak_commit) = horizon_threads::allocator_commit();
-        let live = horizon_threads::allocator_stats::live_bytes();
-        let arenas = horizon_threads::allocator_stats::arenas();
-        let resident = horizon_threads::process_memory::resident_bytes();
-        let dedicated = self.options.dedicated.is_some();
-        // The single-player server thread's own levels: a second copy of the
-        // columns both hold, unless they share sections.
-        let server = if dedicated {
+        let server = if self.options.dedicated.is_some() {
             Some(self.server_side())
         } else {
             self.integrated
                 .as_ref()
                 .and_then(|i| i.call(|g| g.server_side()))
         };
+        self.memory_report_with(server)
+    }
+
+    /// Asks the single-player server thread for its part of the report without waiting; the answer comes on the channel.
+    pub(in crate::game) fn ask_server_side(&self) -> Option<Receiver<ServerSide>> {
+        let integrated = self.integrated.as_ref()?;
+        let (tx, rx) = sync_channel(1);
+        integrated
+            .post(move |g| {
+                let _ = tx.send(g.server_side());
+            })
+            .then_some(rx)
+    }
+
+    /// A capture's rows, without waiting for the server thread: `server` is its answer to [`Game::ask_server_side`].
+    /// A dedicated server is the server thread and reads its own part here.
+    pub(in crate::game) fn capture_memory_rows(
+        &self,
+        server: Option<ServerSide>,
+    ) -> Vec<(String, f64)> {
+        let server = if self.options.dedicated.is_some() {
+            Some(self.server_side())
+        } else {
+            server
+        };
+        let report = self.memory_report_with(server);
+        flatten_report(&serde_json::to_value(report).unwrap_or(Value::Null))
+    }
+
+    fn memory_report_with(&self, server: Option<ServerSide>) -> MemoryReport {
+        let (commit, peak_commit) = horizon_threads::allocator_commit();
+        let live = horizon_threads::allocator_stats::live_bytes();
+        let arenas = horizon_threads::allocator_stats::arenas();
+        let resident = horizon_threads::process_memory::resident_bytes();
+        let dedicated = self.options.dedicated.is_some();
+        // `server` is the single-player server thread's own levels: a second copy of the
+        // columns both hold, unless they share sections.
         let window = (!dedicated).then(|| self.level_census());
         // The window's sections the server thread holds too (lan/handoff.rs).
         let shared = server.as_ref().filter(|_| !dedicated).map(|s| {

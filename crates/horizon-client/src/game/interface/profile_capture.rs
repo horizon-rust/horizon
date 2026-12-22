@@ -4,7 +4,7 @@ use super::integrated::{
     NO_ANSWER,
     capture::{Live, ServerSide, Target},
 };
-use super::memory::{MEMORY_EVERY_S, flatten_report};
+use super::memory::{MEMORY_EVERY_S, ServerSide as MemoryPart};
 use super::perf_remote::Served;
 use super::profile_lines::{self as lines, Notice};
 use crate::Result;
@@ -69,6 +69,20 @@ fn parse_trace<'a>(words: &[&'a str]) -> std::result::Result<Trace<'a>, &'static
     }
 }
 
+/// How long a memory snapshot waits for the server thread's part before going without it.
+const MEMORY_ANSWER_WAIT: Duration = Duration::from_secs(2);
+
+/// A memory snapshot waiting, over later frames, for the server thread's part.
+struct MemoryPending {
+    label: String,
+    /// When it was asked for, the snapshot's time.
+    t: f64,
+    answer: Option<Receiver<MemoryPart>>,
+    since: Instant,
+    /// The stop that takes place once this snapshot is written.
+    stop: Option<(StopReason, Vec<BenchResult>)>,
+}
+
 const NO_CAPTURE: &str = "no capture is running; start one with profile start";
 
 /// Whether the single-player server thread writes into the window's capture.
@@ -128,6 +142,7 @@ pub(super) struct Profile {
     started_by: Trigger,
     /// When the running capture takes its next memory snapshot, and how many it has taken.
     memory_due: Option<(f64, u32)>,
+    memory_pending: Option<MemoryPending>,
     /// Where the answer to a `/profiler` request that finishes later arrives.
     chat_answer: Option<Receiver<String>>,
     jobs: VecDeque<(PathBuf, Job)>,
@@ -170,6 +185,7 @@ impl Profile {
             perf: ClientPerf::new(slow_ms),
             started_by: Trigger::Unspecified,
             memory_due: None,
+            memory_pending: None,
             chat_answer: None,
             jobs: VecDeque::new(),
             job: None,
@@ -668,13 +684,40 @@ impl Game<'_> {
     }
 
     fn stop_profile_with(&mut self, reason: StopReason, bench: Vec<BenchResult>) -> Result<()> {
-        if self.profile.perf.capturing() {
-            self.take_memory_snapshot("stop");
+        if !self.profile.perf.capturing() {
+            return Err("no capture is running".into());
         }
         let t = self.profile.perf.now();
         if self.profile.stopped_after.is_none() {
             self.profile.stopped_after = self.profile.perf.status(t).map(|s| s.elapsed_s);
         }
+        let waiting = self
+            .profile
+            .memory_pending
+            .as_mut()
+            .and_then(|p| p.stop.take());
+        if reason == StopReason::Shutdown {
+            // No later frame will come, so the closing game waits for the server thread here.
+            let (reason, bench) = waiting.unwrap_or((reason, bench));
+            self.profile.memory_pending = None;
+            let server = self.ask_server_side();
+            let server = server.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok());
+            self.write_memory_snapshot(t, "stop", server);
+            return self.end_capture(reason, bench);
+        }
+        if let Some(waiting) = waiting {
+            if let Some(pending) = &mut self.profile.memory_pending {
+                pending.stop = Some(waiting);
+            }
+            return Err("the capture is already stopping".into());
+        }
+        self.ask_memory_snapshot("stop", Some((reason, bench)));
+        Ok(())
+    }
+
+    /// Ends the window's capture now that its last snapshot is written.
+    fn end_capture(&mut self, reason: StopReason, bench: Vec<BenchResult>) -> Result<()> {
+        let t = self.profile.perf.now();
         let gpu = self.gpu_readout();
         let server = self.profile.server_live();
         if !self.profile.perf.stop_with(t, reason, gpu, bench) {
@@ -913,17 +956,57 @@ impl Game<'_> {
         }
     }
 
-    fn take_memory_snapshot(&mut self, label: &str) {
-        let rows = flatten_report(&self.memory_value());
-        let t = self.profile.perf.now();
+    fn write_memory_snapshot(&mut self, t: f64, label: &str, server: Option<MemoryPart>) {
+        let rows = horizon_client::spans::time("perf_memory", || self.capture_memory_rows(server));
         self.profile.perf.memory_snapshot(t, label, &rows);
+    }
+
+    /// Asks for a snapshot's server part; [`Game::poll_memory_snapshot`] writes it once it arrives.
+    fn ask_memory_snapshot(&mut self, label: &str, stop: Option<(StopReason, Vec<BenchResult>)>) {
+        let answer = if self.export_server_calls_blocked() {
+            None
+        } else {
+            self.ask_server_side()
+        };
+        self.profile.memory_pending = Some(MemoryPending {
+            label: label.to_owned(),
+            t: self.profile.perf.now(),
+            answer,
+            since: Instant::now(),
+            stop,
+        });
+    }
+
+    /// Writes the waiting snapshot once the server thread answered, then stops the capture if it asked for that.
+    fn finish_memory_snapshot(&mut self) {
+        let Some(pending) = &self.profile.memory_pending else {
+            return;
+        };
+        let server = match pending.answer.as_ref().map(Receiver::try_recv) {
+            Some(Ok(server)) => Some(server),
+            Some(Err(TryRecvError::Empty)) if pending.since.elapsed() < MEMORY_ANSWER_WAIT => return,
+            _ => None,
+        };
+        let Some(pending) = self.profile.memory_pending.take() else {
+            return;
+        };
+        self.write_memory_snapshot(pending.t, &pending.label, server);
+        if let Some((reason, bench)) = pending.stop
+            && let Err(e) = self.end_capture(reason, bench)
+        {
+            log::warn!("Horizon: the capture did not stop: {e}");
+        }
     }
 
     /// A capture's memory snapshots: one as it starts, then every `MEMORY_EVERY_S`.
     fn poll_memory_snapshot(&mut self) {
         if !self.profile.perf.capturing() {
             self.profile.memory_due = None;
+            self.profile.memory_pending = None;
             return;
+        }
+        if self.profile.memory_pending.is_some() {
+            return self.finish_memory_snapshot();
         }
         if self.export_server_calls_blocked() {
             return;
@@ -931,15 +1014,13 @@ impl Game<'_> {
         let now = self.profile.perf.now();
         match self.profile.memory_due {
             None => {
-                self.take_memory_snapshot("start");
+                self.ask_memory_snapshot("start", None);
                 self.profile.memory_due = Some((now + MEMORY_EVERY_S, 0));
             }
             Some((due, taken)) if now >= due => {
                 let taken = taken + 1;
-                self.take_memory_snapshot(&format!(
-                    "{}s",
-                    u64::from(taken) * MEMORY_EVERY_S as u64
-                ));
+                let label = format!("{}s", u64::from(taken) * MEMORY_EVERY_S as u64);
+                self.ask_memory_snapshot(&label, None);
                 self.profile.memory_due = Some((due + MEMORY_EVERY_S, taken));
             }
             Some(_) => {}
