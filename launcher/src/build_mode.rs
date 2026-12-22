@@ -367,6 +367,7 @@ impl Launcher {
         }));
         let to = check.to.clone();
         let back_up = !check.worlds.is_empty();
+        let agreed = check.agreed.clone();
         let take = button(
             "native-update-take",
             if back_up {
@@ -382,7 +383,7 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.build_native_on(Some(to.clone()), back_up);
+            this.build_native_on(Some(to.clone()), agreed.clone());
             cx.notify();
         }));
         let mut body = div()
@@ -785,7 +786,10 @@ impl Launcher {
                 // choice) rather than whatever is selected when the install ends.
                 let request = match &this.native_failed_request {
                     Some(request) => Some(request.clone()),
-                    None => this.native_for.clone().map(|id| (id, None, false)),
+                    None => this
+                        .native_for
+                        .clone()
+                        .map(|id| (id, None, native_mods::BackUp::Ask)),
                 };
                 this.native_tools_install = request.clone();
                 this.native_error = Some(tr("Installing the build tools…").into());
@@ -860,7 +864,7 @@ impl Launcher {
     fn worlds_choice(&self, stake: &native_mods::AtStake, pal: Pal, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         // The same build again: on the base it stopped on, the worlds backed up first.
-        let base = stake.base.clone();
+        let (base, agreed) = (stake.base.clone(), stake.agreed.clone());
         // The label names the build played now, read at render: the stop
         // captured `stake.stay` earlier, and the player may have changed
         // version since (#24312 review on #24311).
@@ -906,7 +910,7 @@ impl Launcher {
                         )
                         .on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
-                                this.build_native_on(Some(base.clone()), true);
+                                this.build_native_on(Some(base.clone()), agreed.clone());
                                 cx.notify();
                             },
                         )),
@@ -1177,6 +1181,7 @@ impl Launcher {
                 ),
                 // Made for another build: it fits this one, and the build compiles it as usual.
                 Route::Fits { line } => ("tick-02", pal.success, tr("Fits this game").into(), line.clone()),
+                Route::Untested { line } => ("information-circle", pal.accent, native_mods::fit::untested().into(), line.clone()),
                 // It stays installed; the build leaves it out and says so.
                 Route::Unfit {
                     headline,
