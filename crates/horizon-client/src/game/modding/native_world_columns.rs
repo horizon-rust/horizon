@@ -193,7 +193,7 @@ impl Game<'_> {
                 continue;
             }
             let mut y = ceiling_y.min(shape.max_y() - 1);
-            let mut seen_open = false;
+            let mut seen_open = ceiling_y >= shape.max_y();
             let mut checked = 0u32;
             let mut floor_y = None;
             while y >= shape.min_y && checked < max_depth {

@@ -520,8 +520,9 @@ fn client_cave_columns_read_the_floor_below_the_ceiling() {
         column(4, &[(49, stone.0), (50, water.0)]);
         // x=5: leaves over a log.
         column(5, &[(55, log.0), (60, leaves.0)]);
-        // x=6 stays empty; x=7 has a floor at the build bottom.
+        // x=6 stays empty; x=7 has a floor at the build bottom; x=8 is solid at the build top.
         column(7, &[(-64, stone.0)]);
+        column(8, &[(319, stone.0)]);
         game.handle_packet(cave_packet(air.0, &placed, &[lava.0, water.0]))
             .unwrap();
 
@@ -619,6 +620,16 @@ fn client_cave_columns_read_the_floor_below_the_ceiling() {
         );
         assert_eq!(
             heights(&[(7, 0)], -100, 64, Heightmap::MotionBlocking),
+            [None]
+        );
+        // Space above the build height is open, so a solid build top is a floor; a ceiling
+        // inside the build height still skips solid blocks.
+        assert_eq!(
+            heights(&[(8, 0)], 400, 1, Heightmap::WorldSurface),
+            [Some(320)]
+        );
+        assert_eq!(
+            heights(&[(8, 0)], 319, 1, Heightmap::WorldSurface),
             [None]
         );
         // Caps, reading nothing; empty input succeeds empty.
