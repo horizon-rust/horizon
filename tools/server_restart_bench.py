@@ -330,6 +330,11 @@ class Bots:
                 full = None
         return full
 
+    def missing(self):
+        """The bots not in play now."""
+        last = {bot: what for what, bot, _ in self.events()}
+        return [bot for bot in range(self.n) if last.get(bot) != "ready"]
+
     def stop(self):
         if self.process.poll() is None:
             try:
@@ -342,8 +347,11 @@ class Bots:
 
 
 def spot(i, bots):
-    """Bot i's spot on a square grid round the origin."""
-    side = math.ceil(math.sqrt(bots))
+    """Bot i's spot on a square grid round the origin. The origin's own cell is left out (the bot there takes the
+    one after the last): a player saved at the world spawn may never finish joining with regions on."""
+    side = math.ceil(math.sqrt(bots + 1))
+    if (i % side, i // side) == (side // 2, side // 2):
+        i = bots
     return (i % side - side // 2) * SPACING, (i // side - side // 2) * SPACING
 
 
@@ -406,7 +414,10 @@ def run_once(args, binary, folder, out, label):
         if not args.startup_only:
             bots = Bots(binary, port, args, out, label)
             joined = time.time()
-            wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.2)
+            try:
+                wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.2)
+            except RuntimeError as e:
+                raise RuntimeError(f"{e}; not in play: {bots.missing()}") from e
             if not args.world:
                 spread_bots(server, bots, args)
             time.sleep(args.settle)
