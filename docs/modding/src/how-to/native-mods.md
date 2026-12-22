@@ -13,8 +13,8 @@ In the launcher's Mods browser, open a project and select a release under **Vers
 which builds it fits. Install and Update take the newest release that fits the selected build.
 When a release targets another build, the launcher downloads it in the background and compares
 what it uses with that build's SDK, whose index and surface it fetches once (under 10 MB), then
-tries the next older one: up to 8 releases or 32 MB. It doesn't run the mod or change the
-instance's version. An unchecked release isn't offered for installation. A positive check still
+tries older ones: up to 8 releases, and no more once 32 MB were read. It doesn't run the mod or change the
+instance's version. An unchecked release isn't offered or installed. A positive check still
 needs a successful build. Content mods are checked by their declared API line, without a package download.
 
 The pages in this section follow a mod from its source to a player's game and a server:

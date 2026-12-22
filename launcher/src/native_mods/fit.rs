@@ -524,7 +524,11 @@ pub(crate) fn none_fits(name: &str, made_for: &str, commit: &str, build: &str) -
     );
     let way_on = match sdk_cache::age(made_for, commit) {
         Age::Newer => update_direction(made_for),
-        _ => tr("Ask its author for an update made for this game.").to_owned(),
+        Age::Older => tr("Ask its author for an update made for this game.").to_owned(),
+        Age::Unknown => {
+            tr("Update this instance, or ask its author for an update made for this game.")
+                .to_owned()
+        }
     };
     format!("{headline} {way_on}")
 }
