@@ -983,11 +983,15 @@ where
                 column_tops[col_idx] = top;
             }
         }
-        // Material-rule worker over the full noise volume, sharing the
-        // pipeline sampler context as `build_surface_shared` does.
+        // Material-rule worker over the noise volume up to the highest y an
+        // ore vein can place a block at, sharing the pipeline sampler context
+        // as `build_surface_shared` does.
+        let vein_top = rule.ore_vein_top().clamp(by0, by0 + sy as i32 - 1);
+        let vein_volume = DensityVolume::new([16, vein_top - by0 + 1, 16], [bx0, by0, bz0], [1; 3])
+            .map_err(|_| SurfaceError::InvalidVolume)?;
         let mut sources = MaterialDensitySources::new(
             surface,
-            volume,
+            vein_volume,
             preliminary_surface,
             SamplerContext::default(),
         )?;
@@ -1293,6 +1297,8 @@ mod tests {
         worldgen::terrain::{PreLightChunkStage, TerrainBlockStates},
     };
     use horizon_core::{nbt::Tag, position::ChunkPos};
+
+    mod fused;
 
     const STONE: BlockStateId = BlockStateId(2);
 

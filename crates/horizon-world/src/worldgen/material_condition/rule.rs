@@ -201,9 +201,14 @@ impl<R: RandomSource> CompiledRule<R> {
                 raw_ore_chance,
                 densities,
                 random,
+                positive_y: [low, high],
                 two_d,
-                ..
             } => {
+                // The density is never positive there, and the chunk's volume
+                // need not hold it (`MaterialRule::ore_vein_top`).
+                if context.position.y < *low || context.position.y > *high {
+                    return Ok(None);
+                }
                 // Densities use the context; randomness uses application coordinates.
                 let revision = |i: usize| {
                     if two_d[i] {
