@@ -3105,7 +3105,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             let made = instances::create_java(&name, id)?;
             match loader {
                 Some(loader) => changed(instances::edit(&made.id, |m| {
-                    m.java.get_or_insert_with(Default::default).loader = Some(loader)
+                    m.java.get_or_insert_default().loader = Some(loader)
                 })?),
                 None => changed(made),
             }
@@ -3138,7 +3138,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 kind => Some(loaders::choose(kind, &java.minecraft, version.as_deref())?),
             };
             changed(instances::edit(&instance, |m| {
-                m.java.get_or_insert_with(Default::default).loader = loader
+                m.java.get_or_insert_default().loader = loader
             })?)
         }
         InstanceCmd::Versions { snapshots, old } => {
@@ -3168,7 +3168,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 ));
             }
             changed(instances::edit(&instance, |m| {
-                let java = m.java.get_or_insert_with(Default::default);
+                let java = m.java.get_or_insert_default();
                 if auto {
                     java.home = None;
                 }
