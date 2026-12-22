@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use horizon_launcher::account::{self, Accounts};
 use horizon_launcher::backend::{self, Release};
 use horizon_launcher::github_mods;
+use horizon_launcher::held_update;
 use horizon_launcher::i18n::{tr, trf};
 use horizon_launcher::instances;
 use horizon_launcher::loaders;
@@ -1398,6 +1399,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
         Cmd::Install { tag } => {
             let label = format!("Installing {tag}");
             let tag = backend::install_tag(&tag, false, progress(label))?;
+            say_held();
             if as_json {
                 json(
                     serde_json::json!({ "installed": tag, "prepared": backend::check_prepared(&tag) }),
@@ -1691,6 +1693,11 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 ),
                 None => None,
             };
+            if version.is_none() {
+                held_update::start_line(&instance)
+                    .iter()
+                    .for_each(|line| eprintln!("{line}"));
+            }
             let (mut cmd, recheck) = backend::client_as_with_recheck(
                 &instance.resolve_version(version.as_deref())?,
                 who.as_deref(),
@@ -2124,6 +2131,9 @@ fn update(check: bool, as_json: bool) -> Result<(), String> {
             println!("Horizon: installed {tag}.");
         }
     }
+    if !check {
+        say_held();
+    }
     match &updates.launcher {
         None => println!("Launcher: {} is up to date.", backend::VERSION),
         Some(r) => {
@@ -2143,6 +2153,14 @@ fn update(check: bool, as_json: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Checks the instances held back from a newer build and says which stay where they are and why.
+fn say_held() {
+    for waiting in held_update::settle() {
+        eprintln!("{}", held_update::lines(&waiting).join("\n"));
+    }
+}
+
 /// `account …`: names and UUIDs only; tokens are never printed.
 fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     let mut accounts = Accounts::load();
@@ -3184,6 +3202,14 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         InstanceCmd::Select { instance } => changed(instances::select(&instance)?),
         InstanceCmd::Version { instance, version } => {
             let pin = (version != "latest").then_some(version.as_str());
+            if pin.is_none() {
+                let label = "Updating mods".to_string();
+                let bar = progress(label);
+                let said = held_update::update_named(&instance, &|_, f| bar(f))?;
+                said.into_iter()
+                    .flatten()
+                    .for_each(|line| eprintln!("{line}"));
+            }
             changed(instances::pin_installed_version(&instance, pin)?)
         }
         InstanceCmd::Launch {

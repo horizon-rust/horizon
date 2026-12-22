@@ -1329,6 +1329,7 @@ fn pinned_file(
 /// it by the current release keys), checks it and unpacks it; `progress` gets the fraction done.
 pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
     crate::launcher_log::info("Install: resolving the game build");
+    crate::held_update::before_install(&release.tag);
     let result = install_release(release, progress);
     crate::launcher_log::outcome("Install game build", result.is_ok());
     result

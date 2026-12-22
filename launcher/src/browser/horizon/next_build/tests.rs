@@ -1,0 +1,88 @@
+use super::super::wasm::tests::{on_build, registry, NEW, OLD};
+use super::super::{install_version, Files};
+use super::*;
+use std::fs;
+
+/// Writes content mod `id`, which needs `on`, and turns it on.
+fn needs(home: &Path, id: &str, on: &str) {
+    let manifest = format!(
+        "id = \"{id}\"\nname = \"{id}\"\nversion = \"1.0.0\"\napi = \"0.2\"\ncapabilities = [\"registries\"]\n[dependencies]\n{on} = \"*\"\n"
+    );
+    let bytes = Package::write_files(&manifest, &[]).unwrap();
+    fs::write(home.join(format!("horizon-mods/{id}.hmod")), bytes).unwrap();
+    crate::browser::java::set_enabled(home, id, true).unwrap();
+}
+
+#[test]
+fn a_build_that_refuses_an_installed_mod_names_the_version_that_fits_or_leaves_it_out() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let loaded = |index: &index::Index| {
+        let index = index.clone();
+        move || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        }
+    };
+    let check = |index: &index::Index| check_from(&home, true, loaded(index)).unwrap();
+    on_build(dir.path(), OLD, || {
+        let p = &index.projects[0];
+        install_version(&index, &Files::LOCAL, p, &p.versions[1], &home, &|_, _| {}).unwrap();
+        needs(&home, "addon", "coords_hud");
+        let mods = check(&index);
+        assert_eq!((mods.total, mods.fitting, mods.unfit), (2, vec![], vec![]));
+    });
+    let file = home.join("horizon-mods/coords_hud.hmod");
+    let ours = fs::read(&file).unwrap();
+    on_build(dir.path(), NEW, || {
+        let mods = check(&index);
+        assert_eq!(mods.unfit, []);
+        let fitting = &mods.fitting[0];
+        assert_eq!(
+            (fitting.from.as_str(), fitting.to.as_str(), fitting.drops),
+            ("1.0.0", "2.0.0", false)
+        );
+    });
+    // Without a version that fits, the mod is left out, and with it the one that needs it.
+    index.projects[0].versions.remove(0);
+    on_build(dir.path(), NEW, || {
+        let mods = check(&index);
+        assert_eq!(mods.fitting, []);
+        let ids: Vec<_> = mods.unfit.iter().map(|m| m.id.as_str()).collect();
+        assert_eq!(ids, ["coords_hud", "addon"]);
+        assert!(mods.unfit[1].why.contains("doesn't fit"));
+        // One that is turned off isn't asked about.
+        crate::browser::java::set_enabled(&home, "coords_hud", false).unwrap();
+        assert_eq!(check(&index).unfit, []);
+    });
+    assert_eq!(fs::read(&file).unwrap(), ours);
+}
+
+#[test]
+fn an_older_version_is_never_taken_along_with_the_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let index = registry(dir.path());
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let p = &index.projects[0];
+    on_build(dir.path(), NEW, || {
+        install_version(&index, &Files::LOCAL, p, &p.versions[0], &home, &|_, _| {}).unwrap();
+    });
+    on_build(dir.path(), OLD, || {
+        let mods = check_from(&home, true, || {
+            Ok(Loaded {
+                index: std::sync::Arc::new(index.clone()),
+                files: Files::LOCAL,
+                at: std::time::Instant::now(),
+            })
+        })
+        .unwrap();
+        assert_eq!(mods.fitting, []);
+        assert_eq!(mods.unfit[0].id, "coords_hud");
+    });
+}

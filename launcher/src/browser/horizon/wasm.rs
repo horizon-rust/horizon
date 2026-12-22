@@ -71,6 +71,11 @@ pub(super) fn game_tag() -> Option<String> {
     target.tag.clone()
 }
 
+/// Whether mods can be compared with the build the running operation is for.
+pub(super) fn comparable() -> bool {
+    crate::game_shader_api::wasm_target().is_some_and(|target| target.game().is_some())
+}
+
 struct Game {
     build: String,
     pins: HashMap<String, File>,
@@ -229,7 +234,7 @@ pub(super) fn unverified(package: &Package, path: &Path) -> Result<bool, String>
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::browser::horizon::{
         install_from, install_planned, install_version, installable, project_of,
@@ -238,8 +243,8 @@ mod tests {
     };
     use horizon_release_sign::dist::Tag;
 
-    const OLD: &str = "1111111111111111111111111111111111111111";
-    const NEW: &str = "2222222222222222222222222222222222222222";
+    pub(in super::super) const OLD: &str = "1111111111111111111111111111111111111111";
+    pub(in super::super) const NEW: &str = "2222222222222222222222222222222222222222";
 
     fn game(cache: &Path, build: &str) -> Game {
         let file = |name: &str, data: &[u8]| File {
@@ -282,7 +287,7 @@ mod tests {
         Game::new(&releases, "selected", None, cache.to_owned()).unwrap()
     }
 
-    fn on_build(dir: &Path, build: &str, run: impl FnOnce()) {
+    pub(in super::super) fn on_build(dir: &Path, build: &str, run: impl FnOnce()) {
         crate::game_shader_api::tests::with_game(&[], || {
             let target = crate::game_shader_api::wasm_target().unwrap();
             assert!(target.game.set(Some(game(dir, build))).is_ok());
@@ -290,7 +295,7 @@ mod tests {
         });
     }
 
-    fn registry(dir: &Path) -> index::Index {
+    pub(in super::super) fn registry(dir: &Path) -> index::Index {
         registry_with_internals(dir, false)
     }
 

@@ -336,6 +336,7 @@ impl Launcher {
                             self.record_install_error(tag, e);
                         }
                     }
+                    self.check_held();
                     self.start_next_install();
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
@@ -390,6 +391,10 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = None;
                     self.updates = *updates;
+                    // Back online: a check that couldn't be made is made now.
+                    if self.held.unknown() {
+                        self.check_held();
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -401,6 +406,9 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = Some(e);
                 }
+                Msg::Held(waiting) => self.held_checked(waiting),
+                Msg::HeldStep(step) => self.held_step(step),
+                Msg::HeldUpdated(result) => self.held_updated(result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }

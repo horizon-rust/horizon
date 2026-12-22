@@ -193,6 +193,30 @@ fn saved_channel<'de, D: serde::Deserializer<'de>>(
     Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).ok())
 }
 
+/// What keeps an instance that follows its channel from moving to a new build its mods weren't
+/// checked with, or that the player said no to (`crate::held_update`).
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Held {
+    /// The build it plays meanwhile, while that is installed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on: Option<String>,
+    /// The build the player chose not to move to: not asked about again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stayed: Option<String>,
+    /// The mods the player went on without, as `id version`: not asked about again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub without: Vec<String>,
+}
+
+fn holds_nothing(held: &Held) -> bool {
+    *held == Held::default()
+}
+
+// A malformed hold must not invalidate unrelated instance metadata.
+fn saved_held<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Held, D::Error> {
+    Ok(serde_json::from_value(serde_json::Value::deserialize(deserializer)?).unwrap_or_default())
+}
+
 /// The player's choices about one instance.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Meta {
@@ -213,6 +237,12 @@ pub struct Meta {
         skip_serializing_if = "Option::is_none"
     )]
     pub channel: Option<Channel>,
+    #[serde(
+        default,
+        deserialize_with = "saved_held",
+        skip_serializing_if = "holds_nothing"
+    )]
+    pub held: Held,
     /// This instance's saved native build choice; missing or unknown starts at Optimized.
     #[serde(
         default,
@@ -377,6 +407,8 @@ pub struct Instance {
     pub version: Option<String>,
     /// Which builds it follows when it keeps no version.
     pub channel: Channel,
+    /// What it stays on instead of its channel's Latest.
+    pub held: Held,
     /// Its saved native build choice, or Optimized before the player chooses one.
     pub native_profile: crate::native_mods::Profile,
     pub played: Duration,
@@ -425,8 +457,28 @@ impl Instance {
         }
         match &self.version {
             Some(pin) => installed.iter().find(|tag| *tag == pin).cloned(),
-            None => nightly::latest_for(self.channel, installed, selected),
+            None => self
+                .held_on(installed)
+                .map(str::to_owned)
+                .or_else(|| nightly::latest_for(self.channel, installed, selected)),
         }
+    }
+
+    /// The installed build it stays on instead of its channel's Latest ([`Held::on`]).
+    fn held_on(&self, installed: &[String]) -> Option<&str> {
+        let on = self.held.on.as_deref().filter(|_| self.follows_horizon())?;
+        installed.iter().any(|tag| tag == on).then_some(on)
+    }
+
+    /// The build it stays on and the one it would move to, while it is held back from that one.
+    pub fn held_back(
+        &self,
+        installed: &[String],
+        selected: Option<&str>,
+    ) -> Option<(String, String)> {
+        let on = self.held_on(installed)?;
+        let to = nightly::latest_for(self.channel, installed, selected)?;
+        (to != on).then(|| (on.to_owned(), to))
     }
 
     /// The installed version it plays: an explicit CLI request, its pin, or its channel's Latest.
@@ -862,6 +914,7 @@ fn instance_at(
         group,
         version,
         channel,
+        held,
         native_profile,
         played_secs,
         last_played,
@@ -875,6 +928,7 @@ fn instance_at(
             meta.group,
             meta.version,
             meta.channel,
+            meta.held,
             meta.native_profile,
             meta.played_secs,
             meta.last_played,
@@ -889,6 +943,7 @@ fn instance_at(
                 meta.group.clone(),
                 meta.version.clone(),
                 meta.channel,
+                meta.held.clone(),
                 meta.native_profile,
                 meta.played_secs,
                 meta.last_played,
@@ -901,6 +956,7 @@ fn instance_at(
                 None,
                 None,
                 None,
+                Held::default(),
                 None,
                 0,
                 None,
@@ -918,6 +974,7 @@ fn instance_at(
         group,
         version,
         channel: channel.unwrap_or_default(),
+        held,
         native_profile: native_profile.unwrap_or(crate::native_mods::Profile::Optimized),
         played: Duration::from_secs(played_secs),
         last_played: last_played.map(|d| UNIX_EPOCH + Duration::from_secs(d)),
@@ -1274,12 +1331,12 @@ fn use_version_in(
     }
     let latest = nightly::latest_for(instance.channel, &installed, settings.selected.as_deref());
     let pin = (latest.as_deref() != Some(tag)).then(|| tag.to_owned());
-    if instance.version != pin {
-        store
-            .instances
-            .entry(instance.id.clone())
-            .or_default()
-            .version = pin;
+    // A finished download leaves the question of the mods open; picking the build answers it.
+    let picked = target.is_none() && instance.held.on.is_some();
+    if instance.version != pin || picked {
+        let meta = store.instances.entry(instance.id.clone()).or_default();
+        meta.version = pin;
+        meta.held.on = None;
         store.save(&data)?;
     }
     Ok(true)
@@ -1573,6 +1630,7 @@ fn create_checked_in(
     // another build.
     meta.version = from.and_then(|f| f.version.clone());
     meta.channel = from.map(|f| f.channel);
+    meta.held = from.map(|f| f.held.clone()).unwrap_or_default();
     meta.native_profile = from.map(|f| f.native_profile);
     if let Some(f) = from {
         meta.launch = f.launch.clone();
@@ -1730,6 +1788,42 @@ pub fn pin_installed_version(query: &str, pin: Option<&str>) -> Result<Instance,
     })
 }
 
+/// Holds back the followers among all instances that `keep` picks, on the build each plays now,
+/// before the new build `tag` is installed. One already held stays on its build.
+pub(crate) fn hold_followers(tag: &str, keep: impl Fn(&Instance) -> bool) -> Result<(), String> {
+    let data = backend::data_dir();
+    let _lock = lock_store(&data)?;
+    let settings = backend::Settings::load_checked()?;
+    let mut installed = backend::installed_checked()?;
+    let mut store = Store::load(&data)?;
+    let all = list_checked_with_store(&backend::game_home(), &mut store)?;
+    let selected = settings.selected.as_deref();
+    let held: Vec<(String, String)> = all
+        .iter()
+        .filter(|i| i.follows_horizon() && i.held_on(&installed).is_none())
+        .filter_map(|i| Some((i, i.installed_version(&installed, selected)?)))
+        .filter(|(_, on)| on != tag)
+        .filter(|(i, _)| keep(i))
+        .map(|(i, on)| (i.id.clone(), on))
+        .collect();
+    if !installed.iter().any(|t| t == tag) {
+        installed.push(tag.to_owned());
+    }
+    let mut changed = false;
+    for (id, on) in held {
+        let channel = all.iter().find(|i| i.id == id).map(|i| i.channel);
+        let next = nightly::latest_for(channel.unwrap_or_default(), &installed, selected);
+        if next.as_deref() == Some(tag) {
+            store.instances.entry(id).or_default().held.on = Some(on);
+            changed = true;
+        }
+    }
+    match changed {
+        true => store.save(&data),
+        false => Ok(()),
+    }
+}
+
 /// Applies a dialog's edits and verifies a new pin before committing them. An absent build can
 /// be pinned only when the dialog has a download ready for it.
 pub fn edit_installation(
@@ -1772,7 +1866,12 @@ fn edit_checked_in(
     let pos = position_in(&all, query)?;
     let instance = all.swap_remove(pos);
     let meta = store.instances.entry(instance.id.clone()).or_default();
+    let before = (meta.version.clone(), meta.channel);
     change(meta)?;
+    // Choosing what it plays ends a hold on what it played.
+    if (meta.version.as_ref(), meta.channel) != (before.0.as_ref(), before.1) {
+        meta.held.on = None;
+    }
     meta.name = meta.name.take().map(|n| n.trim().to_string());
     meta.group = meta
         .group

@@ -331,6 +331,7 @@ impl Launcher {
                     to,
                     summary,
                     worlds,
+                    fitting: Vec::new(),
                 });
                 self.mod_preview.state = Some(native_status::State::UpToDate);
             }

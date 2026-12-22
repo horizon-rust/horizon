@@ -4,6 +4,7 @@
 //! and the actions.
 use super::*;
 use crate::glass_ui as ui;
+use horizon_launcher::held_update;
 use native_mods::{Profile, Route, Stage};
 use native_status::State;
 use std::rc::Rc;
@@ -291,8 +292,10 @@ impl Launcher {
             "{}{to}",
             native_status::fingerprint(&home, Some(to.as_str()))
         );
-        if self.mods.update_stayed.borrow().as_deref() == Some(key.as_str()) {
-            return None;
+        if self.mods.update_stayed.borrow().as_deref() == Some(key.as_str())
+            || instance.held.stayed.as_deref() == Some(to.as_str())
+        {
+            return Some(self.update_later(&to, pal, cx));
         }
         let mut memo = self.mods.native_update.borrow_mut();
         if let Some(previous) = memo.as_ref().filter(|previous| previous.key == key) {
@@ -338,6 +341,7 @@ impl Launcher {
         let same_name = horizon_launcher::nightly::update_name(&current).is_some()
             && horizon_launcher::nightly::update_name(&current)
                 == horizon_launcher::nightly::update_name(&check.to);
+        let stayed = check.to.clone();
         let stay = button(
             "native-update-stay",
             match same_name {
@@ -353,9 +357,16 @@ impl Launcher {
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
             *this.mods.update_stayed.borrow_mut() = Some(key.clone());
+            // Kept for the next start too; in this window the answer holds even unsaved.
+            let id = this.selected_instance().map(|i| i.id.clone());
+            if let Some(Err(e)) = id.map(|id| held_update::stay(&id, &stayed)) {
+                this.client_error = Some(e);
+            }
+            this.reload_instances();
             cx.notify();
         }));
         let to = check.to.clone();
+        let fitting = check.fitting.clone();
         let back_up = !check.worlds.is_empty();
         let take = button(
             "native-update-take",
@@ -372,14 +383,20 @@ impl Launcher {
             &t,
         )
         .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-            this.build_native_on(Some(to.clone()), back_up);
+            this.update_native(to.clone(), fitting.clone(), back_up, cx);
             cx.notify();
         }));
         let mut body = div()
             .flex()
             .flex_col()
             .gap(px(8.))
-            .child(text_in(13., pal.ink).child(check.summary.clone()));
+            .child(text_in(13., pal.ink).child(check.summary.clone()))
+            .children(check.fitting.iter().map(|m| {
+                text_in(13., pal.ink).child(trf(
+                    "{mod}: {from} is replaced with {to}, which fits",
+                    &[("mod", &m.name), ("from", &m.from), ("to", &m.to)],
+                ))
+            }));
         if back_up {
             body = body.child(
                 text_in(13., pal.warn).child(native_mods::fit::update_worlds(&check.worlds)),
@@ -393,6 +410,71 @@ impl Launcher {
             choices.child(take).child(stay)
         };
         self.panel().child(body.child(choices))
+    }
+
+    /// After the player chose to stay: the update is one press away.
+    fn update_later(&self, to: &str, pal: Pal, cx: &mut Context<Self>) -> Div {
+        let name = held_update::build_name(to);
+        let again = button(
+            "native-update-again",
+            trf("Update to {build}…", &[("build", &name)]),
+            Kind::Secondary,
+            &self.theme,
+        )
+        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+            *this.mods.update_stayed.borrow_mut() = None;
+            let id = this.selected_instance().map(|i| i.id.clone());
+            if let Some(Err(e)) = id.map(|id| held_update::ask_again(&id)) {
+                this.client_error = Some(e);
+            }
+            this.reload_instances();
+            cx.notify();
+        }));
+        self.panel().child(
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .child(text_in(13., pal.ink).child(tr("A newer game build is installed.")))
+                .child(again),
+        )
+    }
+
+    /// Installs the versions of the mods that fit build `to`, then builds on it. One that can't
+    /// be installed is left out by the build, as the others without a version that fits.
+    fn update_native(
+        &mut self,
+        to: String,
+        fitting: Vec<held_update::Fitting>,
+        back_up: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(instance) = self.selected_instance().cloned() else {
+            return;
+        };
+        if fitting.is_empty() {
+            return self.build_native_for(instance, Some(to), back_up);
+        }
+        if std::mem::replace(&mut self.mods.update_taking, true) {
+            return;
+        }
+        let (home, build) = (instance.home.clone(), to.clone());
+        let work = cx
+            .background_executor()
+            .spawn(async move { held_update::install_fitting(&home, &build, &fitting) });
+        cx.spawn(async move |this, cx| {
+            let failed = work.await;
+            let _ = this.update(cx, |this, cx| {
+                this.mods.update_taking = false;
+                if !failed.is_empty() {
+                    this.client_error = Some(failed.join("\n"));
+                }
+                this.build_native_for(instance, Some(to), back_up);
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// Where the instance's native mods stand, read again only when what it depends on changes.

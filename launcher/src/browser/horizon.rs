@@ -2991,6 +2991,7 @@ pub mod fit;
 #[cfg(test)]
 mod jar_tests;
 pub(super) mod list;
+pub(crate) mod next_build;
 pub mod pack;
 #[cfg(test)]
 mod tests;

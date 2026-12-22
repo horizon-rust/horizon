@@ -1,5 +1,6 @@
 //! Read-only classification of a native mod set, without executing mod or game code.
 use super::*;
+use crate::browser::horizon::next_build;
 
 /// Plan enabled native mods for an instance. Worker-only filesystem and release reads.
 pub fn routes(home: &Path, base: Option<&str>) -> Result<Routes, Failed> {
@@ -140,6 +141,8 @@ pub struct UpdateCheck {
     /// The worlds saved with a mod the update would switch off: then backing them up is the
     /// other choice to staying.
     pub worlds: Vec<String>,
+    /// The mods another version of which fits: updated along with the game.
+    pub fitting: Vec<next_build::Fitting>,
 }
 
 /// [`UpdateCheck`] for the native mods turned on in game folder `home`, on the installed release
@@ -165,9 +168,18 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
     let sdk = sdk_cache::index(&sdk_base, &revision).map_err(|r| r.to_string())?;
     let verdicts = judge_all(&projects, &sdk, &sdk_base).map_err(|r| r.to_string())?;
     let shown = sdk.shown();
+    // Only a mod that doesn't fit needs another version. Without the registry, it is left out.
+    let fitting = match verdicts.iter().all(|(_, verdict)| verdict.usable()) {
+        true => Vec::new(),
+        false => next_build::check(home, to).map_or_else(|_| Vec::new(), |mods| mods.fitting),
+    };
+    let fitting: Vec<_> = fitting
+        .into_iter()
+        .filter(|m| verdicts.iter().any(|(id, v)| *id == m.id && !v.usable()))
+        .collect();
     let unfit: Vec<LeftOut> = verdicts
         .iter()
-        .filter(|(_, verdict)| !verdict.usable())
+        .filter(|(id, verdict)| !verdict.usable() && !fitting.iter().any(|m| m.id == *id))
         .filter_map(|(id, verdict)| {
             let bundle = found.iter().find(|b| &b.manifest.id == id)?;
             Some(LeftOut::new(bundle, fit::update_why(verdict)))
@@ -198,5 +210,6 @@ pub fn update_check(home: &Path, to: &str) -> Result<UpdateCheck, Failed> {
         to: to.to_owned(),
         summary: fit::update_summary(&shown, found.len(), &left),
         worlds,
+        fitting,
     })
 }
