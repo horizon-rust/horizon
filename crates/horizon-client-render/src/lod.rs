@@ -459,6 +459,22 @@ impl SpanSink for Spans {
     }
 }
 
+/// [`reduce_spans_into`]'s buffers, kept by each thread that reduces: a far
+/// chunk's four levels and a preview's cells allocated them again each time,
+/// more than a quarter of the bytes a far build allocated.
+#[derive(Default)]
+struct ReduceScratch {
+    events: Vec<ReduceEvent>,
+    sorted: Vec<ReduceEvent>,
+    votes: Vec<ReduceVote>,
+    rooted_votes: Vec<ReduceVote>,
+    coverage: Vec<(i16, i32)>,
+    /// A level's spans, before they are copied out at their exact size.
+    spans: Vec<Span>,
+}
+thread_local! {
+    static REDUCE: std::cell::RefCell<ReduceScratch> = Default::default();
+}
 /// Sweep-line reduction of a `width x width` footprint starting at `(x, z)`,
 /// appending merged spans directly into `out`. `sorted` is scratch for the
 /// counting sort below; it swaps buffers with `events`, so both stay reused
@@ -527,22 +543,45 @@ fn reduce_spans_into<'a>(
     // lowest span over a void is neither covered, so it is not rooted. One
     // sort answers every run start; rescanning the columns per gap would be
     // quadratic at the widest cells.
-    coverage.sort_unstable_by_key(|&(y, _)| y);
+    // Where the ends lie close together, as terrain's do, adding the changes
+    // up by height replaces the sort. A height whose changes cancel drops out
+    // of the profile, which leaves what `covered` reads there unchanged.
+    let (low, high) = coverage
+        .iter()
+        .fold((i16::MAX, i16::MIN), |(low, high), &(y, _)| {
+            (low.min(y), high.max(y))
+        });
+    let range = i32::from(high) - i32::from(low) + 1;
     let mut occupied_so_far = 0;
-    let mut kept = 0;
-    let mut index = 0;
-    while index < coverage.len() {
-        let y = coverage[index].0;
-        let mut change = 0;
-        while index < coverage.len() && coverage[index].0 == y {
-            change += coverage[index].1;
-            index += 1;
+    if coverage.len() >= 128 && (1..=512).contains(&range) {
+        let mut changes = [0i32; 512];
+        for &(y, change) in coverage.iter() {
+            changes[(i32::from(y) - i32::from(low)) as usize] += change;
         }
-        occupied_so_far += change;
-        coverage[kept] = (y, occupied_so_far);
-        kept += 1;
+        coverage.clear();
+        for (offset, &change) in changes[..range as usize].iter().enumerate() {
+            if change != 0 {
+                occupied_so_far += change;
+                coverage.push((low + offset as i16, occupied_so_far));
+            }
+        }
+    } else {
+        coverage.sort_unstable_by_key(|&(y, _)| y);
+        let mut kept = 0;
+        let mut index = 0;
+        while index < coverage.len() {
+            let y = coverage[index].0;
+            let mut change = 0;
+            while index < coverage.len() && coverage[index].0 == y {
+                change += coverage[index].1;
+                index += 1;
+            }
+            occupied_so_far += change;
+            coverage[kept] = (y, occupied_so_far);
+            kept += 1;
+        }
+        coverage.truncate(kept);
     }
-    coverage.truncate(kept);
     let covered = |y: i16| -> bool {
         let occupied = match coverage.binary_search_by_key(&y, |&(height, _)| height) {
             Ok(index) => coverage[index].1,
@@ -1356,26 +1395,20 @@ impl Column {
             return columns[z * 16 + x].clone();
         }
         let mut spans = Spans::new();
-        // Size the sweep buffers once from the footprint's span count
-        // instead of paying realloc-and-copy growth on every cell.
-        let mut total = 0usize;
-        for dz in z..z + width {
-            for dx in x..x + width {
-                total += columns[dz * 16 + dx].spans.len();
-            }
-        }
-        reduce_spans_into(
-            |dx, dz| columns[dz * 16 + dx].spans.as_slice(),
-            x,
-            z,
-            width,
-            &mut Vec::with_capacity(total * 2),
-            &mut Vec::new(),
-            &mut Vec::with_capacity(8),
-            &mut Vec::new(),
-            &mut Vec::new(),
-            &mut spans,
-        );
+        REDUCE.with_borrow_mut(|scratch| {
+            reduce_spans_into(
+                |dx, dz| columns[dz * 16 + dx].spans.as_slice(),
+                x,
+                z,
+                width,
+                &mut scratch.events,
+                &mut scratch.sorted,
+                &mut scratch.votes,
+                &mut scratch.rooted_votes,
+                &mut scratch.coverage,
+                &mut spans,
+            );
+        });
         Self {
             surface: None,
             spans,
@@ -2781,32 +2814,29 @@ impl ReducedColumns {
                 let columns = &self.columns;
                 let side = 16 / width;
                 let count = side * side;
-                let mut spans = Vec::new();
                 let mut offsets = Vec::with_capacity(count + 1);
                 offsets.push(0u32);
-                let mut events = Vec::new();
-                let mut sorted = Vec::new();
-                let mut votes = Vec::new();
-                let mut rooted_votes = Vec::new();
-                let mut coverage = Vec::new();
-                for z in 0..side {
-                    for x in 0..side {
-                        reduce_spans_into(
-                            |dx, dz| columns.spans(dz * 16 + dx),
-                            x * width,
-                            z * width,
-                            width,
-                            &mut events,
-                            &mut sorted,
-                            &mut votes,
-                            &mut rooted_votes,
-                            &mut coverage,
-                            &mut spans,
-                        );
-                        offsets.push(spans.len() as u32);
+                REDUCE.with_borrow_mut(|scratch| {
+                    scratch.spans.clear();
+                    for z in 0..side {
+                        for x in 0..side {
+                            reduce_spans_into(
+                                |dx, dz| columns.spans(dz * 16 + dx),
+                                x * width,
+                                z * width,
+                                width,
+                                &mut scratch.events,
+                                &mut scratch.sorted,
+                                &mut scratch.votes,
+                                &mut scratch.rooted_votes,
+                                &mut scratch.coverage,
+                                &mut scratch.spans,
+                            );
+                            offsets.push(scratch.spans.len() as u32);
+                        }
                     }
-                }
-                TileColumns::from_raw(spans, offsets, TileSurface::None)
+                    TileColumns::from_raw(scratch.spans.to_vec(), offsets, TileSurface::None)
+                })
             })
         })
     }
