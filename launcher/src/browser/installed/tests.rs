@@ -1480,3 +1480,37 @@ fn publish_batch_rolls_back_all_files_and_settings_on_mid_batch_fault() {
     assert_eq!(loaded.entries[0].project, "core");
     assert_eq!(loaded.entries[0].version, "1.0.0");
 }
+
+#[test]
+fn publish_batch_lets_a_later_change_take_the_place_an_earlier_one_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    fs::create_dir_all(home.join("resourcepacks")).unwrap();
+    fs::write(home.join("resourcepacks/shared.zip"), b"a-v1").unwrap();
+    let stage = staging(home).unwrap();
+    let (a, b) = (stage.path().join("a"), stage.path().join("b"));
+    fs::write(&a, b"a-v2").unwrap();
+    fs::write(&b, b"b-v1").unwrap();
+    let change = |old, new, source| FileChange {
+        old,
+        new: Some((new, source)),
+        directory: false,
+    };
+    Installed::default()
+        .publish_batch(
+            home,
+            &[
+                change(
+                    Some("resourcepacks/shared.zip"),
+                    "resourcepacks/a-new.zip",
+                    &a,
+                ),
+                change(None, "resourcepacks/shared.zip", &b),
+            ],
+            None,
+        )
+        .unwrap();
+    let read = |f: &str| fs::read(home.join("resourcepacks").join(f)).unwrap();
+    assert_eq!(read("a-new.zip"), b"a-v2");
+    assert_eq!(read("shared.zip"), b"b-v1");
+}

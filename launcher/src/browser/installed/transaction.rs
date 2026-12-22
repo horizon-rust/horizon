@@ -470,6 +470,8 @@ impl Installed {
             let mut changes =
                 Vec::with_capacity(file_changes.len() + usize::from(settings.is_some()));
             let mut seen_new = std::collections::HashSet::new();
+            // Files an earlier change moves away, so a later one may take their place.
+            let mut released = std::collections::HashSet::new();
             let mut prepare =
                 |old: Option<&str>, new: Option<(&str, &Path)>, folder: bool| -> io::Result<()> {
                     let mut old_digest = None;
@@ -498,13 +500,14 @@ impl Installed {
                         }
                         let path = checked(home, file)?;
                         fs::create_dir_all(path.parent().unwrap())?;
-                        if old != Some(file) {
+                        if old != Some(file) && !released.contains(file) {
                             vacant(&path)?;
                         }
                         change.digest = Some(digest(source)?);
                         change.new = Some(file.to_owned());
                         fs::rename(source, dir.join(format!("new-{}", changes.len())))?;
                     }
+                    released.extend(change.old.clone());
                     changes.push(change);
                     Ok(())
                 };

@@ -191,6 +191,7 @@ fn install_version_in(
             project: mp,
             version: mv,
             as_dependency: None,
+            staged: None,
         });
         mods.push(format!("{} {}", m.id, m.version));
     }
@@ -214,6 +215,7 @@ fn install_version_in(
             }
             Ok(Some(on && !held))
         },
+        || Ok(()),
         progress,
     )?;
     // Settings once: the player's own changes to the profile stay on updates.
