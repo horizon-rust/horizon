@@ -404,6 +404,7 @@ pub fn put_body(w: &mut W, body: &PlayerMotion) {
         speed,
         item_use_speed,
         item_use_slows_sprint,
+        slippery: _,
         nudge,
         last_climbable,
         on_climbable,

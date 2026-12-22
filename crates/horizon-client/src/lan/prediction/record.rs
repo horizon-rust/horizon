@@ -148,6 +148,10 @@ pub struct ClientTick {
     pub slowed: Option<(f32, bool)>,
 }
 
+/// The most use packets waiting for the game's judgement ([`Record::judged`]). The game judges
+/// each in the server tick that heard it, so only a flood reaches this.
+const JUDGING_KEPT: usize = 1024;
+
 /// A player's last client ticks.
 #[derive(Clone, Debug, Default)]
 pub struct Record {
@@ -166,7 +170,7 @@ pub struct Record {
     /// The ticks ended before the client's last ServerboundUseItemPacket.
     pub(super) used: Option<u64>,
     /// The use packets heard that the game hasn't judged yet: each one's sequence and the ticks
-    /// ended before it, oldest first, at most [`KEPT`].
+    /// ended before it, oldest first, at most [`JUDGING_KEPT`].
     pub(super) judging: VecDeque<(i32, u64, bool)>,
     /// Where an accepted teleport put the player, until the replay starts again from there.
     pub(super) restart: Option<Restart>,
@@ -352,10 +356,10 @@ impl Record {
     }
 
     fn await_judgement(&mut self, sequence: i32, on_block: bool) {
-        if self.judging.len() == KEPT {
-            self.judging.pop_front();
+        // The new one is left out: the older ones, a meal's start among them, keep their place.
+        if self.judging.len() < JUDGING_KEPT {
+            self.judging.push_back((sequence, self.ended, on_block));
         }
-        self.judging.push_back((sequence, self.ended, on_block));
     }
 
     /// What the server made of use packet `sequence` once it handled it: the slowdown of the item it
@@ -389,6 +393,19 @@ impl Record {
                 tick.used = Some(true);
             }
         }
+    }
+
+    /// The game is done with use packet `sequence`: one it dropped or refused before judging it
+    /// started nothing.
+    pub fn dismiss(&mut self, sequence: i32) {
+        if self.judging.iter().any(|&(s, ..)| s == sequence) {
+            self.judged(sequence, None);
+        }
+    }
+
+    /// Use packets still waiting for the game's judgement.
+    pub fn awaiting_judgement(&self) -> usize {
+        self.judging.len()
     }
 
     /// The ticks ended before the client's last ServerboundUseItemPacket.

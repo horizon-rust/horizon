@@ -923,7 +923,8 @@ impl Replay {
     /// ignoring it, and where the move carries on by itself (water, lava, a glide, a launch). In
     /// the air (`stood`: the body was on the ground before the tick) momentum carries it on too,
     /// and a client that dropped it for a tick could brake and turn round: there, only what was
-    /// lost along an axis the replay hit something on is forgiven.
+    /// lost along an axis the replay hit something on is forgiven. Ice and slime carry it as the
+    /// air does.
     fn short(&self, played: &Played, stood: bool, tolerance: f64) -> Option<f64> {
         const CARRIED: u8 =
             Played::WATER | Played::GLIDING | Played::SWIMMING | Played::FLYING | Played::RIDING;
@@ -936,7 +937,7 @@ impl Replay {
             return None;
         }
         let [x, _, z] = played.client;
-        let grounded = stood && played.state & Played::GROUND != 0;
+        let grounded = stood && played.state & Played::GROUND != 0 && !self.body.slippery;
         let v = self.body.velocity;
         let hit = |off: f64, v: f64| off.abs() <= AGREED || v == 0.0;
         if !grounded
@@ -1659,6 +1660,9 @@ mod tests {
         /// The use in `item_use` starts through a block (ServerboundUseItemOnPacket: food that
         /// plants, a brush), with no use packet.
         use_on: bool,
+        /// Uses on blocks that start nothing, heard behind the one in `item_use`, before the game
+        /// judges any of them.
+        refused: usize,
         /// The client lets go of an item on this tick.
         released: Option<usize>,
         /// On ticks `.0` the client goes only the share `.1` of its move across, and keeps only
@@ -1694,6 +1698,7 @@ mod tests {
                 frozen: 0,
                 item_use: None,
                 use_on: false,
+                refused: 0,
                 released: None,
                 short: None,
                 takes: 1.0,
@@ -1835,7 +1840,10 @@ mod tests {
                     } else {
                         record.used(i as i32);
                     }
+                    let refused = || (1000..).take(run.refused);
+                    refused().for_each(|s| record.block_used(s));
                     record.judged(i as i32, Some((0.2, true)));
+                    refused().for_each(|s| record.judged(s, None));
                 }
             }
             if run.released == Some(i) {
@@ -2702,6 +2710,30 @@ mod tests {
         assert!(counted.contains(&16), "{counted:?}");
     }
 
+    /// A sprint that stops dead for a tick and backs off: counted on ice, which would carry it
+    /// on, and not on stone.
+    #[test]
+    fn a_stop_and_turn_on_ice_counts() {
+        for (ground, counts) in [("minecraft:ice", true), ("minecraft:stone", false)] {
+            let mut script = vec![(1 | 64, 0.0); 20];
+            script.extend([(2, 0.0); 14]);
+            let blocks = (24..=26)
+                .flat_map(|x| (10..=30).map(move |z| ([x, 4, z], ground)))
+                .collect();
+            let run = Run {
+                start: Vec3::new(25.5, 5.0, 11.5),
+                script,
+                blocks,
+                short: Some((20..21, 0.0)),
+                ..Run::walk()
+            };
+            let Some(counted) = counted_ticks(run, |_, _, honest| honest, None) else {
+                return;
+            };
+            assert_eq!(counted.contains(&20), counts, "{ground}: {counted:?}");
+        }
+    }
+
     /// Stopping dead in a knockback's flight counts; a second after landing, standing still is
     /// forgiven again.
     #[test]
@@ -2845,6 +2877,26 @@ mod tests {
         };
         // The replay itself, not only the verdict: a meal walked at full speed is forgiven as
         // a move shorter than the replay's.
+        for (i, step) in steps.iter().enumerate() {
+            assert!(step.played.offset <= 1e-3, "step {i}: {:?}", step.played);
+        }
+    }
+
+    /// A click that starts a meal and forty more on blocks, all heard in one tick: the meal is
+    /// still the one the game's judgement finds.
+    #[test]
+    fn refused_uses_behind_a_meal_do_not_push_it_out() {
+        let run = Run {
+            script: forward(),
+            item_use: Some((20..60, 20..60)),
+            use_on: true,
+            refused: 40,
+            released: Some(5),
+            ..Run::walk()
+        };
+        let Some(steps) = steps_in(run, |_, _, honest| honest, None) else {
+            return;
+        };
         for (i, step) in steps.iter().enumerate() {
             assert!(step.played.offset <= 1e-3, "step {i}: {:?}", step.played);
         }

@@ -1611,6 +1611,31 @@ fn a_meal_started_on_a_block_marks_the_tick_of_its_packet() {
                 } else {
                     assert!(used.is_empty() && g.heard_use.is_none());
                 }
+                assert_eq!(record.awaiting_judgement(), 0);
+                // A dead player's click is dropped before anything judges it.
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(CONN, |g| {
+                        g.record.as_mut().unwrap().block_used(9001);
+                        g.dead = true;
+                    })
+                    .unwrap();
+                game.lan_guest_packet(
+                    CONN,
+                    S::UseItemOn(play::UseItemOn {
+                        hand: 0,
+                        pos: [8, FLOOR - 1, 9],
+                        face: 1,
+                        cursor: [0.5, 1.0, 0.5],
+                        inside: false,
+                        world_border: false,
+                        sequence: 9001,
+                    }),
+                );
+                let g = game.lan.as_ref().unwrap().hub.guest(CONN).unwrap();
+                assert_eq!(g.record.as_ref().unwrap().awaiting_judgement(), 0);
                 bench.finish(game);
             });
         });
