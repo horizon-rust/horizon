@@ -531,9 +531,11 @@ impl Game<'_> {
         self.commit_screen_slots();
         let shown =
             self.screen != Screen::Playing || self.title.is_some() || self.screen_over_playing();
-        // Gui.setScreen: KeyMapping.releaseAll, as the screen or overlay opens.
+        // Gui.setScreen: a screen transition releases the mappings whose
+        // context ends (InGame and Universal on open, Gui and Universal on
+        // close); Gui mappings keep firing behind the screen.
+        self.sync_mod_mappings_screen();
         if shown {
-            self.native_input.mappings.release_all();
             self.keys.release_source(horizon_client::held::Source::Mod);
         }
         let (framebuffer, gui) = self.gui_frame_now();
@@ -1240,8 +1242,8 @@ mod tests {
     fn the_effects_answer_is_taken_once_a_frame() {
         use mod_api::{ClientHost, Hooks, ModEntry, ScreenRenderInventoryMobEffectsEvent};
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
 
         /// A mod listening to the effects hook, counting its dispatches.
@@ -1304,8 +1306,8 @@ mod tests {
         use horizon_client::hud::HudBatch;
         use mod_api::{ClientHost, Hooks, ModEntry, ScreenRoomEvent};
         use std::sync::{
-            Arc,
             atomic::{AtomicUsize, Ordering},
+            Arc,
         };
 
         struct Panel {
