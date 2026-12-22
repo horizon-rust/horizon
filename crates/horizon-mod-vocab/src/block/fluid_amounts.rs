@@ -34,7 +34,7 @@ impl Droplets {
     /// whole number of millibuckets. Horizon's 333 mB bottle answer stays the
     /// caller's explicit choice, not an exact conversion.
     pub fn to_millibuckets(self) -> Result<u32, DropletConversionError> {
-        if self.0 % 81 != 0 {
+        if !self.0.is_multiple_of(81) {
             return Err(DropletConversionError::FractionalMillibucket);
         }
         let quotient = self.0 / 81;
