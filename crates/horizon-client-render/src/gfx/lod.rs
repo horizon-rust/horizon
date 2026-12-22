@@ -426,6 +426,8 @@ pub(super) fn instance(origin: [f32; 3], fade: u32) -> [f32; 4] {
 
 pub(super) struct Visible {
     pub key: TileKey,
+    /// Its place in `Renderer::lods`, to read it again this frame.
+    pub at: cells::At,
     pub distance: u64,
     pub origin: [f32; 3],
     pub fade: u32,
@@ -495,6 +497,7 @@ impl<M> Tile<M> {
         };
         Some(Visible {
             key,
+            at: Default::default(),
             distance,
             origin: origin.as_vec3().to_array(),
             fade,
@@ -527,6 +530,7 @@ impl<M> Tile<M> {
         }
         Some(Visible {
             key,
+            at: Default::default(),
             distance: 0,
             origin: origin.as_vec3().to_array(),
             fade,
@@ -1077,6 +1081,9 @@ mod tests {
                 .map(|v| (v.distance, v.key, v.origin, v.fade, v.old))
                 .collect();
             assert_eq!(got, expected);
+            for v in &actual {
+                assert!(std::ptr::eq(lods.listed(v), lods.get(&v.key).unwrap()));
+            }
             actual.into_iter().map(|v| v.key).collect::<Vec<_>>()
         };
         // Exactly touching the replacement; then only the stand-in touches:
