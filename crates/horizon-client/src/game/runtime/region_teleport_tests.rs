@@ -2423,7 +2423,7 @@ fn a_region_loads_a_chunk_between_its_ticks() {
         let own = w.streaming.own.clone().expect("a region's streamer");
         let chunk = (1..64)
             .map(|d| (4800 >> 4, d))
-            .find(|&(x, z)| own(x, z) && !w.world.chunks.contains_key(&(x, z)))
+            .find(|&(x, z)| own(x, z).is_some() && !w.world.chunks.contains_key(&(x, z)))
             .expect("ground the region owns and has not loaded");
         w.streaming.set_forced(chunk.0, chunk.1, true);
         // One tick at once, the next a second later: only what happens between them can load the chunk.
