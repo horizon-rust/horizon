@@ -747,7 +747,23 @@ fn wire_loopback_an_older_mod_adds_its_effect_tick_changes() {
         }
         bytes
     }
-    let holder = mod_api::LivingRef::new(mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 7));
+    fn holder() -> mod_api::LivingRef {
+        mod_api::LivingRef::new(mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 7))
+    }
+    // Its whole answer: the event's own values as they were, `keep` cleared, then its list.
+    fn answer(amounts: &[f32]) -> Vec<u8> {
+        let mut out = Writer::for_revision(2);
+        out.put(&REGISTERED_EFFECT.get().unwrap());
+        out.put(&Some(7i32));
+        out.put(&0i32);
+        out.put(&holder());
+        out.put(&10f32);
+        out.put(&20f32);
+        out.put(&None::<mod_api::PlayerFood>);
+        out.put(&false);
+        [out.into_bytes(), list(amounts)].concat()
+    }
+    let holder = holder();
     let tick = |mut changes: Vec<mod_api::EffectTickChange>, guest: fn(&[u8]) -> Vec<u8>| {
         OLDER_GUEST.set(Some((2, guest)));
         let mut keep = true;
@@ -770,24 +786,19 @@ fn wire_loopback_an_older_mod_adds_its_effect_tick_changes() {
         (changes, keep)
     };
     mod_api::testing::with_mods(Arc::from(mods), || {
-        assert_eq!(
-            tick(vec![], |_| [list(&[2.5]), vec![0]].concat()),
-            (vec![Heal(2.5)], false)
-        );
+        assert_eq!(tick(vec![], |_| answer(&[2.5])), (vec![Heal(2.5)], false));
         // `StopNavigation` is newer than the mod: it is sent, and hands back, the `Heal` alone.
         assert_eq!(
             tick(vec![StopNavigation, Heal(1.0)], |sent| {
                 let known = list(&[1.0]);
                 assert!(sent.windows(known.len()).any(|bytes| bytes == known));
-                [list(&[1.0, 2.5]), vec![0]].concat()
+                answer(&[1.0, 2.5])
             }),
             (vec![StopNavigation, Heal(1.0), Heal(2.5)], false)
         );
         // A change it was sent and did not hand back as it was refuses its answer.
         assert_eq!(
-            tick(vec![StopNavigation, Heal(1.0)], |_| {
-                [list(&[4.0, 2.5]), vec![0]].concat()
-            }),
+            tick(vec![StopNavigation, Heal(1.0)], |_| { answer(&[4.0, 2.5]) }),
             (vec![StopNavigation, Heal(1.0)], true)
         );
     });
