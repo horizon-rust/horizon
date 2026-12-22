@@ -693,10 +693,12 @@ pub(crate) fn check_mod(entry: ChildEntry, show_uses: bool) -> Result<(), String
 /// `[native]` nor the `[wasm]` table that build writes. Only that table and `mod.wasm` may be
 /// missing then.
 fn read_project(root: &Path) -> Result<(Package, BTreeMap<String, Vec<u8>>, bool), String> {
+    manifest::check_folder_file(root, MANIFEST)?;
     let manifest = Manifest::read_file(&root.join(MANIFEST))?;
     let unbuilt = manifest.native.is_none()
         && manifest.wasm.is_none()
-        && root.join("Cargo.toml").is_file()
+        && std::fs::symlink_metadata(root.join("Cargo.toml"))
+            .is_ok_and(|m| m.is_file() && m.len() <= manifest::MAX_SOURCE_BYTES)
         && crate::sdk_fetch::pin(root).is_ok();
     if unbuilt {
         let (package, files) = Package::read_unbuilt(root)?;
@@ -782,6 +784,15 @@ mod tests {
         }
         std::fs::remove_dir_all(root.join("src")).unwrap();
         assert!(read_project(root).is_err(), "a crate without src/");
+        // Refused by its type, unread: this one's text isn't even a manifest.
+        #[cfg(unix)]
+        {
+            write("elsewhere", "not one");
+            std::fs::remove_file(root.join(MANIFEST)).unwrap();
+            std::os::unix::fs::symlink("elsewhere", root.join(MANIFEST)).unwrap();
+            let refused = read_project(root).map(|_| ()).unwrap_err();
+            assert!(refused.contains("type"), "{refused}");
+        }
     }
 
     #[test]

@@ -1505,7 +1505,8 @@ pub(crate) fn check_file<R: Read>(
     Ok(())
 }
 
-fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
+/// Refuses the project folder's file `name` unless it is a regular file a package may carry.
+pub fn check_folder_file(root: &Path, name: &str) -> Result<(), String> {
     let path = root.join(name);
     let metadata = std::fs::symlink_metadata(&path).map_err(|e| format!("{name}: {e}"))?;
     let mode = if metadata.is_file() {
