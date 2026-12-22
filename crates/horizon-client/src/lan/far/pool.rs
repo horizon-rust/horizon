@@ -592,6 +592,17 @@ impl Pool {
         self.parked.notify_all();
     }
 
+    /// Whether the server has time to spare: ticks are short and a CPU is idle, so more than the
+    /// fewest readers may read.
+    pub fn spare(&self) -> bool {
+        self.allowed.load(Ordering::Relaxed) > MIN_READERS
+    }
+
+    #[cfg(test)]
+    pub fn allow(&self, readers: usize) {
+        self.allowed.store(readers, Ordering::Relaxed);
+    }
+
     #[cfg(test)]
     pub fn idle(&self) -> bool {
         let state = self.lock();
