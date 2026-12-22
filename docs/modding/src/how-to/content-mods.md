@@ -1357,7 +1357,9 @@ A declared modifier may also carry a `selector: Some(BiomeSelector { include, ex
 set, and it is not in `exclude`; exclusion by id or tag wins over every inclusion, including `all`. The
 selector resolves against the world's final biomes and merged tags when the tables build, so biomes other mods
 and packs add are matched without being listed. An included biome or tag the world lacks is skipped with a log
-line, an excluded one is inert, and a selector matching nothing logs that it resolved empty.
+line, an excluded one the world lacks is inert, and a selector matching nothing logs that it resolved empty. A defined
+exclusion tag that cannot fully expand skips the whole modifier with a log line instead of applying it more broadly. The
+selector is code-declared only: a data file naming `horizon:biome_selector` is skipped with a warning.
 
 A modifier changes a biome that already generates. To add a mod's own biomes to the Overworld or the Nether, a code mod
 declares a **biome region** instead: `Registrar::declare_biome_region(path, region)` takes a `BiomeRegion` (its
