@@ -361,7 +361,7 @@ fn native_mods_to_build(folder: std::path::PathBuf) -> Result<std::path::PathBuf
 }
 
 /// What a failed build says, and the mods that stopped it: a mod's own compile failure, or its
-/// build script or features the prebuilt game refuses, in plain words naming it, read against
+/// build script, features or Cargo.toml sections the build refuses, in plain words naming it, read against
 /// `built`, the mods the build was given (never the instance selected when it ends); any other
 /// failure as it is.
 fn failure_message(error: String, built: &[String]) -> (String, Vec<String>) {
@@ -440,6 +440,10 @@ mod tests {
             },
             native_mods::Refusal::Features {
                 mod_id: "fast-ore".into(),
+            },
+            native_mods::Refusal::Section {
+                mod_id: "fast-ore".into(),
+                section: "workspace",
             },
         ] {
             // As the build ends: the log's line, after any mods left out before it.

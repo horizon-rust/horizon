@@ -2040,5 +2040,7 @@
   "Hide compiler output": "Hide compiler output",
   "Refused to read build log through a link.": "Refused to read build log through a link.",
   "Show compiler output": "Show compiler output",
-  "Waiting for compiler output…": "Waiting for compiler output…"
+  "Waiting for compiler output…": "Waiting for compiler output…",
+  "this instance is still running, or another Horizon launcher is using it. Close the game and any other launcher, then press Play again.": "this instance is still running, or another Horizon launcher is using it. Close the game and any other launcher, then press Play again.",
+  "{mod} can't be built here: its Cargo.toml has a [{section}] section, which Horizon doesn't allow.": "{mod} can't be built here: its Cargo.toml has a [{section}] section, which Horizon doesn't allow."
 }
