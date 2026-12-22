@@ -1948,3 +1948,81 @@ fn pooled_buffers_go_to_the_requests_they_fit() {
     assert_eq!(take_fitting(&mut pool, 1).capacity(), 8);
     assert_eq!(take_fitting(&mut pool, 1).capacity(), 0);
 }
+
+#[test]
+fn a_pooled_buffer_is_not_zeroed_again_after_a_shorter_use() {
+    let mut context = SamplerContext::default();
+    let mut lend = |size: usize, value: Option<f32>| -> Vec<f32> {
+        context
+            .with_buffer(size, |_, buffer| {
+                if let Some(value) = value {
+                    buffer.fill(value);
+                }
+                Ok(buffer.to_vec())
+            })
+            .unwrap()
+    };
+    assert_eq!(lend(8, Some(3.0)), [3.0; 8]);
+    assert_eq!(lend(2, Some(5.0)), [5.0; 2]);
+    // The longer request finds what the longer use left, not fresh zeros.
+    assert_eq!(lend(8, None), [5.0, 5.0, 3.0, 3.0, 3.0, 3.0, 3.0, 3.0]);
+}
+
+/// What an earlier volume left in the pooled buffers never reaches a later one's values.
+#[test]
+fn stale_pooled_buffers_do_not_change_sampled_volumes() {
+    let noise = |seed: i64| -> Arc<dyn DensitySampler> {
+        Arc::new(NoiseSampler {
+            noise: Arc::new(PerlinNoise::new(&mut LegacyRandom::new(seed))),
+            xz_scale: 0.07,
+            y_scale: 0.11,
+        })
+    };
+    let interpolated = |seed: i64| -> Arc<dyn DensitySampler> {
+        Arc::new(InterpolatedSampler::new(noise(seed), 4, 8).unwrap())
+    };
+    let choice: Arc<dyn DensitySampler> = Arc::new(RangeChoiceSampler {
+        input: interpolated(0),
+        min_inclusive: -0.1,
+        max_exclusive: 0.2,
+        when_in_range: Arc::new(LerpSampler {
+            alpha: noise(1),
+            first: DensityValue::Sampler(interpolated(2)),
+            second: DensityValue::Constant(0.25),
+        }),
+        when_out_of_range: noise(3),
+    });
+    let sampler = BinarySampler {
+        left: Arc::new(CachingDensitySampler::new(0, choice).unwrap()),
+        right: Arc::new(SliceSampler {
+            input: noise(4),
+            axes: SliceAxes::Y(0),
+        }),
+        operation: BinaryOp::Add,
+    };
+    let mut pooled = SamplerContext::cached();
+    pooled.scratch = [7, 300, 5000, 40_000]
+        .map(|length| vec![f32::NAN; length])
+        .into();
+    pooled.cache_buffers = vec![vec![f32::NAN; 20_000]];
+    for sizes in [
+        [16, 128, 16],
+        [4, 8, 4],
+        [5, 49, 5],
+        [16, 72, 16],
+        [1, 1, 1],
+        [16, 128, 16],
+    ] {
+        let volume = DensityVolume::new(sizes, [-16, -64, 32], [1; 3]).unwrap();
+        let mut expected = vec![0.0; volume.size()];
+        sampler
+            .sample_volume(&mut SamplerContext::cached(), &mut expected, volume)
+            .unwrap();
+        let mut actual = vec![f32::NAN; volume.size()];
+        sampler
+            .sample_volume(&mut pooled, &mut actual, volume)
+            .unwrap();
+        assert!(expected.iter().all(|value| value.is_finite()));
+        assert_same_bits(&actual, &expected, format_args!("{sizes:?}"));
+    }
+}

@@ -306,14 +306,19 @@ fn take_fitting(pool: &mut Vec<Vec<f32>>, size: usize) -> Vec<f32> {
     best.map_or_else(Vec::new, |index| pool.swap_remove(index))
 }
 impl SamplerContext {
+    /// Lends `sample` a pooled buffer of `size` values. They are whatever the last use left, so
+    /// `sample` writes every value it reads. The buffer keeps its longest length: cutting it to
+    /// each request would zero the rest again for the next longer one.
     fn with_buffer<T>(
         &mut self,
         size: usize,
         sample: impl FnOnce(&mut Self, &mut [f32]) -> Result<T, SampleError>,
     ) -> Result<T, SampleError> {
         let mut buffer = take_fitting(&mut self.scratch, size);
-        buffer.resize(size, 0.0);
-        let result = sample(self, &mut buffer);
+        if buffer.len() < size {
+            buffer.resize(size, 0.0);
+        }
+        let result = sample(self, &mut buffer[..size]);
         self.scratch.push(buffer);
         result
     }
