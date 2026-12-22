@@ -29,6 +29,8 @@ use std::{
 
 const CELLS: usize = 16;
 const MAX_SAVED: usize = 1024;
+/// What `MAX_SAVED` shrinks to when the machine is short of memory (`horizon_threads::memory_budget`).
+const MIN_SAVED: usize = 128;
 /// How many resident chunks may wait for the worker's summary at once
 /// (`Lod::observing`).
 pub const OBSERVE_AHEAD: usize = 8;
@@ -65,11 +67,25 @@ const MAX_REFRESHED: usize = 64;
 /// from starving its mesher, and `meshing_threads` keeps the frame and the
 /// ticks a core either way.
 fn sampling_threads(cores: usize) -> usize {
-    if cores >= 8 {
+    let threads = if cores >= 8 {
         (cores * 2 / 3).min(8)
     } else {
         (cores / 4).clamp(1, 3)
+    };
+    capped(threads, far_cap())
+}
+/// [`horizon_threads::far_thread_cap`], left out of this crate's unit tests so
+/// the sizing they expect does not change with the platform or the environment.
+fn far_cap() -> Option<usize> {
+    if cfg!(test) {
+        None
+    } else {
+        horizon_threads::far_thread_cap()
     }
+}
+/// A pool's threads under a far thread cap.
+fn capped(threads: usize, cap: Option<usize>) -> usize {
+    cap.map_or(threads, |cap| threads.min(cap.max(1)))
 }
 /// The sampling threads a source gets: what it asks for
 /// (`LodSource::waiting_samplers`), else [`sampling_threads`] of the cores.
@@ -86,9 +102,10 @@ fn queued_samples(cores: usize, waiting: Option<usize>) -> usize {
 /// Tile meshing used to be one worker with a whole selection batch at a time.
 /// It now has its own pool, sized so ticks and the frame keep a core.
 fn meshing_threads(cores: usize) -> usize {
-    cores
+    let threads = cores
         .saturating_sub(sampling_threads(cores) + 1)
-        .clamp(1, 16)
+        .clamp(1, 16);
+    capped(threads, far_cap())
 }
 /// While the near terrain loads on a machine with four threads or fewer, far
 /// terrain starts one sample job at most this often and no detail: it would
@@ -3591,6 +3608,41 @@ impl Lod {
     pub fn stats(&self) -> (usize, usize) {
         (self.active.len(), self.ready.len())
     }
+    /// How many entries each of the far terrain's collections holds, for `horizon-ctl memory`:
+    /// a collection that grows with the distance travelled, not with the view, shows here.
+    pub fn collections(&self) -> Vec<(&'static str, usize)> {
+        vec![
+            ("pending", self.pending.len()),
+            ("detail_masks", self.detail_masks.len()),
+            ("retry", self.retry.len()),
+            ("ready", self.ready.len()),
+            ("complete", self.complete.len()),
+            ("stale", self.stale.len()),
+            ("active", self.active.len()),
+            ("dirty", self.dirty.len()),
+            ("mesh_version", self.mesh_version.len()),
+            ("shown_version", self.shown_version.len()),
+            ("mesh_cancel", self.mesh_cancel.len()),
+            ("meshed", self.meshed.len()),
+            ("unmeshed", self.unmeshed.len()),
+            ("removed_pending", self.removed_pending.len()),
+            ("covered", self.covered.len()),
+            ("full", self.full.len()),
+            ("retiring", self.retiring.len()),
+            ("summary_asks", self.summary_asks.len()),
+            ("summarizing", self.summarizing.len()),
+            ("wanted", self.wanted.len()),
+            ("saved", self.saved.len()),
+            ("reduced", self.reduced.len()),
+            ("saved_order", self.saved_order.len()),
+            ("detail_backlog", self.detail_backlog.len()),
+            ("observed", self.shared.observed.lock().unwrap().len()),
+            ("jobs", self.shared.jobs.lock().unwrap().len()),
+            ("mesh_jobs", self.shared.mesh_jobs.lock().unwrap().len()),
+            ("outstanding_meshes", self.outstanding_meshes),
+            ("plan_nodes", self.plan.nodes.len()),
+        ]
+    }
     /// The tiles kept for a return, and about how many bytes they hold.
     pub fn kept(&self) -> (usize, usize) {
         (self.kept.len(), self.kept.bytes())
@@ -4114,12 +4166,8 @@ impl Lod {
             return;
         }
         if !self.saved.contains_key(&key) {
-            while self.saved.len() >= MAX_SAVED {
-                if let Some(old) = self.saved_order.pop_front() {
-                    self.saved.remove(&old);
-                    self.reduced.remove(&old);
-                }
-            }
+            let max_saved = horizon_threads::memory_budget::scaled(MAX_SAVED, MIN_SAVED);
+            self.trim_saved(max_saved.saturating_sub(1));
             self.saved_order.push_back(key);
         }
         self.saved.insert(key, columns.columns.clone());
@@ -4127,6 +4175,16 @@ impl Lod {
             self.resample_over(key);
         }
         self.finish_detail(key, columns);
+    }
+    /// Drops the oldest saved summaries until at most `keep` are left.
+    fn trim_saved(&mut self, keep: usize) {
+        while self.saved.len() > keep {
+            let Some(old) = self.saved_order.pop_front() else {
+                break;
+            };
+            self.saved.remove(&old);
+            self.reduced.remove(&old);
+        }
     }
     /// The source keeps the chunk now: the tiles over it whose samples lack
     /// it are sampled again (`stale`), their old samples drawn meanwhile.
@@ -4436,6 +4494,13 @@ impl Lod {
         self.pending.len() + self.outstanding_meshes
     }
     fn request_detail(&mut self, camera: [i32; 2]) {
+        if horizon_threads::memory_budget::pressure()
+            == horizon_threads::memory_budget::Pressure::Critical
+        {
+            // Out of memory: no new far detail is generated until the pressure eases; what the
+            // masks say is missing is asked for again then.
+            return;
+        }
         if self.held()
             || self.limited()
             || self.detail_request_pending
@@ -4547,6 +4612,9 @@ impl Lod {
             self.reduced_detail,
             aim,
         );
+        self.kept
+            .set_scale(horizon_threads::memory_budget::pressure().scale());
+        self.trim_saved(horizon_threads::memory_budget::scaled(MAX_SAVED, MIN_SAVED));
         if self.area != Some(area) {
             crate::spans::time("lod_plan", || {
                 self.area = Some(area);
@@ -5236,6 +5304,9 @@ impl Lod {
             } else {
                 self.sample_jobs
             };
+            // Short of memory the queue shortens, to one job at the least: far tiles come in
+            // slower, the near chunks and the frame keep the memory.
+            let slots = horizon_threads::memory_budget::scaled(slots, 1);
             slots.saturating_sub(self.pending.len())
         };
         if free == 0 {
@@ -5727,6 +5798,12 @@ mod tests {
 
     use super::*;
     use crate::mesher::TerrainVertex;
+
+    const ORIGIN: TileKey = TileKey {
+        x: 0,
+        z: 0,
+        level: 0,
+    };
     #[test]
     fn retiring_fine_stand_ins_request_detail_before_their_gpu_meshes_can_retire() {
         let column = (12, 0);
@@ -5832,7 +5909,7 @@ mod tests {
     }
     fn no_block_facts() -> BlockFacts {
         BlockFacts {
-            states: Vec::new(),
+            states: Default::default(),
             contacts: Default::default(),
             air: BlockStateId(0),
             woods: Default::default(),
@@ -6286,11 +6363,7 @@ mod tests {
         let high = Plan::with_previous([0, 0], 12, 1024, &Plan::default(), 1024, false, None);
         assert!(high.nodes.len() < ground.nodes.len());
         assert!(
-            high.nodes.contains(&TileKey {
-                x: 0,
-                z: 0,
-                level: 0
-            }),
+            high.nodes.contains(&ORIGIN),
             "near full-detail footprint stays exact"
         );
         assert!(
@@ -7047,14 +7120,7 @@ mod tests {
         let columns = || ReducedColumns::new(Arc::new(std::array::from_fn(|_| Column::default())));
         // Only tiles in `ready` are read. A level-0 tile has cells one block
         // wide, which is the chunk's own columns: no reduction, no bit.
-        lod.ready.insert(
-            TileKey {
-                x: 0,
-                z: 0,
-                level: 0,
-            },
-            TileColumns::empty(),
-        );
+        lod.ready.insert(ORIGIN, TileColumns::empty());
         lod.apply_detail(chunk, &columns());
         assert_eq!(
             lod.shared.detail_widths.load(Ordering::Relaxed),
@@ -7288,11 +7354,7 @@ mod tests {
             assert_eq!((column.spans[0].min, column.spans[0].max), (90, 91));
             assert_eq!(Column::reduced(&columns, 0, 0, 4).spans, column.spans);
             let mesh = mesher.mesh(
-                TileKey {
-                    x: 0,
-                    z: 0,
-                    level: 0,
-                },
+                ORIGIN,
                 &columns
                     .iter()
                     .map(|c| c.spans.as_slice())
@@ -7377,11 +7439,7 @@ mod tests {
                 let mut mesher = mesh::Mesher::default();
                 mesher.looks = looks;
                 mesher.mesh(
-                    TileKey {
-                        x: 0,
-                        z: 0,
-                        level: 0,
-                    },
+                    ORIGIN,
                     &columns
                         .iter()
                         .map(|c| c.spans.as_slice())
@@ -7419,11 +7477,7 @@ mod tests {
             mesher.shader_pack = true;
             mesher.looks = 1;
             let old = mesher.mesh(
-                TileKey {
-                    x: 0,
-                    z: 0,
-                    level: 0,
-                },
+                ORIGIN,
                 &columns
                     .iter()
                     .map(|c| c.spans.as_slice())
@@ -7981,6 +8035,14 @@ mod tests {
     }
 
     #[test]
+    fn a_far_thread_cap_bounds_a_pool_and_leaves_it_a_thread() {
+        assert_eq!(
+            [None, Some(2), Some(16), Some(0)].map(|c| capped(8, c)),
+            [8, 2, 8, 1]
+        );
+    }
+
+    #[test]
     fn extra_sampling_threads_only_on_large_machines() {
         // Small machines are unchanged: a quarter of their cores, never more
         // than three, so the near chunks and the frame keep theirs.
@@ -8009,11 +8071,7 @@ mod tests {
     #[test]
     fn a_result_newer_than_the_shown_one_is_kept_while_a_newer_one_is_pending() {
         let mut lod = Lod::scheduler_for_test();
-        let key = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let key = ORIGIN;
         lod.active.insert(key);
         // Two marks: the second revision is what the tile is waiting for.
         lod.mark_mesh(key);
@@ -8062,11 +8120,7 @@ mod tests {
     #[test]
     fn a_planned_neighbor_that_is_not_ready_is_unknown_not_empty() {
         let mut lod = Lod::scheduler_for_test();
-        let a = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let a = ORIGIN;
         let b = TileKey {
             x: 1,
             z: 0,
@@ -8116,11 +8170,7 @@ mod tests {
     #[test]
     fn a_planned_neighbor_leaving_the_range_unready_remeshes_the_tile_that_waited() {
         let mut lod = Lod::scheduler_for_test();
-        let a = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let a = ORIGIN;
         let b = TileKey {
             x: 1,
             z: 0,
@@ -8140,11 +8190,7 @@ mod tests {
     #[test]
     fn observed_fine_columns_replace_active_mesh_samples() {
         let mut lod = Lod::scheduler_for_test();
-        let key = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let key = ORIGIN;
         Arc::make_mut(&mut lod.plan.nodes).insert(key);
         lod.finish_sample(key, samples(70));
         let previous = lod.mesh_samples.clone();
@@ -8425,11 +8471,7 @@ mod tests {
     #[test]
     fn marking_a_tile_dirties_fallback_ancestors_and_touching_neighbors_only() {
         let mut lod = Lod::scheduler_for_test();
-        let key = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let key = ORIGIN;
         let parent = key.parent();
         let grand = parent.parent();
         let west = TileKey {
@@ -8665,11 +8707,7 @@ mod tests {
     #[test]
     fn a_cutout_waits_for_the_tiles_it_affected() {
         let mut lod = Lod::scheduler_for_test();
-        let tile = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let tile = ORIGIN;
         lod.cutout_pending = Some(Arc::new([(1, 2)].into_iter().collect()));
         lod.cutout_waiting.insert(tile);
         lod.publish_cutout_if_ready();
@@ -8752,11 +8790,7 @@ mod tests {
             z: 0,
             level: 1,
         };
-        let child = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let child = ORIGIN;
         lod.active.insert(child);
         lod.unmeshed.insert(child);
         lod.removed_pending.insert(parent);
@@ -8850,16 +8884,8 @@ mod tests {
         // A covered level-0 stand-in completes its parent but is not drawn.
         lod.update(camera, 2, 64, Some([(0, 0)].into_iter().collect()), None);
         check(&lod);
-        assert!(lod.ready.contains_key(&TileKey {
-            x: 0,
-            z: 0,
-            level: 0
-        }));
-        assert!(!lod.active.contains(&TileKey {
-            x: 0,
-            z: 0,
-            level: 0
-        }));
+        assert!(lod.ready.contains_key(&ORIGIN));
+        assert!(!lod.active.contains(&ORIGIN));
         // Shrinking the distance retires tiles and reports them once.
         lod.update(camera, 0, 32, Some(FxHashSet::default()), None);
         check(&lod);
@@ -9339,11 +9365,7 @@ mod tests {
         // A newer observation supersedes `raw_v1`; delivering stale `raw_v1`
         // afterwards must not overwrite level 0 or populate a newly-ready
         // level-3 tile's coarse detail bits.
-        let fine = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let fine = ORIGIN;
         Arc::make_mut(&mut lod.plan.nodes).insert(fine);
         lod.ready.insert(fine, TileColumns::empty());
         let raw_v2: Arc<[Column; 256]> = Arc::new(std::array::from_fn(|_| {
@@ -9518,11 +9540,7 @@ mod tests {
     #[test]
     fn dispatch_meshes_shares_arc_snapshots_and_retries_on_lock_contention() {
         let mut lod = Lod::scheduler_for_test();
-        let k0 = TileKey {
-            x: 0,
-            z: 0,
-            level: 0,
-        };
+        let k0 = ORIGIN;
         let k1 = TileKey {
             x: 1,
             z: 0,
