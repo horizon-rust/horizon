@@ -134,10 +134,10 @@ pub(super) fn checked_height(
         _ => GeneratorError::BuildRange(ty.to_string()),
     })
 }
-/// The namespace of `id` when it is not vanilla's.
-fn added_namespace(id: &str) -> Option<&str> {
+/// The namespace of `id` when it is not vanilla's (which an empty one is).
+pub fn added_namespace(id: &str) -> Option<&str> {
     let (namespace, _) = id.split_once(':')?;
-    (namespace != "minecraft").then_some(namespace)
+    (!matches!(namespace, "" | "minecraft")).then_some(namespace)
 }
 impl From<io::Error> for GeneratorError {
     fn from(e: io::Error) -> Self {
@@ -8908,5 +8908,7 @@ mod missing_resource_tests {
             vanilla.to_string(),
             "invalid generator resources: missing noise settings minecraft:overworld"
         );
+        // An empty namespace is vanilla's.
+        assert!(!GeneratorError::Missing("noise settings", ":gone".into()).is_added_resource());
     }
 }

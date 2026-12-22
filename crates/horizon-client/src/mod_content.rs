@@ -3061,39 +3061,6 @@ fn terrain_owner<'a>(mods: &'a [ContentMod], m: &ContentMod, file: &str) -> Opti
     mods.iter().find(|other| owns(other)).map(|m| m.id.as_str())
 }
 
-/// For each of `mods`, the others whose noises or density functions it may
-/// name: every string of its density functions that is an id of theirs.
-fn density_needs(mods: &[(String, Terrain)]) -> Vec<BTreeSet<usize>> {
-    fn names<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
-        match value {
-            serde_json::Value::String(name) => out.push(name),
-            serde_json::Value::Array(values) => values.iter().for_each(|v| names(v, out)),
-            serde_json::Value::Object(fields) => fields.values().for_each(|v| names(v, out)),
-            _ => {}
-        }
-    }
-    let mut owners: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
-    for (i, (_, entries)) in mods.iter().enumerate() {
-        for (_, id, _) in entries {
-            owners.entry(id).or_default().push(i);
-        }
-    }
-    mods.iter()
-        .enumerate()
-        .map(|(i, (_, entries))| {
-            let mut needs = BTreeSet::new();
-            for (_, _, text) in entries.iter().filter(|(b, ..)| *b == DENSITIES) {
-                let value = serde_json::from_str(text).unwrap_or_default();
-                let mut named = Vec::new();
-                names(&value, &mut named);
-                needs.extend(named.iter().filter_map(|n| owners.get(n)).flatten());
-            }
-            needs.remove(&i);
-            needs
-        })
-        .collect()
-}
-
 /// The noises and density functions of each mod (`mods`, lowest first) that
 /// decode over vanilla's. The world decodes all of them when it starts, so a
 /// mod with one it can't read is left out of both. One mod may name another's.
@@ -3141,45 +3108,45 @@ fn decodable_densities(
     let mut taken = vec![true; mods.len()];
     if refusal(&taken).is_some() {
         taken.fill(false);
-        let needs = density_needs(&mods);
-        // `taken` with mod `i` and every mod it needs, directly or not.
+        // `taken` with mod `i` and the mods whose files the decoder asks for by name, and what
+        // that still fails to decode with. Only the decoder knows which strings are references.
         let joined = |taken: &[bool], i: usize| {
             let mut with = taken.to_vec();
-            let mut open = vec![i];
-            while let Some(i) = open.pop() {
-                if !std::mem::replace(&mut with[i], true) {
-                    open.extend(&needs[i]);
+            with[i] = true;
+            loop {
+                let Some(error) = refusal(&with) else {
+                    return (with, None);
+                };
+                let mut grew = false;
+                if let Some((_, missing)) = error.rsplit_once(" reference: ") {
+                    for (with, (_, entries)) in with.iter_mut().zip(&mods) {
+                        if !*with && entries.iter().any(|(_, id, _)| id == missing) {
+                            (*with, grew) = (true, true);
+                        }
+                    }
+                }
+                if !grew {
+                    return (with, Some(error));
                 }
             }
-            with
         };
-        // Alone first, until a pass adds none: what `needs` holds may be no reference, only a
-        // string the decoder ignores. Then those that need each other.
-        for together in [false, true] {
-            loop {
-                let before = taken.clone();
-                for i in 0..mods.len() {
-                    let mut with = taken.clone();
-                    with[i] = true;
-                    if together {
-                        with = joined(&taken, i);
-                    }
-                    if with != taken && refusal(&with).is_none() {
-                        taken = with;
-                    }
+        loop {
+            let before = taken.clone();
+            for i in 0..mods.len() {
+                if let (with, None) = joined(&taken, i) {
+                    taken = with;
                 }
-                if taken == before {
-                    break;
-                }
+            }
+            if taken == before {
+                break;
             }
         }
         for i in 0..mods.len() {
             if !taken[i] {
-                let with = joined(&taken, i);
                 warnings.push(format!(
                     "mod {}: its noises and density functions are left out: {}",
                     mods[i].0,
-                    refusal(&with).unwrap_or_default()
+                    joined(&taken, i).1.unwrap_or_default()
                 ));
             }
         }

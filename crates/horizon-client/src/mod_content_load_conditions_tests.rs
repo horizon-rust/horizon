@@ -482,14 +482,18 @@ fn a_density_function_may_name_a_later_mods() {
     );
 }
 
-/// Two mods that name each other's density functions stay when a third is broken.
+/// Two mods that name each other's density functions stay when a third is broken, also when
+/// one mentions it in a field the decoder ignores.
 #[test]
 fn mods_that_need_each_other_survive_a_broken_one() {
     let (_scratch, root, warnings) = terrain_root(&[
         (
             "alpha",
             &[
-                ("data/alpha/worldgen/density_function/a.json", r#""beta:b""#),
+                (
+                    "data/alpha/worldgen/density_function/a.json",
+                    r#"{"type":"minecraft:abs","input":"beta:b","comment":"broken:b"}"#,
+                ),
                 ("data/alpha/worldgen/density_function/d.json", "0.0"),
             ],
         ),

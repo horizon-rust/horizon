@@ -1675,9 +1675,8 @@ pub(super) fn make_streaming(
         // A mod's noise settings the save names: a failure may be that mod's.
         let mod_terrain = saved_stem
             .as_ref()
-            .and_then(|stem| stem["generator"]["settings"].as_str()?.split_once(':'))
-            .map(|(namespace, _)| namespace)
-            .filter(|namespace| *namespace != "minecraft");
+            .and_then(|stem| stem["generator"]["settings"].as_str())
+            .and_then(horizon_world::worldgen::generator::added_namespace);
         let mut inner = VanillaTerrain::for_world_with_settings(terrain_resources, &overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions).map_err(|e| {
                 // Preparing again can't bring back what a mod or a pack adds.
                 if e.downcast_ref::<horizon_world::worldgen::generator::GeneratorError>()
