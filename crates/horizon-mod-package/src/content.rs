@@ -1088,6 +1088,7 @@ struct ItemFile {
     crafting_remainder: Option<String>,
     block: Option<String>,
     arm_pose: Option<ArmPose>,
+    shrink_after_ticks: Option<std::num::NonZeroU16>,
 }
 
 /// An item the mod adds: a vanilla template item's components under a new
@@ -1109,6 +1110,8 @@ pub struct Item {
     pub block: Option<String>,
     /// The arm pose a humanoid takes holding it, in place of vanilla's (`ArmPose`).
     pub arm_pose: Option<ArmPose>,
+    /// Shrink by one on the logical server after this many uninterrupted use ticks.
+    pub shrink_after_ticks: Option<std::num::NonZeroU16>,
 }
 
 /// `MobEffectCategory`.
@@ -1907,6 +1910,7 @@ impl Content {
                 crafting_remainder: file.crafting_remainder,
                 block: file.block,
                 arm_pose: file.arm_pose,
+                shrink_after_ticks: file.shrink_after_ticks,
             };
             check_item(&item).map_err(|e| format!("{name}: {e}"))?;
             if !ids.insert(item.id.clone()) {
