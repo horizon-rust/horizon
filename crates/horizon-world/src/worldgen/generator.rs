@@ -124,14 +124,19 @@ pub(super) fn check_dimension_type(
     if overrides::LevelHeight::of_type(ty, types).is_some() {
         return Ok(());
     }
-    match ty {
-        Value::String(id) if overrides::LevelHeight::vanilla(id).is_some() => Ok(()),
-        Value::String(id) if !types.contains_key(id) => {
-            Err(GeneratorError::Missing("dimension type", id.clone()))
-        }
-        Value::String(id) => Err(GeneratorError::BuildRange(id.clone())),
-        Value::Object(_) => Err(GeneratorError::BuildRange("(inline)".to_owned())),
-        _ => Ok(()),
+    let id = match ty {
+        // An id without a namespace is vanilla's.
+        Value::String(id) if !id.contains(':') => format!("minecraft:{id}"),
+        Value::String(id) => id.clone(),
+        Value::Object(_) => return Err(GeneratorError::BuildRange("(inline)".to_owned())),
+        _ => return Ok(()),
+    };
+    if overrides::LevelHeight::vanilla(&id).is_some() {
+        Ok(())
+    } else if types.contains_key(&id) {
+        Err(GeneratorError::BuildRange(id))
+    } else {
+        Err(GeneratorError::Missing("dimension type", id))
     }
 }
 /// The namespace of `id` when it is not vanilla's.
