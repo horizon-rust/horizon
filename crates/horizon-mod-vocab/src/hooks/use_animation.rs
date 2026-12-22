@@ -7,7 +7,7 @@ pub trait Hooks {
     /// change it. A `Spear` override on an item without kinetic data is refused
     /// as `None`. Asked on the client only; answer from the stack alone. To
     /// answer [`ItemStack::use_animation`] on the server too, implement
-    /// `use_animation_v2` instead.
+    /// `use_animation_v2`: a part that has both is asked there only.
     #[hook(
         side = "client",
         contract = "listen",

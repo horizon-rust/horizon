@@ -84,15 +84,15 @@ impl Installed {
         // gives, then in dependency order.
         let subscriptions = mods.iter().enumerate().flat_map(|(index, entry)| {
             let listeners = entry.hooks.listeners();
-            entry.hooks.subscribed().iter().flatten().map(move |hook| {
+            crate::parts::heard(entry.hooks.subscribed()).map(move |hook| {
                 let listener = listeners.iter().find(|listener| {
                     listener
                         .hook
-                        .is_some_and(|id| id as usize == *hook as usize)
+                        .is_some_and(|id| id as usize == hook as usize)
                 });
                 horizon_mod_runtime::subscribers::Subscription {
                     index,
-                    hook: *hook as usize,
+                    hook: hook as usize,
                     priority: listener.map_or(0, |listener| listener.priority),
                     receives_cancelled: listener.is_some_and(|listener| listener.receive_cancelled),
                 }

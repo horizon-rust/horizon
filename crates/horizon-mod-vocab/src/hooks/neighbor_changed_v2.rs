@@ -3,7 +3,8 @@
 pub trait Hooks {
     /// An authoritative server is about to deliver `neighborChanged`.
     /// State and block IDs are valid in this level's registries for this call.
-    /// Asked after every `neighbor_changed`, whose host cannot write: implement one of them.
+    /// Asked after every `neighbor_changed`, whose host cannot write. A part that has both, for
+    /// older games too, is asked here only.
     /// The host is the mutable level with its ticks (`&mut dyn LevelWriteHost`), as
     /// vanilla's `neighborChanged` gets the level: a part may read its inputs
     /// (`signal`, `has_neighbor_signal`), schedule its tick, or write blocks

@@ -154,3 +154,75 @@ fn a_placements_flat_fields_follow_its_source() {
         assert_eq!(flat(&placed), (yaw, 0.0, false));
     }
 }
+
+/// Written for the last game and this one: both forms of a hook, which do the same.
+struct Both;
+thread_local! {
+    static ASKED: std::cell::RefCell<Vec<&'static str>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+fn asked(form: &'static str) {
+    ASKED.with_borrow_mut(|asked| asked.push(form));
+}
+#[mod_api::horizon_part]
+impl crate::ItemPart for Both {
+    fn use_animation(&self, _: &dyn crate::ClientHost, _: &mut crate::UseAnimationEvent<'_>) {
+        asked("old");
+    }
+    fn use_animation_v2(&self, _: &dyn crate::Host, _: &mut crate::UseAnimationV2Event<'_>) {
+        asked("new");
+    }
+}
+#[mod_api::horizon_part]
+impl BlockPart for Both {
+    fn neighbor_changed(
+        &self,
+        _: &mut dyn crate::LevelTicksHost,
+        _: &mut crate::NeighborChangedEvent,
+    ) {
+        asked("old");
+    }
+    fn neighbor_changed_v2(
+        &self,
+        _: &mut dyn crate::LevelWriteHost,
+        _: &mut crate::NeighborChangedV2Event,
+    ) {
+        asked("new");
+    }
+}
+struct BothForms;
+#[mod_api::__subscriptions]
+impl Hooks for BothForms {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let (cup, mug) = (r.item_key("old:cup"), r.item_key("old:mug"));
+        r.item_part(cup, Both);
+        r.item_part(mug, Parts26);
+        let press = r.block_key("old:press");
+        r.block_part(press, Both);
+    }
+}
+
+/// The game asks a part that has both forms of a hook at the newer one only: at both, what it
+/// does would happen twice. A part with the older form alone still hears it.
+#[test]
+fn a_part_with_both_forms_of_a_hook_is_asked_once() {
+    use crate::{HookId, UseAnimation};
+    let mods: crate::Mods = vec![ModEntry::new("old", Box::new(BothForms))].into();
+    crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+    mark_game_thread();
+    let ask = |item: &str| {
+        let stack = crate::ItemStack::new(item, 1);
+        let mut animation = UseAnimation::None;
+        crate::dispatch_use_animation(&NoHost, &stack, &mut animation);
+        crate::dispatch_use_animation_v2(&NoHost, &stack, &mut animation);
+        (animation, ASKED.take())
+    };
+    assert_eq!(ask("old:cup"), (UseAnimation::None, vec!["new"]));
+    assert_eq!(ask("old:mug"), (UseAnimation::Drink, vec![]));
+    let blocks = |hook| {
+        let parts = crate::parts::parts(hook, "test");
+        let on = parts.for_hook(hook).map(|table| table.blocks.len());
+        on.unwrap_or(0)
+    };
+    assert_eq!(blocks(HookId::NeighborChanged), 0);
+    assert_eq!(blocks(HookId::NeighborChangedV2), 1);
+}

@@ -7,7 +7,8 @@ pub trait Hooks {
     /// The host is the level with its ticks, as vanilla's `neighborChanged` gets the
     /// level: a part may read its inputs (`signal`, `has_neighbor_signal`) and
     /// schedule its tick here, as a diode does (`DiodeBlock.checkTickOnNeighbor`).
-    /// To write blocks at once, implement `neighbor_changed_v2` instead.
+    /// To write blocks at once, implement `neighbor_changed_v2`: a part that has both is asked
+    /// there only.
     #[hook(
         side = "server",
         contract = "listen",

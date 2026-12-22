@@ -139,7 +139,8 @@ pub struct Hook {
     /// Admission policy for the mutable stack-list output; placement owns trimming.
     pub stack_count: Option<StackCount>,
     /// The hook name wasm mods know it by, where a published SDK had it under another: its event
-    /// and its `HookId` are then known by that name too.
+    /// and its `HookId` are then known by that name too. If that is the name of a hook that is
+    /// still here, this one replaces it: a mod that has both hears this one only.
     pub wire: Option<String>,
 }
 

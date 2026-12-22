@@ -6,7 +6,7 @@ pub trait Hooks {
     /// vanilla answer; mods may change it. A `Spear` override on an item
     /// without kinetic data is refused as `None`. Asked on both sides with a
     /// read-only host, after the client's `use_animation` listeners; answer from the stack
-    /// and read-only host state alone.
+    /// and read-only host state alone. A part that has both is asked here only.
     #[hook(
         side = "both",
         contract = "listen",
