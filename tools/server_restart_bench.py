@@ -1,0 +1,612 @@
+#!/usr/bin/env python3
+"""How long `horizon-server` takes to start, and to come back from a restart with players on.
+
+Each run starts `horizon-server` (regions on) on a fresh copy of the world, times launch → status answered,
+joins `horizon-bots --reconnect` (spread out so each is a region of its own), restarts it and times the five
+phases of the downtime:
+
+  stop    the trigger (`horizon-server restart`, or with `--countdown` the game's "Stopping server" line after
+          `/restart`'s 60 s) → the old game process exits
+  gap     old process exits → new process spawned
+  start   new process spawned → `Done (`
+  ready   `Done (` → a status request answered by the game
+  rejoin  status answered → every bot is back in play, holding the chunks round it
+
+Process spawn and exit are watched on the processes themselves (pidfd). Each `--bin` is a folder holding
+horizon-server, horizon-client and horizon-bots; several are measured in turn (base, branch, base, branch...).
+Both game processes write `HORIZON_STARTUP_TRACE`, and the named steps in each phase are printed. Linux only.
+The server needs a large stack: the tool raises its own limit with `sudo -n prlimit`.
+
+    python3 tools/server_restart_bench.py --bin ~/bench/base --bin ~/bench/branch --world ~/world --bots 80 --runs 10
+    python3 tools/server_restart_bench.py --bin ~/bench/base --startup-only --cold --world ~/world
+    python3 tools/server_restart_bench.py --bin ~/bench/base --make-world ~/world --bots 80 --explore 900
+"""
+import argparse
+import json
+import math
+import os
+from pathlib import Path
+import resource
+import select
+import shutil
+import socket
+import statistics
+import struct
+import subprocess
+import sys
+import threading
+import time
+
+try:
+    from .startup_trace import read_trace
+except ImportError:
+    from startup_trace import read_trace
+
+PHASES = ("stop", "gap", "start", "ready", "rejoin", "downtime")
+# Blocks between two bots' spots: at view and simulation distance 10, far enough to tick as separate regions.
+SPACING = 1024
+
+
+def raise_stack():
+    """The game needs a 136 MiB stack; a runner's hard limit is often lower."""
+    if resource.getrlimit(resource.RLIMIT_STACK)[1] != resource.RLIM_INFINITY:
+        subprocess.run(["sudo", "-n", "prlimit", f"--pid={os.getpid()}", "--stack=unlimited:unlimited"],
+                       check=True)
+
+
+def free_port():
+    with socket.socket() as s:
+        s.bind(("127.0.0.1", 0))
+        return s.getsockname()[1]
+
+
+def varint(n):
+    out = bytearray()
+    n &= 0xFFFFFFFF
+    while True:
+        byte, n = n & 0x7F, n >> 7
+        out.append(byte | (0x80 if n else 0))
+        if not n:
+            return bytes(out)
+
+
+def packet(body):
+    return varint(len(body)) + body
+
+
+def read_varint(sock):
+    value = 0
+    for shift in range(0, 35, 7):
+        byte = sock.recv(1)
+        if not byte:
+            raise OSError("closed")
+        value |= (byte[0] & 0x7F) << shift
+        if not byte[0] & 0x80:
+            return value
+    raise OSError("varint too long")
+
+
+def status(port):
+    """The server list's answer, or None."""
+    try:
+        with socket.create_connection(("127.0.0.1", port), timeout=1) as s:
+            s.settimeout(1)
+            host = b"127.0.0.1"
+            s.sendall(packet(b"\0" + varint(-1) + varint(len(host)) + host + struct.pack(">H", port) + varint(1))
+                      + packet(b"\0"))
+            length = read_varint(s)
+            data = b""
+            while len(data) < length:
+                chunk = s.recv(length - len(data))
+                if not chunk:
+                    return None
+                data += chunk
+            # Packet id (0), then the JSON's length and text.
+            i = 1
+            while data[i] & 0x80:
+                i += 1
+            return json.loads(data[i + 1:])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
+def game_answers(port):
+    """True when the game itself answers, not the proxy's "Restarting" stand-in."""
+    answer = status(port)
+    if answer is None:
+        return False
+    description = answer.get("description")
+    return not (isinstance(description, dict) and description.get("translate") == "horizon.proxy.restarting")
+
+
+class Watcher(threading.Thread):
+    """The supervisor's game processes: when each appeared, when it exited, its peak RSS."""
+
+    def __init__(self, supervisor):
+        super().__init__(daemon=True)
+        self.supervisor = supervisor
+        self.games = []
+        self.done = False
+        self.start()
+
+    def children(self):
+        found = []
+        try:
+            for task in os.listdir(f"/proc/{self.supervisor}/task"):
+                with open(f"/proc/{self.supervisor}/task/{task}/children") as f:
+                    found += map(int, f.read().split())
+        except OSError:
+            pass
+        return found
+
+    def run(self):
+        fds = {}
+        tick = 0
+        while not self.done:
+            # Listing every thread's children costs with a proxy's threads: every 2 ms only while no game runs.
+            if not fds or tick % 10 == 0:
+                for pid in self.children():
+                    if any(g["pid"] == pid for g in self.games):
+                        continue
+                    seen = time.time()
+                    try:
+                        # A child between fork and exec still has the supervisor's name.
+                        if "horizon-client" not in os.readlink(f"/proc/{pid}/exe"):
+                            continue
+                        fds[pid] = os.pidfd_open(pid)
+                    except OSError:
+                        continue
+                    self.games.append({"pid": pid, "spawned": seen, "exited": None, "peak_mb": 0.0})
+            for game in self.games:
+                fd = fds.get(game["pid"])
+                if fd is None:
+                    continue
+                if select.select([fd], [], [], 0)[0]:
+                    game["exited"] = time.time()
+                    os.close(fds.pop(game["pid"]))
+                elif tick % 10 == 0:
+                    try:
+                        with open(f"/proc/{game['pid']}/status") as f:
+                            for line in f:
+                                if line.startswith("VmHWM:"):
+                                    game["peak_mb"] = int(line.split()[1]) / 1024
+                    except OSError:
+                        pass
+            tick += 1
+            time.sleep(0.002)
+        for fd in fds.values():
+            os.close(fd)
+
+
+class Lines(threading.Thread):
+    """A process's output, each line with the time it arrived."""
+
+    def __init__(self, stream, log):
+        super().__init__(daemon=True)
+        self.stream, self.log, self.lines = stream, log, []
+        self.start()
+
+    def run(self):
+        with open(self.log, "w") as log:
+            for line in self.stream:
+                self.lines.append((time.time(), line.rstrip("\n")))
+                log.write(line)
+                log.flush()
+
+    def first(self, needle, since=0.0):
+        for at, line in list(self.lines):
+            if at >= since and needle in line:
+                return at
+        return None
+
+
+def wait_for(what, probe, timeout, process=None, interval=0.005):
+    end = time.time() + timeout
+    while time.time() < end:
+        got = probe()
+        if got is not None and got is not False:
+            return got
+        if process is not None and process.poll() is not None:
+            raise RuntimeError(f"the server ended while waiting for {what}")
+        time.sleep(interval)
+    raise RuntimeError(f"no {what} within {timeout} s")
+
+
+def server_env(trace):
+    env = dict(os.environ, HORIZON_NO_AUDIO="1", HORIZON_TELEMETRY_URL="off")
+    if trace:
+        env["HORIZON_STARTUP_TRACE"] = str(trace)
+    return env
+
+
+def prepare(args, binary, folder, port):
+    """A server folder with server.toml for `binary`. Its `.horizon-cache` stays from run to run."""
+    folder.mkdir(parents=True, exist_ok=True)
+    for name in os.listdir(folder):
+        if name == ".horizon-cache":
+            continue
+        path = folder / name
+        shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
+    props = {"level-seed": args.seed, "view-distance": args.view, "simulation-distance": args.view,
+             "online-mode": "false", "gamemode": "creative", "force-gamemode": "true", "spawn-protection": "0",
+             "max-players": "200", "difficulty": "easy", "server-port": port, "server-ip": "127.0.0.1"}
+    (folder / "server.properties").write_text("".join(f"{k}={v}\n" for k, v in props.items()))
+    (folder / "eula.txt").write_text("eula=true\n")
+    subprocess.run([binary / "horizon-server", "--dir", folder, "import", folder / "server.properties"], check=True,
+                   capture_output=True)
+    toml = folder / "server.toml"
+    text = toml.read_text().replace('bind = "127.0.0.1:8130"', 'bind = ""') + "\n[regions]\nenabled = true\n"
+    if args.proxy == "on":
+        text += "\n[proxy]\nenabled = true\n"
+    if args.world:
+        # A world from a server with code mods the box lacks still opens.
+        text += "\n[missing_mods]\nallow = true\n"
+    toml.write_text(text)
+
+
+def copy_world(source, target):
+    subprocess.run(["cp", "-a", "--reflink=auto", str(source), str(target)], check=True)
+    (target / "session.lock").unlink(missing_ok=True)
+
+
+def drop_caches():
+    subprocess.run("sync; echo 3 | sudo -n tee /proc/sys/vm/drop_caches >/dev/null", shell=True, check=True)
+
+
+class Server:
+    def __init__(self, binary, folder, out, label, trace=True):
+        self.binary, self.folder = binary, folder
+        self.trace = out / f"{label}-trace-{{pid}}.jsonl" if trace else None
+        self.launched = time.time()
+        self.process = subprocess.Popen([binary / "horizon-server", "--dir", folder, "run"], cwd=folder,
+                                        env=server_env(self.trace), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.STDOUT, text=True, errors="replace")
+        self.watcher = Watcher(self.process.pid)
+        self.output = Lines(self.process.stdout, out / f"{label}-server.log")
+
+    def console(self, line):
+        self.process.stdin.write(line + "\n")
+        self.process.stdin.flush()
+
+    def wait_up(self, port, since, timeout):
+        """(Done seen, status answered) after `since`."""
+        answered = []
+
+        def probe():
+            while not self.watcher.done and not answered:
+                if game_answers(port):
+                    answered.append(time.time())
+                time.sleep(0.01)
+
+        prober = threading.Thread(target=probe, daemon=True)
+        prober.start()
+        done = wait_for("`Done (`", lambda: self.output.first("Done (", since), timeout, self.process)
+        return done, wait_for("status answer", lambda: answered and answered[0], timeout, self.process)
+
+    def stop(self):
+        if self.process.poll() is None:
+            try:
+                self.console("stop")
+                self.process.wait(300)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                self.process.kill()
+                self.process.wait()
+                print("warning: the server had to be killed", file=sys.stderr)
+        self.watcher.done = True
+
+
+class Bots:
+    """`horizon-bots --reconnect`, and which bots are in play as its event lines tell."""
+
+    def __init__(self, binary, port, args, out, label, behaviour="idle", extra=()):
+        self.n = args.bots
+        self.process = subprocess.Popen(
+            [binary / "horizon-bots", "--server", f"127.0.0.1:{port}", "--bots", str(args.bots), "--reconnect",
+             "--behaviour", behaviour, "--height", "0", "--join-every", str(args.join_every), "--seconds", "100000",
+             "--view-distance", str(args.view), "--stdin-stop", "--report", str(out / f"{label}-bots.json"), *extra],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.output = Lines(self.process.stdout, out / f"{label}-bots.log")
+
+    def events(self):
+        for _, line in list(self.output.lines):
+            if line.startswith('{"') and '"event"' in line:
+                e = json.loads(line)
+                yield e["event"], e["bot"], e["unix_ms"] / 1000
+
+    def all_ready_at(self, since, need_lost=False):
+        """When every bot came to be in play, or None. With `need_lost`, each must first have left play."""
+        ready, lost, full = set(), set(), None
+        for what, bot, at in sorted(self.events(), key=lambda e: e[2]):
+            if what == "ready":
+                if at >= since and (not need_lost or bot in lost):
+                    ready.add(bot)
+                    if len(ready) == self.n and full is None:
+                        full = at
+            else:
+                if at >= since:
+                    lost.add(bot)
+                ready.discard(bot)
+                full = None
+        return full
+
+    def stop(self):
+        if self.process.poll() is None:
+            try:
+                self.process.stdin.write("stop\n")
+                self.process.stdin.flush()
+                self.process.wait(30)
+            except (BrokenPipeError, subprocess.TimeoutExpired):
+                self.process.kill()
+                self.process.wait()
+
+
+def spot(i, bots):
+    """Bot i's spot on a square grid round the origin."""
+    side = math.ceil(math.sqrt(bots))
+    return (i % side - side // 2) * SPACING, (i // side - side // 2) * SPACING
+
+
+def spread_bots(server, bots, args, height=120):
+    server.console("gamerule respawn_radius 0")
+    for i in range(args.bots):
+        x, z = spot(i, args.bots)
+        server.console(f"tp Bot{i} {x} {height} {z}")
+        time.sleep(0.05)
+
+
+def step_times(trace_path):
+    """(name, thread, start, end) on the wall clock, and {mark: time}."""
+    events = read_trace(trace_path)
+    origin = next((e["args"]["unix_us"] for e in events if e.get("name") == "trace.origin"), None)
+    if origin is None:
+        return [], {}
+    threads = {e["tid"]: e["args"]["name"] for e in events if e.get("ph") == "M"}
+    at = lambda us: (origin + us) / 1e6
+    steps, marks = [], {}
+    for e in events:
+        if e.get("ph") == "X":
+            steps.append((e["name"], threads.get(e["tid"], "?"), at(e["ts"]), at(e["ts"] + e["dur"])))
+        elif e.get("ph") == "i":
+            marks.setdefault(e["name"], at(e["ts"]))
+    return steps, marks
+
+
+def phase_steps(window, steps):
+    """{(thread, name): ms inside the window}; many workers of one name share a row."""
+    out = {}
+    for name, thread, start, end in steps:
+        inside = min(end, window[1]) - max(start, window[0])
+        if inside > 0:
+            key = (thread.rstrip("0123456789- "), name)
+            out[key] = out.get(key, 0.0) + inside * 1000
+    return out
+
+
+def run_once(args, binary, folder, out, label):
+    port = free_port()
+    prepare(args, binary, folder, port)
+    if args.world:
+        copy_world(args.world, folder / "world")
+    if args.empty_cache:
+        shutil.rmtree(folder / ".horizon-cache", ignore_errors=True)
+    os.sync()
+    if args.cold:
+        drop_caches()
+    result = {"label": label}
+    server = Server(binary, folder, out, label)
+    bots = None
+    try:
+        done, answered = server.wait_up(port, server.launched, args.timeout)
+        first = wait_for("the game process", lambda: server.watcher.games[0], 5)
+        result["startup"] = {"launch_to_spawn": (first["spawned"] - server.launched) * 1000,
+                             "launch_to_done": (done - server.launched) * 1000,
+                             "launch_to_status": (answered - server.launched) * 1000}
+        first_window = {"startup": (server.launched, answered)}
+        if not args.startup_only:
+            bots = Bots(binary, port, args, out, label)
+            joined = time.time()
+            wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.2)
+            if not args.world:
+                spread_bots(server, bots, args)
+            time.sleep(args.settle)
+            result["join_ms"] = (time.time() - joined) * 1000
+            if args.empty_cache:
+                shutil.rmtree(folder / ".horizon-cache", ignore_errors=True)
+            if args.cold:
+                drop_caches()
+            trigger = time.time()
+            if args.countdown:
+                server.console("restart")
+                restart = None
+                t0 = wait_for("the end of the countdown",
+                              lambda: server.output.first("Stopping server", trigger), 90, server.process)
+            else:
+                restart = subprocess.Popen([binary / "horizon-server", "--dir", folder, "restart"],
+                                           stdout=subprocess.DEVNULL, stderr=subprocess.STDOUT)
+                t0 = trigger
+            old = wait_for("the old process to exit",
+                           lambda: first if first["exited"] is not None else None, args.timeout, server.process)
+            new = wait_for("the new process", lambda: server.watcher.games[1:] and server.watcher.games[1],
+                           args.timeout, server.process)
+            done2, answered2 = server.wait_up(port, new["spawned"], args.timeout)
+            back = wait_for("every bot back in play", lambda: bots.all_ready_at(t0, need_lost=True), args.timeout,
+                            server.process, 0.05)
+            # A bot that dropped again would have cleared it.
+            time.sleep(3)
+            back = bots.all_ready_at(t0, need_lost=True) or back
+            if restart:
+                restart.wait(60)
+            times = [t0, old["exited"], new["spawned"], done2, answered2, back]
+            result["phases"] = {name: (b - a) * 1000 for name, a, b in zip(PHASES, times, times[1:])}
+            result["phases"]["downtime"] = (back - t0) * 1000
+            stopping = server.output.first("Stopping server", trigger)
+            result["trigger_to_stopping_ms"] = (stopping - trigger) * 1000 if stopping else None
+            windows = dict(zip(PHASES, zip(times, times[1:])))
+            result["rss_mb"] = {"old": old["peak_mb"], "new": new["peak_mb"]}
+            result["log_regions"] = sum("region" in line.lower() for _, line in server.output.lines)
+        else:
+            time.sleep(args.settle)
+            result["rss_mb"] = {"old": first["peak_mb"]}
+    finally:
+        if bots:
+            bots.stop()
+        server.stop()
+    result["steps"] = {}
+    old_steps, old_marks = step_times(str(server.trace).format(pid=first["pid"]))
+    for name, window in first_window.items():
+        result["steps"][name] = [[*k, v] for k, v in phase_steps(window, old_steps).items()]
+    if "phases" in result:
+        new_steps, new_marks = step_times(str(server.trace).format(pid=new["pid"]))
+        for name, window in windows.items():
+            if name == "downtime":
+                continue
+            steps = old_steps if name == "stop" else new_steps
+            result["steps"][name] = [[*k, v] for k, v in phase_steps(window, steps).items()]
+        if "stop.exit" in old_marks:
+            result["teardown_ms"] = (old["exited"] - old_marks["stop.exit"]) * 1000
+        if "stop.server_done" in old_marks:
+            result["drop_ms"] = (old_marks["stop.exit"] - old_marks["stop.server_done"]) * 1000
+    return result
+
+
+def spread_line(values):
+    values = sorted(values)
+    quartile = lambda q: values[min(len(values) - 1, int(q * (len(values) - 1) + 0.5))]
+    return (f"{statistics.median(values):8.0f}  [{values[0]:.0f}..{values[-1]:.0f}]"
+            f" iqr {quartile(0.25):.0f}..{quartile(0.75):.0f}")
+
+
+def summarize(results, labels, floor):
+    rows = [("startup: launch→spawn", lambda r: r["startup"]["launch_to_spawn"]),
+            ("startup: launch→Done", lambda r: r["startup"]["launch_to_done"]),
+            ("startup: launch→status", lambda r: r["startup"]["launch_to_status"])]
+    if any("phases" in r for r in results):
+        rows += [(name, lambda r, name=name: r["phases"][name]) for name in PHASES]
+        rows += [("trigger→Stopping server", lambda r: r.get("trigger_to_stopping_ms")),
+                 ("old: drop (in process)", lambda r: r.get("drop_ms")),
+                 ("old: teardown after main", lambda r: r.get("teardown_ms")),
+                 ("peak RSS MB, old", lambda r: r["rss_mb"]["old"]),
+                 ("peak RSS MB, new", lambda r: r["rss_mb"]["new"])]
+    else:
+        rows += [("peak RSS MB", lambda r: r["rss_mb"]["old"])]
+    medians = {}
+    for title, get in rows:
+        print(f"-- {title} (ms, median [min..max])")
+        for label in labels:
+            values = [get(r) for r in results if r["bin"] == label and get(r) is not None]
+            if values:
+                medians[(title, label)] = statistics.median(values)
+                delta = ""
+                if label != labels[0] and (title, labels[0]) in medians:
+                    delta = f"  Δ {statistics.median(values) - medians[(title, labels[0])]:+.0f}"
+                print(f"   {label:<10} {spread_line(values)} n={len(values)}{delta}")
+    for label in labels:
+        runs = [r for r in results if r["bin"] == label]
+        for phase in ("startup", *PHASES[:-1]):
+            totals = {}
+            for r in runs:
+                for thread, name, ms in r["steps"].get(phase, []):
+                    totals.setdefault((thread, name), []).append(ms)
+            top = sorted(((statistics.median(v), k, len(v)) for k, v in totals.items()), reverse=True)
+            if top:
+                print(f"== {label} {phase}: named steps (median ms inside the phase)")
+                for ms, (thread, name), n in top:
+                    if ms >= floor:
+                        print(f"   {ms:8.0f}  {name:<36} [{thread}] ({n}/{len(runs)})")
+
+
+def make_world(args, binary, folder, out):
+    """Bots spread over a grid, explore outwards, then go back to their spots and stay: saved there."""
+    port = free_port()
+    args.world, world = None, Path(args.make_world).resolve()
+    prepare(args, binary, folder, port)
+    server = Server(binary, folder, out, "make", trace=False)
+    bots = None
+    try:
+        server.wait_up(port, server.launched, args.timeout)
+        explore_to = args.explore * 22
+        for behaviour, seconds in (("explore", args.explore), ("idle", 0)):
+            bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour,
+                        ["--explore-distance", str(explore_to)] if behaviour == "explore" else [])
+            joined = time.time()
+            wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
+            spread_bots(server, bots, args)
+            time.sleep(seconds)
+            if behaviour == "idle":
+                moved = time.time()
+                time.sleep(20)
+                wait_for("every bot in play", lambda: bots.all_ready_at(joined), args.timeout, server.process, 0.5)
+                print(f"bots back on their spots after {time.time() - moved:.0f} s")
+            bots.stop()
+            server.console("save-all")
+            time.sleep(10)
+        server.console("save-all flush")
+        time.sleep(10)
+    finally:
+        if bots:
+            bots.stop()
+        server.stop()
+    shutil.rmtree(world, ignore_errors=True)
+    shutil.move(folder / "world", world)
+    subprocess.run(["du", "-sh", world], check=True)
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--bin", action="append", required=True, help="folder of binaries (repeat to compare)")
+    ap.add_argument("--world", help="a world folder (it holds level.dat): every run gets a fresh copy")
+    ap.add_argument("--seed", type=int, default=12345)
+    ap.add_argument("--bots", type=int, default=80)
+    ap.add_argument("--runs", type=int, default=3)
+    ap.add_argument("--view", type=int, default=10)
+    ap.add_argument("--proxy", choices=("on", "off"), default="off")
+    ap.add_argument("--startup-only", action="store_true", help="no bots, no restart")
+    ap.add_argument("--cold", action="store_true", help="drop the disk cache before the start and the restart")
+    ap.add_argument("--empty-cache", action="store_true", help="delete .horizon-cache before the start and restart")
+    ap.add_argument("--countdown", action="store_true", help="restart with /restart and its 60 s countdown")
+    ap.add_argument("--join-every", type=float, default=0.1)
+    ap.add_argument("--settle", type=float, default=20, help="seconds between every bot in play and the restart")
+    ap.add_argument("--timeout", type=float, default=600)
+    ap.add_argument("--floor", type=float, default=20, help="hide steps shorter than this (ms)")
+    ap.add_argument("--work", default="~/restart-bench", help="scratch folder; --out defaults inside it")
+    ap.add_argument("--out", help="logs, traces and results.json")
+    ap.add_argument("--make-world", help="make the large world here instead of measuring")
+    ap.add_argument("--explore", type=float, default=600, help="seconds the bots explore in --make-world")
+    args = ap.parse_args()
+    raise_stack()
+    work = Path(args.work).expanduser().resolve()
+    out = Path(args.out).expanduser().resolve() if args.out else work / time.strftime("out-%H%M%S")
+    out.mkdir(parents=True, exist_ok=True)
+    bins = [Path(b).expanduser().resolve() for b in args.bin]
+    if args.world:
+        args.world = Path(args.world).expanduser().resolve()
+    if args.make_world:
+        make_world(args, bins[0], work / "make", out)
+        return
+    labels = [b.name for b in bins]
+    folders = [work / f"server-{label}" for label in labels]
+    # One start per binary first fills its `.horizon-cache`, as a server that has run before has it.
+    for binary, folder, label in zip(bins, folders, labels):
+        shutil.rmtree(folder, ignore_errors=True)
+        prime = argparse.Namespace(**{**vars(args), "startup_only": True, "cold": False, "empty_cache": False,
+                                      "settle": 2})
+        run_once(prime, binary, folder, out, f"{label}-prime")
+    results = []
+    for run in range(args.runs):
+        for binary, folder, label in zip(bins, folders, labels):
+            try:
+                result = run_once(args, binary, folder, out, f"{label}-{run + 1}")
+            except (RuntimeError, subprocess.CalledProcessError) as e:
+                print(f"{label} run {run + 1} failed: {e}", flush=True)
+                continue
+            result["bin"] = label
+            results.append(result)
+            (out / "results.json").write_text(json.dumps(results))
+            shown = {k: round(v) for k, v in {**result["startup"], **result.get("phases", {})}.items()}
+            print(f"{label} run {run + 1}: {json.dumps(shown)} rss {result['rss_mb']}", flush=True)
+    summarize(results, labels, args.floor)
+    print(f"results: {out}")
+
+
+if __name__ == "__main__":
+    main()

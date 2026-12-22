@@ -416,6 +416,7 @@ pub(super) fn start_game<'a>(
     if game.options.execution_role == execution_role::ExecutionRole::DedicatedServer {
         let result = game.run_dedicated();
         game.native_game_shutting_down();
+        horizon_client::spans::startup::mark("stop.server_done");
         result?;
         return Ok(None);
     }

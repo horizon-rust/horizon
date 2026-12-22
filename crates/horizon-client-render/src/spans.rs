@@ -580,10 +580,29 @@ pub mod startup {
     pub fn init(origin: Instant) {
         ORIGIN.get_or_init(|| origin);
         let sink = SINK.get_or_init(|| {
-            let path = std::env::var_os("HORIZON_STARTUP_TRACE")?;
+            let mut path = std::env::var_os("HORIZON_STARTUP_TRACE")?;
+            // `{pid}` in the name: a restarted server does not overwrite the old process's trace.
+            if let Some(text) = path.to_str()
+                && text.contains("{pid}")
+            {
+                path = text
+                    .replace("{pid}", &std::process::id().to_string())
+                    .into();
+            }
             std::fs::File::create(&path).ok().map(Mutex::new)
         });
         ON.store(sink.is_some(), Ordering::Relaxed);
+        if sink.is_some() {
+            // Places this trace's times on the wall clock, beside another process's.
+            let unix = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .saturating_sub(origin.elapsed());
+            write(format_args!(
+                r#""ph":"i","name":"trace.origin","ts":0,"s":"p","args":{{"unix_us":{}}}"#,
+                unix.as_micros()
+            ));
+        }
     }
 
     /// Whether a trace is being written.

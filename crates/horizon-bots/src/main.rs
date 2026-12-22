@@ -110,6 +110,9 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.4.1 server (offline
   --attack-rounds N      stop after N rounds of attacks (each hits every target seen so far once);
                          default no limit
   --no-swing             attack without swinging (a kill aura hiding its swing, for the anticheat's tests)
+  --reconnect            join again when the connection is lost (a server restart), until the run ends; prints a
+                         JSON line when a bot is back in play (\"ready\": it holds every chunk round it) and when it
+                         stops being so (\"lost\"), each with the wall-clock time (unix_ms)
   --stdin-stop           end the run, with its report, when a line `stop` arrives on standard input (a bench that
                          starts its measure window once the bots hold their chunks)
   --no-respawn           stay dead: no respawn request at SetHealth 0 (a player left on the death screen)
@@ -255,6 +258,8 @@ struct Options {
     no_respawn: bool,
     /// --stdin-stop: a line `stop` on standard input ends the run.
     stdin_stop: bool,
+    /// --reconnect: join again after the connection is lost, and say when each bot is in play.
+    reconnect: bool,
     /// --run: (tick after joining, command) every bot types.
     run: Vec<(u64, String)>,
     height: f64,
@@ -312,6 +317,7 @@ fn options() -> Result<Options, String> {
         no_loaded: false,
         no_respawn: false,
         stdin_stop: false,
+        reconnect: false,
         run: Vec::new(),
         height: 24.0,
         ground: false,
@@ -352,6 +358,10 @@ fn options() -> Result<Options, String> {
         }
         if arg == "--stdin-stop" {
             o.stdin_stop = true;
+            continue;
+        }
+        if arg == "--reconnect" {
+            o.reconnect = true;
             continue;
         }
         if arg == "--no-respawn" {
@@ -616,6 +626,8 @@ struct Bot {
     /// The bot holds every chunk round the cache centre out to the view distance less one (checked once a
     /// second): its view has loaded. The report's `ready` counts these.
     ready: AtomicBool,
+    /// A proxy logged the bot in again: it says it is loaded once the server places it.
+    relogged: AtomicBool,
     /// --no-respawn: the bot stays dead.
     no_respawn: AtomicBool,
     /// Respawn requests sent (SetHealth reached 0).
@@ -628,6 +640,15 @@ struct Bot {
 }
 
 impl Bot {
+    /// Forgets what the last connection told, as a client does at a new login.
+    fn forget_level(&self) {
+        *lock(&self.cache_center) = None;
+        lock(&self.held).clear();
+        *lock(&self.teleport) = None;
+        *lock(&self.moved) = None;
+        self.ready.store(false, Ordering::Relaxed);
+    }
+
     fn view_loaded(&self, here: (i32, i32), reach: i32) -> bool {
         let (x, z) = lock(&self.cache_center).unwrap_or(here);
         let held = lock(&self.held);
@@ -1539,6 +1560,9 @@ fn read(
             // (the proxy replays what it said at its first login) and play goes on.
             cb::START_CONFIGURATION => {
                 bot.configuring.store(true, Ordering::SeqCst);
+                bot.forget_level();
+                bot.relogged.store(true, Ordering::SeqCst);
+                anchor = None;
                 bot.far.reconfiguring();
                 // The writer's lock is let go before `configure` takes it again for each answer.
                 let acknowledged = lock(&writer)
@@ -1601,8 +1625,55 @@ fn send_play(bot: &Bot, writer: &Mutex<ConnWriter>, body: &[u8], fixture: bool) 
     true
 }
 
-/// One bot: join, then move every 50 ms until `until`.
+/// A bot's `--reconnect` event line.
+fn event(o: &Options, what: &str, index: usize) {
+    if o.reconnect {
+        let unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        println!(
+            "{}",
+            json!({ "event": what, "bot": index, "unix_ms": unix_ms })
+        );
+    }
+}
+
+/// One bot's run: one connection, or with `--reconnect` one after another until `until`.
 fn run_bot(
+    o: Arc<Options>,
+    index: usize,
+    behaviour: Behaviour,
+    bots: Arc<HashSet<u128>>,
+    bot: Arc<Bot>,
+    until: Arc<Mutex<Option<Instant>>>,
+) {
+    loop {
+        run_session(
+            o.clone(),
+            index,
+            behaviour,
+            bots.clone(),
+            bot.clone(),
+            until.clone(),
+        );
+        let over =
+            STOPPED.load(Ordering::SeqCst) || lock(&until).is_some_and(|u| Instant::now() >= u);
+        if !o.reconnect || over {
+            return;
+        }
+        if bot.ready.load(Ordering::Relaxed) {
+            event(&o, "lost", index);
+        }
+        bot.forget_level();
+        bot.configuring.store(false, Ordering::SeqCst);
+        // A player's next try; the server is down for seconds.
+        thread::sleep(Duration::from_millis(100));
+        *lock(&bot.error) = None;
+    }
+}
+
+/// One connection: join, then move every 50 ms until `until` or until it is lost.
+fn run_session(
     o: Arc<Options>,
     index: usize,
     behaviour: Behaviour,
@@ -1736,6 +1807,14 @@ fn run_bot(
         // A teleport from the server wins over where the bot thought it was. One that moved it far makes where
         // it landed the walk's centre, and its target, so the bot walks around there.
         if let Some(at) = lock(&bot.teleport).take() {
+            if bot.relogged.swap(false, Ordering::SeqCst) {
+                if !o.no_loaded {
+                    send(raw(sb::PLAYER_LOADED, |_| {}));
+                }
+                spawn = at;
+                target = at;
+                event(&o, "lost", index);
+            }
             // A roam bot walks about wherever it was put last (a respawn is far from where it died).
             // A roam bot that was pulled back (a wall in its way) picks another goal: the same one would
             // push it into the same wall every tick.
@@ -1752,10 +1831,13 @@ fn run_bot(
             }
         }
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
-        if tick % 20 == 0 {
+        // Every second, and with `--reconnect` every tick until the view is there: the time it took counts.
+        if tick % 20 == 0 || o.reconnect && !bot.ready.load(Ordering::Relaxed) {
             let reach = i32::from(o.view_distance).max(2) - 1;
-            let complete = bot.view_loaded(here, reach);
-            bot.ready.store(complete, Ordering::Relaxed);
+            let complete = bot.view_loaded(here, reach) && !bot.configuring.load(Ordering::SeqCst);
+            if complete != bot.ready.swap(complete, Ordering::Relaxed) {
+                event(&o, if complete { "ready" } else { "lost" }, index);
+            }
         }
         // The abusive client doesn't wait for its chunk, as a real client must.
         let mut survival_move = false;
@@ -2059,7 +2141,8 @@ fn run_bot(
     // fails, an EOF after this stop seals a complete fixture.
     bot.online.store(false, Ordering::SeqCst);
     lock(&writer).shutdown();
-    if fixture && reading.join().is_err() {
+    // A reader left running would take the next connection's bot offline.
+    if (fixture || o.reconnect) && reading.join().is_err() {
         *lock(&bot.error) = Some("fixture reader panicked".into());
     }
 }
@@ -2201,7 +2284,8 @@ fn main() {
         previous_chunks = chunks;
         let far_over = o.far_exit && o.far > 0 && far_done == o.bots;
         let over = far_over || lock(&until).is_some_and(|u| Instant::now() >= u);
-        let all_failed = failed == o.bots;
+        // With `--reconnect` every bot is lost for a moment at a restart.
+        let all_failed = failed == o.bots && !o.reconnect;
         if over || all_failed || (first.is_none() && start.elapsed() > Duration::from_secs(120)) {
             *lock(&until) = Some(Instant::now());
             break;
