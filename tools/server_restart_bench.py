@@ -274,8 +274,11 @@ def process_cpu(pid):
 
 
 def cpu_model():
+    """The CPU's name, with its family and model numbers: a virtual machine's name says little."""
     with open("/proc/cpuinfo") as f:
-        return next((line.split(":", 1)[1].strip() for line in f if line.startswith("model name")), "unknown")
+        fields = dict(line.split(":", 1) for line in f.read().split("\n\n")[0].splitlines() if ":" in line)
+    get = {k.strip(): v.strip() for k, v in fields.items()}.get
+    return f"{get('model name', 'unknown')} (family {get('cpu family')}, model {get('model')})"
 
 
 def drop_caches():
