@@ -69,19 +69,9 @@ fn parse_trace<'a>(words: &[&'a str]) -> std::result::Result<Trace<'a>, &'static
     }
 }
 
-/// How long a memory snapshot waits for the server thread's part before going without it.
-const MEMORY_ANSWER_WAIT: Duration = Duration::from_secs(2);
-
-/// A memory snapshot waiting, over later frames, for the server thread's part.
-struct MemoryPending {
-    label: String,
-    /// When it was asked for, the snapshot's time.
-    t: f64,
-    answer: Option<Receiver<MemoryPart>>,
-    since: Instant,
-    /// The stop that takes place once this snapshot is written.
-    stop: Option<(StopReason, Vec<BenchResult>)>,
-}
+#[path = "profile_capture/snapshot.rs"]
+mod snapshot;
+use snapshot::{MEMORY_ANSWER_WAIT, MemoryPending};
 
 const NO_CAPTURE: &str = "no capture is running; start one with profile start";
 
@@ -953,77 +943,6 @@ impl Game<'_> {
                     self.notify(lines::error(&error.to_string()));
                 }
             }
-        }
-    }
-
-    fn write_memory_snapshot(&mut self, t: f64, label: &str, server: Option<MemoryPart>) {
-        let rows = horizon_client::spans::time("perf_memory", || self.capture_memory_rows(server));
-        self.profile.perf.memory_snapshot(t, label, &rows);
-    }
-
-    /// Asks for a snapshot's server part; [`Game::poll_memory_snapshot`] writes it once it arrives.
-    fn ask_memory_snapshot(&mut self, label: &str, stop: Option<(StopReason, Vec<BenchResult>)>) {
-        let answer = if self.export_server_calls_blocked() {
-            None
-        } else {
-            self.ask_server_side()
-        };
-        self.profile.memory_pending = Some(MemoryPending {
-            label: label.to_owned(),
-            t: self.profile.perf.now(),
-            answer,
-            since: Instant::now(),
-            stop,
-        });
-    }
-
-    /// Writes the waiting snapshot once the server thread answered, then stops the capture if it asked for that.
-    fn finish_memory_snapshot(&mut self) {
-        let Some(pending) = &self.profile.memory_pending else {
-            return;
-        };
-        let server = match pending.answer.as_ref().map(Receiver::try_recv) {
-            Some(Ok(server)) => Some(server),
-            Some(Err(TryRecvError::Empty)) if pending.since.elapsed() < MEMORY_ANSWER_WAIT => return,
-            _ => None,
-        };
-        let Some(pending) = self.profile.memory_pending.take() else {
-            return;
-        };
-        self.write_memory_snapshot(pending.t, &pending.label, server);
-        if let Some((reason, bench)) = pending.stop
-            && let Err(e) = self.end_capture(reason, bench)
-        {
-            log::warn!("Horizon: the capture did not stop: {e}");
-        }
-    }
-
-    /// A capture's memory snapshots: one as it starts, then every `MEMORY_EVERY_S`.
-    fn poll_memory_snapshot(&mut self) {
-        if !self.profile.perf.capturing() {
-            self.profile.memory_due = None;
-            self.profile.memory_pending = None;
-            return;
-        }
-        if self.profile.memory_pending.is_some() {
-            return self.finish_memory_snapshot();
-        }
-        if self.export_server_calls_blocked() {
-            return;
-        }
-        let now = self.profile.perf.now();
-        match self.profile.memory_due {
-            None => {
-                self.ask_memory_snapshot("start", None);
-                self.profile.memory_due = Some((now + MEMORY_EVERY_S, 0));
-            }
-            Some((due, taken)) if now >= due => {
-                let taken = taken + 1;
-                let label = format!("{}s", u64::from(taken) * MEMORY_EVERY_S as u64);
-                self.ask_memory_snapshot(&label, None);
-                self.profile.memory_due = Some((due + MEMORY_EVERY_S, taken));
-            }
-            Some(_) => {}
         }
     }
 
