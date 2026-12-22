@@ -2,7 +2,7 @@
 //! hashes are what the generator would write; real trees are checked by replaying
 //! `horizon-stage surface-diff --calls` on them.
 use super::{Boundary, COMPILED_SCHEMA, Call, Compiled, CompiledCall, Owned, SCHEMA, apply};
-use crate::diff::Class;
+use crate::diff::{Class, Note};
 use crate::*;
 
 fn hooks_trait(methods: &[&str]) -> Trait {
@@ -117,6 +117,7 @@ fn boundary(core: &str, calls: Vec<Call>) -> Boundary {
         calls,
         wrappers: Default::default(),
         loads: None,
+        revision: None,
     }
 }
 
@@ -178,6 +179,55 @@ fn a_changed_signature_of_an_existing_call_breaks_under_its_method() {
             "call `Hooks::terrain_model`: its signature hash changed (`00000000000000aa` → `00000000000000bb`), its arguments, answer or a borrowing record they reach: every wasm mod built before it that uses it is refused at load"
         ]
     );
+}
+
+#[test]
+fn a_type_that_grows_after_an_sdk_needs_a_new_wire_revision() {
+    let with = |revision, shape: &str, older: &[&str]| {
+        let mut calls = vec![call(
+            "Hooks::tick",
+            "aa",
+            true,
+            &[("mod_api::Place", shape)],
+        )];
+        calls[0].owned[0].older = older.iter().map(|was| (*was).to_owned()).collect();
+        Boundary {
+            revision,
+            ..boundary("c0", calls)
+        }
+    };
+    let late =
+        |published, new| Vec::from_iter(super::grown_in_a_published_revision(&published, &new));
+    let published = || with(Some(4), "s1", &[]);
+    assert_eq!(
+        late(published(), with(Some(4), "s2", &["s1"])),
+        ["mod_api::Place"]
+    );
+    assert_eq!(late(published(), with(Some(5), "s2", &["s1"])), [""; 0]);
+    assert_eq!(late(published(), published()), [""; 0]);
+    assert_eq!(
+        late(with(None, "s1", &[]), with(Some(4), "s2", &["s1"])),
+        [""; 0]
+    );
+}
+
+#[test]
+fn a_change_that_refuses_built_wasm_mods_needs_a_note_that_says_so() {
+    let s = surface(&["tick"], vec![]);
+    let with = |signature| boundary("c0", vec![call("Hooks::tick", signature, false, &[])]);
+    let mut d = compared((&s, &with("aa")), (&s, &with("bb")));
+    let ids = ["method:Hooks::tick".to_owned()];
+    let mut note = Note {
+        file: "tick.toml".into(),
+        why: "It says more.".into(),
+        migrate: None,
+        refuses_wasm: None,
+    };
+    assert!(d.attach(&note, &ids).is_empty());
+    assert_eq!(undeclared(&d), ["method:Hooks::tick"]);
+    note.refuses_wasm = Some("Its answer is another type.".into());
+    d.attach(&note, &ids);
+    assert_eq!(undeclared(&d), Vec::<&str>::new());
 }
 
 #[test]

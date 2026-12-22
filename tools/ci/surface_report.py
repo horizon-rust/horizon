@@ -362,7 +362,9 @@ def main() -> int:
             fetched = time.monotonic() - started
             historical = None
             try:
-                if git("diff", "--name-only", sha, "HEAD", "--", NOTES).strip():
+                # A note may be of a change since that SDK, and a grown type needs a revision it lacks.
+                grown = git("diff", "--name-only", "-Gsince *(=|[0-9])", sha, "HEAD", "--", "crates/horizon-mod-vocab/src")
+                if git("diff", "--name-only", sha, "HEAD", "--", NOTES).strip() or grown.strip():
                     if previous := previous_sdk(sha):
                         historical = historical_surface(tool, previous, work)
             except (OSError, subprocess.CalledProcessError, ValueError):

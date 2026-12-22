@@ -95,6 +95,9 @@ pub struct Boundary {
     /// load only mods with the same core and the same calls.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loads: Option<Loads>,
+    /// The wire form's revision (`mod_api::wire::REVISION`); `None` before it had one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u32>,
 }
 
 /// The wasm mods a build loads though its own SDK's calls are others.
@@ -188,6 +191,21 @@ impl Boundary {
         }
         Ok(boundary)
     }
+}
+
+/// The types that grew since the SDK `published` without a new wire revision: mods built with it
+/// and with the next one would both count as that revision's, so the game would refuse one of them.
+pub fn grown_in_a_published_revision(published: &Boundary, new: &Boundary) -> BTreeSet<String> {
+    if published.revision.is_none() || published.revision != new.revision {
+        return BTreeSet::new();
+    }
+    let calls: BTreeMap<_, _> = new.calls.iter().map(|call| (&call.key, call)).collect();
+    (published.calls.iter())
+        .filter_map(|was| Some((was, *calls.get(&was.key)?)))
+        .flat_map(|(was, now)| was.owned.iter().zip(&now.owned))
+        .filter(|(was, now)| was.path == now.path && was.shape != now.shape && now.takes(was))
+        .map(|(was, _)| was.path.clone())
+        .collect()
 }
 
 /// The schema of a compiled layouts document; another number is refused.
@@ -416,6 +434,7 @@ pub fn apply(
             }
             if raised {
                 change.class = Class::Breaking;
+                change.refuses_wasm = true;
             }
         }
         if !raised {
@@ -493,6 +512,7 @@ pub fn apply(
                     class: Class::Additive,
                     what: vec![line],
                     members: Vec::new(),
+                    refuses_wasm: false,
                     notes: Vec::new(),
                 }),
             }
@@ -503,12 +523,14 @@ pub fn apply(
             Some(change) => {
                 change.what.extend(said);
                 change.class = Class::Breaking;
+                change.refuses_wasm = true;
             }
             None => diff.changes.push(Change {
                 id,
                 kind: ChangeKind::Changed,
                 class: Class::Breaking,
                 what: said,
+                refuses_wasm: true,
                 members: Vec::new(),
                 notes: Vec::new(),
             }),

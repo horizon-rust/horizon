@@ -853,7 +853,15 @@ pub(crate) fn boundary(
             .map(|(item, calls)| (item, calls.into_iter().collect()))
             .collect(),
         loads: Some(mod_surface::boundary::Loads::here()),
+        revision: revision(root),
     })
+}
+
+/// `mod_api::wire::REVISION` in the API at `root`, if it has one.
+fn revision(root: &Path) -> Option<u32> {
+    let source = std::fs::read_to_string(root.join("crates/horizon-mod-vocab/src/wire/mod.rs"));
+    let (_, value) = (source.as_deref().ok()?).split_once("pub const REVISION: u32 = ")?;
+    value.split(';').next()?.parse().ok()
 }
 
 /// The seed of the core hash: the transport's rules no call's signature carries, and the
