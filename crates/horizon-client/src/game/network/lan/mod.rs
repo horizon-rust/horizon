@@ -1700,8 +1700,8 @@ impl Game<'_> {
         };
         host.hub.drain_provenance_alerts();
         host.hub.disconnect_all();
-        // Give the network threads a moment to flush the disconnect packets.
-        std::thread::sleep(std::time::Duration::from_millis(100));
+        // The disconnect packets reach the sockets before the stop goes on.
+        horizon_client::lan::wait_for_disconnects(std::time::Duration::from_millis(100));
         self.world.block_log = None;
         self.world.light_log = None;
         self.audio.capture = None;
