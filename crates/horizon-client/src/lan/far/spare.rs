@@ -44,10 +44,14 @@ impl Spare {
         {
             return;
         }
-        let Some((idle, total, cpus)) = std::fs::read_to_string("/proc/stat")
-            .ok()
-            .and_then(|stat| cpu_times(&stat))
-        else {
+        self.observe(std::fs::read_to_string("/proc/stat").ok().as_deref());
+    }
+
+    /// Takes in one reading of `/proc/stat`; none when it couldn't be read, after which nothing
+    /// is spare until two readings say so again.
+    fn observe(&mut self, stat: Option<&str>) {
+        let Some((idle, total, cpus)) = stat.and_then(cpu_times) else {
+            (self.idle, self.last) = (false, None);
             return;
         };
         if let Some((_, idle0, total0)) = self.last {
@@ -89,5 +93,18 @@ mod tests {
         let (idle, total, cpus) = cpu_times(stat).unwrap();
         assert_eq!((idle, total, cpus), (65, 100, 2));
         assert_eq!(idle_cpus((15, 0), (idle, total), cpus), 1.0);
+    }
+
+    #[test]
+    fn nothing_is_spare_once_the_idle_time_can_t_be_read() {
+        let stat = |idle| format!("cpu  0 0 0 {idle} 0 0 0 0\ncpu0\ncpu1\ncpu2\ncpu3\n");
+        let mut spare = Spare::default();
+        spare.observe(Some(&stat(100)));
+        spare.observe(Some(&stat(200)));
+        assert!(spare.has_time());
+        spare.observe(None);
+        assert!(!spare.has_time());
+        spare.observe(Some(&stat(300)));
+        assert!(!spare.has_time());
     }
 }

@@ -218,6 +218,12 @@ impl Far {
         ahead.then(|| (2 * quota).min(ALONE_ASKED))
     }
 
+    /// The server as after an idle second, for a test of what is read ahead.
+    #[cfg(test)]
+    pub(super) fn idle(&mut self) {
+        self.spare = spare::Spare::idle();
+    }
+
     /// How far the ring reaches now, the brake's: from the view distance up to `max`.
     pub fn limit(&self) -> i32 {
         self.brake.limit

@@ -4926,7 +4926,8 @@ impl Hub {
             };
             let mut next = 0;
             for offset in (0..revisit).chain(forward..len).take(looks) {
-                if lead.map_or(left == 0, |lead| pending >= lead) {
+                // A batch with quota left scans on whatever is waiting.
+                if left == 0 && lead.is_none_or(|lead| pending >= lead) {
                     break;
                 }
                 if next < offset {
@@ -4945,7 +4946,7 @@ impl Hub {
                     // A protected resident column may still need light or a worker's
                     // filtered body. Keep its place just like a pending disk read.
                     Some(_) if rules.is_some() => {
-                        if len > looks {
+                        if len > looks || lead.is_some() {
                             retry.get_or_insert(idx);
                         }
                         pending += 1;
@@ -4959,7 +4960,7 @@ impl Hub {
                         super::far::Saved::Body(body) => Column::Saved(body),
                         super::far::Saved::Missing => continue,
                         super::far::Saved::Waiting => {
-                            if len > looks {
+                            if len > looks || lead.is_some() {
                                 retry.get_or_insert(idx);
                             }
                             pending += 1;
@@ -4968,10 +4969,8 @@ impl Hub {
                     },
                 };
                 if left == 0 {
-                    // Read ahead: it waits for the next batch.
-                    if len > looks {
-                        retry.get_or_insert(idx);
-                    }
+                    // Read ahead: it waits for the next batch, which starts here.
+                    retry.get_or_insert(idx);
                     pending += 1;
                     continue;
                 }
