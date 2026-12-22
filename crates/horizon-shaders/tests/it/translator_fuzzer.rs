@@ -219,6 +219,7 @@ const STAGE_FILES: &[&str] = &[
     "gbuffers_hand.vsh",
     "gbuffers_hand.fsh",
     "shadow.vsh",
+    "shadow.gsh",
     "shadow.fsh",
     "deferred_a.csh",
     "world0/composite.fsh",
@@ -270,7 +271,7 @@ fn synthetic_seed_pack() -> VirtualPack {
             "alphaTest.gbuffers_terrain = GREATER 0.1\n\
              blend.gbuffers_water = SRC_ALPHA ONE_MINUS_SRC_ALPHA ONE ONE_MINUS_SRC_ALPHA\n\
              bufferObject.0 = 256\n\
-             image.colorimg0 = colorimg0 RGBA16F true 1.0 1.0\n\
+             image.voxels = none RED_INTEGER R32UI UNSIGNED_INT false false 4 4 4\n\
              screen = GAIN\n",
         ),
         ("block.properties", "block.1 = minecraft:oak_leaves\n"),
@@ -314,40 +315,38 @@ fn synthetic_seed_pack() -> VirtualPack {
              }\n",
         ),
         (
-            "gbuffers_terrain.gsh",
-            "#version 330 core\n\
+            "shadow.vsh",
+            "#version 330\n\
+             out vec2 vUv;\n\
+             void main() {\n\
+                 vUv = gl_MultiTexCoord0.xy;\n\
+                 gl_Position = ftransform();\n\
+             }\n",
+        ),
+        (
+            "shadow.gsh",
+            "#version 330\n\
              layout(triangles) in;\n\
              layout(triangle_strip, max_vertices = 3) out;\n\
-             in vec2 uv[];\n\
-             in vec4 col[];\n\
-             out vec2 g_uv;\n\
-             out vec4 g_col;\n\
+             in vec2 vUv[];\n\
+             out vec2 gUv;\n\
              void main() {\n\
                  for (int i = 0; i < 3; i++) {\n\
                      gl_Position = gl_in[i].gl_Position;\n\
-                     g_uv = uv[i];\n\
-                     g_col = col[i];\n\
+                     gUv = vUv[i];\n\
                      EmitVertex();\n\
                  }\n\
                  EndPrimitive();\n\
              }\n",
         ),
         (
-            "shadow.vsh",
-            "#version 120\n\
-             varying vec2 uv;\n\
-             void main() {\n\
-                 uv = gl_MultiTexCoord0.xy;\n\
-                 gl_Position = ftransform();\n\
-             }\n",
-        ),
-        (
             "shadow.fsh",
-            "#version 120\n\
+            "#version 330\n\
              uniform sampler2D tex;\n\
-             varying vec2 uv;\n\
+             in vec2 gUv;\n\
+             layout(location = 0) out vec4 fragColor;\n\
              void main() {\n\
-                 gl_FragData[0] = texture2D(tex, uv);\n\
+                 fragColor = texture(tex, gUv);\n\
              }\n",
         ),
         (
@@ -460,6 +459,7 @@ fn game_inputs() -> GameInputs {
             ..terrain.clone()
         }),
         split_terrain_parts: false,
+        mod_programs: Vec::new(),
         terrain_geometry: Some(GeometryInputs {
             inputs: GbuffersInputs {
                 declarations: format!(
@@ -686,37 +686,44 @@ fn evaluate_pack_inner(bytes: Vec<u8>, inputs: &GameInputs) -> Result<(), Failur
     let Ok(pack) = Pack::from_zip_bytes("fuzz.zip", bytes.clone()) else {
         return Ok(());
     };
+    check_loaded_pack(&pack, inputs)?;
+
+    // Run it all again with one option off its default, so the loader reads rewritten sources.
+    let chosen = options(&pack).into_iter().find_map(|(name, opt)| {
+        let value = opt.values.into_iter().find(|v| *v != opt.default)?;
+        Some(BTreeMap::from([(name, value)]))
+    });
+    if let Some(chosen) = chosen {
+        check_loaded_pack(&pack.with_chosen(chosen), inputs)?;
+    }
+    Ok(())
+}
+
+fn check_loaded_pack(pack: &Pack, inputs: &GameInputs) -> Result<(), Failure> {
     let mut macros = Macros::standard();
     macros.define_renderer(4);
-    let (shaders, _feature_notes) = read_properties(&pack, &mut macros);
-    let opts = options(&pack);
+    let (shaders, _feature_notes) = read_properties(pack, &mut macros);
+    let opts = options(pack);
     let _screens = Screens::parse(&shaders, &opts);
-    // Exercise option rewriting (`options::apply`) with the first alternate value of any option.
-    if let Some((opt_name, opt)) = opts.iter().find(|(_, o)| o.values.len() > 1) {
-        let mut chosen = BTreeMap::new();
-        chosen.insert(opt_name.clone(), opt.values[1].clone());
-        let _chosen_pack =
-            Pack::from_zip_bytes("fuzz-chosen.zip", bytes.clone()).map(|p| p.with_chosen(chosen));
-    }
-    let _lang = Lang::load(&pack, "en_us");
+    let _lang = Lang::load(pack, "en_us");
     for id in ["block", "item", "entity", "dimension"] {
         if let Some(text) = pack.read_text(&format!("{id}.properties")) {
             let _ = Properties::parse(&text, &macros);
         }
     }
-    let _textures = load_textures(&pack, &shaders);
+    let _textures = load_textures(pack, &shaders);
 
     // Load post + gbuffers + shadow + geometry + compute across the default dimension folder
     // (and any mutated dimension folders that exist in the pack).
-    let mut folders = vec![dimension_folder(&pack, 0)];
+    let mut folders = vec![dimension_folder(pack, 0)];
     for dim in [-1, 1] {
-        let f = dimension_folder(&pack, dim);
+        let f = dimension_folder(pack, dim);
         if !f.is_empty() && !folders.contains(&f) {
             folders.push(f);
         }
     }
     for folder in &folders {
-        let post = load_post(&pack, folder, &shaders, &macros, inputs);
+        let post = load_post(pack, folder, &shaders, &macros, inputs);
 
         for (label, pp) in all_post_programs(&post) {
             if let Some(program) = &pp.program {
@@ -1035,6 +1042,27 @@ fn seeded_pack_mutations_preserve_translator_invariants() {
             );
         }
     }
+
+    // A skipped program passes every invariant, so check the synthetic seed's programs load.
+    let bytes = zip_virtual_pack(&synthetic_seed_pack());
+    on_glsl_stack(|| {
+        let pack = Pack::from_zip_bytes("seed.zip", bytes).unwrap();
+        let mut macros = Macros::standard();
+        macros.define_renderer(4);
+        let (shaders, _) = read_properties(&pack, &mut macros);
+        let post = load_post(&pack, "", &shaders, &macros, &inputs);
+        let loaded: Vec<String> = all_post_programs(&post).into_iter().map(|p| p.0).collect();
+        for name in ["deferred", "composite", "final", "terrain", "shadow"] {
+            assert!(
+                loaded.iter().any(|l| l == name),
+                "`{name}` didn't load: {:?}",
+                post.notes
+            );
+        }
+        let geometry = post.shadow.map(|p| p.geometry_triangles);
+        assert!(geometry > Some(0), "no geometry stage: {:?}", post.notes);
+    })
+    .unwrap();
 
     for case in 0..cases {
         let (seed_name, base) = rng.pick(&seeds);
