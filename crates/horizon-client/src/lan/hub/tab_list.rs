@@ -234,8 +234,14 @@ impl Hub {
             if !uuids.is_empty() {
                 self.guests[i].send(&C::PlayerInfoRemove(play::PlayerInfoRemove { uuids }));
             }
-            if !entries.is_empty() {
+            // PlayerList.placeNewPlayer: a newcomer is sent the others' entries, also when there are
+            // none, and then its own (the last of `wrong`).
+            let own = entries.pop_if(|e| e.uuid == self.guests[i].uuid);
+            if own.is_some() || !entries.is_empty() {
                 self.send_player_list(i, entries);
+            }
+            if let Some(own) = own {
+                self.send_player_list(i, vec![own]);
             }
             drop(unchanged);
             if !same_hides && !self.node_hidden.is_empty() {
