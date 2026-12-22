@@ -32,7 +32,7 @@ messages remain in logs and control events.
 `host.clear_chat(clear_sent)` clears the whole chat HUD, and with `clear_sent`
 the sent messages the up arrow walks (commands stay). To keep the chat when the
 game would clear it (a new world or server, F3+D), implement
-`Hooks::client_chat_clear` and set `event.cancel`. The hook is not asked about a
+`Hooks::client_chat_clear` and return `Flow::Cancel`. The hook is not asked about a
 mod's own `clear_chat`.
 
 ### Client chat history
