@@ -5,6 +5,7 @@ pub(crate) mod block_state_definition;
 // hidden: a module of game-side types; mods use their re-exports
 #[doc(hidden)]
 pub mod camera;
+pub(crate) mod camera_overlay;
 pub(crate) mod client_folder;
 pub(crate) mod client_reload;
 pub(crate) mod client_session;
@@ -68,9 +69,9 @@ mod particle_stacks;
 #[doc(hidden)]
 pub mod particles;
 // hidden: a module of game-side types; mods use their re-exports
+pub(crate) mod player_body_pose;
 #[doc(hidden)]
 pub mod player_chat;
-pub(crate) mod player_body_pose;
 pub(crate) mod posed_parts;
 pub(crate) mod recipe_view;
 pub(crate) mod recording;
