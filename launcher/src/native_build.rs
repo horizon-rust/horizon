@@ -156,6 +156,10 @@ impl Launcher {
         // A build starting now owns the card: an Install still running for an earlier
         // failure must not clear or replace this build's end when it finishes.
         self.native_tools_install = None;
+        // Not an update: it takes the instance's own mods, not those an earlier update got.
+        if base.is_none() {
+            self.native_along = None;
+        }
         self.native_failed_request = Some((instance.id.clone(), base.clone(), back_up.clone()));
         // A mod that cannot be read has no digest to consent to: asking would loop (allow
         // records nothing for it, the next ask names it again). Report it for repair, as a

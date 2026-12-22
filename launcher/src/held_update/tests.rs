@@ -677,6 +677,17 @@ fn a_native_build_and_its_mods_come_together_or_not_at_all() {
         });
         assert_eq!(failed, Err("no space".into()));
         same();
+        // The player chose Latest in between: neither the version nor the hold comes back.
+        let chose = switch(&|_, mods, before| {
+            before(mods)?;
+            instances::edit("modded", |meta| meta.version = None).unwrap();
+            Err(NotInstalled::Stopped("no space".into()))
+        });
+        assert_eq!(chose, Err("no space".into()));
+        let now = instances::find("modded").unwrap();
+        assert_eq!((now.version, now.held.on), (None, None));
+        instances::edit("modded", |meta| meta.version = was.version.clone()).unwrap();
+        instances::edit("modded", |meta| meta.held = was.held.clone()).unwrap();
         // The launcher ends in between.
         let cut = std::panic::AssertUnwindSafe(|| {
             switch(&|_, mods, before| {

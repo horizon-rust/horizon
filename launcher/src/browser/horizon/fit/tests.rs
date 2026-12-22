@@ -32,6 +32,11 @@ pub(in super::super) fn native(dir: &Path, version: &str, hash: &str) -> Index {
     native_table(dir, version, uses(LocalFit::TEST_GAME_CODE, hash))
 }
 
+/// [`native`] as mod `id`.
+pub(in super::super) fn native_of(id: &str, dir: &Path, version: &str, hash: &str) -> Index {
+    package_of(id, dir, version, uses(LocalFit::TEST_GAME_CODE, hash), "")
+}
+
 /// A mod that only uses the mod API, of hash `hash`: when that changed, only a compile can tell.
 fn api_only(dir: &Path, version: &str, hash: &str) -> Index {
     package(dir, version, uses("fn:give", hash), "")

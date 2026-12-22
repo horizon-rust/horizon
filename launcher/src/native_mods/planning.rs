@@ -212,7 +212,7 @@ pub fn update_check(home: &Path, on: &str, to: &str) -> Result<UpdateCheck, Fail
         .zip(&declared)
         .map(|(b, d)| (b, d.as_slice()))
         .collect();
-    let left = isolate::with_dependents(&unfit, &pairs);
+    let left = isolate::with_dependents_kept(&unfit, &pairs, replaced);
     let mut ids: Vec<String> = left.iter().map(|l| l.id.clone()).collect();
     // The other mods it leaves out, and those only a new version's needs leave out.
     let others: Vec<_> = (plan.iter().flat_map(|plan| &plan.mods.unfit))

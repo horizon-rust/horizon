@@ -427,3 +427,60 @@ fn a_native_build_gets_the_new_versions_before_the_game_folder_does() {
         assert_eq!(fs::read(&file).unwrap(), new);
     });
 }
+
+/// A library a new version needs can be installed already and only be turned off: the build takes
+/// that file, turned on.
+#[test]
+fn a_native_build_gets_a_library_that_was_turned_off() {
+    use super::super::fit::tests::{native, native_of, on_build};
+    let dir = tempfile::tempdir().unwrap();
+    let mut index = native(dir.path(), "2.0.0", "new");
+    let older = native(dir.path(), "1.0.0", "old").projects.remove(0);
+    index.projects[0].versions.extend(older.versions);
+    let library = native_of("library", dir.path(), "3.0.0", "new")
+        .projects
+        .remove(0);
+    index.projects[0].versions[0].requires = vec![index::Requirement {
+        id: "library".into(),
+        version: "3.0.0".into(),
+        sha256: library.versions[0].file.sha256.clone(),
+    }];
+    index.projects.push(library);
+    let home = dir.path().join("profile");
+    fs::create_dir_all(&home).unwrap();
+    let install = |at: usize, version: usize| {
+        let p = &index.projects[at];
+        install_version(
+            &index,
+            &Files::LOCAL,
+            p,
+            &p.versions[version],
+            &home,
+            &|_, _| {},
+        )
+        .unwrap();
+    };
+    let last = index.projects.len() - 1;
+    on_build(dir.path(), "old", || install(0, 1));
+    on_build(dir.path(), "new", || install(last, 0));
+    crate::browser::java::set_enabled(&home, "library", false).unwrap();
+    let load = || {
+        Ok(Loaded {
+            index: std::sync::Arc::new(index.clone()),
+            files: Files::LOCAL,
+            at: std::time::Instant::now(),
+        })
+    };
+    on_build(dir.path(), "new", || {
+        let mods = check_from(&home, true, load).unwrap();
+        let out = tempfile::tempdir().unwrap();
+        let after = native_after_from(&home, true, &mods, &load, out.path()).unwrap();
+        let mut ids: Vec<_> = after
+            .iter()
+            .map(|(id, version, _)| (&**id, &**version))
+            .collect();
+        ids.sort();
+        assert_eq!(ids, [("coords_hud", "2.0.0"), ("library", "3.0.0")]);
+        assert!(!crate::browser::java::is_enabled(&home, "library"));
+    });
+}

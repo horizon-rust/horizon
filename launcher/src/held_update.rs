@@ -238,16 +238,18 @@ pub(crate) fn play_native(instance: &Instance, built: &str) -> Result<bool, Stri
 /// Takes back [`let_go`] or [`play_native`]: the instance plays what it did, unless the player
 /// chose a version since.
 fn go_back(id: &str, started: &Started) -> Result<(), String> {
+    let mut ours = started.build.is_none();
     if let Some((from, built)) = &started.build {
         instances::edit(id, |meta| {
-            if meta.version.as_ref() == Some(built) {
+            ours = meta.version.as_ref() == Some(built);
+            if ours {
                 meta.version = from.clone();
             }
         })?;
     }
     // On its own: a change of the version ends the hold.
     instances::edit(id, |meta| {
-        if meta.version.is_none() && meta.held.on != started.held.on {
+        if ours && meta.version.is_none() && meta.held.on != started.held.on {
             meta.held = started.held.clone();
         }
     })

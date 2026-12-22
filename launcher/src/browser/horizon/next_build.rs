@@ -683,9 +683,13 @@ fn native_after_from(
             let paths = &planner.downloads.as_ref().expect("set by plan").paths;
             for step in &planner.steps {
                 if step.project.kind == index::Kind::NativeMod {
-                    let path = &paths[&step.version.file.sha256];
-                    let bundle = index::native::Bundle::read(path).map_err(Stopped)?;
-                    new.push((bundle.manifest.id, path.clone()));
+                    // One without a download is installed already, but turned off.
+                    let ours = planner.installed.find(SourceId::Horizon, &step.project.id);
+                    let path = (paths.get(&step.version.file.sha256).cloned())
+                        .or_else(|| ours.map(|entry| home.join(&entry.file)))
+                        .ok_or_else(|| Stopped(format!("{} has no file", step.project.id)))?;
+                    let bundle = index::native::Bundle::read(&path).map_err(Stopped)?;
+                    new.push((bundle.manifest.id, path));
                 }
             }
         }
