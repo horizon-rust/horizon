@@ -440,7 +440,7 @@ pub(super) fn generate(
         .iter()
         .filter(|m| super::exports().contains(&m.owner))
     {
-        let id = super::names::export_id(m.owner, &m.name);
+        let id = super::names::export_id(m.owner, m.wire_name());
         writeln!(code, "({:?},{:?}) => Some({id}),", m.owner, m.name).unwrap();
     }
     for abi in super::prepared::describe(&surface.methods, prepared_hooks)? {
@@ -475,8 +475,8 @@ pub(super) fn generate(
         .iter()
         .filter(|m| super::exports().contains(&m.owner))
     {
-        let id = super::names::export_id(m.owner, &m.name);
-        writeln!(code, "({id}, {:?}),", format!("{}::{}", m.owner, m.name)).unwrap();
+        let id = super::names::export_id(m.owner, m.wire_name());
+        writeln!(code, "({id}, {:?}),", super::names::key(m, false)).unwrap();
     }
     for abi in super::prepared::describe(&surface.methods, prepared_hooks)? {
         for entry in abi.entries {
@@ -656,6 +656,10 @@ impl Cx {
         if m.ret == Ty::Str(super::ty::Str::Static) {
             body.push_str("let static_ack: u32 = input.take()?; unsafe { (&*cx).check_static_ack(static_ack)?; }");
         }
+        let published = super::PUBLISHED_FORMS
+            .iter()
+            .find(|(owner, name, _)| *owner == m.owner && *name == m.name)
+            .map(|(.., ty)| *ty);
         let mut args = Vec::new();
         let mut has_str_pair_visitor = false;
         for (i, (_, ty)) in m.params.iter().enumerate() {
@@ -674,6 +678,18 @@ impl Cx {
                     "&mut |k: &str, v: &str| visit_pairs.push((k.to_owned(), v.to_owned()))"
                         .to_string(),
                 );
+                continue;
+            }
+            if let Some(form) = published
+                && let Ty::Named(d) = ty
+                && types.defs[*d].rust.rsplit("::").next().map(str::trim) == Some(form)
+            {
+                write!(
+                    body,
+                    "let p{i}: mod_api::wire::published::{form} = input.take()?;"
+                )
+                .unwrap();
+                args.push(format!("p{i}"));
                 continue;
             }
             writeln!(
@@ -764,6 +780,12 @@ impl Cx {
             ""
         };
         let call = match (&m.via, is_held) {
+            _ if published.is_some() => format!(
+                "mod_api::wire::published::{}_{}(receiver, {})",
+                snake(m.owner),
+                m.name,
+                args.join(", ")
+            ),
             (Some(via), false) if duplicated_names.contains(m.name.as_str()) => {
                 let args = args.join(", ");
                 let sep = if args.is_empty() { "" } else { ", " };
@@ -823,7 +845,7 @@ impl Cx {
                         .iter()
                         .filter(|m| super::exports().contains(&m.owner)),
                 )
-                .map(|m| (super::names::export_id(m.owner, &m.name), m))
+                .map(|m| (super::names::export_id(m.owner, m.wire_name()), m))
                 .filter(|(_, m)| m.owner == *owner && m.via.as_deref().unwrap_or(m.owner) == group)
             {
                 let sig = rust_sig(types, m);
@@ -1232,7 +1254,7 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
     .unwrap();
     code.push_str("pub fn hook_id(name: &str) -> Option<mod_api::HookId> { match name {\n");
     for (variant, name) in &surface.hooks {
-        writeln!(code, "{:?} => Some(mod_api::HookId::{}),", name, variant).unwrap();
+        writeln!(code, "{name:?} => Some(mod_api::HookId::{variant}),").unwrap();
     }
     code.push_str("_ => None } } pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> &'static [Option<mod_api::HookId>] { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().leak() }\n");
     for path in surface.types.index.read.take() {
