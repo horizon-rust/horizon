@@ -3311,7 +3311,11 @@ mod tests {
         kind.id = "minecraft:wolf".into();
         kind.species = Species::Wolf;
         kind.max_health = 8.0;
-        kind.attributes = Arc::new([(Attr::MaxHealth.id().to_owned(), 8.0)].into());
+        kind.attributes = Arc::new(
+            [(Attr::MaxHealth.id().to_owned(), 8.0)]
+                .into_iter()
+                .collect(),
+        );
         let kind = Arc::new(kind);
         // A fresh wild wolf, an owner-only load, a wild load's stored 8,
         // a newly tamed wolf's 40, and a saved custom tame maximum.
