@@ -21,6 +21,8 @@ The `gateway` command exists only in a build with the `browser-gateway` feature.
 ```toml
 # Where browsers connect. Loopback by default; put a TLS reverse proxy in front for wss://.
 listen = "127.0.0.1:8080"
+# The web pages that may connect, by their Origin. Empty (the default) refuses every page.
+origins = ["https://play.example.net"]
 
 # Each name is a path a browser may ask for. Nothing else is dialed.
 [[servers]]
@@ -33,13 +35,17 @@ address = "play.example.net:25565"
 ```
 
 Names are resolved once at startup, so a later DNS change cannot move a connection somewhere the
-owner did not configure. A name may not be empty, contain `/` or whitespace, or be listed twice.
+owner did not configure. A name is ASCII letters, digits, `-`, `.`, `_` or `~`, not only dots, and
+listed once.
 
 ## The endpoint
 
 A browser opens `ws://<listen>/<name>` (for example `ws://127.0.0.1:8080/survival`) and speaks
 Minecraft's protocol in binary WebSocket messages. The gateway:
 
+- refuses a request whose `Origin` is not in `origins` with `403 Forbidden` (a client that sends no
+  `Origin`, so not a web page, is let through);
+- serves at most 64 connections at once, closing further ones unanswered;
 - refuses a name that is not in `gateway.toml` with `403 Forbidden` and a body naming the servers it
   serves;
 - answers `502 Bad Gateway` when the configured server cannot be reached;
@@ -56,4 +62,4 @@ Minecraft's protocol in binary WebSocket messages. The gateway:
 - **No TLS of its own.** Use a reverse proxy for `wss://`; the gateway speaks plain WebSocket.
 - **No browser client yet.** Horizon has no web build; this is the transport half of the
   multiplayer milestone, and the browser still has to run the game.
-- One endpoint, no rate limits, no per-player limits, and no integrated-server support.
+- One endpoint, no rate limits beyond the connection cap, no per-player limits, and no integrated-server support.

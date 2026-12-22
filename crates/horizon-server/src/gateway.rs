@@ -8,14 +8,17 @@
 //! bytes read from the server go back as binary messages. Text messages are refused (Minecraft's
 //! protocol is binary), as are unmasked or oversized frames (RFC 6455).
 
-use crate::websocket::{Link, accept_key};
+use crate::{
+    http::{MAX_OPEN, Slot},
+    websocket::{Link, accept_key},
+};
 use serde::Deserialize;
 use std::{
     collections::BTreeMap,
     io::{self, Read, Write},
     net::{SocketAddr, TcpListener, TcpStream, ToSocketAddrs},
     path::{Path, PathBuf},
-    sync::Mutex,
+    sync::{Arc, Mutex, atomic::AtomicUsize},
     time::{Duration, Instant},
 };
 
@@ -51,6 +54,12 @@ pub struct Config {
     /// The Minecraft servers a browser may reach, by the name in its URL path.
     #[serde(default)]
     pub servers: Vec<Destination>,
+    /// The web pages that may connect, as their `Origin` header gives them
+    /// (`https://play.example.net`). Empty refuses every page: a browser sends
+    /// the header with every WebSocket, so any site the operator visits could
+    /// otherwise reach the tunnel. Clients that send no `Origin` are not pages.
+    #[serde(default)]
+    pub origins: Vec<String>,
 }
 
 fn loopback() -> SocketAddr {
@@ -131,11 +140,15 @@ pub fn command(dir: &Path, args: &[String]) -> Result<(), String> {
     }
     let config = Config::load(&path)?;
     let routes = config.routes()?;
-    serve(config.listen, routes)
+    serve(config.listen, routes, config.origins)
 }
 
 /// Accepts browser connections on `listen` until the process ends.
-pub fn serve(listen: SocketAddr, routes: BTreeMap<String, Vec<SocketAddr>>) -> Result<(), String> {
+pub fn serve(
+    listen: SocketAddr,
+    routes: BTreeMap<String, Vec<SocketAddr>>,
+    origins: Vec<String>,
+) -> Result<(), String> {
     let listener = TcpListener::bind(listen)
         .map_err(|e| format!("gateway: cannot listen on {listen}: {e}"))?;
     let local = listener.local_addr().map_err(|e| e.to_string())?;
@@ -145,12 +158,20 @@ pub fn serve(listen: SocketAddr, routes: BTreeMap<String, Vec<SocketAddr>>) -> R
         names.join(", ")
     );
     let mut accept_backoff = Duration::from_millis(50);
+    let open = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming() {
         match stream {
             Ok(stream) => {
                 accept_backoff = Duration::from_millis(50);
-                let routes = routes.clone();
-                std::thread::spawn(move || handle(stream, &routes));
+                // Past the limit a connection is closed unanswered.
+                let Some(slot) = Slot::take(&open, MAX_OPEN) else {
+                    continue;
+                };
+                let (routes, origins) = (routes.clone(), origins.clone());
+                std::thread::spawn(move || {
+                    let _slot = slot;
+                    handle(stream, &routes, &origins);
+                });
             }
             Err(e) => {
                 // A persistent accept error (EMFILE, for example) must not turn
@@ -187,7 +208,7 @@ fn connect_any(addresses: &[SocketAddr]) -> io::Result<TcpStream> {
     }))
 }
 
-fn handle(mut client: TcpStream, routes: &BTreeMap<String, Vec<SocketAddr>>) {
+fn handle(mut client: TcpStream, routes: &BTreeMap<String, Vec<SocketAddr>>, origins: &[String]) {
     let _ = client.set_read_timeout(Some(HANDSHAKE_TIMEOUT));
     let request = match read_request(&mut client) {
         Ok(Some(request)) => request,
@@ -197,6 +218,13 @@ fn handle(mut client: TcpStream, routes: &BTreeMap<String, Vec<SocketAddr>>) {
             return;
         }
     };
+    if let Some(origin) = &request.origin
+        && !origins.iter().any(|o| o.eq_ignore_ascii_case(origin))
+    {
+        let body = format!("the origin {origin} is not in this gateway's origins");
+        let _ = refuse(&mut client, 403, "Forbidden", &body);
+        return;
+    }
     let name = route_name(&request.path);
     let Some(targets) = routes.get(name) else {
         let allowed: Vec<&str> = routes.keys().map(String::as_str).collect();
@@ -240,6 +268,7 @@ fn handle(mut client: TcpStream, routes: &BTreeMap<String, Vec<SocketAddr>>) {
 struct Request {
     path: String,
     key: String,
+    origin: Option<String>,
 }
 
 /// The upgrade request, None once the browser closed, or why it is not one.
@@ -306,6 +335,7 @@ fn read_request(stream: &mut TcpStream) -> io::Result<Option<Request>> {
     Ok(Some(Request {
         path: path.to_owned(),
         key: key.clone(),
+        origin: headers.get("origin").cloned(),
     }))
 }
 
@@ -630,6 +660,10 @@ mod tests {
     }
 
     fn connect(addr: SocketAddr, path: &str) -> (TcpStream, String) {
+        connect_from(addr, path, "")
+    }
+
+    fn connect_from(addr: SocketAddr, path: &str, headers: &str) -> (TcpStream, String) {
         let mut stream = TcpStream::connect(addr).unwrap();
         stream
             .set_read_timeout(Some(Duration::from_secs(10)))
@@ -640,7 +674,7 @@ mod tests {
         write!(
             stream,
             "GET {path} HTTP/1.1\r\nHost: localhost\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\
-             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n\r\n"
+             Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\nSec-WebSocket-Version: 13\r\n{headers}\r\n"
         )
         .unwrap();
         let head = response(&mut stream);
@@ -655,7 +689,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let thread = std::thread::spawn(move || {
             if let Ok((stream, _)) = listener.accept() {
-                handle(stream, &routes);
+                handle(stream, &routes, &["https://play.example".to_owned()]);
             }
         });
         (addr, thread)
@@ -709,6 +743,23 @@ mod tests {
             io::ErrorKind::WouldBlock
         );
         gateway.join().unwrap();
+    }
+
+    #[test]
+    fn a_page_from_an_unlisted_origin_is_refused() {
+        let server = TcpListener::bind("127.0.0.1:0").unwrap();
+        let target = server.local_addr().unwrap();
+        for (origin, status) in [
+            ("https://evil.example", "HTTP/1.1 403 "),
+            ("https://play.example", "HTTP/1.1 101 "),
+        ] {
+            let (addr, gateway) = gateway(BTreeMap::from([("survival".to_owned(), vec![target])]));
+            let header = format!("Origin: {origin}\r\n");
+            let (client, head) = connect_from(addr, "/survival", &header);
+            assert!(head.starts_with(status), "{head}");
+            drop(client);
+            gateway.join().unwrap();
+        }
     }
 
     #[test]
