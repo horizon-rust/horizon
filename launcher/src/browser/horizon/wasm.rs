@@ -140,6 +140,13 @@ impl Game {
         Ok(calls)
     }
 
+    /// Whether the game loads mods by the calls they use, not by all they import. `None` while its
+    /// description isn't at hand.
+    fn loads_by_use(&self, fetch: bool) -> Result<Option<bool>, String> {
+        let calls = self.calls(&self.build, fetch)?;
+        Ok(calls.map(|calls| calls.loads.as_ref().is_some_and(|loads| loads.unused_calls)))
+    }
+
     fn mismatch(
         &self,
         sdk: &str,
@@ -181,12 +188,15 @@ pub(super) fn listed(v: &index::Version) -> Option<String> {
     if let Some(why) = v.wasm_incompatible() {
         return Some(incompatible_wasm(&why));
     }
-    let sdk = v.wasm.as_ref()?.sdk.as_deref()?;
-    crate::game_shader_api::wasm_target()?
-        .game()?
-        .mismatch(sdk, None)
-        .ok()
-        .flatten()
+    let wasm = v.wasm.as_ref()?;
+    let target = crate::game_shader_api::wasm_target()?;
+    let game = target.game()?;
+    if let Some(false) = game.loads_by_use(false).ok().flatten()
+        && let Some(why) = wasm.incompatible_with(false)
+    {
+        return Some(incompatible_wasm(&why));
+    }
+    game.mismatch(wasm.sdk.as_deref()?, None).ok().flatten()
 }
 
 /// A proven mismatch can skip a version. A read or verification error must abort instead.
@@ -197,12 +207,20 @@ pub(super) fn inspect(package: &Package, path: &Path) -> Result<Option<String>, 
     if let Some(why) = wasm.incompatible() {
         return Ok(Some(incompatible_wasm(&why)));
     }
-    if let (Some(sdk), Some(target)) = (wasm.sdk, crate::game_shader_api::wasm_target()) {
-        if let Some(game) = target.game() {
-            return game.mismatch(&sdk, Some((package, path)));
-        }
+    let target = crate::game_shader_api::wasm_target();
+    let game = target.as_ref().and_then(|target| target.game());
+    // A game that says nothing of it judges the mod by all it imports.
+    let by_use = match game {
+        Some(game) if !wasm.unused_denied_calls.is_empty() => game.loads_by_use(true)?,
+        _ => None,
+    };
+    if let Some(why) = wasm.incompatible_with(by_use == Some(true)) {
+        return Ok(Some(incompatible_wasm(&why)));
     }
-    Ok(None)
+    match (wasm.sdk, game) {
+        (Some(sdk), Some(game)) => game.mismatch(&sdk, Some((package, path))),
+        _ => Ok(None),
+    }
 }
 
 /// Whether the game's SDK description is published and the package's is not, so nothing shows
@@ -225,9 +243,12 @@ mod tests {
         tests::{sample, wasm_importing},
         update_from, Files,
     };
+    use horizon_platform::mod_package::mod_surface::boundary::Loads;
     use horizon_release_sign::dist::Tag;
 
+    /// Refuses a mod by all it imports.
     const OLD: &str = "1111111111111111111111111111111111111111";
+    /// Loads a mod by the calls it uses.
     const NEW: &str = "2222222222222222222222222222222222222222";
 
     fn game(cache: &Path, build: &str) -> Game {
@@ -253,7 +274,10 @@ mod tests {
                 core: id.into(),
                 core_owned: vec![],
                 calls: vec![],
-                loads: None,
+                loads: (id == NEW).then(|| Loads {
+                    sdks: vec![],
+                    unused_calls: true,
+                }),
             }
             .to_json();
             let pin = file("calls.json", bytes.as_bytes());
@@ -500,6 +524,44 @@ built_with = "test"
         fs::write(dir.path().join(&pin.sha256), vec![0; pin.size as usize]).unwrap();
         assert!(g.calls(NEW, false).unwrap().is_none());
         assert!(g.calls(NEW, true).is_err());
+    }
+
+    /// Every mod of an older SDK imports the clipboard calls; only a game that loads mods by what
+    /// they use takes one whose source never makes them.
+    #[test]
+    fn an_unused_denied_import_is_offered_only_to_a_game_that_loads_by_use() {
+        let dir = tempfile::tempdir().unwrap();
+        let module = wasm_importing("ClientHost::clipboard_text#00000000000000ff");
+        for (build, fits) in [(OLD, false), (NEW, true)] {
+            let manifest = format!(
+                r#"
+id = "coords_hud"
+name = "HUD"
+version = "1.0.0"
+api = "0.2"
+[wasm]
+sha512 = "{}"
+toolchain = "1.99.1"
+built_with = "test"
+"#,
+                manifest::sha512_of(&module)
+            );
+            let uses = serde_json::json!({"schema":1,"made_for":build,"entries":[]}).to_string();
+            let bytes = Package::write_files(
+                &manifest,
+                &[("mod.wasm", &module), ("uses.json", uses.as_bytes())],
+            )
+            .unwrap();
+            let path = dir.path().join("coords_hud.hmod");
+            fs::write(&path, bytes).unwrap();
+            let package = Package::read(&path).unwrap();
+            let mut version = sample().project("coords_hud").unwrap().versions[0].clone();
+            version.wasm = index::Wasm::inspect(&package, &path).unwrap();
+            on_build(dir.path(), build, || {
+                assert_eq!(inspect(&package, &path).unwrap().is_none(), fits, "{build}");
+                assert_eq!(listed(&version).is_none(), fits, "{build}");
+            });
+        }
     }
 
     #[test]

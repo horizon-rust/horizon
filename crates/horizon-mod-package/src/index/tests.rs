@@ -1040,18 +1040,26 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
         denied_facts.wasm,
         Some(Wasm {
             denied_calls: vec!["ClientHost::clipboard_text".into()],
+            unused_denied_calls: Vec::new(),
             legacy_transport: false,
             sdk: Some("abc1234".into()),
         })
     );
-    // Every mod of an older SDK links the call; only one whose source uses it is refused.
-    let linked_only_facts = inspect(&Kind::Mod, &linked_only).unwrap();
-    assert!(linked_only_facts.wasm.unwrap().denied_calls.is_empty());
+    // Every mod of an older SDK links the call. One whose source never uses it is refused only by a
+    // game that judges a mod by its imports.
+    let linked_only_facts = inspect(&Kind::Mod, &linked_only).unwrap().wasm.unwrap();
+    assert_eq!(
+        linked_only_facts.denied_calls,
+        ["ClientHost::clipboard_text"]
+    );
+    assert_eq!(linked_only_facts.incompatible_with(true), None);
+    assert!(linked_only_facts.incompatible_with(false).is_some());
     let legacy_facts = inspect(&Kind::Mod, &legacy).unwrap();
     assert_eq!(
         legacy_facts.wasm,
         Some(Wasm {
             denied_calls: Vec::new(),
+            unused_denied_calls: Vec::new(),
             legacy_transport: true,
             sdk: None,
         })
@@ -1061,6 +1069,7 @@ fn wasm_metadata_is_inspected_and_filtered_from_index() {
         logging_only_facts.wasm,
         Some(Wasm {
             denied_calls: Vec::new(),
+            unused_denied_calls: Vec::new(),
             legacy_transport: false,
             sdk: Some("abc1234".into()),
         })
