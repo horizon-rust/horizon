@@ -122,9 +122,9 @@ pub struct Report {
     /// left out), or that name one of the mod's own data components, moved to `outside/`:
     /// vanilla refuses a recipe for an unknown item or component, and the game would craft air.
     pub recipes_unregistered: Vec<String>,
-    /// Loot tables naming one of the mod's own items that isn't declared, or a table moved for
-    /// that, moved to `outside/`: vanilla refuses the registry for one unknown item or unbound
-    /// table, and no world opens.
+    /// Loot tables naming one of the mod's own items that isn't declared, or one of its own
+    /// tables that isn't carried, moved to `outside/`: vanilla refuses the registry for one
+    /// unknown item or unbound table, and no world opens.
     pub loot_tables_unregistered: Vec<String>,
     /// Recipes whose NeoForge conditions don't pass (the oracle didn't load them), in `outside/`.
     pub recipes_off: Vec<String>,
@@ -2249,7 +2249,8 @@ fn own_components(v: &Value, owned: &[&str]) -> bool {
 /// one of its own data components ([`own_components`]), and the loot tables doing either, from
 /// `inside` to `outside` ([`Report::recipes_unregistered`], [`Report::loot_tables_unregistered`]).
 /// The declared items are the blocks with their item and the items under `data/<id>/horizon/`.
-/// A loot table naming a moved one goes too: the game would find that name unbound.
+/// A loot table naming one of the mod's own that isn't in `inside` goes too: the game would find
+/// that name unbound.
 fn unregistered_files(
     inside: &Path,
     outside: &Path,
@@ -2344,18 +2345,19 @@ fn unregistered_files(
             }
         }
     }
-    // Moving a table can strand the ones naming it, so this repeats until none is left.
-    let file = |table: &str| {
-        let (ns, path) = table.split_once(':')?;
-        Some(format!("data/{ns}/loot_table/{path}.json"))
+    let absent = |table: &String| {
+        table.split_once(':').is_some_and(|(ns, path)| {
+            owned.contains(&ns)
+                && !inside
+                    .join(format!("data/{ns}/loot_table/{path}.json"))
+                    .exists()
+        })
     };
+    // Moving a table can strand the ones naming it, so this repeats until none is left.
     loop {
-        let moved: BTreeSet<String> = report.loot_tables_unregistered.iter().cloned().collect();
-        let (stranded, kept): (Vec<_>, Vec<_>) = nesting.into_iter().partition(|(_, tables)| {
-            tables
-                .iter()
-                .any(|t| file(t).is_some_and(|f| moved.contains(&f)))
-        });
+        let stranded: Vec<_> = nesting
+            .extract_if(.., |(_, tables)| tables.iter().any(absent))
+            .collect();
         if stranded.is_empty() {
             break;
         }
@@ -2363,7 +2365,6 @@ fn unregistered_files(
             move_out(path, &mut report.loot_tables_unregistered)?;
             report.copied = report.copied.saturating_sub(1);
         }
-        nesting = kept;
     }
     report.recipes_unregistered.sort();
     report.loot_tables_unregistered.sort();
@@ -4025,10 +4026,11 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A table naming a moved table goes out with it, however long the chain; one naming a
-    /// carried table, or another namespace's, stays.
+    /// A table naming one of the mod's own tables that isn't carried (moved out, unreadable or
+    /// not in the jar) goes out too, however long the chain; one naming a carried table, or
+    /// another namespace's, stays.
     #[test]
-    fn loot_tables_naming_a_moved_table_stay_outside() {
+    fn loot_tables_naming_a_table_not_carried_stay_outside() {
         let dir = temp_dir("loot-nested");
         let jar = dir.join("nested.jar");
         let table = |entry: &str| {
@@ -4060,6 +4062,8 @@ mod tests {
                 dust(r#"{"type": "minecraft:set_loot_table", "loot_table_id": "example:bad"}"#),
                 false,
             ),
+            ("nests_broken", nests(r#""example:broken""#), false),
+            ("nests_absent", nests(r#""example:absent""#), false),
             ("nests_good", nests(r#""example:good""#), true),
             ("nests_vanilla", nests(r#""minecraft:chests/simple_dungeon""#), true),
             ("cycle", nests(r#""example:chests/cycle""#), true),
@@ -4074,7 +4078,10 @@ mod tests {
             (format!("data/example/loot_table/{folder}{name}.json"), table, kept)
         });
         let model: &[u8] = br#"{"parent": "minecraft:item/generated"}"#;
-        let mut files = vec![("assets/example/models/item/dust.json", model)];
+        let mut files = vec![
+            ("assets/example/models/item/dust.json", model),
+            ("data/example/loot_table/broken.json", b"{"),
+        ];
         files.extend(
             tables
                 .iter()
