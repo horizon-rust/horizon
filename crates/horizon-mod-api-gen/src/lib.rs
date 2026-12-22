@@ -685,7 +685,11 @@ pub fn generate_test_hooks(root: &Path, out_dir: &Path) -> Result<(), String> {
     let code = sources(root, FillMode::Ignore)?
         .hooks
         .replace(", horizon_mod_api_macros::Wire", "")
-        .replace("#[derive(horizon_mod_api_macros::Wire)]\n", "");
+        .replace("#[derive(horizon_mod_api_macros::Wire)]\n", "")
+        .lines()
+        .filter(|line| !line.starts_with("#[wire("))
+        .flat_map(|line| [line, "\n"])
+        .collect::<String>();
     fs::write(out_dir.join("mod_api_generated.rs"), code).map_err(|e| e.to_string())
 }
 

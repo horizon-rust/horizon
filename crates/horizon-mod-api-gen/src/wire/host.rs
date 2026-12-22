@@ -1205,7 +1205,8 @@ fn host_and_coverage(root: &std::path::Path) -> Result<(String, String), String>
     .unwrap();
     code.push_str("pub fn hook_id(name: &str) -> Option<mod_api::HookId> { match name {\n");
     for (variant, name) in &surface.hooks {
-        writeln!(code, "{:?} => Some(mod_api::HookId::{}),", name, variant).unwrap();
+        let name = super::names::hook_wire_name(name);
+        writeln!(code, "{name:?} => Some(mod_api::HookId::{variant}),").unwrap();
     }
     code.push_str("_ => None } } pub fn subscriptions_of(owner: &str, names: mod_api::wire::SubscriptionAnswer) -> &'static [Option<mod_api::HookId>] { names.into_iter().filter_map(|name| { let id = hook_id(&name); if id.is_none() { log::warn!(\"wasm {owner}: unknown hook {name}\"); } id.map(Some) }).collect::<Vec<_>>().leak() }\n");
     for path in surface.types.index.read.take() {

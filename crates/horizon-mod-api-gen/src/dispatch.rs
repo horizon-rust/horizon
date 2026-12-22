@@ -565,9 +565,14 @@ pub(super) fn emit<'a>(
             (false, false) => ("", ""),
         };
         let wire_form = if generics.is_empty() {
-            "#[derive(horizon_mod_api_macros::Wire)]"
+            match crate::wire::published_event(name) {
+                Some(event) => {
+                    format!("#[derive(horizon_mod_api_macros::Wire)]\n#[wire(name = {event:?})]")
+                }
+                None => "#[derive(horizon_mod_api_macros::Wire)]".to_owned(),
+            }
         } else {
-            "// no wire: borrowed event crosses as call arguments."
+            "// no wire: borrowed event crosses as call arguments.".to_owned()
         };
         if is_render {
             render_dispatch.push_str(&format!(

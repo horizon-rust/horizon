@@ -6,6 +6,7 @@ mod borrowed;
 mod calls;
 mod host;
 mod names;
+pub(crate) use names::published_event;
 mod prepared;
 #[cfg(test)]
 mod prepared_tests;

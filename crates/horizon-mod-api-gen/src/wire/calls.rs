@@ -1057,7 +1057,12 @@ fn is_subscription(m: &Method) -> bool {
 pub(super) fn hook_names(hooks: &[(String, String)]) -> String {
     let arms: String = hooks
         .iter()
-        .map(|(variant, name)| format!("crate::HookId::{variant} => \"{name}\","))
+        .map(|(variant, name)| {
+            format!(
+                "crate::HookId::{variant} => \"{}\",",
+                super::names::hook_wire_name(name)
+            )
+        })
         .collect();
     format!("pub fn hook_name(id: crate::HookId) -> &'static str {{ match id {{ {arms} }} }}\n")
 }

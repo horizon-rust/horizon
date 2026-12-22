@@ -22,6 +22,63 @@ pub(super) fn fnv(text: &str) -> u64 {
     hash
 }
 
+/// A hook known on the wire by another name than its Rust one.
+struct Renamed {
+    hook: &'static str,
+    wire: &'static str,
+    /// Its event's Rust and wire names, where they differ too.
+    event: Option<(&'static str, &'static str)>,
+}
+
+/// A published SDK gave these hooks a wider host under the same names. In Rust the names went
+/// back to the narrower form, for the source of older mods, while the wasm mods built with that
+/// SDK still mean the wider one by them.
+const RENAMED: [Renamed; 4] = [
+    Renamed {
+        hook: "neighbor_changed",
+        wire: "neighbor_changed_v1",
+        event: None,
+    },
+    Renamed {
+        hook: "neighbor_changed_v2",
+        wire: "neighbor_changed",
+        event: Some(("NeighborChangedV2Event", "NeighborChangedEvent")),
+    },
+    Renamed {
+        hook: "use_animation",
+        wire: "use_animation_v1",
+        event: None,
+    },
+    Renamed {
+        hook: "use_animation_v2",
+        wire: "use_animation",
+        event: Some(("UseAnimationV2Event", "UseAnimationEvent")),
+    },
+];
+
+fn renamed(hook: &str) -> Option<&'static Renamed> {
+    RENAMED.iter().find(|renamed| renamed.hook == hook)
+}
+
+/// The name the hook `name` has on the wire.
+pub(super) fn hook_wire_name(name: &str) -> &str {
+    renamed(name).map_or(name, |renamed| renamed.wire)
+}
+
+/// The name `hook`'s event was published under, where its Rust name differs.
+pub(crate) fn published_event(hook: &str) -> Option<&'static str> {
+    Some(renamed(hook)?.event?.1)
+}
+
+/// The name `owner`'s method `name` has on the wire: a hook's for the traits mods implement.
+fn wire_name<'a>(owner: &str, name: &'a str) -> &'a str {
+    if matches!(owner, "Hooks" | "BlockPart" | "ItemPart") {
+        hook_wire_name(name)
+    } else {
+        name
+    }
+}
+
 /// `ty` written by what crosses, never by the generator's numbering of types, which an added
 /// type shifts. A type that borrows is written out with its generated shape.
 fn canon(types: &Types<'_>, ty: &Ty, out: &mut String, seen: &mut Vec<usize>) {
@@ -146,6 +203,11 @@ pub(super) fn signature(types: &Types<'_>, m: &Method) -> u64 {
     }
     text.push_str("->");
     canon(types, &m.ret, &mut text, &mut seen);
+    if wire_name(m.owner, &m.name) != m.name
+        && let Some((event, published)) = renamed(&m.name).and_then(|renamed| renamed.event)
+    {
+        text = text.replace(event, published);
+    }
     fnv(&text)
 }
 
@@ -191,7 +253,8 @@ pub(super) fn access_checks(m: &Method, methods: &[Method], dropped: &[Method]) 
         }
     }
     for checked in frame_accessor_of(m, dropped).into_iter().chain([m]) {
-        write!(text, "{}:{:?};", checked.name, checked.access).unwrap();
+        let name = wire_name(checked.owner, &checked.name);
+        write!(text, "{name}:{:?};", checked.access).unwrap();
     }
     text
 }
@@ -209,7 +272,8 @@ fn checked_signature(types: &Types<'_>, m: &Method, methods: &[Method], dropped:
 /// The call's key in [`layouts`] and in its import name: `owner::name`, with `held-` before a
 /// method the mod calls on a handler another mod gave the game.
 pub(super) fn key(m: &Method, held: bool) -> String {
-    format!("{}{}::{}", if held { "held-" } else { "" }, m.owner, m.name)
+    let name = wire_name(m.owner, &m.name);
+    format!("{}{}::{name}", if held { "held-" } else { "" }, m.owner)
 }
 
 /// The wasm import (module `horizon`) a guest calls `m` through.
@@ -220,7 +284,7 @@ pub(super) fn import_name(types: &Types<'_>, m: &Method, held: bool) -> String {
 /// An export's id: its name's hash, below the point listeners' range (`0x8000_0000..`) and the
 /// reserved transport ids (`0xFFFF_FFxx`), so the same export has the same id in every build.
 pub(super) fn export_id(owner: &str, name: &str) -> u32 {
-    (fnv(&format!("{owner}::{name}")) as u32) & 0x3FFF_FFFF
+    (fnv(&format!("{owner}::{}", wire_name(owner, name))) as u32) & 0x3FFF_FFFF
 }
 
 /// Refuses a surface where two exports share an id, or two imports a name: rename one of them.

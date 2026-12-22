@@ -27,7 +27,6 @@ pub enum PlacementSource {
 /// Inputs to selecting a block's placement state.
 #[derive(Clone, Debug, PartialEq)]
 #[non_exhaustive]
-#[derive(horizon_mod_api_macros::Wire)]
 pub struct PlacementContext {
     /// Resolved destination of the block being placed.
     pub pos: BlockPos,
@@ -40,10 +39,12 @@ pub struct PlacementContext {
     /// Whether the click originated inside the block's shape.
     pub inside: bool,
     /// Whether the placement comes from a player or a directional placer. Change it with
-    /// [`Self::set_source`], so that the three fields below follow.
+    /// [`Self::set_source`], so that the three fields below follow. [`Self::placer`] is what the
+    /// game places by.
     pub source: PlacementSource,
     /// The yaw of [`Self::source`] in degrees; for a directional placer, that of its direction
-    /// (`DirectionalPlaceContext.getRotation`). The game reads `source` only.
+    /// (`DirectionalPlaceContext.getRotation`). Changing it, [`Self::pitch`] or
+    /// [`Self::sneaking`] makes the placer a player with these three, whatever `source` says.
     pub yaw: f32,
     /// The pitch of [`Self::source`] in degrees; 0 for a directional placer.
     pub pitch: f32,
@@ -53,6 +54,61 @@ pub struct PlacementContext {
     pub item: Option<ItemKey>,
     /// Whether the clicked block itself is replaced.
     pub replace_clicked: bool,
+    /// `yaw`, `pitch` and `sneaking` as [`Self::set_source`] left them, to tell a mod's change.
+    angles: (f32, f32, bool),
+}
+
+/// [`PlacementContext`] as it crosses to a wasm mod: its placer, without the three fields that
+/// follow from it.
+mod crossing {
+    use super::{BlockPos, Direction, ItemKey, PlacementSource};
+
+    #[derive(horizon_mod_api_macros::Wire)]
+    pub(super) struct PlacementContext {
+        pub pos: BlockPos,
+        pub hit_pos: BlockPos,
+        pub face: Direction,
+        pub hit: [f64; 3],
+        pub inside: bool,
+        pub source: PlacementSource,
+        pub item: Option<ItemKey>,
+        pub replace_clicked: bool,
+    }
+}
+
+impl crate::wire::Wire for PlacementContext {
+    const MIN: usize = <crossing::PlacementContext as crate::wire::Wire>::MIN;
+    const LAYOUT_SEED: u64 = <crossing::PlacementContext as crate::wire::Wire>::LAYOUT_SEED;
+    fn layout(visiting: &mut Vec<&'static str>) -> u64 {
+        <crossing::PlacementContext as crate::wire::Wire>::layout(visiting)
+    }
+    fn put(&self, out: &mut crate::wire::Writer) {
+        out.put_owned(crossing::PlacementContext {
+            pos: self.pos,
+            hit_pos: self.hit_pos,
+            face: self.face,
+            hit: self.hit,
+            inside: self.inside,
+            source: self.placer(),
+            item: self.item,
+            replace_clicked: self.replace_clicked,
+        });
+    }
+    fn put_owned(self, out: &mut crate::wire::Writer) {
+        self.put(out);
+    }
+    fn take(input: &mut crate::wire::Reader<'_>) -> Result<Self, crate::wire::WireError> {
+        let sent: crossing::PlacementContext = input.take()?;
+        let mut context = Self {
+            hit_pos: sent.hit_pos,
+            hit: sent.hit,
+            inside: sent.inside,
+            replace_clicked: sent.replace_clicked,
+            ..Self::new(sent.pos, sent.face, sent.item)
+        };
+        context.set_source(sent.source);
+        Ok(context)
+    }
 }
 
 impl PlacementContext {
@@ -75,6 +131,7 @@ impl PlacementContext {
             sneaking: false,
             item,
             replace_clicked: false,
+            angles: (0.0, 0.0, false),
         }
     }
 
@@ -118,6 +175,25 @@ impl PlacementContext {
                 (yaw, 0.0, false)
             }
         };
+        self.angles = (self.yaw, self.pitch, self.sneaking);
+    }
+
+    /// Who places the block: [`Self::source`], or a player with [`Self::yaw`], [`Self::pitch`]
+    /// and [`Self::sneaking`] when one of those was changed since the source was set.
+    pub fn placer(&self) -> PlacementSource {
+        let (yaw, pitch, sneaking) = self.angles;
+        if self.yaw.to_bits() == yaw.to_bits()
+            && self.pitch.to_bits() == pitch.to_bits()
+            && self.sneaking == sneaking
+        {
+            self.source
+        } else {
+            PlacementSource::Player {
+                yaw: self.yaw,
+                pitch: self.pitch,
+                sneaking: self.sneaking,
+            }
+        }
     }
 }
 
@@ -403,5 +479,54 @@ mod tests {
         );
         assert_eq!(directional.hit, [4.5, 64.0, -1.5]);
         assert_ne!(player, directional);
+    }
+
+    /// Mods built before `source` existed write the angles; newer ones write `source`.
+    #[test]
+    fn a_placement_follows_the_angles_an_older_mod_writes() {
+        let player = |yaw, pitch, sneaking| PlacementSource::Player {
+            yaw,
+            pitch,
+            sneaking,
+        };
+        let pos = BlockPos::new(4, 64, -2);
+        let mut context = PlacementContext::new(pos, Direction::Up, None);
+        context.yaw = 90.0;
+        assert_eq!(context.placer(), player(90.0, 0.0, false));
+        // The angles win over a source written beside them.
+        context.source = player(10.0, 20.0, true);
+        assert_eq!(context.placer(), player(90.0, 0.0, false));
+
+        let mut context =
+            PlacementContext::directional(pos, Direction::West, Direction::Up, None);
+        assert_eq!((context.yaw, context.pitch), (90.0, 0.0));
+        assert_eq!(context.placer(), context.source);
+        context.sneaking = true;
+        assert_eq!(context.placer(), player(90.0, 0.0, true));
+
+        let mut context = PlacementContext::new(pos, Direction::Up, None);
+        context.source = player(10.0, 20.0, true);
+        assert_eq!(context.placer(), context.source);
+    }
+
+    #[test]
+    fn a_placement_crosses_to_wasm_as_its_placer() {
+        let mut context =
+            PlacementContext::new(BlockPos::new(4, 64, -2), Direction::Up, Some(ItemKey(7)));
+        context.hit_pos = BlockPos::new(4, 63, -2);
+        context.inside = true;
+        context.replace_clicked = true;
+        context.pitch = -30.0;
+        let mut out = crate::wire::Writer::new();
+        out.put(&context);
+        let read: PlacementContext = crate::wire::Reader::decode(out.bytes()).unwrap();
+        let source = PlacementSource::Player {
+            yaw: 0.0,
+            pitch: -30.0,
+            sneaking: false,
+        };
+        assert_eq!((read.source, read.pitch), (source, -30.0));
+        context.set_source(source);
+        assert_eq!(read, context);
     }
 }
