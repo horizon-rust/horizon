@@ -2,10 +2,14 @@
 //! (Fabric's `ContainerItemContext`): inserts walk main then overflow in
 //! declaration order and refuse what is left, never dropping it in the
 //! world; reads, extracts, and exchanges act on the main place only.
-use crate::{ItemPlace, ItemResource, ItemStack, ServerHost, Transaction};
+//!
+//! Insert never spills to other slots or the inventory and never drops or spawns in the world.
+use crate::{ItemPlace, ItemResource, ItemStack, ServerHost, Transaction, HostTransaction};
 
 /// A main item place with ordered overflow places, or a constant stack, as
 /// Fabric's `ContainerItemContext`.
+// no wire: a mod-side composition of places; the places themselves cross the wire, the context never does.
+// exhaustive: its fields are private, so mods cannot build or destructure it
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContainerContext {
     main: ContainerMain,
@@ -46,15 +50,17 @@ impl ContainerContext {
         }
     }
 
-    /// Inserts up to `amount` of `resource`: main is offered first (skipped
-    /// for a constant context), then each overflow place in declaration order,
-    /// each offered only the remaining amount, and the accepted total is
-    /// returned. Leftover is refused, never dropped.
+    /// Insert offers the main place first (skipped for a constant place), then each overflow
+    /// place in declaration order, offering each only what that place itself takes. The returned
+    /// total is what was accepted; leftover is refused. Nothing spills to other slots or the
+    /// inventory and nothing drops or spawns in the world.
     ///
-    /// Each place's own insert rules still apply inside its step: a
-    /// non-strict handler slot spreads to its container and a player slot to
-    /// the inventory, so exact slot-by-slot overflow wants
-    /// [`ItemPlace::Strict`] places. The walk itself adds no spill.
+    /// Handler places take into that slot only, whether wrapped in `Strict` or not. Player, cursor,
+    /// item entity, equipment, and scratch places are capped to the room in that one place.
+    /// `Strict`, `OneByOne`, and `InfiniteMaterials` wrappers delegate to the inner place for
+    /// insert; `InfiniteMaterials` takes nothing whole and gives no copy. A `Mod` provider place
+    /// and a creative player's hand refuse context inserts, so the walk moves to the next overflow
+    /// place.
     pub fn insert(
         &self,
         host: &mut dyn ServerHost,
@@ -63,7 +69,7 @@ impl ContainerContext {
         amount: u32,
     ) -> u32 {
         self.walk_insert(resource, amount, |place, resource, left| {
-            place.insert(host, tx, resource, left)
+            place.insert_no_spill(host, tx, resource, left)
         })
     }
 
@@ -113,9 +119,12 @@ impl ContainerContext {
         }
     }
 
-    /// Exchanges up to `amount` of the main place's stack for `resource`, on
-    /// the main place only. A constant context answers 0 and consumes nothing
-    /// (the stack is a read view); overflow is untouched.
+    /// Exchanges `amount` of the main stack for `resource` on the main place only.
+    /// A constant container answers `0` and consumes nothing.
+    /// Overflow is untouched.
+    /// If the new resource would spill out of the main place (a `PlayerSlot`
+    /// still holding old stock), the exchange is refused and answers `0` with
+    /// nothing consumed. It never spills to inventory or drops.
     pub fn exchange(
         &self,
         host: &mut dyn ServerHost,
@@ -123,9 +132,24 @@ impl ContainerContext {
         resource: &ItemResource,
         amount: u32,
     ) -> u32 {
+        let _ = tx;
+        if amount == 0 {
+            return 0;
+        }
         match &self.main {
-            ContainerMain::Place(place) => place.exchange(host, tx, resource, amount),
             ContainerMain::Constant(_) => 0,
+            ContainerMain::Place(place) => {
+                let done = host.transaction(|host, tx| {
+                    let old = place.resource(host).ok_or(())?;
+                    let out = place.extract(host, tx, &old, amount);
+                    if out == amount && place.insert_no_spill(host, tx, resource, out) == out {
+                        Ok(out)
+                    } else {
+                        Err(())
+                    }
+                });
+                done.unwrap_or(0)
+            }
         }
     }
 
@@ -145,7 +169,7 @@ mod tests {
     use super::*;
     use crate::prelude::ItemsHost;
     use crate::testing::FakeHost;
-    use crate::{HostTransaction, Identifier, Tag};
+    use crate::{Hand, HostTransaction, Identifier, Tag};
 
     const STEVE: u128 = 7;
 
@@ -276,6 +300,11 @@ mod tests {
             .insert(1, dirt.to_stack(10).unwrap());
         let context = ContainerContext::new(slot(0), vec![slot(1)]);
 
+        assert_eq!(exchange_in_tx(&mut host, &context, stone, 3), 0);
+        assert_eq!(context.stack(&mut host).map(|s| s.count()), Some(10));
+        assert_eq!(slot(1).stack(&mut host).map(|s| s.count()), Some(10));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
         assert_eq!(extract_in_tx(&mut host, &context, dirt, 3), 3);
         assert_eq!(context.stack(&mut host).map(|s| s.count()), Some(7));
         assert_eq!(slot(1).stack(&mut host).map(|s| s.count()), Some(10));
@@ -335,5 +364,78 @@ mod tests {
         let accepted = insert_in_tx(&mut host, &repeated, dirt, 6);
         assert_eq!(accepted, 6);
         assert_eq!(slot(0).stack(&mut host).map(|s| s.count()), Some(6));
+    }
+
+    #[test]
+    fn container_insert_never_gives_spills_or_drops() {
+        let (mut host, r) = host_with(&[("minecraft:dirt", 64), ("minecraft:stone", 64)]);
+        let (dirt, stone) = (&r[0], &r[1]);
+
+        host.players
+            .get_mut(STEVE)
+            .unwrap()
+            .slots
+            .insert(0, dirt.to_stack(62).unwrap());
+        let context = ContainerContext::new(slot(0), vec![slot(1)]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 7), 7);
+        assert_eq!(slot(0).stack(&mut host).map(|s| s.count()), Some(64));
+        assert_eq!(slot(1).stack(&mut host).map(|s| s.count()), Some(5));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 60), 59);
+        assert_eq!(slot(1).stack(&mut host).map(|s| s.count()), Some(64));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        host.players
+            .get_mut(STEVE)
+            .unwrap()
+            .slots
+            .insert(2, stone.to_stack(64).unwrap());
+        let context = ContainerContext::new(slot(2), vec![slot(3)]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 4), 4);
+        assert_eq!(slot(3).stack(&mut host).map(|s| s.count()), Some(4));
+        assert_eq!(slot(2).stack(&mut host), Some(stone.to_stack(64).unwrap()));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        host.players.get_mut(STEVE).unwrap().infinite_materials = true;
+        host.players
+            .get_mut(STEVE)
+            .unwrap()
+            .slots
+            .insert(4, dirt.to_stack(62).unwrap());
+        let main = ItemPlace::InfiniteMaterials {
+            player: STEVE,
+            inner: Box::new(slot(4)),
+        };
+        let context = ContainerContext::new(main, vec![slot(5)]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 7), 7);
+        assert_eq!(slot(4).stack(&mut host).map(|s| s.count()), Some(64));
+        assert_eq!(slot(5).stack(&mut host).map(|s| s.count()), Some(5));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        let mod_place = ItemPlace::Mod {
+            provider: "test",
+            key: 1,
+        };
+        let context = ContainerContext::new(mod_place.clone(), vec![slot(6)]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 2), 2);
+        assert_eq!(slot(6).stack(&mut host).map(|s| s.count()), Some(2));
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        let context = ContainerContext::constant(dirt.to_stack(1).unwrap(), vec![mod_place]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 2), 0);
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
+
+        host.players.get_mut(STEVE).unwrap().creative = true;
+        host.players.get_mut(STEVE).unwrap().slots.remove(&0);
+        let main = ItemPlace::PlayerHand {
+            player: STEVE,
+            hand: Hand::Main,
+        };
+        let context = ContainerContext::new(main, vec![slot(7)]);
+        assert_eq!(insert_in_tx(&mut host, &context, dirt, 2), 2);
+        assert_eq!(slot(7).stack(&mut host).map(|s| s.count()), Some(2));
+        assert!(host.players.get(STEVE).unwrap().slots.get(&0).is_none());
+        assert!(host.players.get(STEVE).unwrap().given.is_empty());
     }
 }

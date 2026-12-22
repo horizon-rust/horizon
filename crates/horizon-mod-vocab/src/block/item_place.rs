@@ -593,6 +593,69 @@ impl ItemPlace {
         self.moved(host, tx, resource, amount, true)
     }
 
+    /// Inserts into this place itself, refusing what it cannot hold: no spill to other slots
+    /// or inventory, no world drop. This is the insertion `ContainerContext` walks; the
+    /// standalone [`insert`](Self::insert) keeps vanilla spill. `Strict`, `OneByOne` and
+    /// `InfiniteMaterials` delegate to the inner place here (an `InfiniteMaterials` insert
+    /// takes nothing whole and gives no copy). A `Mod` place refuses because its provider may
+    /// spill or drop, and a creative player's hand refuses because it would give a copy
+    /// instead of filling.
+    pub(crate) fn insert_no_spill(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        resource: &ItemResource,
+        amount: u32,
+    ) -> u32 {
+        if amount == 0 {
+            return 0;
+        }
+        let mut place = self;
+        while let ItemPlace::Strict(inner)
+        | ItemPlace::OneByOne(inner)
+        | ItemPlace::InfiniteMaterials { inner, .. } = place
+        {
+            place = inner;
+        }
+        match place {
+            ItemPlace::Mod { .. } => 0,
+            ItemPlace::PlayerHand { player, .. }
+                if host
+                    .player(*player)
+                    .and_then(|p| p.is_creative(host))
+                    == Some(true) =>
+            {
+                0
+            }
+            ItemPlace::PlayerSlot { .. }
+            | ItemPlace::PlayerHand { .. }
+            | ItemPlace::PlayerCursor { .. }
+            | ItemPlace::ItemEntity { .. }
+            | ItemPlace::Equipment { .. }
+            | ItemPlace::Scratch(_)
+            | ItemPlace::ScratchSlots(_) => {
+                let max_stack = match resource.value_id(host, "minecraft:max_stack_size") {
+                    Some(crate::Tag::Int(size)) => u32::try_from(size).unwrap_or(0),
+                    _ => 0,
+                };
+                let held = place.stack(host);
+                let room = match held {
+                    Some(ref held) if !resource.matches(held) => 0,
+                    Some(ref held) => max_stack.saturating_sub(held.count()),
+                    None => max_stack,
+                };
+                // Capping the offer stops backend spill, drop and spawn, and keeps
+                // ScratchSlots from using its second slot.
+                let offer = amount.min(room);
+                if offer == 0 {
+                    return 0;
+                }
+                place.moved_at(host, tx, resource, offer, true, false)
+            }
+            _ => place.moved_at(host, tx, resource, amount, true, false),
+        }
+    }
+
     /// Takes up to `amount` of `resource` from here, in transaction `tx`: how much came
     /// (`ItemAccess.extract`). A creative player's hand gives without losing any.
     pub fn extract(
