@@ -112,21 +112,29 @@ For more than a handful of settings, `SettingSpecBuilder` declares them as neste
 specs above, so key, label, tooltip, and category prefixes are written once:
 
 ```rust
-let mut builder = SettingSpecBuilder::new("mymod");
-builder.group("render", |builder| {
-    builder.group("fog", |builder| {
-        builder.toggle("enabled", true);
-        builder.color("color", 0xC0D8FF);
+fn register_settings(registrar: &mut dyn Registrar) -> Result<(), Box<dyn std::error::Error>> {
+    let mut builder = SettingSpecBuilder::new("mymod");
+    builder.group("render", |builder| {
+        builder.group("fog", |builder| {
+            builder.toggle("enabled", true);
+            builder.color("color", 0xC0D8FF);
+        });
+        builder.range("distance", 2.0, 32.0, 1.0, 12.0);
     });
-    builder.range("distance", 2.0, 32.0, 1.0, 12.0);
-});
-builder.range("zoom_speed", 0.5, 4.0, 0.5, 1.0);
-for built in builder.build() {
-    let key = built.spec.key.clone();
-    registrar.register_setting(built.spec)?;
-    if let Some(category) = built.category {
-        registrar.categorize_setting(&key, &category)?;
+    builder.range("zoom_speed", 0.5, 4.0, 0.5, 1.0);
+    for built in builder.build() {
+        let key = built.spec.key.clone();
+        registrar.register_setting(built.spec)?;
+        if let Some(category) = built.category {
+            registrar.categorize_setting(&key, &category)?;
+        }
     }
+    Ok(())
+}
+
+// In Hooks::register, which returns (), handle the error locally:
+if let Err(error) = register_settings(registrar) {
+    log::warn!("settings not registered: {error}");
 }
 ```
 
