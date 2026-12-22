@@ -20,7 +20,7 @@
 //! targets must use HTTPS. Retry-After delays are capped at 60 seconds. Each destination
 //! directory is swept once before use for stale or mismatched partials (and legacy partials
 //! whose owning process has exited).
-use crate::i18n::tr;
+use crate::i18n::{tr, trf};
 use futures_util::{stream, StreamExt};
 use reqwest::{header, Client, Response, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -131,6 +131,9 @@ struct Counters {
     file_micros: AtomicU64,
     #[cfg(test)]
     readbacks: AtomicU64,
+    /// Stands in for a file system that refuses to set a file's length.
+    #[cfg(test)]
+    set_len_error: Mutex<Option<std::io::ErrorKind>>,
 }
 #[derive(Clone, Debug)]
 pub struct Progress {
@@ -175,6 +178,8 @@ struct Failure {
     retry: bool,
     after: Duration,
     range: bool,
+    /// The disk or the user's quota is full.
+    full: bool,
 }
 impl Failure {
     fn permanent(message: impl ToString) -> Self {
@@ -183,6 +188,7 @@ impl Failure {
             retry: false,
             after: Duration::ZERO,
             range: false,
+            full: false,
         }
     }
     fn transient(message: impl ToString) -> Self {
@@ -200,7 +206,11 @@ impl Failure {
 }
 impl From<std::io::Error> for Failure {
     fn from(e: std::io::Error) -> Self {
-        Self::permanent(e)
+        use std::io::ErrorKind::{QuotaExceeded, StorageFull};
+        Self {
+            full: matches!(e.kind(), StorageFull | QuotaExceeded),
+            ..Self::permanent(e)
+        }
     }
 }
 impl From<reqwest::Error> for Failure {
@@ -392,6 +402,7 @@ impl Downloader {
                     range: range.is_some()
                         && (status == StatusCode::RANGE_NOT_SATISFIABLE
                             || status == StatusCode::BAD_REQUEST),
+                    full: false,
                 });
             }
             return Ok(Connection {
@@ -640,8 +651,11 @@ impl Downloader {
                                 && m.etag == validator
                                 && existing_len == Some(size)
                         });
-                        let (chunk, meta_state, completed_set) =
-                            if let Some(meta) = resumed_meta.cloned() {
+                        // Segments are written into a file that already has its whole length.
+                        if resumed_meta.is_some() || self.preallocate(&partial.data, size).await? {
+                            let (chunk, meta_state, completed_set) = if let Some(meta) =
+                                resumed_meta.cloned()
+                            {
                                 let chunk = meta.chunk.unwrap();
                                 let done: HashSet<u64> = meta.completed.iter().copied().collect();
                                 (chunk, meta, done)
@@ -651,14 +665,6 @@ impl Downloader {
                                     .config
                                     .minimum_segment
                                     .max(size.div_ceil((self.config.segments * 4) as u64));
-                                fs::OpenOptions::new()
-                                    .create(true)
-                                    .write(true)
-                                    .truncate(true)
-                                    .open(&partial.data)
-                                    .await?
-                                    .set_len(size)
-                                    .await?;
                                 let meta = PartialMeta {
                                     sha1: artifact.sha1.to_ascii_lowercase(),
                                     size: Some(size),
@@ -673,49 +679,50 @@ impl Downloader {
                                 }
                                 (chunk, meta, HashSet::new())
                             };
-                        let state = Arc::new(tokio::sync::Mutex::new(meta_state));
-                        let remaining =
-                            (0..size.div_ceil(chunk)).filter(|i| !completed_set.contains(i));
-                        let mut work = stream::iter(remaining.map(|i| {
-                            let state = state.clone();
-                            let validator = validator.as_deref();
-                            async move {
-                                self.piece(
-                                    artifact,
-                                    partial,
-                                    PieceTarget::Segment {
-                                        start: i * chunk,
-                                        end: ((i + 1) * chunk).min(size) - 1,
-                                        total: size,
-                                        validator,
-                                    },
-                                    cancel,
-                                )
-                                .await?;
-                                if validator.is_some() {
-                                    let mut guard = state.lock().await;
-                                    guard.completed.push(i);
-                                    guard.completed.sort_unstable();
-                                    guard.completed.dedup();
-                                    save_meta(&partial.meta, &guard).await;
+                            let state = Arc::new(tokio::sync::Mutex::new(meta_state));
+                            let remaining =
+                                (0..size.div_ceil(chunk)).filter(|i| !completed_set.contains(i));
+                            let mut work = stream::iter(remaining.map(|i| {
+                                let state = state.clone();
+                                let validator = validator.as_deref();
+                                async move {
+                                    self.piece(
+                                        artifact,
+                                        partial,
+                                        PieceTarget::Segment {
+                                            start: i * chunk,
+                                            end: ((i + 1) * chunk).min(size) - 1,
+                                            total: size,
+                                            validator,
+                                        },
+                                        cancel,
+                                    )
+                                    .await?;
+                                    if validator.is_some() {
+                                        let mut guard = state.lock().await;
+                                        guard.completed.push(i);
+                                        guard.completed.sort_unstable();
+                                        guard.completed.dedup();
+                                        save_meta(&partial.meta, &guard).await;
+                                    }
+                                    Ok::<(), Failure>(())
                                 }
-                                Ok::<(), Failure>(())
+                            }))
+                            .buffer_unordered(self.config.segments);
+                            let mut segmented_result = Ok(());
+                            while let Some(res) = work.next().await {
+                                if let Err(e) = res {
+                                    segmented_result = Err(e);
+                                    break;
+                                }
                             }
-                        }))
-                        .buffer_unordered(self.config.segments);
-                        let mut segmented_result = Ok(());
-                        while let Some(res) = work.next().await {
-                            if let Err(e) = res {
-                                segmented_result = Err(e);
-                                break;
+                            match segmented_result {
+                                Ok(()) => return Ok(None),
+                                Err(e) if e.range => {
+                                    saved_meta = None;
+                                }
+                                Err(e) => return Err(e),
                             }
-                        }
-                        match segmented_result {
-                            Ok(()) => return Ok(None),
-                            Err(e) if e.range => {
-                                saved_meta = None;
-                            }
-                            Err(e) => return Err(e),
                         }
                     }
                 }
@@ -797,6 +804,37 @@ impl Downloader {
                 .await
             }
             result => result,
+        }
+    }
+    /// Give the empty file at `path` its final length. False where the file system can't
+    /// (the download is then written in one stream).
+    async fn preallocate(&self, path: &Path, size: u64) -> Result<bool, Failure> {
+        let file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .open(path)
+            .await?;
+        #[cfg(test)]
+        let refused = *self.metrics.counters.set_len_error.lock().unwrap();
+        #[cfg(not(test))]
+        let refused = None::<std::io::ErrorKind>;
+        let sized = match refused {
+            Some(kind) => Err(kind.into()),
+            None => file.set_len(size).await,
+        };
+        match sized {
+            Ok(()) => Ok(true),
+            // EOPNOTSUPP and ENOSYS are `Unsupported`, EINVAL `InvalidInput`.
+            Err(e)
+                if matches!(
+                    e.kind(),
+                    std::io::ErrorKind::Unsupported | std::io::ErrorKind::InvalidInput
+                ) =>
+            {
+                Ok(false)
+            }
+            Err(e) => Err(e.into()),
         }
     }
     pub async fn download(&self, artifact: &Artifact, cancel: &AtomicBool) -> Result<(), String> {
@@ -883,6 +921,20 @@ impl Downloader {
             if !parent_is_dir {
                 fs::create_dir_all(parent).await?;
             }
+            // A large file that can't fit is refused before its first byte, not part way in.
+            // A resumed one already holds its room.
+            if let Some(size) = artifact
+                .size
+                .filter(|&size| size >= self.config.threshold && saved_meta.is_none())
+            {
+                let (folder, data) = (parent.to_path_buf(), partial.data.clone());
+                let fits = tokio::task::spawn_blocking(move || has_room(&folder, &data, size))
+                    .await
+                    .map_err(|e| Failure::permanent(e.to_string()))?;
+                if !fits {
+                    return Err(std::io::Error::from(std::io::ErrorKind::StorageFull).into());
+                }
+            }
             let streaming = self
                 .transfer(artifact, &partial, cancel, saved_meta)
                 .await?;
@@ -950,6 +1002,19 @@ impl Downloader {
                 self.metrics.counters.failed.fetch_add(1, Relaxed);
                 Err(if e.message == CANCELLED {
                     e.message
+                } else if let Some(size) = artifact.size.filter(|_| e.full) {
+                    format!(
+                        "{} ({}: {})",
+                        trf(
+                            "Not enough disk space: {path} needs {size} MB. Free some space and try again.",
+                            &[
+                                ("path", &artifact.path.display().to_string()),
+                                ("size", &size.div_ceil(1 << 20).to_string()),
+                            ],
+                        ),
+                        artifact.url,
+                        e.message,
+                    )
                 } else {
                     format!(
                         "{}: {} (after {:.2}s)",
@@ -1573,6 +1638,14 @@ impl Drop for BatchPending {
     }
 }
 
+/// Whether `folder`'s file system has `size` bytes for `partial`, counting what that file
+/// already holds. True when it can't say.
+fn has_room(folder: &Path, partial: &Path, size: u64) -> bool {
+    let held = std::fs::metadata(partial).map_or(0, |m| m.len());
+    fs4::statvfs(folder).map_or(true, |disk| {
+        disk.total_space() == 0 || disk.available_space().saturating_add(held) >= size
+    })
+}
 #[cfg(test)]
 #[path = "downloads/tests.rs"]
 mod tests;

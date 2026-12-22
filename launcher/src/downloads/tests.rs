@@ -253,6 +253,41 @@ async fn segmented_transfers_validate_and_fallback_without_corrupt_output() {
         .any(|(p, r)| p == "/file" && r.is_some_and(|(a, _)| a > 0)));
 }
 #[tokio::test]
+async fn a_file_system_that_cannot_preallocate_gets_an_ordinary_download() {
+    use std::io::ErrorKind::{InvalidInput, Unsupported};
+    let body = data(128 << 10);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(config()).unwrap();
+    for (name, kind) in [("unsupported", Unsupported), ("invalid", InvalidInput)] {
+        *engine.metrics.counters.set_len_error.lock().unwrap() = Some(kind);
+        let artifact = server.artifact(&dir.path().join(name), "/file", &body);
+        engine
+            .download(&artifact, &AtomicBool::new(false))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(&artifact.path).await.unwrap(), body);
+    }
+}
+#[tokio::test]
+async fn a_file_too_large_for_the_disk_is_refused_before_it_downloads() {
+    let body = data(64 << 10);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(config()).unwrap();
+    let path = dir.path().join("huge");
+    let mut artifact = server.artifact(&path, "/file", &body);
+    artifact.size = Some(1 << 60);
+    let error = engine
+        .download(&artifact, &AtomicBool::new(false))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Not enough disk space"), "{error}");
+    assert!(error.contains(&path.display().to_string()), "{error}");
+    assert!(error.contains(&(1u64 << 40).to_string()), "{error}");
+    assert!(server.state.requests.lock().unwrap().is_empty());
+}
+#[tokio::test]
 #[ignore = "daily"]
 async fn transient_disconnect_resumes_only_validated_ranges() {
     let body = data(16 << 10);
