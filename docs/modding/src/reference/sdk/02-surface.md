@@ -99,11 +99,15 @@ call of it answers that the mod has none.
 
 Every mod imports and exports its whole SDK: the generated guest hands out `dyn` host traits, and a vtable keeps
 every method of its trait. So a call that changed or is gone does not refuse a mod by itself. The game looks at the
-package's `uses.json`:
+package's `uses.json`, or, in a package without one, at every name in its own Rust files:
 
-- the mod names the call, or has no `uses.json`: the game refuses it, naming the call;
+- the mod names the call, or says neither: the game refuses it, naming the call;
 - the mod doesn't name it: the mod loads. If it makes the call anyway (through an API method that uses it inside, say),
   that stops the mod and the log names the call. The game never reads or sends the changed layout.
+
+A call that more load phases may make than before (`#[access(WorldOnly)]` → `#[access(ClientSetup)]`) counts as
+unchanged. A mod may also import a panicking function of core (`Option::unwrap`'s) that this game's std doesn't export:
+it loads, and stops if it panics through it.
 
 A mod that subscribes to a changed hook is refused, and one whose Part overrides a changed method stops when it
 registers.

@@ -71,8 +71,8 @@ impl WasmImports {
             }
             match target.get(call.key.as_str()) {
                 Some(other)
-                    if (&other.signature, other.export, &other.owned)
-                        == (&call.signature, call.export, &call.owned)
+                    if other.takes(&call.signature)
+                        && (other.export, &other.owned) == (call.export, &call.owned)
                         && (listed || other.codecs == call.codecs) => {}
                 Some(_) => return Some(format!("the Wasm layout of {} changed", call.key)),
                 None => return Some(format!("this game lacks the Wasm callback {}", call.key)),
@@ -459,6 +459,7 @@ mod fit_tests {
         .map(|(key, export)| Call {
             key: key.into(),
             signature: "1234".into(),
+            narrower: vec![],
             codecs: None,
             export,
             owned: vec![],

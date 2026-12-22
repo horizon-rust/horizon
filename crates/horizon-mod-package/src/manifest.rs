@@ -911,9 +911,50 @@ impl Package {
         Ok(bytes)
     }
 
-    /// The API's calls this package's `uses.json` lists, or `None` when it carries
-    /// no list this build reads.
+    /// The API's calls this package's `uses.json` lists. Without a list this build reads, every
+    /// name in the package's own Rust files; `None` when it carries none of those either.
     pub fn used_calls(path: &Path) -> Option<UsedCalls> {
+        Self::listed_calls(path).or_else(|| Self::named_calls(path))
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn named_calls(_: &Path) -> Option<UsedCalls> {
+        None
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn named_calls(path: &Path) -> Option<UsedCalls> {
+        let source = |name: &str| name.ends_with(".rs");
+        let mut files = Vec::new();
+        if path.is_dir() {
+            let all = Self::read(path).ok()?.directory_files(path).ok()?;
+            files.extend(
+                all.into_iter()
+                    .filter(|(name, _)| source(name))
+                    .map(|(_, bytes)| bytes),
+            );
+        } else {
+            let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+            let mut left = MAX_SOURCE_BYTES;
+            for index in 0..zip.len() {
+                let entry = zip.by_index(index).ok()?;
+                if !entry.name().is_ok_and(|name| source(&name)) {
+                    continue;
+                }
+                let mut bytes = Vec::new();
+                entry.take(left + 1).read_to_end(&mut bytes).ok()?;
+                left = left.checked_sub(bytes.len() as u64)?;
+                files.push(bytes);
+            }
+        }
+        let files: Vec<_> = files
+            .iter()
+            .map(|bytes| std::str::from_utf8(bytes).ok())
+            .collect::<Option<_>>()?;
+        (!files.is_empty()).then(|| UsedCalls::named_in(files))
+    }
+
+    fn listed_calls(path: &Path) -> Option<UsedCalls> {
         let mut bytes = Vec::new();
         if path.is_dir() {
             std::fs::File::open(path.join(USES_FILE))

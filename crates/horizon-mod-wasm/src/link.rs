@@ -15,8 +15,8 @@ use std::collections::BTreeMap;
 use std::fmt;
 use wasmparser::{KnownCustom, Parser, Payload};
 use wasmtime::{
-    Engine, Extern, ExternType, Global, GlobalType, Instance, Memory, MemoryType, Module,
-    Mutability, RefType, Store, Table, TableType, Val, ValType,
+    Engine, Extern, ExternType, Func, FuncType, Global, GlobalType, Instance, Memory, MemoryType,
+    Module, Mutability, RefType, Store, Table, TableType, Val, ValType,
 };
 
 const PAGE: u64 = 65536;
@@ -25,6 +25,39 @@ const STACK: u64 = 256 * 1024;
 /// Memory a group may start with, however large its members say their data is.
 const MAX_STATIC: u64 = 1 << 30;
 const MAX_TABLE: u64 = 1 << 20;
+
+/// Whether `symbol` is one of core's functions that only panics (`Option::unwrap`'s and
+/// `Result::expect`'s failure, `core::panicking`). Which of them the std member exports depends on
+/// the std build it was linked from, so a mod built against another may import one it lacks.
+fn panics(symbol: &str) -> bool {
+    let Some(path) = symbol
+        .strip_prefix("_RN")
+        .and_then(|rest| rest.split_once("_4core"))
+        .map(|(_, path)| path)
+    else {
+        return false;
+    };
+    ["9panicking", "6option", "6result"]
+        .iter()
+        .filter_map(|module| path.strip_prefix(module))
+        .any(|name| {
+            let name = name.trim_start_matches(|c: char| c.is_ascii_digit() || c == '_');
+            ["panic", "unwrap_failed", "expect_failed", "assert_failed"]
+                .iter()
+                .any(|known| name.starts_with(known))
+        })
+}
+
+/// Stands in for a panicking function the group has not: calling it stops the mod, as the panic
+/// would, without the panic's message.
+fn panic_stub<T: 'static>(store: &mut Store<T>, ty: FuncType, symbol: &str) -> Func {
+    let symbol: std::sync::Arc<str> = symbol.into();
+    Func::new(store, ty, move |_, _, _| {
+        Err(wasmtime::Error::msg(format!(
+            "it panicked (`{symbol}`; its message is lost, as this game's std lacks that function)"
+        )))
+    })
+}
 
 /// One member of a group, in dependency order: what it depends on comes first.
 pub struct Member<'a> {
@@ -386,8 +419,11 @@ impl<T: 'static> Group<T> {
                                 .map_err(|e| load(e, member.name))?,
                             )
                         }
-                        ("env", symbol, ExternType::Func(_)) => match symbols.get(symbol) {
+                        ("env", symbol, ExternType::Func(ty)) => match symbols.get(symbol) {
                             Some((_, found @ Extern::Func(_))) => found.clone(),
+                            None if panics(symbol) && ty.results().len() == 0 => {
+                                Extern::Func(panic_stub(&mut store, ty, symbol))
+                            }
                             _ => return Err(unresolved()),
                         },
                         _ => return Err(unresolved()),

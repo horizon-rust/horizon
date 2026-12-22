@@ -2802,6 +2802,21 @@ impl UsedCalls {
             })
     }
 
+    /// Every name in `source`, a mod's Rust files, as one that may be a call of any owner: what a
+    /// package without a uses table is judged by. It is wider than the table, never narrower.
+    pub fn named_in<'a>(source: impl IntoIterator<Item = &'a str>) -> Self {
+        Self(
+            source
+                .into_iter()
+                .flat_map(crate::scan::tokens)
+                .filter_map(|(token, _)| match token {
+                    crate::scan::Token::Ident(name) => Some((name.to_owned(), String::new())),
+                    _ => None,
+                })
+                .collect(),
+        )
+    }
+
     /// Adds the calls another mod uses.
     pub fn add(&mut self, other: &Self) {
         self.0.extend(other.0.iter().cloned());
