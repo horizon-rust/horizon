@@ -14,9 +14,9 @@ pub trait Hooks {
     /// keeps its asynchronous load untouched. A listener cannot cancel or
     /// change anything.
     ///
-    /// Runs in Reloading: published asset/data queries can rebind caches,
-    /// including on first open; world handles and transactions remain
-    /// unavailable.
+    /// Runs in the normal World phase, so `host.advancement(id)` reads the
+    /// tree inside the callback. On a first open it fires after the world
+    /// has finished loading.
     #[hook(side = "server", contract = "listen", fabric = "AdvancementEvents.ALL_LOADED")]
     fn advancements_all_loaded();
 }

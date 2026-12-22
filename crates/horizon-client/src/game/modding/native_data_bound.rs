@@ -314,17 +314,22 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn advancements_all_loaded_joins_the_prefetch_then_names_the_reloaded_tree() {
-        struct Probe(Arc<Mutex<Vec<(bool, Vec<String>)>>>);
+        struct Probe(Arc<Mutex<Vec<(bool, Vec<String>, bool)>>>);
         #[mod_api::__subscriptions]
         impl Hooks for Probe {
             fn advancements_all_loaded(
                 &self,
-                _: &mut dyn mod_api::ServerHost,
+                host: &mut dyn mod_api::ServerHost,
                 event: &mut AdvancementsAllLoadedEvent,
             ) {
+                let found = event
+                    .ids
+                    .first()
+                    .is_some_and(|id| host.advancement(id).is_some());
                 self.0.lock().unwrap().push((
                     event.reload,
                     event.ids.iter().map(ToString::to_string).collect(),
+                    found,
                 ));
             }
         }
@@ -360,8 +365,8 @@ mod tests {
         assert_eq!(
             *heard.lock().unwrap(),
             [
-                (false, vec!["pack:first".to_string()]),
-                (true, vec!["pack:reloaded".to_string()]),
+                (false, vec!["pack:first".to_string()], true),
+                (true, vec!["pack:reloaded".to_string()], true),
             ]
         );
     }

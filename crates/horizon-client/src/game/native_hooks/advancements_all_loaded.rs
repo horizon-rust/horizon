@@ -9,10 +9,6 @@ impl Game<'_> {
         reload: bool,
         ids: Vec<Identifier>,
     ) {
-        let phase = self.mod_phase.clone();
-        let _reload = phase
-            .reloading()
-            .expect("advancements notice on its owning thread");
         self.fire_advancements_all_loaded(reload, ids);
     }
 

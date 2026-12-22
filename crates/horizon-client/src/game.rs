@@ -6592,7 +6592,6 @@ impl Game<'_> {
         self.sync_recipe_content();
         reset_world_progress(&mut self.adv, &mut self.stats);
         self.prefetch_advancement_tree(&stack);
-        self.announce_advancements_all_loaded(false);
         self.restore_player_state = true;
         self.rand_sequences = rand_sequences;
         // ServerLevel.getWorldBorder: the level in place reads its own saved
@@ -6737,6 +6736,7 @@ impl Game<'_> {
             facts.cardinal_light == horizon_world::dimension_type::CardinalLight::Nether;
         self.load_world_state()?;
         self.native_world_opened(dim);
+        self.announce_advancements_all_loaded(false);
         self.open_saved_portal_levels()
     }
     /// The world's memory went back to the allocator with it, but mimalloc hands a heap's free
