@@ -82,6 +82,59 @@ mod tests {
         }
     }
 
+    /// Declares a container and an energy buffer for one block, turned with the named property.
+    struct Storage(&'static str, i32);
+    #[mod_api::__subscriptions]
+    impl Hooks for Storage {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let shared = r.block_key("shared:machine");
+            let container = crate::ModContainer {
+                slots: self.1 as usize,
+                ..Default::default()
+            };
+            r.block_container(&shared, container);
+            let energy = crate::ModEnergyBuffer {
+                capacity: self.1,
+                ..Default::default()
+            };
+            r.block_energy(&shared, energy);
+            if !self.0.is_empty() {
+                r.block_container_facing(&shared, self.0);
+                r.block_energy_facing(&shared, self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn faces_turn_with_the_property_of_the_mod_whose_storage_the_block_has() {
+        let mods: crate::Mods = vec![
+            ModEntry::new("fixed", Box::new(Storage("", 1))),
+            ModEntry::new("turned", Box::new(Storage("facing", 2))),
+            ModEntry::new("other", Box::new(Storage("axis", 3))),
+        ]
+        .into();
+        crate::__private::install(mods.clone());
+        crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        use mod_vocab::__private::parts_installation as installed;
+        let now = || {
+            let block = "shared:machine";
+            (
+                installed::block_container(block).unwrap().slots,
+                installed::block_container_facing(block),
+                installed::block_energy(block).unwrap().capacity,
+                installed::block_energy_facing(block),
+            )
+        };
+        // The first mod's storage has fixed faces: the second mod's property isn't for them.
+        assert_eq!(now(), (1, None, 1, None));
+        assert!(crate::__private::set_mod_enabled("fixed", false));
+        let facing = Some("facing".to_owned());
+        assert_eq!(now(), (2, facing.clone(), 2, facing));
+        assert!(crate::__private::set_mod_enabled("turned", false));
+        let axis = Some("axis".to_owned());
+        assert_eq!(now(), (3, axis.clone(), 3, axis));
+    }
+
     #[test]
     fn a_kept_container_is_answered_for_its_block_while_its_mod_is_on() {
         // Installed for dispatch as well, so the mod can be switched off.

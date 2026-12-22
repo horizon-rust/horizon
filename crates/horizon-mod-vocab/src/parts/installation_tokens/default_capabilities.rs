@@ -27,14 +27,14 @@ pub fn block_container_keeps_contents(block: &str) -> bool {
         block,
     )
 }
-/// The block-state property this block's item slot faces turn with, if a mod named one.
+/// The block-state property this block's item slot faces turn with, if its mod named one.
 pub fn block_container_facing(block: &str) -> Option<String> {
     crate::parts::DefaultCapabilitiesCapabilityProviders::block_container_facing(
         &crate::InstalledProviders,
         block,
     )
 }
-/// The block-state property this block's energy faces turn with, if a mod named one.
+/// The block-state property this block's energy faces turn with, if its mod named one.
 pub fn block_energy_facing(block: &str) -> Option<String> {
     crate::parts::DefaultCapabilitiesCapabilityProviders::block_energy_facing(
         &crate::InstalledProviders,

@@ -30,8 +30,17 @@ impl Hooks for OlderMod {
                 extract_faces: [false; 6],
                 facing,
             };
-            assert!(send(r, "block_container", key, container).is_empty());
-            assert!(send(r, "block_energy", key, energy).is_empty());
+            assert!(send(r, "block_container", key, container.clone()).is_empty());
+            assert!(send(r, "block_energy", key, energy.clone()).is_empty());
+            // Its first declaration of a block counts, with the facing or the lack of one in it.
+            let facing = Some("axis".to_owned());
+            let later = published::ModContainer {
+                facing: facing.clone(),
+                ..container
+            };
+            assert!(send(r, "block_container", key, later).is_empty());
+            let later = published::ModEnergyBuffer { facing, ..energy };
+            assert!(send(r, "block_energy", key, later).is_empty());
         }
         let book = r.recipe_book_type("older:book").unwrap();
         let mut bytes = Writer::for_revision(3);
@@ -241,4 +250,42 @@ fn what_an_older_mod_declares_in_its_types_reaches_the_calls_of_today() {
             Reader::for_revision(&answer, 3).take().unwrap();
         assert_eq!(answer.unwrap().facing.as_deref(), facing);
     }
+}
+
+/// A mod built with today's SDK, whose storage crosses in the same form.
+pub(super) struct TurnedStorageHooks;
+impl TurnedStorageHooks {
+    pub(super) fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        for block in ["wire_test:turned", "wire_test:fixed"] {
+            let key = r.block_key(block);
+            r.block_container(&key, Default::default());
+            r.block_energy(&key, Default::default());
+            if block == "wire_test:turned" {
+                r.block_container_facing(&key, "facing");
+                r.block_energy_facing(&key, "axis");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_a_mod_of_today_names_after_its_storage_turns_it() {
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    install_counter();
+    use mod_api::__private::parts_installation as installed;
+    let facings = |block| {
+        assert!(installed::block_container(block).is_some());
+        assert!(installed::block_energy(block).is_some());
+        (
+            installed::block_container_facing(block),
+            installed::block_energy_facing(block),
+        )
+    };
+    let named = |property: &str| Some(property.to_owned());
+    assert_eq!(
+        facings("wire_test:turned"),
+        (named("facing"), named("axis"))
+    );
+    assert_eq!(facings("wire_test:fixed"), (None, None));
 }
