@@ -490,3 +490,45 @@ fn a_std_with_another_group_state_is_refused() {
         assert!(refused(&std("unreachable", "")).contains("doesn't say how much group state"));
     })
 }
+
+/// The hashes of these calls in the SDK published from c666da0ce8, read from its `wire_layouts`:
+/// the wasm mods built with it still find them, though the Rust names of the two hooks went back
+/// to their older forms and `PlacementContext` got its older fields again.
+#[test]
+fn the_published_sdks_hooks_and_placement_keep_their_wire_identity() {
+    for (key, layout, export) in [
+        ("BlockPart::neighbor_changed", 0xdb48_5b3c_1168_e93d, true),
+        ("ItemPart::use_animation", 0x285b_ad01_98ca_4668, true),
+        (
+            "BlockPart::state_for_placement",
+            0x1551_b7c1_0039_9a4d,
+            true,
+        ),
+        ("ItemPart::placement_context", 0x0eed_42b1_e89c_a2c2, true),
+        (
+            "BackendMut::level_state_for_placement",
+            0x5747_6964_ea68_50fe,
+            false,
+        ),
+    ] {
+        assert_eq!(entry(key), (key.to_owned(), layout, export));
+    }
+    // The wider hook answers under the published name, the older form under one of its own.
+    let id = crate::boundary::export_id;
+    assert_ne!(
+        id("BlockPart", "neighbor_changed_v2"),
+        id("BlockPart", "neighbor_changed")
+    );
+    use mod_api::HookId;
+    for (sent, hook) in [
+        ("neighbor_changed", HookId::NeighborChangedV2),
+        ("neighbor_changed_v1", HookId::NeighborChanged),
+        ("use_animation", HookId::UseAnimationV2),
+        ("use_animation_v1", HookId::UseAnimation),
+    ] {
+        assert_eq!(
+            crate::boundary::hook_id(sent).map(|id| id as usize),
+            Some(hook as usize)
+        );
+    }
+}

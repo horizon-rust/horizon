@@ -12,9 +12,7 @@ ids = [
     "type:world::snapshots::PlacementContext.pitch",
     "type:world::snapshots::PlacementContext.sneaking",
     "handle:world::snapshots::PlacementContext::set_source",
-    "call:BackendMut::level_state_for_placement",
-    "method:BlockPart::state_for_placement",
-    "method:ItemPart::placement_context",
+    "handle:world::snapshots::PlacementContext::placer",
 ]
-why = "neighbor_changed takes a LevelTicksHost and use_animation a ClientHost again, as in 26.3: their wider hosts had replaced these under the same names and stopped published mods from compiling. The wider hosts are neighbor_changed_v2 (LevelWriteHost, asked after neighbor_changed) and use_animation_v2 (Host on both sides, asked after use_animation). PlacementContext has yaw, pitch and sneaking again beside source, with what source says."
-migrate = "Code written for 26.3 needs no change. Rename a neighbor_changed that takes a LevelWriteHost to neighbor_changed_v2 (NeighborChangedV2Event), and a use_animation that takes a Host to use_animation_v2 (UseAnimationV2Event). Change a PlacementContext's source with set_source so its yaw, pitch and sneaking follow."
+why = "neighbor_changed takes a LevelTicksHost and use_animation a ClientHost again, as in 26.3: their wider hosts had replaced these under the same names and stopped published mods from compiling. The wider hosts are neighbor_changed_v2 (LevelWriteHost, asked after neighbor_changed) and use_animation_v2 (Host on both sides, asked after use_animation). PlacementContext has yaw, pitch and sneaking again beside source, with what source says; changing one of them makes the placer a player with these three. Wasm mods built with the last SDK keep their calls: on the wire the wider hooks are still neighbor_changed and use_animation, and a PlacementContext crosses as before."
+migrate = "Code written for 26.3 needs no change. Rename a neighbor_changed that takes a LevelWriteHost to neighbor_changed_v2 (NeighborChangedV2Event), and a use_animation that takes a Host to use_animation_v2 (UseAnimationV2Event). Change a PlacementContext's source with set_source so its yaw, pitch and sneaking follow, and read who places with placer()."
