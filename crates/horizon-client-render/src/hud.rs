@@ -2709,7 +2709,14 @@ impl HudBatch {
         let start = self.vertices.len();
         // `uv` is the offset from the centre and `glint_uv` the half size, so a pose that
         // moves or scales the quad, or a clip that cuts it, keeps its corners.
-        for [sx, sy] in [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]] {
+        for [sx, sy] in [
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+        ] {
             let offset = [sx * half[0], sy * half[1]];
             self.vertices.push(HudVertex {
                 pos: [x + half[0] + offset[0], y + half[1] + offset[1]],
@@ -5002,7 +5009,10 @@ mod tests {
         assert_eq!(hud.vertices[0].depth, 10.0, "the radius fits the height");
         // The cut quad's left edge is at the rectangle's centre.
         let cut = &hud.vertices[6..];
-        assert!(cut.iter().all(|v| v.pos[0] >= 20.0 && v.glint_uv == [20.0, 10.0]));
+        assert!(
+            cut.iter()
+                .all(|v| v.pos[0] >= 20.0 && v.glint_uv == [20.0, 10.0])
+        );
         assert!(cut.iter().all(|v| v.uv[0] == v.pos[0] - 20.0));
     }
 

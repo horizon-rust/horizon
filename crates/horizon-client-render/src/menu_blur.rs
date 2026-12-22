@@ -417,14 +417,22 @@ impl MenuBlur {
         let radius = if self.half { radius / 2.0 } else { radius };
         // Three rounds reach three radii; the work outside that is never read.
         let reach = (3.0 * radius).ceil() as u32 + 2;
-        let Some(scissor) = inflate(region.bounds, if self.half { 2 * reach } else { reach }, size)
-        else {
+        let Some(scissor) = inflate(
+            region.bounds,
+            if self.half { 2 * reach } else { reach },
+            size,
+        ) else {
             return;
         };
         let scissor = if self.half {
             let [x, y, w, h] = scissor;
             let (x1, y1) = ((x + w).div_ceil(2), (y + h).div_ceil(2));
-            [x / 2, y / 2, x1.min(work[0]) - x / 2, y1.min(work[1]) - y / 2]
+            [
+                x / 2,
+                y / 2,
+                x1.min(work[0]) - x / 2,
+                y1.min(work[1]) - y / 2,
+            ]
         } else {
             scissor
         };
@@ -435,7 +443,15 @@ impl MenuBlur {
             };
             let uniform = uniform_buffer(device, data);
             let (source, output) = (&self.targets[2].1, &self.targets[0].1);
-            self.pass(device, encoder, &uniform, source, output, Some(scissor), None);
+            self.pass(
+                device,
+                encoder,
+                &uniform,
+                source,
+                output,
+                Some(scissor),
+                None,
+            );
         }
         // Buffers of their own: a frame may hold several regions, and a queue write to a
         // shared one would reach the passes of every region.
@@ -448,7 +464,15 @@ impl MenuBlur {
             let source = &self.targets[i % 2].1;
             let output = &self.targets[(i + 1) % 2].1;
             let timing = timing.as_deref_mut();
-            self.pass(device, encoder, &uniform, source, output, Some(scissor), timing);
+            self.pass(
+                device,
+                encoder,
+                &uniform,
+                source,
+                output,
+                Some(scissor),
+                timing,
+            );
         }
         let data = Uniform {
             size_dir: [size[0] as f32, size[1] as f32, region.pixels_per_gui, 0.0],
@@ -770,13 +794,7 @@ mod tests {
         };
         // Stripes two pixels wide.
         let stripes: Vec<u8> = (0..size[0] * size[1])
-            .flat_map(|i| {
-                if i % 4 < 2 {
-                    [255; 4]
-                } else {
-                    [0, 0, 0, 255]
-                }
-            })
+            .flat_map(|i| if i % 4 < 2 { [255; 4] } else { [0, 0, 0, 255] })
             .collect();
         for half in [false, true] {
             let frame = wgpu::util::DeviceExt::create_texture_with_data(
@@ -847,7 +865,15 @@ mod tests {
             let pixels = out.slice(..).get_mapped_range().unwrap().to_vec();
             let at = |x: u32, y: u32| ((y * size[0] + x) * 4) as usize;
             // Outside, and in the rounded-off corner, the stripes as they were.
-            for [x, y] in [[0, 0], [31, 32], [96, 32], [64, 15], [64, 48], [32, 16], [95, 47]] {
+            for [x, y] in [
+                [0, 0],
+                [31, 32],
+                [96, 32],
+                [64, 15],
+                [64, 48],
+                [32, 16],
+                [95, 47],
+            ] {
                 let at = at(x, y);
                 assert_eq!(pixels[at], stripes[at], "half {half}: ({x}, {y})");
             }
