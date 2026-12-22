@@ -754,11 +754,12 @@ class CompareTests(unittest.TestCase):
                 (hooks / f"{name}.rs").write_text(
                     f'pub trait Hooks {{\n    #[hook(\n        side = "both",\n        wire = "{wire}",\n    )]\n'
                     f"    fn {name}();\n}}\n")
-            (hooks / "other.rs").write_text('pub trait Hooks {\n    #[hook(side = "both")]\n    fn other();\n}\n')
+            (hooks / "without.rs").write_text('pub trait Hooks {\n    #[hook(side = "both")]\n    fn other();\n}\n')
             names = gate.hook_wire_names(directory)
 
             def git(*args):
-                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", *args],
                                       cwd=directory, check=True, capture_output=True, text=True).stdout.strip()
             git("init", "-q")
             git("add", "-A")

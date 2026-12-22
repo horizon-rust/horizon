@@ -734,9 +734,11 @@ def hook_wire_names(root, revision=None):
     """The hooks of the tree at `root` that wasm mods know by another name (`wire = "..."` in the declaration). With a
     `revision` they are that commit's: a stored snapshot's root may be gone, or hold another commit by now."""
     if revision:
-        files = [path for path in git("ls-tree", "--name-only", revision, "--", f"{HOOK_DECLARATIONS}/").splitlines()
-                 if path.endswith(".rs")]
-        declared = git("show", *(f"{revision}:{path}" for path in files)) if files else ""
+        # One call that names no file: a command line with every declaration's path is too long for Windows.
+        # The trait's line keeps the first wire name's indent, as git() strips what it returns.
+        declared = git("grep", "-h", "--no-color", "--no-line-number", "--no-column", "-E",
+                       "^pub trait |^        wire = |^    fn ", revision, "--", f":(glob){HOOK_DECLARATIONS}/*.rs"
+                       ) if git("ls-tree", revision, "--", HOOK_DECLARATIONS) else ""
     else:
         declared = "".join(path.read_text(encoding="utf-8")
                            for path in sorted((Path(root) / HOOK_DECLARATIONS).glob("*.rs"))) if root else ""
