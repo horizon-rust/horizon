@@ -48,15 +48,12 @@ impl ModEntry {
     }
 }
 
-/// The first client-side hook among `subscribed`, by name, in catalog order.
+/// The first client-side hook among `subscribed` that the game asks, by name, in catalog order.
 pub(crate) fn client_hook_name(subscribed: &[Option<HookId>]) -> Option<&'static str> {
     generated::CLIENT_HOOKS
         .iter()
         .find(|(id, _)| {
-            subscribed
-                .iter()
-                .flatten()
-                .any(|s| *s as usize == *id as usize)
+            crate::parts::heard(subscribed).any(|s| s as usize == *id as usize)
         })
         .map(|(_, name)| *name)
 }

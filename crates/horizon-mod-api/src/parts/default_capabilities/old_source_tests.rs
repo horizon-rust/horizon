@@ -193,21 +193,38 @@ struct BothForms;
 #[mod_api::__subscriptions]
 impl Hooks for BothForms {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-        let (cup, mug) = (r.item_key("old:cup"), r.item_key("old:mug"));
+        let cup = r.item_key("old:cup");
         r.item_part(cup, Both);
-        r.item_part(mug, Parts26);
         let press = r.block_key("old:press");
         r.block_part(press, Both);
     }
 }
 
+struct OldForm;
+#[mod_api::__subscriptions]
+impl Hooks for OldForm {
+    fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+        let mug = r.item_key("old:mug");
+        r.item_part(mug, Parts26);
+    }
+}
+
 /// The game asks a part that has both forms of a hook at the newer one only: at both, what it
 /// does would happen twice. A part with the older form alone still hears it.
+/// So the client-side `use_animation` keeps a server mod out only where the game asks it.
 #[test]
 fn a_part_with_both_forms_of_a_hook_is_asked_once() {
     use crate::{HookId, UseAnimation};
-    let mods: crate::Mods = vec![ModEntry::new("old", Box::new(BothForms))].into();
+    let mods: crate::Mods = vec![
+        ModEntry::new("both", Box::new(BothForms)),
+        ModEntry::new("old", Box::new(OldForm)),
+    ]
+    .into();
+    crate::__private::install(mods.clone());
     crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+    let requires = mod_vocab::__private::client_requirement;
+    assert_eq!(requires("both"), None);
+    assert!(requires("old").unwrap().ends_with("the client hook use_animation"));
     mod_vocab::__private::resolve_items(["old:cup", "old:mug"]).unwrap();
     mark_game_thread();
     let ask = |item: &str| {
