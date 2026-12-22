@@ -220,9 +220,25 @@ fn an_older_mods_answer_never_drops_what_it_did_not_know() {
         ..record()
     };
     assert_eq!(back(&plain, &changed), Record { first: 8, ..plain.clone() });
+    let optional = |held: Option<&Record>, answer: Option<v0::Record>| {
+        let bytes = bytes(&answer, REVISION).unwrap();
+        Reader::for_revision(&bytes, 0).take_back_opt::<Record>(held)
+    };
+    assert_eq!(optional(Some(&record()), Some(changed.clone())), Ok(Some(record())));
     assert_eq!(
-        Reader::for_revision(&[0; 8], 0).take_whole::<Record>(),
-        Err(WireError::Newer(std::any::type_name::<Record>()))
+        optional(Some(&plain), Some(changed.clone())),
+        Ok(Some(Record { first: 8, ..plain.clone() }))
     );
-    assert_eq!(Reader::for_revision(&[1], 0).take_whole::<bool>(), Ok(true));
+    assert_eq!(optional(None, None), Ok(None));
+    assert!(optional(None, Some(changed)).is_err() && optional(Some(&plain), None).is_err());
+}
+
+/// What a mod was sent of a list: without the cases it lacks, and with the others as it knew them.
+#[test]
+fn an_older_mod_knows_part_of_a_list() {
+    let list = [Draw::Pop, Draw::Face(3), Draw::TooMany { count: 5, limit: 4 }];
+    let known = |revision| Reader::for_revision(&[], revision).known_of(&list).unwrap();
+    assert_eq!(known(0), Some(vec![Draw::Pop, Draw::Refused("5 of 4".into())]));
+    assert_eq!(known(REVISION), None);
+    assert_eq!(Reader::for_revision(&[], 0).known_of(&[1u32]), Ok(None));
 }

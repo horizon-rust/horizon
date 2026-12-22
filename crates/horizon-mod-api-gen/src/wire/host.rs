@@ -942,12 +942,19 @@ impl Cx {
                                 if leaf.view
                                     && let Some(reply) = &tick_reply
                                 {
-                                    write!(take, "let {local}: Option<{}> = if b_{reply} == mod_api::BlockEntityTickReply::Changed {{ Some(r.take_whole()?) }} else {{ None }};", leaf.owned).unwrap();
+                                    write!(take, "let {local}: Option<{}> = if b_{reply} == mod_api::BlockEntityTickReply::Changed {{ Some(r.take_back_as(&{})?) }} else {{ None }};", leaf.owned, leaf.path).unwrap();
                                 } else {
                                     let answer = if !leaf.owned.contains("mod_api") {
                                         "take()".to_owned()
-                                    } else if leaf.append || leaf.view || leaf.optional {
-                                        "take_whole()".to_owned()
+                                    } else if leaf.append {
+                                        // The entries it was sent come back first; the check below
+                                        // compares them as it was sent them.
+                                        "take()".to_owned()
+                                    } else if leaf.optional {
+                                        let held = if leaf.view { "as_ref" } else { "as_deref" };
+                                        format!("take_back_opt({}.{held}())", leaf.path)
+                                    } else if leaf.view {
+                                        format!("take_back_as(&{})", leaf.path)
                                     } else {
                                         let place = if leaf.reference { "*" } else { "" };
                                         format!("take_back(&{place}{})", leaf.path)
@@ -958,8 +965,11 @@ impl Cx {
                                 let path = leaf.path;
                                 if leaf.append {
                                     let owner = path.rsplit_once('.').unwrap().0;
-                                    write!(take, "let {local} = {owner}.__wire_checked({local})?;")
-                                        .unwrap();
+                                    write!(
+                                        take,
+                                        "let {local} = {owner}.__wire_checked(r, {local})?;"
+                                    )
+                                    .unwrap();
                                     write!(apply, "{owner}.__wire_apply({local});").unwrap();
                                 } else if leaf.view {
                                     if leaf.optional {

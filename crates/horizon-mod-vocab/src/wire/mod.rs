@@ -674,8 +674,49 @@ impl<'a> Reader<'a> {
         }
         self.take_back_older(held)
     }
+    /// [`take_back`](Self::take_back) for a `held` that is written as a `T`.
+    // hidden: transport plumbing used by generated boundary code.
+    #[doc(hidden)]
+    #[inline]
+    pub fn take_back_as<T: Wire>(&mut self, held: &impl Put) -> Result<T, WireError> {
+        if self.knows(REVISION) {
+            return self.take();
+        }
+        self.take_back_older(held)
+    }
+    /// [`take_back`](Self::take_back) for an optional value: the answer has one when `held` does.
+    // hidden: transport plumbing used by generated boundary code.
+    #[doc(hidden)]
+    pub fn take_back_opt<T: Wire>(
+        &mut self,
+        held: Option<&impl Put>,
+    ) -> Result<Option<T>, WireError> {
+        match (self.take::<bool>()?, held) {
+            (true, Some(held)) => self.take_back_as(held).map(Some),
+            (false, None) => Ok(None),
+            _ => Err(WireError::Tag(u32::MAX)),
+        }
+    }
+    /// What a mod built before `T` grew was sent of the list `held`; `None` when that was all of
+    /// it. A mod that adds to a list hands these back before its own entries.
+    // hidden: transport plumbing used by generated boundary code.
+    #[doc(hidden)]
+    #[inline]
+    pub fn known_of<T: Wire>(&self, held: &[T]) -> Result<Option<Vec<T>>, WireError> {
+        if self.knows(REVISION) || held.is_empty() || !grown::<T>(self.revision)? {
+            return Ok(None);
+        }
+        let mut sent = Writer::for_revision(self.revision);
+        sent.put(held);
+        if let Some(error) = sent.error {
+            return Err(error);
+        }
+        Reader::for_revision(sent.bytes(), self.revision)
+            .take()
+            .map(Some)
+    }
     #[cold]
-    fn take_back_older<T: Wire>(&mut self, held: &T) -> Result<T, WireError> {
+    fn take_back_older<T: Wire>(&mut self, held: &(impl Put + ?Sized)) -> Result<T, WireError> {
         let answer = self.take()?;
         if !grown::<T>(self.revision)? {
             return Ok(answer);
@@ -693,17 +734,6 @@ impl<'a> Reader<'a> {
             return Ok(answer);
         }
         Reader::decode(&whole.bytes)
-    }
-    /// A value a call gives back where [`take_back`](Self::take_back) can't compare it with what
-    /// was sent: refused when the mod's SDK knows only part of `T`.
-    // hidden: transport plumbing used by generated boundary code.
-    #[doc(hidden)]
-    #[inline]
-    pub fn take_whole<T: Wire>(&mut self) -> Result<T, WireError> {
-        if !self.knows(REVISION) && grown::<T>(self.revision)? {
-            return Err(WireError::Newer(std::any::type_name::<T>()));
-        }
-        self.take()
     }
     /// The bytes not yet read.
     pub fn rest(&self) -> &'a [u8] {
