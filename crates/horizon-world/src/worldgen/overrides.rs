@@ -6,6 +6,7 @@
 //! file for a tag adds its entries, and `replace` drops what came before.
 //! The prepared bundles are the built-in pack, so the packs above it are
 //! entries that replace or join a bundle's (`GeneratorData::load_with`).
+use horizon_core::identifier::parse_or_keep;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -96,7 +97,7 @@ pub const PACK_KINDS: [&str; 5] = [
 ];
 
 #[cfg(test)]
-use horizon_core::{identifier::parse_or_keep, level_id::valid_level_id};
+use horizon_core::level_id::valid_level_id;
 
 /// A level a mod registered at startup: a level stem and a dimension type
 /// that sit below every data pack, which can replace either.
