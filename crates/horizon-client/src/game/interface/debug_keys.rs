@@ -1739,7 +1739,7 @@ mod tests {
         // Client pass: box, slab, eye slab, view arrow (12+12+12+5).
         // Server pass: the same plus the delta arrow (41+5).
         let g = draw(true, true);
-        assert_eq!(g.lines.len(), 41 + 49);
+        assert_eq!(g.lines.len(), 41 + 46);
         assert_eq!(g.lines[0].color, WHITE);
         assert_eq!(g.lines[41].color, 0xFF00_FF00, "-16711936 server box");
         let delta = g.lines[41 + 41];
