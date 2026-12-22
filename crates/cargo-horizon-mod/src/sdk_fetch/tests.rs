@@ -296,17 +296,21 @@ fn the_pin_is_the_native_tables_or_the_cargo_metadata() {
             .unwrap_err()
             .contains("[package.metadata.horizon] sdk")
     );
+    // Replaced whole, never rewritten in place: another link to the old file keeps its text.
+    let old = project.path().join("old.toml");
+    fs::hard_link(project.path().join("Cargo.toml"), &old).unwrap();
+    let before = fs::read_to_string(&old).unwrap();
+    fs::create_dir_all(project.path().join(DIR)).unwrap();
     repin(project.path(), BUILD).unwrap();
     assert_eq!(pin(project.path()).unwrap(), BUILD);
+    assert_eq!(fs::read_to_string(&old).unwrap(), before);
+    assert!(!project.path().join(DIR).exists());
     let other = "89abcdef0123456789abcdef0123456789abcdef";
     write(
         MANIFEST,
-        &format!("{header}[native]\ngame='26.3'\nhorizon='{BUILD}'\nmixins='{BUILD}'\n"),
+        &format!("{header}[native]\ngame='26.3'\nhorizon='{other}'\nmixins='{BUILD}'\n"),
     );
-    fs::create_dir_all(project.path().join(DIR)).unwrap();
-    repin(project.path(), other).unwrap();
     assert_eq!(pin(project.path()).unwrap(), other);
-    assert!(!project.path().join(DIR).exists());
 }
 
 #[test]

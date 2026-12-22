@@ -614,8 +614,7 @@ fn move_pins(dir: &Path, index: &Index) -> Result<(), String> {
     // Before anything is written, so a refusal leaves the working manifest as it was.
     Manifest::parse(&candidate)?;
     internals::atomic_write_manifest(&path, candidate)?;
-    // The old pin's SDK goes; the next command fetches this one.
-    sdk_fetch::repin(dir, horizon)?;
+    sdk_fetch::drop_sdk(dir)?;
     println!("Pinned to Horizon {horizon}");
     Ok(())
 }

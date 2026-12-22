@@ -36,8 +36,10 @@ fn a_code_mods_pins_come_from_its_sdk_not_from_the_tool() {
     let newer = "89abcdef0123456789abcdef0123456789abcdef";
     let mixins = "76543210fedcba9876543210fedcba9876543210";
     let index = sdk_fetch::tests::index_of_another_game(newer, "1.21.6", mixins);
+    std::fs::create_dir_all(path.join(".horizon/sdk")).unwrap();
     move_pins(&path, &index).unwrap();
     assert_eq!(native(), pins("1.21.6", newer, mixins));
+    assert!(!path.join(".horizon/sdk").exists(), "the old pin's SDK");
 }
 
 #[test]
