@@ -713,6 +713,26 @@ pub mod startup {
         f()
     }
 
+    /// [`step`] without the platform's [`tick`], for play and the stop: there a step only
+    /// records, and with tracing off does nothing.
+    #[inline]
+    pub fn quiet_step(name: &'static str) -> Option<Step> {
+        let traced = on();
+        (traced || horizon_threads::HEAP_CENSUS).then(|| Step {
+            name,
+            started: Instant::now(),
+            traced,
+            _heap: horizon_threads::heap_tag(name),
+        })
+    }
+
+    /// Runs `f` as a [`quiet_step`] named `name`.
+    #[inline]
+    pub fn quiet_time<T>(name: &'static str, f: impl FnOnce() -> T) -> T {
+        let _step = quiet_step(name);
+        f()
+    }
+
     /// A moment of the start: the title drawn, the world in view.
     #[inline]
     pub fn mark(name: &'static str) {

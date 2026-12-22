@@ -2921,7 +2921,7 @@ impl Game<'_> {
         let home = self.dim;
         let until = std::time::Instant::now() + super::region_cell::hang_limit();
         let dims: Vec<Dim> = self.regions.resident.keys().copied().collect();
-        let park = horizon_client::spans::startup::step("stop.regions.park");
+        let park = horizon_client::spans::startup::quiet_step("stop.regions.park");
         // Pass 1: park every worker region across every dimension, repeatedly adopting any child
         // regions born during a worker's final tick (`slot.born`) until no worker is running.
         let mut parked: Vec<(Dim, ResidentSet)> = Vec::with_capacity(dims.len());
@@ -2958,7 +2958,7 @@ impl Game<'_> {
             parked.push((dim, set));
         }
         drop(park);
-        let transfers_step = horizon_client::spans::startup::step("stop.regions.transfers");
+        let transfers_step = horizon_client::spans::startup::quiet_step("stop.regions.transfers");
         // Now that every worker thread is parked, drain any in-flight player transfers and
         // handoffs back into the server game so their sole live `PlayerKit` (inventory, stats,
         // advancements) is saved and disconnected by `remove_all_players` instead of stranded.
@@ -2992,7 +2992,7 @@ impl Game<'_> {
             self.bind_lan_residents();
         }
         drop(transfers_step);
-        let _save = horizon_client::spans::startup::step("stop.regions.save");
+        let _save = horizon_client::spans::startup::quiet_step("stop.regions.save");
         // Pass 2: stop and save every parked region, merge its shutdown player-save ledger back
         // into the server's `stop_players`, and pull back any raids/fight returned on the final tick.
         for (dim, mut set) in parked {
@@ -3006,7 +3006,7 @@ impl Game<'_> {
                         self.give_arrivals(parcel);
                     }
                     let stop_res =
-                        horizon_client::spans::startup::time("stop.regions.region", || {
+                        horizon_client::spans::startup::quiet_time("stop.regions.region", || {
                             w.stop_region()
                         });
                     if let Some(region_stop_players) = w.stop_players.take() {

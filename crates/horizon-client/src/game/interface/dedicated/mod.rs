@@ -4380,9 +4380,9 @@ impl Game<'_> {
 
     pub(super) fn stop_dedicated(&mut self, crashed: bool) -> Result<()> {
         use horizon_client::spans::startup;
-        let _stop = startup::step("stop.total");
+        let _stop = startup::quiet_step("stop.total");
         // The close request starts before player and world saves.
-        startup::time("stop.native_close", || {
+        startup::quiet_time("stop.native_close", || {
             self.native_lifecycle.begin_close();
             self.native_configs_server_stop();
         });
@@ -4391,9 +4391,9 @@ impl Game<'_> {
         // sent away there, and its part of the level is written (region_saves.rs). The leave, saves and kicks below
         // are for the players the server's own game holds.
         if !crashed {
-            startup::time("stop.regions", || self.stop_regions());
+            startup::quiet_time("stop.regions", || self.stop_regions());
         }
-        let players_step = startup::step("stop.players");
+        let players_step = startup::quiet_step("stop.players");
         self.native_players_leaving();
         log("INFO", "Saving players");
         // PlayerList.removeAll and the shutdown kick, shared with the integrated stop: each
@@ -4403,8 +4403,8 @@ impl Game<'_> {
         // crash interrupted is unplaced and keeps their last file.
         self.remove_all_players(false);
         drop(players_step);
-        startup::time("stop.recorder", || self.lan_recorder_stop());
-        startup::time("stop.pause", || {
+        startup::quiet_time("stop.recorder", || self.lan_recorder_stop());
+        startup::quiet_time("stop.pause", || {
             std::thread::sleep(Duration::from_millis(100))
         });
         log("INFO", "Saving worlds");
@@ -4416,9 +4416,9 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.hub.provenance_sink());
-        let result = startup::time("stop.worlds", || self.finish_server_save(crashed));
+        let result = startup::quiet_time("stop.worlds", || self.finish_server_save(crashed));
         if result.is_ok() && save.storage_failure().is_none() {
-            startup::time("stop.log_levels", || self.log_saved_levels());
+            startup::quiet_time("stop.log_levels", || self.log_saved_levels());
             if !crashed && let Some(sink) = provenance {
                 // A player whose latest file didn't land (in an autosave, at logout or now) has
                 // an older file than the ledger knows: the next start checks the world again.
@@ -4428,7 +4428,7 @@ impl Game<'_> {
                         "Horizon antidupe: a player's file is not saved, so the ledger is not marked clean; the next start checks the world as after a crash",
                     );
                 } else {
-                    startup::time("stop.ledger_mark", || {
+                    startup::quiet_time("stop.ledger_mark", || {
                         sink.flush(horizon_core::provenance::Flush::Shutdown)
                     });
                 }

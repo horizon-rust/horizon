@@ -499,6 +499,8 @@ def run_once(args, binary, folder, out, label):
             result["steps"][name] = [[*k, v] for k, v in phase_steps(window, steps).items()]
         if "stop.exit" in old_marks:
             result["teardown_ms"] = (old["exited"] - old_marks["stop.exit"]) * 1000
+        if "stop.game_dropped" in old_marks:
+            result["game_drop_ms"] = (old_marks["stop.game_dropped"] - old_marks["stop.server_done"]) * 1000
         if "stop.server_done" in old_marks:
             result["drop_ms"] = (old_marks["stop.exit"] - old_marks["stop.server_done"]) * 1000
     return result
@@ -521,6 +523,7 @@ def summarize(results, labels, floor):
         rows += [(f"per bot, status→back: {k}", lambda r, k=k: r.get("rejoin_bots", {}).get(k))
                  for k in ("p50", "p95", "last")]
         rows += [("trigger→Stopping server", lambda r: r.get("trigger_to_stopping_ms")),
+                 ("old: the game's drop", lambda r: r.get("game_drop_ms")),
                  ("old: drop (in process)", lambda r: r.get("drop_ms")),
                  ("old: teardown after main", lambda r: r.get("teardown_ms")),
                  ("peak RSS MB, old", lambda r: r["rss_mb"]["old"]),

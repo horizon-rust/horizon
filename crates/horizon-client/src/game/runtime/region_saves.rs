@@ -437,13 +437,16 @@ impl Game<'_> {
         self.stop_players.get_or_insert_default();
         self.stop_pearls_taken.clear();
         self.native_players_leaving();
-        horizon_client::spans::startup::time("stop.regions.players", || self.save_leaving_guests());
+        horizon_client::spans::startup::quiet_time("stop.regions.players", || {
+            self.save_leaving_guests()
+        });
         // A region has a recorder of its own: its open alert windows are made here, while the
         // server's writer still takes them.
         self.lan_recorder_stop();
-        let autosave_err = horizon_client::spans::startup::time("stop.regions.autosaves", || {
-            self.finish_player_autosaves(true).err()
-        });
+        let autosave_err =
+            horizon_client::spans::startup::quiet_time("stop.regions.autosaves", || {
+                self.finish_player_autosaves(true).err()
+            });
         if let Some(h) = self.lan.as_mut() {
             let conns: Vec<u32> = h.hub.guests.iter().map(|g| g.conn).collect();
             for conn in conns {
@@ -463,7 +466,7 @@ impl Game<'_> {
         // crossed entity is left stranded outside the entity lists.
         self.adopt_parcels_for_terminal_write();
         let mut save_err = None;
-        if let Err(e) = horizon_client::spans::startup::time("stop.regions.level", || {
+        if let Err(e) = horizon_client::spans::startup::quiet_time("stop.regions.level", || {
             self.save_level_pass_inner(true, true, true, true, true)
         }) {
             if is_region_abandoned_err(&*e) || !self.region_write_allowed() {

@@ -12796,6 +12796,10 @@ pub(crate) fn run_with(
         std::mem::take(&mut loaded.client_applies),
         loaded.entity_models,
     )?;
+    if game.is_none() {
+        // A dedicated server ran and stopped in there, and its game is dropped.
+        horizon_client::spans::startup::mark("stop.game_dropped");
+    }
     if let Some(mut game) = game {
         // Minecraft.onGameLoadFinished: a start that made it this far is clean.
         if game.options.execution_role.is_client() {

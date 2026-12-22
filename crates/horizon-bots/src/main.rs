@@ -290,7 +290,7 @@ struct Options {
     far_dump: Option<String>,
 }
 
-fn options() -> Result<Options, String> {
+fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut o = Options {
         host: "127.0.0.1".into(),
         port: 25565,
@@ -338,7 +338,6 @@ fn options() -> Result<Options, String> {
         far_follow: false,
         far_dump: None,
     };
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
             print!("{HELP}");
@@ -2190,7 +2189,7 @@ fn behaviour_of(mode: &str, index: usize) -> Behaviour {
 }
 
 fn main() {
-    let o = match options() {
+    let o = match options(std::env::args().skip(1)) {
         Ok(o) => Arc::new(o),
         Err(e) => {
             eprintln!("horizon-bots: {e}");
@@ -2389,6 +2388,33 @@ fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_reconnecting_bot_dials_again_after_the_server_drops_it() {
+        use std::net::TcpListener;
+
+        for (extra, again) in [(None, false), (Some("--reconnect"), true)] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            server.set_nonblocking(true).unwrap();
+            let address = server.local_addr().unwrap().to_string();
+            let args = ["--server".to_owned(), address];
+            let o = options(args.into_iter().chain(extra.map(str::to_owned))).unwrap();
+            let until = Arc::new(Mutex::new(Some(Instant::now() + Duration::from_secs(2))));
+            let bot = thread::spawn(move || {
+                let bot = Arc::new(Bot::default());
+                run_bot(Arc::new(o), 0, Behaviour::Idle, Arc::default(), bot, until)
+            });
+            let mut dials = 0;
+            while !bot.is_finished() {
+                match server.accept() {
+                    Ok(_) => dials += 1,
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            bot.join().unwrap();
+            assert_eq!(dials > 1, again, "{dials} connections with {extra:?}");
+        }
+    }
 
     #[test]
     fn a_roaming_bot_checks_the_sent_view_even_while_predicting_a_step_across_its_edge() {

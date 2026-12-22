@@ -294,7 +294,7 @@ impl Game<'_> {
         // between cannot make an older player file look authoritative without an alert.
         use horizon_client::spans::startup;
         let mut limbo_error = None;
-        if let Err(error) = startup::time("save.level", || {
+        if let Err(error) = startup::quiet_time("save.level", || {
             self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
         }) {
             if error.is::<super::persist::LimboEntityReadError>() {
@@ -303,7 +303,7 @@ impl Game<'_> {
                 return Err(error);
             }
         }
-        if let Err(error) = startup::time("save.parked_levels", || {
+        if let Err(error) = startup::quiet_time("save.parked_levels", || {
             self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
         }) {
             if error.is::<super::persist::LimboEntityReadError>() {
@@ -324,7 +324,7 @@ impl Game<'_> {
         } else {
             None
         };
-        startup::time("save.metadata", || self.save_game_metadata(wait))?;
+        startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
         // A limbo-read failure fails this save below, after metadata and
         // players, so it must not fire the deferred "saved" notification.
         // Take the flag so `finish_player_autosaves` cannot notify: below, the
@@ -332,11 +332,11 @@ impl Game<'_> {
         // pass. An unfinished batch restores it for the tick poll.
         let notify_when_saved = !wait && limbo_error.is_none();
         self.pending_autosave_notification = false;
-        let players = startup::time("save.players", || self.finish_player_autosaves(wait));
+        let players = startup::quiet_time("save.players", || self.finish_player_autosaves(wait));
         if wait {
             let players_finished = players?;
             if let Some(round) = region_round {
-                startup::time("save.region_wait", || self.wait_for_region_saves(round));
+                startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
             }
             if players_finished {
                 let pending = std::mem::take(&mut self.pending_provenance_saves);
