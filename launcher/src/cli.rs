@@ -1301,8 +1301,10 @@ fn attached_with_recheck(cmd: Command, recheck: Option<String>) -> Result<i32, S
     if let Some(warning) = runtime.warning.take() {
         eprintln!("warning: {warning}");
     }
-    let mut child = backend::spawn_attached(&mut cmd)
-        .map_err(|e| format!("Could not start {:?}: {e}", cmd.get_program()))?;
+    let mut child = backend::spawn_attached(&mut cmd).map_err(|e| {
+        let error = format!("Could not start {:?}: {e}", cmd.get_program());
+        backend::app_control(&cmd, error)
+    })?;
     let recheck_thread = recheck.map(|uuid| {
         std::thread::spawn(move || {
             let _ = account::session::recheck_with_progress(&uuid, &|_| {});

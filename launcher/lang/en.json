@@ -460,6 +460,7 @@
   "Unchecked": "Unchecked",
   "Unchecked: {builds}": "Unchecked: {builds}",
   "Unknown build": "Unknown build",
+  "Windows' Smart App Control is blocking Horizon (os error 4551). It only lets programs run that are signed or that Microsoft knows, and this game build is neither. To play, turn it off in Windows Security > App & browser control > Smart App Control settings, then press Play again. On some Windows versions it can't be turned back on without reinstalling Windows.": "Windows' Smart App Control is blocking Horizon (os error 4551). It only lets programs run that are signed or that Microsoft knows, and this game build is neither. To play, turn it off in Windows Security > App & browser control > Smart App Control settings, then press Play again. On some Windows versions it can't be turned back on without reinstalling Windows.",
   "{build} (selected)": "{build} (selected)",
   "Fixes and improvements to the game and mods: 1 change.": "Fixes and improvements to the game and mods: 1 change.",
   "Fixes and improvements to the game and mods: {count} changes.": "Fixes and improvements to the game and mods: {count} changes.",

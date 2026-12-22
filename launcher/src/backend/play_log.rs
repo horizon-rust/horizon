@@ -97,9 +97,46 @@ pub fn prepare_command(cmd: Command) -> Result<(Command, RuntimeGuard), String> 
 
 pub(super) fn spawn(cmd: &mut Command) -> Result<Child, String> {
     crate::run_leases::spawn(cmd, true).map_err(|error| {
-        crate::i18n::trf(
+        let error = crate::i18n::trf(
             "Could not complete game launch: {error}",
             &[("error", &error.to_string())],
-        )
+        );
+        app_control(cmd, error)
     })
+}
+
+/// `error`, why `cmd`'s process wasn't created, led by what to do when Windows' Smart App Control
+/// refused Horizon's game: Windows' own words name no way on (#10354).
+pub fn app_control(cmd: &Command, error: String) -> String {
+    match crate::run_leases::is_horizon(cmd)
+        && crate::rust_toolchain::blocked_by_app_control(&error)
+    {
+        true => format!(
+            "{}\n\n{error}",
+            crate::rust_toolchain::smart_app_control_game()
+        ),
+        false => error,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// #10354: the way on comes first, and Windows' own error stays for a report. Only Horizon's
+    /// own game is said to be blocked, and only when that is why it didn't start.
+    #[test]
+    fn a_game_smart_app_control_blocked_says_how_to_play() {
+        let blocked = "An Application Control policy has blocked this file. (os error 4551); \
+                       diagnostic log: launch-failure.log";
+        let mut game = Command::new("horizon-client");
+        crate::run_leases::mark(&mut game, std::path::Path::new("versions/nightly"));
+        let said = app_control(&game, blocked.into());
+        assert!(said.starts_with("Windows' Smart App Control"), "{said}");
+        assert!(said.contains("press Play again"), "{said}");
+        assert!(said.ends_with(blocked), "{said}");
+        let missing = "The system cannot find the file specified. (os error 2)";
+        assert_eq!(app_control(&game, missing.into()), missing);
+        assert_eq!(app_control(&Command::new("java"), blocked.into()), blocked);
+    }
 }
