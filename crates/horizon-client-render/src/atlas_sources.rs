@@ -475,7 +475,13 @@ pub type Image = (u32, u32, Vec<u8>);
 pub struct SharedTextures<F> {
     decode: F,
     decoded: std::sync::Mutex<HashMap<String, Arc<OnceLock<Option<Arc<Image>>>>>>,
+    /// The pixel bytes of the images decoded since `decoded` was last emptied.
+    bytes: std::sync::atomic::AtomicUsize,
 }
+
+/// The decoded pixels kept for later sprites. Past it every image is dropped (and decoded
+/// again if a later sprite asks), so a pack of many large sheets doesn't hold them all at once.
+const SHARED_BYTES: usize = 512 << 20;
 
 impl<F: Fn(&str) -> Option<Image>> SharedTextures<F> {
     /// Textures `decode` gives by resource path.
@@ -483,6 +489,7 @@ impl<F: Fn(&str) -> Option<Image>> SharedTextures<F> {
         Self {
             decode,
             decoded: Default::default(),
+            bytes: Default::default(),
         }
     }
 
@@ -496,8 +503,23 @@ impl<F: Fn(&str) -> Option<Image>> SharedTextures<F> {
             .entry(resource.to_owned())
             .or_default()
             .clone();
-        cell.get_or_init(|| (self.decode)(resource).map(Arc::new))
-            .clone()
+        let mut added = 0;
+        let image = cell
+            .get_or_init(|| {
+                let image = (self.decode)(resource);
+                added = image.as_ref().map_or(0, |(_, _, pixels)| pixels.len());
+                image.map(Arc::new)
+            })
+            .clone();
+        if self.bytes.fetch_add(added, std::sync::atomic::Ordering::Relaxed) + added > SHARED_BYTES
+        {
+            self.decoded
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .clear();
+            self.bytes.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        image
     }
 }
 

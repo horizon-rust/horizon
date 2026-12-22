@@ -82,12 +82,7 @@ fn gl_window_space_rewrites_the_packs_frag_coord_and_dfdy_only() {
 #[test]
 fn a_pack_overlay_draws_in_gls_window_space() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = crate::gfx::test_gpu::instance();
-    let Some((device, queue)) = pollster::block_on(instance.request_adapter(&Default::default()))
-        .ok()
-        .and_then(|adapter| pollster::block_on(adapter.request_device(&Default::default())).ok())
-    else {
-        eprintln!("no GPU: skipping");
+    let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
         return;
     };
     const SIZE: u32 = 64;
