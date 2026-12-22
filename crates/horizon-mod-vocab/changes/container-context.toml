@@ -1,0 +1,11 @@
+ids = [
+    "type:ContainerContext",
+    "method:ContainerContext::new",
+    "method:ContainerContext::constant",
+    "method:ContainerContext::insert",
+    "method:ContainerContext::extract",
+    "method:ContainerContext::exchange",
+    "method:ContainerContext::stack",
+]
+why = "Mods porting Fabric storage get a main place with ordered overflow and a constant form as one value instead of hand-rolling the overflow walk and its refusal rule at every call site."
+migrate = "Additive. ItemPlace gains no variant and no wire tag changes; leftover inserts are refused, never dropped; constant extract and exchange answer 0."

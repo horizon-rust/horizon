@@ -3,6 +3,8 @@
 //! an item through an `ItemAccess`; here the place is an [`ItemPlace`], read and written as one
 //! ([`ItemPlace::insert`], [`extract`](ItemPlace::extract) and
 //! [`exchange`](ItemPlace::exchange)), so the inventory holding the stack is the one changed.
+//! A main place with ordered overflow places, and a constant form, compose as
+//! [`ContainerContext`](crate::ContainerContext).
 //! Handlers hold no borrow of the game, as block entity capabilities don't.
 //!
 //! A write runs in a transaction of its own, nested in the caller's, and changes the place where
