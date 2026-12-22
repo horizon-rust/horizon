@@ -2678,6 +2678,7 @@ fn launcher_processes_take_turns_at_an_account() {
     let other = |busy: &str| {
         let out = std::process::Command::new(std::env::current_exe().unwrap())
             .args([
+                "--include-ignored",
                 "--exact",
                 "account::tests::launcher_processes_take_turns_at_an_account",
             ])
