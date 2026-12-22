@@ -492,7 +492,8 @@ fn a_tile_being_sampled_answers_the_players_who_ask_meanwhile() {
     service.shared.push(job(&seats[2].0, 7, -16, &source), now);
     wait_for("the other thread takes both jobs", || {
         let queue = lock(&service.shared.queue);
-        queue.players.is_empty() && queue
+        queue.players.is_empty()
+            && queue
                 .sampling
                 .values()
                 .map(|s| s.waiting.len())
@@ -589,7 +590,9 @@ impl Changed {
             dir,
         };
         world.ask(0, 1, -16);
-        wait_for("the first thread read the tile", || world.gate.arrived() == 1);
+        wait_for("the first thread read the tile", || {
+            world.gate.arrived() == 1
+        });
         height.store(1, Ordering::SeqCst);
         world.save.clear_chunks(&[(-1, 0)]).unwrap();
         world

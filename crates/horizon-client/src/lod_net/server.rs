@@ -912,9 +912,10 @@ impl WorkerShared {
             let start = job.save.as_ref().map(|save| save.far_changes().end());
             let key = match queue.sampling.get_mut(&key) {
                 Some(sampling) => {
-                    let stale = (job.save.as_ref().zip(sampling.start)).is_some_and(
-                        |(save, start)| cache::changed_under(save, start, &job.request),
-                    );
+                    let stale =
+                        (job.save.as_ref().zip(sampling.start)).is_some_and(|(save, start)| {
+                            cache::changed_under(save, start, &job.request)
+                        });
                     if !stale {
                         sampling.waiting.push((job, queued));
                         continue;
