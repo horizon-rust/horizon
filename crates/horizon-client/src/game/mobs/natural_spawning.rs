@@ -2,7 +2,6 @@
 //! it reads, the spawning chunks and caps of `ServerChunkCache.tickChunks`,
 //! and the mobs it adds (finalized with the game's `finalizeSpawn`).
 use super::{Dim, Game, creatures::Finalized, structures::reaches_in};
-use horizon_client::fast_hash::FxHashMap;
 use horizon_client::vanillagen::VanillaTerrain;
 use horizon_client::{
     biome::{BiomeInfo, SpawnEntry},
@@ -29,7 +28,7 @@ use horizon_core::{
 };
 use horizon_world::dimension_type::DimensionFacts;
 use mod_api::{SpawnCheck, SpawnFlags, SpawnLimits};
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use {
     horizon_core::nbt::{Compound, Tag},
@@ -1291,7 +1290,7 @@ impl<H: LevelHost> NaturalLevel for Level<'_, H> {
     }
     // The `natural_mob_spawns` attribute reads the zoomed biome
     // (fullResolutionBiomes), the spawn probability the noise cell.
-    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&FxHashMap<String, Vec<SpawnEntry>>> {
+    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&BTreeMap<String, Vec<SpawnEntry>>> {
         self.zoomed_biome(x, y, z).map(|b| &b.spawns)
     }
     fn spawn_cost(&self, entity: &str, x: i32, y: i32, z: i32) -> Option<SpawnCost> {

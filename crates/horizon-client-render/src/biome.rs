@@ -3,9 +3,7 @@
 use crate::Result;
 use horizon_assets::resource_source::{ResourceRoot, ResourceSource};
 use horizon_client_core::particle_type::ParticleType;
-use horizon_core::{
-    fast_hash::FxHashMap, noise::SimplexNoise, position::BlockPos, random::LegacyRandom,
-};
+use horizon_core::{noise::SimplexNoise, position::BlockPos, random::LegacyRandom};
 pub use mod_api::world::biome::{BiomeColors, SpawnEntry};
 use serde_json::Value;
 use std::{
@@ -82,8 +80,9 @@ pub fn parse_costs(costs: &Value) -> HashMap<String, SpawnCost> {
 
 #[derive(Clone, Debug)]
 pub struct BiomeInfo {
-    /// `natural_mob_spawns` by category (creature, monster, ...).
-    pub spawns: FxHashMap<String, Vec<SpawnEntry>>,
+    /// `natural_mob_spawns` by category (creature, monster, ...). Ordered, not hashed: a
+    /// server names the categories, and there are few.
+    pub spawns: BTreeMap<String, Vec<SpawnEntry>>,
     /// `natural_mob_spawns` spawn costs by entity type.
     pub spawn_costs: HashMap<String, SpawnCost>,
     /// The `gameplay/creature_world_gen_spawn_probability` attribute.
@@ -255,7 +254,7 @@ impl BiomeInfo {
             Some("swamp") => GrassModifier::Swamp,
             _ => GrassModifier::None,
         };
-        let mut spawns = FxHashMap::<String, Vec<SpawnEntry>>::default();
+        let mut spawns = BTreeMap::<String, Vec<SpawnEntry>>::new();
         let natural = &attributes["minecraft:gameplay/natural_mob_spawns"];
         // A modifier object ({argument, modifier: overlay}) or the plain value;
         // the overlay over the dimension's empty default is the biome's value.
@@ -504,7 +503,7 @@ impl Biomes {
         if self.list.is_empty() {
             static DEFAULT: OnceLock<BiomeInfo> = OnceLock::new();
             return DEFAULT.get_or_init(|| BiomeInfo {
-                spawns: FxHashMap::default(),
+                spawns: BTreeMap::new(),
                 spawn_costs: HashMap::new(),
                 creature_probability: 0.0,
                 increased_fire_burnout: false,

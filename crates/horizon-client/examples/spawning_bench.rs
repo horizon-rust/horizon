@@ -63,7 +63,6 @@
 //! the real ones, over the prepared resources.
 extern crate horizon_client_lib as horizon_client;
 
-use horizon_client::fast_hash::FxHashMap;
 use horizon_client::{
     assets::Assets,
     biome::{Biomes, SpawnEntry},
@@ -334,7 +333,7 @@ impl NaturalLevel for World<'_> {
         _x: i32,
         _y: i32,
         _z: i32,
-    ) -> Option<&FxHashMap<String, Vec<SpawnEntry>>> {
+    ) -> Option<&BTreeMap<String, Vec<SpawnEntry>>> {
         self.biome_info().map(|b| &b.spawns)
     }
     fn spawn_cost(

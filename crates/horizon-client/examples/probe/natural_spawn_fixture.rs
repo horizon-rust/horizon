@@ -21,7 +21,6 @@
 //! `vault::Vault` the same way, with players moving and using keys on it.
 //!
 //! usage: natural_spawn_fixture RESOURCES INPUT OUTPUT
-use horizon_client::fast_hash::FxHashMap;
 use horizon_client::{
     assets::Assets,
     biome::{Biomes, SpawnEntry},
@@ -271,7 +270,7 @@ impl NaturalLevel for World<'_> {
             Category::from_name(&t.category),
         ))
     }
-    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&FxHashMap<String, Vec<SpawnEntry>>> {
+    fn biome_spawns(&self, x: i32, y: i32, z: i32) -> Option<&BTreeMap<String, Vec<SpawnEntry>>> {
         self.biome_info(x, y, z).map(|b| &b.spawns)
     }
     fn spawn_cost(&self, entity: &str, x: i32, y: i32, z: i32) -> Option<SpawnCost> {
