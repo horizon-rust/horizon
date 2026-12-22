@@ -448,19 +448,32 @@ impl RangeChoiceSampler {
         context.with_buffer(volume.size(), |context, input| {
             sample_with(&*self.input, context, input, volume, needed)?;
             // The first cell selects the branch that writes directly into the result.
-            // A uniform selector never evaluates the other branch.
+            // A uniform selector never evaluates the other branch. A caller that reads the whole
+            // volume gets the first branch over the whole volume, like vanilla; one that asks
+            // for some Ys gets each branch only where it is chosen.
             let inside = self.contains(input[0]);
             let (first, other) = if inside {
                 (&self.when_in_range, &self.when_out_of_range)
             } else {
                 (&self.when_out_of_range, &self.when_in_range)
             };
+            let other_value = other.uniform_value(context, volume);
+            if let (Some(value), None) = (other_value, needed) {
+                sample_with(&**first, context, buffer, volume, None)?;
+                self.choose_constant(buffer, input, value, !inside);
+                return Ok(());
+            }
+            let mixed = self.any_selects(input, !inside);
+            let mask = if mixed {
+                self.needed_by(input, volume, needed, !inside)
+            } else {
+                None
+            };
             if let Some(value) = first.uniform_value(context, volume) {
-                if !self.any_selects(input, !inside) {
+                if !mixed {
                     buffer.fill(value);
                     return Ok(());
                 }
-                let mask = self.needed_by(input, volume, needed, !inside);
                 let sampled = sample_with(&**other, context, buffer, volume, mask.as_deref());
                 if sampled.is_err() {
                     // The first branch is the output's content when the other one fails.
@@ -470,15 +483,19 @@ impl RangeChoiceSampler {
                 self.choose_constant(buffer, input, value, inside);
                 return Ok(());
             }
-            sample_with(&**first, context, buffer, volume, needed)?;
-            if let Some(value) = other.uniform_value(context, volume) {
+            let first_mask = match (needed, &mask) {
+                (Some(needed), Some(_)) => self.needed_by(input, volume, Some(needed), inside),
+                _ => None,
+            };
+            let first_needed = first_mask.as_deref().or(needed);
+            sample_with(&**first, context, buffer, volume, first_needed)?;
+            if !mixed {
+                return Ok(());
+            }
+            if let Some(value) = other_value {
                 self.choose_constant(buffer, input, value, !inside);
                 return Ok(());
             }
-            if !self.any_selects(input, !inside) {
-                return Ok(());
-            }
-            let mask = self.needed_by(input, volume, needed, !inside);
             context.with_buffer(volume.size(), |context, scratch| {
                 sample_with(&**other, context, scratch, volume, mask.as_deref())?;
                 // Keep the first branch where the selector agrees with the first cell and

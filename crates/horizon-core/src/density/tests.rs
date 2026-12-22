@@ -2180,3 +2180,118 @@ fn uniform_operands_match_sampled_ones_bit_for_bit() {
     let beardifier = Beardifier::new(Vec::new(), Vec::new(), near);
     assert_eq!(beardifier.uniform_value(&context, volume), None);
 }
+
+#[test]
+fn a_masked_choice_samples_each_branch_only_where_it_is_chosen() {
+    use std::sync::Mutex;
+    /// A noise that keeps the masks it is asked for and spoils every other value.
+    #[derive(Debug)]
+    struct Masked(NoiseSampler, Mutex<Vec<Vec<u64>>>);
+    impl DensitySampler for Masked {
+        fn sample_value(&self, c: &mut SamplerContext, p: [i32; 3]) -> Result<f32, SampleError> {
+            self.0.sample_value(c, p)
+        }
+        fn sample_volume(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+        ) -> Result<(), SampleError> {
+            self.0.sample_volume(context, buffer, volume)
+        }
+        fn sample_needed(
+            &self,
+            context: &mut SamplerContext,
+            buffer: &mut [f32],
+            volume: DensityVolume,
+            needed: &[u64],
+        ) -> Result<(), SampleError> {
+            self.0.sample_volume(context, buffer, volume)?;
+            let size_y = volume.sizes()[1];
+            for (index, value) in buffer.iter_mut().enumerate() {
+                if (needed[index / size_y] >> (index % size_y)) & 1 == 0 {
+                    *value = f32::NAN;
+                }
+            }
+            self.1.lock().unwrap().push(needed.to_vec());
+            Ok(())
+        }
+    }
+    let [selector, inside, outside]: [Arc<Masked>; 3] = std::array::from_fn(|seed| {
+        let noise = NoiseSampler {
+            noise: Arc::new(PerlinNoise::new(&mut LegacyRandom::new(seed as i64))),
+            xz_scale: 0.07,
+            y_scale: 0.11,
+        };
+        Arc::new(Masked(noise, Mutex::default()))
+    });
+    let (min, max) = (-0.1, 0.4);
+    let choice = |outside: Arc<dyn DensitySampler>| RangeChoiceSampler {
+        input: selector.clone(),
+        min_inclusive: min,
+        max_exclusive: max,
+        when_in_range: inside.clone(),
+        when_out_of_range: outside,
+    };
+    let constant = -7.0;
+    let choices = [
+        choice(outside.clone()),
+        choice(Arc::new(ConstantSampler(constant))),
+    ];
+    let mut context = SamplerContext::default();
+    let mut starts_inside = [false; 2];
+    for origin in 0..24 {
+        let minimum = [origin * 64, -64, origin * -48];
+        let volume = DensityVolume::new([5, 49, 5], minimum, [4, 8, 4]).unwrap();
+        // A different part of each column, down to none of it.
+        let needed: Vec<u64> = (0..25)
+            .map(|column: u64| (((1_u64 << 49) - 1) >> (column * 2)) & !(column & 5))
+            .collect();
+        let all = [&selector, &inside, &outside].map(|leaf| {
+            let mut values = vec![0.0; volume.size()];
+            leaf.0
+                .sample_volume(&mut context, &mut values, volume)
+                .unwrap();
+            values
+        });
+        let in_range = |index: usize| all[0][index] >= min && all[0][index] < max;
+        let chosen = |in_range_bits: bool| -> Vec<u64> {
+            (needed.iter().enumerate())
+                .map(|(column, &needed)| {
+                    (0..49)
+                        .filter(|y| in_range(column * 49 + y) == in_range_bits)
+                        .fold(0_u64, |bits, y| bits | (1 << y))
+                        & needed
+                })
+                .collect()
+        };
+        for (kind, choice) in choices.iter().enumerate() {
+            for leaf in [&selector, &inside, &outside] {
+                leaf.1.lock().unwrap().clear();
+            }
+            let mut actual = vec![19.0; volume.size()];
+            choice
+                .sample_needed(&mut context, &mut actual, volume, &needed)
+                .unwrap();
+            for (index, value) in actual.iter().enumerate() {
+                if (needed[index / 49] >> (index % 49)) & 1 == 0 {
+                    continue;
+                }
+                let expected = match (in_range(index), kind) {
+                    (true, _) => all[1][index],
+                    (false, 0) => all[2][index],
+                    (false, _) => constant,
+                };
+                assert_eq!(value.to_bits(), expected.to_bits(), "{minimum:?} {index}");
+            }
+            assert_eq!(*selector.1.lock().unwrap(), [needed.clone()]);
+            assert_eq!(*inside.1.lock().unwrap(), [chosen(true)]);
+            if kind == 0 {
+                assert_eq!(*outside.1.lock().unwrap(), [chosen(false)]);
+            }
+        }
+        starts_inside[usize::from(in_range(0))] = true;
+    }
+    // Both branches were the first cell's branch somewhere.
+    assert_eq!(starts_inside, [true; 2]);
+}
