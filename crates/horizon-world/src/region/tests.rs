@@ -1696,3 +1696,55 @@ fn a_folder_listing_clears_only_slots_without_an_mcc() {
     assert_eq!(there, [0, 63, 1023]);
     assert!(slots_without_external(&dir.join("gone"), ChunkPos::new(0, 0)).is_err());
 }
+
+/// [`HeldChunks`] follows the header in memory: through writes, clears, a
+/// batch dropped by a failed sync, and a reopened file.
+#[test]
+fn held_chunks_follow_the_header_in_memory() {
+    let folder = scratch_folder();
+    let (mut region, drive) = sim_region(&folder);
+    let held = region.held_chunks();
+    let check = |region: &RegionFile, want: &[usize]| {
+        let found: Vec<usize> = (0..1024)
+            .filter(|&i| held.holds(position(region.position, i)))
+            .collect();
+        assert_eq!(found, want);
+        let placed: Vec<usize> = (0..1024).filter(|&i| region.offsets[i] != 0).collect();
+        assert_eq!(found, placed);
+    };
+    check(&region, &[]);
+    for i in [0, 63, 64, 1023] {
+        region
+            .write(
+                position(region.position, i),
+                &slot_0(Compression::None, 1, i == 64),
+            )
+            .unwrap();
+    }
+    check(&region, &[0, 63, 64, 1023]);
+    region.sync().unwrap();
+    region.clear(position(region.position, 63), 2).unwrap();
+    region
+        .write(
+            position(region.position, 5),
+            &slot_0(Compression::None, 2, false),
+        )
+        .unwrap();
+    check(&region, &[0, 5, 64, 1023]);
+    // The sectors can't be synced: the batch is dropped.
+    let next = drive.borrow().ops;
+    drive.borrow_mut().fail = Some(next);
+    assert!(region.sync().is_err());
+    check(&region, &[0, 63, 64, 1023]);
+
+    let disk = Disk::Sim(sim::Handle::new(drive.clone()));
+    let reopened = RegionFile::from_file(folder.join("r.0.0.mca"), disk, false).unwrap();
+    let held = reopened.held_chunks();
+    for i in 0..1024 {
+        assert_eq!(
+            held.holds(position(region.position, i)),
+            [0, 63, 64, 1023].contains(&i),
+            "slot {i}"
+        );
+    }
+}

@@ -7536,3 +7536,57 @@ fn saved_chunk_positions_reads_anvil_region_headers_across_positive_and_negative
     let want: BTreeSet<(i32, i32)> = expected.into_iter().map(|p| (p.x, p.z)).collect();
     assert_eq!(got, want);
 }
+
+/// A chunk its region does not hold reads as absent while the writer has the
+/// region file; one it holds still waits for it, and a region file a panic
+/// left locked is an error for both.
+#[test]
+fn an_absent_chunk_does_not_wait_for_the_region_file() {
+    use super::*;
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().to_path_buf();
+    let cache = Arc::new(RegionCache::default());
+    let tag = NamedTag {
+        name: "".into(),
+        tag: Tag::compound([("marker", Tag::Int(7))]),
+    };
+    let record = Record::Tag(Arc::new(tag.clone()));
+    write_region_records(&root, &cache, "region", None, &[((1, 2), &record)]).unwrap();
+    let read = |x: i32, z: i32| {
+        let (root, cache) = (root.clone(), Arc::clone(&cache));
+        let (send, receive) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let read = read_region_record(&root, &cache, None, "region", x, z);
+            let _ = send.send(read.map_err(|e| e.to_string()));
+        });
+        receive
+    };
+    let region = cached_region(&cache, (0, 0), &region_path(&root, "region", 0, 0), false)
+        .unwrap()
+        .unwrap();
+
+    let writing = region.lock().unwrap();
+    let absent = read(2, 1).recv_timeout(Duration::from_secs(5));
+    assert_eq!(absent.expect("waited for the region file"), Ok(None));
+    let present = read(1, 2);
+    assert!(present.recv_timeout(Duration::from_millis(50)).is_err());
+    drop(writing);
+    let present = present.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(present, Ok(Some(tag)));
+
+    // Written and deleted chunks are seen by the next read.
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &record)]).unwrap();
+    assert!(read(2, 1).recv().unwrap().unwrap().is_some());
+    write_region_records(&root, &cache, "region", None, &[((2, 1), &Record::Delete)]).unwrap();
+    assert_eq!(read(2, 1).recv().unwrap(), Ok(None));
+
+    let poisoned = Arc::clone(&region);
+    let _ = std::thread::spawn(move || {
+        let _held = poisoned.lock().unwrap();
+        panic!("a writer that panicked");
+    })
+    .join();
+    assert!(read(2, 1).recv().unwrap().is_err());
+    assert!(read(1, 2).recv().unwrap().is_err());
+}

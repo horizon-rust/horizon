@@ -11,7 +11,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicU32, Ordering},
+        atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering},
     },
 };
 use {
@@ -211,12 +211,42 @@ impl Seek for Disk {
     }
 }
 
+/// Which chunks a [`RegionFile`] holds, for a reader that must not wait for
+/// the file: the writer keeps that locked through a whole batch and its syncs.
+/// Each slot follows the header in memory, so it says what a
+/// [`read`](RegionFile::read) at that moment would find a place for.
+#[derive(Default)]
+pub struct HeldChunks([AtomicU64; 16]);
+impl HeldChunks {
+    /// Whether the region has a place for `chunk`, which must be one of its own.
+    pub fn holds(&self, chunk: ChunkPos) -> bool {
+        let (x, z) = chunk.region_local();
+        let i = usize::from(x) + usize::from(z) * 32;
+        self.0[i / 64].load(Ordering::Acquire) & (1 << (i % 64)) != 0
+    }
+    fn set(&self, i: usize, held: bool) {
+        let bit = 1 << (i % 64);
+        if held {
+            self.0[i / 64].fetch_or(bit, Ordering::Release);
+        } else {
+            self.0[i / 64].fetch_and(!bit, Ordering::Release);
+        }
+    }
+    fn set_all(&self, offsets: &[u32; 1024]) {
+        for (i, &offset) in offsets.iter().enumerate() {
+            self.set(i, offset != 0);
+        }
+    }
+}
+
 pub struct RegionFile {
     file: Disk,
     path: PathBuf,
     position: ChunkPos,
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
+    /// The slots `offsets` gives a place, kept in step with it.
+    held: Arc<HeldChunks>,
     /// The sectors in use (`RegionBitmap`): the header's two and every
     /// chunk's, and the old sectors of the chunks written or cleared since
     /// the last `sync` (`pending_free`).
@@ -640,6 +670,10 @@ impl RegionFile {
     pub fn position(&self) -> ChunkPos {
         self.position
     }
+    /// The chunks this handle holds, readable while the handle is in use.
+    pub fn held_chunks(&self) -> Arc<HeldChunks> {
+        Arc::clone(&self.held)
+    }
     pub fn open(path: impl AsRef<Path>) -> io::Result<Self> {
         let path = path.as_ref().to_owned();
         let file = File::open(&path)?;
@@ -705,6 +739,7 @@ impl RegionFile {
             position,
             offsets,
             timestamps,
+            held: Arc::default(),
             used: Vec::new(),
             first_free: 0,
             header_staged: false,
@@ -738,6 +773,7 @@ impl RegionFile {
                 region.inherited_commit = true;
             }
         }
+        region.held.set_all(&region.offsets);
         Ok(region)
     }
 
@@ -917,6 +953,7 @@ impl RegionFile {
         }
         let old = self.offsets[i];
         self.offsets[i] = (start as u32) << 8 | sectors as u32;
+        self.held.set(i, true);
         self.timestamps[i] = record.timestamp;
         self.stage_old_sectors(old);
         Ok(())
@@ -934,6 +971,7 @@ impl RegionFile {
         }
         self.finish_commit()?;
         self.offsets[i] = 0;
+        self.held.set(i, false);
         self.timestamps[i] = timestamp;
         if !self.pending_removals.contains(&i) {
             self.pending_removals.push(i);
@@ -1094,6 +1132,7 @@ impl RegionFile {
     fn discard_staged(&mut self) {
         let staged = self.offsets;
         self.offsets = self.durable;
+        self.held.set_all(&self.offsets);
         self.timestamps = self.durable_timestamps;
         self.mark_used();
         self.pending_free.clear();
