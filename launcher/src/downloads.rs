@@ -921,12 +921,10 @@ impl Downloader {
             if !parent_is_dir {
                 fs::create_dir_all(parent).await?;
             }
-            // A large file that can't fit is refused before its first byte, not part way in.
-            // A resumed one already holds its room.
-            if let Some(size) = artifact
-                .size
-                .filter(|&size| size >= self.config.threshold && saved_meta.is_none())
-            {
+            // A large file that can't fit is refused before (more of) it downloads. This is only
+            // an early, friendly message: parallel downloads aren't reserved for and compressing
+            // file systems aren't guessed at. The disk's own full error stays the backstop.
+            if let Some(size) = artifact.size.filter(|&size| size >= self.config.threshold) {
                 let (folder, data) = (parent.to_path_buf(), partial.data.clone());
                 let fits = tokio::task::spawn_blocking(move || has_room(&folder, &data, size))
                     .await
@@ -1638,9 +1636,14 @@ impl Drop for BatchPending {
     }
 }
 
-/// Whether `folder`'s file system has `size` bytes for `partial`, counting what that file
-/// already holds. True when it can't say.
+/// Whether `folder`'s file system has room for what `partial` still lacks of `size` bytes.
+/// True when it can't say.
 fn has_room(folder: &Path, partial: &Path, size: u64) -> bool {
+    // A pre-sized partial is sparse: count the blocks it has, not its length.
+    #[cfg(unix)]
+    let held =
+        std::fs::metadata(partial).map_or(0, |m| std::os::unix::fs::MetadataExt::blocks(&m) * 512);
+    #[cfg(not(unix))]
     let held = std::fs::metadata(partial).map_or(0, |m| m.len());
     fs4::statvfs(folder).map_or(true, |disk| {
         disk.total_space() == 0 || disk.available_space().saturating_add(held) >= size

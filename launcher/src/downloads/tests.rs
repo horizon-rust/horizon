@@ -287,6 +287,41 @@ async fn a_file_too_large_for_the_disk_is_refused_before_it_downloads() {
     assert!(error.contains(&(1u64 << 40).to_string()), "{error}");
     assert!(server.state.requests.lock().unwrap().is_empty());
 }
+// NTFS would allocate the whole length; the sparse partial is a Unix case.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_resumed_download_needs_room_for_what_is_still_missing() {
+    let body = data(64 << 10);
+    let server = Server::new(body.clone(), Duration::ZERO).await;
+    let dir = tempfile::tempdir().unwrap();
+    let engine = Downloader::new(config()).unwrap();
+    let mut artifact = server.artifact(&dir.path().join("large"), "/file", &body);
+    // 1 MiB of 8 TiB received, in a partial that already has its full length.
+    let size = 1 << 43;
+    artifact.size = Some(size);
+    let partial = PartialPaths::for_artifact(dir.path(), &artifact);
+    fs::write(&partial.data, data(1 << 20)).await.unwrap();
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .open(&partial.data)
+        .await
+        .unwrap();
+    file.set_len(size).await.unwrap();
+    let meta = PartialMeta {
+        sha1: artifact.sha1.clone(),
+        size: artifact.size,
+        etag: Some("\"fixture\"".into()),
+        chunk: Some(1 << 20),
+        completed: vec![0],
+    };
+    save_meta(&partial.meta, &meta).await;
+    let error = engine
+        .download(&artifact, &AtomicBool::new(false))
+        .await
+        .unwrap_err();
+    assert!(error.contains("Not enough disk space"), "{error}");
+    assert!(server.state.requests.lock().unwrap().is_empty());
+}
 #[tokio::test]
 #[ignore = "daily"]
 async fn transient_disconnect_resumes_only_validated_ranges() {
