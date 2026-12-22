@@ -41,7 +41,10 @@ impl ClosingSave {
 
 enum Stage {
     Generation,
-    Chunks(VecDeque<(i32, i32)>),
+    /// The chunks left to snapshot, and the columns that owed light when the stage began. No
+    /// tick, streaming update or light result runs while a closing save is pending, so that set
+    /// holds for the whole stage.
+    Chunks(VecDeque<(i32, i32)>, FxHashSet<(i32, i32)>),
     Entities(VecDeque<(i32, i32)>),
     Writes,
     Server,
@@ -430,9 +433,10 @@ impl Game<'_> {
                                 if self.streaming.submit_protos(protos) {
                                     self.sync_dirty_tick_chunks();
                                     self.restore_failed_chunks();
-                                    self.mark_owed_light();
+                                    let owed = self.mark_owed_light();
                                     save.stage = Stage::Chunks(
                                         self.world.modified.iter().copied().collect(),
+                                        owed,
                                     );
                                 }
                                 break;
@@ -441,14 +445,13 @@ impl Game<'_> {
                     }
                     Ok(false)
                 }
-                Stage::Chunks(keys) => {
+                Stage::Chunks(keys, owed) => {
                     let poi_claims = self.poi_claim_snapshot();
-                    let owed = self.streaming.owed_light(&self.world);
                     let started = Instant::now();
                     for _ in 0..SNAPSHOTS_PER_FRAME {
                         let Some(&key) = keys.front() else { break };
                         let mut chunks = self.with_entities(self.world.chunks.get(&key));
-                        unlit(&mut chunks, &owed);
+                        unlit(&mut chunks, owed);
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
@@ -609,7 +612,7 @@ impl Game<'_> {
             self.settings.gui_scale_inputs(),
         );
         let progress = match save.stage {
-            Stage::Chunks(_) => Some(0.25),
+            Stage::Chunks(..) => Some(0.25),
             Stage::Entities(_) => Some(0.5),
             Stage::Writes => Some(0.9),
             _ => None,
@@ -628,7 +631,7 @@ impl Game<'_> {
             };
             let stage = match save.stage {
                 Stage::Generation => ClosingSaveStage::Generation,
-                Stage::Chunks(_) => ClosingSaveStage::Chunks,
+                Stage::Chunks(..) => ClosingSaveStage::Chunks,
                 Stage::Entities(_) => ClosingSaveStage::Entities,
                 Stage::Writes => ClosingSaveStage::Writes,
                 Stage::Server => ClosingSaveStage::Server,
