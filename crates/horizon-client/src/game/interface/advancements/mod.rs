@@ -1192,7 +1192,11 @@ impl Game<'_> {
                 && self
                     .seated_passengers(vehicle)
                     .first()
-                    .is_some_and(|&(_, first, _)| Some(first) != self.lan_acting_entity);
+                    .is_some_and(|&(_, first, _)| {
+                        // The window player itself sits first when it rides
+                        // (`vehicle_driver`); only an acting guest can be behind.
+                        self.lan_acting_entity.is_some_and(|me| first != me)
+                    });
             if !seated_first_is_other {
                 return Some(self.known_player_movement());
             }
@@ -1259,19 +1263,27 @@ impl Game<'_> {
         at: Vec3,
         nbt: impl FnOnce(&mut Self) -> Option<horizon_core::nbt::Tag>,
     ) -> EntityView {
-        // The tree decides whether any criterion tests `nbt`: load it first,
-        // or the first hit after joining finds it empty and skips the compound.
-        self.load_advancements();
-        let nbt = if self.adv.tree.tests_nbt() {
-            nbt(self)
-        } else {
-            None
-        };
+        let nbt = self.predicate_nbt(nbt);
         EntityView {
             kind: kind.into(),
             position: [at.x, at.y, at.z],
             nbt,
             ..Default::default()
+        }
+    }
+    /// `nbt`'s compound for an entity predicate, made only while a criterion
+    /// may test `nbt`.
+    pub(in crate::game) fn predicate_nbt(
+        &mut self,
+        nbt: impl FnOnce(&mut Self) -> Option<horizon_core::nbt::Tag>,
+    ) -> Option<horizon_core::nbt::Tag> {
+        // The tree decides whether any criterion tests `nbt`: load it first,
+        // or the first hit after joining finds it empty and skips the compound.
+        self.load_advancements();
+        if self.adv.tree.tests_nbt() {
+            nbt(self)
+        } else {
+            None
         }
     }
     pub(super) fn item_entity_view(&self, e: &horizon_client::entities::ItemEntity) -> EntityView {
@@ -1474,7 +1486,15 @@ impl Game<'_> {
                     .collect(),
             ),
             custom_data: self.custom_data_of(super::commands::Target::Mob(m.id)),
-            custom_name: m.custom_name_text.as_ref().map(Text::component),
+            custom_name: m
+                .custom_name_text
+                .as_ref()
+                .map(Text::component)
+                .or_else(|| {
+                    m.custom_name
+                        .as_ref()
+                        .map(|name| Text::literal(name.as_str()).component())
+                }),
             passengers,
             targeted_entity: m.ai.target,
             nbt,
@@ -3202,17 +3222,6 @@ impl Game<'_> {
         let me = self.player_entity_for("minecraft:bred_animals");
         let (parent, partner, child) = (parent.clone(), partner.clone(), child.cloned());
         self.trigger("minecraft:bred_animals", move |c, w| {
-            let ctx = |e: &EntityView| {
-                adv::Entities {
-                    this: Some(e),
-                    origin: me.position,
-                    tool: None,
-                    block_pos: None,
-                }
-                .this
-                .map(|_| ())
-            };
-            let _ = ctx;
             let test = |key: &str, e: Option<&EntityView>| {
                 c[key].is_null()
                     || e.is_some_and(|e| {
@@ -3939,6 +3948,13 @@ mod tests {
                 assert!(!matches(&game, key, unequal.clone()), "{key}: {unequal}");
             }
         }
+        // A mod can set the plain name without storing a styled component.
+        game.mobs[0].custom_name = Some("Bob".to_owned());
+        game.mobs[0].custom_name_text = None;
+        for key in ["components", "minecraft:components"] {
+            assert!(matches(&game, key, serde_json::json!("Bob")));
+            assert!(!matches(&game, key, serde_json::json!("minecraft:Bob")));
+        }
         game.mobs[0].custom_name = None;
         game.mobs[0].custom_name_text = None;
         for key in ["components", "minecraft:components"] {
@@ -4081,6 +4097,25 @@ mod tests {
                 &View(game),
                 view.position,
             ));
+        });
+    }
+
+    /// A boat the window player rides alone is read with that player's
+    /// move, not the boat's own velocity.
+    #[test]
+    #[ignore = "daily"]
+    fn a_driven_boats_movement_is_the_window_players() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let at = Vec3::new(0.5, 64.0, 5.5);
+            let mut boat = super::super::boats::Boat::new(32430, "oak".into(), at, 0.0);
+            boat.velocity = Vec3::new(0.0, 0.0, 9.0);
+            game.boats.push(boat);
+            game.player =
+                Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.previous_position = Vec3::new(0.0, 64.0, 5.5);
+            game.riding = Some(32430);
+            let view = game.boat_entity(&game.boats[0]);
+            assert_eq!(view.movement.map(|m| m.per_tick), Some([0.5, 0.0, 0.0]));
         });
     }
 
