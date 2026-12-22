@@ -152,6 +152,7 @@ pub struct DimensionSettings {
     /// settings only for the vanilla stages it asks for.
     pub generator: String,
     /// The layers and decoration of a `minecraft:flat` level; not read by any other generator.
+    #[wire(since = 3, absent = Default::default())]
     pub flat: FlatGenerator,
     /// The noise settings' id (`minecraft:overworld`, or a data pack's). A
     /// mod's chunk generator takes the surface, the carvers' aquifer and the
@@ -205,10 +206,13 @@ pub struct DimensionSettings {
     /// The sky drawn: `overworld`, `end` or `none` (`DimensionType.skybox`).
     pub skybox: String,
     /// Hide the vanilla sun in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sun: bool,
     /// Hide the vanilla moon in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_moon: bool,
     /// Hide the vanilla sunrise or sunset glow in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sunrise: bool,
     /// How block faces are lit by direction: `default` or `nether` (`DimensionType.cardinalLightType`).
     pub cardinal_light: String,
@@ -361,10 +365,13 @@ pub struct LevelDimensionType {
     /// `overworld`, `end` or `none`.
     pub skybox: String,
     /// Whether the vanilla sun is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sun: bool,
     /// Whether the vanilla moon is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_moon: bool,
     /// Whether the vanilla sunrise or sunset glow is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sunrise: bool,
     /// `default` or `nether`.
     pub cardinal_light: String,
