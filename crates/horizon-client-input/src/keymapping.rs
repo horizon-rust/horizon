@@ -343,11 +343,16 @@ impl ModKeys {
             };
             match self.keys.get_mut(index) {
                 Some(old) => {
+                    let changed = old.input != key.input
+                        || old.modifiers != key.modifiers
+                        || old.context != key.context;
                     old.input = key.input;
                     old.modifiers = key.modifiers;
                     old.context = key.context;
-                    old.held = false;
-                    old.awaiting_press = false;
+                    if changed {
+                        old.held = false;
+                        old.awaiting_press = false;
+                    }
                 }
                 None => self.keys.push(key),
             }
@@ -479,6 +484,9 @@ impl ModKeys {
         self.screen_open = screen_open;
         for key in &mut self.keys {
             if release_on_transition(key.context, screen_open) {
+                if key.held {
+                    key.awaiting_press = true;
+                }
                 key.state.release(false);
             } else if key.held {
                 key.awaiting_press = true;
@@ -643,6 +651,7 @@ mod tests {
         keys.bind([
             binding("game", "key.keyboard.r", 0, MappingContext::InGame),
             binding("gui", "key.keyboard.r", 0, MappingContext::Gui),
+            binding("uni", "key.keyboard.r", 0, MappingContext::Universal),
         ]);
         keys.input("key.keyboard.r", KeyAction::Press, false, false, 0);
         assert!(keys.is_down("m", "game", 0, false));
@@ -650,25 +659,31 @@ mod tests {
         assert!(!keys.is_down("m", "game", 0, true));
         assert!(!keys.is_down("m", "gui", 0, true));
         assert!(!keys.consume_click("m", "game"));
+        assert!(!keys.consume_click("m", "uni"));
         keys.input("key.keyboard.r", KeyAction::Repeat, false, true, 0);
         assert!(!keys.is_down("m", "gui", 0, true));
         assert!(!keys.consume_click("m", "gui"));
+        assert!(!keys.consume_click("m", "uni"));
         keys.input("key.keyboard.r", KeyAction::Release, false, true, 0);
         keys.input("key.keyboard.r", KeyAction::Press, false, true, 0);
         assert!(keys.is_down("m", "gui", 0, true));
         assert!(keys.consume_click("m", "gui"));
+        assert!(keys.consume_click("m", "uni"));
         keys.screen_changed(false);
         assert!(!keys.is_down("m", "gui", 0, false));
         assert!(!keys.is_down("m", "game", 0, false));
         assert!(!keys.consume_click("m", "gui"));
+        assert!(!keys.consume_click("m", "uni"));
         keys.input("key.keyboard.r", KeyAction::Repeat, false, false, 0);
         assert!(!keys.is_down("m", "game", 0, false));
         assert!(!keys.consume_click("m", "game"));
+        assert!(!keys.consume_click("m", "uni"));
         keys.input("key.keyboard.r", KeyAction::Release, false, false, 0);
         keys.input("key.keyboard.r", KeyAction::Press, false, false, 0);
         assert!(keys.is_down("m", "game", 0, false));
         assert!(keys.consume_click("m", "game"));
         assert!(!keys.consume_click("m", "game"));
+        assert!(keys.consume_click("m", "uni"));
     }
     /// A rebinding moves a mapping to its new key and keeps its pending clicks.
     #[test]

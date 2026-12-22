@@ -3067,7 +3067,7 @@ registration path.
   dedicated and integrated servers do not. One editor persists keys and modifiers in `horizon-mods.txt`.
   Conflicts compare vanilla and mod bindings, context and modifiers, excluding unbound and both-default pairs.
   `host.mod_key(mod_id, id)` returns the saved or declared `(key, ClientModifiers)`, or `None` for an unregistered id.
-  Read one with `host.is_down(mod_id, id)` and `host.consume_click(mod_id, id)` (`KeyMapping.isDown`, `consumeClick`). The context is also where the mapping acts: `Gui` mappings fire while a screen is open, `InGame` only with none open, `Universal` in both, and a screen transition releases the mappings it ends. Diverges from upstream: the old `mods` hook,
+  Read one with `host.is_down(mod_id, id)` and `host.consume_click(mod_id, id)` (`KeyMapping.isDown`, `consumeClick`). Diverges from upstream: the old `mods` hook,
   `NativeMod.keys` and the Options > Mods key editor are removed, with no compatibility route.
 - The `command` hook runs a client command: the local player's typed or clicked chat command, without its slash, before the server and the game's own commands see it; set `ran` when the mod ran it. Client-side, with the `ClientHost`. Contract version `2`: a mod written for `1` was given the side-typed host, and was also asked on a server for commands run there (command blocks, LAN guests, the console, the integrated server thread); now only the client asks, and only for its own player's commands.
 

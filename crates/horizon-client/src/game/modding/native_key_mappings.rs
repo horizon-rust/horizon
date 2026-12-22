@@ -94,6 +94,7 @@ impl Game<'_> {
     }
     /// The same as a key's for a mouse button (`MouseHandler.onButton`).
     pub(super) fn mod_mappings_button(&mut self, button: MouseButton, pressed: bool) {
+        self.sync_mod_mappings_screen();
         let action = if pressed {
             KeyAction::Press
         } else {
@@ -106,6 +107,7 @@ impl Game<'_> {
             .button(button, action, screen_open, held);
     }
     fn mod_mappings_input(&mut self, input: &str, action: KeyAction, mouse: bool) {
+        self.sync_mod_mappings_screen();
         let screen_open = self.mod_mappings_screen_open();
         let held = glfw_modifiers(self.modifiers);
         self.native_input

@@ -71,7 +71,9 @@ pub trait ClientInputClientHost {
     /// screen open, `Universal` in both) and its modifiers are held, from the window or the
     /// control socket alike; opening a screen drops `InGame` and `Universal` clicks, closing
     /// drops `Gui` and `Universal` clicks, and a pending click survives its modifiers being let
-    /// go. False for an unregistered id.
+    /// go. A held key whose context becomes active across a screen transition (`Gui` when a
+    /// screen opens, `InGame` when one closes, `Universal` either way) adds no click on repeat
+    /// until freshly pressed. False for an unregistered id.
     #[access(ClientSetup)]
     fn consume_click(&mut self, mod_id: &str, id: &str) -> bool;
     /// Side: client.
