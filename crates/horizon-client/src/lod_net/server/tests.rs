@@ -602,6 +602,11 @@ impl Changed {
         job.save = Some(self.save.clone());
         self.service.shared.push(job, Instant::now());
     }
+    /// The gate held the first sampling until the chunk was saved: one that
+    /// timed out could have ended before the save.
+    fn assert_held(&self) {
+        assert!(!lock(&self.gate.state).timed_out);
+    }
 }
 impl Drop for Changed {
     fn drop(&mut self) {
@@ -624,6 +629,7 @@ fn a_tile_asked_for_after_a_chunk_under_it_was_saved_is_sampled_anew() {
     wait_for("both replies", || {
         world.seats[0].1.count() + world.seats[1].1.count() == 2
     });
+    world.assert_held();
     assert_eq!(world.seats[0].1.replies(), [flat(1, 0)]);
     assert_eq!(world.seats[1].1.replies(), [flat(2, 1)]);
     // The later sample is the one kept, whichever thread ended last.
@@ -645,6 +651,7 @@ fn a_tile_whose_chunk_was_saved_while_it_was_sampled_is_not_kept() {
     wait_for("both replies", || {
         world.seats[0].1.count() + world.seats[1].1.count() == 2
     });
+    world.assert_held();
     assert_eq!(world.seats[0].1.replies(), [flat(1, 0)]);
     world.ask(2, 3, -16);
     wait_for("the third reply", || world.seats[2].1.count() == 1);
