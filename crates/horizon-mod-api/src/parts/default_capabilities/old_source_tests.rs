@@ -1,8 +1,7 @@
-#![cfg(test)]
 //! Source as mods published for 26.3 wrote it. A change that stops it compiling stops those
 //! mods: give what is new a name of its own.
-use super::capabilities::tests::{Marked, ordered_world};
-use super::*;
+use crate::parts::capabilities::tests::{Marked, ordered_world};
+use crate::parts::*;
 use crate::parts::tests::here;
 use crate::{ENERGY, ITEMS, ModContainer, ModEnergyBuffer, ModEntry, RegistrationContext, Screen};
 
