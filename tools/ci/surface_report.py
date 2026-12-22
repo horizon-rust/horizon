@@ -89,14 +89,16 @@ def git(*args: str) -> str:
 
 
 def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when this checkout has no such tag."""
+    """The nearest published SDK tag on `base`, or None when there is none. A shallow checkout without one gets its
+    whole history and the tags."""
     def tags() -> list[str]:
         return run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines()
 
     sdk_tags = tags()
     if not sdk_tags:
         try:
-            run_git("fetch", "-q", "--tags", "origin")
+            shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
+            run_git("fetch", "-q", "--tags", *(["--unshallow"] if shallow else []), "origin")
             sdk_tags = tags()
         except subprocess.CalledProcessError:
             pass
@@ -119,12 +121,12 @@ def _tool_argv(tool: str | os.PathLike[str] | Sequence[str]) -> list[str]:
 
 
 def fetch_commit(sha: str, run_git=git) -> None:
-    """Have the commit `sha` here. One that is here already is not fetched: a fetch with a depth makes a full
-    checkout shallow, and `previous_sdk` then finds no published SDK behind the base."""
+    """Have the commit `sha` here with the history `previous_sdk` looks through: a fetch with a depth would cut it,
+    in a full checkout too."""
     try:
         run_git("cat-file", "-e", f"{sha}^{{commit}}")
     except subprocess.CalledProcessError:
-        run_git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+        run_git("fetch", "-q", "--no-tags", "origin", sha)
 
 
 def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, work: Path) -> tuple[Path, Path]:

@@ -549,12 +549,12 @@ class MainTests(unittest.TestCase):
             self.assertEqual((code, seen), (0, [sdk]), out)
             self.assertEqual(git("rev-parse", "--is-shallow-repository").strip(), "false")
 
-            # A checkout without the commit fetches it.
+            # So it is in a shallow checkout, which lacks the base as well.
             shallow = Path(directory) / "shallow"
-            git("clone", "-q", "--depth", "1", origin.as_uri(), str(shallow), cwd=directory)
+            git("clone", "-q", "--depth", "1", "--no-tags", origin.as_uri(), str(shallow), cwd=directory)
             with mock.patch.object(surface_report, "ROOT", shallow):
                 surface_report.fetch_commit(base)
-            self.assertEqual(git("cat-file", "-t", base, cwd=shallow).strip(), "commit")
+                self.assertEqual(surface_report.previous_sdk(base), sdk)
 
     def test_a_warning_leads_the_report_and_is_annotated(self):
         code, out, summary = self.run_main(
