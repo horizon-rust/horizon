@@ -15,7 +15,9 @@ pub(crate) struct LocalFit {
     /// Where [`prepare`](Self::prepare) may still fetch the SDK's small files from.
     pub(super) online: RefCell<Option<Base>>,
     surface: RefCell<Option<Rc<mod_surface::Surface>>>,
-    game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
+    pub(super) game: OnceCell<Option<Rc<BTreeMap<String, String>>>>,
+    /// The mods, by id and version, that didn't compile in the native build played.
+    pub(crate) not_built: Vec<(String, String)>,
 }
 
 impl LocalFit {
@@ -41,6 +43,11 @@ impl LocalFit {
     fn resolve(version: String, mut base: Base) -> Option<Self> {
         let online = base.clone();
         let about = native_mods::about(&version);
+        let not_built = about.iter().flat_map(|about| &about.left_out);
+        let not_built = not_built
+            .filter(|left| left.why == native_mods::Why::DidNotBuild)
+            .map(|left| (left.id.clone(), left.version.clone()))
+            .collect();
         let version = about
             .as_ref()
             .map(|a| a.base.clone())
@@ -79,7 +86,8 @@ impl LocalFit {
                 let bytes = kept_proof(&base, &version, channel, &proof, &commit)?;
                 Some(Index::read(&bytes, &commit).ok()?.content_api)
             });
-        let fit = Self::new(commit, content_api, sdk, base);
+        let mut fit = Self::new(commit, content_api, sdk, base);
+        fit.not_built = not_built;
         // A developer build has no published SDK to fetch.
         fit.online.replace((!developer).then_some(online));
         Some(fit)
@@ -100,7 +108,15 @@ impl LocalFit {
             online: RefCell::default(),
             surface: RefCell::default(),
             game: OnceCell::new(),
+            not_built: Vec::new(),
         }
+    }
+
+    /// Whether the build played was tried with this mod and had to leave it out.
+    pub(crate) fn did_not_build(&self, id: &str, version: &str) -> bool {
+        self.not_built
+            .iter()
+            .any(|(left, at)| left == id && at == version)
     }
 
     /// Whether [`prepare`](Self::prepare) could make a build that isn't comparable yet so.
@@ -177,23 +193,32 @@ impl LocalFit {
     /// normal project reader and uses-table judge need go into a private, disposable folder.
     /// None when it can't be checked now, which says nothing about the mod.
     pub(crate) fn judge(&self, package: native::Bundle) -> Option<fit::Verdict> {
-        if !self.ready() {
-            return None;
-        }
-        let sdk = self.sdk.borrow().clone()?;
-        let dir = tempfile::tempdir().ok()?;
+        self.compare(package).ok().flatten()
+    }
+
+    /// [`judge`](Self::judge), telling a mod that can never be compared with this build (`None`)
+    /// from one that can't be now, because a file of the build isn't here (`Err`).
+    pub(crate) fn compare(&self, package: native::Bundle) -> Result<Option<fit::Verdict>, String> {
+        let unread = |e: std::io::Error| e.to_string();
+        let sdk = self.sdk.borrow().clone().filter(|_| self.ready());
+        let sdk = sdk.ok_or_else(|| {
+            tr("The build's mod tools couldn't be read. Check your internet connection.").to_owned()
+        })?;
+        let dir = tempfile::tempdir().map_err(unread)?;
         for name in ["Cargo.toml", uses::USES_FILE] {
             if let Some(bytes) = package.files.get(name) {
-                fs::write(dir.path().join(name), bytes).ok()?;
+                fs::write(dir.path().join(name), bytes).map_err(unread)?;
             }
         }
         let bundle = native_mods::Bundle {
             manifest: package.manifest,
             dir: dir.path().to_owned(),
         };
-        let project = api::Project::read(&bundle).ok()?;
+        let Ok(project) = api::Project::read(&bundle) else {
+            return Ok(None);
+        };
         let missing = || Refusal::NoSdk { build: sdk.shown() };
-        fit::judge_with_game_loader(
+        let verdict = fit::judge_with_game_loader(
             &project,
             &self.commit,
             &sdk.index.build.game,
@@ -229,8 +254,13 @@ impl LocalFit {
                     .clone()
                     .ok_or_else(missing)
             },
-        )
-        .ok()
+        );
+        match verdict {
+            Ok(verdict) => Ok(Some(verdict)),
+            // The build was published without what the mod has to be compared with.
+            Err(_) if sdk.index.asset(build_data::ARCHIVE).is_err() => Ok(None),
+            Err(why) => Err(why.to_string()),
+        }
     }
 }
 
