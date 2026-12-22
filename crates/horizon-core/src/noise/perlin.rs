@@ -1,8 +1,8 @@
 use super::{
     DensityError, DensityVolume, GradientTable, PERLIN_GRADIENTS, dot, lerp2, lerp3, smoothstep,
-    smoothstep_derivative, wrap,
+    smoothstep_derivative, stack::TypedLayer, wrap,
 };
-use crate::{geometry::floor_i32, random::RandomSource};
+use crate::{geometry::floor_i32, jmath::floor_i32_in_range, random::RandomSource};
 use horizon_simd::{CpuWisdom, F32, Isa, Simd, Wisdom};
 
 /// Constant X-, Y-, and Z-components (`PERLIN_GRADIENTS[g][axis]`) for all 16 Perlin gradients,
@@ -2123,6 +2123,103 @@ horizon_simd::kernel! {
         for i in start..len {
             out[i] += amplitude * noise.get3_y0(xs[i] * freq, zs[i] * freq);
         }
+    }
+}
+
+/// Fewest layers worth one vector evaluation in [`sum_layers_y0`]: its cost does not depend on
+/// how many of its lanes are used.
+pub(super) const MIN_LAYER_BATCH: usize = 4;
+
+horizon_simd::kernel! {
+    /// One point of a layer stack at `y == 0.0`: the sum, in layer order from `0.0`, of
+    /// `amplitude * noise.get3_y0(x * frequency, z * frequency)`, with one layer per lane.
+    /// Every layer's offsets must be in `0.0..=256.0`, as a random source's draws make them.
+    pub(super) fn sum_layers_y0<'a, S: Simd>(
+        s: S,
+        layers: &'a [TypedLayer<PerlinNoise>],
+        x: f64,
+        z: f64,
+    ) -> f32 {
+        const {
+            assert!(S::F32_LANES <= 16);
+        }
+        let n = S::F32_LANES;
+        let mut value = 0.0_f32;
+        for batch in layers.chunks(n.max(MIN_LAYER_BATCH)) {
+            if !S::HAS_FAST_LUT16 || n < 4 || batch.len() < MIN_LAYER_BATCH {
+                for layer in batch {
+                    value += layer.amplitude
+                        * layer
+                            .noise
+                            .get3_y0(x * layer.frequency, z * layer.frequency);
+                }
+                continue;
+            }
+            // Lanes past the last layer stay zero, and their results are not read.
+            let mut dx_buf = [0.0_f32; 16];
+            let mut dy_buf = [0.0_f32; 16];
+            let mut dz_buf = [0.0_f32; 16];
+            let mut fade_y_buf = [0.0_f32; 16];
+            let mut amplitude_buf = [0.0_f32; 16];
+            let mut idx = [[0_u8; 16]; 8];
+            for (lane, layer) in batch.iter().enumerate() {
+                let noise = &*layer.noise;
+                let sx = wrap(x * layer.frequency) + noise.table.offsets[0];
+                let sz = wrap(z * layer.frequency) + noise.table.offsets[2];
+                // `wrap` leaves less than 2^25 in size, so the sums are in range. A `NaN`
+                // makes every corner `NaN` whatever its cell is.
+                let cx = floor_i32_in_range(sx);
+                let cz = floor_i32_in_range(sz);
+                dx_buf[lane] = (sx - f64::from(cx)) as f32;
+                dz_buf[lane] = (sz - f64::from(cz)) as f32;
+                // Gradient 0 has a Y component of one, so its product is the Y offset itself.
+                dy_buf[lane] = noise.y0_gy_dy[0];
+                fade_y_buf[lane] = noise.y0_fade_y;
+                amplitude_buf[lane] = layer.amplitude;
+                let px_i = (cx & 255) as usize;
+                let z0 = (i32::from(noise.perm_y0_lo[px_i]).wrapping_add(cz) & 255) as usize;
+                let z1 = (i32::from(noise.perm_y0_lo[px_i + 1]).wrapping_add(cz) & 255) as usize;
+                let z2 = (i32::from(noise.perm_y0_hi[px_i]).wrapping_add(cz) & 255) as usize;
+                let z3 = (i32::from(noise.perm_y0_hi[px_i + 1]).wrapping_add(cz) & 255) as usize;
+                let pg = &noise.perm_grad;
+                idx[0][lane] = pg[z0];
+                idx[1][lane] = pg[z1];
+                idx[2][lane] = pg[z2];
+                idx[3][lane] = pg[z3];
+                idx[4][lane] = pg[z0 + 1];
+                idx[5][lane] = pg[z1 + 1];
+                idx[6][lane] = pg[z2 + 1];
+                idx[7][lane] = pg[z3 + 1];
+            }
+            let lut_gx = s.prepare_lut16_f32(&X_GRADS_16);
+            let lut_gy = s.prepare_lut16_f32(&Y_GRADS_16);
+            let lut_gz = s.prepare_lut16_f32(&Z_GRADS_16);
+            let v_one = F32::splat(s, 1.0);
+            let dx = F32::load(s, &dx_buf[..n]);
+            let dy = F32::load(s, &dy_buf[..n]);
+            let dz = F32::load(s, &dz_buf[..n]);
+            let dx1 = dx - v_one;
+            let dy1 = dy - v_one;
+            let dz1 = dz - v_one;
+            let vals = [
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[0][..n], dx, dy, dz),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[1][..n], dx1, dy, dz),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[2][..n], dx, dy1, dz),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[3][..n], dx1, dy1, dz),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[4][..n], dx, dy, dz1),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[5][..n], dx1, dy, dz1),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[6][..n], dx, dy1, dz1),
+                dot_point_lut(s, &lut_gx, &lut_gy, &lut_gz, &idx[7][..n], dx1, dy1, dz1),
+            ];
+            let fade_y = F32::load(s, &fade_y_buf[..n]);
+            let res = lerp3_v(smoothstep_v(s, dx), fade_y, smoothstep_v(s, dz), vals);
+            let mut scaled = [0.0_f32; 16];
+            (F32::load(s, &amplitude_buf[..n]) * res).store(&mut scaled[..n]);
+            for &layer_value in &scaled[..batch.len()] {
+                value += layer_value;
+            }
+        }
+        value
     }
 }
 
