@@ -64,6 +64,17 @@ pub const COMPATIBLE_CORES: &[CompatibleCore] = &[
     },
 ];
 
+/// The exported traits that list the hooks they subscribe to, and the method listing them. The game
+/// loads no mod that answers one of these differently, whether or not its source names it.
+pub const SUBSCRIBED: &[(&str, &str)] = &[
+    ("Hooks", "subscribed"),
+    ("BlockPart", "block_subscribed"),
+    ("BlockEntityPart", "block_entity_subscribed"),
+    ("ItemPart", "item_subscribed"),
+    ("MenuPart", "menu_subscribed"),
+    ("FluidPart", "fluid_subscribed"),
+];
+
 /// The calls of one build and its core fingerprint.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Boundary {
@@ -75,6 +86,37 @@ pub struct Boundary {
     /// receives).
     pub core_owned: Vec<Owned>,
     pub calls: Vec<Call>,
+    /// The API's own functions that make a host call inside, by the name a uses table has for
+    /// them, each with the calls' keys: a mod that uses one makes them
+    /// ([`UsedCalls::with_wrapped`](crate::uses::UsedCalls::with_wrapped)).
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub wrappers: BTreeMap<String, Vec<String>>,
+    /// Which wasm mods built before it the game loads; `None` in the documents of the builds that
+    /// load only mods with the same core and the same calls.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loads: Option<Loads>,
+}
+
+/// The wasm mods a build loads though its own SDK's calls are others.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Loads {
+    /// The builds whose core the game takes as its own ([`COMPATIBLE_CORES`]).
+    pub sdks: Vec<String>,
+    /// Whether a changed or removed call refuses only the mods whose `uses.json` names it.
+    pub unused_calls: bool,
+}
+
+impl Loads {
+    /// What this build loads.
+    pub fn here() -> Self {
+        Self {
+            sdks: (COMPATIBLE_CORES.iter())
+                .flat_map(|core| core.sdks)
+                .map(|sdk| (*sdk).to_owned())
+                .collect(),
+            unused_calls: true,
+        }
+    }
 }
 
 /// One call both sides know.
@@ -84,6 +126,10 @@ pub struct Call {
     pub key: String,
     /// The generator's signature hash, an export's mixed with its id, as 16 hex digits.
     pub signature: String,
+    /// The signatures it had while fewer load phases could make it. The game loads their mods too:
+    /// they make it only where they still may.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub narrower: Vec<String>,
     /// The hash of the hand-written codecs it reaches, as 16 hex digits; `None` for none, and in
     /// the documents of the SDKs whose core fingerprint covered every codec.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -102,6 +148,32 @@ pub struct Owned {
     /// Its wire layout hash; `None` for a type that crosses by a hand-written codec, which
     /// [`Call::codecs`] or the core fingerprint covers.
     pub shape: Option<String>,
+    /// Its hashes before fields or cases marked `#[wire(since)]` were added: the game reads and
+    /// writes the type as the mods built then do.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<String>,
+}
+
+impl Owned {
+    /// Whether the game speaks to mods built when the type was `then`.
+    fn takes(&self, then: &Self) -> bool {
+        self.shape == then.shape
+            || (then.shape.as_ref()).is_some_and(|shape| self.older.contains(shape))
+    }
+}
+
+impl Call {
+    /// Whether the game loads mods built when this call was signed `signature`.
+    pub fn takes(&self, signature: &str) -> bool {
+        self.signature == signature || self.narrower.iter().any(|was| was == signature)
+    }
+
+    /// Whether the game speaks to mods built when this call reached the types `then`.
+    pub fn takes_types(&self, then: &[Owned]) -> bool {
+        self.owned.len() == then.len()
+            && (self.owned.iter().zip(then))
+                .all(|(now, was)| now.path == was.path && now.takes(was))
+    }
 }
 
 impl Boundary {
@@ -134,6 +206,9 @@ pub struct Compiled {
 pub struct CompiledCall {
     pub key: String,
     pub layout: String,
+    /// Its hashes in earlier builds whose mods the game loads as this one's ([`Call::narrower`]).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub older: Vec<String>,
     pub export: bool,
 }
 
@@ -237,7 +312,7 @@ pub fn apply(
     let mut compare = |before: &[Owned], after: &[Owned], by: Option<&str>| {
         for was in before {
             if let Some(now) = after.iter().find(|o| o.path == was.path)
-                && now.shape != was.shape
+                && !now.takes(was)
             {
                 layouts
                     .entry(was.path.clone())
@@ -284,7 +359,7 @@ pub fn apply(
                         if now.export { "an export" } else { "an import" }
                     ));
                 }
-                if now.signature != call.signature {
+                if !now.takes(&call.signature) {
                     said.push(format!(
                         "call `{}`: its signature hash changed (`{}` → `{}`), its arguments, answer or a borrowing record they reach: {USE_REFUSED}",
                         call.key, call.signature, now.signature
@@ -381,13 +456,18 @@ pub fn apply(
                     "call `{}` is gone from the compiled table: {REFUSED}",
                     call.key
                 ),
-                Some(n) if n.layout != call.layout || n.export != call.export => format!(
-                    "call `{}`: its compiled layout changed (`{}` → `{}`){}: {USE_REFUSED}",
-                    call.key,
-                    call.layout,
-                    n.layout,
-                    shown(Some(call.key.clone()))
-                ),
+                Some(n)
+                    if n.export != call.export
+                        || n.layout != call.layout && !n.older.contains(&call.layout) =>
+                {
+                    format!(
+                        "call `{}`: its compiled layout changed (`{}` → `{}`){}: {USE_REFUSED}",
+                        call.key,
+                        call.layout,
+                        n.layout,
+                        shown(Some(call.key.clone()))
+                    )
+                }
                 Some(_) => continue,
             };
             lines
