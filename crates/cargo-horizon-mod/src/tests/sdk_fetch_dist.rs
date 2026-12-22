@@ -42,6 +42,7 @@ fn a_pin_the_stored_list_lacks_refreshes_the_list_first() {
         keys: Vec::new(),
         kept_keys: Vec::new(),
         list: Some(listing(base.path(), tags)),
+        ..Trust::empty()
     };
     let newer = format!("sdk-{BUILD}");
     let listed = stale(&[newer.as_str()]).or_refreshed(BUILD, || panic!("a listed pin refreshed"));
