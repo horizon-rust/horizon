@@ -1091,6 +1091,9 @@ impl Items for FullItems {
     fn remove(&self, key: &str) -> Result<bool, String> {
         Ok(self.items.lock().unwrap().remove(key).is_some())
     }
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        Ok(self.items.lock().unwrap().contains_key(key))
+    }
 }
 
 #[test]
@@ -1169,6 +1172,91 @@ impl Items for RefusedDeletes {
         *left -= 1;
         Ok(self.items.lock().unwrap().remove(key).is_some())
     }
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        Ok(self.items.lock().unwrap().contains_key(key))
+    }
+}
+
+/// A login keychain as macOS keeps it for apps without a Developer ID: an item is readable only by
+/// the build that made it. Any build may remove it or write over it, but one another build wrote
+/// over is readable by neither (measured on macOS 15 and 26 with two ad hoc signed builds).
+struct BuildItems<'a> {
+    build: u32,
+    /// The build that can read each item, if any, and its secret.
+    items: &'a Mutex<HashMap<String, (Option<u32>, String)>>,
+}
+impl Items for BuildItems<'_> {
+    fn read(&self, key: &str) -> Result<Option<String>, String> {
+        match self.items.lock().unwrap().get(key) {
+            Some((build, _)) if *build != Some(self.build) => Err(macos_keychain_refused().into()),
+            item => Ok(item.map(|(_, piece)| piece.clone())),
+        }
+    }
+    fn write(&self, key: &str, piece: &str) -> Result<(), String> {
+        let mut items = self.items.lock().unwrap();
+        let reader = match items.get(key) {
+            Some((build, _)) => build.filter(|build| *build == self.build),
+            None => Some(self.build),
+        };
+        items.insert(key.into(), (reader, piece.to_string()));
+        Ok(())
+    }
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        Ok(self.items.lock().unwrap().remove(key).is_some())
+    }
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        Ok(self.items.lock().unwrap().contains_key(key))
+    }
+}
+
+#[test]
+fn a_new_sign_in_replaces_one_macos_wont_let_an_updated_launcher_read() {
+    let items = Mutex::default();
+    let old = BuildItems {
+        build: 1,
+        items: &items,
+    };
+    let updated = BuildItems {
+        build: 2,
+        items: &items,
+    };
+    set_item(&old, UUID, "old").unwrap();
+    // The refused read is an error, not a missing sign-in, and loses nothing.
+    assert_eq!(
+        get_item(&updated, UUID).unwrap_err(),
+        macos_keychain_refused()
+    );
+    assert_eq!(get_item(&old, UUID).unwrap(), Some("old".into()));
+    set_item(&updated, UUID, "new").unwrap();
+    assert_eq!(get_item(&updated, UUID).unwrap(), Some("new".into()));
+    // The same over the pieces of a launcher from before #4912.
+    delete_pieces(&old, UUID).unwrap();
+    old.write(UUID, "ol").unwrap();
+    old.write(&piece_key(UUID, 1), "d").unwrap();
+    set_item(&updated, UUID, "newer").unwrap();
+    assert_eq!(get_item(&updated, UUID).unwrap(), Some("newer".into()));
+}
+
+#[test]
+fn a_refused_keychain_read_tells_the_player_what_to_do() {
+    struct Refused;
+    impl SecretStore for Refused {
+        fn get(&self, _: &str) -> Result<Option<String>, String> {
+            Err(macos_keychain_refused().into())
+        }
+        fn set(&self, _: &str, _: &str) -> Result<(), String> {
+            unreachable!("a status read writes nothing")
+        }
+        fn delete(&self, _: &str) -> Result<(), String> {
+            unreachable!("a status read removes nothing")
+        }
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+    let status = session::status(&Refused, UUID);
+    assert_eq!(status.state, session::State::Retry);
+    assert_eq!(status.message, macos_keychain_refused());
 }
 
 #[test]
@@ -1278,7 +1366,7 @@ fn macos_removed_executable_error_requests_a_restart_and_new_sign_in() {
     assert_eq!(said, MACOS_LAUNCHER_RESTART);
     assert!(said.contains("Restart the launcher"));
     assert!(said.contains("sign in with Microsoft again"));
-    for code in [0, 2, -25300, -25293, -25291, 100001, 100003] {
+    for code in [0, 2, -25300, -25291, 100001, 100003] {
         assert_eq!(macos_keychain_says(code), None, "OSStatus {code}");
     }
 }
@@ -1290,20 +1378,22 @@ fn only_the_typed_macos_removed_executable_failure_gets_the_restart_message() {
     let failure = |code| {
         keyring::Error::PlatformFailure(Box::new(security_framework::base::Error::from_code(code)))
     };
-    assert_eq!(write_error(failure(100002)), MACOS_LAUNCHER_RESTART);
-    for code in [-25300, -25293, -25291, 100003] {
+    assert_eq!(keyring_error(failure(100002)), MACOS_LAUNCHER_RESTART);
+    assert_eq!(keyring_error(failure(-67068)), MACOS_LAUNCHER_RESTART);
+    assert_eq!(keyring_error(failure(-25293)), macos_keychain_refused());
+    for code in [-25300, -25291, 100003] {
         let error = failure(code);
         let original = error.to_string();
         assert_ne!(original, MACOS_LAUNCHER_RESTART);
-        assert_eq!(write_error(error), original);
+        assert_eq!(keyring_error(error), original);
     }
     let unrelated = keyring::Error::PlatformFailure(Box::new(std::io::Error::other(
         "OSStatus 100002: unrelated provider",
     )));
     let original = unrelated.to_string();
-    assert_eq!(write_error(unrelated), original, "not a string match");
+    assert_eq!(keyring_error(unrelated), original, "not a string match");
     assert_eq!(
-        write_error(keyring::Error::NoEntry),
+        keyring_error(keyring::Error::NoEntry),
         keyring::Error::NoEntry.to_string()
     );
 }

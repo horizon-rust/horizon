@@ -1672,6 +1672,10 @@ trait Items {
     fn write(&self, key: &str, piece: &str) -> Result<(), String>;
     /// Removes one item; false when there was none.
     fn remove(&self, key: &str) -> Result<bool, String>;
+    /// Whether there is an item, without opening it: no consent prompt, and an answer also for an
+    /// item this launcher may not read.
+    #[cfg(any(target_os = "macos", test))]
+    fn holds(&self, key: &str) -> Result<bool, String>;
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -1766,30 +1770,39 @@ fn get_item(items: &dyn Items, key: &str) -> Result<Option<String>, String> {
 /// they would read back as part of this one. A removal the keychain refuses puts the old items
 /// back: the merged secret beside the pieces left would read as a longer, unparseable one, and
 /// pieces removed before the failure can't be had again except from here.
+///
+/// Only such a split secret is read first. Another build of the launcher may have written the item,
+/// and macOS then refuses the read (every ad hoc signed update is a new app to it): a read before
+/// each write made every new sign-in fail with the same error as the old one (#26207). Writing over
+/// such an item works but leaves it unreadable to this build too, so it is made anew. The write in
+/// place comes first: a locked or refusing keychain fails there, with the old secret still whole.
 #[cfg(any(target_os = "macos", test))]
 fn set_item(items: &dyn Items, key: &str, secret: &str) -> Result<(), String> {
-    let mut before = Vec::new();
-    if let Some(piece) = items.read(key)? {
-        before.push((key.to_string(), piece));
-        for n in 1.. {
-            match items.read(&piece_key(key, n))? {
-                Some(piece) => before.push((piece_key(key, n), piece)),
-                None => break,
-            }
-        }
-    }
+    // None when a piece can't be read: nothing to put back, and the launcher couldn't use it.
+    let before = if items.holds(&piece_key(key, 1))? {
+        (0..)
+            .map(|n| piece_key(key, n))
+            .map_while(|key| match items.read(&key) {
+                Ok(piece) => piece.map(|piece| Ok((key, piece))),
+                Err(e) => Some(Err(e)),
+            })
+            .collect::<Result<Vec<_>, String>>()
+            .ok()
+    } else {
+        None
+    };
+    let held = items.holds(key)?;
     items.write(key, secret)?;
+    if held && matches!(items.remove(key), Ok(true)) {
+        items.write(key, secret)?;
+    }
     for n in 1.. {
         match items.remove(&piece_key(key, n)) {
             Ok(true) => {}
             Ok(false) => break,
             Err(e) => {
-                if before.is_empty() {
-                    let _ = items.remove(key);
-                } else {
-                    for (key, piece) in &before {
-                        let _ = items.write(key, piece);
-                    }
+                for (key, piece) in before.iter().flatten() {
+                    let _ = items.write(key, piece);
                 }
                 return Err(e);
             }
@@ -1820,15 +1833,29 @@ fn credential_manager_says(code: u32) -> Option<&'static str> {
 #[cfg(any(target_os = "macos", test))]
 pub const MACOS_LAUNCHER_RESTART: &str = "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.";
 
+/// The saved sign-in is another build's: macOS knows an app without a Developer ID by its exact
+/// build, so each update asks, and a dismissed or wrong password refuses the read (#26207).
+pub fn macos_keychain_refused() -> &'static str {
+    crate::i18n::tr(
+        "macOS didn't let the launcher read your saved sign-in. This can happen after a launcher update. Try again, enter your Mac's login password and choose Always Allow, or sign in with Microsoft again.",
+    )
+}
+
 #[cfg(any(target_os = "macos", test))]
 fn macos_keychain_says(code: i32) -> Option<&'static str> {
-    // CSSM's Unix ENOENT: Keychain cannot identify an executable removed by an older updater.
-    (code == 100002).then_some(MACOS_LAUNCHER_RESTART)
+    match code {
+        // CSSM's Unix ENOENT, and errSecCSStaticCodeNotFound from the item API: Keychain cannot
+        // identify an executable removed by an older updater.
+        100002 | -67068 => Some(MACOS_LAUNCHER_RESTART),
+        // errSecAuthFailed, whose own text blames a user name or passphrase nobody entered.
+        -25293 => Some(macos_keychain_refused()),
+        _ => None,
+    }
 }
 
 /// The keyring crate's error as the player reads it.
 #[cfg(any(target_os = "macos", target_os = "windows"))]
-fn write_error(e: keyring::Error) -> String {
+fn keyring_error(e: keyring::Error) -> String {
     #[cfg(target_os = "macos")]
     if let keyring::Error::PlatformFailure(inner) = &e {
         if let Some(said) = inner
@@ -1860,14 +1887,24 @@ impl Items for KeyringItems {
         match keyring::Entry::new(SERVICE, key).and_then(|e| e.get_password()) {
             Ok(secret) => Ok(Some(secret)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(e) => Err(e.to_string()),
+            Err(e) => Err(keyring_error(e)),
         }
     }
+    #[cfg(target_os = "windows")]
     fn write(&self, key: &str, piece: &str) -> Result<(), String> {
         keyring::Entry::new(SERVICE, key)
             .and_then(|e| e.set_password(piece))
-            .map_err(write_error)
+            .map_err(keyring_error)
     }
+    /// Not through the keyring crate, which reads the item before it writes or removes one: macOS
+    /// refuses that read, or asks for the player's password, when another build of the launcher
+    /// wrote the item (#26207).
+    #[cfg(target_os = "macos")]
+    fn write(&self, key: &str, piece: &str) -> Result<(), String> {
+        security_framework::passwords::set_generic_password(SERVICE, key, piece.as_bytes())
+            .map_err(keychain_error)
+    }
+    #[cfg(target_os = "windows")]
     fn remove(&self, key: &str) -> Result<bool, String> {
         match keyring::Entry::new(SERVICE, key).and_then(|e| e.delete_credential()) {
             Ok(()) => Ok(true),
@@ -1875,6 +1912,41 @@ impl Items for KeyringItems {
             Err(e) => Err(e.to_string()),
         }
     }
+    #[cfg(target_os = "macos")]
+    fn remove(&self, key: &str) -> Result<bool, String> {
+        found(security_framework::passwords::delete_generic_password(
+            SERVICE, key,
+        ))
+    }
+    #[cfg(target_os = "macos")]
+    fn holds(&self, key: &str) -> Result<bool, String> {
+        use security_framework::item::{ItemClass, ItemSearchOptions};
+        found(
+            ItemSearchOptions::new()
+                .class(ItemClass::generic_password())
+                .service(SERVICE)
+                .account(key)
+                .load_attributes(true)
+                .search(),
+        )
+    }
+}
+
+/// Whether there was an item to act on.
+#[cfg(target_os = "macos")]
+fn found<T>(answer: security_framework::base::Result<T>) -> Result<bool, String> {
+    const ITEM_NOT_FOUND: i32 = -25300;
+    match answer {
+        Ok(_) => Ok(true),
+        Err(e) if e.code() == ITEM_NOT_FOUND => Ok(false),
+        Err(e) => Err(keychain_error(e)),
+    }
+}
+
+/// A Keychain error as the player reads it.
+#[cfg(target_os = "macos")]
+fn keychain_error(e: security_framework::base::Error) -> String {
+    macos_keychain_says(e.code()).map_or_else(|| e.to_string(), str::to_owned)
 }
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
