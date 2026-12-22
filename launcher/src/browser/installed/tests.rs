@@ -1402,3 +1402,81 @@ fn removing_last_jar_owner_deletes_cached_jar_while_shared_owner_keeps_it() {
         "unrelated cached jar must still be untouched"
     );
 }
+
+#[test]
+fn publish_batch_rolls_back_all_files_and_settings_on_mid_batch_fault() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = dir.path();
+    let mods_dir = home.join("horizon-mods");
+    fs::create_dir_all(&mods_dir).unwrap();
+
+    // Existing working set: core v1 installed and enabled.
+    let core_path = mods_dir.join("core.hmod");
+    fs::write(&core_path, b"core-v1").unwrap();
+    super::super::java::set_enabled(home, "core", true).unwrap();
+    let entry = |id: &str, ver: &str| Entry {
+        source: SourceId::Horizon,
+        project: id.into(),
+        slug: id.into(),
+        title: id.into(),
+        kind: Kind::Mod,
+        version: ver.into(),
+        number: ver.into(),
+        file: format!("horizon-mods/{id}.hmod"),
+        checksum: String::new(),
+        page: String::new(),
+        dependency: false,
+        verdict: None,
+        skipped: Vec::new(),
+        namespaces: Vec::new(),
+        required_deps: Vec::new(),
+    };
+    let initial = Installed {
+        entries: vec![entry("core", "1.0.0")],
+    };
+    initial.save(home).unwrap();
+
+    // Stage an update to core (v2) together with a new mod app (v1), and inject a
+    // fault when placing the second file (after core v1 has already been replaced).
+    let stage = staging(home).unwrap();
+    let staged_core = stage.path().join("core-v2.hmod");
+    let staged_app = stage.path().join("app-v1.hmod");
+    fs::write(&staged_core, b"core-v2").unwrap();
+    fs::write(&staged_app, b"app-v1").unwrap();
+
+    let next = Installed {
+        entries: vec![entry("core", "2.0.0"), entry("app", "1.0.0")],
+    };
+    let settings =
+        super::super::java::settings_many(home, &[("core", true), ("app", true)]).unwrap();
+    transaction::FAULT.set(Some("replace-second"));
+    let err = next
+        .publish_batch(
+            home,
+            &[
+                FileChange {
+                    old: Some("horizon-mods/core.hmod"),
+                    new: Some(("horizon-mods/core.hmod", &staged_core)),
+                    directory: false,
+                },
+                FileChange {
+                    old: None,
+                    new: Some(("horizon-mods/app.hmod", &staged_app)),
+                    directory: false,
+                },
+            ],
+            Some(settings),
+        )
+        .unwrap_err();
+    assert!(err.contains("Could not update"), "{err}");
+
+    // Previous working set must be completely intact after rollback.
+    assert_eq!(fs::read(&core_path).unwrap(), b"core-v1");
+    assert!(!mods_dir.join("app.hmod").exists());
+    assert!(super::super::java::is_enabled(home, "core"));
+    assert!(!super::super::java::is_enabled(home, "app"));
+    let loaded = Installed::load(home).unwrap();
+    assert_eq!(loaded.entries.len(), 1);
+    assert_eq!(loaded.entries[0].project, "core");
+    assert_eq!(loaded.entries[0].version, "1.0.0");
+}
