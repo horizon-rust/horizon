@@ -110,6 +110,7 @@ mod while_playing;
 mod window_root;
 mod worlds_page;
 
+use glass_ui::CutStraight as _;
 use gpui::{
     actions, div, ease_out_quint, prelude::*, px, relative, size, Animation, AnimationExt,
     AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FocusHandle, FontWeight, Hsla,
@@ -376,7 +377,7 @@ struct Launcher {
     storage_revoke_error: Option<String>,
     /// The build asked for (its base and back-up choice) while the permission question is open:
     /// Allow resumes it, not a plain build.
-    native_consent_build: Option<(Option<String>, bool)>,
+    native_consent_build: Option<(Option<String>, native_mods::BackUp)>,
     disk_for: Vec<String>,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
@@ -429,11 +430,11 @@ struct Launcher {
     /// The last build asked for (its instance id, its base when one was given or resolved,
     /// and its back-up choice): Install for missing build tools resumes that build, not
     /// the instance and version now selected.
-    native_failed_request: Option<(String, Option<String>, bool)>,
+    native_failed_request: Option<(String, Option<String>, native_mods::BackUp)>,
     /// The build-tools installation under way (`install_tools_button`): the build it resumes
     /// when it ends. A build started meanwhile clears it, so its end then applies nothing
     /// over that build.
-    native_tools_install: Option<(String, Option<String>, bool)>,
+    native_tools_install: Option<(String, Option<String>, native_mods::BackUp)>,
     /// The native mods the build under way (or the last one) was given (`native_build.rs`).
     native_built_mods: Vec<String>,
     /// Where truncating texts were laid out, for their full-text hover labels (`glass_ui::cut`).
@@ -700,6 +701,9 @@ struct Launcher {
     shader_answers: u64,
     /// `native_status::answers` when last drawn: native mod files a worker found changed.
     native_answers: u64,
+    /// Whether the sign-ins were read again after the keychain answered late
+    /// ([`Self::read_after_late_keychain`]).
+    late_keychain_read: bool,
     world_packs: datapacks_page::WorldPacks,
     export: Option<export_page::ExportPanel>,
     launch: Option<launch_page::LaunchPanel>,
