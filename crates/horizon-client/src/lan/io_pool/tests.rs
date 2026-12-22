@@ -645,18 +645,20 @@ fn read_budget_yields_to_peer_and_sweeps_then_drains_without_stall() {
     }
 }
 
-/// A server's stop waits for its disconnects: once the wait returns, the client has
-/// the message and the connection is closed.
+/// A server's stop waits for its disconnects, and no longer: the wait ends as soon as
+/// the message is on the socket.
 #[test]
-fn waiting_for_disconnects_ends_once_the_connection_has_closed() {
+fn waiting_for_disconnects_ends_once_the_message_is_sent() {
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
     let mut client = Connection::connect("127.0.0.1", port, Duration::from_secs(5)).unwrap();
     let server = Connection::from_stream(listener.accept().unwrap().0).unwrap();
     let served = serve(server, quiet, Duration::from_secs(30));
     served.send(vec![body(0x1d, 5)], Some(End::Disconnect));
-    wait_for_disconnects(Duration::from_secs(10));
-    assert!(matches!(served.outbox.queue().at, At::Closed));
+    let started = Instant::now();
+    wait_for_disconnects(Duration::from_secs(20));
+    assert!(started.elapsed() < Duration::from_secs(10));
+    assert!(!served.outbox.queue().disconnecting);
     assert_eq!(client.recv().unwrap(), packet(&body(0x1d, 5)));
     assert!(client.recv().unwrap_err().is_end_of_stream());
 }

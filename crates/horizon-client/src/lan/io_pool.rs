@@ -41,12 +41,12 @@ const MAX_PACKETS_PER_TURN: usize = 64;
 const MAX_READS_PER_TURN: usize = 16;
 const WAKER: Token = Token(usize::MAX);
 
-/// Connections told to disconnect and not closed yet.
+/// Connections told to disconnect whose disconnect is not on the socket yet.
 static DISCONNECTING: (Mutex<usize>, Condvar) = (Mutex::new(0), Condvar::new());
 
 /// Waits, up to `limit`, until every connection told to disconnect has written
-/// its disconnect and closed: a server's stop must not end before the message
-/// reaches the socket.
+/// its disconnect to its socket (or closed): a server's stop must not end before
+/// the message is on its way.
 pub fn wait_for_disconnects(limit: Duration) {
     let (count, closed) = &DISCONNECTING;
     let count = count.lock().unwrap_or_else(PoisonError::into_inner);
@@ -363,7 +363,12 @@ impl Outbox {
         q.at = At::Closed;
         q.bodies = Vec::new();
         q.end = None;
-        if std::mem::take(&mut q.disconnecting) {
+        drop(q);
+        self.disconnect_sent();
+    }
+    /// The connection owes [`wait_for_disconnects`] nothing more.
+    fn disconnect_sent(&self) {
+        if std::mem::take(&mut self.queue().disconnecting) {
             *DISCONNECTING
                 .0
                 .lock()
@@ -1007,6 +1012,7 @@ impl Conn {
         self.serve_buf = bodies;
         if finished && self.draining && self.written == self.out.len() && self.close_at.is_none() {
             self.close_at = Some(now + LINGER);
+            self.outbox.disconnect_sent();
         }
     }
 

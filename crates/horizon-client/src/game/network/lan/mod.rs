@@ -1700,6 +1700,10 @@ impl Game<'_> {
         };
         host.hub.drain_provenance_alerts();
         host.hub.disconnect_all();
+        // A connection tells the hub it left before its thread goes on to the next
+        // one: nothing reads that any more, so the hub goes first, or the threads
+        // wait on it while this one waits on them.
+        drop(host);
         // The disconnect packets reach the sockets before the stop goes on.
         horizon_client::lan::wait_for_disconnects(std::time::Duration::from_millis(100));
         self.world.block_log = None;
