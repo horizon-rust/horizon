@@ -428,6 +428,9 @@ impl Game<'_> {
         if this.world.game_time % 20 == 0 {
             this.forget_gone_hoppers();
         }
+        this.wake_hoppers_near_vehicles();
+        // Items spawned in the entity pass, after the pickup's wake scan (a laid egg).
+        this.wake_hoppers_near_items();
         // The game's own loop reads the pending-entity set in place; a mod's slot may change it
         // mid-pass, so it keeps the start-of-pass copy.
         let levels = this.tickets.levels();
@@ -701,6 +704,7 @@ impl Game<'_> {
             if tick.neighbor_updates != 0 {
                 // The neighbour updates need the collision shape for this tick.
                 self.world.shulkers.insert(pos, shulker.clone());
+                self.note_dynamic_collision_change(pos);
             }
             // `ShulkerBoxBlockEntity.doNeighborUpdates` at the start and the
             // end of an opening or closing lid: the box's collision shape
@@ -764,13 +768,9 @@ impl Game<'_> {
                             .is_some_and(|v| v == "dry");
                         if dry { Ticking::Idle } else { Ticking::Yes }
                     }
-                    "minecraft:jukebox" => {
-                        let record = registry
-                            .state(state)
-                            .and_then(|s| s.properties.get("has_record"))
-                            .is_some_and(|v| v == "true");
-                        if record { Ticking::Yes } else { Ticking::Idle }
-                    }
+                    // Every state ticks: a 26.4 playlist jukebox starts an
+                    // empty jukebox under a container of discs too.
+                    "minecraft:jukebox" => Ticking::Yes,
                     n if FurnaceKind::from_block(n).is_some() => Ticking::Yes,
                     _ if !name.starts_with("minecraft:") && self.native_ticks(name) => Ticking::Yes,
                     _ => Ticking::No,

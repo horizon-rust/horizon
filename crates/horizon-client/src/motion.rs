@@ -322,7 +322,7 @@ pub enum MotionEvent {
         enabled: bool,
     },
     Health(crate::health::HealthEvent),
-    /// `LivingEntity.handleDamageEvent`: the hurt sound the player hears.
+    /// `LivingEntity.makeSound`'s hurt or death sound: the others hear it, not this player.
     HurtSound(&'static str),
     /// `Entity.lavaHurt`'s broadcast GENERIC_BURN after a landed lava hit.
     LavaBurn {
@@ -391,7 +391,8 @@ pub enum MotionEvent {
     /// wither rose; the server adds its Wither unless peaceful.
     InsideWitherRose,
     /// An `entity_inside` part's `EntityWrite::AddEffect`: the server adds the
-    /// effect, unless peaceful.
+    /// effect (`LivingEntity.addEffect`) on every difficulty, creative players
+    /// included (a spectator never sweeps blocks: `isAffectedByBlocks`).
     InsideEffect {
         id: &'static str,
         duration: i32,
@@ -1967,6 +1968,10 @@ impl MotionWorld<'_, '_, '_> {
             p.fall_distance,
             p.steps,
         );
+        // The copy's landing must not end the wind charge impulse context:
+        // a burst at jump touchdown launches the real player, whose landing
+        // still measures from the impact point (#25258).
+        let impulse = p.impulse;
         let events = p.events.len();
         p.server_copy = true;
         let travelled = self.player_travel(Vec3::ZERO);
@@ -1977,6 +1982,7 @@ impl MotionWorld<'_, '_, '_> {
         scratch.clear();
         SERVER_TRAVEL_HISTORY.set(scratch);
         (p.fall_distance, p.steps) = (fall_distance, steps);
+        p.impulse = impulse;
         // The wall hit is the server's own: its sound and damage events stay.
         let kept: Vec<_> = p
             .wall_hit_events

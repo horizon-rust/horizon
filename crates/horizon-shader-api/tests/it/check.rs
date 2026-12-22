@@ -133,6 +133,46 @@ fn the_options_sizing_the_shadow_map_need_no_override() {
 }
 
 #[test]
+fn the_option_controlling_sky_clouds_needs_no_override() {
+    let sky_pack = |clouds: &str, opt: &str| {
+        let manifest = format!(
+            "schema = 1\nid = \"c\"\nname = \"C\"\nversion = \"1\"\napi = \"0.2\"\n\
+             [sky]\nfile = \"sky.wgsl\"\nclouds = {clouds}\n{opt}"
+        );
+        let mut files = std::collections::BTreeMap::new();
+        files.insert(MANIFEST.into(), manifest.into_bytes());
+        files.insert(
+            "sky.wgsl".into(),
+            b"fn sky(input: SkyInput) -> vec4<f32> { return input.color; }\n".to_vec(),
+        );
+        Pack::from_files(files).unwrap()
+    };
+    let bool_opt = "[[options]]\nid = \"vanilla_clouds\"\nname = \"Vanilla\"\n\
+                    type = \"bool\"\ndefault = false\n";
+    let report = check(&sky_pack("\"vanilla_clouds\"", bool_opt)).unwrap();
+    assert_eq!(
+        report.sky.unwrap().clouds,
+        Some(horizon_shader_api::SkyClouds::Option(
+            "vanilla_clouds".into()
+        ))
+    );
+    let choice_opt = "[[options]]\nid = \"clouds\"\nname = \"Clouds\"\ntype = \"choice\"\n\
+                      values = [\"Off\", \"Vanilla\", \"Volumetric\"]\ndefault = \"Volumetric\"\n";
+    let report = check(&sky_pack(
+        "{ option = \"clouds\", values = [1] }",
+        choice_opt,
+    ))
+    .unwrap();
+    assert_eq!(
+        report.sky.unwrap().clouds,
+        Some(horizon_shader_api::SkyClouds::Values {
+            option: "clouds".into(),
+            values: vec![1],
+        })
+    );
+}
+
+#[test]
 fn sky_orbit_and_tilt_options_need_no_override_and_day_count_compiles() {
     let manifest = "\
 schema = 1
@@ -2281,7 +2321,7 @@ fn a_stage_holds_twenty_four_thousand_expressions() {
     );
 }
 
-/// The limits through the whole check, not the manifest alone: 40 post passes and 128 options,
+/// The limits through the whole check, not the manifest alone: 40 post passes and 1024 options,
 /// each option an `override` one pass reads, translate for every backend; one more pass or one
 /// more option and the pack is refused.
 #[test]
@@ -2313,13 +2353,13 @@ fn a_pack_at_the_post_and_option_limits_passes_the_check() {
         files.insert(MANIFEST.into(), manifest.into_bytes());
         Pack::from_files(files)
     };
-    let report = check(&pack(40, 128).unwrap()).unwrap();
+    let report = check(&pack(40, 1024).unwrap()).unwrap();
     let post = (report.stages.iter()).filter(|s| s.kind == StageKind::Post);
     assert_eq!(post.count(), 40);
-    let e = pack(41, 128).unwrap_err();
+    let e = pack(41, 1024).unwrap_err();
     assert!(e.contains("41 post passes; a pack may chain 40"), "{e}");
-    let e = pack(40, 129).unwrap_err();
-    assert!(e.contains("129 options; a pack may declare 128"), "{e}");
+    let e = pack(40, 1025).unwrap_err();
+    assert!(e.contains("1025 options; a pack may declare 1024"), "{e}");
 }
 
 /// A 0.2 pack with `[ray_tracing]` and the entity stage `entity` (no post pass, no material),

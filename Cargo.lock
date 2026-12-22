@@ -764,6 +764,7 @@ dependencies = [
  "toml",
  "toml_edit",
  "ureq",
+ "url",
  "wasm-encoder 0.261.0",
  "wasmparser 0.261.0",
  "wat",
@@ -2574,7 +2575,6 @@ dependencies = [
  "horizon-engine-slots",
  "horizon-game-discovery",
  "horizon-guest-stack",
- "horizon-hdr",
  "horizon-hooks",
  "horizon-items",
  "horizon-java-properties",
@@ -2597,7 +2597,6 @@ dependencies = [
  "horizon-threads",
  "horizon-world",
  "log",
- "miniz_oxide 0.8.9",
  "mio",
  "naga",
  "objc2 0.6.5",
@@ -2617,7 +2616,6 @@ dependencies = [
  "smallvec",
  "socket2 0.6.7",
  "tempfile",
- "unicode-bidi",
  "ureq",
  "wgpu",
  "windows-sys 0.61.2",
@@ -2642,6 +2640,7 @@ dependencies = [
  "horizon-client-core",
  "horizon-client-input",
  "horizon-command",
+ "horizon-controllers",
  "horizon-core",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2662,6 +2661,7 @@ dependencies = [
  "horizon-pvp-hud",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-simd",
  "horizon-splitscreen",
  "horizon-system",
  "horizon-theme",
@@ -2701,6 +2701,10 @@ dependencies = [
  "horizon-world",
  "serde_json",
 ]
+
+[[package]]
+name = "horizon-controllers"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-core"
@@ -3010,7 +3014,6 @@ dependencies = [
  "horizon-client",
  "horizon-mod-api",
  "horizon-mod-host",
- "horizon-mod-package",
  "horizon-mod-wasm",
  "log",
  "tempfile",
@@ -3298,7 +3301,6 @@ dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
  "horizon-platform",
- "log",
  "open",
  "serde",
  "serde_json",
@@ -3440,7 +3442,8 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "horizon-addresses",
- "horizon-anticheat",
+ "horizon-chunk-codec",
+ "horizon-chunk-store",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -3457,6 +3460,7 @@ dependencies = [
  "toml",
  "ureq",
  "windows-sys 0.61.2",
+ "xxhash-rust",
  "zip",
 ]
 
@@ -3470,7 +3474,6 @@ dependencies = [
  "horizon-core",
  "horizon-java-properties",
  "horizon-protocol",
- "horizon-world",
  "iana-time-zone",
  "log",
  "serde",
@@ -3489,7 +3492,6 @@ dependencies = [
  "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
- "horizon-server-files",
  "rustix 1.1.6",
  "serde",
  "toml",
@@ -3519,6 +3521,7 @@ dependencies = [
  "horizon-core",
  "naga",
  "png",
+ "spirv",
  "zip",
 ]
 
@@ -3596,6 +3599,7 @@ dependencies = [
  "horizon-assets",
  "horizon-core",
  "horizon-mod-api-macros",
+ "horizon-simd",
  "horizon-threads",
  "indexmap",
  "libm",

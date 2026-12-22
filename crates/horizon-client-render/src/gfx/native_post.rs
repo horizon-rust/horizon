@@ -10,7 +10,10 @@ use glam::{Mat4, Vec3};
 use horizon_shader_api::{
     Frame as FrameInputs, Primaries, StageKind,
     check::CheckedStage,
-    stages::{GROUP, POST_ALBEDO_BINDING, POST_OPAQUE_COLOR_BINDING, POST_OPAQUE_DEPTH_BINDING},
+    stages::{
+        GROUP, POST_ALBEDO_BINDING, POST_HAND_MASK_BINDING, POST_OPAQUE_COLOR_BINDING,
+        POST_OPAQUE_DEPTH_BINDING, POST_TRANSLUCENT_SURFACE_BINDING,
+    },
 };
 
 use super::{Frame, external::OpaqueCopy};
@@ -265,8 +268,10 @@ struct Display {
     picture: Option<([u32; 2], wgpu::TextureView)>,
 }
 
-/// The world's colour, depth, surface and albedo views a set of bind groups was made for.
+/// The world's colour, depth, surface, albedo and translucent surface views a set of bind groups
+/// was made for.
 type WorldViews = (
+    wgpu::TextureView,
     wgpu::TextureView,
     wgpu::TextureView,
     wgpu::TextureView,
@@ -337,6 +342,8 @@ pub struct NativePost {
     frame: wgpu::Buffer,
     /// The depth and color before translucent terrain, for a pack with `post_opaque`.
     opaque: Option<(wgpu::TextureView, wgpu::TextureView)>,
+    /// `[entity] hand = "scene"`: the mask of pixels the first-person hand drew (`hand_mask`).
+    hand_mask: Option<wgpu::TextureView>,
     linear: wgpu::Sampler,
     nearest: wgpu::Sampler,
     /// Two targets of the world's size, written in turn (none with a single pass).
@@ -379,6 +386,16 @@ pub struct NativeFrame {
     /// surface_albedo`'s, else a 1×1 blank the binding reads.
     albedo: wgpu::Texture,
     pub albedo_view: wgpu::TextureView,
+    /// The translucent terrain's surface target, the post stage's `scene_translucent_surface`:
+    /// `[material] translucent_surface`'s, else a 1×1 blank the binding reads.
+    translucent_surface: wgpu::Texture,
+    pub translucent_surface_view: wgpu::TextureView,
+    /// `[entity] hand = "scene"`: the mask of pixels the hand drew, else a 1×1 blank.
+    hand_mask: wgpu::Texture,
+    pub hand_mask_view: wgpu::TextureView,
+    /// `[entity] hand = "scene"`: dedicated reversed-Z depth buffer so `scene_depth` stays intact.
+    hand_depth: wgpu::Texture,
+    pub hand_depth_view: wgpu::TextureView,
     pub(super) buffer: wgpu::Buffer,
     /// Group 3 of the sky and material stages, and its entries (a material stage that traces
     /// joins them with the scene's).
@@ -428,6 +445,8 @@ pub struct NativeFrame {
     pub reflection_full: bool,
     /// The device's `max_texture_dimension_2d`, for clamping `frame.reflection_resolution`.
     max_texture_dimension_2d: u32,
+    /// Whether the device adds to `atomic<f32>` buffers itself: `frame.has_float_atomics`.
+    float_atomics: bool,
     /// Whether the pack's material reads `opaque_depth` or `opaque_color`
     /// (`NativePack::new`): else they stay 1×1 and unwritten, and the world pass doesn't break
     /// before translucent terrain to copy them.
@@ -680,6 +699,12 @@ impl NativeFrame {
         let surface_view = surface.create_view(&Default::default());
         let albedo = albedo_target(device, [1, 1]);
         let albedo_view = albedo.create_view(&Default::default());
+        let translucent_surface = surface_target(device, [1, 1]);
+        let translucent_surface_view = translucent_surface.create_view(&Default::default());
+        let hand_mask = hand_mask_target(device, [1, 1]);
+        let hand_mask_view = hand_mask.create_view(&Default::default());
+        let hand_depth = hand_depth_target(device, [1, 1]);
+        let hand_depth_view = hand_depth.create_view(&Default::default());
         let opaque_depth = depth_copy(device, [1, 1]);
         let opaque_color = color_copy(device, [1, 1]);
         let blank = copy_target(
@@ -752,6 +777,12 @@ impl NativeFrame {
             surface_view,
             albedo,
             albedo_view,
+            translucent_surface,
+            translucent_surface_view,
+            hand_mask,
+            hand_mask_view,
+            hand_depth,
+            hand_depth_view,
             opaque_depth,
             opaque_color,
             reflection: blank.clone(),
@@ -766,6 +797,7 @@ impl NativeFrame {
             reflects: false,
             reflection_full: false,
             max_texture_dimension_2d: device.limits().max_texture_dimension_2d,
+            float_atomics: kept::float_atomics(device),
             reads_opaque: false,
             linear,
             decoder: Decoder::new(device, linear),
@@ -1031,6 +1063,23 @@ impl NativeFrame {
         }
     }
 
+    /// Sizes the translucent surface target: the world's while the material stage writes it, else
+    /// a blank.
+    pub fn fit_translucent_surface(&mut self, device: &wgpu::Device, size: [u32; 2]) {
+        if [
+            self.translucent_surface.width(),
+            self.translucent_surface.height(),
+        ] != size
+            && let Some(surface) =
+                super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                    surface_target(device, size)
+                })
+        {
+            self.translucent_surface_view = surface.create_view(&Default::default());
+            self.translucent_surface = surface;
+        }
+    }
+
     /// Sizes the albedo target to the world's size.
     pub fn fit_albedo(&mut self, device: &wgpu::Device, size: [u32; 2]) {
         if [self.albedo.width(), self.albedo.height()] != size
@@ -1042,6 +1091,31 @@ impl NativeFrame {
             self.albedo_view = albedo.create_view(&Default::default());
             self.albedo = albedo;
         }
+    }
+
+    /// Sizes the scene hand's mask and dedicated depth buffer; returns whether `hand_mask_view` changed.
+    pub fn fit_hand_targets(&mut self, device: &wgpu::Device, size: [u32; 2]) -> bool {
+        let mut changed = false;
+        if [self.hand_mask.width(), self.hand_mask.height()] != size
+            && let Some(mask) =
+                super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                    hand_mask_target(device, size)
+                })
+        {
+            self.hand_mask_view = mask.create_view(&Default::default());
+            self.hand_mask = mask;
+            changed = true;
+        }
+        if [self.hand_depth.width(), self.hand_depth.height()] != size
+            && let Some(depth) =
+                super::frame_targets::made(device, super::frame_targets::Kind::Pack, || {
+                    hand_depth_target(device, size)
+                })
+        {
+            self.hand_depth_view = depth.create_view(&Default::default());
+            self.hand_depth = depth;
+        }
+        changed
     }
 
     /// Binds `view` as this frame's `reflection` (`None`: the blank). The mirror is drawn
@@ -1191,6 +1265,7 @@ impl NativeFrame {
             .and_then(|layer| self.sprite_materials.get(&layer).copied())
             .unwrap_or(0);
         inputs.jitter = self.jitter;
+        inputs.has_float_atomics = u32::from(self.float_atomics);
         if let Some(distance) = self.ray_distance {
             (inputs.has_ray_tracing, inputs.ray_distance) = (1, distance);
         }
@@ -1312,7 +1387,7 @@ pub fn present_constants<'a>(
         .collect()
 }
 
-/// The solid terrain's surface target of `size`, drawn and read.
+/// A surface target of `size`, drawn and read: the solid terrain's, and the translucent's.
 fn surface_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
     device.create_texture(&wgpu::TextureDescriptor {
         label: Some("Native shader pack surface"),
@@ -1325,9 +1400,57 @@ fn surface_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
         sample_count: 1,
         dimension: wgpu::TextureDimension::D2,
         format: super::native_material::SURFACE_FORMAT,
-        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        // Tests read the target back.
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+            | wgpu::TextureUsages::TEXTURE_BINDING
+            | if cfg!(test) {
+                wgpu::TextureUsages::COPY_SRC
+            } else {
+                wgpu::TextureUsages::empty()
+            },
         view_formats: &[],
         texture_binding_view_dimension: None,
+    })
+}
+
+/// Format of `[entity] hand = "scene"`'s `hand_mask` texture (`1.0` on hand pixels, `0.0` elsewhere).
+pub const HAND_MASK_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+
+/// The scene hand's pixel mask (`[entity] hand = "scene"`).
+fn hand_mask_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Native shader pack hand mask"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: HAND_MASK_FORMAT,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::TEXTURE_BINDING,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
+    })
+}
+
+/// The scene hand's dedicated reversed-Z depth buffer (`[entity] hand = "scene"`).
+fn hand_depth_target(device: &wgpu::Device, size: [u32; 2]) -> wgpu::Texture {
+    device.create_texture(&wgpu::TextureDescriptor {
+        label: Some("Native shader pack hand depth"),
+        size: wgpu::Extent3d {
+            width: size[0],
+            height: size[1],
+            depth_or_array_layers: 1,
+        },
+        mip_level_count: 1,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Depth32Float,
+        usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+        texture_binding_view_dimension: None,
+        view_formats: &[],
     })
 }
 
@@ -1474,7 +1597,6 @@ impl NativePost {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn new_cancellable(
         device: &wgpu::Device,
         stages: Vec<CheckedStage>,
@@ -1509,11 +1631,20 @@ impl NativePost {
                 wgpu::TextureSampleType::Uint,
             ));
         }
+        if manifest.translucent_surface {
+            entries.push(texture_entry(
+                POST_TRANSLUCENT_SURFACE_BINDING,
+                wgpu::TextureSampleType::Uint,
+            ));
+        }
         if manifest.post_opaque {
             entries.extend([
                 texture_entry(POST_OPAQUE_DEPTH_BINDING, wgpu::TextureSampleType::Depth),
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
+        }
+        if manifest.entity_hand == horizon_shader_api::Hand::Scene {
+            entries.push(texture_entry(POST_HAND_MASK_BINDING, float));
         }
         entries.extend(pack_texture_entries(&frame.textures));
         entries
@@ -1599,6 +1730,8 @@ impl NativePost {
             textures: frame.textures.clone(),
             frame: frame.buffer.clone(),
             opaque: manifest.post_opaque.then(|| frame.opaque_views()),
+            hand_mask: (manifest.entity_hand == horizon_shader_api::Hand::Scene)
+                .then(|| frame.hand_mask_view.clone()),
             shadow: (
                 frame.shadow_map.view.clone(),
                 frame.shadow_map.sampler.clone(),
@@ -1661,6 +1794,14 @@ impl NativePost {
         }
     }
 
+    /// The scene hand's mask was resized. Drop post groups which still bind the old view.
+    pub(super) fn refresh_hand_mask(&mut self, frame: &NativeFrame) {
+        if self.hand_mask.is_some() {
+            self.hand_mask = Some(frame.hand_mask_view.clone());
+            self.groups = None;
+        }
+    }
+
     /// Makes what the chain draws into and its groups (`make`), where they are missing or of
     /// another size. Without the video memory for them, all of it is dropped and the chain draws
     /// nothing this frame: kept, a texture that found no room would leave its groups invalid, and
@@ -1669,6 +1810,7 @@ impl NativePost {
         &mut self,
         device: &wgpu::Device,
         world: (
+            &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
@@ -1692,6 +1834,7 @@ impl NativePost {
         &mut self,
         device: &wgpu::Device,
         world: (
+            &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
@@ -1789,11 +1932,12 @@ impl NativePost {
         if self
             .groups
             .as_ref()
-            .is_some_and(|((color, depth, surface, albedo), _)| {
+            .is_some_and(|((color, depth, surface, albedo, translucent), _)| {
                 color == world.0
                     && depth == world.1
                     && surface == world.2
                     && albedo == world.3
+                    && translucent == world.4
                     && self.traced == generation
             })
         {
@@ -1860,6 +2004,16 @@ impl NativePost {
                     resource: wgpu::BindingResource::TextureView(world.3),
                 });
             }
+            if self
+                .entries
+                .iter()
+                .any(|e| e.binding == POST_TRANSLUCENT_SURFACE_BINDING)
+            {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_TRANSLUCENT_SURFACE_BINDING,
+                    resource: wgpu::BindingResource::TextureView(world.4),
+                });
+            }
             if let Some((depth, color)) = &self.opaque {
                 entries.extend([
                     wgpu::BindGroupEntry {
@@ -1871,6 +2025,12 @@ impl NativePost {
                         resource: wgpu::BindingResource::TextureView(color),
                     },
                 ]);
+            }
+            if let Some(hand_mask) = &self.hand_mask {
+                entries.push(wgpu::BindGroupEntry {
+                    binding: POST_HAND_MASK_BINDING,
+                    resource: wgpu::BindingResource::TextureView(hand_mask),
+                });
             }
             entries.extend(pack_texture_group_entries(&self.textures));
             // The pack's targets, a blank one in place of the one this pass writes.
@@ -1927,6 +2087,7 @@ impl NativePost {
                 world.1.clone(),
                 world.2.clone(),
                 world.3.clone(),
+                world.4.clone(),
             ),
             groups,
         ));
@@ -1936,12 +2097,12 @@ impl NativePost {
     /// The whole post stage in one call: `run_chain`, then `run_display` onto `screen`, of the
     /// window's size.
     #[cfg(test)]
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         world: (
+            &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
@@ -1963,12 +2124,12 @@ impl NativePost {
     /// `scene`, the terrain's scene and the camera (`trace` said this frame's `frame` has it),
     /// the passes built against it draw. Without passes the world, or the world resolved at
     /// `display` (`WorldPost::display`), is decoded in `run_display`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn run_chain(
         &mut self,
         device: &wgpu::Device,
         encoder: &mut wgpu::CommandEncoder,
         world: (
+            &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
             &wgpu::TextureView,
@@ -2044,7 +2205,7 @@ impl NativePost {
         resolved: Option<&wgpu::TextureView>,
         timing: Option<&mut super::pack_timing::PassTiming>,
     ) {
-        let Some(((world, _, _, _), groups)) = &self.groups else {
+        let Some(((world, _, _, _, _), groups)) = &self.groups else {
             return;
         };
         let groups = kept::current(&self.kept, groups);
@@ -2307,7 +2468,8 @@ pub fn frame_inputs(
         selected_block_material: 0,
         selected_block_padding: [0; 3],
         biome_key: pack.biome_key,
-        biome_key_padding: [0; 3],
+        has_float_atomics: 0,
+        float_atomics_padding: [0; 2],
     }
 }
 
@@ -3169,7 +3331,13 @@ api = \"0.2\"
         });
         let red = |post: &mut NativePost| {
             let mut encoder = device.create_command_encoder(&Default::default());
-            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
+            let world = (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             encoder.copy_texture_to_buffer(
                 screen.as_image_copy(),
@@ -3389,7 +3557,13 @@ api = \"0.2\"
         post.run(
             &device,
             &mut encoder,
-            (&color, &depth, &frame.surface_view, &frame.albedo_view),
+            (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            ),
             &view,
             [4, 4],
             None,
@@ -3569,7 +3743,13 @@ api = \"0.2\"
             post.run(
                 &device,
                 &mut encoder,
-                (&color, &depth, &frame.surface_view, &frame.albedo_view),
+                (
+                    &color,
+                    &depth,
+                    &frame.surface_view,
+                    &frame.albedo_view,
+                    &frame.translucent_surface_view,
+                ),
                 &view,
                 [4, 4],
                 None,
@@ -3840,7 +4020,13 @@ api = \"0.2\"
                 ..Default::default()
             }));
             let view = screen.create_view(&Default::default());
-            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
+            let world = (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             let buffer = crate::gfx::copy_frame(&device, &mut encoder, &screen, [4, 4]);
             queue.submit([encoder.finish()]);
@@ -3981,7 +4167,13 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             post.run(
                 &device,
                 &mut encoder,
-                (&world, &depth, &native.surface_view, &native.albedo_view),
+                (
+                    &world,
+                    &depth,
+                    &native.surface_view,
+                    &native.albedo_view,
+                    &native.translucent_surface_view,
+                ),
                 &view,
                 [4, 4],
                 None,
@@ -4062,7 +4254,13 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 world_post.finish_with(&mut encoder, &resolved, &group, None);
             }
             let size = [SIZE, SIZE];
-            let inputs = (&world, &depth, &frame.surface_view, &frame.albedo_view);
+            let inputs = (
+                &world,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
             post.run_chain(&device, &mut encoder, inputs, size, size, size, None, None);
             let resolved = fxaa.then_some(&resolved);
             post.run_display(&device, &mut encoder, &screen_view, resolved, None);
@@ -4140,7 +4338,13 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
             world_post.finish_with(&mut encoder, &color, &group, None);
             let resolved = world_post.resolve_taa(&device, &queue, &mut encoder, None);
             let resolved = resolved.expect("TAA resolves the pack's world");
-            let inputs = (&color, &depth, &frame.surface_view, &frame.albedo_view);
+            let inputs = (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
             post.run_chain(
                 &device,
                 &mut encoder,
@@ -4255,7 +4459,13 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
         let resolved = world_post.resolve_taa(device, queue, &mut encoder, None);
         let resolved = resolved.expect("TAA resolves the pack's world");
         let display = world_post.resolved_size().unwrap();
-        let inputs = (&color, &depth, &frame.surface_view, &frame.albedo_view);
+        let inputs = (
+            &color,
+            &depth,
+            &frame.surface_view,
+            &frame.albedo_view,
+            &frame.translucent_surface_view,
+        );
         post.run_chain(
             device,
             &mut encoder,
@@ -4510,7 +4720,13 @@ fn tonemap(input: TonemapInput) -> vec3<f32> {
                 ..Default::default()
             }));
             let view = screen.create_view(&Default::default());
-            let world = (&color, &depth, &frame.surface_view, &frame.albedo_view);
+            let world = (
+                &color,
+                &depth,
+                &frame.surface_view,
+                &frame.albedo_view,
+                &frame.translucent_surface_view,
+            );
             post.run(&device, &mut encoder, world, &view, [4, 4], None, None);
             // The renderer's rule, then its curve, as it runs them after the pack's chain.
             if crate::gfx::horizon_tone_curve(hdr, true, post.tonemaps()) {
