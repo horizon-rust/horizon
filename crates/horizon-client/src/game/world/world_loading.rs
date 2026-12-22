@@ -1424,17 +1424,27 @@ pub(super) fn make_streaming(
         .is_some_and(|s| s.features || s.lakes);
     // A generator that cannot be built (a layer block the registry lacks, a level shorter
     // than the noise) leaves the world on its flat ground, as it was before.
-    let flat_vanilla = if let Some(settings) = flat_settings {
-        let overrides = world_worldgen_overrides(
+    let flat_overrides = (flat.is_some() || flat_settings.is_some()).then(|| {
+        world_worldgen_overrides(
             world_root,
             &options.resources,
             &biomes,
             enabled_features,
             &pack.additional_data,
-        );
+        )
+    });
+    if let Some(overrides) = &flat_overrides {
+        // The generator checks this for the other levels; the flat ground builds without one.
+        let mut resolved = overrides.clone();
+        horizon_client::save::merge_saved_world_gen_dimensions_from(gen_settings, &mut resolved);
+        resolved
+            .check_level_type(dim.id())
+            .map_err(|e| e.to_string())?;
+    }
+    let flat_vanilla = if let (Some(settings), Some(overrides)) = (flat_settings, &flat_overrides) {
         match VanillaTerrain::for_flat(
             terrain_resources,
-            &overrides,
+            overrides,
             seed,
             &settings,
             automatic_structures,

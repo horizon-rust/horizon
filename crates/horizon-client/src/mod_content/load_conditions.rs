@@ -265,6 +265,13 @@ pub fn build_with_conditions(
                         .split('/')
                         .nth(3)
                         .is_some_and(|kind| TERRAIN_KINDS.contains(&kind));
+                if terrain && let Some(owner) = terrain_owner(mods, m, &file) {
+                    warnings.push(format!(
+                        "mod {}: {file}: not read: the namespace is mod {owner}'s",
+                        m.id
+                    ));
+                    continue;
+                }
                 // A terrain file that is not JSON is reported below.
                 let conditional = terrain
                     && serde_json::from_slice::<J>(&bytes)
@@ -327,8 +334,8 @@ pub fn build_with_conditions(
                                 Ok(text) => text,
                                 Err(e) => {
                                     warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
-                                    // Empty text never decodes, so `decodable_densities`
-                                    // leaves out all of this mod's.
+                                    // `decodable_densities` leaves out all of a mod's
+                                    // when one has no text.
                                     if bundle == NOISES || bundle == DENSITIES {
                                         mod_densities.push((bundle, id, String::new()));
                                     }

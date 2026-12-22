@@ -108,24 +108,29 @@ impl GeneratorError {
     /// Whether what is missing or unusable is a mod's or a data pack's, not the game's.
     pub fn is_added_resource(&self) -> bool {
         match self {
-            Self::Missing(_, id) | Self::BuildRange(id) => added_namespace(id).is_some(),
+            Self::Missing(_, id) => added_namespace(id).is_some(),
+            Self::BuildRange(_) => true,
             _ => false,
         }
     }
 }
 /// A dimension type that is gone with its mod, or unusable, must not give the
-/// level another build height: its saved chunks would be cut to it.
-fn check_dimension_type(data: &GeneratorData, ty: &Value) -> Result<(), GeneratorError> {
+/// level another build height: its saved chunks would be cut to it. A vanilla
+/// type that a pack breaks keeps vanilla's.
+pub(super) fn check_dimension_type(
+    types: &BTreeMap<String, String>,
+    ty: &Value,
+) -> Result<(), GeneratorError> {
+    if overrides::LevelHeight::of_type(ty, types).is_some() {
+        return Ok(());
+    }
     match ty {
-        Value::String(id) if added_namespace(id).is_some() => {
-            if !data.dimension_types.contains_key(id) {
-                Err(GeneratorError::Missing("dimension type", id.clone()))
-            } else if overrides::LevelHeight::of_type(ty, &data.dimension_types).is_none() {
-                Err(GeneratorError::BuildRange(id.clone()))
-            } else {
-                Ok(())
-            }
+        Value::String(id) if overrides::LevelHeight::vanilla(id).is_some() => Ok(()),
+        Value::String(id) if !types.contains_key(id) => {
+            Err(GeneratorError::Missing("dimension type", id.clone()))
         }
+        Value::String(id) => Err(GeneratorError::BuildRange(id.clone())),
+        Value::Object(_) => Err(GeneratorError::BuildRange("(inline)".to_owned())),
         _ => Ok(()),
     }
 }
@@ -3773,7 +3778,7 @@ impl OverworldGenerator {
             )?;
             preset_json["dimensions"][dimension].clone()
         };
-        check_dimension_type(&data, &stem["type"])?;
+        check_dimension_type(&data.dimension_types, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's or mod's level stem may be superflat too.
@@ -3822,7 +3827,7 @@ impl OverworldGenerator {
         dimension: Option<&str>,
     ) -> Result<Self, GeneratorError> {
         let generator = &stem["generator"];
-        check_dimension_type(&data, &stem["type"])?;
+        check_dimension_type(&data.dimension_types, &stem["type"])?;
         // The level's build range: its dimension type's, a data pack's
         // over the vanilla one.
         let level = overrides::LevelHeight::of_type(&stem["type"], &data.dimension_types)
@@ -8847,6 +8852,37 @@ mod tests {
 #[cfg(test)]
 mod missing_resource_tests {
     use super::*;
+
+    #[test]
+    fn a_level_needs_its_dimension_types_build_range() {
+        let types = BTreeMap::from([
+            ("litho:tall".to_owned(), r#"{"height":512}"#.to_owned()),
+            ("litho:bad".to_owned(), r#"{"height":500}"#.to_owned()),
+            ("minecraft:overworld".to_owned(), "{}".to_owned()),
+        ]);
+        let check = |ty: Value| check_dimension_type(&types, &ty);
+        for ty in [
+            Value::from("litho:tall"),
+            "minecraft:overworld".into(),
+            "minecraft:the_end".into(),
+            "overworld".into(),
+            serde_json::json!({"min_y": 0, "height": 256}),
+        ] {
+            assert!(check(ty.clone()).is_ok(), "{ty}");
+        }
+        for ty in ["litho:gone", "minecraft:gone"] {
+            assert!(matches!(
+                check(ty.into()),
+                Err(GeneratorError::Missing("dimension type", _))
+            ));
+        }
+        for ty in [
+            Value::from("litho:bad"),
+            serde_json::json!({"min_y": 0, "height": 250}),
+        ] {
+            assert!(matches!(check(ty), Err(GeneratorError::BuildRange(_))));
+        }
+    }
 
     /// Preparing the game's data again can't bring back a mod's file, so its
     /// absence names the mod, not the bundle.

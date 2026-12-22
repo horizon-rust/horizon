@@ -239,6 +239,10 @@ impl LevelHeight {
     /// packs' `types` over the vanilla ones.
     pub fn of_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
         match ty {
+            // An id without a namespace is vanilla's.
+            Value::String(id) if !id.contains(':') => {
+                Self::of_type(&format!("minecraft:{id}").into(), types)
+            }
             Value::String(id) => match types.get(id) {
                 Some(json) if !id.starts_with("minecraft:") => Self::of_added(json),
                 Some(json) => Self::of_json(&serde_json::from_str(json).ok()?),
@@ -503,6 +507,17 @@ impl WorldgenOverrides {
             None => Value::String(level.to_owned()),
         };
         LevelHeight::of_type(&ty, types)
+    }
+    /// Whether `level`'s dimension type is there and gives a build range, as the generator checks
+    /// before it builds a level (`check_dimension_type`).
+    pub fn check_level_type(&self, level: &str) -> Result<(), super::generator::GeneratorError> {
+        let none = BTreeMap::new();
+        let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
+        let Some(stem) = self.entries.get(DIMENSIONS).and_then(|d| d.get(level)) else {
+            return Ok(());
+        };
+        let stem: Value = serde_json::from_str(stem)?;
+        super::generator::check_dimension_type(types, &stem["type"])
     }
     /// The id and JSON of the dimension type a mod or a pack gave `level`, resolved as `level_height`
     /// does: None when the level takes a vanilla type no pack changed.

@@ -3049,7 +3049,19 @@ fn readable_terrain(bundle: &str, bytes: Vec<u8>) -> std::result::Result<String,
 /// A mod's noises and density functions: (bundle, id, text).
 type Terrain = Vec<(&'static str, String, String)>;
 
-/// For each of `mods`, the others whose noises or density functions it names.
+/// The other mod that owns the namespace of `m`'s terrain `file`. A package's own files are held
+/// to its namespaces, but a jar it carries may hold any.
+fn terrain_owner<'a>(mods: &'a [ContentMod], m: &ContentMod, file: &str) -> Option<&'a str> {
+    let namespace = file.split('/').nth(1)?;
+    let owns = |m: &ContentMod| m.content.namespaces.iter().any(|n| n == namespace);
+    if owns(m) {
+        return None;
+    }
+    mods.iter().find(|other| owns(other)).map(|m| m.id.as_str())
+}
+
+/// For each of `mods`, the others whose noises or density functions it may
+/// name: every string of its density functions that is an id of theirs.
 fn density_needs(mods: &[(String, Terrain)]) -> Vec<BTreeSet<usize>> {
     fn names<'a>(value: &'a serde_json::Value, out: &mut Vec<&'a str>) {
         match value {
@@ -3069,7 +3081,7 @@ fn density_needs(mods: &[(String, Terrain)]) -> Vec<BTreeSet<usize>> {
         .enumerate()
         .map(|(i, (_, entries))| {
             let mut needs = BTreeSet::new();
-            for (_, _, text) in entries {
+            for (_, _, text) in entries.iter().filter(|(b, ..)| *b == DENSITIES) {
                 let value = serde_json::from_str(text).unwrap_or_default();
                 let mut named = Vec::new();
                 names(&value, &mut named);
@@ -3101,6 +3113,10 @@ fn decodable_densities(
         let (mut noises, mut densities) = vanilla.clone();
         for ((_, entries), _) in mods.iter().zip(taken).filter(|(_, taken)| **taken) {
             for (bundle, id, text) in entries {
+                // Another mod's entry of the same id must not hide it.
+                if text.is_empty() {
+                    return Some(format!("{id} can't be read"));
+                }
                 let into = if *bundle == NOISES {
                     &mut noises
                 } else {
@@ -3128,10 +3144,24 @@ fn decodable_densities(
             }
             with
         };
-        for i in 0..mods.len() {
-            let with = joined(&taken, i);
-            if with != taken && refusal(&with).is_none() {
-                taken = with;
+        // Alone first, until a pass adds none: what `needs` holds may be no reference, only a
+        // string the decoder ignores. Then those that need each other.
+        for together in [false, true] {
+            loop {
+                let before = taken.clone();
+                for i in 0..mods.len() {
+                    let mut with = taken.clone();
+                    with[i] = true;
+                    if together {
+                        with = joined(&taken, i);
+                    }
+                    if with != taken && refusal(&with).is_none() {
+                        taken = with;
+                    }
+                }
+                if taken == before {
+                    break;
+                }
             }
         }
         for i in 0..mods.len() {

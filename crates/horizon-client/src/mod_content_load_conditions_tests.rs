@@ -544,6 +544,70 @@ fn a_malformed_density_function_leaves_out_all_of_its_mods() {
     );
 }
 
+/// Another mod's file of the same id doesn't hide the malformed one.
+#[test]
+fn a_mod_with_a_malformed_density_function_stays_out_when_another_has_its_id() {
+    let entry = |id: &str, text: &str| (DENSITIES, id.to_owned(), text.to_owned());
+    let scratch = tempfile::tempdir().unwrap();
+    fs::create_dir_all(scratch.path().join("worldgen")).unwrap();
+    for name in [NOISES, DENSITIES] {
+        fs::write(scratch.path().join(name), "{}").unwrap();
+    }
+    let mods = vec![
+        (
+            "broken".to_owned(),
+            vec![entry("shared:x", ""), entry("broken:good", "2.0")],
+        ),
+        ("alpha".to_owned(), vec![entry("shared:x", "1.0")]),
+    ];
+    let mut warnings = Vec::new();
+    let taken = decodable_densities(scratch.path(), mods, &mut warnings).unwrap();
+    assert_eq!(taken, [entry("shared:x", "1.0")]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
+/// A string the decoder ignores is no reference to the broken mod it names.
+#[test]
+fn a_mod_that_only_mentions_a_broken_ones_file_stays() {
+    let (_scratch, root, _) = terrain_root(&[
+        (
+            "alpha",
+            &[(
+                "data/alpha/worldgen/density_function/a.json",
+                r#"{"type":"minecraft:abs","argument":-1.0,"comment":"broken:b"}"#,
+            )],
+        ),
+        (
+            "broken",
+            &[(
+                "data/broken/worldgen/density_function/b.json",
+                r#"{"type":"broken:missing"}"#,
+            )],
+        ),
+    ]);
+    assert_eq!(
+        bundle(&root, "densities").keys().collect::<Vec<_>>(),
+        ["alpha:a"]
+    );
+}
+
+/// A jar may hold files of any namespace, but not another mod's terrain.
+#[test]
+fn terrain_in_another_mods_namespace_is_its_owners() {
+    let scratch = tempfile::tempdir().unwrap();
+    let mods = ["alpha", "beta"].map(|id| {
+        let mod_manifest = manifest(id, "");
+        folder_mod(
+            &scratch.path().join(id),
+            &[("horizon-mod.toml", mod_manifest.as_str())],
+        )
+    });
+    let owner = |file: &str| terrain_owner(&mods, &mods[0], file);
+    assert_eq!(owner("data/beta/dimension_type/tall.json"), Some("beta"));
+    assert_eq!(owner("data/alpha/dimension_type/tall.json"), None);
+    assert_eq!(owner("data/library/worldgen/noise/a.json"), None);
+}
+
 #[test]
 fn terrain_that_is_not_utf_8_is_refused_with_a_reason() {
     assert!(readable_terrain(DIMENSION_TYPES, vec![b'"', 0xff, b'"']).is_err());
