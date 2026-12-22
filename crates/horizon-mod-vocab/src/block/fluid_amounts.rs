@@ -4,8 +4,8 @@
 use std::fmt;
 
 /// A droplet amount, matching Fabric's `FluidConstants` conversion constants.
-// No wire: this is a mod-side conversion value that never crosses the boundary.
-// Exhaustive: its field is public so mods build it directly.
+// no wire: this is a mod-side conversion value that never crosses the boundary.
+// exhaustive: its field is public so mods build it directly.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Droplets(
     /// The raw number of droplets.
@@ -51,6 +51,7 @@ impl Droplets {
 }
 
 /// An error from converting droplets to millibuckets.
+// no wire: conversion-only error value that never crosses the boundary.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 #[non_exhaustive]
 pub enum DropletConversionError {
