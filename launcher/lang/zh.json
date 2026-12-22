@@ -2151,5 +2151,7 @@
   "Hide compiler output": "隐藏编译器输出",
   "Refused to read build log through a link.": "已拒绝通过链接读取构建日志。",
   "Show compiler output": "显示编译器输出",
-  "Waiting for compiler output…": "正在等待编译器输出…"
+  "Waiting for compiler output…": "正在等待编译器输出…",
+  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet ({size}). Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具（{size}）也尚未下载。请检查网络连接，然后重试。",
+  "Horizon's download server can't be reached, and the mod tools for {build} aren't downloaded yet. Check your internet connection, then try again.": "无法连接 Horizon 的下载服务器，{build} 的模组工具也尚未下载。请检查网络连接，然后重试。"
 }
