@@ -423,7 +423,7 @@ impl Launcher {
             .filter(|(id, _)| unconsented.is_empty() || unconsented.contains(id))
             .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
             .collect();
-        self.pending_consent = Some(PendingConsent::Build(mods, home));
+        self.pending_consent = Some(PendingConsent::build(mods, home));
     }
 
     /// Cancel and Escape share the transition; neither can execute a pending action.
@@ -500,6 +500,10 @@ impl Launcher {
                         } else {
                             allow.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         match native_consent::resolve(&mut this.pending_consent, true, true, &mut this.settings, &this.mods.home()) {
+                            Err(error) if this.pending_consent.is_none() => {
+                                this.cancel_native_consent();
+                                this.native_error = Some(error);
+                            }
                             Err(error) => this.consent_error = Some(error),
                             Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
                                 PendingConsent::Build(..) => this.build_native_allowed(),

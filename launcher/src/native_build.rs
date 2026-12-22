@@ -16,13 +16,13 @@ impl Pending {
     }
 }
 
-/// An update to `base` whose mods change with it. `home` holds the native mods as they are then:
+/// An update to `base` whose mods change with it. `after` holds the native mods as they are then:
 /// what is built and allowed; the instance's own change once the build is there.
 pub(super) struct Along {
     instance: String,
     base: String,
     check: held_update::Check,
-    home: std::sync::Arc<tempfile::TempDir>,
+    after: std::sync::Arc<held_update::NativeAfter>,
 }
 
 impl Launcher {
@@ -52,22 +52,22 @@ impl Launcher {
         self.native_stopping = false;
         self.native_step = Some(tr("Downloading the new mod versions…").into());
         let work = cx.background_executor().spawn(async move {
-            let home = held_update::native_after(&instance, &check);
-            (instance, check, home)
+            let after = held_update::native_after(&instance, &check);
+            (instance, check, after)
         });
         cx.spawn(async move |this, cx| {
-            let (instance, check, home) = work.await;
+            let (instance, check, after) = work.await;
             let _ = this.update(cx, |this, cx| {
                 this.native_step = None;
                 let stopped = std::mem::take(&mut this.native_stopping);
-                match home {
+                match after {
                     _ if stopped => this.native_done = Some(tr(native_mods::CANCELLED).into()),
-                    Ok(home) => {
+                    Ok(after) => {
                         this.native_along = Some(Along {
                             instance: instance.id.clone(),
                             base: to.clone(),
                             check,
-                            home: home.into(),
+                            after: after.into(),
                         });
                         this.build_native_for(instance, Some(to), back_up);
                     }
@@ -97,7 +97,7 @@ impl Launcher {
         base: Option<&str>,
     ) -> std::path::PathBuf {
         self.along(&instance.id, base)
-            .map_or_else(|| instance.home.clone(), |a| a.home.path().to_owned())
+            .map_or_else(|| instance.home.clone(), |a| a.after.home.path().to_owned())
     }
 
     /// Goes on with the build the permission question was about.
@@ -183,7 +183,7 @@ impl Launcher {
                 .filter(|(id, _)| unconsented.contains(id))
                 .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
                 .collect();
-            self.pending_consent = Some(PendingConsent::Build(mods, home));
+            self.pending_consent = Some(PendingConsent::build(mods, home));
             self.native_consent_build = Some((base, back_up));
             return;
         }
@@ -341,7 +341,7 @@ impl Launcher {
         // instance is selected by the time it ends.
         let home = self.native_home(&instance, Some(&base));
         let along = self.along(&instance.id, Some(&base));
-        let along = along.map(|along| (along.check.clone(), along.home.clone()));
+        let along = along.map(|along| (along.check.clone(), along.after.clone()));
         self.native_built_mods = native_status::enabled(&home)
             .into_iter()
             .map(|(id, ..)| id)
@@ -368,8 +368,10 @@ impl Launcher {
             native_mods::deliver_once(
                 |deliver| {
                     let agreed = back_up.clone();
-                    let switch = along.as_ref().map(|(check, _kept)| {
-                        |built: &str| held_update::switch_native(&instance, check, &agreed, built)
+                    let switch = along.as_ref().map(|(check, after)| {
+                        |built: &str| {
+                            held_update::switch_native(&instance, check, after, &agreed, built)
+                        }
                     });
                     native_mods::build_then(
                         &base,

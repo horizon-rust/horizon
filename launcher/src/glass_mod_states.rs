@@ -471,11 +471,11 @@ impl Launcher {
                 let _ = self.tx.send(Msg::NativeRegistryConsent(inventory, reply));
             }
             ("trust", "generic") => {
-                self.pending_consent = Some(PendingConsent::Build(Vec::new(), self.mods.home()));
+                self.pending_consent = Some(PendingConsent::build(Vec::new(), self.mods.home()));
             }
             ("trust", _) => {
                 // Every switched-on native mod, as the real request names them.
-                self.pending_consent = Some(PendingConsent::Build(
+                self.pending_consent = Some(PendingConsent::build(
                     vec![
                         native_consent::NamedMod::new("fast-ore", "fast-ore"),
                         native_consent::NamedMod::new("greeter", "greeter"),

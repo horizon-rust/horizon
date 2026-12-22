@@ -385,10 +385,13 @@ impl Store {
         let write = || -> std::io::Result<()> {
             let mut pending = tempfile::NamedTempFile::new_in(data)?;
             pending.write_all(&serde_json::to_vec_pretty(self).unwrap())?;
+            // On disk before what follows it, such as the mods of the build an instance moves to.
+            pending.as_file().sync_all()?;
             pending.persist(data.join(FILE))?;
             Ok(())
         };
-        write().map_err(|e| format!("{FILE}: {e}"))
+        write().map_err(|e| format!("{FILE}: {e}"))?;
+        crate::data_location::sync_dir(data).map_err(|e| format!("{FILE}: {e}"))
     }
 }
 

@@ -503,7 +503,7 @@ impl Launcher {
                                         .then(|| request.map(|(_, base, back_up)| (base, back_up)))
                                         .flatten();
                                     self.pending_consent =
-                                        Some(PendingConsent::Build(named, home.clone()));
+                                        Some(PendingConsent::build(named, home.clone()));
                                     no_consent = true;
                                 } else if !unreadable.is_empty() {
                                     let error = trf(

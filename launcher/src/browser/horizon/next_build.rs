@@ -646,12 +646,13 @@ fn install_all(
 
 /// Puts the native mods of `home` into the empty folder `out` as they are once `shown` is done, laid
 /// out like a game folder, for a build of `tag` to be made and allowed before `home` changes.
+/// Returns those turned on, as the build has to have them.
 pub(crate) fn native_after(
     home: &Path,
     tag: &str,
     shown: &Mods,
     out: &Path,
-) -> Result<(), NotInstalled> {
+) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
     let _game = crate::game_shader_api::for_build(home, tag);
     let published = crate::nightly::date_of(tag).is_some();
     native_after_from(home, published, shown, &loaded, out)
@@ -663,7 +664,7 @@ fn native_after_from(
     shown: &Mods,
     registry: &dyn Fn() -> Result<Loaded, String>,
     out: &Path,
-) -> Result<(), NotInstalled> {
+) -> Result<Vec<crate::native_status::Mod>, NotInstalled> {
     use NotInstalled::Stopped;
     let _lock = crate::browser::lock_home(home).map_err(|e| Stopped(e.to_string()))?;
     let staging = tempfile::tempdir().map_err(|e| Stopped(e.to_string()))?;
@@ -688,7 +689,8 @@ fn native_after_from(
                 }
             }
         }
-        copy_native(home, &new, out).map_err(Stopped)
+        copy_native(home, &new, out).map_err(Stopped)?;
+        Ok(crate::native_status::enabled_now(out))
     })
 }
 
@@ -772,6 +774,9 @@ pub(crate) struct Started {
     /// The version the instance had and the native build it moves to, when it moves to one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub build: Option<(Option<String>, String)>,
+    /// The hold it has once it moved, when it follows its channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub then: Option<crate::instances::Held>,
 }
 
 /// In the game folder, under its lock, as the files it is about.
