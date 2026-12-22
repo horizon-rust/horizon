@@ -8962,16 +8962,18 @@ impl Renderer {
                 if cancel.load(Ordering::Relaxed) {
                     return native_pack_async::WorkerOutcome::Cancelled;
                 }
-                let ((report, constants, sprite_tags, sprite_materials, lights), meta) =
-                    match prepare(cancel) {
-                        Ok(prepared) => prepared,
-                        Err(_) if cancel.load(Ordering::Relaxed) => {
-                            return native_pack_async::WorkerOutcome::Cancelled;
-                        }
-                        Err(problems) => {
-                            return native_pack_async::WorkerOutcome::Refused(problems);
-                        }
-                    };
+                let (
+                    (report, constants, sprite_tags, sprite_materials, sprite_textures, lights),
+                    meta,
+                ) = match prepare(cancel) {
+                    Ok(prepared) => prepared,
+                    Err(_) if cancel.load(Ordering::Relaxed) => {
+                        return native_pack_async::WorkerOutcome::Cancelled;
+                    }
+                    Err(problems) => {
+                        return native_pack_async::WorkerOutcome::Refused(problems);
+                    }
+                };
                 if cancel.load(Ordering::Relaxed) {
                     return native_pack_async::WorkerOutcome::Cancelled;
                 }
@@ -8986,8 +8988,12 @@ impl Renderer {
                         .unwrap_or_else(|| looks::layout(&device))
                 });
                 let metadata = native_pack::Metadata::of(&report);
-                let terrain =
-                    owned.as_shape(&sprite_tags, &sprite_materials, looks_layout.as_ref());
+                let terrain = owned.as_shape(
+                    &sprite_tags,
+                    &sprite_materials,
+                    &sprite_textures,
+                    looks_layout.as_ref(),
+                );
                 match native_pack::NativePack::new_cancellable(
                     &device, &queue, &terrain, report, &constants, lights, cancel,
                 ) {
@@ -9111,7 +9117,9 @@ impl Renderer {
                 self.output.frame.format
             );
         }
-        let Some((report, constants, sprite_tags, sprite_materials, lights)) = pack else {
+        let Some((report, constants, sprite_tags, sprite_materials, sprite_textures, lights)) =
+            pack
+        else {
             self.replace_executor(None);
             return Ok(Vec::new());
         };
@@ -9135,6 +9143,7 @@ impl Renderer {
             msaa: self.msaa.built(),
             sprite_tags: &sprite_tags,
             sprite_materials: &sprite_materials,
+            sprite_textures: &sprite_textures,
             entities: &self.entity_bindings,
             retained_entities: &self.static_entity_pipeline.get_bind_group_layout(1),
             weather_groups: [&self.weather.entity_layout, &self.weather.time_layout],
@@ -10269,7 +10278,7 @@ impl Renderer {
                     &config,
                 );
                 if frames.is_some() {
-                    frame_gen.world(device, &config, format);
+                    frame_gen.world(device, &config, format, self.hdr.is_some());
                 }
                 frames
             });

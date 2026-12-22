@@ -36,7 +36,7 @@ use super::region_map::{Area, Claim, Kind, RegionId, Section, SectionMap};
 use super::region_profile::{SplitLaps, Step};
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
-use horizon_client::streaming::Tenure;
+use horizon_client::streaming::{Own, Tenure};
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
@@ -703,6 +703,15 @@ pub(in crate::game) struct SetShared {
 }
 
 impl SetShared {
+    /// What the server's own streamer holds while the set stays out: the ground no region owns.
+    fn vacant_ground(shared: &Arc<Self>) -> Own {
+        let shared = Arc::clone(shared);
+        Arc::new(move |x, z| {
+            let since = shared.map.vacant_since((x, z))?;
+            Some(Tenure { since, open: true })
+        })
+    }
+
     /// Updates the level's shared forced chunks when they changed on the server's game.
     pub(super) fn set_forced(&self, forced: &std::collections::HashSet<(i32, i32)>) {
         {
@@ -2234,11 +2243,8 @@ impl Game<'_> {
         self.streaming.lent = Some(Arc::clone(&set.lent));
         // The server's own streamer keeps to what no resident region owns; a region's streamer loads, lights and
         // saves its own.
-        let own = Arc::clone(&set.shared);
-        self.streaming.set_own(Some(Arc::new(move |x, z| {
-            let since = own.map.vacant_since((x, z))?;
-            Some(Tenure { since, open: true })
-        })));
+        self.streaming
+            .set_own(Some(SetShared::vacant_ground(&set.shared)));
         // The level as its regions read it at the start of their ticks.
         set.shared.set_forced(&self.streaming.forced);
         self.publish_global();
@@ -4555,6 +4561,81 @@ mod ownership_tests {
         });
     }
 
+    /// The save of a level whose chunk (1, 0) a region changes: 7 before, 42 after. Its first read waits.
+    struct Rewritten {
+        saved: AtomicU32,
+        reads: AtomicUsize,
+        closed: AtomicBool,
+    }
+    impl horizon_client::streaming::ChunkGenerator for Rewritten {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> horizon_client::streaming::Proto {
+            unreachable!("every chunk is saved")
+        }
+        fn finish(&self, _: horizon_client::streaming::Proto) -> horizon_client::chunk::Chunk {
+            unreachable!("every chunk is saved")
+        }
+        fn load(&self, x: i32, z: i32) -> Option<horizon_client::chunk::Chunk> {
+            let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
+            (chunk.lit, chunk.light_loaded) = (true, true);
+            if (x, z) == (1, 0) {
+                chunk.set(0, 64, 0, self.saved.load(Ordering::SeqCst));
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                let start = std::time::Instant::now();
+                while self.closed.load(Ordering::SeqCst) && start.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            Some(chunk)
+        }
+    }
+
+    /// The server reads a chunk of vacant ground, a region claims, changes and saves it, the level's regions come
+    /// home and it is split anew: ground vacant in the new split is not ground that stayed vacant.
+    #[test]
+    #[ignore = "daily"]
+    fn a_read_from_before_the_level_landed_is_not_used_after_it_split_again() {
+        use horizon_client::{streaming::Streaming, world::World};
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let save = Arc::new(Rewritten {
+                saved: AtomicU32::new(7),
+                reads: AtomicUsize::new(0),
+                closed: AtomicBool::new(true),
+            });
+            let mut streaming = Streaming::new(Arc::clone(&save), game.pack.context.clone(), 2);
+            streaming.mesh = false;
+            streaming.radius = 0;
+            streaming.center = (1, 0);
+            let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+            let start = std::time::Instant::now();
+            let mut run = |streaming: &mut Streaming, until: &dyn Fn(&World) -> bool| {
+                while !until(&world) {
+                    assert!(start.elapsed().as_secs() < 25, "the chunk never came");
+                    let _ = streaming.update(&mut world);
+                    streaming.wait(std::time::Duration::from_millis(5));
+                }
+                world.block(16, 64, 0).0
+            };
+
+            let first = Arc::new(SetShared::default());
+            streaming.set_own(Some(SetShared::vacant_ground(&first)));
+            run(&mut streaming, &|_| save.reads.load(Ordering::SeqCst) == 1);
+            assert_eq!(first.claim(1, (0, 0), Kind::View), Claim::Held);
+            save.saved.store(42, Ordering::SeqCst);
+            first.map.release_all(1);
+            streaming.set_own(None);
+            drop(first);
+
+            let second = Arc::new(SetShared::default());
+            streaming.set_own(Some(SetShared::vacant_ground(&second)));
+            save.closed.store(false, Ordering::SeqCst);
+            let got = run(&mut streaming, &|w| w.chunks.contains_key(&(1, 0)));
+            assert_eq!(got, 42, "what the region saved");
+            assert_eq!(save.reads.load(Ordering::SeqCst), 2);
+        });
+    }
+
     /// `level_delete_chunks` skips chunks owned by any other resident region, held by the server,
     /// lent to a resident region, or in a section this region is leaving.
     #[test]
@@ -4918,6 +4999,68 @@ pub(super) mod tests {
                 pool: Arc::new(AtomicU32::new(1_000_000)),
             });
             test(game, spare, shared, spares);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn vanished_staff_keep_a_view_across_a_region_split() {
+        use horizon_client::lan::guest::SPECTATOR;
+        use mod_api::{PermissionNode, PermissionValueType};
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|game, spare, shared, spares| {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(13, |g| g.game_mode = 0).unwrap();
+                let node =
+                    PermissionNode::new("staff-tools.vanish.see", PermissionValueType::Boolean);
+                hub.set_node_hidden(13, Some(node));
+                game.update_chunk_tickets();
+                spares.give(spare);
+                let mut observer = game.region_topology().born.into_iter().next().unwrap().game;
+                assert_eq!(
+                    shared.map.owner_of_chunk((300, 0)).unwrap().kind,
+                    Kind::View
+                );
+                assert_eq!(
+                    shared.map.owner_of_chunk((0, 0)).unwrap().kind,
+                    Kind::Ticking
+                );
+                observer.update_chunk_tickets();
+                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+                observer
+                    .world
+                    .chunks
+                    .mutate_chunk((300, 0), |chunk| {
+                        Arc::make_mut(chunk).lit = true;
+                    })
+                    .unwrap();
+                observer.lan.as_mut().unwrap().hub.ticks = 3;
+                observer.tick_lan(false);
+                let guest = observer.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert!(guest.sent_chunks.contains(&(300, 0)));
+                assert!(observer.streaming.extra.contains(&((300, 0), 3)));
+
+                observer
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(13, |g| g.game_mode = SPECTATOR)
+                    .unwrap();
+                observer.update_chunk_tickets();
+                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+
+                // The original hub changes the hide before the next network pass.
+                game.lan.as_mut().unwrap().hub.set_node_hidden(13, None);
+                observer.update_chunk_tickets();
+                assert!(observer.tickets.levels().entity_ticking(300, 0));
+                observer.region_topology();
+                assert_eq!(
+                    shared.map.owner_of_chunk((300, 0)).unwrap().kind,
+                    Kind::Ticking
+                );
+            });
         });
     }
 
