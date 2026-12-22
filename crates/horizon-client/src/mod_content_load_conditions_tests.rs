@@ -331,3 +331,138 @@ fn a_higher_mod_adds_back_what_a_lower_one_removed() {
         ["a:x", "minecraft:sand", "b:y"]
     );
 }
+
+/// A content root over a made-up base with empty terrain registries: the mods'
+/// files, the warnings and the root, kept by the returned folder.
+fn terrain_root(mods: &[(&str, &[(&str, &str)])]) -> (tempfile::TempDir, PathBuf, Vec<String>) {
+    let scratch = tempfile::tempdir().unwrap();
+    let base = scratch.path().join("base");
+    fs::create_dir_all(base.join("worldgen")).unwrap();
+    fs::write(base.join("facts.json"), r#"{"states":[],"defaults":{}}"#).unwrap();
+    fs::write(base.join("items.json"), "{}").unwrap();
+    for name in ["noises", "densities", "settings", "world_presets"] {
+        fs::write(base.join(format!("worldgen/{name}.json")), "{}").unwrap();
+    }
+    let mods: Vec<ContentMod> = mods
+        .iter()
+        .map(|(id, files)| {
+            let mod_manifest = manifest(id, "");
+            let mut all = vec![("horizon-mod.toml", mod_manifest.as_str())];
+            all.extend_from_slice(files);
+            folder_mod(&scratch.path().join(id), &all)
+        })
+        .collect();
+    let out = scratch.path().join("root");
+    let warnings = super::super::build(
+        &base,
+        Path::new(""),
+        &mods,
+        &out,
+        &horizon_mod_package::enabled::EnabledMods::default(),
+    )
+    .unwrap();
+    (scratch, out, warnings)
+}
+
+fn bundle(root: &Path, name: &str) -> BTreeMap<String, String> {
+    let path = root.join(format!("worldgen/{name}.json"));
+    serde_json::from_slice(&fs::read(path).unwrap()).unwrap()
+}
+
+#[test]
+fn a_mods_own_terrain_reaches_the_generator() {
+    let (_scratch, root, warnings) = terrain_root(&[(
+        "litho",
+        &[
+            ("data/litho/worldgen/noise_settings/gameplay.json", "{}"),
+            ("data/litho/worldgen/density_function/flat.json", "0.5"),
+            ("data/litho/worldgen/world_preset/litho.json", "{}"),
+            ("data/litho/dimension_type/tall.json", r#"{"min_y":-128}"#),
+            ("data/litho/worldgen/unknown_kind/x.json", "{}"),
+        ],
+    )]);
+    assert!(bundle(&root, "settings").contains_key("litho:gameplay"));
+    assert_eq!(bundle(&root, "densities")["litho:flat"], "0.5");
+    assert!(bundle(&root, "world_presets").contains_key("litho:litho"));
+    assert_eq!(
+        bundle(&root, "mod_dimension_types")["litho:tall"],
+        r#"{"min_y":-128}"#
+    );
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.contains("data/litho/worldgen/unknown_kind/x.json: not read")),
+        "{warnings:?}"
+    );
+}
+
+#[test]
+fn a_mods_unreadable_density_function_is_left_out_alone() {
+    let (_scratch, root, warnings) = terrain_root(&[
+        (
+            "alpha",
+            &[("data/alpha/worldgen/density_function/a.json", "1.0")],
+        ),
+        (
+            "broken",
+            &[(
+                "data/broken/worldgen/density_function/b.json",
+                r#"{"type":"broken:missing"}"#,
+            )],
+        ),
+        (
+            "gamma",
+            &[("data/gamma/worldgen/density_function/c.json", "2.0")],
+        ),
+    ]);
+    let densities = bundle(&root, "densities");
+    assert_eq!(densities.keys().collect::<Vec<_>>(), ["alpha:a", "gamma:c"]);
+    assert!(
+        warnings.iter().any(|w| w.starts_with("mod broken:")),
+        "{warnings:?}"
+    );
+}
+
+/// A jar may ship files under `minecraft`: its terrain must not reach
+/// vanilla's worlds.
+#[test]
+fn vanillas_terrain_is_not_read_from_mods() {
+    for file in [
+        "data/minecraft/worldgen/noise_settings/overworld.json",
+        "data/minecraft/worldgen/density_function/overworld/base_3d_noise.json",
+        "data/minecraft/dimension_type/overworld.json",
+        "data/minecraft/dimension/overworld.json",
+    ] {
+        assert_eq!(worldgen_entry(file), None, "{file}");
+        assert_eq!(mod_layer_entry(file), None, "{file}");
+        assert!(ignored_worldgen(file).is_some(), "{file}");
+    }
+}
+
+/// A mod may name a library mod's density function, whichever comes first.
+#[test]
+fn a_density_function_may_name_a_later_mods() {
+    let (_scratch, root, warnings) = terrain_root(&[
+        (
+            "alpha",
+            &[("data/alpha/worldgen/density_function/a.json", r#""beta:x""#)],
+        ),
+        (
+            "beta",
+            &[("data/beta/worldgen/density_function/x.json", "1.0")],
+        ),
+        (
+            "broken",
+            &[(
+                "data/broken/worldgen/density_function/b.json",
+                r#""broken:gone""#,
+            )],
+        ),
+    ]);
+    let densities = bundle(&root, "densities");
+    assert_eq!(densities.keys().collect::<Vec<_>>(), ["alpha:a", "beta:x"]);
+    assert!(
+        warnings.iter().any(|w| w.starts_with("mod broken:")),
+        "{warnings:?}"
+    );
+}

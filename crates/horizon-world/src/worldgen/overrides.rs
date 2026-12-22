@@ -31,6 +31,13 @@ pub const MULTI_NOISE_PARAMETER_LIST_FOLDER: &str =
 pub const WORLD_PRESET_TAGS: &str = "world_preset_tags";
 pub const FLAT_LEVEL_GENERATOR_PRESET_TAGS: &str = "flat_level_generator_preset_tags";
 
+/// The content root's file for what the content mods give `bundle`, one of
+/// those no prepared bundle holds (`DIMENSIONS`, `DIMENSION_TYPES`,
+/// `MULTI_NOISE_PARAMETER_LISTS`).
+pub fn mod_layer_file(bundle: &str) -> String {
+    format!("worldgen/mod_{bundle}.json")
+}
+
 /// Pack folders (`data/<ns>/<kind>/`) the chunk generator reads, and the
 /// bundle each joins.
 const KINDS: [(&str, &str); 19] = [

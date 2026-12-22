@@ -1381,6 +1381,18 @@ Saved worlds name a column's biomes, not their ids: a world saved before the mod
 loads unchanged; a world saved with the mod and opened without it reads the mod's biomes as plains, and the next save
 writes plains. A mod biome appears in the world only where a dimension's biome source or a worldgen file uses it.
 
+**Terrain of your own.** A mod may ship the files a world data pack would for its own levels and world types, in any
+namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `density_function/`, `world_preset/` and
+`multi_noise_biome_source_parameter_list/` (its `preset` is `overworld` or `nether`), `data/<ns>/dimension/` and
+`data/<ns>/dimension_type/`. `material_rule/`, `material_condition/` and `block_state_provider/` are not read from
+mods: write surface rules inside the noise settings. A preset appears under
+"World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
+below the world's data packs, so a pack replaces them. Terrain under `minecraft` is not read from mods, since it would
+change ordinary worlds; ship that as a world data pack. Each worldgen file left unread is listed in the content root's
+`horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,
+so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. A world saved
+with a mod's terrain does not open without the mod.
+
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,
 `min_depth`) is tried before its pool's other elements at each jigsaw that reaches that pool (as target or fallback)

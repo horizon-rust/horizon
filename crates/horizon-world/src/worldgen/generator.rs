@@ -69,6 +69,8 @@ pub enum GeneratorError {
     Decode(DecodeError),
     /// A resource is missing or inconsistent with the block registry.
     Resource(String),
+    /// A world names a resource (its kind and id) that nothing loaded has.
+    Missing(&'static str, String),
     /// A generation stage failed; the chunk is incomplete.
     Stage(&'static str, String),
 }
@@ -78,11 +80,45 @@ impl std::fmt::Display for GeneratorError {
             Self::Io(e) => e.fmt(f),
             Self::Decode(e) => e.fmt(f),
             Self::Resource(e) => write!(f, "invalid generator resources: {e}"),
+            Self::Missing(kind, id) => {
+                write!(f, "invalid generator resources: missing {kind} {id}")?;
+                if let Some(namespace) = added_namespace(id) {
+                    write!(
+                        f,
+                        ": the mod or data pack that adds \"{namespace}\" is not installed, \
+                         or its file was left out (see horizon-mod-content-warnings.txt)"
+                    )?;
+                }
+                Ok(())
+            }
             Self::Stage(stage, e) => write!(f, "{stage} failed: {e}"),
         }
     }
 }
 impl std::error::Error for GeneratorError {}
+impl GeneratorError {
+    /// Whether what is missing is a mod's or a data pack's, not the game's.
+    pub fn is_missing_added_resource(&self) -> bool {
+        matches!(self, Self::Missing(_, id) if added_namespace(id).is_some())
+    }
+}
+/// A dimension type that is gone with its mod must not give the level another
+/// build height: its saved chunks would be cut to it.
+fn check_dimension_type(data: &GeneratorData, ty: &Value) -> Result<(), GeneratorError> {
+    match ty {
+        Value::String(id)
+            if added_namespace(id).is_some() && !data.dimension_types.contains_key(id) =>
+        {
+            Err(GeneratorError::Missing("dimension type", id.clone()))
+        }
+        _ => Ok(()),
+    }
+}
+/// The namespace of `id` when it is not vanilla's.
+fn added_namespace(id: &str) -> Option<&str> {
+    let (namespace, _) = id.split_once(':')?;
+    (namespace != "minecraft").then_some(namespace)
+}
 impl From<io::Error> for GeneratorError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
@@ -3589,10 +3625,11 @@ impl OverworldGenerator {
             let preset_json: Value = serde_json::from_str(
                 data.world_presets
                     .get(preset)
-                    .ok_or_else(|| resource(format!("missing world preset {preset}")))?,
+                    .ok_or_else(|| GeneratorError::Missing("world preset", preset.to_owned()))?,
             )?;
             preset_json["dimensions"][dimension].clone()
         };
+        check_dimension_type(&data, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's or mod's level stem may be superflat too.
@@ -3641,6 +3678,7 @@ impl OverworldGenerator {
         dimension: Option<&str>,
     ) -> Result<Self, GeneratorError> {
         let generator = &stem["generator"];
+        check_dimension_type(&data, &stem["type"])?;
         // The level's build range: its dimension type's, a data pack's
         // over the vanilla one.
         let level = overrides::LevelHeight::of_type(&stem["type"], &data.dimension_types)
@@ -3649,7 +3687,7 @@ impl OverworldGenerator {
             Value::String(name) => serde_json::from_str(
                 data.settings
                     .get(name)
-                    .ok_or_else(|| resource(format!("missing noise settings {name}")))?,
+                    .ok_or_else(|| GeneratorError::Missing("noise settings", name.clone()))?,
             )?,
             inline => inline.clone(),
         };
@@ -8643,6 +8681,31 @@ mod tests {
             results_c.into_inner().unwrap(),
             results_a,
             "chunk output must be identical across 1 vs 8 concurrent workers"
+        );
+    }
+}
+
+#[cfg(test)]
+mod missing_resource_tests {
+    use super::*;
+
+    /// Preparing the game's data again can't bring back a mod's file, so its
+    /// absence names the mod, not the bundle.
+    #[test]
+    fn a_missing_mod_resource_names_its_namespace() {
+        let added = GeneratorError::Missing("noise settings", "litho:gameplay".into());
+        assert!(added.is_missing_added_resource());
+        assert_eq!(
+            added.to_string(),
+            "invalid generator resources: missing noise settings litho:gameplay: the mod or data \
+             pack that adds \"litho\" is not installed, or its file was left out (see \
+             horizon-mod-content-warnings.txt)"
+        );
+        let vanilla = GeneratorError::Missing("noise settings", "minecraft:overworld".into());
+        assert!(!vanilla.is_missing_added_resource());
+        assert_eq!(
+            vanilla.to_string(),
+            "invalid generator resources: missing noise settings minecraft:overworld"
         );
     }
 }

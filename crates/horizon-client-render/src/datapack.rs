@@ -1856,12 +1856,58 @@ pub fn worldgen_overrides_over(
     packs: &[&DataPack],
     biomes: impl Fn(&str) -> bool,
 ) -> (WorldgenOverrides, Vec<String>) {
+    layered_worldgen(mods, &[], packs, biomes)
+}
+
+/// [`worldgen_overrides`] with what the content mods of the content root
+/// `resources` give that no prepared bundle holds (`mod_layer_file`): over the
+/// levels mods registered, below every pack. Their other worldgen files are
+/// already in the root's bundles.
+pub fn worldgen_overrides_in(
+    resources: &Path,
+    packs: &[&DataPack],
+    biomes: impl Fn(&str) -> bool,
+) -> (WorldgenOverrides, Vec<String>) {
+    let mut content = Vec::new();
+    let mut unread = Vec::new();
+    for bundle in [
+        overrides::DIMENSIONS,
+        overrides::DIMENSION_TYPES,
+        overrides::MULTI_NOISE_PARAMETER_LISTS,
+    ] {
+        let path = resources.join(overrides::mod_layer_file(bundle));
+        let entries = match std::fs::read(&path) {
+            Ok(bytes) => serde_json::from_slice::<BTreeMap<String, String>>(&bytes)
+                .map_err(|e| e.to_string()),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => Err(e.to_string()),
+        };
+        match entries {
+            Ok(entries) => content.extend(entries.into_iter().map(|(id, json)| (bundle, id, json))),
+            Err(e) => unread.push(format!("{}: {e}", path.display())),
+        }
+    }
+    let (out, mut warnings) =
+        layered_worldgen(overrides::mod_dimensions(), &content, packs, biomes);
+    warnings.extend(unread);
+    (out, warnings)
+}
+
+fn layered_worldgen(
+    mods: &[overrides::ModDimension],
+    content: &[(&str, String, String)],
+    packs: &[&DataPack],
+    biomes: impl Fn(&str) -> bool,
+) -> (WorldgenOverrides, Vec<String>) {
     let mut out = WorldgenOverrides::default();
     for dimension in mods {
         out.add_mod_dimension(dimension);
     }
+    for (bundle, id, json) in content {
+        out.set(bundle, id, json.clone());
+    }
     let (files, filters) = layered_pack_files(packs, &overrides::PACK_KINDS);
-    // Mod dimensions sit below every pack, so any pack's filter can hide them.
+    // The mods' entries sit below every pack, so any pack's filter can hide them.
     for filter in &filters {
         out.hide_lower(filter);
     }

@@ -250,3 +250,36 @@ fn higher_pack_filter_hides_lower_worldgen_and_dimension_files() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn write(root: &Path, file: &str, text: &str) {
+    let path = root.join(file);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(path, text).unwrap();
+}
+
+/// A content mod's dimension type reaches the generator, and a world's data
+/// pack replaces it.
+#[test]
+fn a_world_pack_wins_over_a_content_mods_dimension_type() {
+    let scratch = tempfile::tempdir().unwrap();
+    let root = scratch.path().join("root");
+    write(
+        &root,
+        &overrides::mod_layer_file(overrides::DIMENSION_TYPES),
+        r#"{"litho:tall":"mod","litho:own":"mod"}"#,
+    );
+    let (o, warnings) = worldgen_overrides_in(&root, &[], |_| true);
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(
+        o.entries(overrides::DIMENSION_TYPES).collect::<Vec<_>>(),
+        [("litho:own", "mod"), ("litho:tall", "mod")]
+    );
+    let pack = scratch.path().join("pack");
+    write(&pack, "data/litho/dimension_type/tall.json", "pack");
+    let pack = DataPack::from_source("file/pack".into(), ResourceSource::directory(pack));
+    let (o, _) = worldgen_overrides_in(&root, &[&pack], |_| true);
+    assert_eq!(
+        o.entries(overrides::DIMENSION_TYPES).collect::<Vec<_>>(),
+        [("litho:own", "mod"), ("litho:tall", "pack")]
+    );
+}
