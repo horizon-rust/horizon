@@ -85,6 +85,64 @@ horizon_simd::kernel! {
 }
 
 horizon_simd::kernel! {
+    /// Whether `min <= value < max` equals `in_range` for any of `values`.
+    fn any_choice_simd<'a, S: Simd>(
+        s: S,
+        min: f32,
+        max: f32,
+        in_range: bool,
+        values: &'a [f32],
+    ) -> bool {
+        let vmin = F32::splat(s, min);
+        let vmax = F32::splat(s, max);
+        let chunks = values.chunks_exact(S::F32_LANES);
+        let tail = chunks.remainder();
+        for chunk in chunks {
+            let value = F32::load(s, chunk);
+            let inside = value.ge(vmin) & value.lt(vmax);
+            let found = if in_range { inside } else { !inside };
+            if found.any() {
+                return true;
+            }
+        }
+        tail.iter()
+            .any(|&value| (value >= min && value < max) == in_range)
+    }
+}
+
+horizon_simd::kernel! {
+    /// Sets bit `y` of `columns[i]` where `min <= value < max` for value `y` of the `i`th run of
+    /// `size_y` (1 to 64) `values`, and clears the others.
+    fn in_range_columns_simd<'a, S: Simd>(
+        s: S,
+        min: f32,
+        max: f32,
+        values: &'a [f32],
+        size_y: usize,
+        columns: &'a mut [u64],
+    ) {
+        let n = S::F32_LANES;
+        let vmin = F32::splat(s, min);
+        let vmax = F32::splat(s, max);
+        for (column, values) in columns.iter_mut().zip(values.chunks_exact(size_y)) {
+            let chunks = values.chunks_exact(n);
+            let tail = chunks.remainder();
+            let mut bits = 0_u64;
+            for (index, chunk) in chunks.enumerate() {
+                let value = F32::load(s, chunk);
+                let inside = value.ge(vmin) & value.lt(vmax);
+                bits |= u64::from(inside.bitmask()) << (index * n);
+            }
+            for (index, &value) in tail.iter().enumerate() {
+                let inside = value >= min && value < max;
+                bits |= u64::from(inside) << (size_y - tail.len() + index);
+            }
+            *column = bits;
+        }
+    }
+}
+
+horizon_simd::kernel! {
     /// Vectorized `LerpSampler` bulk blend preserving exact `alpha == 0.0 -> first` and
     /// `alpha == 1.0 -> second` short-circuits and strict non-FMA `a + alpha * (b - a)`.
     fn lerp_const_const_simd<'a, S: Simd>(s: S, buffer: &'a mut [f32], a: f32, b: f32) {
@@ -247,6 +305,50 @@ impl RangeChoiceSampler {
         );
     }
 
+    /// Whether any of `input` selects the in-range branch, or the other one.
+    fn any_selects(&self, input: &[f32], in_range: bool) -> bool {
+        any_choice_simd(
+            super::arithmetic::density_bulk_isa(),
+            self.min_inclusive,
+            self.max_exclusive,
+            in_range,
+            input,
+        )
+    }
+
+    /// [`needed_where`] for the in-range branch, or the other one.
+    fn needed_by(
+        &self,
+        input: &[f32],
+        volume: DensityVolume,
+        needed: Option<&[u64]>,
+        in_range: bool,
+    ) -> Option<Vec<u64>> {
+        let [size_x, size_y, size_z] = volume.sizes();
+        if size_y > 64 {
+            return None;
+        }
+        let mut columns = vec![0; size_x * size_z];
+        in_range_columns_simd(
+            super::arithmetic::density_bulk_isa(),
+            self.min_inclusive,
+            self.max_exclusive,
+            input,
+            size_y,
+            &mut columns,
+        );
+        let every_y = u64::MAX >> (64 - size_y);
+        for (index, column) in columns.iter_mut().enumerate() {
+            let selected = if in_range {
+                *column
+            } else {
+                !*column & every_y
+            };
+            *column = selected & needed.map_or(u64::MAX, |needed| needed[index]);
+        }
+        Some(columns)
+    }
+
     /// [`Self::choose`] for a constant branch: writes `value` over `buffer` where `input`
     /// selects that branch.
     fn choose_constant(&self, buffer: &mut [f32], input: &[f32], value: f32, when_in_range: bool) {
@@ -353,13 +455,12 @@ impl RangeChoiceSampler {
             } else {
                 (&self.when_out_of_range, &self.when_in_range)
             };
-            let use_other = |value| self.contains(value) != inside;
             if let Some(value) = first.uniform_value(context, volume) {
-                if !input.iter().copied().any(use_other) {
+                if !self.any_selects(input, !inside) {
                     buffer.fill(value);
                     return Ok(());
                 }
-                let mask = needed_where(input, volume, needed, use_other);
+                let mask = self.needed_by(input, volume, needed, !inside);
                 let sampled = sample_with(&**other, context, buffer, volume, mask.as_deref());
                 if sampled.is_err() {
                     // The first branch is the output's content when the other one fails.
@@ -374,10 +475,10 @@ impl RangeChoiceSampler {
                 self.choose_constant(buffer, input, value, !inside);
                 return Ok(());
             }
-            if !input.iter().copied().any(use_other) {
+            if !self.any_selects(input, !inside) {
                 return Ok(());
             }
-            let mask = needed_where(input, volume, needed, use_other);
+            let mask = self.needed_by(input, volume, needed, !inside);
             context.with_buffer(volume.size(), |context, scratch| {
                 sample_with(&**other, context, scratch, volume, mask.as_deref())?;
                 // Keep the first branch where the selector agrees with the first cell and
@@ -882,6 +983,68 @@ mod simd_tests {
                 } else {
                     assert_eq!(g.to_bits(), e.to_bits(), "range_choice idx={i} isa={isa:?}");
                 }
+            }
+        }
+
+        // Which branches a selector asks for, with the one odd value anywhere or nowhere.
+        let inside = [0.0, -0.0, 0.5, 1.0_f32.next_down()];
+        let outside = [
+            1.0,
+            -f32::MIN_POSITIVE,
+            f32::NAN,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+        ];
+        for isa in Isa::supported_list() {
+            for (common, odd, in_range) in [
+                (&inside[..], &outside[..], false),
+                (&outside[..], &inside[..], true),
+            ] {
+                for len in 0..=len {
+                    let mut selector: Vec<f32> =
+                        (0..len).map(|i| common[i % common.len()]).collect();
+                    let any =
+                        |values: &[f32], in_range| any_choice_simd(isa, 0.0, 1.0, in_range, values);
+                    assert!(!any(&selector, in_range), "{len} {in_range} isa={isa:?}");
+                    assert_eq!(
+                        any(&selector, !in_range),
+                        len > 0,
+                        "{len} {in_range} isa={isa:?}"
+                    );
+                    for at in 0..len {
+                        let kept = std::mem::replace(&mut selector[at], odd[at % odd.len()]);
+                        assert!(
+                            any(&selector, in_range),
+                            "{at} of {len} {in_range} isa={isa:?}"
+                        );
+                        selector[at] = kept;
+                    }
+                }
+            }
+        }
+
+        // The same question per column, one bit per Y.
+        for size_y in [1, 7, 8, 9, 31, 49, 63, 64] {
+            let selector: Vec<f32> = (0..size_y * 6)
+                .map(|i| {
+                    if i * i % 7 < 3 {
+                        inside[i % 4]
+                    } else {
+                        outside[i % 5]
+                    }
+                })
+                .collect();
+            let expected: Vec<u64> = (selector.chunks_exact(size_y))
+                .map(|column| {
+                    (column.iter().enumerate())
+                        .filter(|(_, value)| (0.0..1.0).contains(*value))
+                        .fold(0, |bits, (y, _)| bits | (1 << y))
+                })
+                .collect();
+            for isa in Isa::supported_list() {
+                let mut columns = vec![u64::MAX; 6];
+                in_range_columns_simd(isa, 0.0, 1.0, &selector, size_y, &mut columns);
+                assert_eq!(columns, expected, "{size_y} isa={isa:?}");
             }
         }
 
