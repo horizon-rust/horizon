@@ -2545,6 +2545,23 @@ mod tests {
         assert!(cache.get((3, -4)).is_none());
     }
 
+    /// The batched lookup marks only the chunks cached with no start: not the
+    /// ones holding a start, nor the ones never cached.
+    #[test]
+    fn start_cache_marks_the_cached_empty_chunks() {
+        let cache = StartCache::new();
+        let keys: [(i32, i32); 289] = std::array::from_fn(|i| (i as i32 / 17, i as i32 % 17));
+        for (i, &key) in keys.iter().enumerate() {
+            match i % 3 {
+                0 => cache.insert_first(key, Arc::new(Vec::new())),
+                1 => cache.insert_first(key, held(1)),
+                _ => continue,
+            };
+        }
+        let empty = cache.empty_in_new(&keys);
+        assert_eq!(empty, std::array::from_fn(|i| i % 3 == 0));
+    }
+
     /// A full shard forgets the starts nobody asked for since it last filled,
     /// and keeps the ones still asked for (a player's surroundings).
     #[test]
