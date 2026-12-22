@@ -12,11 +12,12 @@ pub use jar::{
     jar_requirements_for, missing_jars,
 };
 pub use wasm::{
-    DENIED_CALLS as WASM_DENIED_CALLS, MAX_WASM, Wasm, WasmError, WasmImports,
-    inspect_imports as inspect_wasm_imports, sha512_of,
+    COMPATIBLE_CORES as WASM_COMPATIBLE_CORES, DENIED_CALLS as WASM_DENIED_CALLS, MAX_WASM, Wasm,
+    WasmError, WasmImports, inspect_imports as inspect_wasm_imports, sha512_of,
 };
 
 use mod_surface::uses::USES_FILE;
+pub use mod_surface::uses::UsedCalls;
 use serde::{Deserialize, Serialize};
 use std::{
     fmt,
@@ -910,6 +911,32 @@ impl Package {
         Ok(bytes)
     }
 
+    /// The API's calls this package's `uses.json` lists, or `None` when it carries
+    /// no list this build reads.
+    pub fn used_calls(path: &Path) -> Option<UsedCalls> {
+        let mut bytes = Vec::new();
+        if path.is_dir() {
+            std::fs::File::open(path.join(USES_FILE))
+                .ok()?
+                .take(MAX_USES + 1)
+                .read_to_end(&mut bytes)
+                .ok()?;
+        } else {
+            #[cfg(target_arch = "wasm32")]
+            return None;
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let mut zip = zip::ZipArchive::new(std::fs::File::open(path).ok()?).ok()?;
+                zip.by_name(USES_FILE)
+                    .ok()?
+                    .take(MAX_USES + 1)
+                    .read_to_end(&mut bytes)
+                    .ok()?;
+            }
+        }
+        Some(mod_surface::uses::UsesTable::read(&bytes).ok()?.calls())
+    }
+
     /// Read a flat `.hmod` or project folder, without executing native code.
     pub fn read(path: &Path) -> Result<Self, String> {
         Self::read_with(path, Rules::Current)
@@ -1055,11 +1082,12 @@ impl Package {
             entries.push((name.clone(), entry.size(), entry.is_dir()));
             // Every entry, a content-only package's too: a reader that takes `\` for `/` (the
             // resource loader does) must see the same names the checks below saw.
-            if let Some(why) = path_problem(name.strip_suffix('/').unwrap_or(&name)) {
+            let path = name.strip_suffix('/').unwrap_or(&name);
+            if let Some(why) = path_problem(path) {
                 return Err(format!("invalid package path: {name:?}: {why}; rename it"));
             }
             // One file where case is ignored (Windows, macOS): staging writes one over the other.
-            if !folded.insert(name.strip_suffix('/').unwrap_or(&name).to_ascii_lowercase()) {
+            if !folded.insert(path.to_ascii_lowercase()) {
                 return Err(format!("duplicate package path, ignoring case: {name}"));
             }
             let first = name.split('/').next().unwrap_or("");

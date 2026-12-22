@@ -276,8 +276,12 @@ enum InstanceCmd {
     /// Rename an instance (its folder stays)
     Rename { instance: String, name: String },
     /// Delete an instance: its folder (worlds, options, packs) goes to the Trash, where you can
-    /// get it back. Horizon's own instance stays
+    /// get it back. Horizon's own instance is only taken off the list, once you have another:
+    /// its worlds stay on disk, and `instance restore` brings it back
     Delete { instance: String },
+    /// Put Horizon's own instance back on the list after it was removed, with its worlds,
+    /// version, name and launch options
+    Restore,
     /// Set an instance's icon: a block or item name from your prepared files (grass_block),
     /// a colour (#3fa7d6), or none
     Icon { instance: String, icon: String },
@@ -590,6 +594,10 @@ enum ModsCmd {
         /// Allow a version made for another Minecraft version
         #[arg(long)]
         everything: bool,
+        /// Allow replacing an installed mod of Horizon's registry by an older version, when only
+        /// that one fits this Horizon version (worlds can lose what the newer one added)
+        #[arg(long)]
+        go_back: bool,
         #[arg(long, value_enum, default_value_t = SourceArg::Modrinth)]
         source: SourceArg,
     },
@@ -1522,7 +1530,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             };
             let target = match profile {
                 Some(profile) => {
-                    instances::edit(&target.id, |meta| meta.native_profile = Some(profile))?
+                    instances::edit_id(&target.id, |meta| meta.native_profile = Some(profile))?
                 }
                 None => target,
             };
@@ -1538,7 +1546,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let profile = explicit.then_some(target.native_profile);
             let asked = native_mods::Asked {
                 caller: native_mods::Caller::CommandLine,
-                back_up: back_up_worlds,
+                back_up: match back_up_worlds {
+                    true => native_mods::BackUp::All,
+                    false => native_mods::BackUp::Ask,
+                },
                 diagnostics,
             };
             // The installed mods are staged once this build has its turn: never before a wait.
@@ -2703,7 +2714,8 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             everything,
             source,
             world,
-            ..
+            go_back,
+            instance,
         } => {
             let source = source.get()?;
             let p = source.project(&project)?;
@@ -2786,7 +2798,14 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
             let done = match &java {
                 Some(target) => java_instance::install(&*source, target, &p, &home, &line)?,
-                None => installed::install(&*source, &p, everything, &home, &line)?,
+                None if go_back => installed::install(&*source, &p, everything, &home, &line)?,
+                None => {
+                    let command = horizon::go_back_command(&p.id, instance.as_deref());
+                    let refusal = |old: &installed::Entry, number: &str| {
+                        Some(horizon::asks_to_go_back(old, number, &command))
+                    };
+                    installed::install_forward(&*source, &p, everything, &home, &refusal, &line)?
+                }
             };
             if as_json {
                 json(done.iter().map(entry_json).collect());
@@ -2803,7 +2822,6 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             check,
             instance,
         } => {
-            let there = instance.map_or_else(String::new, |i| format!(" --instance \"{i}\""));
             let list = installed::Installed::load(&home)?.entries;
             let chosen: Vec<_> = list
                 .iter()
@@ -2829,12 +2847,23 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     None => installed::update_for(&*source, &home, e)?,
                 };
                 match newer {
+                    None if e.source == SourceId::Horizon && horizon::newer_listed(&home, e) => {
+                        println!(
+                            "{}",
+                            trf(
+                                "{mod} {version}: the newest version for this build is installed.",
+                                &[("mod", &e.title), ("version", &e.number)],
+                            )
+                        )
+                    }
                     None => println!("{} {}: up to date.", e.title, e.number),
                     // Going back is for the player to ask for, by its own command.
                     Some(v) if installed::Offer::new(e, &v).back => println!(
-                        "{} {}: no newer version works here. To go back to {}: \
-                         horizon-launcher mods install {} --source horizon{there}",
-                        e.title, e.number, v.number, e.project
+                        "{} {}: no newer version works here. To go back to {}: {}",
+                        e.title,
+                        e.number,
+                        v.number,
+                        horizon::go_back_command(&e.project, instance.as_deref())
                     ),
                     Some(v) if check => {
                         println!("{} {}: {} is available.", e.title, e.number, v.number)
@@ -3072,7 +3101,10 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             copy,
             minecraft: None,
             ..
-        } => changed(instances::create(&name, copy.as_deref())?),
+        } => {
+            let copy = copy.as_deref().map(instances::find).transpose()?;
+            changed(instances::create(&name, copy.as_ref())?)
+        }
         InstanceCmd::Create {
             name,
             minecraft: Some(version),
@@ -3088,7 +3120,7 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
                 .transpose()?;
             let made = instances::create_java(&name, id)?;
             match loader {
-                Some(loader) => changed(instances::edit(&made.id, |m| {
+                Some(loader) => changed(instances::edit_id(&made.id, |m| {
                     m.java.get_or_insert_default().loader = Some(loader)
                 })?),
                 None => changed(made),
@@ -3168,11 +3200,25 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
         }
         InstanceCmd::Delete { instance } => {
             let gone = instances::delete(&instance)?;
+            let trashed = (gone.kind != instances::Kind::Default).then_some(&gone.work);
             match as_json {
-                true => json(serde_json::json!({"deleted": gone.id, "trashed": gone.work})),
+                true => json(serde_json::json!({"deleted": gone.id, "trashed": trashed})),
+                false if gone.kind == instances::Kind::Default => {
+                    println!(
+                        "{}",
+                        trf(
+                            "{name} was removed from the launcher. Its worlds stay on disk; bring it back with {command}.",
+                            &[
+                                ("name", &gone.name),
+                                ("command", "horizon-launcher instance restore"),
+                            ],
+                        )
+                    );
+                }
                 false => println!("{} is in the Trash.", gone.name),
             }
         }
+        InstanceCmd::Restore => changed(instances::restore_default()?),
         InstanceCmd::Rename { instance, name } => {
             changed(instances::edit(&instance, |m| m.name = Some(name))?)
         }
@@ -3878,7 +3924,7 @@ fn modpack(action: ModpackCmd, as_json: bool) -> Result<i32, String> {
             .map_err(|error| error.to_string())?;
             return attached_with_recheck(cmd, recheck);
         }
-        ModpackCmd::Remove { pack } => modpacks::remove(&work(&pack)?)?,
+        ModpackCmd::Remove { pack } => instances::remove_pack(&work(&pack)?)?,
     }
     Ok(0)
 }

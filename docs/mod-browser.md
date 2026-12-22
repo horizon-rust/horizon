@@ -104,7 +104,7 @@ file and the checksum they were checked against, with **Update to …** when a n
 (asked twice). **Update all (N)** above the list updates every pack a newer version was found for, of every kind,
 one after the other; one that fails is named and doesn't stop the others.
 
-**Automatic updates** run at launcher start and before Play for eligible content packages from Horizon's registry, when enabled in Settings. Play waits for them only when the folder is due one — no batch is running and the last run through it was over ten minutes ago: an instance with no registry package installed fetches no index, one updated in the last ten minutes isn't updated again, and the launcher start's updates still running are stopped between two packages and run again once the game exits (so a session can start a few minutes behind the registry). The index comes from the verified registry list: its pinned copy is read before any fetch, as at every browse, install and start (see [Sources](#sources)). They never update a modpack's pinned files or native and wasm code packages. Updates that remove content used by worlds wait for an explicit update on the Mods page. Native and wasm updates are explicit too: Play never rebuilds code mods or repins their game revision. The replaced file is retained for recovery if an update is interrupted; recovery runs before checking the automatic-update setting or fetching the registry, even when updates are disabled or the registry is offline. Failed recovery keeps the backup for retry.
+**Automatic updates** run at launcher start and before Play for eligible content packages from Horizon's registry, when enabled in Settings. Play waits for them only when the folder is due one — no batch is running and the last run through it was over ten minutes ago: an instance with no registry package installed fetches no index, one updated in the last ten minutes isn't updated again, and the launcher start's updates still running are stopped between two packages and run again once the game exits (so a session can start a few minutes behind the registry). The index comes from the verified registry list: its pinned copy is read before any fetch, as at every browse, install and start (see [Sources](#sources)). They never update a modpack's pinned files or native and wasm code packages. A newer code mod the game loads is announced; when the installed version is the newest one it loads, nothing is said, and other failures are shown. Updates that remove content used by worlds wait for an explicit update on the Mods page. Native and wasm updates are explicit too: Play never rebuilds code mods or repins their game revision. The replaced file is retained for recovery if an update is interrupted; recovery runs before checking the automatic-update setting or fetching the registry, even when updates are disabled or the registry is offline. Failed recovery keeps the backup for retry.
 
 ### Project pages, filters and icons
 
@@ -162,11 +162,13 @@ same name the player put there is never overwritten.
   pack still has to be turned on in the game's Resource Packs screen, as in vanilla, and a shader pack picked in
   the game's Shader Packs page.
 - **Update** installs the newer version and removes the old file. A native mod is offered the newest version that
-  fits the game, never one that doesn't. When the game refuses the installed build of a registry mod and an older
+  fits the game, never one that doesn't; when none is known to fit, the newest one that only a build can tell about
+  ("Not tested with this game"). When the game refuses the installed build of a registry mod and an older
   version fits, its row offers **Install (version) for this Horizon version**, which asks first: going back can lose
   what the newer version added to worlds. A version that can't be checked (offline, say) isn't installed. A file
   changed by hand or a modpack's own mod is left alone.
 - **Update all**, `horizon-launcher mods update` and automatic updates only go forward, never to an older version.
+  `horizon-launcher mods install` stops there too and prints the command that goes back, with `--go-back`.
 - **Remove** deletes the file and its entry. Packs installed as dependencies stay.
 - **A modpack** is downloaded (checked the same way) into `ports/downloads/`, imported, and ported straight away
   for the selected version when it is prepared (`modpacks::import_and_port`): the jars of the mods Horizon can carry
