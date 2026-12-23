@@ -125,6 +125,22 @@ fn a_registered_snowball_collision_keeps_the_actual_projectile_for_chorus_loot()
         dropped(game, "minecraft:chorus_flower");
     });
 }
+/// `SpeleothemBlock.onProjectileHit` is the icicle's too (26.4.1): a thrown trident faster than
+/// 0.6 breaks it, an arrow doesn't.
+#[test]
+#[ignore = "daily"]
+fn a_thrown_trident_breaks_an_icicle_and_an_arrow_does_not() {
+    with_game(|game| {
+        source(game, 4, 4, "icicle");
+        launch(game, "arrow", 1, 4, 4, false);
+        game.tick_projectiles().unwrap();
+        assert!(game.run_command("execute if block 4 200 4 icicle"));
+        source(game, 8, 4, "icicle");
+        launch(game, "trident", 2, 8, 4, false);
+        game.tick_projectiles().unwrap();
+        assert!(game.run_command("execute if block 8 200 4 air"));
+    });
+}
 #[test]
 #[ignore = "daily"]
 fn denied_hits_other_blocks_and_direct_destroy_keep_their_drop_contracts() {
