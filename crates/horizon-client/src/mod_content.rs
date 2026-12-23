@@ -86,6 +86,32 @@ pub fn drop_dangling_remainders(mods: &mut Vec<ContentMod>) -> Vec<String> {
     dropped
 }
 
+/// Leaves out a mod with a creative tab stack that patches an item with `shrink_after_ticks`,
+/// which takes no patch in its own file either: another use component would give it two finish
+/// paths. For when every mod's items are known, those declared in code included. Returns what was
+/// left out.
+pub fn drop_timed_tab_patches(mods: &mut Vec<ContentMod>) -> Vec<String> {
+    let timed: BTreeSet<String> = (mods.iter().flat_map(|m| &m.content.items))
+        .filter(|i| i.shrink_after_ticks.is_some())
+        .map(|i| i.id.clone())
+        .collect();
+    let mut dropped = Vec::new();
+    mods.retain(|m| {
+        let patched = (m.content.creative_tabs.iter())
+            .flat_map(|tab| tab_patches(tab).map(move |(at, id, _)| (&tab.id, at, id)))
+            .find(|(_, _, id)| timed.contains(*id));
+        if let Some((tab, at, id)) = &patched {
+            dropped.push(format!(
+                "mod {} content not loaded: {tab}: {at}: {id} has shrink_after_ticks, which \
+                 requires no component patch",
+                m.id
+            ));
+        }
+        patched.is_none()
+    });
+    dropped
+}
+
 /// The mods' mob effects in registry order: by id, as items are. Their
 /// network ids follow vanilla's in this order.
 pub fn mob_effects(mods: &[ContentMod]) -> Vec<&MobEffect> {
@@ -1914,24 +1940,6 @@ impl<'a> Plan<'a> {
                     generated_block: None,
                     template: i.block.is_none().then(|| i.template.clone()),
                 });
-            }
-        }
-        // As for an item's own patch, which `shrink_after_ticks` refuses: a stack that brings
-        // another use component would have two finish paths. Here every mod's items are known.
-        let timed: BTreeSet<&str> = (items.iter())
-            .filter(|i| i.shrink_after_ticks.is_some())
-            .map(|i| i.rename.to.as_str())
-            .collect();
-        for m in &sorted {
-            *owner = Some(&m.id);
-            for tab in &m.content.creative_tabs {
-                if let Some((at, id, _)) = tab_patches(tab).find(|(_, id, _)| timed.contains(id)) {
-                    return Err(format!(
-                        "{}: {at}: {id} has shrink_after_ticks, which requires no component patch",
-                        tab.id
-                    )
-                    .into());
-                }
             }
         }
         *owner = None;

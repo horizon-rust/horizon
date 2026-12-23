@@ -1385,19 +1385,7 @@ fn creative_tab_stacks_take_only_known_component_types() {
 fn creative_tab_stacks_leave_timed_items_without_a_patch() {
     let scratch = std::env::temp_dir().join(format!("horizon-tab-timed-{}", std::process::id()));
     let _ = fs::remove_dir_all(&scratch);
-    let base = scratch.join("base");
-    fs::create_dir_all(&base).unwrap();
-    fs::write(
-        base.join("facts.json"),
-        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
-    )
-    .unwrap();
-    fs::write(
-        base.join("gameplay-facts.json"),
-        r#"{"states":[{"item":"minecraft:stone"}]}"#,
-    )
-    .unwrap();
-    let plan = |id: &str| {
+    let load = |id: &str| {
         let ruby = folder_mod(
             &scratch.join("ruby"),
             &[
@@ -1421,15 +1409,25 @@ fn creative_tab_stacks_leave_timed_items_without_a_patch() {
                 ),
             ],
         );
-        Plan::of_mods(&base, &[ruby, tabs]).map(|_| ())
+        let mut mods = vec![ruby, tabs];
+        let dropped = drop_timed_tab_patches(&mut mods);
+        let left: Vec<String> = mods.into_iter().map(|m| m.id).collect();
+        (left, dropped)
     };
-    plan("minecraft:stick").unwrap();
-    let error = plan("ruby:snack").unwrap_err();
-    let refused = error.downcast_ref::<ContentModRefused>().unwrap();
-    assert_eq!(refused.id, "tabs");
     assert_eq!(
-        refused.error.to_string(),
-        "tabs:all: items[1]: ruby:snack has shrink_after_ticks, which requires no component patch"
+        load("minecraft:stick"),
+        (vec!["ruby".to_owned(), "tabs".to_owned()], Vec::new())
+    );
+    assert_eq!(
+        load("ruby:snack"),
+        (
+            vec!["ruby".to_owned()],
+            vec![
+                "mod tabs content not loaded: tabs:all: items[1]: ruby:snack has \
+                 shrink_after_ticks, which requires no component patch"
+                    .to_owned()
+            ]
+        )
     );
     fs::remove_dir_all(&scratch).unwrap();
 }
