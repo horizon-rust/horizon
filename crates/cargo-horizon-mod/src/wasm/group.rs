@@ -402,6 +402,20 @@ fn prepare_group_build(
     Ok(pins)
 }
 
+/// Whether a resolved Cargo edge (`cargo metadata`'s `resolve.nodes[].deps[]`) surely compiles the
+/// dependency into the wasm module: a normal dependency for every target. A dev or build
+/// dependency doesn't, and a target-scoped one is left to Cargo (this reads no `cfg`).
+fn links_into_module(dependency: &Value) -> bool {
+    dependency["dep_kinds"]
+        .as_array()
+        .filter(|kinds| !kinds.is_empty())
+        .is_none_or(|kinds| {
+            kinds.iter().any(|kind| {
+                matches!(kind["kind"].as_str(), None | Some("normal")) && kind["target"].is_null()
+            })
+        })
+}
+
 /// Why `member` can't have the native mod `id`'s crate as a Cargo dependency: the crate would be
 /// compiled into the wasm module as a second copy of the library, beside the one the game runs.
 fn native_crate_refusal(member: &str, id: &str) -> String {
@@ -631,7 +645,9 @@ pub(super) fn build(root: &Path, additional: &[PathBuf]) -> Result<(), String> {
                     .and_then(|packages| packages.iter().find(|p| p["id"] == dependency["pkg"]))
                     .and_then(|package| package["manifest_path"].as_str())
                     .and_then(|p| Path::new(p).parent());
-                if let Some(id) = directory.and_then(|p| native.get(p)) {
+                if let Some(id) = directory.and_then(|p| native.get(p))
+                    && links_into_module(dependency)
+                {
                     return Err(native_crate_refusal(&member.package, id));
                 }
                 if let Some(path) = directory.and_then(|p| staged.get(p)) {

@@ -14,6 +14,17 @@ pub struct BuiltinMod {
 
 static BUILTINS: Mutex<Vec<BuiltinMod>> = Mutex::new(Vec::new());
 
+/// Whether a native mod changes game code outside its hooks (mixins, bridges, added state, loop
+/// slots): compiled into the executable, that can't be switched off once it starts.
+fn patches_game(manifest: &horizon_mod_package::Manifest) -> bool {
+    manifest.native.as_ref().is_some_and(|native| {
+        !native.mixin.is_empty()
+            || !native.bridge.is_empty()
+            || !native.state.is_empty()
+            || !native.r#loop.is_empty()
+    })
+}
+
 /// Register a built-in mod before `main_with` starts the game.
 pub fn register_builtin(builtin: BuiltinMod) {
     let mut guard = BUILTINS.lock().unwrap_or_else(|e| e.into_inner());
@@ -186,21 +197,41 @@ pub fn main_with(
                 std::process::exit(1);
             }
             // The native code mods this executable runs: a wasm mod may depend on one of them,
-            // and one of them on a wasm mod, across targets.
+            // and one of them on a wasm mod, across targets. One switched off (a built-in off by
+            // default included) is compiled in but doesn't run, so it provides nothing.
+            let off = horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir)
+                .effective_disabled(native);
             let running: Vec<_> = native
                 .packages()
                 .iter()
                 .map(|p| &p.manifest)
                 .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
+                .filter(|m| !off.contains(&m.id))
                 .collect();
             let (mut wasm, packages) = horizon_mod_wasm::load_installed(
                 launch,
                 &horizon_client::logging::player_dir(),
                 &running,
             );
+            // A native mod whose wasm dependency didn't load is refused with it, by name. Its
+            // game patches were installed with the executable and can't be taken back, so one
+            // that patches the game stops the start instead of running half there.
+            let refused_native = wasm
+                .refused
+                .iter()
+                .filter(|(id, _)| wasm.refused_across.contains(id));
+            for (id, why) in refused_native {
+                if let Some(manifest) = running.iter().find(|m| m.id == *id && patches_game(m)) {
+                    eprintln!(
+                        "Horizon: mod load refused: {}: {why}; it patches the game, so the game can't start without it",
+                        manifest.id
+                    );
+                    horizon_client::logging::flush();
+                    std::process::exit(1);
+                }
+            }
             let mut mods = mods;
-            // A native mod whose wasm dependency didn't load is refused with it, by name.
-            mods.retain(|entry| !wasm.refused.iter().any(|(id, _)| id == entry.fields().id));
+            mods.retain(|entry| !wasm.refused_across.iter().any(|id| id == entry.fields().id));
             mods.extend(std::mem::take(&mut wasm.mods));
             // One installed dispatch order for both targets; ties retain bundle order.
             let code_manifests: Vec<_> = native
@@ -250,7 +281,10 @@ pub fn main_with(
                         .filter(|source| {
                             let manifest = &source.package.manifest;
                             let code = manifest.native.is_some() || manifest.wasm.is_some();
-                            !code || !code_ids.contains(manifest.id.as_str())
+                            // Refused across targets: its dependency left the code list, so
+                            // as an installed package it would fail the whole resolution.
+                            let across = wasm.refused_across.contains(&manifest.id);
+                            !across && (!code || !code_ids.contains(manifest.id.as_str()))
                         })
                         .map(|source| &source.package.manifest),
                 )
@@ -388,6 +422,22 @@ fn install_native_profile_spans() {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn only_a_native_mod_patching_the_game_counts_as_patching() {
+        let manifest = |extra: &str| {
+            horizon_mod_package::Manifest::parse(&format!(
+                "id = 'm'\nname = 'M'\nversion = '1.0.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.4.1'\nhorizon = '{}'\nmixins = '{}'\n{extra}",
+                "a".repeat(40),
+                "b".repeat(40)
+            ))
+            .unwrap()
+        };
+        assert!(!super::patches_game(&manifest("")));
+        assert!(super::patches_game(&manifest(
+            "[[native.mixin]]\nid = 'patch'\ntarget = 'game::tick'\nkind = 'HEAD'\nhelper = 'src/patch.rs'\n"
+        )));
+    }
+
     #[test]
     fn native_mod_scope_reaches_the_game_profiler() {
         use horizon_client::spans;

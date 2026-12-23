@@ -452,6 +452,24 @@ fn a_declared_native_mod_is_no_member_and_no_error() {
         ["ae2", "bridge"],
         "the native mekanism is no member"
     );
+    // Only an edge Cargo compiles into the module is refused: not a dev, build or cfg-scoped one.
+    let edge = |kinds: &str| -> Value {
+        serde_json::from_str(&format!("{{\"dep_kinds\":{kinds}}}")).unwrap()
+    };
+    assert!(links_into_module(&edge(r#"[{"kind":null,"target":null}]"#)));
+    assert!(links_into_module(&edge(
+        r#"[{"kind":"dev","target":null},{"kind":null,"target":null}]"#
+    )));
+    assert!(links_into_module(&edge("[]")));
+    assert!(!links_into_module(&edge(
+        r#"[{"kind":"dev","target":null}]"#
+    )));
+    assert!(!links_into_module(&edge(
+        r#"[{"kind":"build","target":null}]"#
+    )));
+    assert!(!links_into_module(&edge(
+        r#"[{"kind":null,"target":"cfg(not(target_arch = \"wasm32\"))"}]"#
+    )));
     let why = native_crate_refusal("bridge", "mekanism");
     assert!(why.starts_with("bridge: mekanism is a native mod"), "{why}");
     assert!(why.contains("horizon-mod.toml"), "{why}");

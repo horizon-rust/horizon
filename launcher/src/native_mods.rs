@@ -2676,11 +2676,21 @@ fn pipeline(
         &[],
     )
     .collect();
+    // The wasm mods a native mod may depend on are the instance's: a build of installed mods
+    // stages them outside it, so its game folder is `worlds`, not the staging folder's parent.
+    let wasm_mods: Vec<_> = match options.worlds {
+        Some(home) if home != instance => {
+            let enabled = horizon_platform::mod_package::mod_list::ModList::load(home).enabled;
+            horizon_platform::mod_package::selection::content_packages(home, &enabled, &[])
+                .collect()
+        }
+        _ => content.clone(),
+    };
     let declared: Vec<Vec<dependencies::Dependency>> = mods
         .iter()
         .map(|bundle| {
             let mut declared = dependencies::from_manifest(&bundle.manifest.dependencies, side);
-            declared.retain(|dependency| !across_targets(&dependency.id, &requested, &content));
+            declared.retain(|dependency| !across_targets(&dependency.id, &requested, &wasm_mods));
             declared
         })
         .collect();
@@ -2739,6 +2749,18 @@ fn pipeline(
                     !code || !requested_ids.contains(manifest.id.as_str())
                 })
                 .map(|source| &source.package.manifest),
+        )
+        .chain(
+            // The instance's wasm mods, when it isn't the staging folder's parent: a native
+            // mod's wasm dependency is checked against them.
+            wasm_mods
+                .iter()
+                .map(|source| &source.package.manifest)
+                .filter(|manifest| {
+                    manifest.wasm.is_some()
+                        && !requested_ids.contains(manifest.id.as_str())
+                        && !content.iter().any(|c| c.package.manifest.id == manifest.id)
+                }),
         )
         .collect();
     dependencies::resolve_manifests(&applicable, side, &overrides)
