@@ -1,4 +1,5 @@
 ids = [
+    "call:Registrar::menu_screen_extras",
     "method:MenusRegistrar::inventory_slot",
     "trait:InventorySlot",
     "type:ScreenExtras",
