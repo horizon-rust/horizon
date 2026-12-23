@@ -6,132 +6,150 @@
 
 use crate::{EntityRef, Host, PlayerRef};
 
-/// The entity of a hook that carries its id signed.
+/// The entity of a hook that carries its id signed: the same 32 bits, as the network sends an id.
 fn signed(host: &dyn Host, id: i32) -> Option<EntityRef> {
-    host.entity(u32::try_from(id).ok()?)
+    host.entity(id as u32)
 }
 
 impl crate::UseItemEvent<'_> {
-    /// The player `player` names, who used the item, or `None` once they are gone.
+    /// The player `player` names, who used the item, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::UseOnEvent<'_> {
-    /// The player `player` names, who used the item on the block, or `None` once they are gone.
+    /// The player `player` names, who used the item on the block, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::MenuClickedEvent {
-    /// The player `uuid` names, who clicked, or `None` once they are gone.
+    /// The player `uuid` names, who clicked, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.uuid)
     }
 }
 impl crate::MenuClosedEvent {
-    /// The player `uuid` names, whose menu closed, or `None` once they are gone.
+    /// The player `uuid` names, whose menu closed, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.uuid)
     }
 }
 impl crate::PlayerLoggedInEvent<'_> {
-    /// The player `player` names, who joined, or `None` once they are gone.
+    /// The player `player` names, who joined, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::OnDestroyedByPlayerEvent<'_> {
-    /// The player `player` names, who destroyed the block, or `None` once they are gone.
+    /// The player `player` names, who destroyed the block, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::AnvilUpdateEvent<'_> {
-    /// The player `player` names, whose anvil it is, or `None` once they are gone.
+    /// The player `player` names, whose anvil it is, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PlayerCommandEvent<'_> {
-    /// The player `player` names, who ran the command, or `None` once they are gone.
+    /// The player `player` names, who ran the command, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::ItemCraftedEvent<'_> {
-    /// The player `player` names, who crafted the item, or `None` once they are gone.
+    /// The player `player` names, who crafted the item, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PrepareItemCraftResultEvent<'_> {
-    /// The player `player` names, whose crafting grid it is, or `None` once they are gone.
+    /// The player `player` names, whose crafting grid it is, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PrepareSmithingResultEvent<'_> {
-    /// The player `player` names, whose smithing table it is, or `None` once they are gone.
+    /// The player `player` names, whose smithing table it is, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::ContainerOpenedEvent<'_> {
-    /// The player `player` names, who opened the container, or `None` once they are gone.
+    /// The player `player` names, who opened the container, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PlayerContainerOpenEvent<'_> {
-    /// The player `player` names, who opened the menu, or `None` once they are gone.
+    /// The player `player` names, who opened the menu, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PlayerContainerCloseEvent<'_> {
-    /// The player `player` names, who closed the menu, or `None` once they are gone.
+    /// The player `player` names, who closed the menu, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::ItemTossEvent {
-    /// The player `player` names, who dropped the item, or `None` once they are gone.
+    /// The player `player` names, who dropped the item, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::ItemPickedUpPostEvent<'_> {
-    /// The player `player` names, who picked the item up, or `None` once they are gone.
+    /// The player `player` names, who picked the item up, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PlayerChangedDimensionEvent<'_> {
-    /// The player `player` names, who changed dimension, or `None` once they are gone.
+    /// The player `player` names, who changed dimension, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
     }
 }
 impl crate::PlayerDiedEvent<'_> {
-    /// The player `player` names, who died, or `None` once they are gone.
+    /// The player `player` names, who died, or `None` once they are
+    /// gone and for a fake player, whom `Host::player` never finds.
     /// Ask inside the hook; keep the handle, not the event.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
         host.player(self.player)
@@ -236,7 +254,11 @@ mod tests {
         };
         assert_eq!(attack(41).entity_ref(&host), Some(player.entity()));
         assert!(attack(42).entity_ref(&host).is_none(), "no such entity");
-        assert!(attack(-1).entity_ref(&host).is_none(), "no id is negative");
+        assert!(attack(-1).entity_ref(&host).is_none(), "no such entity");
+        let high = 0x8000_0015_u32;
+        host.join(9, high);
+        let entity = attack(high as i32).entity_ref(&host).unwrap();
+        assert_eq!(entity.id(), high, "a high id arrives negative");
         let join = EntityJoinLevelEvent {
             dimension: "minecraft:overworld",
             entity: 41,
