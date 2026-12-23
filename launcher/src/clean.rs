@@ -45,7 +45,21 @@ enum Filter {
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Target {
     World(String),
-    Server(String),
+    Server { at: usize, name: String, ip: String },
+}
+
+impl Target {
+    fn place(&self, servers: &[&Server]) -> Option<usize> {
+        let Self::Server { at, name, ip } = self else {
+            return None;
+        };
+        let same = |s: &&Server| s.ip == *ip && s.name == *name;
+        let here = servers.get(*at).filter(|s| s.ip == *ip);
+        if here.is_some_and(same) {
+            return Some(*at);
+        }
+        servers.iter().position(same).or(here.map(|_| *at))
+    }
 }
 
 #[derive(Clone)]
@@ -58,7 +72,11 @@ impl Entry {
     fn target(&self) -> Target {
         match self {
             Self::World(w) => Target::World(w.folder.clone()),
-            Self::Server(_, s) => Target::Server(s.ip.clone()),
+            Self::Server(at, s) => Target::Server {
+                at: *at,
+                name: s.name.clone(),
+                ip: s.ip.clone(),
+            },
         }
     }
 
@@ -284,9 +302,11 @@ impl Launcher {
             Some(Target::World(folder)) => (self.clean_worlds().iter())
                 .find(|w| w.folder == *folder)
                 .map(|w| Entry::World(w.clone())),
-            Some(Target::Server(ip)) => (self.clean_servers().iter().enumerate())
-                .find(|(_, (s, _))| s.ip == *ip)
-                .map(|(i, (s, _))| Entry::Server(i, s.clone())),
+            Some(target) => {
+                let servers: Vec<&Server> = self.clean_servers().iter().map(|(s, _)| s).collect();
+                let at = target.place(&servers)?;
+                Some(Entry::Server(at, servers[at].clone()))
+            }
             None => None,
         }
     }
@@ -1682,6 +1702,41 @@ mod tests {
             [0, 1, 2]
         );
         assert_eq!(places(smp_first(list, None)), [0, 1, 2]);
+    }
+
+    #[test]
+    fn two_names_for_one_address_stay_two_rows() {
+        let server = |name: &str, ip: &str| Server {
+            name: name.into(),
+            ip: ip.into(),
+            icon: None,
+        };
+        let place =
+            |target: &Target, list: &[Server]| target.place(&list.iter().collect::<Vec<_>>());
+        let list = [
+            server("Survival", "play.example"),
+            server("Creative", "play.example"),
+            server("Other", "other.example"),
+            server("Other", "other.example"),
+        ];
+        let targets: Vec<Target> = (list.iter().enumerate())
+            .map(|(i, s)| Entry::Server(i, s.clone()).target())
+            .collect();
+        for (i, target) in targets.iter().enumerate() {
+            assert_eq!(place(target, &list), Some(i));
+            assert_eq!(targets.iter().filter(|t| *t == target).count(), 1);
+        }
+
+        let creative = &targets[1];
+        let mut moved = list.to_vec();
+        moved.swap(0, 1);
+        assert_eq!(place(creative, &moved), Some(0));
+        let mut renamed = list.to_vec();
+        renamed[1].name = "Building".into();
+        assert_eq!(place(creative, &renamed), Some(1));
+        let mut removed = list.to_vec();
+        removed.remove(1);
+        assert_eq!(place(creative, &removed), None);
     }
 
     #[test]
