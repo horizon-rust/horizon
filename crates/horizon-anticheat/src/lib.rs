@@ -512,14 +512,6 @@ impl Config {
                 "anticheat.blatant: shadow_kick and shadow_decay are numbers from 0 up".into(),
             );
         }
-        if usize::try_from(self.blatant.shadow_ticks).unwrap_or(usize::MAX)
-            > shadow::SHADOW_RING_CAP
-        {
-            return Err(format!(
-                "anticheat.blatant: shadow_ticks must be <= {}",
-                shadow::SHADOW_RING_CAP
-            ));
-        }
         if [
             self.reach.survival_reach,
             self.reach.creative_reach,
@@ -842,9 +834,9 @@ mod tests {
 
     #[test]
     fn player_state_is_bounded_and_compact() {
-        // Keep per-player anticheat state compact (<= 2.25 KiB) and free of heap allocations.
+        // Keep per-player anticheat state compact (<= 1.625 KiB) and free of heap allocations.
         assert!(
-            std::mem::size_of::<Player>() <= 2304,
+            std::mem::size_of::<Player>() <= 1664,
             "Player size grew to {} bytes",
             std::mem::size_of::<Player>()
         );

@@ -56,9 +56,6 @@ struct FlagBook {
 pub struct Anticheat {
     pub config: Config,
     book: Arc<Mutex<FlagBook>>,
-    /// Lock-free sender populated once the log writer starts, avoiding mutex contention on flags.
-    /// Declared before `log` so all cached senders drop before `LogWriter::drop` joins the writer thread.
-    log_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<String>>>,
     /// The thread writing `log`, started at the first flag: the tick only hands it the lines.
     /// Shared with the anticheats of the server's resident regions ([`Anticheat::for_region`]).
     log: Arc<Mutex<Option<LogWriter>>>,
@@ -141,7 +138,6 @@ impl Anticheat {
             config,
             book: Arc::default(),
             log: Arc::default(),
-            log_tx: Arc::default(),
             dropped_logs: Arc::default(),
             lag_credits: Arc::default(),
             last_tick: None,
@@ -169,7 +165,6 @@ impl Anticheat {
             config: self.config.clone(),
             book: Arc::clone(&self.book),
             log: Arc::clone(&self.log),
-            log_tx: Arc::clone(&self.log_tx),
             dropped_logs: Arc::clone(&self.dropped_logs),
             tick_rate: self.tick_rate,
             lag_credits: Arc::clone(&self.lag_credits),
@@ -340,28 +335,15 @@ impl Anticheat {
 
     /// Keeps the backlog credit of guest `g`, leaving at hub tick `now`, for its reconnect.
     pub(super) fn keep_lag_credit(&mut self, g: &Guest, now: u64) {
-        const MAX_LAG_CREDITS: usize = 4096;
-        let lag = LagCredit::of(g.replay.as_deref(), g.record.as_deref());
-        if lag == LagCredit::default() {
-            return;
-        }
         let mut credits = self
             .lag_credits
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        if credits.len() >= MAX_LAG_CREDITS {
-            credits
-                .retain(|_, &mut (_, left)| now.saturating_sub(left) < prediction::LAG_FLOOR_EVERY);
-            if credits.len() >= MAX_LAG_CREDITS
-                && let Some(&oldest) = credits
-                    .iter()
-                    .min_by_key(|(_, (_, left))| *left)
-                    .map(|(k, _)| k)
-            {
-                credits.remove(&oldest);
-            }
+        credits.retain(|_, &mut (_, left)| now.saturating_sub(left) < prediction::LAG_FLOOR_EVERY);
+        let lag = LagCredit::of(g.replay.as_deref(), g.record.as_deref());
+        if lag != LagCredit::default() {
+            credits.insert(g.uuid, (lag, now));
         }
-        credits.insert(g.uuid, (lag, now));
     }
 
     /// The backlog credit player `uuid` comes back with at hub tick `now`, topped up.
@@ -381,45 +363,38 @@ impl Anticheat {
         if self.config.log.is_empty() {
             return;
         }
-        let send = if let Some(tx) = self.log_tx.get() {
-            tx
-        } else {
-            let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
-            if log.is_none() {
-                let path = std::path::PathBuf::from(&self.config.log);
-                if let Some(dir) = path.parent() {
-                    let _ = std::fs::create_dir_all(dir);
-                }
-                let Ok(file) = std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .open(&path)
-                else {
-                    return;
-                };
-                let (send, lines) = std::sync::mpsc::sync_channel::<String>(LOG_CHANNEL_CAP);
-                let Ok(thread) = std::thread::Builder::new()
-                    .name("anticheat-log".into())
-                    .spawn(move || {
-                        write_log_loop(path, file, lines, ANTICHEAT_LOG_MAX_BYTES);
-                    })
-                else {
-                    return;
-                };
-                let _ = self.log_tx.set(send.clone());
-                *log = Some(LogWriter {
-                    send: Some(send),
-                    thread: Some(thread),
-                });
+        let mut log = self.log.lock().unwrap_or_else(PoisonError::into_inner);
+        if log.is_none() {
+            let path = std::path::PathBuf::from(&self.config.log);
+            if let Some(dir) = path.parent() {
+                let _ = std::fs::create_dir_all(dir);
             }
-            let Some(tx) = self.log_tx.get() else {
+            let Ok(file) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&path)
+            else {
                 return;
             };
-            tx
-        };
-        let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-        if send.try_send(format!("[{time}] {line}\n")).is_err() {
-            self.dropped_logs.fetch_add(1, Ordering::Relaxed);
+            let (send, lines) = std::sync::mpsc::sync_channel::<String>(LOG_CHANNEL_CAP);
+            let Ok(thread) = std::thread::Builder::new()
+                .name("anticheat-log".into())
+                .spawn(move || {
+                    write_log_loop(path, file, lines, ANTICHEAT_LOG_MAX_BYTES);
+                })
+            else {
+                return;
+            };
+            *log = Some(LogWriter {
+                send: Some(send),
+                thread: Some(thread),
+            });
+        }
+        if let Some(send) = log.as_ref().and_then(|log| log.send.as_ref()) {
+            let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
+            if send.try_send(format!("[{time}] {line}\n")).is_err() {
+                self.dropped_logs.fetch_add(1, Ordering::Relaxed);
+            }
         }
     }
 }
@@ -452,18 +427,16 @@ pub(super) enum GroundRefusal {
 
 /// Whether an entity of `kind` at `at` may carry a player standing at `player`.
 fn carries_player(kind: &str, at: [f64; 3], player: [f64; 3]) -> bool {
-    let up = player[1] - at[1];
-    if (at[0] - player[0]).abs() >= 4.0
-        || (at[2] - player[2]).abs() >= 4.0
-        || !(-1.0..=4.5).contains(&up)
-    {
-        return false;
-    }
-    kind.ends_with("boat")
+    let carrier = kind.ends_with("boat")
         || kind.ends_with("raft")
         || kind.contains("minecart")
         || kind == "minecraft:shulker"
-        || kind == "minecraft:happy_ghast"
+        || kind == "minecraft:happy_ghast";
+    let up = player[1] - at[1];
+    carrier
+        && (at[0] - player[0]).abs() < 4.0
+        && (at[2] - player[2]).abs() < 4.0
+        && (-1.0..=4.5).contains(&up)
 }
 
 /// Whether a moving piston is within reach of `player`.

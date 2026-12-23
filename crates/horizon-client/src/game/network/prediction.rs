@@ -319,32 +319,25 @@ impl Game<'_> {
                 ),
             );
         }
-        // Defer formatting `using` until a replay actually flagged (zero per-tick String allocs).
-        let using = if over.ticks > 0 || over.gross > 0 {
-            let server_using =
-                host.play
-                    .get(&conn)
-                    .and_then(|play| play.using())
-                    .and_then(|(slot, ticks)| {
-                        let stack = if slot == super::shield::OFFHAND_SLOT {
-                            g.offhand.as_ref()
-                        } else {
-                            g.inventory.get(slot)?.as_ref()
-                        }?;
-                        Some(format!("{} {ticks}", stack.item))
-                    });
-            server_using.unwrap_or_else(|| {
-                if item_use.is_some()
-                    && let Some(charge) = g.riptide_charge
-                {
-                    format!("minecraft:trident (the client's, riptide {})", charge.level)
+        // What the log says of it: the item and the server's ticks of the use. Only a replay that went
+        // over gets here, so the ticks of a clean one build no text.
+        let using = match host.play.get(&conn).and_then(|play| play.using()) {
+            Some((slot, ticks)) => {
+                let stack = if slot == super::shield::OFFHAND_SLOT {
+                    g.offhand.as_ref()
                 } else {
-                    "none".to_owned()
-                }
-            })
-        } else {
-            String::new()
-        };
+                    g.inventory.get(slot).and_then(Option::as_ref)
+                };
+                stack.map(|stack| format!("{} {ticks}", stack.item))
+            }
+            None => g
+                .riptide_charge
+                .filter(|_| item_use.is_some())
+                .map(|charge| {
+                    format!("minecraft:trident (the client's, riptide {})", charge.level)
+                }),
+        }
+        .unwrap_or_else(|| "none".to_owned());
         let events = host
             .hub
             .anticheat_prediction(conn, &over, agreed, boundary, dim, &using);
