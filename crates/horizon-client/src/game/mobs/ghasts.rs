@@ -562,6 +562,13 @@ mod ghastling_hatch_tests {
                 game.riding = Some(501);
                 assert!(game.player_entity_collisions().is_empty());
                 game.riding = None;
+
+                // Clients build the box from the declared size, so the server may not override it.
+                let solid = game.entity(501).expect("the solid row resolves");
+                assert!(!game.entity_set_dimensions(solid, 2.0, 2.0));
+                assert_eq!(game.item_entity_collisions(), vec![expected]);
+                let ghost = game.entity(502).expect("the ghost row resolves");
+                assert!(game.entity_set_dimensions(ghost, 2.0, 2.0));
             });
         });
     }

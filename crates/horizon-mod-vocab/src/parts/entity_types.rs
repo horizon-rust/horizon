@@ -199,10 +199,14 @@ pub trait GeneralTypesRegistrar {
     /// Opt a previously declared general entity type into solid entity
     /// collision (`Entity.canBeCollidedWith`, off by default). Refuses with
     /// `Frozen` outside registration or `InvalidId` if `path` does not name a
-    /// type declared by this mod.
+    /// type declared by this mod. A collidable type keeps its declared size:
+    /// `entity_set_dimensions` refuses its instances.
     fn set_general_entity_collidable(
         &mut self,
         path: &str,
         collidable: bool,
-    ) -> Result<(), GeneralEntityRegistrationError>;
+    ) -> Result<(), GeneralEntityRegistrationError> {
+        let _ = (path, collidable);
+        Err(GeneralEntityRegistrationError::InvalidId)
+    }
 }
