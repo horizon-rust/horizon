@@ -49,6 +49,7 @@ impl Renderer {
             packed_on,
             packed_quads,
             narrow_quads,
+            water_records,
             lods,
             lod_cull_free,
             lod_cull_next,
