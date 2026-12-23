@@ -213,6 +213,11 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: python3 tools/check_addresses.py ${BASE:+--base "$BASE"}
+      # tools/check_health.py: a pull request adds no #[allow], no skipped test that isn't daily and no paint-only button.
+      # Only its own change counts, never main's old ones; a file growing past 1,500 lines is just a warning.
+      - name: No new silenced lints or skipped tests
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_health.py --base HEAD^1
       # docs/port-ledger.md#the-verdict-map: every verdict-map row's Rust file exists and declares the named fn;
       # known-stale rows in tools/port_map/known-stale.txt only shrink.
       - name: Verdict-map rows point at defining Rust files

@@ -571,6 +571,19 @@ class PrDeltaTests(unittest.TestCase):
             code, out = run_main(*args, "--base", "HEAD")  # net delta 0 in the crate
             self.assertEqual(code, 0, out)
 
+    def test_code_moved_to_another_crate_brings_its_old_allow_along_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.repo(tmp, {"crates/demo/src/a.rs": "#[allow(dead_code)]\nfn a() {}\n",
+                                   "crates/other/src/b.rs": "fn b() {}\n"})
+            write(tmp, "crates/demo/src/a.rs", "")
+            write(tmp, "crates/other/src/b.rs", "fn b() {}\n#[allow(dead_code)]\nfn a() {}\n")
+            code, out = run_main(*args, "--base", "HEAD")
+            self.assertEqual(code, 0, out)
+            write(tmp, "crates/other/src/b.rs", "#[allow(dead_code)]\nfn b() {}\n#[allow(dead_code)]\nfn a() {}\n")
+            code, out = run_main(*args, "--base", "HEAD")  # one moved, one new
+            self.assertEqual(code, 1, out)
+            self.assertIn("other: allows[dead_code]", out.replace("new allows", "allows"))
+
     def test_legacy_oversized_growth_passes_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\nb\nc\nd\n"},
@@ -581,27 +594,32 @@ class PrDeltaTests(unittest.TestCase):
             self.assertEqual(code, 0, out)
             self.assertIn("oversized_files[crates/demo/src/lib.rs] 4 -> 6", out)
 
-    def test_crossing_or_new_oversized_file_fails_base(self):
+    def test_crossing_or_new_oversized_file_only_warns_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\nb\n"},
                              {"crates": {}, "max_file_lines": 3})
             write(tmp, "crates/demo/src/lib.rs", "a\nb\nc\nd\n")
-            code, out = run_main(*args, "--base", "HEAD")
-            self.assertEqual(code, 1, out)
-            self.assertIn("crossed 2 -> 4", out)
-            write(tmp, "crates/demo/src/lib.rs", "a\nb\n")
-            write(tmp, "crates/demo/src/new.rs", "a\nb\nc\nd\n")  # untracked brand-new file
-            code, out = run_main(*args, "--base", "HEAD")
-            self.assertEqual(code, 1, out)
-            self.assertIn("new oversized_files[crates/demo/src/new.rs]", out)
+            write(tmp, "crates/demo/src/new.rs", "a\nb\nc\nd\ne\n")  # untracked brand-new file
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+                code, out = run_main(*args, "--base", "HEAD")
+            self.assertEqual(code, 0, out)
+            self.assertIn("warning: crates/demo/src/lib.rs now has 4 lines (it had 2;", out)
+            self.assertIn("warning: crates/demo/src/new.rs now has 5 lines (it had 0;", out)
+            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                code, out = run_main(*args, "--base", "HEAD")
+            self.assertEqual(code, 0, out)
+            self.assertIn("\n::warning file=crates/demo/src/new.rs::", "\n" + out)
 
-    def test_brand_new_file_over_the_default_limit_fails_base(self):
+    def test_unreadable_old_contents_are_an_error_not_an_empty_file(self):
         with tempfile.TemporaryDirectory() as tmp:
-            args = self.repo(tmp, {"crates/demo/src/lib.rs": "fn g() {}\n"})
-            write(tmp, "crates/demo/src/big.rs", "x\n" * 1501)
+            args = self.repo(tmp, {"crates/demo/src/lib.rs": "#[allow(dead_code)]\nfn a() {}\n"})
+            blob = git_run(tmp, "rev-parse", "HEAD:crates/demo/src/lib.rs").strip()
+            write(tmp, "crates/demo/src/lib.rs", "#[allow(dead_code)]\nfn b() {}\n")
+            (Path(tmp) / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
             code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 1, out)
-            self.assertIn("new oversized_files[crates/demo/src/big.rs] (1501 lines, limit 1500)", out)
+            self.assertIn("could not compare the changed files", out)
+            self.assertNotIn("allows[dead_code]", out)
 
     def test_pure_rename_of_a_legacy_oversized_file_passes_base(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -646,23 +664,6 @@ class PrDeltaTests(unittest.TestCase):
                 code, out = run_main(*args, "--base", base_sha)
                 self.assertEqual(code, 1, out)  # against the old base it is charged to the merge
                 self.assertIn("new allows[dead_code]", out)
-
-    def test_file_shrunk_below_the_limit_at_the_merge_base_locks_in(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\nb\nc\nd\n"},
-                             {"crates": {"demo": {"oversized_files": {
-                                 "crates/demo/src/lib.rs": 4}}}, "max_file_lines": 3})
-            # The base shrinks the legacy file under the limit (and its baseline entry
-            # goes); growing it back in the PR is a fresh crossing, not legacy growth.
-            write(tmp, "crates/demo/src/lib.rs", "a\nb\n")
-            check_health.write_baseline(Path(tmp) / "tools" / "health_baseline.json",
-                                        {"crates": {}, "max_file_lines": 3})
-            git_run(tmp, "add", "-A")
-            git_run(tmp, "commit", "-q", "-m", "shrink")
-            write(tmp, "crates/demo/src/lib.rs", "a\nb\nc\nd\n")
-            code, out = run_main(*args, "--base", "HEAD")
-            self.assertEqual(code, 1, out)
-            self.assertIn("crossed 2 -> 4", out)
 
 
 if __name__ == "__main__":
