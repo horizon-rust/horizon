@@ -234,11 +234,15 @@ and chat, name tags and commands keep the real name. The call returns `false` fo
 handle, an unavailable server list or a player who is not online.
 
 To show a number under one player's name on one client only, use
-`player.set_display_score(host, slot, target, Some(score))`: `slot` 0 is in the Tab list next to
-the name (`DisplaySlot.LIST`) and `slot` 2 is under the name in the world (`BELOW_NAME`). `None`
+`player.set_display_score(host, slot, target, Some(score))`: `PlayerScoreSlot::TabList` is next to
+the name in the Tab list and `PlayerScoreSlot::BelowName` is under the name in the world. `None`
 takes the target's number out of that slot. Only that viewer's client gets the scoreboard
 objective and display, so `/scoreboard` and the other players do not see it. It returns `false`
-for a stale or offline viewer or target, a fake viewer without a client, or any other slot.
+for a stale or offline viewer or target, or a fake viewer without a client.
+
+To keep join, leave, death, advancement or private message lines about other players from one player, use
+`player.hide_messages(host, &[PlayerMessageKind::Join, PlayerMessageKind::Leave])`. The list replaces the one
+set before, an empty one sends everything again, and `player.hidden_messages(host)` reads it back.
 
 To hide one entity, a player included, from one player's client only, call
 `entity.set_visible_to(host, viewer, false)` (Paper's `Player.hideEntity`): the entity tracker

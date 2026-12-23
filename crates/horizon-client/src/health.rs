@@ -147,7 +147,7 @@ pub struct DamageLevel<'a> {
     causing_body: Option<LivingBody<'a>>,
     /// Extra player fields (effects, hands, UUID, attachments) lent during a player hit.
     player_extra: Option<PlayerHitExtra<'a>>,
-    /// The hurt entity's read-only snapshot (`LevelHost::hit_entity`), only ever for one
+    /// The hurt entity's read-only snapshot (`LevelRandomHost::hit_entity`), only ever for one
     /// `living_incoming_damage` call: set on the level [`Self::incoming_canceled`] lends that
     /// hook, or by a player's or the dragon's site ([`Self::set_hit_entity`]) just before that
     /// call takes it. No reborrow copies it, so no other hook, block callback or later hit on
@@ -493,7 +493,7 @@ impl<'a> DamageLevel<'a> {
         level.hit_entity = snapshot;
         hook(level, hurting, victim, container)
     }
-    /// The hurt entity's read-only snapshot (`LevelHost::hit_entity`): on the level lent to
+    /// The hurt entity's read-only snapshot (`LevelRandomHost::hit_entity`): on the level lent to
     /// `living_incoming_damage` for its one call, and on a site's level between
     /// [`Self::set_hit_entity`] and the [`Self::incoming_canceled`] that takes it. None on
     /// every other level, so every other hook reads none.
@@ -1170,7 +1170,7 @@ impl PlayerMotion {
         }
     }
     /// The hurt entity's read-only snapshot for a damage hook's level host
-    /// (`LevelHost::hit_entity`): the player's id, position, health, maximum health,
+    /// (`LevelRandomHost::hit_entity`): the player's id, position, health, maximum health,
     /// absorption and whether it is alive. None only when the player has no
     /// maximum-health attribute. The maximum health is computed even when its instance
     /// is dirty, without clearing the dirty flag or updating its cache.

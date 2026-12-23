@@ -1701,6 +1701,16 @@ pub trait LevelRandomHost: LevelHost {
     fn swept_entity(&self) -> Option<SweptEntity> {
         None
     }
+    /// The hurt entity of the running `living_incoming_damage`, as a read-only snapshot of
+    /// [`HitEntity`]: its id, position, health and maximum health, absorption and whether it is
+    /// alive, as they were when the hit reached the hook. The entity is in the middle of its own
+    /// tick, so the hook cannot hand out a handle to it. Read it to decide the hit from the
+    /// victim's own state, for example to scale damage by its health fraction. `None` in every
+    /// other hook, the other damage hooks (`living_damage_pre`, `living_damage_post`,
+    /// `living_knockback` and the rest) included.
+    fn hit_entity(&self) -> Option<HitEntity> {
+        None
+    }
     /// The holders' server-owned attachments; `TYPE.get(host, holder)` reads one through it.
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         unimplemented!("LevelRandomHost::attachments")

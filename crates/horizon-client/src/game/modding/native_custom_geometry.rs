@@ -255,19 +255,21 @@ impl Game<'_> {
         draw.pipeline_screen(slot)
     }
     /// Supply a per-frame shader-pack uniform declared by a registered pipeline's `PackBinding`.
-    /// Unknown names or mismatched types are ignored without panicking.
+    /// False, changing nothing, for an unknown name or another type.
     pub(super) fn native_world_draw_set_pack_uniform(
         &self,
         draw: &mut WorldGeometry,
         name: &str,
         value: mod_api::PackUniformValue,
-    ) {
+    ) -> bool {
         if let Some((static_name, expected_ty)) =
             horizon_client_render::mod_pipelines::lookup_pack_uniform(name)
             && expected_ty == value.ty()
         {
             draw.set_pack_uniform(static_name, value);
+            return true;
         }
+        false
     }
     /// Report how the active shader pack (if any) handles `pipeline`.
     pub(super) fn native_world_draw_pack_override_state(
