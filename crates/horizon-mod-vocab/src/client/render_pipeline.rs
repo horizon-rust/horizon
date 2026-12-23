@@ -582,10 +582,10 @@ impl PackBinding {
             }
             if let Some(prev) = &uniform.previous_name {
                 if !is_valid_glsl_ident(prev) {
-                    return Err(E::UniformName(prev.clone()));
+                    return Err(E::PreviousName(prev.clone()));
                 }
                 if prev == &uniform.name {
-                    return Err(E::PreviousName(prev.clone()));
+                    return Err(E::PreviousSameName(prev.clone()));
                 }
                 if !uniform_names.insert(prev.as_str()) {
                     return Err(E::DuplicateUniform(prev.clone()));
@@ -626,12 +626,14 @@ pub enum PackBindingError {
     DepthTargetId(String),
     /// A depth target's sampler that is no free GLSL identifier.
     DepthTargetSampler(String),
-    /// A uniform's name, or its previous value's, that is no free GLSL identifier.
+    /// A uniform's name that is no free GLSL identifier.
     UniformName(String),
+    /// The name of a uniform's previous value that is no free GLSL identifier.
+    PreviousName(String),
     /// A uniform name given twice, previous values' included.
     DuplicateUniform(String),
     /// A uniform whose previous value has the uniform's own name.
-    PreviousName(String),
+    PreviousSameName(String),
     /// This part of the GLSL input (`declarations` or `vertex_body`) has a NUL byte.
     GlslNul(&'static str),
     /// This part of the GLSL input (`declarations` or `vertex_body`) has a `#version` line.
@@ -653,8 +655,11 @@ impl std::fmt::Display for PackBindingError {
                 write!(f, "invalid pack depth target sampler `{name}`")
             }
             Self::UniformName(name) => write!(f, "invalid pack uniform name `{name}`"),
+            Self::PreviousName(name) => {
+                write!(f, "invalid pack previous uniform name `{name}`")
+            }
             Self::DuplicateUniform(name) => write!(f, "duplicate pack uniform name `{name}`"),
-            Self::PreviousName(name) => write!(
+            Self::PreviousSameName(name) => write!(
                 f,
                 "pack uniform `{name}` cannot use the same name for previous_name"
             ),
@@ -1182,7 +1187,19 @@ mod tests {
             PackBinding::new()
                 .uniform(PackUniformDecl::new("u", PackUniformType::Float).with_previous("u"))
                 .validate_syntax(),
-            Err(PackBindingError::PreviousName("u".into()))
+            Err(PackBindingError::PreviousSameName("u".into()))
+        );
+        let bad_previous = PackBinding::new()
+            .uniform(PackUniformDecl::new("u", PackUniformType::Float).with_previous("bad-name"))
+            .validate_syntax()
+            .unwrap_err();
+        assert_eq!(
+            bad_previous,
+            PackBindingError::PreviousName("bad-name".into())
+        );
+        assert_eq!(
+            bad_previous.to_string(),
+            "invalid pack previous uniform name `bad-name`"
         );
         assert_eq!(
             PackBinding::new()
