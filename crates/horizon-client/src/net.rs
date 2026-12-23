@@ -3389,6 +3389,47 @@ mod tests {
         }
     }
 
+    /// The server was updated since the server list pinged it, and answers no ping now.
+    #[test]
+    fn a_stale_remembered_release_costs_one_retry_as_the_current_one() {
+        let (root, data) = empty_item_data("stale-release");
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        server_version::remember(
+            &address,
+            &serde_json::json!({"version": {"protocol": 777, "name": "26.3"}}),
+        );
+        let session = Session::connect(
+            &address,
+            "Probe",
+            None,
+            cfg::ClientInformation::new(8),
+            Arc::new(Language::new()),
+            data,
+        );
+        // Every login is refused, and its protocol noted.
+        let (send, protocols) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            loop {
+                let (mut server, intention) = accept_login(&listener, Duration::from_secs(60));
+                server
+                    .send(
+                        &login::Clientbound::Disconnect(login::Disconnect {
+                            reason_json: r#"{"translate":"multiplayer.disconnect.incompatible"}"#
+                                .into(),
+                        })
+                        .encode(),
+                    )
+                    .unwrap();
+                send.send(intention.protocol).unwrap();
+            }
+        });
+        let next = || protocols.recv_timeout(Duration::from_secs(20)).ok();
+        assert_eq!((next(), next()), (Some(777), Some(PROTOCOL_VERSION)));
+        drop(session);
+        let _ = std::fs::remove_dir_all(root);
+    }
+
     #[test]
     fn connection_id_shorthand_is_replayed_in_the_intention_host() {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();

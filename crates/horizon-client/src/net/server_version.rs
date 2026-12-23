@@ -16,18 +16,18 @@ const PING_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long the join waits for the ping once the login socket is open.
 const GRACE: Duration = Duration::from_secs(2);
 
-static SEEN: LazyLock<Mutex<HashMap<String, (i32, Instant)>>> = LazyLock::new(Default::default);
+/// The older release each address named (`None`: the current one, or an unknown one), and when.
+static SEEN: LazyLock<Mutex<HashMap<String, (Option<ServerVersion>, Instant)>>> =
+    LazyLock::new(Default::default);
 
-/// Keep the protocol number of `address`'s status answer.
+/// Keep the release `address`'s status answer names; an answer without a protocol forgets it.
 pub(super) fn remember(address: &str, status: &serde_json::Value) {
     let mut seen = SEEN.lock().unwrap();
-    match protocol_of(status) {
-        Some(protocol) => {
-            seen.insert(address.to_owned(), (protocol, Instant::now()));
-        }
-        None => {
-            seen.remove(address);
-        }
+    if protocol_of(status).is_some() {
+        let version = release_of(status).filter(|v| *v != ServerVersion::Current);
+        seen.insert(address.to_owned(), (version, Instant::now()));
+    } else {
+        seen.remove(address);
     }
 }
 
@@ -37,15 +37,36 @@ fn remembered(address: &str) -> Option<Option<ServerVersion>> {
         .unwrap()
         .get(address)
         .filter(|(_, at)| at.elapsed() < REMEMBERED_FOR)
-        .map(|(protocol, _)| {
-            ServerVersion::from_protocol(*protocol).filter(|v| *v != ServerVersion::Current)
-        })
+        .map(|(version, _)| *version)
 }
 
 fn protocol_of(status: &serde_json::Value) -> Option<i32> {
     status["version"]["protocol"]
         .as_i64()
         .and_then(|p| i32::try_from(p).ok())
+}
+
+/// The release a status answer names; `None` for one Horizon doesn't know.
+fn release_of(status: &serde_json::Value) -> Option<ServerVersion> {
+    pinged_version(protocol_of(status)?, status["version"]["name"].as_str())
+}
+
+/// The release a status ping states. horizon-server's proxy answers for a game that is restarting with the
+/// protocol it was asked in and its own release's name, so that name counts when it is an older release's.
+/// Other proxies name themselves (`Velocity 1.7.2-26.4.1`), which is no release.
+fn pinged_version(
+    protocol: i32,
+    name: Option<&str>,
+) -> Option<horizon_protocol::adapter::ServerVersion> {
+    use horizon_protocol::adapter::ServerVersion;
+    let version = ServerVersion::from_protocol(protocol)?;
+    if version != ServerVersion::Current {
+        return Some(version);
+    }
+    let named = ServerVersion::ALL
+        .into_iter()
+        .find(|v| Some(v.name()) == name);
+    Some(named.unwrap_or(version))
 }
 
 /// The older release `address` speaks, by a status request (the ping and pong the server list
@@ -59,11 +80,13 @@ pub(super) fn ask(address: &str) -> Option<ServerVersion> {
         }
     };
     // Read here, not from the cache: another answer may replace it meanwhile.
-    let protocol = protocol_of(&status);
+    let version = release_of(&status);
     remember(address, &status);
-    let version = protocol.and_then(ServerVersion::from_protocol);
     if version.is_none() {
-        log::warn!("older_server ping for {address} returned no known protocol: {protocol:?}");
+        log::warn!(
+            "older_server ping for {address} returned no known protocol: {}",
+            status["version"]["protocol"]
+        );
     }
     version.filter(|v| *v != ServerVersion::Current)
 }
@@ -114,23 +137,72 @@ impl Lookup {
 }
 
 /// A login that used the guess `used` failed: ask the server again. The release to try once
-/// more, when the server says something else.
+/// more, when that is another one. A server that doesn't answer is tried as the current release,
+/// as one that was never pinged is.
 pub(super) fn changed(address: &str, used: Option<ServerVersion>) -> Option<Option<ServerVersion>> {
     SEEN.lock().unwrap().remove(address);
     let version = older_server(address);
-    (remembered(address).is_some() && version != used).then_some(version)
+    (version != used).then_some(version)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::net::ping;
+    use horizon_protocol::{PROTOCOL_VERSION, connection::Connection, packets::status};
+
+    #[test]
+    fn a_restarting_older_server_is_known_by_its_release_name() {
+        let ping = pinged_version;
+        // horizon-server's proxy while its 26.3 game restarts, asked by this client.
+        assert_eq!(
+            ping(PROTOCOL_VERSION, Some("26.3")),
+            Some(ServerVersion::V26_3)
+        );
+        assert_eq!(ping(777, Some("26.3")), Some(ServerVersion::V26_3));
+        for name in [Some("26.4.1"), Some("Velocity 1.7.2-26.3"), None] {
+            assert_eq!(ping(PROTOCOL_VERSION, name), Some(ServerVersion::Current));
+        }
+        assert_eq!(ping(99999, Some("26.3")), None);
+    }
+
+    /// horizon-server's older proxies answer for a restarting game in the asking client's protocol.
+    #[test]
+    fn a_restarting_older_server_is_remembered_as_its_own_release() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap().to_string();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut c = Connection::from_stream(stream.unwrap()).unwrap();
+                c.recv().unwrap(); // the intention
+                c.recv().unwrap(); // the status request
+                let json =
+                    format!(r#"{{"version":{{"name":"26.3","protocol":{PROTOCOL_VERSION}}}}}"#);
+                c.send(
+                    &status::Clientbound::StatusResponse(status::StatusResponse { json }).encode(),
+                )
+                .unwrap();
+                if c.recv().is_ok() {
+                    let _ = c.send(
+                        &status::Clientbound::PongResponse(status::Ping { time: 1 }).encode(),
+                    );
+                }
+            }
+        });
+        // Asked by the join.
+        assert_eq!(ask(&address), Some(ServerVersion::V26_3));
+        assert_eq!(remembered(&address), Some(Some(ServerVersion::V26_3)));
+        SEEN.lock().unwrap().remove(&address);
+        // Pinged by the server list.
+        ping(&address, Duration::from_secs(5)).unwrap();
+        assert_eq!(remembered(&address), Some(Some(ServerVersion::V26_3)));
+    }
 
     #[test]
     fn a_remembered_answer_is_reused_until_it_is_disproved() {
-        let current = horizon_protocol::PROTOCOL_VERSION;
         remember(
             "remembered.invalid",
-            &serde_json::json!({"version": {"protocol": current}}),
+            &serde_json::json!({"version": {"protocol": PROTOCOL_VERSION}}),
         );
         assert_eq!(remembered("remembered.invalid"), Some(None));
         // The address no longer resolves, so there is nothing new to try.
