@@ -518,8 +518,8 @@ fn grid_cell(grid_w: usize, room: f32) -> f32 {
     if grid_w <= 3 {
         SLOT
     } else {
-        let fit = room.min(RECIPE_PANEL).max(1.0);
-        (fit / grid_w as f32).min(SLOT).max(1.0)
+        let fit = if room.is_nan() { RECIPE_PANEL } else { room.clamp(1.0, RECIPE_PANEL) };
+        (fit / grid_w as f32).clamp(1.0, SLOT)
     }
 }
 
