@@ -1245,6 +1245,17 @@ impl Game<'_> {
         host.hub.send_list_to(g.conn, packets);
         true
     }
+    /// Whether another game of the server holds that player, also one who left this game in the
+    /// tick their sidebar was sent in. The sidebar goes there whole, not as packets: what their
+    /// client shows is noted on their record, and a vanilla client told twice of a new objective
+    /// ends its connection.
+    fn sidebar_for_another_game(&self, uuid: u128) -> bool {
+        let held = self
+            .lan
+            .as_ref()
+            .is_some_and(|host| host.hub.guests.iter().any(|g| g.uuid == uuid));
+        !held && self.far_player(uuid).is_some()
+    }
     /// Shows `sidebar` on that player's screen, in place of the one shown
     /// before, or takes it away (None). Only their client holds it: the
     /// server's scoreboard, its `/scoreboard` and the other players don't
@@ -1256,6 +1267,12 @@ impl Game<'_> {
     /// player is on now) back to the objectives the world shows there, and
     /// sends nothing when no personal sidebar is on. False when they aren't on.
     pub(super) fn native_sidebar(&mut self, uuid: u128, sidebar: Option<&NativeSidebar>) -> bool {
+        if self.sidebar_for_another_game(uuid) {
+            let sidebar = sidebar.cloned();
+            return self.forward_to_far_player(uuid, move |game| {
+                game.native_sidebar(uuid, sidebar.as_ref());
+            });
+        }
         self.load_scoreboard();
         // The slot of the player's team colour (DisplaySlot ids: list 0, sidebar 1, below name 2, then
         // the team colours in the order of the chat colours).
@@ -1282,7 +1299,8 @@ impl Game<'_> {
                     .position(|c| c.1 == color)?;
                 Some(3 + index as i32)
             });
-        let was_set = found.as_ref().is_some_and(|(_, _, set, _)| *set);
+        // A player whose record isn't here: a vanilla client ignores the removal of what it hasn't.
+        let was_set = found.as_ref().is_none_or(|(_, _, set, _)| *set);
         let one_shot_claims_slot = found.as_ref().is_some_and(|(.., claims_slot)| *claims_slot);
         let slots: Vec<i32> = std::iter::once(1).chain(team_slot).collect();
         let mut packets = Self::sidebar_packets(SIDEBAR_OBJECTIVE, sidebar, was_set, &slots);
@@ -1335,6 +1353,12 @@ impl Game<'_> {
         uuid: u128,
         sidebar: Option<&NativeSidebar>,
     ) -> bool {
+        if self.sidebar_for_another_game(uuid) {
+            let sidebar = sidebar.cloned();
+            return self.forward_to_far_player(uuid, move |game| {
+                game.native_send_sidebar(uuid, sidebar.as_ref());
+            });
+        }
         self.load_scoreboard();
         let found = self
             .lan
@@ -1348,7 +1372,8 @@ impl Game<'_> {
                     g.sent_sidebar_claims_slot,
                 )
             });
-        let (_, managed, existed, claims_slot) = found.unwrap_or_default();
+        // As above: with no record here, removed first.
+        let (_, managed, existed, claims_slot) = found.unwrap_or((0, false, true, false));
         let slots: &[i32] = if managed { &[] } else { &[1] };
         let mut packets = Self::sidebar_packets(SENT_SIDEBAR_OBJECTIVE, sidebar, existed, slots);
         if sidebar.is_none()
