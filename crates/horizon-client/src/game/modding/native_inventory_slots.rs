@@ -12,7 +12,7 @@ use horizon_protocol::{
     packets::{custom_payload::CustomPayload, play, play::Clientbound as C},
 };
 use mod_api::{
-    Host, HostTransaction, InventorySlot, ItemPlace, ItemResource, MenuRef, PlayerRef, ServerHost,
+    HostTransaction, InventorySlot, ItemPlace, ItemResource, MenuRef, PlayerRef, ServerHost,
 };
 
 /// Internal slot index base for mod inventory slots (`2000..2064`, above `Creative::DISPLAY` and
@@ -846,14 +846,7 @@ impl Game<'_> {
         let mut menu = self
             .lan
             .as_mut()
-            .and_then(|lan| {
-                lan.menus
-                    .entry(conn)
-                    .or_default()
-                    .crafting
-                    .inventory
-                    .take()
-            })
+            .and_then(|lan| lan.menus.entry(conn).or_default().crafting.inventory.take())
             .unwrap_or_else(|| Box::new(Menu::new(Kind::Inventory)));
         let gives = self
             .guest_menu_op(gi, &mut menu, |menu, env| menu.slot_gives(env, slot))
