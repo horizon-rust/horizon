@@ -36,7 +36,7 @@ use super::region_map::{Area, Claim, Kind, RegionId, Section, SectionMap};
 use super::region_profile::{SplitLaps, Step};
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
-use horizon_client::streaming::Tenure;
+use horizon_client::streaming::{Own, Tenure};
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
@@ -486,9 +486,10 @@ pub(super) struct RegionState {
 /// Drop a `Send + 'static` value (such as a retired `Streaming` whose `Registration::drop` waits
 /// for in-flight generation jobs, or an excess spare `Game`) on a single background reaper thread
 /// so the server tick thread never blocks on teardown.
+static REAPER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> =
+    std::sync::OnceLock::new();
+
 fn drop_off_thread<T: Send + 'static>(value: T) {
-    static REAPER: std::sync::OnceLock<std::sync::mpsc::Sender<Box<dyn FnOnce() + Send>>> =
-        std::sync::OnceLock::new();
     let tx = REAPER.get_or_init(|| {
         let (tx, rx) = std::sync::mpsc::channel::<Box<dyn FnOnce() + Send>>();
         let _ = std::thread::Builder::new()
@@ -502,6 +503,22 @@ fn drop_off_thread<T: Send + 'static>(value: T) {
     });
     if let Err(err) = tx.send(Box::new(move || drop(value))) {
         (err.0)();
+    }
+}
+
+/// Wait until every value previously queued on [`drop_off_thread`] has finished dropping.
+pub(in crate::game) fn drain_reaper() {
+    let Some(tx) = REAPER.get() else {
+        return;
+    };
+    let (done_tx, done_rx) = std::sync::mpsc::sync_channel::<()>(0);
+    if tx
+        .send(Box::new(move || {
+            let _ = done_tx.send(());
+        }))
+        .is_ok()
+    {
+        let _ = done_rx.recv();
     }
 }
 
@@ -653,6 +670,25 @@ impl Spares {
     fn len(&self) -> usize {
         self.lock().len()
     }
+    /// Synchronously drop any pooled spare game whose level or save folder matches `dims`/`roots`
+    /// so no spare retains an open `SaveDir` / native store across a terrain reset.
+    pub(super) fn drop_for_dims(&self, dims: &[Dim], roots: &[std::path::PathBuf]) {
+        let drop_now: Vec<Box<Game<'static>>> = {
+            let mut games = self.lock();
+            let mut keep = Vec::with_capacity(games.len());
+            let mut remove = Vec::new();
+            for game in games.drain(..) {
+                if dims.contains(&game.dim) || roots.iter().any(|root| root == &game.save.root) {
+                    remove.push(game);
+                } else {
+                    keep.push(game);
+                }
+            }
+            *games = keep;
+            remove
+        };
+        drop(drop_now);
+    }
 }
 
 /// Where a resident region stands among its level's: what its own thread needs to claim sections, split and ask
@@ -703,6 +739,15 @@ pub(in crate::game) struct SetShared {
 }
 
 impl SetShared {
+    /// What the server's own streamer holds while the set stays out: the ground no region owns.
+    fn vacant_ground(shared: &Arc<Self>) -> Own {
+        let shared = Arc::clone(shared);
+        Arc::new(move |x, z| {
+            let since = shared.map.vacant_since((x, z))?;
+            Some(Tenure { since, open: true })
+        })
+    }
+
     /// Updates the level's shared forced chunks when they changed on the server's game.
     pub(super) fn set_forced(&self, forced: &std::collections::HashSet<(i32, i32)>) {
         {
@@ -2234,11 +2279,8 @@ impl Game<'_> {
         self.streaming.lent = Some(Arc::clone(&set.lent));
         // The server's own streamer keeps to what no resident region owns; a region's streamer loads, lights and
         // saves its own.
-        let own = Arc::clone(&set.shared);
-        self.streaming.set_own(Some(Arc::new(move |x, z| {
-            let since = own.map.vacant_since((x, z))?;
-            Some(Tenure { since, open: true })
-        })));
+        self.streaming
+            .set_own(Some(SetShared::vacant_ground(&set.shared)));
         // The level as its regions read it at the start of their ticks.
         set.shared.set_forced(&self.streaming.forced);
         self.publish_global();
@@ -2915,6 +2957,37 @@ impl Game<'_> {
         }
     }
 
+    /// Land any resident regions belonging to `dims` back into their levels, leaving other
+    /// dimensions' resident regions untouched.
+    pub(in crate::game) fn land_regions_for_dims(&mut self, dims: &[Dim]) {
+        let home = self.dim;
+        for &dim in dims {
+            if !self.regions.resident.contains_key(&dim) {
+                continue;
+            }
+            if dim != self.dim && self.enter_level(dim).is_err() {
+                continue;
+            }
+            if let Some(set) = self.regions.resident.remove(&dim) {
+                self.land_resident_set(set);
+            }
+        }
+        if self.dim != home {
+            let _ = self.enter_level(home);
+        }
+    }
+
+    /// Release pooled spare games and off-thread reaper teardowns that may still retain
+    /// `SaveDir` handles for `dims` before their terrain folders are removed.
+    pub(in crate::game) fn release_region_stores_for_dims(&mut self, dims: &[Dim]) {
+        let roots: Vec<std::path::PathBuf> = dims
+            .iter()
+            .map(|dim| horizon_client::save::dimension_dir(&self.world_root, dim.id()))
+            .collect();
+        self.regions.spares.drop_for_dims(dims, &roots);
+        drain_reaper();
+    }
+
     /// The stop's part of every resident region, with none brought home: each region's game is taken while it rests
     /// between two ticks and ticks no more, and its own players leave, are saved and sent away, and its part of the
     /// level is written ([`Game::stop_region`]). The sets stay resident: the server's own save writes what it holds
@@ -3033,6 +3106,7 @@ impl Game<'_> {
     /// One region game's phases of the tick: the level's entities and blocks in its chunks, around its players.
     pub(super) fn tick_region_phases(&mut self) -> Result<()> {
         use super::region_profile::{Phase, detail_lap, lap};
+        let mut steps = horizon_client::spans::laps();
         // Keep `change_cause::active()` synced on the worker thread before any tasks, hooks,
         // player packets, or block ticks run (including tick 1).
         Self::sync_block_change_causes();
@@ -3042,8 +3116,10 @@ impl Game<'_> {
         self.read_shared_scores();
         // The ops, bans and whitelist, as changed anywhere since its last tick.
         self.reconcile_server_lists();
+        steps.lap("region_global");
         // What other regions asked of this one, before the tick's own work.
         self.run_region_tasks();
+        steps.lap("region_tasks");
         // Its mobs' targets and leads in other regions, as far as their regions answered.
         self.resolve_far_refs();
         self.level_pass = super::levels::Pass {
@@ -3053,6 +3129,7 @@ impl Game<'_> {
             packets_drained: false,
         };
         lap(Phase::Setup);
+        steps.lap("region_references");
         // The native mods' tasks for its entities and chunks, then its part of the level's tick hooks: a level's
         // `level_tick_pre` and `level_tick_post` run for the server's part and for each region's, each reading the
         // chunks and entities it holds.
@@ -3062,6 +3139,7 @@ impl Game<'_> {
             self.native_level_tick_pre(level);
         }
         lap(Phase::Hooks);
+        steps.lap("region_hooks");
         // A sleeper handed off by a task above (or before this tick) must free
         // their bed before `update_world` can unload and save its chunk.
         self.free_left_beds();
@@ -3077,13 +3155,19 @@ impl Game<'_> {
         // thread and the shared workers, as the server's tick does for the chunks no region owns.
         self.update_dedicated_streaming();
         self.update_world();
+        steps.lap("region_stream");
         self.update_chunk_tickets();
+        steps.lap("region_tickets");
         self.score_destroyed_entities();
         // Prime sculk trackers before any entity moves this tick, so a listener that arrived between ticks
         // baselines start-of-tick state rather than folding this tick's movement into the baseline.
         self.sculk_prime_if_listening();
+        // The lingering potions' clouds age, dose and expire with the ground they stand on, before its
+        // entities, as in the server's tick (`tick_effects`).
+        self.tick_potion_clouds();
         self.postprocess_chunks()?;
         lap(Phase::Stream);
+        steps.lap("region_postprocess");
         // The anticheat's timer is given its players' time since their last tick here: a region's hub does not
         // poll the network, where the server's hub does it. Advance `hub.ticks` monotonically on every region
         // tick so ACW steps, velocity/push change stamps, and anticheat pings never repeat a frozen tick ID
@@ -3094,9 +3178,11 @@ impl Game<'_> {
         }
         // Its players' packets first, before its block ticks, as vanilla.
         self.tick_lan_packets();
+        steps.lap("region_packets");
         lap(Phase::Network);
         let sent = self.tick_blocks()?;
         lap(Phase::Blocks);
+        steps.lap("region_blocks");
         // What the blocks spawned (a dispensed minecart, a lit TNT, a placed boat) joins before entities tick.
         self.native_joins_flush(false, 0);
         self.lan_mark_synced();
@@ -3112,7 +3198,7 @@ impl Game<'_> {
         self.tick_cushions();
         // The arrivals in its own ground land before its entities tick, and each vehicle handles its portal as
         // its own tick opens, as the server's tick does (`tick_world`).
-        self.land_portal_arrivals();
+        self.tick_portal_arrivals();
         self.handle_vehicle_portals();
         self.ordered_before(super::ordered_tick::Batch::Boats)?;
         self.tick_boats();
@@ -3143,8 +3229,10 @@ impl Game<'_> {
         self.land_waiting_ender_pearls();
         self.ordered_before(super::ordered_tick::Batch::Mobs)?;
         lap(Phase::Entities);
+        steps.lap("region_entities");
         self.tick_mobs()?;
         lap(Phase::Mobs);
+        steps.lap("region_mobs");
         if !late_stands.is_empty() {
             let born = self.ordered.born;
             let moved =
@@ -3170,6 +3258,7 @@ impl Game<'_> {
             self.world.block_log_held = log.split_off(sent.min(log.len()));
         }
         lap(Phase::Entities);
+        steps.lap("region_entities");
         // Its players' turn: their own ticks, entities, chunks and block changes, from its own world.
         self.tick_lan(false);
         let held = std::mem::take(&mut self.world.block_log_held);
@@ -3178,6 +3267,7 @@ impl Game<'_> {
         }
         // A player who went through a portal into another level goes to the server thread for the trip.
         self.send_portal_trips();
+        steps.lap("region_network");
         lap(Phase::Network);
         // The End's fight when this region holds the island (game/runtime/region_level_data.rs), its crystals,
         // breath and thrown eyes, and End gateway travel/arrivals, after its players as on the server's tick.
@@ -3193,6 +3283,7 @@ impl Game<'_> {
         self.apply_late_wind_pushes();
         self.ordered.announced = horizon_client::join_seq::JoinSeq::upcoming();
         lap(Phase::Entities);
+        steps.lap("region_entities");
         self.tick_moving_pistons()?;
         self.tick_block_entities()?;
         // Sculk in its own chunks: the vibrations its players and mobs make, and the sensors, shriekers and
@@ -3203,6 +3294,7 @@ impl Game<'_> {
         self.tick_block_entity_servers();
         self.settle_hurt_teleports()?;
         lap(Phase::BlockEntities);
+        steps.lap("region_block_entities");
         self.tick_particles();
         // `entityManager.tick()` after every block entity ticker, as the server's tick ends its level pass
         // (`tick_world`): the chunks its own streamer loaded before this pass have their entities loaded from the
@@ -3227,10 +3319,12 @@ impl Game<'_> {
             h.hub.set_away_sleep(dim_id, counts);
         }
         lap(Phase::Finish);
+        steps.lap("region_sleep");
         if let Some(level) = level {
             self.native_level_tick_post(level);
         }
         lap(Phase::Hooks);
+        steps.lap("region_hooks");
         // Where its players stand now, for the other games: a command's target, a native mod's far players (the
         // server's hub does this at its own tick's end, which a region's pass never is).
         if let Some(h) = self.lan.as_ref() {
@@ -3246,18 +3340,22 @@ impl Game<'_> {
         self.lan_note_joined();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
+        steps.lap("region_publish");
         // What left its ground for another region's this tick goes to that region (region_entities.rs), and
         // what went through a portal to where it lands.
         detail_lap(Phase::Finish);
         self.hand_off_strays(None);
         detail_lap(Phase::Handoff);
+        steps.lap("region_handoff");
         self.route_portal_arrivals(None);
         // What its commands and players changed of the scoreboard, the boss bars and the storage.
         self.send_score_changes();
+        steps.lap("region_portals_scores");
         // A save the server asked for: the region writes its own chunks, entities and players (region_saves.rs).
         detail_lap(Phase::Finish);
         self.save_region_if_due();
         detail_lap(Phase::Save);
+        steps.lap("region_save");
         Ok(())
     }
 }
@@ -4533,6 +4631,81 @@ mod ownership_tests {
         });
     }
 
+    /// The save of a level whose chunk (1, 0) a region changes: 7 before, 42 after. Its first read waits.
+    struct Rewritten {
+        saved: AtomicU32,
+        reads: AtomicUsize,
+        closed: AtomicBool,
+    }
+    impl horizon_client::streaming::ChunkGenerator for Rewritten {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), _: i32, _: i32) -> horizon_client::streaming::Proto {
+            unreachable!("every chunk is saved")
+        }
+        fn finish(&self, _: horizon_client::streaming::Proto) -> horizon_client::chunk::Chunk {
+            unreachable!("every chunk is saved")
+        }
+        fn load(&self, x: i32, z: i32) -> Option<horizon_client::chunk::Chunk> {
+            let mut chunk = horizon_client::chunk::Chunk::empty(x, z);
+            (chunk.lit, chunk.light_loaded) = (true, true);
+            if (x, z) == (1, 0) {
+                chunk.set(0, 64, 0, self.saved.load(Ordering::SeqCst));
+                self.reads.fetch_add(1, Ordering::SeqCst);
+                let start = std::time::Instant::now();
+                while self.closed.load(Ordering::SeqCst) && start.elapsed().as_secs() < 30 {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+            }
+            Some(chunk)
+        }
+    }
+
+    /// The server reads a chunk of vacant ground, a region claims, changes and saves it, the level's regions come
+    /// home and it is split anew: ground vacant in the new split is not ground that stayed vacant.
+    #[test]
+    #[ignore = "daily"]
+    fn a_read_from_before_the_level_landed_is_not_used_after_it_split_again() {
+        use horizon_client::{streaming::Streaming, world::World};
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let save = Arc::new(Rewritten {
+                saved: AtomicU32::new(7),
+                reads: AtomicUsize::new(0),
+                closed: AtomicBool::new(true),
+            });
+            let mut streaming = Streaming::new(Arc::clone(&save), game.pack.context.clone(), 2);
+            streaming.mesh = false;
+            streaming.radius = 0;
+            streaming.center = (1, 0);
+            let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+            let start = std::time::Instant::now();
+            let mut run = |streaming: &mut Streaming, until: &dyn Fn(&World) -> bool| {
+                while !until(&world) {
+                    assert!(start.elapsed().as_secs() < 25, "the chunk never came");
+                    let _ = streaming.update(&mut world);
+                    streaming.wait(std::time::Duration::from_millis(5));
+                }
+                world.block(16, 64, 0).0
+            };
+
+            let first = Arc::new(SetShared::default());
+            streaming.set_own(Some(SetShared::vacant_ground(&first)));
+            run(&mut streaming, &|_| save.reads.load(Ordering::SeqCst) == 1);
+            assert_eq!(first.claim(1, (0, 0), Kind::View), Claim::Held);
+            save.saved.store(42, Ordering::SeqCst);
+            first.map.release_all(1);
+            streaming.set_own(None);
+            drop(first);
+
+            let second = Arc::new(SetShared::default());
+            streaming.set_own(Some(SetShared::vacant_ground(&second)));
+            save.closed.store(false, Ordering::SeqCst);
+            let got = run(&mut streaming, &|w| w.chunks.contains_key(&(1, 0)));
+            assert_eq!(got, 42, "what the region saved");
+            assert_eq!(save.reads.load(Ordering::SeqCst), 2);
+        });
+    }
+
     /// `level_delete_chunks` skips chunks owned by any other resident region, held by the server,
     /// lent to a resident region, or in a section this region is leaving.
     #[test]
@@ -4896,6 +5069,68 @@ pub(super) mod tests {
                 pool: Arc::new(AtomicU32::new(1_000_000)),
             });
             test(game, spare, shared, spares);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn vanished_staff_keep_a_view_across_a_region_split() {
+        use horizon_client::lan::guest::SPECTATOR;
+        use mod_api::{PermissionNode, PermissionValueType};
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|game, spare, shared, spares| {
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(13, |g| g.game_mode = 0).unwrap();
+                let node =
+                    PermissionNode::new("staff-tools.vanish.see", PermissionValueType::Boolean);
+                hub.set_node_hidden(13, Some(node));
+                game.update_chunk_tickets();
+                spares.give(spare);
+                let mut observer = game.region_topology().born.into_iter().next().unwrap().game;
+                assert_eq!(
+                    shared.map.owner_of_chunk((300, 0)).unwrap().kind,
+                    Kind::View
+                );
+                assert_eq!(
+                    shared.map.owner_of_chunk((0, 0)).unwrap().kind,
+                    Kind::Ticking
+                );
+                observer.update_chunk_tickets();
+                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+                observer
+                    .world
+                    .chunks
+                    .mutate_chunk((300, 0), |chunk| {
+                        Arc::make_mut(chunk).lit = true;
+                    })
+                    .unwrap();
+                observer.lan.as_mut().unwrap().hub.ticks = 3;
+                observer.tick_lan(false);
+                let guest = observer.lan.as_ref().unwrap().hub.guest(13).unwrap();
+                assert!(guest.sent_chunks.contains(&(300, 0)));
+                assert!(observer.streaming.extra.contains(&((300, 0), 3)));
+
+                observer
+                    .lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(13, |g| g.game_mode = SPECTATOR)
+                    .unwrap();
+                observer.update_chunk_tickets();
+                assert!(!observer.tickets.levels().entity_ticking(300, 0));
+
+                // The original hub changes the hide before the next network pass.
+                game.lan.as_mut().unwrap().hub.set_node_hidden(13, None);
+                observer.update_chunk_tickets();
+                assert!(observer.tickets.levels().entity_ticking(300, 0));
+                observer.region_topology();
+                assert_eq!(
+                    shared.map.owner_of_chunk((300, 0)).unwrap().kind,
+                    Kind::Ticking
+                );
+            });
         });
     }
 
@@ -6675,6 +6910,7 @@ pub(super) mod tests {
                             age: 0,
                             dimensions_override: None,
                             render_bounds_override: None,
+                            pickable_override: None,
                             fall_distance: 0.0,
                             payload_version: 1,
                             payload_bytes: Vec::new(),
@@ -7469,6 +7705,45 @@ pub(super) mod tests {
         });
     }
 
+    fn dropped_item(
+        id: u32,
+        pos: horizon_core::geometry::Vec3,
+        item: &str,
+    ) -> crate::game::ItemEntity {
+        crate::game::ItemEntity {
+            attachment_lifetime: Default::default(),
+            fall_distance: 0.0,
+            random: horizon_core::random::EntityRandom::own(
+                horizon_core::random::LegacyRandom::new(0),
+            ),
+            rotation: [0.0, 0.0],
+            join: horizon_client::join_seq::JoinSeq::UNJOINED,
+            section_order: 0,
+            no_gravity: true,
+            id,
+            thrower: None,
+            target: None,
+            stack: horizon_client::items::ItemStack::new(item, 1),
+            health: 5,
+            fire_ticks: 0,
+            position: pos,
+            previous: pos,
+            velocity: horizon_core::geometry::Vec3::ZERO,
+            on_ground: false,
+            vertical_collision: false,
+            horizontal_collision: false,
+            age: 0,
+            pickup_delay: 40,
+            bob_offset: 0.0,
+            ticks: 0,
+            needs_sync: false,
+            stuck: horizon_core::geometry::Vec3::ZERO,
+            was_touching_water: false,
+            support: Default::default(),
+            size_answer: None,
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn region_handoff_preserves_join_lifecycle_dragon_live_and_gateway_arrivals() {
@@ -7498,41 +7773,6 @@ pub(super) mod tests {
             }
         }
 
-        fn make_item(id: u32, pos: Vec3) -> crate::game::ItemEntity {
-            crate::game::ItemEntity {
-                attachment_lifetime: Default::default(),
-                fall_distance: 0.0,
-                random: horizon_core::random::EntityRandom::own(
-                    horizon_core::random::LegacyRandom::new(0),
-                ),
-                rotation: [0.0, 0.0],
-                join: horizon_client::join_seq::JoinSeq::UNJOINED,
-                section_order: 0,
-                no_gravity: true,
-                id,
-                thrower: None,
-                target: None,
-                stack: horizon_client::items::ItemStack::new("minecraft:diamond", 1),
-                health: 5,
-                fire_ticks: 0,
-                position: pos,
-                previous: pos,
-                velocity: Vec3::ZERO,
-                on_ground: false,
-                vertical_collision: false,
-                horizontal_collision: false,
-                age: 0,
-                pickup_delay: 40,
-                bob_offset: 0.0,
-                ticks: 0,
-                needs_sync: false,
-                stuck: Vec3::ZERO,
-                was_touching_water: false,
-                support: Default::default(),
-                size_answer: None,
-            }
-        }
-
         crate::game::region_teleport_tests::on_server_stack(|| {
             let joins = Arc::new(Mutex::new(Vec::new()));
             let leaves = Arc::new(Mutex::new(Vec::new()));
@@ -7556,7 +7796,11 @@ pub(super) mod tests {
                     let mut b = a.region_topology().born.into_iter().next().unwrap().game;
 
                     // 1. Spawn item 801 in `a` and announce it via `native_joins_flush`.
-                    a.dropped.push(make_item(801, Vec3::new(4.5, 65.0, 4.5)));
+                    a.dropped.push(dropped_item(
+                        801,
+                        Vec3::new(4.5, 65.0, 4.5),
+                        "minecraft:diamond",
+                    ));
                     a.native_joins_flush(false, 0);
                     assert_eq!(
                         joins
@@ -7571,7 +7815,11 @@ pub(super) mod tests {
 
                     // 2. Spawn item 802 in `a` (unannounced), then flush `b` so `b.persist.joined_seq`
                     // advances past 802's `join_seq` via the process-global `JoinSeq::latest()`.
-                    a.dropped.push(make_item(802, Vec3::new(4.5, 65.0, 4.5)));
+                    a.dropped.push(dropped_item(
+                        802,
+                        Vec3::new(4.5, 65.0, 4.5),
+                        "minecraft:diamond",
+                    ));
                     let seq_802 = a
                         .dropped
                         .iter()
@@ -7714,39 +7962,11 @@ pub(super) mod tests {
                 // Higher-block transferred item & projectile already present before the pass.
                 let higher_item_id = block_end + 10_001;
                 let higher_proj_id = block_end + 10_002;
-                let make_item = |id: u32, x: f64| crate::game::ItemEntity {
-                    attachment_lifetime: Default::default(),
-                    fall_distance: 0.0,
-                    random: horizon_core::random::EntityRandom::own(
-                        horizon_core::random::LegacyRandom::new(0),
-                    ),
-                    rotation: [0.0, 0.0],
-                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
-                    section_order: 0,
-                    no_gravity: true,
-                    id,
-                    thrower: None,
-                    target: None,
-                    stack: horizon_client::items::ItemStack::new("minecraft:diamond", 1),
-                    health: 5,
-                    fire_ticks: 0,
-                    position: Vec3::new(x, 65.0, 4.5),
-                    previous: Vec3::new(x, 65.0, 4.5),
-                    velocity: Vec3::ZERO,
-                    on_ground: false,
-                    vertical_collision: false,
-                    horizontal_collision: false,
-                    age: 0,
-                    pickup_delay: 40,
-                    bob_offset: 0.0,
-                    ticks: 0,
-                    needs_sync: false,
-                    stuck: Vec3::ZERO,
-                    was_touching_water: false,
-                    support: Default::default(),
-                    size_answer: None,
-                };
-                a.dropped.push(make_item(higher_item_id, 4.5));
+                a.dropped.push(dropped_item(
+                    higher_item_id,
+                    Vec3::new(4.5, 65.0, 4.5),
+                    "minecraft:diamond",
+                ));
                 let mut higher_proj =
                     Projectile::new(ProjectileKind::Snowball, Vec3::new(6.5, 68.0, 4.5), None);
                 higher_proj.id = higher_proj_id;
@@ -7758,7 +7978,11 @@ pub(super) mod tests {
                 a.ticked_entities_through = a.next_entity;
                 let mid_item_id = a.take_entity_id();
                 let mid_proj_id = a.take_entity_id();
-                a.dropped.push(make_item(mid_item_id, 8.5));
+                a.dropped.push(dropped_item(
+                    mid_item_id,
+                    Vec3::new(8.5, 65.0, 4.5),
+                    "minecraft:diamond",
+                ));
                 let mut mid_proj =
                     Projectile::new(ProjectileKind::Snowball, Vec3::new(10.5, 68.0, 4.5), None);
                 mid_proj.id = mid_proj_id;
@@ -7891,6 +8115,7 @@ pub(super) mod tests {
                             age: 0,
                             dimensions_override: None,
                             render_bounds_override: None,
+                            pickable_override: None,
                             fall_distance: 0.0,
                             payload_version: 1,
                             payload_bytes: Vec::new(),
@@ -7992,39 +8217,6 @@ pub(super) mod tests {
                 let mut b = a.region_topology().born.into_iter().next().unwrap().game;
                 b.build_registries();
 
-                let make_item = |id: u32, pos: Vec3| crate::game::ItemEntity {
-                    attachment_lifetime: Default::default(),
-                    fall_distance: 0.0,
-                    random: horizon_core::random::EntityRandom::own(
-                        horizon_core::random::LegacyRandom::new(0),
-                    ),
-                    rotation: [0.0, 0.0],
-                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
-                    section_order: 0,
-                    no_gravity: true,
-                    id,
-                    thrower: None,
-                    target: None,
-                    stack: horizon_client::items::ItemStack::new("minecraft:ender_pearl", 1),
-                    health: 5,
-                    fire_ticks: 0,
-                    position: pos,
-                    previous: pos,
-                    velocity: Vec3::ZERO,
-                    on_ground: false,
-                    vertical_collision: false,
-                    horizontal_collision: false,
-                    age: 0,
-                    pickup_delay: 40,
-                    bob_offset: 0.0,
-                    ticks: 0,
-                    needs_sync: false,
-                    stuck: Vec3::ZERO,
-                    was_touching_water: false,
-                    support: Default::default(),
-                    size_answer: None,
-                };
-
                 // 1. Unowned distant exit [10000, 70, 0] (chunk (625, 0)): routes to SERVER.
                 let gateway = a
                     .pack
@@ -8043,7 +8235,11 @@ pub(super) mod tests {
                         },
                     ),
                 );
-                a.dropped.push(make_item(901, Vec3::new(4.5, 70.5, 4.5)));
+                a.dropped.push(dropped_item(
+                    901,
+                    Vec3::new(4.5, 70.5, 4.5),
+                    "minecraft:ender_pearl",
+                ));
                 a.find_end_gateway_portals();
                 a.handle_end_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
@@ -8088,7 +8284,11 @@ pub(super) mod tests {
                         },
                     ),
                 );
-                a.dropped.push(make_item(902, Vec3::new(6.5, 70.5, 4.5)));
+                a.dropped.push(dropped_item(
+                    902,
+                    Vec3::new(6.5, 70.5, 4.5),
+                    "minecraft:ender_pearl",
+                ));
                 a.find_end_gateway_portals();
                 a.handle_end_gateway_portals();
                 a.resolve_end_gateway_arrivals().unwrap();
@@ -8173,38 +8373,11 @@ pub(super) mod tests {
                         },
                     ),
                 );
-                a.dropped.push(crate::game::ItemEntity {
-                    attachment_lifetime: Default::default(),
-                    fall_distance: 0.0,
-                    random: horizon_core::random::EntityRandom::own(
-                        horizon_core::random::LegacyRandom::new(0),
-                    ),
-                    rotation: [0.0, 0.0],
-                    join: horizon_client::join_seq::JoinSeq::UNJOINED,
-                    section_order: 0,
-                    no_gravity: true,
-                    id: 905,
-                    thrower: None,
-                    target: None,
-                    stack: horizon_client::items::ItemStack::new("minecraft:ender_pearl", 1),
-                    health: 5,
-                    fire_ticks: 0,
-                    position: Vec3::new(4.5, 70.5, 0.5),
-                    previous: Vec3::new(4.5, 70.5, 0.5),
-                    velocity: Vec3::ZERO,
-                    on_ground: false,
-                    vertical_collision: false,
-                    horizontal_collision: false,
-                    age: 0,
-                    pickup_delay: 40,
-                    bob_offset: 0.0,
-                    ticks: 0,
-                    needs_sync: false,
-                    stuck: Vec3::ZERO,
-                    was_touching_water: false,
-                    support: Default::default(),
-                    size_answer: None,
-                });
+                a.dropped.push(dropped_item(
+                    905,
+                    Vec3::new(4.5, 70.5, 0.5),
+                    "minecraft:ender_pearl",
+                ));
 
                 a.find_end_gateway_portals();
                 a.handle_end_gateway_portals();
@@ -9064,5 +9237,20 @@ pub(super) mod tests {
                 );
             });
         });
+    }
+
+    #[test]
+    fn drain_reaper_waits_for_queued_off_thread_drops() {
+        struct DropSignal(Arc<AtomicBool>);
+        impl Drop for DropSignal {
+            fn drop(&mut self) {
+                std::thread::sleep(std::time::Duration::from_millis(15));
+                self.0.store(true, Ordering::Release);
+            }
+        }
+        let dropped = Arc::new(AtomicBool::new(false));
+        drop_off_thread(DropSignal(Arc::clone(&dropped)));
+        drain_reaper();
+        assert!(dropped.load(Ordering::Acquire));
     }
 }

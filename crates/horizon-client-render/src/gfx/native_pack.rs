@@ -516,8 +516,9 @@ impl NativePack {
     ) -> Result<(Self, Vec<String>), BuildError> {
         check_cancelled(cancel)?;
         let (globals, format) = (terrain.globals, terrain.format);
-        let kept = super::native_post::kept::Signature::of(&report, constants);
-        let textures = super::native_post::pack_textures(device, queue, &report);
+        let kept =
+            super::native_post::kept::Signature::of(&report, constants, terrain.sprite_textures);
+        let textures = super::native_post::pack_textures(device, queue, &report, terrain);
         check_cancelled(cancel)?;
         // `[shadow]`, unless its option is off, at the size its options pick.
         let chosen = report
@@ -558,6 +559,11 @@ impl NativePack {
         // they are made. Its sources and worker wait for a pass that reads them (below).
         if report.stages.iter().any(CheckedStage::traces_lights) && super::rt::query::on(device) {
             frame.ray_lights = Some(super::ray_lights::RayLights::new(device));
+        }
+        // The blocks around the camera, for the post, compute and `[[before_world]]` passes whose
+        // files name them: their groups take the grid as they are made, and the game feeds it.
+        if report.stages.iter().any(CheckedStage::reads_blocks) {
+            frame.block_grid = Some(super::block_grid::BlockGrid::new(device));
         }
         let reach = report.manifest.kept.reach;
         frame.epochs = (kept.as_ref()).map(|_| super::native_post::kept::Epochs::new(reach));
@@ -646,6 +652,7 @@ impl NativePack {
         frame.reads_opaque = opaque;
         let fog = report.material_fog;
         let coverage = report.manifest.material_coverage;
+        let translucent_coverage = report.manifest.material_translucent_coverage;
         let keeps = |key: fn(&horizon_shader_api::Stage) -> Option<bool>| {
             report.sky.as_ref().and_then(key).unwrap_or(true)
         };
@@ -735,6 +742,7 @@ impl NativePack {
                     constants,
                     fog,
                     coverage,
+                    translucent_coverage,
                     has_vertex,
                     displaced.as_ref(),
                     kept,
@@ -1598,16 +1606,7 @@ reads = ["hits"]
     #[test]
     fn a_pack_tells_the_renderer_what_it_draws_in_its_place() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
-                ..Default::default()
-            },
-        ) else {
+        let Some((_adapter, device, queue)) = full_device() else {
             return;
         };
         let (globals, empty) = terrain_layouts(&device);
@@ -1699,16 +1698,7 @@ reads = ["hits"]
     fn a_pack_sky_without_minecraft_s_moon_leaves_it_out_of_the_celestial_pass() {
         use crate::mesher::{LOW, VERY_BRIGHT, Vertex};
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
-                ..Default::default()
-            },
-        ) else {
+        let Some((_adapter, device, queue)) = full_device() else {
             return;
         };
         let (globals, empty) = terrain_layouts(&device);
@@ -1743,16 +1733,7 @@ reads = ["hits"]
     #[test]
     fn a_pack_sky_can_toggle_minecrafts_clouds_with_an_option() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
-                ..Default::default()
-            },
-        ) else {
+        let Some((_adapter, device, queue)) = full_device() else {
             return;
         };
         let (globals, empty) = terrain_layouts(&device);
@@ -2057,6 +2038,7 @@ reads = ["hits"]
             msaa: false,
             sprite_tags: &[],
             sprite_materials: &[],
+            sprite_textures: &[],
             entities: empty,
             retained_entities: empty,
             weather_groups: [empty, empty],
@@ -2065,6 +2047,20 @@ reads = ["hits"]
             looks: None,
             mesh: None,
         }
+    }
+
+    fn full_device() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        let adapter = crate::gfx::test_gpu::adapter()?;
+        // The adapter's own limits, as the game asks for: a sky and terrain take more sampled
+        // textures than the defaults' 16.
+        let (device, queue) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_limits: adapter.limits(),
+                ..Default::default()
+            },
+        )?;
+        Some((adapter, device, queue))
     }
 
     fn limited_device() -> Option<(wgpu::Device, wgpu::Queue)> {
@@ -2269,18 +2265,7 @@ reads = ["hits"]
     fn a_pack_taking_the_looks_builds_and_draws_its_terrain_with_them() {
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        // The adapter's own limits, as the game asks for: a sky and terrain take more sampled
-        // textures than the defaults' 16.
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
-                ..Default::default()
-            },
-        ) else {
+        let Some((adapter, device, queue)) = full_device() else {
             return;
         };
         let flags = adapter.get_downlevel_capabilities().flags;
@@ -2691,16 +2676,7 @@ reads = ["hits"]
     fn the_material_s_looks_are_the_ray_oracle_s() {
         use wgpu::util::DeviceExt;
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
-            return;
-        };
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_limits: adapter.limits(),
-                ..Default::default()
-            },
-        ) else {
+        let Some((adapter, device, queue)) = full_device() else {
             return;
         };
         if !(adapter.get_downlevel_capabilities().flags)
@@ -3000,6 +2976,7 @@ reads = ["hits"]
             msaa: false,
             sprite_tags: &[],
             sprite_materials: &[],
+            sprite_textures: &[],
             entities: &entities,
             retained_entities: &retained,
             weather_groups: [&empty, &empty],

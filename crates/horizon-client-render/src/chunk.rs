@@ -491,11 +491,8 @@ fn shared_empty_section() -> Arc<Section> {
         return Arc::new(Section::default());
     };
     let key = (0, 0, 0xF0, block_state_bits(), false);
-    let map = shared.get_or_insert_with(Default::default);
-    Arc::clone(
-        map.entry(key)
-            .or_insert_with(|| Arc::new(Section::default())),
-    )
+    let map = shared.get_or_insert_default();
+    Arc::clone(map.entry(key).or_default())
 }
 
 fn insert_shared_uniform(sections: &mut [Arc<Section>], expected_generation: Option<u64>) {
@@ -514,7 +511,7 @@ fn insert_shared_uniform(sections: &mut [Arc<Section>], expected_generation: Opt
     {
         return;
     }
-    let shared = shared.get_or_insert_with(Default::default);
+    let shared = shared.get_or_insert_default();
     for section in sections {
         let Some(k) = uniform_key(section) else {
             continue;
@@ -1633,6 +1630,15 @@ impl Chunk {
     #[inline(always)]
     pub fn biome(&self, x: i32, y: i32, z: i32) -> u16 {
         biome_in_sections(self.min_y, &self.sections, x, y, z)
+    }
+    /// The one biome of the section [`Self::biome`] reads at `y`, when its
+    /// palette says it holds just one; and that section's index.
+    #[inline]
+    pub fn section_single_biome(&self, y: i32) -> (usize, Option<u16>) {
+        let y = (y - self.min_y).clamp(0, self.sections.len() as i32 * 16 - 1);
+        let section = (y >> 4) as usize;
+        let single = self.sections[section].biomes.single_value();
+        (section, single.map(|biome| biome as u16))
     }
     /// If every Y quart corner that `BiomeZoom::quart_at_block` can choose for block `y`
     /// (after `qy << 2` is clamped to `min_y..=max_y`) lands in section(s) of this chunk

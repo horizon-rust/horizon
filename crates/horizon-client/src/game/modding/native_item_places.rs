@@ -159,7 +159,7 @@ impl Game<'_> {
     /// type tag `tag` (`minecraft:cannot_be_pushed_onto_boats`).
     pub(super) fn entity_type_in_tag(&self, entity_type: &str, tag: &str) -> bool {
         let tag = horizon_client::command::args::normalize(tag);
-        self.res.mob_data().entity_has(&tag, entity_type)
+        self.entity_type_is(&tag, entity_type)
     }
     /// `DefaultAttributes.getSupplier(type).getValue(attribute)`: the entity type's default
     /// value of `attribute`, clamped to the attribute's range, before any saved values or
@@ -285,7 +285,7 @@ impl Game<'_> {
                 return 0;
             }
             self.journal_entity(*entity);
-            let moved = self
+            return self
                 .edit_entity_slots(*entity, |slots, _| {
                     fill(&mut slots[*slot], &mut rest);
                     for (i, held) in slots.iter_mut().enumerate() {
@@ -296,7 +296,6 @@ impl Game<'_> {
                     stack.count - rest.count
                 })
                 .unwrap_or(0);
-            return moved;
         }
         if let ItemPlace::Equipment { entity, slot } = place {
             // One slot only: what doesn't fit stays out (the handler's
@@ -415,14 +414,13 @@ impl Game<'_> {
                 return 0;
             }
             self.journal_entity(*entity);
-            let moved = self
+            return self
                 .edit_entity_slots(*entity, |slots, _| {
                     let kept = slots[*slot].as_ref().map(|held| left(held, took));
                     slots[*slot] = kept.filter(|kept| kept.count > 0);
                     took
                 })
                 .unwrap_or(0);
-            return moved;
         }
         if let ItemPlace::Equipment { entity, slot } = place {
             let Some(held) = self.equipment_stack(*entity, *slot) else {
@@ -2393,7 +2391,7 @@ pub(super) mod tests {
         impl Hooks for TrashCan {
             fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
                 let lodestone = r.block_key("minecraft:lodestone");
-                r.block_capability(&mod_api::ITEMS, &lodestone, |_, _, _, _, entity, offer| {
+                r.block_capability_offer(&mod_api::ITEMS, &lodestone, |_, _, _, _, entity, offer| {
                     if entity.is_none() {
                         offer.offer(|_, _| Box::new(Voids));
                     }

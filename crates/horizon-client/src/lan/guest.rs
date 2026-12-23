@@ -77,6 +77,8 @@ pub struct SavedBody {
     /// `Entity.tickCount`: lived ticks of the player body (carried in memory
     /// across swaps; defaults to 0 when loaded from a player file).
     pub tick_count: i32,
+    /// `NoGravity`: the body never falls (`LivingEntity.getDefaultGravity`).
+    pub no_gravity: bool,
     /// `Invulnerable` and its `invulnerableTime` window (arismoko/horizon#916), the same
     /// tags the host's own save keeps.
     pub invulnerable: bool,
@@ -103,6 +105,7 @@ impl SavedBody {
             food_tick_timer: motion.health.food.timer,
             ticks_frozen: motion.ticks_frozen,
             tick_count: motion.health.tick_count,
+            no_gravity: motion.no_gravity,
             invulnerable: motion.health.permanently_invulnerable,
             invulnerable_time: motion.health.invulnerable_time,
             impulse: motion.impulse,
@@ -120,6 +123,7 @@ impl SavedBody {
         motion.health.food.timer = self.food_tick_timer;
         motion.ticks_frozen = self.ticks_frozen;
         motion.health.tick_count = self.tick_count;
+        motion.no_gravity = self.no_gravity;
         motion.health.permanently_invulnerable = self.invulnerable;
         motion.health.invulnerable_time = self.invulnerable_time;
         motion.impulse = self.impulse;
@@ -326,6 +330,10 @@ pub struct Guest {
     /// The one-shot sidebar uses slot 1 or is waiting for the managed sidebar to clear.
     /// A world write to slot 1 ends that claim without removing the objective.
     pub sent_sidebar_claims_slot: bool,
+    /// The display slots whose per-viewer objective (`set_display_score`) this client already holds,
+    /// each with the holders that have a score on it.
+    /// It follows the connection across a hub hand-off and is gone when the connection ends.
+    pub display_objectives: crate::fast_hash::FxHashMap<u8, crate::fast_hash::FxHashSet<String>>,
     pub uuid: u128,
     pub name: String,
     /// The properties the player logged in with (`ServerPlayer.getGameProfile`).
@@ -528,9 +536,8 @@ pub struct Guest {
     /// It accepted a move since the last entity range checks
     /// (ServerChunkCache.move), which then check all of its pairs again.
     pub moved: bool,
-    /// The players a native mod hid from it (`Hub::hidden`) that its player
-    /// list no longer has.
-    pub tab_hidden: crate::fast_hash::FxHashSet<u128>,
+    /// Its client's player list (`Hub::sync_tab_list`).
+    pub(super) tab: super::hub::TabState,
     /// The client finished loading terrain (ServerboundPlayerLoadedPacket).
     pub loaded: bool,
     /// Since it joined or respawned, the client hasn't said it loaded the level
@@ -600,6 +607,9 @@ pub struct Guest {
     pub carried_hit: Option<std::sync::Arc<crate::health::AcceptedHit>>,
     /// `Entity.tickCount` across a trip to another level (`ServerPlayer.teleport` keeps the object).
     pub carried_ticks: Option<i32>,
+    /// `Entity.isNoGravity` across a trip to another level: the flag follows
+    /// the same living body, as `carried_ticks` does.
+    pub carried_no_gravity: bool,
     /// The vehicle the player's file names (`saveParentVehicle`'s "RootVehicle"), for the next login.
     pub saved_vehicle: Option<[i32; 4]>,
     /// Server ticks `saved_vehicle` has waited, the guest ready to ride, for its vehicle to be in the world.
@@ -688,6 +698,8 @@ pub struct Guest {
     /// defaults until either changes.
     pub sent_air: (i32, f32),
     pub sent_frozen: i32,
+    /// `Entity.DATA_NO_GRAVITY_ID` the player's client was last sent about itself.
+    pub sent_no_gravity: bool,
     /// The shared flags (Entity.DATA_SHARED_FLAGS_ID) the player's client was
     /// last sent about itself.
     pub sent_shared: i8,
@@ -1086,6 +1098,7 @@ impl Guest {
             personal_sidebar: false,
             sent_sidebar_exists: false,
             sent_sidebar_claims_slot: false,
+            display_objectives: crate::fast_hash::FxHashMap::default(),
             uuid: j.uuid,
             name: j.name,
             properties: j.properties,
@@ -1173,7 +1186,7 @@ impl Guest {
             pings: Default::default(),
             new_player: Default::default(),
             moved: false,
-            tab_hidden: Default::default(),
+            tab: Default::default(),
             loaded: false,
             loading: true,
             load_timeout: CLIENT_LOADED_TIMEOUT,
@@ -1204,6 +1217,7 @@ impl Guest {
             carried_attributes: None,
             carried_hit: None,
             carried_ticks: None,
+            carried_no_gravity: false,
             saved_vehicle: None,
             saved_vehicle_waited: 0,
             logs_kept: None,
@@ -1246,6 +1260,7 @@ impl Guest {
             sent_score: 0,
             sent_air: (300, 0.0),
             sent_frozen: 0,
+            sent_no_gravity: false,
             sent_shared: 0,
             glide_end_unsent: false,
             glide_landing: 0,
@@ -1783,6 +1798,7 @@ impl Guest {
             self.body_yaw = 0.0;
             self.carried_hit = None;
             self.carried_ticks = None;
+            self.carried_no_gravity = false;
             self.death_canceled = false;
             self.death_time = 0;
         }
@@ -1791,6 +1807,7 @@ impl Guest {
         if restore_all {
             self.carried_hit = m.health.accepted_hit.take();
             self.carried_ticks = Some(m.health.tick_count);
+            self.carried_no_gravity = m.no_gravity;
         }
         Some(m)
     }
@@ -3448,6 +3465,17 @@ mod tests {
     use horizon_protocol::buf::{Codec, Reader, Writer};
     use horizon_protocol::item::{Component, component};
 
+    fn round_trip_slot(sent: Option<Stack>) -> Stack {
+        let mut writer = Writer::new();
+        horizon_protocol::item::Slot::write(&sent, &mut writer);
+        let mut reader = Reader::new(&writer.data);
+        let received = horizon_protocol::item::Slot::read(&mut reader)
+            .unwrap()
+            .unwrap();
+        assert_eq!(reader.remaining(), 0);
+        received
+    }
+
     /// A player head's `minecraft:profile` reaches the client: by name, by name and id with a
     /// textures property, and a head with no properties takes the skin of the player who is on.
     #[test]
@@ -3708,12 +3736,8 @@ mod tests {
             stack
                 .added
                 .push((component::CAN_BREAK, Component::Raw(bytes)));
-            let mut w = Writer::new();
-            horizon_protocol::item::Slot::write(&Some(stack), &mut w);
-            let mut r = Reader::new(&w.data);
-            let decoded = horizon_protocol::item::Slot::read(&mut r).unwrap().unwrap();
+            let decoded = round_trip_slot(Some(stack));
             assert!(decoded.component(component::CAN_BREAK).is_some());
-            assert_eq!(r.remaining(), 0);
         }
         for input in [
             r#"{blocks:"minecraft:chest",unknown:1}"#,
@@ -3875,12 +3899,7 @@ mod tests {
             },
             &Some(item),
         );
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let mut received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let mut received = round_trip_slot(sent);
         received.removed.sort_unstable();
         assert_eq!(received.removed, [4, 10, 300]);
         assert!(received.added.is_empty());
@@ -3900,12 +3919,7 @@ mod tests {
             .other
             .push(("minecraft:lore".into(), Tag::List(lines.clone())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::LORE),
             Some(&Component::Lore(lines))
@@ -3918,12 +3932,7 @@ mod tests {
         item.data_mut()
             .set_other("minecraft:glider", Some(Tag::Compound(Default::default())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         // A unit component: the client reads its presence (`glider_and_slot`).
         assert!(received.component(component::GLIDER).is_some());
     }
@@ -3934,12 +3943,7 @@ mod tests {
         item.data_mut()
             .set_other("minecraft:rarity", Some(Tag::String("epic".into())));
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::RARITY),
             Some(&Component::Int(3))
@@ -3956,13 +3960,7 @@ mod tests {
         let mut item = ItemStack::new("minecraft:stick", 1);
         item.data_mut().custom_name = Some(name.clone());
         let sent = stack_to_network(|_| 7, |_, _| None, &Some(item));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
-        assert_eq!(reader.remaining(), 0);
+        let received = round_trip_slot(sent);
         assert_eq!(
             received.component(component::CUSTOM_NAME),
             Some(&Component::Text(name))
@@ -4049,7 +4047,6 @@ mod tests {
 
     #[test]
     fn custom_potion_contents_reach_the_client() {
-        use horizon_protocol::buf::Writer;
         let synced_id = |registry: &str, name: &str| match (registry, name) {
             ("minecraft:mob_effect", "minecraft:speed") => Some(1),
             _ => None,
@@ -4381,13 +4378,7 @@ mod tests {
         let id = |name: &str| if name.ends_with(":diamond") { 22 } else { 7 };
 
         let sent = stack_to_network(id, |_, _| None, &Some(boxed));
-        let mut writer = Writer::new();
-        horizon_protocol::item::Slot::write(&sent, &mut writer);
-        let mut reader = Reader::new(&writer.data);
-        let received = horizon_protocol::item::Slot::read(&mut reader)
-            .unwrap()
-            .unwrap();
-        assert_eq!(reader.remaining(), 0);
+        let received = round_trip_slot(sent);
 
         let Some(Component::Raw(bytes)) = received.component(component::CONTAINER) else {
             panic!("the stack carried no container component");

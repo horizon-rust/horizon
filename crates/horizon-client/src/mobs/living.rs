@@ -333,31 +333,45 @@ impl MobWorld<'_> {
             [*rx.end(), *ry.end(), *rz.end()],
             |s| self.collision.reaches_out(s),
         );
+        // Without such a block, the cursor is just the cells meeting `area`.
+        let meeting = |axis, r: std::ops::RangeInclusive<i32>| {
+            if outer {
+                return r;
+            }
+            let lo = r.clone().find(|&c| meets(axis, c));
+            let hi = r.rev().find(|&c| meets(axis, c));
+            match (lo, hi) {
+                (Some(lo), Some(hi)) => lo..=hi,
+                _ => std::ops::RangeInclusive::new(1, 0),
+            }
+        };
+        let (rx, ry, rz) = (
+            meeting(Axis::X, rx),
+            meeting(Axis::Y, ry),
+            meeting(Axis::Z, rz),
+        );
         let mut best: Option<(f64, [i32; 3])> = None;
         for x in rx {
             for z in rz.clone() {
                 let column = meets(Axis::X, x) && meets(Axis::Z, z);
-                if !outer && !column {
-                    continue;
-                }
                 let Some(chunk) = self.world.chunks.get(&(x >> 4, z >> 4)) else {
                     continue;
                 };
                 for y in ry.clone() {
-                    if !outer && !meets(Axis::Y, y) {
-                        continue;
-                    }
                     let state = chunk.block(x & 15, y, z & 15);
                     let Ok(block) = self.collision.collision_block(state) else {
                         continue;
                     };
-                    if !(block.large_collision_shape
-                        || block.moving_piston
-                        || (column && meets(Axis::Y, y)))
+                    let inside = column && meets(Axis::Y, y);
+                    if block.empty_shape
+                        || !(block.large_collision_shape || block.moving_piston || inside)
                     {
                         continue;
                     }
-                    if !self.block_collides_with(state, x, y, z, area) {
+                    // A unit cube in a cell meeting `area` meets it.
+                    if !(inside && self.collision.is_full_cube(state)
+                        || self.block_collides_with(state, x, y, z, area))
+                    {
                         continue;
                     }
                     let d = (f64::from(x) + 0.5 - from.x).powi(2)
@@ -707,13 +721,16 @@ impl Mob {
             }
         }
     }
-    /// `AgeableMob.isBaby`: `canBeABaby() && getAge() < 0`. The age alone is
-    /// not enough — a frog, a parrot, a zombie nautilus, a camel husk, a slime,
-    /// a magma cube, a piglin brute, a tadpole, or anything that is not an
-    /// `AgeableMob` at all is an adult whatever `Age` says, so its box, voice,
-    /// breeding, growth, drops and goals stay an adult's.
+    /// `AgeableMob.isBaby`: `canBeABaby() && getAge() < 0`, or a content type
+    /// with `baby: true`, which is always a baby whatever its age. The age
+    /// alone is not enough — a frog, a parrot, a zombie nautilus, a camel
+    /// husk, a slime, a magma cube, a piglin brute, a tadpole, or anything that
+    /// is not an `AgeableMob` at all is an adult whatever `Age` says, so its
+    /// box, voice, breeding, growth, drops and goals stay an adult's — unless
+    /// the type is always a baby.
     pub fn is_baby(&self) -> bool {
-        self.extra.age < 0 && super::species::can_be_a_baby(self.kind.species)
+        self.kind.always_baby
+            || (self.extra.age < 0 && super::species::can_be_a_baby(self.kind.species))
     }
     pub fn fluid_jump_threshold(&self) -> f64 {
         // Breeze.getFluidJumpThreshold: its eye height.
@@ -1831,7 +1848,14 @@ impl Mob {
     /// `LivingEntity.getSpeed`, through the `living_speed` hook.
     fn speed(&self, w: &MobWorld) -> f32 {
         let mut speed = self.ai.speed;
-        crate::motion::native_living_speed(w.loop_context, self.id, &self.kind.id, &mut speed);
+        let view = crate::health::LiveEntityView::mob(self, Some(w.attributes));
+        crate::motion::native_living_speed(
+            w.loop_context,
+            self.id,
+            &self.kind.id,
+            &view,
+            &mut speed,
+        );
         speed
     }
     /// `LivingEntity.getFlyingSpeed`, through the `living_flying_speed` hook.
@@ -1841,7 +1865,14 @@ impl Mob {
         } else {
             0.02
         };
-        crate::motion::native_living_flying_speed(context, self.id, &self.kind.id, &mut speed);
+        let view = crate::health::LiveEntityView::mob(self, context.attributes());
+        crate::motion::native_living_flying_speed(
+            context,
+            self.id,
+            &self.kind.id,
+            &view,
+            &mut speed,
+        );
         speed
     }
     /// `LivingEntity.getEffectiveGravity`: the gravity, floored to 0.01 while a
@@ -2280,8 +2311,7 @@ impl Mob {
         // in the water than its jump threshold rises 0.04 a tick, which is
         // what keeps a ridden horse and its rider afloat.
         if (self.rider.is_some() || self.extra.rider.is_some())
-            && w.data
-                .entity_has("minecraft:can_float_while_ridden", &self.kind.id)
+            && w.entity_type_is("minecraft:can_float_while_ridden", &self.kind.id)
             && self.fluids.water > self.fluid_jump_threshold()
         {
             self.velocity.y += f64::from(0.04_f32);
@@ -2379,7 +2409,14 @@ impl Mob {
     /// `LivingEntity.getJumpPower(float multiplier)`
     pub fn jump_power_with(&self, w: &MobWorld, multiplier: f32) -> f32 {
         let mut power = self.jump_power_with_factor(multiplier, self.block_jump_factor(w));
-        crate::motion::native_living_jump_power(w.loop_context, self.id, &self.kind.id, &mut power);
+        let view = crate::health::LiveEntityView::mob(self, Some(w.attributes));
+        crate::motion::native_living_jump_power(
+            w.loop_context,
+            self.id,
+            &self.kind.id,
+            &view,
+            &mut power,
+        );
         power
     }
     /// `getJumpPower(multiplier)` with `Entity.getBlockJumpFactor` already read:
@@ -3160,6 +3197,33 @@ mod tests {
         assert!(
             (lift - f64::from(0.04_f32)).abs() < 1.0e-9,
             "a ridden horse gains 0.04 a tick, got {lift}"
+        );
+        let packed_tags = std::collections::HashMap::from([(
+            "minecraft:can_float_while_ridden".to_owned(),
+            std::collections::HashSet::from(["minecraft:pig".to_owned()]),
+        )]);
+        let packed = MobWorld {
+            entity_tags: Some(&packed_tags),
+            ..w.clone()
+        };
+        let pig_kind = std::sync::Arc::new(types.types["minecraft:pig"].clone());
+        let mut pig_float = |w: &MobWorld| {
+            let mut pig = Mob::new(2, pig_kind.clone(), Vec3::new(8.5, 64.0, 8.5), 0.0);
+            pig.rider = Some(super::super::equine::Rider::default());
+            pig.fluids.in_water = true;
+            pig.fluids.water = 1.0;
+            pig.travel(w, level, Vec3::ZERO, &mut Vec::new());
+            pig.velocity.y
+        };
+        let pig_sank = pig_float(&w);
+        let pig_floated = pig_float(&packed);
+        assert!(
+            pig_sank < 0.0,
+            "a ridden pig sinks with the game's own tag, got {pig_sank}"
+        );
+        assert!(
+            (pig_floated - pig_sank - f64::from(0.04_f32)).abs() < 1.0e-9,
+            "the pack's can_float_while_ridden lifts a ridden pig by 0.04"
         );
     }
 
@@ -4041,7 +4105,6 @@ mod tests {
 
 #[path = "living/fluid_heights.rs"]
 mod fluid_heights;
-#[allow(dead_code)]
 pub mod section_writes;
 #[cfg(test)]
 #[path = "living/size_answer_tests.rs"]
@@ -4071,6 +4134,9 @@ mod horse_fall_sound_tests;
 #[cfg(test)]
 #[path = "ice_friction_tests.rs"]
 mod ice_friction_tests;
+#[cfg(test)]
+#[path = "movement_scan_tests.rs"]
+mod movement_scan_tests;
 #[cfg(test)]
 #[path = "name_tag_nbt_tests.rs"]
 mod name_tag_nbt_tests;

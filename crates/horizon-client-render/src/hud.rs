@@ -166,6 +166,9 @@ pub struct HudAtlas {
     pub stars_shader: Option<std::sync::Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/position_color` (`RenderPipelines.SUNRISE_SUNSET`).
     pub sunrise_shader: Option<Arc<crate::core_shader::CoreProgram>>,
+    /// The packs' `core/position_tex_color` on the underwater overlay
+    /// (`RenderPipelines.BLOCK_SCREEN_EFFECT`, `gfx::core_water`).
+    pub water_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/gui` (`RenderPipelines.GUI` and its blend variants).
     pub gui_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/lightmap`, which draws the lightmap texture in place of the CPU
@@ -437,39 +440,28 @@ fn orphaned_companions(
     suffix: &str,
 ) -> HashSet<String> {
     let png = format!("{suffix}.png");
-    let png = png.as_str();
-    let mut dropped: HashSet<String> = named
-        .keys()
-        .filter(|p| !kept.contains(*p))
-        .cloned()
-        .collect();
-    let mut orphans: HashSet<String> = HashSet::new();
-    loop {
-        let fresh: Vec<String> = dropped
-            .iter()
-            .filter_map(|p| p.strip_suffix(".png"))
-            .flat_map(|stem| {
-                ["", "_blink", "_blink2"]
-                    .into_iter()
-                    .flat_map(move |frame| {
-                        [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")]
-                    })
-            })
-            .filter(|p| !named.contains_key(p) || companions.contains(p))
-            .filter(|p| orphans.insert(p.clone()))
-            .collect();
-        // A companion the budget kept is dropped now, so its companions are orphans too.
-        // Every kept companion is dropped now, not just the first `.any` reaches: each one's
-        // own companions leave with it in the next round.
-        if fresh
-            .iter()
-            .filter(|p| kept.contains(*p) && dropped.insert((*p).clone()))
-            .count()
-            == 0
-        {
-            return orphans;
+    let mut dropped: Vec<_> = named.keys().filter(|p| !kept.contains(*p)).collect();
+    let mut orphans = HashSet::new();
+    while let Some(path) = dropped.pop() {
+        let Some(stem) = path.strip_suffix(".png") else {
+            continue;
+        };
+        for frame in ["", "_blink", "_blink2"] {
+            for child in [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")] {
+                if named.contains_key(&child) && !companions.contains(&child) {
+                    continue;
+                }
+                // Visit each kept companion once to find its own companions.
+                let next = kept.get(&child);
+                if orphans.insert(child)
+                    && let Some(next) = next
+                {
+                    dropped.push(next);
+                }
+            }
         }
     }
+    orphans
 }
 /// The widest image `pack` puts in the atlas, but GUI sprites (and fonts, which may be taller).
 const MAX_PACKED_WIDTH: u32 = 1024;
@@ -1083,7 +1075,24 @@ fn is_companion_map(root: &ResourceSource, name: &str, read_maps: bool) -> bool 
             })
 }
 
+/// Which of a pack's model shaders draw in the level (`HudAtlas::core_models`): `WorldSink`
+/// then tags the quads it can hand over to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreModels {
+    /// `core/item`, for plain item quads.
+    pub item: bool,
+    /// `core/entity`, for the quads of special models (`ItemQuad::entity_sprite`).
+    pub entity: bool,
+}
+
 impl HudAtlas {
+    /// The pack's model shaders that draw in the level.
+    pub fn core_models(&self) -> CoreModels {
+        CoreModels {
+            item: self.model_shaders.has_world_item(),
+            entity: self.model_shaders.has_entity(),
+        }
+    }
     /// `TextureAtlas.dumpContents` for this atlas: `dir` is `screenshots/debug`,
     /// the folder `TextureUtil.getDebugTexturePath` names.
     pub fn dump_contents(&self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
@@ -1294,6 +1303,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -1372,6 +1382,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -1580,46 +1591,30 @@ impl HudAtlas {
         } else {
             Vec::new()
         };
-        let extra_bases: Vec<(String, String)> = random_textures
-            .files()
-            .map(|(file, name)| (file.to_owned(), name.to_owned()))
-            .chain(cem_files.iter().cloned())
-            .collect();
+        let extra_bases = || {
+            random_textures.files().chain(
+                cem_files
+                    .iter()
+                    .map(|(file, name)| (file.as_str(), name.as_str())),
+            )
+        };
         let mut blinks = if folders.contains(&"entity") {
             horizon_optifine::blink::Blinks::scan(root, &random_textures)
         } else {
             Default::default()
         };
         if folders.contains(&"entity") {
-            blinks.pair_beside(
-                root,
-                extra_bases
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            );
+            blinks.pair_beside(root, extra_bases());
         }
         let emissive = std::sync::Arc::new(if folders.contains(&"entity") {
             let mut e = horizon_optifine::emissive::Emissive::scan(root, &random_textures);
-            let paired: Vec<(&str, &str)> = extra_bases
-                .iter()
-                .map(|(file, name)| (file.as_str(), name.as_str()))
-                .chain(blinks.files())
-                .collect();
-            e.pair_beside(root, paired.into_iter());
+            e.pair_beside(root, extra_bases().chain(blinks.files()));
             e
         } else {
             Default::default()
         });
         let mut named: HashMap<String, String> = HashMap::new();
-        let extra = random_textures
-            .files()
-            .chain(
-                cem_files
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            )
-            .chain(emissive.files())
-            .chain(blinks.files());
+        let extra = extra_bases().chain(emissive.files()).chain(blinks.files());
         for (file, name) in extra {
             named.insert(file.to_owned(), name.to_owned());
         }
@@ -2163,6 +2158,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -2214,6 +2210,10 @@ pub struct HudVertex {
 }
 
 const NATIVE_HUD_TEXT: u32 = 1;
+/// The font page of a GUI-atlas sprite glyph in world text (an atlas `ObjectInfo`): a pack's
+/// `core/text` draws it over the atlas (`gfx::core_text`), as vanilla's
+/// `RenderTypes.text(atlas)` does. No font page reaches this number.
+pub(crate) const ATLAS_PAGE: u32 = u32::MAX - NATIVE_HUD_TEXT;
 
 impl HudVertex {
     pub(crate) fn set_font_page(&mut self, page: u32) {
@@ -3633,6 +3633,13 @@ impl HudBatch {
                     // shadow colour and offset as text, with the front at SHADOW_DEPTH.
                     let start = self.vertices.len();
                     self.draw_inline_object(atlas, object, px, py - 1.0, col);
+                    if world && matches!(object, crate::text::InlineObject::Atlas { .. }) {
+                        for v in &mut self.vertices[start..] {
+                            // A page's UV rides in `glint_uv`; `uv` stays for native drawing.
+                            v.glint_uv = v.uv;
+                            v.set_font_page(ATLAS_PAGE);
+                        }
+                    }
                     if world && has_shadow && !is_shadow {
                         for v in &mut self.vertices[start..] {
                             v.depth = 0.03;
@@ -7814,11 +7821,11 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         assert!(fonts.pixels.is_empty());
         let width = full.font.width("abba");
         assert!(width > 0.0);
         assert_eq!(fonts.font.width("abba"), width);
+        let _ = fs::remove_dir_all(&root);
     }
     #[test]
     fn outlined_world_text_keeps_font_metrics_and_overrides_outline_color() {
@@ -7868,8 +7875,8 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         let (a, b) = (fonts.font.glyph('a').advance, fonts.font.glyph('b').advance);
+        let _ = fs::remove_dir_all(&root);
         assert_ne!(a, b);
         for _ in 0..20 {
             assert_eq!(fonts.font.random_glyph(&Default::default(), a).advance, a);
@@ -8726,6 +8733,39 @@ texture=wide",
         assert!(styled_scratch.is_empty());
         assert!(fast_scratch.capacity() >= "ab (123) [ba]".len());
         assert!(styled_scratch.capacity() >= "ab (123) [ba]".len());
+    }
+
+    #[test]
+    fn world_text_marks_atlas_sprite_glyphs_for_the_pack_text_shader() {
+        let root = two_glyph_font("atlas-sprite-glyph");
+        let atlas = HudAtlas::build(&ResourceSource::directory(root.clone())).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let sprite = crate::text::Text::styled(
+            "\u{fffc}",
+            crate::text::Style {
+                inline_object: Some(crate::text::InlineObject::Atlas {
+                    atlas: "minecraft:gui".into(),
+                    sprite: "example:panel".into(),
+                    fallback: String::new(),
+                }),
+                ..Default::default()
+            },
+        );
+        let mut world = HudBatch::scratch([320, 240]);
+        world.text_styled_world(&atlas, &sprite, 0.0, 0.0, u32::MAX, false);
+        assert!(!world.vertices.is_empty());
+        for v in &world.vertices {
+            // `core_text::draw_runs` reads the page back from the world vertex.
+            assert_eq!(v.glint_uv, v.uv);
+            let w = v.world_text_vertex([0.0; 3], 0, 0);
+            let high = u16::from_le_bytes([w.normal[0] as u8, w.normal[1] as u8]);
+            assert_eq!((w.light >> 16) | (u32::from(high) << 16), ATLAS_PAGE);
+        }
+        // GUI text keeps drawing the sprite as before.
+        let mut gui = HudBatch::scratch([320, 240]);
+        gui.text_styled(&atlas, &sprite, 0.0, 0.0, u32::MAX, false);
+        assert!(!gui.vertices.is_empty());
+        assert!(gui.vertices.iter().all(|v| v.text == 0));
     }
 
     #[test]

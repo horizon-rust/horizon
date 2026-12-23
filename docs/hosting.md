@@ -327,8 +327,15 @@ the player's screen. To fill the ring, generate the world ahead of the players w
 The far ring goes after everything else: its chunks wait behind the ones inside `view_distance`, are paced
 by how fast each player's game takes them, and aren't read while the world's saves are behind. When the
 average tick goes over 50 ms, the ring pulls in by two chunks a second, never inside `view_distance`; after
-30 s of ticks under 45 ms, it grows back by one chunk every 5 s. What it sent is kept in memory for 5
-minutes (96 MB at most), so a player walking back isn't sent the save again.
+30 s of ticks under 45 ms, it grows back by one chunk every 5 s.
+
+No fixed number of chunks a second limits it. The server reads ahead what each player's next batches
+need, the players taking turns, on up to one thread for every two CPU cores (16 at most), shared by every
+region. While ticks run long or no CPU is idle, those threads are halved each second, down to two, and they
+come back one at a time after 30 calm seconds. A vanilla client is sent at most 64 chunks a tick, as in
+vanilla; with `max_view_distance` on, a Horizon client is sent as many as it asks for, up to 512, while the
+server has that time to spare. What was read is kept in memory for up to 5 minutes, so a
+player walking back isn't sent the save again: 256 MB at most for the whole server.
 
 ### Other levels a mod shows a player: `max_viewed_*`
 
@@ -601,7 +608,9 @@ and `restart`.
 **`/restart [reason]`** starts a one-minute countdown. An optional reason appears in the first
 warning only, e.g. `/restart to fix mob targeting`. Players get chat and action bar warnings at 60, 30 and 10
 seconds, then a title and sound each second for the last five seconds. Repeating the command keeps the
-original deadline. The server saves and restarts the game when the countdown ends.
+original deadline. The server saves and restarts the game when the countdown ends. With nobody to warn (no
+player online or logging in, and none a proxy announced with `[transfer]`), it restarts at once, and so does a
+countdown whose last player leaves.
 
 Players online at the handoff who return within the first minute of the new session get 15 seconds of
 damage protection. Their first movement or action starts a final one-second grace period. Reconnecting
