@@ -417,6 +417,8 @@ pull request, the merge queue or a Nightly. It takes the data by the fuzzer's ru
   above, write access is the guard against a branch that edits the workflow file itself.
 - **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
   fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
+- **Skipped tests.** Rows with the reason `wasm-fixture` need a compiled guest that no workflow builds. The log, the run's
+  summary and the issue name them with that reason. One whose test is gone makes the run red, like any other row.
 - **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
   a test prints is never logged or uploaded.
 - **The issue.** `tools/ci/daily_summary.py` keeps one issue, "Daily tests": the failing tests and since when, a comment

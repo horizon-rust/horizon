@@ -57,25 +57,38 @@ def expected_legs(package, legs):
             for number in range(1, legs + 1)}
 
 
-def names_only(report, expected):
-    """Whether every test the report names as red or unsteady is one of `expected`, the leg's rows."""
+def expected_skips(package, legs):
+    """{shard: {test: row}} of the tests each leg names as skipped, from the rows."""
+    return {f"{package}#{number}of{legs}": daily_each.skipped(package, number, legs) for number in range(1, legs + 1)}
+
+
+def names_only(report, expected, skips):
+    """Whether every test the report names as red or unsteady is one of `expected`, the leg's rows; a skipped one can
+    only be gone."""
     unsteady = report.get("unsteady", [])
     lists = [report.get(key, []) for key in ("failed", "passes_now", "gone")]
     if not all(isinstance(found, list) for found in [unsteady, *lists]):
         return False
-    named = [item.get("test") if isinstance(item, dict) else None for found in lists for item in found] + unsteady
-    return all(isinstance(test, str) and test in expected for test in named)
+    named = [item.get("test") if isinstance(item, dict) else None for found in lists[:2] for item in found] + unsteady
+    gone = [item.get("test") if isinstance(item, dict) else None for item in lists[2]]
+    return (all(isinstance(test, str) and test in expected for test in named)
+            and all(isinstance(test, str) and (test in expected or test in skips) for test in gone))
 
 
-def unaccounted(report, expected):
-    """What is wrong with a leg's account of its tests, or None: a result for each of `expected` and no other test."""
-    ran = report.get("ran")
+def unaccounted(report, expected, skips):
+    """What is wrong with a leg's account of its tests, or None: a result for each of `expected` and no other test, and
+    each of `skips` named as skipped or gone."""
+    ran, skipped = report.get("ran"), report.get("skipped")
     gone = {item["test"] for item in entries(report, "gone")}
+    skipped = {test for test in skipped if isinstance(test, str)} if isinstance(skipped, list) else set()
+    to_skip, gone = skips.keys() - gone, gone - skips.keys()
     ran = {test for test in ran if isinstance(test, str)} if isinstance(ran, list) else set()
     if left := len(expected - ran - gone):
         return f"{left} of {len(expected)} tests have no result"
     if other := len((ran | gone) - expected):
         return f"{other} results are of tests that aren't this job's"
+    if skipped != to_skip:
+        return "the tests it skipped aren't the ones to skip"
     results = count(report.get("passed")) + count(report.get("known")) + sum(
         len(entries(report, key)) for key in ("failed", "passes_now"))
     if report.get("complete") is not True or results != len(ran):
@@ -83,10 +96,10 @@ def unaccounted(report, expected):
     return None
 
 
-def collect(reports, expected):
-    """What the run says: failing tests, rows to take off, tests that needed a second try, and what is missing.
-    `expected` is expected_legs()."""
-    out = {"failed": {}, "stale": {}, "unsteady": set(), "missing": [], "passed": 0, "known": 0}
+def collect(reports, expected, skips):
+    """What the run says: failing tests, rows to take off, tests that needed a second try or were skipped, and what is
+    missing. `expected` is expected_legs(), `skips` is expected_skips()."""
+    out = {"failed": {}, "stale": {}, "unsteady": set(), "skipped": {}, "missing": [], "passed": 0, "known": 0}
     seen = set()
     for report in reports:
         shard = shaped(SHARD, report.get("shard")) if isinstance(report, dict) else None
@@ -94,11 +107,13 @@ def collect(reports, expected):
             out["missing"].append("a report that is not one of this run's jobs, or a second one of the same job")
             continue
         seen.add(shard)
-        if not names_only(report, expected[shard]):
+        if not names_only(report, expected[shard], skips[shard]):
             out["missing"].append(f"`{shard}`: its report is unreadable or names a test that isn't this job's")
             continue
-        if wrong := unaccounted(report, expected[shard]):
+        if wrong := unaccounted(report, expected[shard], skips[shard]):
             out["missing"].append(f"`{shard}`: {wrong}")
+        gone = {item["test"] for item in entries(report, "gone")}
+        out["skipped"] |= {test: row for test, row in skips[shard].items() if test not in gone}
         for item in entries(report, "failed"):
             out["failed"][item["test"]] = (shaped(PANIC, item.get("panic")), shaped(ENDED, item.get("ended")))
         for key, what in (("passes_now", "passes now"), ("gone", "no longer exists")):
@@ -139,6 +154,8 @@ def body(result, commit, run_url, now, old=""):
     if result["unsteady"]:
         lines += ["", "**Failed once, passed on the second try** (not counted as failing):", ""]
         lines += [f"- `{test}`" for test in sorted(result["unsteady"])[:20]]
+    if skipped := daily_each.skip_lines(result["skipped"]):
+        lines += ["", *skipped]
     return "\n".join(lines) + "\n"
 
 
@@ -219,7 +236,7 @@ def main(arguments=None, call=gh):
     expected = expected_legs(args.package, args.legs)
     if not all(expected.values()):
         sys.exit(f"::error::{args.package} has no daily tests for some of {args.legs} jobs")
-    result = collect(read(args.reports), expected)
+    result = collect(read(args.reports), expected, expected_skips(args.package, args.legs))
     issue = find_issue(call, args.repo)
     actions = plan(result, issue, args.commit, args.run_url, dt.datetime.now(dt.timezone.utc))
     for action, *text in actions:
@@ -227,6 +244,7 @@ def main(arguments=None, call=gh):
     if not args.dry_run:
         apply(actions, issue, args.repo, call)
     print(f"daily tests: {'red' if is_red(result) else 'green'}, {result['passed']} passed")
+    print("", *daily_each.skip_lines(result["skipped"]), "", sep="\n")
     for text in result["missing"]:
         print(f"::error::results incomplete: {text}")
     return 1 if is_red(result) else 0

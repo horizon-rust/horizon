@@ -82,6 +82,18 @@ class DailyEachTests(unittest.TestCase):
         self.assertEqual([item["test"] for item in report["passes_now"]], ["a::known_good"])
         self.assertEqual([item["test"] for item in report["gone"]], ["a::removed"])
 
+    def test_a_skipped_test_is_named_with_the_reason_and_red_once_it_is_gone(self):
+        def guest(test):
+            return row(test)._replace(reason="wasm-fixture")
+
+        # `a::bad` would fail if it ran.
+        status, report, output = self.run_shard([row("a::good"), guest("a::bad")])
+        self.assertEqual((status, report["passed"], report["skipped"]), (0, 1, ["a::bad"]))
+        self.assertIn("1 skipped: needs the compiled wasm fixture, no workflow builds it\n- `a::bad`\n", output)
+        status, report, _ = self.run_shard([row("a::good"), guest("a::removed")])
+        self.assertEqual((status, report["skipped"]), (1, []))
+        self.assertEqual([item["test"] for item in report["gone"]], ["a::removed"])
+
     def test_a_failure_that_passes_alone_is_named_but_not_red(self):
         status, report, _ = self.run_shard([row("a::good"), row("a::shaky")])
         self.assertEqual((status, report["passed"], report["unsteady"]), (0, 2, ["a::shaky"]))
@@ -99,14 +111,15 @@ class DailyEachTests(unittest.TestCase):
         self.assertEqual(sorted(test for leg in legs for test in leg), ["a::bad", "a::crash", "a::good", "a::hang"])
 
     def test_the_summary_accepts_a_legs_own_report_only_for_all_its_rows(self):
-        rows = [row(f"a::{name}") for name in ("good", "shaky", "a_token")] + [row("a::known_bad", None, reference="#1")]
+        rows = [*(row(f"a::{name}") for name in ("good", "shaky", "a_token")), row("a::known_bad", None, reference="#1"),
+                row("a::bad")._replace(reason="wasm-fixture")]
         _, report, _ = self.run_shard(rows, "horizon-client#1of1")
         with mock.patch.object(ignored_tests, "listed_entries", return_value=rows):
             expected = daily_summary.expected_legs("horizon-client", 1)
-        self.assertFalse(daily_summary.is_red(daily_summary.collect([report], expected)))
+            skips = daily_summary.expected_skips("horizon-client", 1)
+        self.assertFalse(daily_summary.is_red(daily_summary.collect([report], expected, skips)))
         _, report, _ = self.run_shard(rows, "horizon-client#1of1", minutes=-1)
-        self.assertEqual(len(daily_summary.collect([report], expected)["missing"]), 1)
-
+        self.assertEqual(len(daily_summary.collect([report], expected, skips)["missing"]), 1)
 
 
 if __name__ == "__main__":

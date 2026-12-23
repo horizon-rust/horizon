@@ -9,9 +9,9 @@ that way and the process died before it was through (2026-12-23), which lost eve
 crashes or hangs costs its own result only, and what it leaves in its working folder is gone before the next one.
 
 Which tests: the `lib` rows marked `daily` of tools/ci/ignored-tests/ and the known failures there (a row without a
-mark, and `flaky`), split and judged as ignored_tests.py does. Not the ones that need the compiled wasm fixture, which
-no workflow builds. A test that fails runs once more after all the others, alone; when it passes then, it counts as
-passed and is named as `unsteady`.
+mark, and `flaky`), split and judged as ignored_tests.py does. Rows with a reason in SKIPPED are named with it
+instead of run; one whose test is gone counts as gone like any other. A test that fails runs once more after all the
+others, alone; when it passes then, it counts as passed and is named as `unsteady`.
 
 HORIZON_TEST_RESOURCES points at the prepared vanilla data. What a test prints stays here: the log and REPORT carry
 test names, panic locations in tracked sources and fixed words only (ignored_tests.failure_diagnostics). The names are
@@ -41,6 +41,8 @@ ROOT = Path(__file__).resolve().parents[2]
 # A test's output is read back only to classify its failure; one that prints without end is cut here.
 OUTPUT_BYTES = 8_000_000
 PASSED = re.compile(r"^test result: ok\. 1 passed;", re.M)
+# The reasons of rows whose tests can't run here, and why.
+SKIPPED = {"wasm-fixture": "needs the compiled wasm fixture, no workflow builds it"}
 
 
 def build(package, dest):
@@ -65,16 +67,28 @@ def build(package, dest):
 
 def selection(package, number, count):
     """({test: known failure's mark}, {test: its policy file}) of this shard; a daily test's mark is `daily`."""
-    marks, files = {}, {}
-    for row in policy.listed_entries():
-        if row.package != package or not policy.in_leg(row.test, number, count):
-            continue
-        if row.reason == "wasm-fixture":
-            continue
-        if row.mark in (None, "flaky") or row.mark == "daily" and row.reference == "lib":
-            marks[row.test] = row.mark
-            files[row.test] = row.file
-    return marks, files
+    rows = [row for row in leg_rows(package, number, count) if row.reason not in SKIPPED]
+    return {row.test: row.mark for row in rows}, {row.test: row.file for row in rows}
+
+
+def skipped(package, number, count):
+    """{test: its row} of this shard's tests that are named instead of run."""
+    return {row.test: row for row in leg_rows(package, number, count) if row.reason in SKIPPED}
+
+
+def leg_rows(package, number, count):
+    return [row for row in policy.listed_entries()
+            if row.package == package and policy.in_leg(row.test, number, count)
+            and (row.mark in (None, "flaky") or row.mark == "daily" and row.reference == "lib")]
+
+
+def skip_lines(rows):
+    """What a log or summary says of skipped tests: how many, why, and which."""
+    lines = []
+    for reason, why in SKIPPED.items():
+        if tests := sorted(test for test, row in rows.items() if row.reason == reason):
+            lines += [f"{len(tests)} skipped: {why}", *(f"- `{test}`" for test in tests)]
+    return lines
 
 
 def listed(program):
@@ -168,6 +182,7 @@ def run(shard, program, report_path, jobs, timeout, minutes):
     folder = ROOT / ignored_shards.workspace_members()[package][0]
     marks, files = selection(package, number, count)
     names = listed(program)
+    skips = skipped(package, number, count)
     tests = sorted(marks.keys() & names)
     if not tests:
         sys.exit(f"::error::{shard} has no tests")
@@ -199,6 +214,8 @@ def run(shard, program, report_path, jobs, timeout, minutes):
     report["complete"] = report["not_run"] == 0
     # By name: daily_summary.py compares them with the rows itself, not with this leg's own count.
     report["ran"] = sorted(results)
+    report["skipped"] = sorted(skips.keys() & names)
+    report["gone"] += [{"test": test, "policy": skips[test].file} for test in sorted(skips.keys() - names)]
     policy.write_report(report_path, report)
     for kind, text in (("failed", "failed, and isn't a known failure"), ("passes_now", "passes now: take its row off"),
                        ("gone", "has a row but no longer exists")):
@@ -206,6 +223,7 @@ def run(shard, program, report_path, jobs, timeout, minutes):
             print(f"::error::{package} {item['test']}: {text}" + (f" {item['policy']}" if "policy" in item else ""))
     print(f"{shard}: {report['passed']} passed, {len(report['failed'])} failed, {report['known']} known failures, "
           f"{len(unsteady)} passed on the second try, {report['not_run']} not run, {report['minutes']} min")
+    print(*skip_lines({test: skips[test] for test in report["skipped"]}), sep="\n")
     return 1 if red(report) else 0
 
 

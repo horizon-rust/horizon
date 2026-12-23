@@ -8,7 +8,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from tools.ci import daily_summary as summary, ignored_tests
+from tools.ci import daily_each, daily_summary as summary, ignored_tests
 
 COMMIT, NEXT = "a" * 40, "b" * 40
 RUN = "https://github.com/horizon-rust/horizon/actions/runs/1"
@@ -21,6 +21,9 @@ def failure(test, panic=PANIC, ended=None):
 
 
 EXPECTED = {"horizon-client#1of2": {"a::b", "a::c", "a::d"}, "horizon-client#2of2": {"b::a", "b::b"}}
+GUEST = ignored_tests.Row("horizon-client", "a::guest", "lib", "daily", "tools/ci/ignored-tests/topic.txt")._replace(
+    reason="wasm-fixture")
+SKIPS = {"horizon-client#1of2": {"a::guest": GUEST}, "horizon-client#2of2": {}}
 
 
 def leg(number, count=2, **fields):
@@ -31,11 +34,11 @@ def leg(number, count=2, **fields):
     ran = [test for test in tests if test not in gone]
     return {"shard": f"horizon-client#{number}of{count}", "tests": len(tests), "complete": True, "failed": [],
             "passes_now": [], "gone": [], "not_run": 0, "known": 0, "passed": len(ran) - red, "ran": ran,
-            "unsteady": [], **fields}
+            "unsteady": [], "skipped": ["a::guest"] if number == 1 and "a::guest" not in gone else [], **fields}
 
 
 def result(*reports):
-    return summary.collect(list(reports), EXPECTED)
+    return summary.collect(list(reports), EXPECTED, SKIPS)
 
 
 def issue(text, state="open"):
@@ -62,6 +65,8 @@ class CollectTests(unittest.TestCase):
             "a test too many": [leg(1, ran=["a::b", "a::c", "a::d", "a::x"], passed=4), leg(2)],
             "no names": [leg(1, ran=None), leg(2)],
             "a result that is neither passed nor red": [leg(1, passed=2), leg(2)],
+            "a skipped test it doesn't name": [leg(1, skipped=[]), leg(2)],
+            "a test skipped that has to run": [leg(1), leg(2, skipped=["b::a"])],
             "a leg that says it is not complete": [leg(1), leg(2, complete=False)],
             "a file that is no report": [leg(1), leg(2), None],
         }.items():
@@ -74,11 +79,24 @@ class CollectTests(unittest.TestCase):
     def test_the_expected_tests_are_the_rows(self):
         rows = {row.test for row in ignored_tests.daily_rows()
                 if row.package == "horizon-client" and row.reference == "lib"
-                and row.reason != "wasm-fixture"}
+                and row.reason not in daily_each.SKIPPED}
         legs = summary.expected_legs("horizon-client", 8)
+        skips = {test: row for leg in summary.expected_skips("horizon-client", 8).values() for test, row in leg.items()}
+        # A reason no row has any more goes from SKIPPED.
+        self.assertEqual({row.reason for row in skips.values()}, set(daily_each.SKIPPED))
+        self.assertFalse(skips.keys() & set().union(*legs.values()))
         self.assertEqual(sorted(legs), [f"horizon-client#{number}of8" for number in range(1, 9)])
         self.assertLessEqual(rows, set().union(*legs.values()))
         self.assertEqual(sum(map(len, legs.values())), len(set().union(*legs.values())))
+
+    def test_skipped_tests_are_named_with_the_reason_and_a_removed_one_is_red(self):
+        green = result(leg(1), leg(2))
+        self.assertFalse(summary.is_red(green))
+        self.assertIn("1 skipped: needs the compiled wasm fixture, no workflow builds it\n- `a::guest`\n",
+                      summary.body(green, COMMIT, RUN, DAY))
+        removed = result(leg(1, gone=[{"test": "a::guest", "policy": GUEST.file}]), leg(2))
+        self.assertEqual((removed["stale"], removed["missing"]), ({"a::guest": ("no longer exists", GUEST.file)}, []))
+        self.assertNotIn("skipped", summary.body(removed, COMMIT, RUN, DAY))
 
     def test_only_names_locations_and_numbers_reach_the_issue(self):
         bad = "the game's | own text\n@someone"
@@ -156,7 +174,8 @@ class MainTests(unittest.TestCase):
             for number, report in enumerate(reports):
                 Path(folder, f"r{number}").mkdir()
                 Path(folder, f"r{number}", "report.json").write_text(json.dumps(report))
-            with mock.patch.object(summary, "expected_legs", return_value=EXPECTED):
+            with mock.patch.object(summary, "expected_legs", return_value=EXPECTED), \
+                    mock.patch.object(summary, "expected_skips", return_value=SKIPS):
                 self.status = summary.main([folder, "--commit", COMMIT, "--run-url", RUN, "--package", "horizon-client",
                                             "--legs", "2", *options], call)
         return writes
