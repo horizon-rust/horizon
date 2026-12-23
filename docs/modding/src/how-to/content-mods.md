@@ -1422,6 +1422,7 @@ so when one of a mod's can't be decoded, all of that mod's are left out, with th
 replaces something a mod's density function needs, that function is left out of that world. A level the world saved its
 own generator for keeps it over a mod's `dimension/` file. A dimension type must have both `min_y` and `height`. A
 world saved with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid range.
+Nor does a level open with a range that its last saved chunks' blocks don't fit in, wherever that range comes from.
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,
