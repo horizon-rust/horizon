@@ -10,11 +10,13 @@
 //!
 //! **Play**: [`Message::Store`] comes right before a full chunk and gives it a hash and where its
 //! block entity list is. The client keeps the packet without that list. [`Message::Reference`]
-//! stands for a chunk the client holds: the list is sent again, as block entity tags are live.
-//! A client that lost the entry answers [`miss`] and is sent the full chunk.
+//! stands for a chunk the client holds: the list is sent again, as block entity tags are live,
+//! and a digest of the rest lets the client check what it kept.
+//! A client that lost the entry, or whose entry has another digest, answers [`miss`] and is sent the full chunk.
 //!
-//! The hash is opaque to the client: the server's own, over the packet's payload without the list. Every position is in the payload,
-//! after the packet id.
+//! The hash is opaque to the client: the server's own, over the packet's payload without the list,
+//! under a key it never sends. The digest has no key. Every position is in the payload, after the
+//! packet id.
 
 use crate::{
     Error, Result,
@@ -101,8 +103,9 @@ pub enum Message {
     /// Clientbound: the next chunk packet of this column is kept under the hash; `tags` is where
     /// its block entity list is.
     Store(Chunk, Range<usize>),
-    /// Clientbound: the chunk the client holds under the hash, with this block entity list.
-    Reference(Chunk, Vec<u8>),
+    /// Clientbound: the chunk the client holds under the hash, the digest of what it kept, and the
+    /// block entity list to put in.
+    Reference(Chunk, u64, Vec<u8>),
     /// Serverbound: the client does not hold the chunk a reference named.
     Miss(Chunk),
 }
@@ -111,7 +114,7 @@ pub fn encode(message: &Message) -> Vec<u8> {
     let mut w = Writer::new();
     let (kind, chunk) = match message {
         Message::Store(chunk, _) => (STORE, chunk),
-        Message::Reference(chunk, _) => (REFERENCE, chunk),
+        Message::Reference(chunk, ..) => (REFERENCE, chunk),
         Message::Miss(chunk) => (MISS, chunk),
     };
     w.u8(kind);
@@ -123,7 +126,10 @@ pub fn encode(message: &Message) -> Vec<u8> {
             w.varint(tags.start as i32);
             w.varint(tags.len() as i32);
         }
-        Message::Reference(_, tags) => w.byte_array(tags),
+        Message::Reference(_, digest, tags) => {
+            w.i64(*digest as i64);
+            w.byte_array(tags);
+        }
         Message::Miss(_) => {}
     }
     w.data
@@ -147,7 +153,7 @@ pub fn decode(data: &[u8]) -> Result<Message> {
                 .ok_or_else(|| Error::new("chunk cache: tags"))?;
             Message::Store(chunk, start..end)
         }
-        REFERENCE => Message::Reference(chunk, r.byte_array(MAX_TAGS)?),
+        REFERENCE => Message::Reference(chunk, r.i64()? as u64, r.byte_array(MAX_TAGS)?),
         MISS => Message::Miss(chunk),
         _ => return Err(Error::new("chunk cache: unknown message")),
     };
@@ -212,7 +218,7 @@ mod tests {
         };
         for message in [
             Message::Store(chunk, 40..41),
-            Message::Reference(chunk, vec![0]),
+            Message::Reference(chunk, u64::MAX - 2, vec![0]),
             Message::Miss(chunk),
         ] {
             assert_eq!(decode(&encode(&message)).unwrap(), message);

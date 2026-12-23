@@ -14,16 +14,26 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, OnceLock,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
     time::SystemTime,
 };
 
-use xxhash_rust::xxh3::{xxh3_64, xxh3_64_with_seed};
+use xxhash_rust::xxh3::{Xxh3, xxh3_64, xxh3_64_with_seed};
 
 /// Bytes the folder may hold.
 pub const CAP: u64 = 256 << 20;
+/// Files the folder may hold.
+const MAX_FILES: usize = 1 << 15;
+/// What a file takes on disk is counted in blocks of this many bytes, one at least.
+const BLOCK: u64 = 4096;
+/// Jobs that may wait for the writer of one store.
+const MAX_JOBS: usize = 4096;
+/// Payload bytes that may wait to be written, over every store of the process. Chunks that come
+/// faster than the disk takes them are not kept past this.
+const MAX_PENDING: usize = 64 << 20;
+static PENDING: AtomicUsize = AtomicUsize::new(0);
 /// Bytes written between two evictions.
 const PRUNE_EVERY: u64 = 32 << 20;
 const MAGIC: &[u8; 4] = b"HZC1";
@@ -35,6 +45,22 @@ const MAX_PAYLOAD: u64 = 8 << 20;
 pub struct Entry {
     pub tags_at: usize,
     pub stripped: Vec<u8>,
+}
+
+impl Entry {
+    fn digest(&self) -> Option<u64> {
+        let (head, tail) = self.stripped.split_at_checked(self.tags_at)?;
+        Some(digest(head, tail))
+    }
+}
+
+/// What a reference says of the payload it stands for (`chunk_ref::Message::Reference`): of what is
+/// before the block entity list, of what is after it, and of where the one ends.
+pub fn digest(head: &[u8], tail: &[u8]) -> u64 {
+    let mut state = Xxh3::with_seed(head.len() as u64);
+    state.update(head);
+    state.update(tail);
+    state.digest()
 }
 
 enum Job {
@@ -49,7 +75,7 @@ pub struct Store {
     world: PathBuf,
     /// Entries the writer has not written yet.
     pending: Arc<Mutex<HashMap<PathBuf, Arc<Entry>>>>,
-    jobs: mpsc::Sender<Job>,
+    jobs: mpsc::SyncSender<Job>,
 }
 
 /// The game version's folder under `root`: a cache of another version is deleted.
@@ -63,7 +89,7 @@ impl Store {
         let version = version_dir(root);
         let server = format!("{:016x}", xxh3_64(address.as_bytes()));
         let pending: Arc<Mutex<HashMap<PathBuf, Arc<Entry>>>> = Arc::default();
-        let (jobs, queue) = mpsc::channel();
+        let (jobs, queue) = mpsc::sync_channel(MAX_JOBS);
         let writer = (version.clone(), pending.clone());
         let spawned = std::thread::Builder::new()
             .name("chunk-cache".into())
@@ -97,31 +123,41 @@ impl Store {
         found.into_iter().map(|f| f.1).collect()
     }
 
+    /// Keep `entry`, unless the writer is too far behind.
     pub fn put(&self, dimension: &str, hash: u64, entry: Entry) {
+        let len = entry.stripped.len();
+        if PENDING.fetch_add(len, Ordering::Relaxed) + len > MAX_PENDING {
+            PENDING.fetch_sub(len, Ordering::Relaxed);
+            return;
+        }
         let path = self.path(dimension, hash);
         let entry = Arc::new(entry);
         self.pending
             .lock()
             .unwrap()
             .insert(path.clone(), entry.clone());
-        if self.jobs.send(Job::Write(path.clone(), entry)).is_err() {
-            // No writer thread: nothing would ever take the entry out again.
+        if self.jobs.try_send(Job::Write(path.clone(), entry)).is_err() {
+            // Too many jobs, or no writer thread: nothing would take the entry out again.
+            PENDING.fetch_sub(len, Ordering::Relaxed);
             self.pending.lock().unwrap().remove(&path);
         }
     }
 
-    /// The entry under `hash`, none when there is none or its file is damaged.
-    pub fn get(&self, dimension: &str, hash: u64) -> Option<Arc<Entry>> {
+    /// The entry under `hash`, none when there is none, its file is damaged or its content is not
+    /// what `digest` says.
+    pub fn get(&self, dimension: &str, hash: u64, digest: u64) -> Option<Arc<Entry>> {
         let path = self.path(dimension, hash);
-        if let Some(entry) = self.pending.lock().unwrap().get(&path) {
-            return Some(entry.clone());
+        let pending = self.pending.lock().unwrap().get(&path).cloned();
+        if let Some(entry) = pending {
+            return (entry.digest() == Some(digest)).then_some(entry);
         }
         let bytes = fs::read(&path).ok()?;
-        let Some(entry) = parse(&bytes, hash) else {
+        let entry = parse(&bytes, hash).filter(|e| e.digest() == Some(digest));
+        let Some(entry) = entry else {
             let _ = fs::remove_file(&path);
             return None;
         };
-        let _ = self.jobs.send(Job::Touch(path));
+        let _ = self.jobs.try_send(Job::Touch(path));
         Some(Arc::new(entry))
     }
 
@@ -192,6 +228,7 @@ fn write_loop(
                     Err(e) => log::warn!("[chunk-cache] {}: {e}", path.display()),
                 }
                 pending.lock().unwrap().remove(&path);
+                PENDING.fetch_sub(entry.stripped.len(), Ordering::Relaxed);
                 if written >= PRUNE_EVERY.min(cap / 4).max(1) {
                     written = 0;
                     prune(version, cap);
@@ -209,7 +246,7 @@ fn write_loop(
     }
 }
 
-/// Write an entry whole: a reader never sees half a file.
+/// Write an entry whole: a reader never sees half a file. Gives what it takes on disk.
 fn write(path: &Path, entry: &Entry) -> std::io::Result<u64> {
     let hash = path
         .file_name()
@@ -224,13 +261,18 @@ fn write(path: &Path, entry: &Entry) -> std::io::Result<u64> {
     let partial = path.with_extension(format!("{}-{write}.part", std::process::id()));
     fs::write(&partial, &bytes)?;
     fs::rename(&partial, path)?;
-    Ok(bytes.len() as u64)
+    Ok(on_disk(bytes.len() as u64))
+}
+
+fn on_disk(len: u64) -> u64 {
+    len.div_ceil(BLOCK).max(1) * BLOCK
 }
 
 struct Found {
     path: PathBuf,
     used: SystemTime,
-    len: u64,
+    /// Bytes it takes on disk.
+    size: u64,
 }
 
 fn files(dir: &Path) -> Vec<Found> {
@@ -247,7 +289,7 @@ fn files(dir: &Path) -> Vec<Found> {
                 found.push(Found {
                     path: entry.path(),
                     used: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                    len: meta.len(),
+                    size: on_disk(meta.len()),
                 });
             }
         }
@@ -255,21 +297,29 @@ fn files(dir: &Path) -> Vec<Found> {
     found
 }
 
-/// Delete the least recently used files until the folder is under `cap`.
+/// Delete the least recently used files until the folder is under `cap` and [`MAX_FILES`].
 fn prune(dir: &Path, cap: u64) {
     let mut found = files(dir);
-    let mut total: u64 = found.iter().map(|f| f.len).sum();
-    if total <= cap {
+    let mut total: u64 = found.iter().map(|f| f.size).sum();
+    let mut count = found.len();
+    if total <= cap && count <= MAX_FILES {
         return;
     }
     found.sort_unstable_by_key(|f| f.used);
     for file in found {
         // A little under, so that the next writes do not prune at once.
-        if total <= cap / 10 * 9 {
+        if total <= cap / 10 * 9 && count <= MAX_FILES / 10 * 9 {
             break;
         }
         if fs::remove_file(&file.path).is_ok() {
-            total -= file.len;
+            total -= file.size;
+            count -= 1;
+            // Its dimension's and world's folders go with their last file: this fails on others.
+            for dir in file.path.ancestors().skip(1).take(2) {
+                if fs::remove_dir(dir).is_err() {
+                    break;
+                }
+            }
         }
     }
 }
@@ -290,8 +340,16 @@ fn drop_other_versions(root: &Path, keep: &Path) {
 /// The folder in the game folder.
 pub fn root() -> Option<&'static Path> {
     static ROOT: OnceLock<Option<PathBuf>> = OnceLock::new();
-    ROOT.get_or_init(|| std::env::current_dir().ok().map(|d| d.join("chunk-cache")))
-        .as_deref()
+    ROOT.get_or_init(|| {
+        std::env::current_dir().ok().map(|d| {
+            // Unit tests of several processes may share a folder.
+            #[cfg(test)]
+            return d.join(format!("chunk-cache-{}", std::process::id()));
+            #[cfg(not(test))]
+            d.join("chunk-cache")
+        })
+    })
+    .as_deref()
 }
 
 #[cfg(test)]
@@ -317,6 +375,7 @@ mod tests {
 
     #[test]
     fn entries_outlast_the_store_and_damage_is_a_miss() {
+        let is = |byte| entry(byte).digest().unwrap();
         let root = dir("damage");
         let store = Store::open(&root, "a:25565", 7, CAP);
         store.put("minecraft:overworld", 11, entry(1));
@@ -326,20 +385,28 @@ mod tests {
         let mut held = store.held(10);
         held.sort_unstable();
         assert_eq!(held, [11, 12]);
-        assert_eq!(*store.get("minecraft:overworld", 11).unwrap(), entry(1));
+        assert_eq!(
+            *store.get("minecraft:overworld", 11, is(1)).unwrap(),
+            entry(1)
+        );
         // Another dimension, world or server holds nothing of it.
-        assert!(store.get("minecraft:the_nether", 11).is_none());
+        assert!(store.get("minecraft:the_nether", 11, is(1)).is_none());
         assert!(Store::open(&root, "a:25565", 8, CAP).held(10).is_empty());
         assert!(Store::open(&root, "b:25565", 7, CAP).held(10).is_empty());
         let path = store.path("minecraft:overworld", 12);
         let mut bytes = fs::read(&path).unwrap();
         *bytes.last_mut().unwrap() ^= 1;
         fs::write(&path, bytes).unwrap();
-        assert!(store.get("minecraft:overworld", 12).is_none());
+        assert!(store.get("minecraft:overworld", 12, is(2)).is_none());
         assert!(!path.exists());
+        // Nor is content the server does not mean.
+        store.put("minecraft:overworld", 13, entry(3));
+        assert!(store.get("minecraft:overworld", 13, is(4)).is_none());
+        store.flush();
+        assert!(store.get("minecraft:overworld", 13, is(4)).is_none());
         // One chunk's file under another's name is not that chunk.
         fs::copy(store.path("minecraft:overworld", 11), &path).unwrap();
-        assert!(store.get("minecraft:overworld", 12).is_none());
+        assert!(store.get("minecraft:overworld", 12, is(1)).is_none());
         let _ = fs::remove_dir_all(root);
     }
 
@@ -351,7 +418,6 @@ mod tests {
             store.put("d", hash, entry(hash as u8));
         }
         store.flush();
-        let size = fs::metadata(store.path("d", 0)).unwrap().len();
         for hash in 0..4 {
             let file = fs::File::options()
                 .write(true)
@@ -360,7 +426,8 @@ mod tests {
             let used = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1000 + hash);
             file.set_modified(used).unwrap();
         }
-        prune(&version_dir(&root), size * 3);
+        // Each is far smaller than a block, and counts as one.
+        prune(&version_dir(&root), BLOCK * 3);
         assert_eq!(store.held(10), [3, 2]);
         let _ = fs::remove_dir_all(root);
     }

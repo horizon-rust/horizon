@@ -10,8 +10,8 @@ use horizon_protocol::{
 
 pub struct Cache {
     root: PathBuf,
-    /// The folder of the world the server named.
-    dir: Mutex<PathBuf>,
+    /// The folder of the world the server named, none until it names one in this configuration.
+    dir: Mutex<Option<PathBuf>>,
     tag: Mutex<Option<(chunk_ref::Chunk, Range<usize>)>>,
     /// Chunks kept this run, written at its end so that writing them does not slow its reading
     /// (the client writes on a thread of its own).
@@ -31,7 +31,7 @@ impl Cache {
     pub fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         Ok(Self {
-            dir: Mutex::new(dir.clone()),
+            dir: Mutex::default(),
             root: dir,
             tag: Mutex::default(),
             kept: Mutex::default(),
@@ -41,14 +41,28 @@ impl Cache {
     /// Writes what was kept this run.
     pub fn flush(&self) {
         for (hash, file) in super::lock(&self.kept).drain() {
-            if let Err(e) = fs::write(self.path(hash), file) {
+            let Some(path) = self.path(hash) else {
+                continue;
+            };
+            if let Err(e) = fs::write(path, file) {
                 eprintln!("--chunk-cache: {e}");
             }
         }
     }
 
-    fn path(&self, hash: u64) -> PathBuf {
-        super::lock(&self.dir).join(format!("{hash:016x}"))
+    fn path(&self, hash: u64) -> Option<PathBuf> {
+        Some(
+            super::lock(&self.dir)
+                .as_ref()?
+                .join(format!("{hash:016x}")),
+        )
+    }
+
+    /// A configuration starts: the server it is of may be another, which has to ask first.
+    pub fn close(&self) {
+        self.reset();
+        self.flush();
+        *super::lock(&self.dir) = None;
     }
 
     /// Forgets the tag of a `Store` whose chunk never came on the connection that sent it.
@@ -61,11 +75,9 @@ impl Cache {
         let Some(world) = chunk_ref::read_query(data).map_err(|e| e.to_string())? else {
             return Ok(None);
         };
-        // `--reconnect` asks again in the run that kept them.
-        self.flush();
         let dir = self.root.join(format!("{world:016x}"));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        *super::lock(&self.dir) = dir.clone();
+        *super::lock(&self.dir) = Some(dir.clone());
         let held: Vec<u64> = fs::read_dir(dir)
             .map_err(|e| e.to_string())?
             .flatten()
@@ -84,10 +96,10 @@ impl Cache {
                 *super::lock(&self.tag) = Some((chunk, tags));
                 Play::Nothing
             }
-            Ok(Message::Reference(chunk, tags)) => super::lock(&self.kept)
+            Ok(Message::Reference(chunk, _, tags)) => super::lock(&self.kept)
                 .get(&chunk.hash)
                 .cloned()
-                .or_else(|| fs::read(self.path(chunk.hash)).ok())
+                .or_else(|| fs::read(self.path(chunk.hash)?).ok())
                 .and_then(|file| {
                     let (at, stripped) = file.split_first_chunk::<4>()?;
                     chunk_ref::splice(stripped, u32::from_le_bytes(*at) as usize, &tags)
@@ -112,6 +124,9 @@ impl Cache {
         let Some((chunk, tags)) = super::lock(&self.tag).take() else {
             return;
         };
+        if super::lock(&self.dir).is_none() {
+            return;
+        }
         if tags.start > tags.end || tags.end > payload.len() || !is_at(payload, chunk) {
             return;
         }

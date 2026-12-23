@@ -1199,6 +1199,9 @@ fn configure(
     phase: &mut impl Phase,
 ) -> Result<(), String> {
     use ids::configuration::clientbound as cb;
+    if let Some(cache) = cache {
+        cache.close();
+    }
     loop {
         let (id, body) = phase.recv()?;
         let reply = match id {

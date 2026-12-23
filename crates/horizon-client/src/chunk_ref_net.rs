@@ -43,6 +43,15 @@ pub fn connect(address: &str) {
     });
 }
 
+/// A configuration starts: the server it is of may be another behind the same proxy, which must
+/// not write to the last one's store. Nothing is kept or held until it asks.
+pub fn close() {
+    STATE.with_borrow_mut(|s| {
+        s.store = None;
+        s.tag = None;
+    });
+}
+
 /// Whether `payload` is the server's query.
 pub fn asked(payload: &cfg::CustomPayload) -> bool {
     payload.channel == chunk_ref::CHANNEL
@@ -103,7 +112,7 @@ impl State {
                 self.tag = Some((chunk, tags));
                 Ingress::Pass
             }
-            Ok(Message::Reference(chunk, tags)) => match self.chunk(chunk, &tags) {
+            Ok(Message::Reference(chunk, digest, tags)) => match self.chunk(chunk, digest, &tags) {
                 Some((payload, packet)) => {
                     REFERENCED.fetch_add(1, Relaxed);
                     Ingress::Chunk(payload, Box::new(packet))
@@ -123,9 +132,15 @@ impl State {
         }
     }
 
-    /// The chunk packet held for `chunk`, with `tags`.
-    fn chunk(&self, chunk: chunk_ref::Chunk, tags: &[u8]) -> Option<(Vec<u8>, play::Clientbound)> {
-        let entry = self.store.as_ref()?.get(&self.dimension, chunk.hash)?;
+    /// The chunk packet held for `chunk`, with `tags`, if what is held has `digest`.
+    fn chunk(
+        &self,
+        chunk: chunk_ref::Chunk,
+        digest: u64,
+        tags: &[u8],
+    ) -> Option<(Vec<u8>, play::Clientbound)> {
+        let store = self.store.as_ref()?;
+        let entry = store.get(&self.dimension, chunk.hash, digest)?;
         let payload = chunk_ref::splice(&entry.stripped, entry.tags_at, tags)?;
         let packet = play::Clientbound::decode(ids::LEVEL_CHUNK_WITH_LIGHT, &payload).ok()?;
         matches!(&packet, play::Clientbound::LevelChunkWithLight(p) if (p.x, p.z) == (chunk.x, chunk.z))

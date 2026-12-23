@@ -3945,6 +3945,42 @@ fn a_passage_makes_the_hub_record_the_chunks_it_sends() {
     assert_eq!(got, expected);
 }
 
+/// #26733: a column whose reference the client missed, and which the player leaves before it is
+/// sent again, does not stay watched.
+#[test]
+fn a_missed_chunk_left_before_its_resend_is_unwatched() {
+    use super::super::chunk_watch::ChunkWatchKind::{Unwatch, Watch};
+    use horizon_protocol::chunk_ref::{self, Chunk, Message};
+    let mut capability = crate::lan::chunk_ref::Capability::default();
+    capability.query(1);
+    capability.receive(&chunk_ref::answer(&[7])).unwrap();
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut world = floor_at(1);
+    hub.guests.update(0, |g| g.view_distance = 2);
+    hub.chunk_watches.record_for_passages();
+    send_chunks(&mut hub, &mut world);
+    assert_eq!(hub.guests[0].watched.len(), 4);
+    hub.guests
+        .update(0, |g| g.sender.chunk_holds = capability.holds());
+    let miss = Message::Miss(Chunk {
+        x: 0,
+        z: 0,
+        hash: 7,
+    });
+    hub.chunk_miss(0, &chunk_ref::encode(&miss));
+    hub.guests.update(0, |g| g.position = [400.5, 64.0, 0.5]);
+    send_chunks(&mut hub, &mut world);
+    assert!(hub.guests[0].watched.is_empty());
+    let of = |events: &[(_, String, [i32; 2])], kind| {
+        let mut chunks: Vec<_> = events.iter().filter(|e| e.0 == kind).map(|e| e.2).collect();
+        chunks.sort_unstable();
+        chunks
+    };
+    let events = watches(&mut hub);
+    assert_eq!(of(&events, Watch).len(), 4);
+    assert_eq!(of(&events, Unwatch), of(&events, Watch));
+}
+
 /// `ChunkWatchEvent`: each near chunk sent is watched then sent, once;
 /// leaving the view, changing level and disconnecting unwatch it, in the
 /// level it was watched in. Nothing is recorded while no mod listens.

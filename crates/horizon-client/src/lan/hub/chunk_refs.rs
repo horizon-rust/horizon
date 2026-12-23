@@ -105,6 +105,9 @@ impl Hub {
         self.guests.update(i, |g| {
             // Only what was sent, so that a client cannot queue a column twice.
             if g.sent_chunks.remove(&key) {
+                g.far_sent_chunks.remove(&key);
+                // A move before it is sent again forgets only sent columns: end the watch here.
+                crate::lan::chunk_watch::unwatch(&mut self.chunk_watches, g, key);
                 g.chunk_queue.insert(0, key);
             }
         });

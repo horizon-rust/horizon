@@ -30,6 +30,7 @@ use xxhash_rust::xxh3::Xxh3;
 use super::{chunk_cache::stats, chunks::ChunkEncoder};
 use crate::{
     chunk::{Chunk, Section},
+    chunk_store,
     fast_hash::{FxHashMap, FxHashSet},
     section_mask::SectionMask,
     world::World,
@@ -103,6 +104,8 @@ struct Entry {
     content: u64,
     around: SectionMask,
     hash: u64,
+    /// What a reference lets the client check its entry by.
+    digest: u64,
     /// Where the block entity list starts in the body, and the bytes after it (the light).
     tags_at: usize,
     after_tags: usize,
@@ -123,6 +126,7 @@ impl Entry {
     fn known(&self) -> Known {
         Known {
             hash: self.hash,
+            digest: self.digest,
             tags_at: self.tags_at,
             after_tags: self.after_tags,
             candidates: self.candidates.clone(),
@@ -133,6 +137,7 @@ impl Entry {
 /// What an [`Entry`] says about the column's packet, taken out of the lock.
 struct Known {
     hash: u64,
+    digest: u64,
     tags_at: usize,
     after_tags: usize,
     candidates: Arc<[(u16, u16, u32)]>,
@@ -262,6 +267,7 @@ impl Server {
             content: fingerprint(chunk, key),
             around,
             hash,
+            digest: chunk_store::digest(&body[..tags.start], &body[tags.end..]),
             tags_at: tags.start,
             after_tags: body.len() - tags.end,
             candidates: encoder.entity_candidates(chunk).into(),
@@ -302,7 +308,10 @@ impl Server {
     ) -> Option<Vec<u8>> {
         let key = self.world.get()?.1;
         let Known {
-            hash, candidates, ..
+            hash,
+            digest,
+            candidates,
+            ..
         } = self.known(level, chunk, around, key, |hash| holds.has(hash))?;
         let mut entities: Vec<BlockEntityInfo> = candidates
             .iter()
@@ -327,6 +336,7 @@ impl Server {
                     z: chunk.z,
                     hash,
                 },
+                digest,
                 tags.data,
             ))
         })

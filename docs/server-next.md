@@ -407,9 +407,11 @@ packet without its block entity list, which each reference carries again. The se
 while the column's sections and neighbour mask are the same, or, after the column was unloaded and read
 back, while a fingerprint of its blocks, biomes and light is, so it is computed once per version and
 shared. It is not saved with the chunk: after a restart the server encodes a chunk once to learn its hash, and
-still neither compresses nor sends it. A client that lost an entry asks for the chunk again. The cache is
-`chunk-cache/<version>/<server>/<world>/<dimension>/` in the game folder, at most 256 MiB, least recently
-used first out. No references for a player under terrain (anti-xray) rules, with a mod that rewrites or
+still neither compresses nor sends it. A client that lost an entry asks for the chunk again,
+as does one whose entry does not have the digest the reference gives. Each configuration closes the client's
+store until the server asks again, so that the next server behind a proxy cannot write to it. The cache is
+`chunk-cache/<version>/<server>/<world>/<dimension>/` in the game folder, at most 256 MiB and 32 768 files, least recently
+used first out; chunks that come faster than the disk takes them are not kept. No references for a player under terrain (anti-xray) rules, with a mod that rewrites or
 rules on chunk packets, on an older release, or for the integrated host; nor for the far ring.
 
 Each capability has its own harness. A Horizon client with the capability, and one without, must end up with
