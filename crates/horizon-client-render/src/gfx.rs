@@ -16625,16 +16625,6 @@ impl Renderer {
             if !self.config.usage.contains(wgpu::TextureUsages::COPY_SRC) {
                 continue;
             }
-            let format = self.output.frame.overlay_format;
-            let device = &self.device;
-            let half = blur_at_half_size(&self.info);
-            let blur = self
-                .region_blur
-                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
-            // No room for the targets (#13624): the panel draws over a sharp frame.
-            if !blur.ready(device, size) {
-                continue;
-            }
             let (vertices, zoom) = self.hud.prepared_vertices();
             let pixels_per_gui = hud.scale * zoom;
             let bounds = hud.vertices[run.start as usize..run.end as usize]
@@ -16646,6 +16636,24 @@ impl Renderer {
                         [x0.min(x), y0.min(y), x1.max(x), y1.max(y)]
                     },
                 );
+            // An offscreen region cannot affect a pixel, so do not composite or allocate.
+            if bounds[2] <= 0.0
+                || bounds[3] <= 0.0
+                || bounds[0] >= size[0] as f32
+                || bounds[1] >= size[1] as f32
+            {
+                continue;
+            }
+            let format = self.output.frame.overlay_format;
+            let device = &self.device;
+            let half = blur_at_half_size(&self.info);
+            let blur = self
+                .region_blur
+                .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
+            // No room for the targets (#13624): the panel draws over a sharp frame.
+            if !blur.ready(device, size) {
+                continue;
+            }
             let region = crate::menu_blur::Region {
                 target: surfaces.view_target,
                 size,
