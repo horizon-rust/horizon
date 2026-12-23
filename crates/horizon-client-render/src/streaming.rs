@@ -1706,7 +1706,7 @@ impl GenerationScan {
                     {
                         continue;
                     }
-                    wanted.push((input.ranges.priority(x, z), x, z));
+                    wanted.push((input.ranges.job_priority(x, z), x, z));
                 }
             }
             // Forced chunks and their generation neighbourhood: the ring that
@@ -1735,7 +1735,7 @@ impl GenerationScan {
                         {
                             continue;
                         }
-                        wanted.push((input.ranges.priority(x, z), x, z));
+                        wanted.push((input.ranges.job_priority(x, z), x, z));
                     }
                 }
             }
@@ -2138,6 +2138,7 @@ mod forced_cover;
 mod forced_ring;
 pub mod immediate_mesh;
 pub use deferred::NEAR_CHUNKS;
+mod job_order;
 mod light_backlog;
 mod mesh_job;
 mod regenerate;
@@ -2148,6 +2149,7 @@ use distant_detail::DistantDetail;
 use dynamic_emission::light_region_ready;
 use forced_cover::ForcedCover;
 pub use immediate_mesh::IMMEDIATE_MESH_LIMIT;
+use job_order::{AFTER_PLAYERS, queued_priority};
 use mesh_job::{Faces, mesh_section};
 pub use viewed_meshing::{
     MAX_VIEWED_SECTIONS, MeshSource, VIEWED_LINGER, VIEWED_MESH_WORKERS, VIEWED_UPLOADS_PER_FRAME,
@@ -2650,12 +2652,14 @@ impl Streaming {
             world.entities_pending.remove(&(x, z));
         }
     }
-    /// Queue a job for the column `at`, nearest first: its distance (`distance`)
-    /// times four plus `bias`, which orders a column's jobs. A job without a
-    /// column (a save, meshes to free) goes ahead of every other.
+    /// Queue a job for the column `at`, nearest first (`queued_priority`); `bias`
+    /// orders a column's jobs. A job without a column (a save, meshes to free)
+    /// goes ahead of every other.
     fn submit(&mut self, at: Option<(i32, i32)>, bias: i64, job: Job) {
         self.order += 1;
-        let priority = at.map_or(i64::MIN, |(x, z)| self.distance(x, z) * 4 + bias);
+        let priority = at.map_or(i64::MIN, |(x, z)| {
+            queued_priority(self.distance(x, z), bias, &job)
+        });
         self.shared.queue.lock().unwrap().push(Queued {
             priority,
             at,
@@ -2913,7 +2917,7 @@ impl Streaming {
     }
     /// The order jobs around the player run in, lowest first.
     fn distance(&self, x: i32, z: i32) -> i64 {
-        self.ranges().priority(x, z)
+        self.ranges().job_priority(x, z)
     }
     /// The 3x3 a light job reads: the finished columns, and for a neighbour
     /// that will not finish (past the area), its decorated proto chunk, as
@@ -3783,7 +3787,7 @@ impl Streaming {
                     if !world.chunks.contains_key(&(x, z)) {
                         gone.push((x, z));
                     } else if room > 0 && self.light_region_ready(world, x, z) {
-                        light.push((ranges.priority(x, z), x, z));
+                        light.push((ranges.job_priority(x, z), x, z));
                     }
                 }
             }
@@ -5184,7 +5188,6 @@ impl Band {
     /// The band's chunks go after the players' (lower runs first), row by
     /// row, as the task wants them lit.
     fn priority(&self, x: i32, z: i32) -> i64 {
-        const AFTER_PLAYERS: i64 = 1 << 40;
         AFTER_PLAYERS
             + (i64::from(z - self.z0 + 8).max(0) << 20)
             + i64::from(x - self.x0 + 8).max(0)
@@ -5598,7 +5601,7 @@ fn rank_again(queue: &mut BinaryHeap<Queued>, distance: impl Fn(i32, i32) -> i64
     let mut jobs = std::mem::take(queue).into_vec();
     for job in &mut jobs {
         if let Some((x, z)) = job.at {
-            job.priority = distance(x, z) * 4 + job.bias;
+            job.priority = queued_priority(distance(x, z), job.bias, &job.job);
         }
     }
     *queue = BinaryHeap::from(jobs);
