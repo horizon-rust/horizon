@@ -118,9 +118,7 @@ impl Game<'_> {
         // tick's, so the tag built below and any synchronous write cannot be overtaken.
         // An earlier failure is logged rather than blocking this newer save from replacing it.
         if let Err(error) = self.world_writes.flush() {
-            log::warn!(
-                "Horizon: an earlier autosave's level.dat did not reach the disk: {error}"
-            );
+            log::warn!("Horizon: an earlier autosave's level.dat did not reach the disk: {error}");
         }
         self.save_maps();
         self.save_random_sequences();
@@ -238,8 +236,10 @@ impl Game<'_> {
                         guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
                     })
                     .collect();
-                self.player_autosaves
-                    .save_disk_sealed(players, &self.world_root, |player, held| {
+                self.player_autosaves.save_disk_sealed(
+                    players,
+                    &self.world_root,
+                    |player, held| {
                         provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
                     },
                 );
@@ -293,8 +293,7 @@ impl Game<'_> {
         // until save_game_metadata has durably written the matching player files, so a crash in
         // between cannot make an older player file look authoritative without an alert.
         let mut limbo_error = None;
-        if let Err(error) =
-            self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
+        if let Err(error) = self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
         {
             if super::persist::is_partial_save(error.as_ref()) {
                 limbo_error = Some(error);
@@ -302,9 +301,7 @@ impl Game<'_> {
                 return Err(error);
             }
         }
-        if let Err(error) =
-            self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
-        {
+        if let Err(error) = self.save_parked_levels_inner(wait, false, false, terminal_shutdown) {
             if super::persist::is_partial_save(error.as_ref()) {
                 if limbo_error.is_none() {
                     limbo_error = Some(error);
@@ -345,10 +342,7 @@ impl Game<'_> {
             }
             if players_finished {
                 let pending = std::mem::take(&mut self.pending_provenance_saves);
-                self.publish_provenance_census(
-                    horizon_core::provenance::Pass::Save,
-                    &pending,
-                );
+                self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
             }
             self.save.check_storage()?;
             self.check_player_saves()?;
@@ -371,10 +365,7 @@ impl Game<'_> {
             // Publish the held census and flush its seals, then announce:
             // after `check_storage` and the limbo check above, never before.
             let pending = std::mem::take(&mut self.pending_provenance_saves);
-            self.publish_provenance_census(
-                horizon_core::provenance::Pass::Save,
-                &pending,
-            );
+            self.publish_provenance_census(horizon_core::provenance::Pass::Save, &pending);
             self.save.check_storage()?;
             if let Some(error) = limbo_error {
                 return Err(error);

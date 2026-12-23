@@ -36,8 +36,8 @@ use super::region_map::{Area, Claim, Kind, RegionId, Section, SectionMap};
 use super::region_profile::{SplitLaps, Step};
 use super::{Dim, Game, Mob, Resources};
 use horizon_client::Result;
-use horizon_client::streaming::{Own, Tenure};
 use horizon_client::join_seq::{JoinList, Joined, ResidentList};
+use horizon_client::streaming::{Own, Tenure};
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::position::ChunkPos;
 use std::collections::HashMap;
@@ -1497,10 +1497,7 @@ impl Game<'_> {
         let (shared, id) = (Arc::clone(&link.shared), link.id);
         let leaving = Arc::clone(&self.regions.leaving);
         self.streaming.set_own(Some(Arc::new(move |x, z| {
-            let owner = shared
-                .map
-                .owner_of_chunk((x, z))
-                .filter(|o| o.id == id)?;
+            let owner = shared.map.owner_of_chunk((x, z)).filter(|o| o.id == id)?;
             Some(Tenure {
                 since: owner.since,
                 open: !shared.server_holds((x, z))
@@ -3850,7 +3847,9 @@ impl Game<'_> {
             *have = (*have).max(kind);
         }
         self.streaming.forced.extend(b.streaming.forced.drain());
-        self.streaming.compact_forced.extend(b.streaming.compact_forced.drain());
+        self.streaming
+            .compact_forced
+            .extend(b.streaming.compact_forced.drain());
         // Its sections on their way out are this game's now (the map reassigns them), and leave from here.
         let left: Vec<_> = b
             .regions
@@ -9179,9 +9178,14 @@ pub(super) mod tests {
                 born.game
                     .block_ticks
                     .blocks
-                    .tick(103, 100, |_| true, |_, t| {
-                        ran_rescheduled.push((t.pos, t.trigger_tick));
-                    })
+                    .tick(
+                        103,
+                        100,
+                        |_| true,
+                        |_, t| {
+                            ran_rescheduled.push((t.pos, t.trigger_tick));
+                        },
+                    )
                     .unwrap();
                 assert_eq!(ran_rescheduled, vec![(lend_block, 103)]);
 
@@ -9208,7 +9212,11 @@ pub(super) mod tests {
                     return_key.0,
                     return_key.1
                 ));
-                assert!(a.tickets.levels().loaded_ticking(return_key.0, return_key.1));
+                assert!(
+                    a.tickets
+                        .levels()
+                        .loaded_ticking(return_key.0, return_key.1)
+                );
                 a.sync_tick_chunks();
                 a.start_ticking_chunks();
                 assert!(
@@ -9219,9 +9227,14 @@ pub(super) mod tests {
                 let mut ran_back = Vec::new();
                 a.block_ticks
                     .blocks
-                    .tick(200, 100, |_| true, |_, t| {
-                        ran_back.push((t.pos, t.trigger_tick));
-                    })
+                    .tick(
+                        200,
+                        100,
+                        |_| true,
+                        |_, t| {
+                            ran_back.push((t.pos, t.trigger_tick));
+                        },
+                    )
                     .unwrap();
                 assert_eq!(ran_back, vec![(return_block, 200)]);
                 assert_eq!(

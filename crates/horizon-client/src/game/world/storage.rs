@@ -845,7 +845,8 @@ mod tests {
         assert_eq!(game.craft_size, 3);
         assert_eq!(game.craft_table, Some([1, 64, 1]));
         assert_eq!(
-            game.stats.get("custom", "minecraft:interact_with_crafting_table"),
+            game.stats
+                .get("custom", "minecraft:interact_with_crafting_table"),
             0
         );
         game.craft_size = 2;
@@ -890,9 +891,7 @@ mod tests {
             .default_state("minecraft:lectern")
             .unwrap();
         let mut lectern = game.pack.assets.registry.state(state).unwrap().clone();
-        lectern
-            .properties
-            .insert("has_book".into(), "true".into());
+        lectern.properties.insert("has_book".into(), "true".into());
         let state = game.pack.assets.registry.resolve(&lectern).unwrap();
         game.world
             .set(lectern_pos.0, lectern_pos.1, lectern_pos.2, state)

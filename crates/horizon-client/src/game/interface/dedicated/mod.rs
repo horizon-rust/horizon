@@ -2146,7 +2146,10 @@ mod new_world_preset_tests {
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
             std::fs::write(path, text).unwrap();
         };
-        write("pack.mcmeta", r#"{"pack":{"description":"fixture","min_format":107,"max_format":107}}"#);
+        write(
+            "pack.mcmeta",
+            r#"{"pack":{"description":"fixture","min_format":107,"max_format":107}}"#,
+        );
         write(
             "data/fixture/worldgen/world_preset/islands.json",
             r#"{"dimensions":{"minecraft:overworld":{"type":"minecraft:overworld","generator":{"type":"minecraft:noise","settings":"minecraft:overworld","biome_source":{"type":"minecraft:fixed","biome":"minecraft:plains"}}}}}"#,
@@ -2155,8 +2158,8 @@ mod new_world_preset_tests {
         let game = server_game(&mut resources);
         let file = root.join("server.properties");
         std::fs::write(&file, format!("level-type={level_type}\n")).unwrap();
-        let props =
-            super::ServerProperties::from_file(&file, &mut super::SystemEntropy::default()).unwrap();
+        let props = super::ServerProperties::from_file(&file, &mut super::SystemEntropy::default())
+            .unwrap();
         game.write_world_gen(&root, &props, false, false).unwrap();
         let (preset, _) = horizon_client::save::read_saved_preset(&root).unwrap();
         let _ = std::fs::remove_dir_all(&root);
@@ -3068,7 +3071,8 @@ impl Game<'_> {
             || self
                 .lan
                 .as_ref()
-                .is_some_and(|h| h.hub.anticheat_command_level().is_some()) {
+                .is_some_and(|h| h.hub.anticheat_command_level().is_some())
+        {
             self.refresh_provenance_commands();
         }
         log(
@@ -4684,8 +4688,14 @@ mod tests {
                 "{owner}"
             );
         }
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"), None);
-        assert_eq!(super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"), None);
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "ExpiredOwner"),
+            None
+        );
+        assert_eq!(
+            super::user_cache_legacy_owner_uuid_in(&cache, "NobodyHere"),
+            None
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
