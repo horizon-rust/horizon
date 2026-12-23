@@ -42,7 +42,7 @@ use super::{
     ServerVersion,
     ids::{self, Ids, Way, down_or_substitute},
     layout_26_2,
-    pinned_ids::entity_type::EXPERIENCE_ORB,
+    pinned_ids::{entity_type::EXPERIENCE_ORB, item::BARRIER},
     translate::{packet_ids_entity::FALLING_BLOCK, swing_id},
 };
 use crate::{
@@ -1374,13 +1374,20 @@ fn layout_then_ids(
             ids, absent, payload,
         )?));
     }
-    // update_recipes carries 26.3 item ids in its property sets and stonecutter recipes (1.21.2 and later).
+    // update_recipes carries item ids in its property sets and stonecutter recipes (1.21.2 and later).
     if state == State::Play
         && id == packet_ids::play::clientbound::UPDATE_RECIPES
-        && version.at_most(ServerVersion::V26_2)
+        && version.at_most(ServerVersion::V26_3)
         && !version.at_most(ServerVersion::V1_21_1)
     {
         return Ok(Sent::Rewritten(update_recipes(ids, payload)?));
+    }
+    // Statistics name blocks, items and entity types by id; clients through 26.2 get theirs below.
+    if state == State::Play
+        && id == packet_ids::play::clientbound::AWARD_STATS
+        && version == ServerVersion::V26_3
+    {
+        return Ok(Sent::Rewritten(layout_26_2::award_stats(ids, payload)?));
     }
     // An advancement's icon is an item id in the client's numbering, whatever `enabled` says.
     if state == State::Play
@@ -1668,7 +1675,7 @@ fn encode_down(ids: &'static Ids, p: &play::Clientbound) -> Vec<u8> {
     strip_id(p.encode())
 }
 
-/// 26.3's update_recipes in the item ids of an older client (1.21.2 to 26.2 lay it out as 26.3 does): the items
+/// The pinned update_recipes in the item ids of an older client (1.21.2 to 26.3 lay it out alike): the items
 /// of each recipe property set (an item the client lacks is left out, a stand-in would be a wrong answer to
 /// "may this go in the slot"), and each stonecutter recipe's input and result display. A recipe whose input
 /// has no item left is not sent; one whose result the client has nothing to show for stays, in place, with an
@@ -1786,8 +1793,7 @@ fn down(
         return Ok(sent);
     }
     match id {
-        // 26.3 reads 26.4's advancement layout, but the icon still carries 26.4's item and data
-        // component ids (26.4 inserted a component at 45: banner_patterns is 75, not 26.3's 74).
+        // Only 26.3's get here (its layout is 26.4's): the icon carries item and data component ids.
         cb::UPDATE_ADVANCEMENTS
         | cb::UPDATE_TAGS
         | cb::ADD_ENTITY
@@ -1850,6 +1856,16 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         }
         play::Clientbound::BlockUpdate(b) => {
             b.state = state_down(ids, b.state);
+            Some(())
+        }
+        // A template has no empty form: an icon the client has no item for is a barrier, as in
+        // `layout_26_2::advancements`.
+        play::Clientbound::UpdateAdvancements(a) => {
+            for display in a.added.iter_mut().filter_map(|a| a.display.as_mut()) {
+                if down_or_substitute(ids.item, ids.substitutes.item, display.icon.item).is_none() {
+                    display.icon = crate::item::Stack::new(BARRIER, 1);
+                }
+            }
             Some(())
         }
         // A menu the client lacks (26.4's jukebox) has nothing to open: the screen is not sent.
@@ -3027,65 +3043,130 @@ mod tests {
         assert_eq!(icon, [1, 443]);
     }
 
-    /// A 26.3 client reads 26.4's advancement layout, but the icon's item and data component
-    /// ids are 26.4's: 26.4 inserted a component before rarity (banner_patterns is 75, not 74).
+    /// The pinned packet a 26.3 client is sent, read back in 26.3's own numbering.
+    fn read_as_26_3(packet: &play::Clientbound) -> Vec<u8> {
+        let s = ClientSession::in_play(ServerVersion::V26_3);
+        let sent = s.clientbound(&packet.encode()).unwrap().unwrap();
+        strip_id(sent)
+    }
+
+    /// White banner is item 1442 and `banner_patterns` component 75 in 26.4, 1417 and 74 in 26.3 (both
+    /// releases' registries reports). An icon 26.3 has no item for is a barrier (577 there).
     #[test]
-    fn a_26_3_advancements_icon_takes_its_item_and_component_ids() {
-        use crate::item::Component;
-        let s = ClientSession::new(ServerVersion::V26_3);
-        s.writing.store(to_u8(State::Play), Ordering::Release);
-        let client_ids = ServerVersion::V26_3.ids().unwrap();
-        let pinned_item = 1442; // minecraft:white_banner in 26.4
-        let pinned_component = crate::item::component::BANNER_PATTERNS;
-        let pinned_icon = crate::item::Stack {
-            item: pinned_item,
-            count: 1,
-            added: vec![(pinned_component, Component::BannerPatterns(Vec::new()))],
-            removed: Vec::new(),
-            wire: Default::default(),
-        };
-        let client_item = client_ids.item.down(pinned_item).unwrap();
-        let client_component = client_ids
-            .data_component_type
-            .down(pinned_component)
+    fn a_26_3_advancement_icon_takes_its_item_and_component_ids() {
+        use crate::item::{Component, Stack, component::BANNER_PATTERNS};
+        let lacking = (0..1686)
+            .find(|&id| ServerVersion::V26_3.ids().unwrap().item.down(id).is_none())
             .unwrap();
-        assert_ne!(client_item, pinned_item);
-        assert_ne!(client_component, pinned_component);
+        let mut banner = Stack::new(1442, 1);
+        banner
+            .added
+            .push((BANNER_PATTERNS, Component::BannerPatterns(Vec::new())));
+        let icon = |icon: Stack| {
+            let mut w = Writer::new();
+            w.bool(true);
+            w.varint(1);
+            w.string("minecraft:a");
+            w.bool(false);
+            w.bool(true);
+            w.nbt(&horizon_core::nbt::Tag::String("T".into()));
+            w.nbt(&horizon_core::nbt::Tag::String("D".into()));
+            crate::item::Template::write(&icon, &mut w);
+            w.varint(0);
+            w.i32(0);
+            w.varint(0);
+            w.bool(false);
+            w.f32(1.0);
+            w.f32(2.0);
+            w.varint(0);
+            w.varint(0);
+            w.bool(true);
+            let p = play::UpdateAdvancements::read(&mut Reader::new(&w.data)).unwrap();
+            let sent = read_as_26_3(&play::Clientbound::UpdateAdvancements(p));
+            let mut r = Reader::new(&sent);
+            assert!(r.bool().unwrap());
+            assert_eq!(r.varint().unwrap(), 1);
+            assert_eq!(r.string(32767).unwrap(), "minecraft:a");
+            assert!(!r.bool().unwrap() && r.bool().unwrap());
+            (r.nbt().unwrap(), r.nbt().unwrap());
+            // The item, its count, then how many components are added and removed.
+            let head = [(); 4].map(|_| r.varint().unwrap());
+            (head, r.rest().to_vec())
+        };
+        let (head, rest) = icon(banner);
+        assert_eq!(head, [1417, 1, 1, 0]);
+        assert_eq!(rest[0], 74);
+        let (head, _) = icon(Stack::new(lacking, 1));
+        assert_eq!(head, [577, 1, 0, 0]);
+    }
+
+    /// Every other packet that numbers items, blocks, entity types, particles or sounds for a 26.3 client.
+    #[test]
+    fn a_26_3_client_gets_recipes_stats_and_explosions_in_its_ids() {
+        use crate::adapter::ids::{STAT_KILLED, STAT_MINED};
+        use crate::adapter::pinned_ids::{entity_type, particle_type};
+        let ids = ServerVersion::V26_3.ids().unwrap();
+
+        // Items used (stat type 2) counts white banners; 26.3 has no frostbite to have killed.
+        let sent = read_as_26_3(&play::Clientbound::AwardStats(play::AwardStats {
+            stats: vec![
+                (2, 1442, 3),
+                (STAT_KILLED, entity_type::FROSTBITE, 1),
+                (STAT_MINED, 332, 4),
+            ],
+        }));
+        let stats = play::AwardStats::read(&mut Reader::new(&sent))
+            .unwrap()
+            .stats;
+        assert_eq!(stats, [(2, 1417, 3), (STAT_MINED, 328, 4)]);
 
         let mut w = Writer::new();
-        w.bool(true);
         w.varint(1);
-        w.string("minecraft:a");
-        w.bool(false);
-        w.bool(true);
-        w.nbt(&horizon_core::nbt::Tag::String("T".into()));
-        w.nbt(&horizon_core::nbt::Tag::String("D".into()));
-        crate::item::Template::write(&pinned_icon, &mut w);
+        w.string("minecraft:furnace_input");
+        w.varint(1);
+        w.varint(1442);
         w.varint(0);
-        w.i32(0);
-        w.varint(0);
-        w.bool(false);
-        w.f32(1.0);
-        w.f32(2.0);
-        w.varint(0);
-        w.varint(0);
-        w.bool(true);
+        let recipes =
+            play::Clientbound::decode(packet_ids::play::clientbound::UPDATE_RECIPES, &w.data)
+                .unwrap();
+        let sent = read_as_26_3(&recipes);
+        assert_eq!(sent[sent.len() - 4..], [1, 0x89, 0x0b, 0]);
 
-        let out = s
-            .clientbound(&body(
-                packet_ids::play::clientbound::UPDATE_ADVANCEMENTS,
-                &w.data,
-            ))
-            .unwrap()
+        // The blast's own sound and the scattered particles.
+        let sound = (400..2049)
+            .find(|&id| ids.sound_event.down(id).is_some_and(|own| own != id))
             .unwrap();
-        let mut r = Reader::new(&out);
-        r.varint().unwrap();
-        // The output is in 26.3's numbering: read it back as 26.4 to compare with the input.
-        let _up = ids::renumbering(client_ids, Way::Up);
-        let packet = play::UpdateAdvancements::read(&mut r).unwrap();
-        let icon = &packet.added[0].display.as_ref().unwrap().icon;
-        assert_eq!(icon.item, pinned_item);
-        assert!(icon.component(pinned_component).is_some());
+        let scattered = |id| play::ExplosionParticle {
+            particle: crate::entity_data::Particle { id, data: None },
+            scaling: 1.0,
+            speed: 0.5,
+            weight: 1,
+        };
+        let sent = read_as_26_3(&play::Clientbound::Explode(play::Explode {
+            center: [0.0; 3],
+            radius: 4.0,
+            block_count: 1,
+            particle: Some(crate::entity_data::Particle {
+                id: particle_type::EXPLOSION,
+                data: None,
+            }),
+            sound: Some((sound, None)),
+            // 26.3's 33 is 26.4's 34; it lacks 26.4's 31.
+            block_particles: vec![scattered(34), scattered(31)],
+        }));
+        let mut r = Reader::new(&sent);
+        for _ in 0..3 {
+            r.f64().unwrap();
+        }
+        (r.f32().unwrap(), r.i32().unwrap());
+        assert!(!r.bool().unwrap(), "no knockback");
+        assert_eq!(r.varint().unwrap(), particle_type::EXPLOSION);
+        assert_eq!(
+            r.varint().unwrap() - 1,
+            ids.sound_event.down(sound).unwrap()
+        );
+        assert_eq!(r.varint().unwrap(), 1, "one scattered particle is left");
+        assert_eq!(r.varint().unwrap(), 33);
     }
 
     #[test]
