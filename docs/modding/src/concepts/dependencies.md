@@ -51,9 +51,11 @@ addon on a wasm library. Native and wasm code live in different address spaces, 
 is never linked: the addon can't call the library's functions or read its statics. It reaches the
 library only through the game, and the dependency still means what it means within one target:
 
-- the library must be installed in a matching version, or the addon is refused, naming it;
+- the library must be installed in a matching version and turned on, or the addon is refused, naming it;
 - the library's listeners, registrations and content come before the addon's (`order` applies);
-- if the library doesn't load, the addon is refused with it ("its dependency ... didn't load").
+- if the library doesn't load, the addon is refused with it ("its dependency ... didn't load"). A
+  native addon that patches the game (mixins, bridges, state, loops) can't be left out once the game
+  is built with it, so its refusal stops the start, naming it.
 
 Through the game the addon can use the library's blocks, items, fluids, tags, recipes and other
 content by id, and its capabilities whose handler is a `mod_api` trait (items, fluids, energy).
