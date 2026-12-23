@@ -2,21 +2,20 @@
 
 ## Settings
 
-Horizon's graphics settings are one screen, and **Options → Video Settings...** opens it, as Sodium's video screen replaces vanilla's: it holds every row of vanilla's Video Settings (with vanilla's names and values, kept in `options.txt` under vanilla's keys), Horizon's own graphics settings, the extras that change the picture (fullbright, dynamic lights, hiding block-break particles) and the shader packs. Each setting is in one place: FOV stays on the Options screen and View Bobbing in Accessibility, where vanilla has them; vanilla's Graphics API button is Advanced's Graphics API. `horizon-ctl options video-vanilla` still shows vanilla's own Video Settings layout, which no menu opens.
+Horizon's graphics settings are one screen, and **Options → Video Settings...** opens it, as Sodium's video screen replaces vanilla's: it holds every row of vanilla's Video Settings (with vanilla's names and values, kept in `options.txt` under vanilla's keys), Horizon's own graphics settings, the extras that change the picture (fullbright, dynamic lights, hiding block-break particles) and the shader packs. Each setting is in one place: FOV stays on the Options screen and View Bobbing and FOV Effects in Accessibility, where vanilla has them; vanilla's Graphics API button is Advanced's Graphics API. `horizon-ctl options video-vanilla` still shows vanilla's own Video Settings layout, which no menu opens.
 
 The screen holds vanilla's video options and Horizon's own together, built from Minecraft's own screen patterns in the design system's Blocks palette (`docs/design-system.md`), on see-through panels so the world stays in view:
 
-- Down the left, under the Horizon mark: the search field, the pages (General, Quality, Performance, Shaders, Advanced and HDR) as a column of names, and **Undo** and **Done** at the foot.
-- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Display, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a value whose slider (a thin track under the value) shows while the row is pointed at or focused. A setting that can't be used now is greyed.
+- Down the left, under the Horizon mark: the search field, the pages (General, Display, Quality, Performance, Shaders, Advanced and HDR) as a column of names, and **Done** at the foot.
+- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Interface, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a slider's thin track with the value beside it, or every choice side by side (the presets, the GUI scales, the window). The strip says a setting's default. A setting that can't be used now is greyed.
 - The search field shows the settings of every page whose name or description has the words typed, under their page's name; picking a page then scrolls to its matches.
 - A strip under the plate holds the hovered or focused setting's name, its cost in frame time (no cost, low, medium, high, or saves time for culling that makes frames faster) and what it does; with none, what the open page holds.
-- Undo shows once something changed; it puts back every setting as it was when the screen opened.
 
 Tab, the arrows, Enter and Space work it from the keyboard (Left and Right step a focused slider, Space lets go of it), a controller moves between its rows and its bumpers between the pages, and the narrator reads each row as a tick box, a slider or a button.
 
-Every setting applies at once, except worker threads, the graphics API, translucent batching, ray tracing turned on in a game started without it, and the sizes battery mode halves the client's pools to (chunk building, the tick's helpers, chunk decoding, saves, network and chunk encoding), which apply at the next start (battery mode's frame cap applies at once). Ray tracing turned on (On, or Auto with a pack that traces) applies at once only in a game that started with it: ray queries are part of the device the game opens, so after a start without them (Off, or Auto with no such pack) it waits for the next start, as the shader pack screen says of a pack that traces. A preset sets the quality settings together; changing one of them turns it into Custom. Display preferences (FOV, framerate, VSync, GUI scale, fullscreen, present mode, pacing) leave the preset as it is.
+Every setting applies at once, except worker threads, the graphics API, translucent batching, ray tracing turned on in a game started without it, and the sizes battery mode halves the client's pools to (chunk building, the tick's helpers, chunk decoding, saves, network and chunk encoding), which apply at the next start (battery mode's frame cap applies at once). Ray tracing turned on (On, or Auto with a pack that traces) applies at once only in a game that started with it: ray queries are part of the device the game opens, so after a start without them (Off, or Auto with no such pack) it waits for the next start, as the shader pack screen says of a pack that traces. A preset sets the quality settings together; changing one of them turns it into Custom. Display preferences (FOV, framerate, anti-aliasing, resolution, VSync, GUI scale, fullscreen, present mode, pacing) leave the preset as it is.
 
-**Video Settings → Quality → Textures → Better Grass** controls how grass-like blocks use their top
+**Video Settings → Quality → Plants and water → Better Grass** controls how grass-like blocks use their top
 texture on their sides. **Pack default** uses Fancy only if an enabled resource pack supplies
 `optifine/bettergrass.properties`; otherwise it leaves vanilla block sides unchanged. **Off** disables
 the effect even with a pack. **Fast** uses the top texture without checking neighboring blocks;
@@ -32,7 +31,7 @@ The F3 display shows the mode that the surface actually uses. On Wayland, with M
 
 Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the same settings whatever was set before:
 
-| | Full Performance | Performance | Balanced | Quality | Ultra |
+| | Fastest | Fast | Balanced | Quality | Ultra |
 | --- | --- | --- | --- | --- | --- |
 | Render distance | 6 | 8 | 12 | 16 | 24 |
 | Simulation distance | 5 | 6 | 8 | 12 | 12 |
@@ -46,25 +45,25 @@ Each preset is a fixed table (`graphics_preset.rs`), so picking one gives the sa
 | Weather radius | 3 | 3 | 5 | 10 | 10 |
 | LOD distance | off | off | off | 64 | 128 |
 | Opaque ice | on | off | off | off | off |
-| Resolution scale | 75% | 100% | 100% | 100% | 100% |
-| Anti-aliasing | off | off | off | FXAA | FXAA |
 | Distant plant dither | off | off | off | off | on |
 
-Every preset also turns on the optimizations that leave the picture as it is: asynchronous entity and particle culling, the block-entity caches and GPU Culling's Auto, which tries it only where it makes frames faster. Full Performance adds the ones that change the picture (opaque ice, the lower resolution). Every preset keeps cave culling, the sky, the fog, the weather and the animated textures on, uploads meshes unthrottled, and turns dynamic resolution, TAA and upscaling off. Far detail, translucent batching (on unless the player turned it off), leaf culling (it changes how canopies look, and has nothing to cull where a preset turns cutout leaves off) and the entity culling precheck keep the player's choice.
+Every preset also turns on the optimizations that leave the picture as it is: asynchronous entity and particle culling, the block-entity caches and GPU Culling's Auto, which tries it only where it makes frames faster. Fastest adds the ones that change the picture (opaque ice). Every preset keeps cave culling, the sky, the fog, the weather and the animated textures on, and uploads meshes unthrottled. The anti-aliasing and the resolution (its scale, dynamic resolution and upscaling), far detail, translucent batching (on unless the player turned it off), leaf culling (it changes how canopies look, and has nothing to cull where a preset turns cutout leaves off) and the entity culling precheck keep the player's choice.
 
 ![The graphics settings screen](media/settings-graphics.png)
 
 | Page | Setting | Stored in |
 | --- | --- | --- |
-| General | vanilla's graphics preset, render distance, simulation distance, brightness, GUI scale, fullscreen, exclusive fullscreen and its mode, VSync, max framerate, inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` (vanilla keys) |
-| | preset, LOD distance, far detail, simple distant chunks ([below](#simple-distant-chunks)) | `horizon-graphics.txt` |
-| Quality | clouds, cloud distance, weather radius, particles, smooth lighting, biome blend, entity distance, entity shadows, vignette, chunk fade, mipmap levels, texture filtering, max anisotropy, cutout leaves, improved transparency | `options.txt` |
+| General | render distance, simulation distance, entity distance, GUI scale, menu background blur, attack indicator, autosave indicator | `options.txt` (vanilla keys) |
+| | preset, LOD distance, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
+| Display | window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, brightness, max framerate, VSync, inactivity framerate | `options.txt` |
+| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality | `horizon-graphics.txt` |
+| Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
-| | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up), resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, frame generation | `horizon-graphics.txt` |
+| | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
 | Performance | chunk builder | `options.txt` |
-| | chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, battery mode, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
+| | battery mode, far detail, simple distant chunks ([below](#simple-distant-chunks)), chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
-| Advanced | present mode, frame pacing, graphics API, translucent batching, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
+| Advanced | graphics API, terrain pipeline, translucent batching, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |
 
 Classic `shaders/` packs use GLSL. The translator allows up to 64 active nesting steps while parsing
@@ -132,7 +131,7 @@ A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and
 
 ## Simple distant chunks
 
-**Simple Distant Chunks** (General, under Far Detail; Off, 16, 24, 32 or 48 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
+**Simple Distant Chunks** (Performance, under Far Detail; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.
 
 - Small plants are left out: short and tall grass, ferns, flowers, bushes, saplings, mushrooms, and nether roots, sprouts and fungi. Crops, stems, sugar cane, bamboo, vines, kelp, tall flowers, petals, leaf litter and anything with light, fluid or a block entity stay.
 - Leaves draw solid, as with Cutout Leaves off.
