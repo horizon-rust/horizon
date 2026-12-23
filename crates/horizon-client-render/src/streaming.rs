@@ -1452,11 +1452,13 @@ pub struct Streaming {
     pub distant_detail: DistantDetail,
     /// Incremental relighting of block edits on lit chunks (see `light::relight`).
     light_tables: Arc<LightTables>,
-    /// Applied edits by sequence, replayed onto light jobs snapshotted before them.
+    /// Applied edits by sequence: a light job snapshotted before one near it is out of date.
     light_log: Vec<(u64, (i32, i32, i32))>,
     light_edit_sequence: u64,
     /// Edit sequence at each in-flight light job's snapshot.
     light_snapshots: FxHashMap<(i32, i32), u64>,
+    /// Columns whose last light job came back out of date (`apply_lit`).
+    light_raced: FxHashSet<(i32, i32)>,
     pub generated_total: u64,
     pub meshed_total: u64,
     /// Chunks come from a server (`insert_remote`/`forget`): nothing is
@@ -2289,6 +2291,7 @@ impl Streaming {
             light_log: Vec::new(),
             light_edit_sequence: 0,
             light_snapshots: Default::default(),
+            light_raced: Default::default(),
             generated_total: 0,
             meshed_total: 0,
             remote: false,
@@ -2434,6 +2437,7 @@ impl Streaming {
                 unfinished.push(key);
             }
             self.light_snapshots.remove(&key);
+            self.light_raced.remove(&key);
             self.decorated.remove(&key);
         }
         unfinished
@@ -3365,6 +3369,7 @@ impl Streaming {
                     self.deferral.built.remove(key);
                     self.lighting.remove(key);
                     self.light_snapshots.remove(key);
+                    self.light_raced.remove(key);
                     world.dirty_sections.take_column(key.0, key.1);
                 }
                 let far_set: FxHashSet<(i32, i32)> = far.iter().copied().collect();
@@ -4050,36 +4055,6 @@ impl Streaming {
         world.dirty_light.extend(columns);
         inline
     }
-    /// A light job computed from blocks older than some edits: redo those
-    /// edits on top of its result.
-    fn replay_light_edits(&mut self, world: &mut World, x: i32, z: i32, snapshot: u64) {
-        let positions: Vec<(i32, i32, i32)> = self
-            .light_log
-            .iter()
-            .filter(|(seq, p)| {
-                *seq > snapshot && ((p.0 >> 4) - x).abs() <= 1 && ((p.2 >> 4) - z).abs() <= 1
-            })
-            .map(|(_, p)| *p)
-            .collect();
-        if !positions.is_empty() {
-            let mut changed = LightChanges::default();
-            crate::light::relight(
-                &mut world.chunks,
-                &self.light_tables,
-                self.sky_light,
-                &positions,
-                true,
-                &mut changed,
-            );
-            Self::mark_light_changes(world, &changed);
-            Self::relight_beside_unlit(world, &changed);
-        }
-        let oldest = self.light_snapshots.values().copied().min();
-        match oldest {
-            Some(oldest) => self.light_log.retain(|(seq, _)| *seq > oldest),
-            None => self.light_log.clear(),
-        }
-    }
     /// A column whose light an edit changed beside a column not lit yet gets
     /// a full light job ([`crate::light::beside_unlit`]).
     fn relight_beside_unlit(world: &mut World, changed: &LightChanges) {
@@ -4186,6 +4161,7 @@ impl Streaming {
         self.waiting.shrink_to_fit();
         self.written.shrink_to_fit();
         self.light_snapshots.shrink_to_fit();
+        self.light_raced.shrink_to_fit();
         self.deferred.shrink_to_fit();
         self.received_scratch.shrink_to_fit();
         self.finalize_scratch.shrink_to_fit();

@@ -2,22 +2,60 @@
 use super::Streaming;
 use crate::{
     chunk::Light,
-    light::{LightChanges, apply_lighting, apply_relighting},
+    light::{LightChanges, apply_lighting, apply_relighting, light_chunk},
+    mesher::borrow,
     world::World,
 };
 use std::sync::Arc;
 
+/// The furthest light of level 15 goes sideways, in blocks (it loses at least one a step).
+const LIGHT_REACH: i32 = 14;
+
+/// Whether light through block column (`x`, `z`) can reach column `key`.
+fn light_reaches((x, z): (i32, i32), key: (i32, i32)) -> bool {
+    let gap = |at: i32, column: i32| (column * 16 - at).max(at - column * 16 - 15).max(0);
+    gap(x, key.0) + gap(z, key.1) <= LIGHT_REACH
+}
+
 impl Streaming {
     /// Takes a lit column's light into its chunk (`Done::Lit`), `snapshot` being
     /// the edit sequence the blocks it was lit from had reached.
+    ///
+    /// Light from before an edit near the column is not taken: the edit is already lit in the
+    /// columns around it, and what it took away from this one can't be found from there again
+    /// (a relight follows the light it clears, which is gone). The column is lit again from its
+    /// blocks, on a worker the first time and here if edits race that job too, so a clock
+    /// beside it can't keep it unlit.
     pub(super) fn apply_lit(
         &mut self,
         world: &mut World,
         x: i32,
         z: i32,
-        sections: Vec<Light>,
+        mut sections: Vec<Light>,
         snapshot: u64,
     ) {
+        let raced = self
+            .light_log
+            .iter()
+            .any(|&(sequence, (bx, _, bz))| sequence > snapshot && light_reaches((bx, bz), (x, z)));
+        self.prune_light_log();
+        if !raced {
+            self.light_raced.remove(&(x, z));
+        } else if !world.chunks.contains_key(&(x, z)) {
+            return;
+        } else if self.light_raced.insert((x, z)) {
+            world.dirty_light.insert((x, z));
+            return;
+        } else {
+            // Edits not lit yet go first: they are lit from what the columns held before them.
+            self.relight_edits(world);
+            let Some(region) = self.light_region(world, x, z) else {
+                world.dirty_light.insert((x, z));
+                return;
+            };
+            sections = light_chunk(&borrow(&region), &self.light_tables, self.sky_light);
+            self.light_raced.remove(&(x, z));
+        }
         let Some((first, mark_modified, changed)) = world.chunks.mutate_chunk((x, z), |chunk| {
             let chunk = Arc::make_mut(chunk);
             // Keep blocks edited since the snapshot; take only light.
@@ -53,7 +91,14 @@ impl Streaming {
         } else {
             Self::mark_light_changes(world, &changed);
         }
-        self.replay_light_edits(world, x, z, snapshot);
+    }
+
+    /// Forgets the edits every light job in flight has seen.
+    fn prune_light_log(&mut self) {
+        match self.light_snapshots.values().copied().min() {
+            Some(oldest) => self.light_log.retain(|(sequence, _)| *sequence > oldest),
+            None => self.light_log.clear(),
+        }
     }
 }
 
