@@ -4443,8 +4443,9 @@ mod tests {
         game.enter_level(Dim::Overworld).unwrap();
         // `close_idle_levels` closes a level left alone for 300 ticks
         // (`IDLE_TICKS`): the count is written out here, as the expectation it
-        // is for the test.
-        const LEFT_ALONE: i64 = 300;
+        // is for the test. The chunk's ticket from the last `setblock` holds the
+        // level for one tick before the count starts.
+        const LEFT_ALONE: i64 = 1 + 300;
         for tick in 0..LEFT_ALONE {
             game.tick_server(false).unwrap();
             if tick == LEFT_ALONE / 2 {
@@ -4460,7 +4461,7 @@ mod tests {
             }
         }
         let closed_at = game.world.game_time;
-        assert_eq!(closed_at, left + LEFT_ALONE, "a tick per idle tick");
+        assert_eq!(closed_at, left + LEFT_ALONE, "one pass per tick");
         let closing = &game.levels.parked[&extra];
         assert!(closing.closing, "the 300th idle pass queues the save");
         closing.save.flush().unwrap();
