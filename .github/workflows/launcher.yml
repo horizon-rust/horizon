@@ -674,14 +674,22 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Delete ${{ needs.decide.outputs.tag }}, unless a release has it
+      - name: Delete ${{ needs.decide.outputs.tag }}, unless it was published or moved
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.decide.outputs.tag }}
+          HEAD: ${{ needs.decide.outputs.head }}
         run: |
-          releases=$(gh release list --limit 100 --json tagName --jq '.[].tagName')
-          grep -qxF "$TAG" <<<"$releases" && exit 0
+          at=$(gh api "repos/$GH_REPO/git/ref/tags/$TAG" --jq .object.sha)
+          [[ "$at" == "$HEAD" ]] || exit 0
+          # Only a published release answers by its tag (a draft is a 404). Any other error keeps the tag.
+          if answer=$(gh api "repos/$GH_REPO/releases/tags/$TAG" 2>&1); then exit 0; fi
+          [[ "$answer" == *"(HTTP 404)"* ]] || { echo "$answer"; exit 1; }
+          # The draft a cancelled upload leaves behind.
+          drafts=$(gh api --paginate "repos/$GH_REPO/releases" \
+            --jq ".[] | select(.draft and .tag_name == \"$TAG\" and .author.login == \"github-actions[bot]\") | .id")
+          for id in $drafts; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
           gh api -X DELETE "repos/$GH_REPO/git/refs/tags/$TAG"
 
   homebrew:

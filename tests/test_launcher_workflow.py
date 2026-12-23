@@ -402,10 +402,14 @@ class BranchBuilds(unittest.TestCase):
             gh() {
               echo "$*" >> calls
               case "$*" in
-                *"-X DELETE"*) rm tag ;;
+                *"-X DELETE"*"/git/refs/tags/"*) rm tag ;;
+                *"-X DELETE"*"/releases/7") rm draft ;;
                 *"/git/refs -f"*) [[ ! -f tag && ! -f main-moved ]] && echo "${!#}" | cut -d= -f2 > tag ;;
                 *"/git/ref/tags/"*) cat tag ;;
-                "release list"*) cat releases ;;
+                *"/releases/tags/"*)
+                  [[ -f api-down ]] && { echo "gh: Server Error (HTTP 502)" >&2; return 1; }
+                  grep -qx "$TAG" releases || { echo "gh: Not Found (HTTP 404)" >&2; return 1; } ;;
+                *"--paginate"*) if [[ -f draft ]]; then echo 7; fi ;;
                 "release create"*) [[ -f tag && " $* " == *" --verify-tag "* && " $* " != *" --target "* ]] &&
                   echo "$3" >> releases ;;
               esac
@@ -426,17 +430,31 @@ class BranchBuilds(unittest.TestCase):
             self.assertEqual(script("tag", folder), 0)
             self.assertEqual(script("untag", folder), 0)
             self.assertFalse((folder / "tag").exists())
-            # main's workflows change while the build runs: the release goes out on the tag already there.
+            # A draft is not a release: the cancelled upload's goes, and the tag with it.
             self.assertEqual(script("tag", folder), 0)
+            (folder / "draft").touch()
+            self.assertEqual(script("untag", folder), 0)
+            self.assertFalse((folder / "draft").exists())
+            self.assertFalse((folder / "tag").exists())
+            # No answer about the release: the job fails and the tag stays.
+            self.assertEqual(script("tag", folder), 0)
+            (folder / "api-down").touch()
+            self.assertNotEqual(script("untag", folder), 0)
+            self.assertTrue((folder / "tag").exists())
+            (folder / "api-down").unlink()
+            # main's workflows change while the build runs: the release goes out on the tag already there.
             (folder / "main-moved").touch()
             self.assertEqual(script("publish", folder), 0)
             self.assertIn("launcher@0.2.99", (folder / "releases").read_text().split())
             # A published release keeps its tag.
             self.assertEqual(script("untag", folder), 0)
             self.assertTrue((folder / "tag").exists())
-            # A tag on another commit is never released.
+            # A tag on another commit is never released, nor deleted.
             (folder / "tag").write_text("facade\n")
+            (folder / "releases").write_text("launcher@0.2.98\n")
             self.assertNotEqual(script("publish", folder), 0)
+            self.assertEqual(script("untag", folder), 0)
+            self.assertEqual((folder / "tag").read_text(), "facade\n")
 
     def test_main_skips_signpath_when_organization_id_is_unset(self):
         variables = {**VARS, "SIGNPATH_ORGANIZATION_ID": ""}
