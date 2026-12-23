@@ -43,8 +43,9 @@ change note then says what breaks and how a mod moves.
 
 ## What new API looks like
 
-These keep the next published mistakes away. The surface gate (`tools/ci/surface_report.py`) checks them for what a pull
-request adds; an exception needs a reason under `[allowed_new]` in `tools/ci/surface.toml`.
+These keep the next published mistakes away. The surface gate (`tools/ci/surface_report.py`) reminds you of them for what
+a pull request adds. It goes by names, so it can miss one; an exception needs a reason under `[allowed_new]` in
+`tools/ci/surface.toml`.
 
 - **A new struct** is `#[non_exhaustive]` with a constructor ([struct kinds](struct-kinds.md)).
 - **A new hook** carries `EntityRef`, `LivingRef` or `PlayerRef`, never a raw entity id or UUID.

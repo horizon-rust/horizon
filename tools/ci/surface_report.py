@@ -318,19 +318,42 @@ def surface_items(surface) -> dict:
     return items
 
 
+# The hook arguments that name a player or an entity, by the last word: `hit_entity`, `player_uuid`, not `player_count`.
+RAW_ID = re.compile(r"(?:^|_)(?:entity|player|attacker|victim|owner|projectile|uuid)(?:_id|_uuid)?$")
+
+
+def unbuildable(items: dict) -> set[str]:
+    """The structs a call takes that a mod cannot make: no literal, constructor or `Default`, no call that returns one
+    and no hook that carries one."""
+    calls = {name: item["signature"] for name, item in items.items() if isinstance(item.get("signature"), str)}
+    made, taken = set(), set()
+    for name, signature in calls.items():
+        takes, _, gives = signature.partition(") -> ")
+        made |= {*re.findall(r"\w+", gives), *([name.split(":", 1)[1].split("::")[-2]] if "Self" in gives else [])}
+        if name.startswith("handle:") or items.get(f"trait:{name.split(':', 1)[1].rpartition('::')[0]}", {}).get("role") == "call":
+            taken |= set(re.findall(r"\w+", takes))
+    carried = {ref for name, item in items.items() if name.startswith("hook:") for ref in item.get("refs", [])}
+    return {name for name, item in items.items() if item.get("kind") == "struct" and item.get("non_exhaustive")
+            and (short := name.split(":", 1)[1].split("::")[-1]) in taken - made
+            and "Default" not in item.get("impls", []) and name not in carried}
+
+
 def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
     """What the head adds against the rules for new API (docs/design/mod-api/direction.md, "What new API looks like").
-    An event's struct is left out, as the generator writes it, and so are the wire's own forms."""
-    published, problems = surface_items(base), []
-    for name, item in sorted(surface_items(head).items()):
+    A reminder for authors and reviewers, not a guard: it goes by names and types as written, so a type alias or an
+    unusual argument name passes. An event's struct is left out, as the generator writes it, and so are the wire's own
+    forms."""
+    published, items, problems = surface_items(base), surface_items(head), []
+    closed = unbuildable(items)
+    for name, item in sorted(items.items()):
         if name in published or name in allowed:
             continue
         if item.get("kind") == "struct" and item.get("constructible") \
-                and not name.endswith("Event") and not name.startswith("type:wire::"):
+                and not name.endswith("Event") and not name.startswith("type:wire::") or name in closed:
             problems.append(f"{name}: a new struct is #[non_exhaustive] with a constructor")
         for argument in item.get("arguments", []) if name.startswith("hook:") else []:
             kind = argument["type"].removeprefix("Option<").removesuffix(">")
-            if kind == "u128" or kind in ("i32", "u32") and re.search("entity|player", argument["name"]):
+            if kind in ("u128", "i32", "u32") and RAW_ID.search(argument["name"]):
                 problems.append(f"{name}: `{argument['name']}` is a raw id; carry EntityRef, LivingRef or PlayerRef")
         if re.search(r"-> Result<.*, String>$", str(item.get("signature", ""))):
             problems.append(f"{name}: a new call refuses with an error type of its own, not a String")
