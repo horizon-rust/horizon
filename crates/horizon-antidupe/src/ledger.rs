@@ -842,8 +842,14 @@ impl Ledger {
                 (doubt, continued)
             })
         });
+        // Taken only when it decoded the very bytes `found` names.
+        let ahead = wal::take_ahead(&dir).filter(|ahead| {
+            found
+                .as_ref()
+                .is_ok_and(|found| ahead.matches(found, config.instance))
+        });
         let (mut state, allocator, writer, post_crash) =
-            wal::open_with_config(&dir, config.instance, &config)?;
+            wal::open_with_config(&dir, config.instance, &config, ahead)?;
         let carried = carried_doubt(post_crash, found, sidecar);
         // A clean start that carries an earlier crash's doubt keeps it to the places it names.
         let carried_only = carried.is_some() && !post_crash;
@@ -980,6 +986,11 @@ impl Ledger {
         }
         Ok(ledger)
     }
+}
+
+/// [`wal::read_ahead`] for the ledger [`Ledger::open`] will open in `world`.
+pub(crate) fn preload(config: &Config, world: &Path) {
+    wal::start_ahead(world.join("horizon-antidupe"), config.instance);
 }
 
 /// The doubt an earlier process kept at its clean shutdown, when it is still this store's
