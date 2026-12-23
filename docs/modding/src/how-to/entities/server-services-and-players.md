@@ -37,6 +37,17 @@ server change lose their command, dialog and custom clicks; links, copying and
 hover text stay. The hook is not asked about a
 mod's own `clear_chat`.
 
+### Fabric's chat events
+
+A chat mod ported from Fabric uses two hooks. Each both changes `message` and, with `Flow::Cancel`, keeps the line
+from being sent or shown, so an `ALLOW` and a `MODIFY` listener become one:
+
+| Fabric | Horizon |
+|---|---|
+| `ClientSendMessageEvents.ALLOW_CHAT`, `MODIFY_CHAT` | `client_chat`; `original_message` is the text as typed. Only chat typed on the chat screen, not commands. |
+| `ClientReceiveMessageEvents.ALLOW_CHAT` | `client_chat_received` with `system` false; `sender`, `chat_type` and `player_message` say who sent what |
+| `ClientReceiveMessageEvents.ALLOW_GAME`, `MODIFY_GAME` | `client_chat_received` with `system` true; `overlay` is true for the action bar |
+
 ### Client chat history
 
 Implement `Hooks::chat_history_capacity` to extend the local chat's history. The
