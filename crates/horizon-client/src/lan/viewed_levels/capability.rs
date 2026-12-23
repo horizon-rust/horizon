@@ -242,6 +242,7 @@ mod tests {
     /// A client-side mod is not in the mod list a joining client is compared with, but its
     /// potion still moves the potion ids a stack is sent with.
     #[test]
+    #[ignore = "daily"]
     fn a_vanilla_client_is_refused_once_a_mod_potion_is_registered() {
         // Potions register once per process: keep this one from the other joins.
         const CHILD: &str = "HORIZON_MOD_POTION_JOIN_CHILD";
@@ -250,7 +251,12 @@ mod tests {
                 &a_vanilla_client_is_refused_once_a_mod_potion_is_registered,
             );
             let output = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", name.split_once("::").unwrap().1, "--nocapture"])
+                .args([
+                    "--include-ignored",
+                    "--exact",
+                    name.split_once("::").unwrap().1,
+                    "--nocapture",
+                ])
                 .env(CHILD, "1")
                 .output()
                 .unwrap();
