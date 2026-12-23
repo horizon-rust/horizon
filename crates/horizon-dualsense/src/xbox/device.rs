@@ -586,12 +586,44 @@ impl Link {
         if !crate::output_allowed() {
             return Link::closed();
         }
+        Link::spawn(move |open, rx| Writer::new(open, target).run(rx))
+    }
+
+    /// Write to the pad `target` names from now on, without waiting here for the old thread, which
+    /// may be in the middle of a slow scan or write: the new one does, so the two never hold the
+    /// same pad at once.
+    #[cfg(not(target_os = "ios"))]
+    pub fn retarget(&mut self, target: Target) {
+        if crate::output_allowed() {
+            self.replace(move |open, rx| Writer::new(open, target).run(rx));
+        }
+    }
+
+    /// No output on iOS.
+    #[cfg(target_os = "ios")]
+    pub fn retarget(&mut self, _target: Target) {}
+
+    /// Run `writer` in this Link's place once the old thread has stopped its motors and ended.
+    #[cfg(not(target_os = "ios"))]
+    fn replace(
+        &mut self,
+        writer: impl FnOnce(Arc<AtomicU8>, mpsc::Receiver<Message>) + Send + 'static,
+    ) {
+        let old = std::mem::replace(self, Link::closed());
+        *self = Link::spawn(move |open, rx| {
+            drop(old);
+            writer(open, rx);
+        });
+    }
+
+    #[cfg(not(target_os = "ios"))]
+    fn spawn(writer: impl FnOnce(Arc<AtomicU8>, mpsc::Receiver<Message>) + Send + 'static) -> Link {
         let (tx, rx) = mpsc::channel();
         let open = Arc::new(AtomicU8::new(0));
         let shown = open.clone();
         let thread = std::thread::Builder::new()
             .name("xbox".into())
-            .spawn(move || Writer::new(shown, target).run(rx))
+            .spawn(move || writer(shown, rx))
             .map_err(|e| log::warn!("Horizon: Xbox output: {e}"))
             .ok();
         Link {
@@ -915,6 +947,33 @@ mod tests {
             write_fails,
         }));
         (writer, writes)
+    }
+
+    /// The game's frame doesn't wait for a writer busy with its pad, and the next writer starts only
+    /// once that one is done. What is sent meanwhile waits for it.
+    #[test]
+    fn a_retargeted_link_leaves_the_waiting_to_its_new_thread() {
+        let (finish, busy) = mpsc::channel::<()>();
+        let (said, order) = mpsc::channel();
+        let old = said.clone();
+        let mut link = Link::spawn(move |_, _| {
+            let finished = busy.recv_timeout(Duration::from_secs(10)).is_ok();
+            old.send(if finished { "old ended" } else { "waited for" })
+                .unwrap();
+        });
+        link.replace(move |_, rx| {
+            said.send("new started").unwrap();
+            if let Ok(Message::Scan) = rx.recv() {
+                said.send("new got it").unwrap();
+            }
+        });
+        link.scan();
+        finish.send(()).unwrap();
+        drop(link);
+        assert_eq!(
+            order.iter().collect::<Vec<_>>(),
+            ["old ended", "new started", "new got it"]
+        );
     }
 
     #[test]
