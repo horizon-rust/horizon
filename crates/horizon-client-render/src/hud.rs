@@ -1420,8 +1420,7 @@ impl HudAtlas {
     }
     /// The images that are not repeats of an earlier one, as empty-pixel shells of their
     /// sizes (all a layout reads), and for each image the shell holding its place. Run-time
-    /// slots (no pixels yet) and `pinned` sprites (animated ones and the ones with material
-    /// maps: written or read per name after packing) are never shared.
+    /// slots (no pixels yet) and `pinned` sprites are never shared.
     fn deduplicated(
         images: &[PackedImage],
         pinned: &HashSet<String>,
@@ -1985,11 +1984,12 @@ impl HudAtlas {
             crate::gfx::await_adapter();
             atlas_limit()
         });
-        // Sprites written or read per name after packing never share a place.
-        let pinned: HashSet<String> = animated
-            .iter()
+        // Sprites written after packing (animations) or read by place with something of their
+        // own (material maps, a sampler from `blur` or `clamp`) never share one.
+        let sampled = flags.iter().filter(|(_, f)| **f != TextureFlags::default());
+        let pinned: HashSet<String> = (animated.iter().chain(maps.keys()))
+            .chain(sampled.map(|(name, _)| name))
             .cloned()
-            .chain(maps.keys().cloned())
             .collect();
         let (width, placements, glyph_region) = Self::layout_leaving_out(
             &mut images,
