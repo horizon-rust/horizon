@@ -11714,7 +11714,8 @@ impl Renderer {
         self.translucency_cursor %= count.max(1);
         for (at, &i) in translucent.iter().enumerate().rev() {
             if let Some(next) = at.checked_sub(resident::PREFETCH_AHEAD) {
-                self.sections.prefetch(visible[translucent[next] as usize].slot);
+                self.sections
+                    .prefetch(visible[translucent[next] as usize].slot);
             }
             let (i, v) = (i as usize, &visible[i as usize]);
             let s = self.sections.get_mut(v.slot);
