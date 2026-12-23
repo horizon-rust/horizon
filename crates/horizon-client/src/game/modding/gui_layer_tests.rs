@@ -301,6 +301,7 @@ fn an_element_shows_exactly_when_its_parent_draws() {
         };
         game.begin_hud_layers(true);
         game.gui_layer("minecraft:hotbar", &mut batch, |g, b| quad(b, g, 100.0));
+        game.draw_mod_gui_layers(Some("minecraft:chat"), &mut batch);
         batch.blur_at = batch.vertices.len() as u32;
         game.gui_layer("minecraft:chat", &mut batch, |g, b| quad(b, g, 101.0));
         game.end_hud_layers(&mut batch);
