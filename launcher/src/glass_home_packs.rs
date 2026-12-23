@@ -275,18 +275,12 @@ impl Launcher {
             .take(shown)
             .map(|s| {
                 t.clean.then(|| {
-                    let name = self.clean_shot_world(s.taken);
                     ui::words(14., ui::BODY)
                         .flex()
                         .justify_between()
                         .gap(px(12.))
                         .pt(px(8.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .child(name.unwrap_or_else(|| s.name.clone())),
-                        )
+                        .child(div().min_w_0().truncate().child(s.name.clone()))
                         .child(
                             div()
                                 .flex_none()

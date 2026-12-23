@@ -635,6 +635,7 @@ impl Launcher {
             more
         };
         let clean = ui::clean();
+        let blocked = self.clean_blocked();
         let quiet = ui::color(ui::LINE);
         let corner = if clean { ui::ROUND } else { radius::LARGE };
         let base = if clean {
@@ -790,9 +791,10 @@ impl Launcher {
                         .child(div().min_w_0().truncate().child(label)),
                 )
             }
-            None if clean && update.is_none() && self.clean_offline() => base
-                .bg(quiet)
-                .child(face(tr("Offline").into(), ui::color(ui::MUTED))),
+            None if update.is_none() && blocked.is_some() => base.bg(quiet).child(face(
+                blocked.unwrap_or_default().into(),
+                ui::color(ui::MUTED),
+            )),
             None => {
                 let owner = if horizon_launcher::developer_offline::selected() {
                     Some(true)
@@ -959,7 +961,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(24.))
                 .children(cancel)
-                .child(group.when(primary && !self.clean_offline(), |d| {
+                .child(group.when(primary && blocked.is_none(), |d| {
                     d.hover(move |s| s.bg(ui::color(over)))
                         .active(move |s| s.bg(ui::color(held)))
                 }));

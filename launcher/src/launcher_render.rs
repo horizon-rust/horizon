@@ -151,7 +151,7 @@ impl Render for Launcher {
             accent,
             painted,
             back: window_root::Back {
-                side: t.side,
+                side: self.theme.side,
                 sunset,
                 flat: clean,
                 snows: self.clean_snows(),

@@ -543,6 +543,9 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        if !self.clean_allows_play() {
+            return;
+        }
         let aimed = self.clean_aim();
         self.play_now();
         if aimed && self.starting_client.is_none() {

@@ -54,11 +54,10 @@ impl Target {
             return None;
         };
         let same = |s: &&Server| s.ip == *ip && s.name == *name;
-        let here = servers.get(*at).filter(|s| s.ip == *ip);
-        if here.is_some_and(same) {
+        if servers.get(*at).is_some_and(same) {
             return Some(*at);
         }
-        servers.iter().position(same).or(here.map(|_| *at))
+        servers.iter().position(same)
     }
 }
 
@@ -100,16 +99,33 @@ pub(super) struct Clean {
     menu: Menu,
     filter: Filter,
     joining: bool,
-    picked: Option<Target>,
+    picked: Option<(PathBuf, Target)>,
     pub(super) title_screen: bool,
     pointer: Option<Point<Pixels>>,
     pub(super) act: Act,
     pub(super) update: bool,
     player: Option<gpui::Entity<Player>>,
     choices: Choices,
-    skin: Option<(Instant, Skin)>,
+    unsaved: bool,
+    skin: Option<(Instant, Option<String>, Skin)>,
     kit: Option<Kit>,
     pub(super) height: f32,
+}
+
+type Which = fn(&mut Choices) -> &mut bool;
+
+const HOLIDAY: &str = "Holiday decorations";
+const STORIES: &str = "Stories";
+const SOUNDS: &str = "Story sounds";
+const EFFECTS: &str = "Story effects";
+
+fn hidden(setting: &str, clean: bool, stories: bool, season: bool) -> bool {
+    match setting {
+        HOLIDAY => !clean || !season,
+        STORIES => !clean,
+        SOUNDS | EFFECTS => !clean || !stories,
+        _ => false,
+    }
 }
 
 struct Kit {
@@ -208,14 +224,6 @@ impl Launcher {
         }
     }
 
-    pub(super) fn clean_shot_world(&self, taken: std::time::SystemTime) -> Option<String> {
-        self.clean_worlds()
-            .iter()
-            .filter(|w| w.last_played >= taken)
-            .min_by_key(|w| w.last_played)
-            .map(|w| w.name.clone())
-    }
-
     fn clean_worlds(&self) -> &[World] {
         let home = self.selected_instance().map(|i| &i.home);
         if self.worlds.home.as_ref() == home {
@@ -298,17 +306,22 @@ impl Launcher {
     }
 
     fn clean_entry(&self) -> Option<Entry> {
-        match &self.clean.picked {
-            Some(Target::World(folder)) => (self.clean_worlds().iter())
-                .find(|w| w.folder == *folder)
-                .map(|w| Entry::World(w.clone())),
-            Some(target) => {
-                let servers: Vec<&Server> = self.clean_servers().iter().map(|(s, _)| s).collect();
-                let at = target.place(&servers)?;
-                Some(Entry::Server(at, servers[at].clone()))
-            }
-            None => None,
+        let (home, target) = self.clean.picked.as_ref()?;
+        if self.selected_instance().is_none_or(|i| i.home != *home) {
+            return None;
         }
+        if let Target::World(folder) = target {
+            let world = self.clean_worlds().iter().find(|w| w.folder == *folder);
+            return world.cloned().map(Entry::World);
+        }
+        let servers: Vec<&Server> = self.clean_servers().iter().map(|(s, _)| s).collect();
+        let at = target.place(&servers)?;
+        Some(Entry::Server(at, servers[at].clone()))
+    }
+
+    fn clean_pick(&mut self, target: Option<Target>) {
+        let home = self.selected_instance().map(|i| i.home.clone());
+        self.clean.picked = home.zip(target);
     }
 
     pub(super) fn clean_acts(&mut self, act: clean_player::Act) {
@@ -319,32 +332,60 @@ impl Launcher {
         self.clean.act = act;
     }
 
-    pub(super) fn clean_aim(&mut self) -> bool {
+    fn clean_aimed(&self) -> Option<Entry> {
         if !self.theme.clean
             || self.clean.title_screen
             || self.quick_play.is_some()
             || self.joining.is_some()
         {
-            return false;
+            return None;
         }
         let java = self.selected_instance().is_some_and(|i| i.java.is_some());
-        self.quick_play = match self.clean_entry() {
-            Some(Entry::World(w)) if !java => Some(("--world", w.folder)),
-            Some(Entry::Server(_, s)) => Some(("--server", s.ip)),
-            _ => None,
+        (self.clean_entry()).filter(|e| !java || matches!(e, Entry::Server(..)))
+    }
+
+    pub(super) fn clean_aim(&mut self) -> bool {
+        let Some(entry) = self.clean_aimed() else {
+            return false;
         };
-        self.quick_play.is_some()
+        self.quick_play = Some(match entry {
+            Entry::World(w) => ("--world", w.folder),
+            Entry::Server(_, s) => ("--server", s.ip),
+        });
+        true
+    }
+
+    pub(super) fn clean_allows_play(&mut self) -> bool {
+        use glass_smp::JoinAction;
+        match self.clean_aimed() {
+            Some(Entry::World(_)) => self.worlds.busy.is_none(),
+            Some(entry) if self.clean_smp(&entry) => match self.official_smp_action() {
+                JoinAction::SignIn => {
+                    self.sign_in_to_play();
+                    false
+                }
+                action => action == JoinAction::Join,
+            },
+            _ => true,
+        }
     }
 
     pub(super) fn clean_joins(&self) -> bool {
         matches!(self.clean_entry(), Some(Entry::Server(..)))
     }
 
-    pub(super) fn clean_offline(&self) -> bool {
-        match self.clean_entry() {
-            Some(Entry::Server(_, s)) => self.multiplayer.reach.get(&s.ip) == Some(&Reach::Offline),
-            _ => false,
-        }
+    pub(super) fn clean_blocked(&self) -> Option<&'static str> {
+        use horizon_launcher::developer_offline;
+        let entry = self.clean_aimed()?;
+        let (stopped, why) = match &entry {
+            Entry::World(_) => (self.worlds.busy.is_some(), "Working…"),
+            Entry::Server(_, s) => {
+                let gone = self.multiplayer.reach.get(&s.ip) == Some(&Reach::Offline);
+                let shut = self.clean_smp(&entry) && developer_offline::selected();
+                (gone || shut, "Offline")
+            }
+        };
+        stopped.then(|| tr(why))
     }
 
     pub(super) fn clean_step(&mut self, down: bool) -> bool {
@@ -370,7 +411,7 @@ impl Launcher {
             (None, _) => 0,
         };
         if let Some(entry) = entries.get(next) {
-            self.clean.picked = Some(entry.target());
+            self.clean_pick(Some(entry.target()));
         }
         !entries.is_empty()
     }
@@ -991,6 +1032,19 @@ impl Launcher {
         });
     }
 
+    pub(super) fn clean_look_again(&mut self) {
+        let whole = |kit: &Kit| kit.font.is_some() && kit.props.is_some();
+        self.clean.kit = self.clean.kit.take().filter(whole);
+    }
+
+    pub(super) fn clean_save(&mut self) -> Result<(), String> {
+        if self.clean.unsaved {
+            self.clean.choices.save()?;
+            self.clean.unsaved = false;
+        }
+        Ok(())
+    }
+
     pub(super) fn clean_festive(&self) -> bool {
         let today = chrono::Local::now().date_naive();
         self.clean.choices.holiday && clean_festive::season(today)
@@ -1004,7 +1058,7 @@ impl Launcher {
         &self,
         id: &'static str,
         [title, about]: [&'static str; 2],
-        of: fn(&mut Choices) -> &mut bool,
+        of: Which,
         cx: &mut Context<Self>,
     ) -> Div {
         let mut choices = self.clean.choices;
@@ -1017,7 +1071,8 @@ impl Launcher {
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         let on = of(&mut this.clean.choices);
                         *on = !*on;
-                        this.settings_save_error = this.clean.choices.save().err();
+                        this.clean.unsaved = true;
+                        this.save_settings();
                         cx.notify();
                     }))
                     .into_any_element(),
@@ -1026,49 +1081,54 @@ impl Launcher {
     }
 
     pub(super) fn clean_rows(&self, cx: &mut Context<Self>) -> Vec<Div> {
-        const HOLIDAY: [&str; 2] = [
-            "Holiday decorations",
-            "Snow and a Santa hat, until 4 January.",
-        ];
-        const STORIES: [&str; 2] = [
-            "Stories",
+        const HOLIDAY_ROW: [&str; 2] = [HOLIDAY, "Snow and a Santa hat, until 4 January."];
+        const STORIES_ROW: [&str; 2] = [
+            STORIES,
             "Now and then your character tames a wolf, fights a zombie or gets into other trouble.",
         ];
-        const SOUNDS: [&str; 2] = [
-            "Story sounds",
+        const SOUNDS_ROW: [&str; 2] = [
+            SOUNDS,
             "Minecraft's own sounds. Silent while another window is in front.",
         ];
-        const EFFECTS: [&str; 2] = ["Story effects", "Smoke, hearts, sparks and explosions."];
-        if !self.theme.clean {
-            return Vec::new();
-        }
-        let mut rows = Vec::new();
-        if clean_festive::season(chrono::Local::now().date_naive()) {
-            rows.push(self.choice_row("holiday", HOLIDAY, |c| &mut c.holiday, cx));
-        }
-        rows.push(self.choice_row("stories", STORIES, |c| &mut c.stories, cx));
-        if self.clean.choices.stories {
-            rows.push(self.choice_row("story-sounds", SOUNDS, |c| &mut c.sounds, cx));
-            rows.push(self.choice_row("story-effects", EFFECTS, |c| &mut c.effects, cx));
-        }
-        rows
+        const EFFECTS_ROW: [&str; 2] = [EFFECTS, "Smoke, hearts, sparks and explosions."];
+        let all: [(&'static str, [&'static str; 2], Which); 4] = [
+            ("holiday", HOLIDAY_ROW, |c| &mut c.holiday),
+            ("stories", STORIES_ROW, |c| &mut c.stories),
+            ("story-sounds", SOUNDS_ROW, |c| &mut c.sounds),
+            ("story-effects", EFFECTS_ROW, |c| &mut c.effects),
+        ];
+        all.into_iter()
+            .filter(|(_, [title, _], _)| !self.clean_hides(title))
+            .map(|(id, words, of)| self.choice_row(id, words, of, cx))
+            .collect()
+    }
+
+    pub(super) fn clean_hides(&self, setting: &str) -> bool {
+        let season = clean_festive::season(chrono::Local::now().date_naive());
+        hidden(
+            setting,
+            self.theme.clean,
+            self.clean.choices.stories,
+            season,
+        )
     }
 
     fn clean_skin(&mut self) -> Skin {
-        if let Some((read, skin)) = &self.clean.skin {
-            if read.elapsed() < SKIN_AGE {
+        let account = self.accounts.selected();
+        let who = account.map(|a| a.uuid.clone());
+        if let Some((read, whose, skin)) = &self.clean.skin {
+            if read.elapsed() < SKIN_AGE && *whose == who {
                 return skin.clone();
             }
         }
-        let account = self.accounts.selected();
         let resources = self.game_resources();
         let own = account.and_then(|a| wardrobe_page::skin(a, &resources));
         let (texture, slim) = own.unwrap_or_else(|| (wardrobe_page::stand_in_skin(), true));
         let skin = match self.clean.skin.take() {
-            Some((_, kept)) if kept.slim == slim && kept.texture.rgba == texture.rgba => kept,
+            Some((.., kept)) if kept.slim == slim && kept.texture.rgba == texture.rgba => kept,
             _ => Skin { texture, slim },
         };
-        self.clean.skin = Some((Instant::now(), skin.clone()));
+        self.clean.skin = Some((Instant::now(), who, skin.clone()));
         skin
     }
 
@@ -1406,7 +1466,7 @@ impl Launcher {
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 let again = this.clean_entry().map(|e| e.target()) == Some(target.clone());
                 let open = event.click_count() == 2 || (event.is_keyboard() && again);
-                this.clean.picked = (open || !again).then(|| target.clone());
+                this.clean_pick((open || !again).then(|| target.clone()));
                 if open {
                     this.clean_open();
                 }
@@ -1449,7 +1509,7 @@ impl Launcher {
             Some(true) => self.can_join_selected(),
             _ => self.can_start_selected(),
         };
-        if ready && !self.clean_offline() {
+        if ready && self.clean_blocked().is_none() {
             self.play();
         }
     }
@@ -1733,10 +1793,25 @@ mod tests {
         assert_eq!(place(creative, &moved), Some(0));
         let mut renamed = list.to_vec();
         renamed[1].name = "Building".into();
-        assert_eq!(place(creative, &renamed), Some(1));
-        let mut removed = list.to_vec();
-        removed.remove(1);
-        assert_eq!(place(creative, &removed), None);
+        assert_eq!(place(creative, &renamed), None);
+        for gone in 0..2 {
+            let mut removed = list.to_vec();
+            removed.remove(gone);
+            assert_eq!(place(&targets[gone], &removed), None);
+            assert_eq!(place(&targets[1 - gone], &removed), Some(0));
+        }
+    }
+
+    #[test]
+    fn a_setting_is_found_only_where_it_is_shown() {
+        let all = [HOLIDAY, STORIES, SOUNDS, EFFECTS];
+        let shown =
+            |clean, stories, season| all.map(|setting| !hidden(setting, clean, stories, season));
+        assert_eq!(shown(false, true, true), [false; 4]);
+        assert_eq!(shown(true, true, true), [true; 4]);
+        assert_eq!(shown(true, false, true), [true, true, false, false]);
+        assert_eq!(shown(true, true, false), [false, true, true, true]);
+        assert!(!hidden("Blur", false, false, false));
     }
 
     #[test]

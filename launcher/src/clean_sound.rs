@@ -247,11 +247,17 @@ impl Speaker {
     }
 }
 
+fn learn(known: &mut Option<Library>, resources: &Path) {
+    if known.is_none() {
+        match library(resources) {
+            Ok(library) => *known = Some(library),
+            Err(e) => eprintln!("No character sounds: {e}"),
+        }
+    }
+}
+
 fn speak(resources: &Path, told: &mpsc::Receiver<Told>) {
-    let library = match library(resources) {
-        Ok(library) => library,
-        Err(e) => return eprintln!("No character sounds: {e}"),
-    };
+    let mut known = None;
     let mixer = Arc::new(Mutex::new(Mixer::default()));
     let broken = Arc::new(AtomicBool::new(false));
     let mut stream = None;
@@ -282,6 +288,12 @@ fn speak(resources: &Path, told: &mpsc::Receiver<Told>) {
             mixing().hush();
             continue;
         }
+        if matches!(next, Told::Ready) {
+            learn(&mut known, resources);
+        }
+        let Some(library) = &known else {
+            continue;
+        };
         if stream.is_none() {
             match open(&mixer, &broken) {
                 Ok(opened) => stream = Some(opened),
@@ -380,6 +392,20 @@ mod tests {
         mixer.fill(&mut out, 1, 100.);
         assert!(out[0] > out[5] && out[5] > out[10] && out[20] == 0.);
         assert!(mixer.voices.is_empty());
+    }
+
+    #[test]
+    fn sounds_that_come_later_are_found() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut known = None;
+        learn(&mut known, dir.path());
+        assert!(known.is_none());
+        let home = dir.path().join("assets/minecraft");
+        std::fs::create_dir_all(&home).unwrap();
+        let list = r#"{"entity.wolf.ambient": {"sounds": ["mob/bark"]}}"#;
+        std::fs::write(home.join("sounds.json"), list).unwrap();
+        learn(&mut known, dir.path());
+        assert_eq!(known.unwrap().len(), 1);
     }
 
     #[test]

@@ -864,17 +864,18 @@ impl Idle {
         (self.armed, self.roomy) = (armed, roomy);
     }
 
+    fn can(&self, action: usize) -> bool {
+        (self.armed || ACTIONS[action].props.is_empty()) && (self.roomy || !TALES.contains(&action))
+    }
+
     fn pick(&mut self) -> usize {
-        let (armed, roomy) = (self.armed, self.roomy);
-        let can =
-            |i: &usize| (armed || ACTIONS[*i].props.is_empty()) && (roomy || !TALES.contains(i));
         let kinds: Vec<usize> = (0..KINDS.len())
-            .filter(|k| *k != self.kind && KINDS[*k].clone().any(|i| can(&i)))
+            .filter(|k| *k != self.kind && KINDS[*k].clone().any(|i| self.can(i)))
             .collect();
         let kind = kinds[(self.random() % kinds.len() as u64) as usize];
         self.kind = kind;
         let (left, last) = (self.left[kind], self.last[kind]);
-        let mut open: Vec<usize> = KINDS[kind].clone().filter(can).collect();
+        let mut open: Vec<usize> = KINDS[kind].clone().filter(|i| self.can(*i)).collect();
         if open.iter().any(|i| left >> i & 1 == 1) {
             open.retain(|i| left >> i & 1 == 1);
         } else {
@@ -888,9 +889,10 @@ impl Idle {
     }
 
     pub(super) fn step(&mut self, free: bool, dt: f32) -> bool {
+        let stays = free && self.now.is_none_or(|(action, _)| self.can(action));
         if let Some((action, time)) = &mut self.now {
             *time += dt;
-            if !free {
+            if !stays {
                 self.share *= (-14. * dt).exp();
             }
             if *time >= lasts(&ACTIONS[*action]) || self.share < 0.02 {
@@ -998,6 +1000,7 @@ impl Idle {
     #[cfg(test)]
     pub(super) fn showing(action: usize, part: f32) -> Self {
         let mut idle = Self::seeded(1);
+        idle.arm(true, true);
         idle.now = Some((action, lasts(&ACTIONS[action]) * part));
         idle.share = 1.;
         idle
@@ -1107,6 +1110,17 @@ mod tests {
             assert_eq!(heard, told.sounds, "action {action}");
             assert_eq!(told.sounds.is_empty(), !TALES.contains(&action));
         }
+    }
+
+    #[test]
+    fn turning_stories_off_ends_the_one_being_told() {
+        let told = |action: usize| {
+            let mut idle = Idle::showing(action, 0.2);
+            idle.arm(true, false);
+            (0..30).all(|_| idle.step(true, 1. / 60.))
+        };
+        assert!(!told(TALES.start));
+        assert!(told(USEFUL.start));
     }
 
     #[test]

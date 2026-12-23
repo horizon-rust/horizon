@@ -472,8 +472,10 @@ impl Launcher {
             self.settings.instance_versions_migrated = true;
             self.reload_instances();
         }
-        self.settings_save_error = self.settings.save().err();
-        self.settings_save_error.is_none()
+        let saved = self.settings.save();
+        let kept = saved.is_ok();
+        self.settings_save_error = saved.and_then(|()| self.clean_save()).err();
+        kept
     }
 
     pub(crate) fn settings_save_notice(&self, cx: &mut Context<Self>) -> Option<Div> {

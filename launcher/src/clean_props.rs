@@ -51,6 +51,14 @@ pub(super) struct Hands {
 }
 
 impl Hands {
+    fn bits(&self, count: u32) -> u32 {
+        if self.effects {
+            count
+        } else {
+            0
+        }
+    }
+
     pub(super) fn place(&self, x: f32, y: f32, z: f32) -> Vec3 {
         Vec3::new(x - self.walked, y, z)
     }
@@ -166,8 +174,14 @@ impl Props {
                     ));
                     for bite in idle.beats().filter(|t| (0. ..FALLS).contains(t)) {
                         let mouth = hands.body.transform_point3(Vec3::new(0., -1.5, -5.5) / 16.);
-                        out.solid
-                            .extend(self.scraps(&food.1, mouth * 16., bite, 3, [9., 8.], 0.7));
+                        out.solid.extend(self.scraps(
+                            &food.1,
+                            mouth * 16.,
+                            bite,
+                            hands.bits(3),
+                            [9., 8.],
+                            0.7,
+                        ));
                     }
                 }
                 Prop::Ore => {
@@ -203,8 +217,14 @@ impl Props {
                         } else {
                             (4, [16., 18.])
                         };
-                        out.solid
-                            .extend(self.scraps(&stages[0], from, hit, count, spread, 1.9));
+                        out.solid.extend(self.scraps(
+                            &stages[0],
+                            from,
+                            hit,
+                            hands.bits(count),
+                            spread,
+                            1.9,
+                        ));
                     }
                 }
                 Prop::Stool => out.solid.push(Shape {
@@ -239,8 +259,14 @@ impl Props {
                     }
                     if (0. ..FALLS).contains(&hit) {
                         let feet = Vec3::Y * (GROUND - 1.);
-                        out.solid
-                            .extend(self.scraps(&self.smoke, feet, hit, 14, [40., 16.], 1.5));
+                        out.solid.extend(self.scraps(
+                            &self.smoke,
+                            feet,
+                            hit,
+                            hands.bits(14),
+                            [40., 16.],
+                            1.5,
+                        ));
                     }
                     if (0. ..FALLS).contains(&gone) {
                         let middle = at - Vec3::Y * 8.;
@@ -248,7 +274,7 @@ impl Props {
                             &self.anvil.1,
                             middle,
                             gone,
-                            20,
+                            hands.bits(20),
                             [34., 44.],
                             1.9,
                         ));
@@ -290,7 +316,7 @@ impl Props {
                             &self.smoke,
                             middle,
                             burst,
-                            34,
+                            hands.bits(34),
                             [36., 62.],
                             3.2,
                         ));
@@ -298,7 +324,7 @@ impl Props {
                             &self.creeper.1[0],
                             middle,
                             burst,
-                            16,
+                            hands.bits(16),
                             [30., 52.],
                             2.,
                         ));
@@ -629,6 +655,42 @@ pub(crate) mod tests {
                 "{gone}"
             );
         }
+    }
+
+    #[test]
+    fn without_effects_nothing_flies_off_and_the_props_stay() {
+        let props = props();
+        let shown = |effects: bool| {
+            let hands = Hands {
+                body: Mat4::IDENTITY,
+                right: Mat4::IDENTITY,
+                festive: false,
+                effects,
+                walked: 0.,
+            };
+            let (mut bits, mut whole) = (0, 0);
+            for action in 0..crate::clean_idle::COUNT {
+                for part in 1..100 {
+                    let idle = Idle::showing(action, part as f32 / 100.);
+                    let mut out = Out {
+                        solid: Vec::new(),
+                        air: Vec::new(),
+                    };
+                    props.shapes(&idle, &hands, &mut out);
+                    for shape in &out.solid {
+                        if std::ptr::eq(shape.root, &props.scrap) {
+                            bits += 1;
+                        } else {
+                            whole += 1;
+                        }
+                    }
+                }
+            }
+            (bits, whole)
+        };
+        let ((some, with), (none, without)) = (shown(true), shown(false));
+        assert!(some > 0 && with > 0);
+        assert_eq!((none, without), (0, with));
     }
 
     #[test]

@@ -48,7 +48,12 @@ impl Choices {
 
     fn write(self, path: &Path) -> Result<(), String> {
         let json = serde_json::to_vec_pretty(&self).map_err(|e| e.to_string())?;
-        fs::write(path, json).map_err(|e| format!("{}: {e}", path.display()))
+        let whole = path.with_extension(format!("{}.tmp", std::process::id()));
+        let written = fs::write(&whole, json).and_then(|()| fs::rename(&whole, path));
+        if written.is_err() {
+            let _ = fs::remove_file(&whole);
+        }
+        written.map_err(|e| format!("{}: {e}", path.display()))
     }
 }
 
@@ -73,5 +78,20 @@ mod tests {
         assert!(!older.holiday && older.stories && older.sounds && older.effects);
         fs::write(&path, "{").unwrap();
         assert!(Choices::read(&path).is_err());
+    }
+
+    #[test]
+    fn a_save_that_fails_leaves_the_old_file_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("clean.json");
+        Choices::default().write(&path).unwrap();
+        let files = || fs::read_dir(dir.path()).unwrap().count();
+        assert_eq!(files(), 1);
+        let taken = dir.path().join("taken.json");
+        fs::create_dir(&taken).unwrap();
+        fs::write(taken.join("inside"), "").unwrap();
+        assert!(Choices::default().write(&taken).is_err());
+        assert_eq!(files(), 2);
+        assert_eq!(Choices::read(&path).unwrap(), Choices::default());
     }
 }

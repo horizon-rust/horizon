@@ -224,7 +224,8 @@ impl Launcher {
         let sections = ui::flat_rows(|| self.glass_settings_sections(b, cx));
         let query = self.settings_query.text().trim().to_string();
         let searching = !query.is_empty();
-        let hits = search(&query);
+        let mut hits = search(&query);
+        hits.retain(|(_, row)| row.is_none_or(|row| !self.clean_hides(row)));
         // While searching, the list shows what was found and the pane only the cards it is in.
         let mut shown: Vec<usize> = hits.iter().map(|h| h.0).collect();
         shown.dedup();

@@ -605,6 +605,7 @@ impl Launcher {
                 Msg::Exit(job, result) => {
                     // A preparation (or a build) ended: the disk may have changed under the pages.
                     backend::forget_prepared();
+                    self.clean_look_again();
                     let error = result.err();
                     match job {
                         Job::Prepare => {
