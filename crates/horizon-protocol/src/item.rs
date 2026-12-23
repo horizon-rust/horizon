@@ -1903,11 +1903,13 @@ fn value_down(kind: i32, quirks: ids::Quirks, pinned: &[u8]) -> Result<Vec<u8>> 
         POT_DECORATIONS => {
             let mut sides = Vec::with_capacity(4);
             for _ in 0..4 {
-                sides.push(if r.bool()? {
+                let side = if r.bool()? {
                     Some(read_pinned(&mut r)?)
                 } else {
                     None
-                });
+                };
+                // A sherd the older side lacks leaves its side bare.
+                sides.push(side.filter(sendable_template));
             }
             if quirks.pot_decorations_are_items {
                 // ByteBufCodecs.registry(ITEM).apply(list(4)): a brick for an undecorated side.
@@ -1952,7 +1954,7 @@ fn value_down(kind: i32, quirks: ids::Quirks, pinned: &[u8]) -> Result<Vec<u8>> 
         _ => {
             let stack = read_pinned(&mut r)?;
             if quirks.stacks_in_components {
-                Slot::write(&Some(stack), &mut w);
+                Slot::write(&Some(never_empty(&stack).into_owned()), &mut w);
             } else {
                 Template::write(&stack, &mut w);
             }
@@ -2234,16 +2236,7 @@ impl Codec<Stack> for Template {
         })
     }
     fn write(s: &Stack, w: &mut Writer) {
-        // A template can't be empty, and the client refuses an item it doesn't know. Every template is
-        // written here, so one the client lacks, which the caller didn't leave out, goes as a barrier.
-        let barrier;
-        let s = match ids::active() {
-            Some((_, ids::Way::Down)) if ids::item(s.item) < 0 => {
-                barrier = Stack::new(BARRIER, s.count);
-                &barrier
-            }
-            _ => s,
-        };
+        let s = &*never_empty(s);
         if matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates) {
             write_slot(Some(s), w);
             return;
@@ -2254,14 +2247,21 @@ impl Codec<Stack> for Template {
     }
 }
 
-/// Whether a template is written for the side it is written for: an item that side lacks has no empty
-/// form (a slot has one), so the list or slot holding it leaves the stack out. Where a count comes first
-/// (`write_slot`) the empty stack is written as before.
-fn sendable_template(s: &Stack) -> bool {
+/// The stack to write where an older client takes no empty one and refuses an unknown item: a barrier of the
+/// same count for an item it lacks.
+pub(crate) fn never_empty(s: &Stack) -> Cow<'_, Stack> {
     match ids::active() {
-        Some((old, ids::Way::Down)) => old.quirks.count_first_templates || ids::item(s.item) >= 0,
-        _ => true,
+        Some((_, ids::Way::Down)) if ids::item(s.item) < 0 => {
+            Cow::Owned(Stack::new(BARRIER, s.count))
+        }
+        _ => Cow::Borrowed(s),
     }
+}
+
+/// Whether the side a template is written for has its item: the list, slot or pot side holding one it lacks
+/// leaves it out.
+fn sendable_template(s: &Stack) -> bool {
+    ids::item(s.item) >= 0 || !matches!(ids::active(), Some((_, ids::Way::Down)))
 }
 
 /// HashedStack: what the client believes a slot holds. Component values are

@@ -3252,6 +3252,70 @@ mod tests {
         assert_eq!(lacking, 28);
     }
 
+    /// A decorated pot's sides: templates for 26.3, bare item ids for 26.2 and older, with a brick for a
+    /// bare side. The remainder of an eaten item is a stack that can't be empty.
+    #[test]
+    fn an_older_client_gets_no_unknown_item_in_a_pot_side_or_remainder() {
+        use crate::adapter::pinned_ids::item::BARRIER;
+        use crate::item::{Component, Stack, Template, component, write_value};
+        const BRICK: i32 = 1166;
+        let down = |version: ServerVersion, kind, pinned: &Writer| {
+            let _down = ids::renumbering(version.ids().unwrap(), ids::Way::Down);
+            let mut w = Writer::new();
+            write_value(kind, &Component::Raw(pinned.data.clone()), &mut w);
+            w.data
+        };
+        let bytes = |ids: &[i32]| {
+            let mut w = Writer::new();
+            ids.iter().for_each(|&id| w.varint(id));
+            w.data
+        };
+        for item in 0..1686 {
+            let mut stack = Writer::new();
+            Template::write(&Stack::new(item, 1), &mut stack);
+            // Back and right are bare.
+            let mut pot = Writer::new();
+            for side in [false, true, false, true] {
+                pot.bool(side);
+                if side {
+                    pot.bytes(&stack.data);
+                }
+            }
+            let sent = down(ServerVersion::V26_3, component::POT_DECORATIONS, &pot);
+            let expected = match ServerVersion::V26_3.ids().unwrap().item.down(item) {
+                Some(own) => bytes(&[0, 1, own, 1, 0, 0, 0, 1, own, 1, 0, 0]),
+                None => vec![0; 4],
+            };
+            assert_eq!(sent, expected, "item {item} for 26.3");
+
+            for version in [
+                ServerVersion::V26_2,
+                ServerVersion::V1_21_11,
+                ServerVersion::V1_21_4,
+            ] {
+                let ids = version.ids().unwrap();
+                let own = down_or_substitute(ids.item, ids.substitutes.item, item);
+                let brick = ids.item.down(BRICK).unwrap();
+                let side = own.unwrap_or(brick);
+                assert_eq!(
+                    down(version, component::POT_DECORATIONS, &pot),
+                    bytes(&[4, brick, side, brick, side]),
+                    "item {item} for {version:?}"
+                );
+            }
+
+            let ids = ServerVersion::V1_21_11.ids().unwrap();
+            let own = down_or_substitute(ids.item, ids.substitutes.item, item)
+                .or(ids.item.down(BARRIER))
+                .unwrap();
+            assert_eq!(
+                down(ServerVersion::V1_21_11, component::USE_REMAINDER, &stack),
+                bytes(&[1, own, 0, 0]),
+                "remainder {item}"
+            );
+        }
+    }
+
     #[test]
     fn a_1_21_4_advancement_title_takes_the_old_spelling_through_the_session() {
         use horizon_core::nbt::Tag;
