@@ -1931,6 +1931,10 @@ impl Game<'_> {
         self.regions.crossing.absorb(&mut w.regions.crossing);
         if !self.regions.worker {
             self.arrivals_region_home(w.regions.saves.saved);
+        } else if self.regions.saves.saved != w.regions.saves.saved {
+            let mine = self.regions.saves.saved > w.regions.saves.saved;
+            let ahead = if mine { self.queue_id() } else { w.queue_id() };
+            self.regions.tasks.arrivals.merges_ahead(ahead);
         }
         self.regions
             .saves

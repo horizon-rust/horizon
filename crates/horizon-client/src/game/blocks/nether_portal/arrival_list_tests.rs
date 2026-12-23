@@ -433,6 +433,115 @@ fn an_arrival_in_a_region_split_off_during_a_save_is_kept_until_that_one_has_sav
     }
 }
 
+/// How a region writes its entities again after it has saved a round.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum WritesAgain {
+    /// It took a parcel in.
+    Extra,
+    /// That write failed, and the round is due once more.
+    SameRound,
+    /// It merges with a region that has not written the round.
+    Merged,
+    /// The same, and the arrival has walked into another region instead.
+    MergedAfterItWalked,
+}
+
+/// A region has written its part of a save, then an arrival lands in it, and goes to another region that has the round
+/// behind it: the ground splits off, or it walks there. What the first region writes after that is without it.
+#[test]
+#[ignore = "daily"]
+fn an_arrival_that_leaves_its_region_after_the_regions_part_of_a_save_waits_for_the_next() {
+    for again in [
+        WritesAgain::Extra,
+        WritesAgain::SameRound,
+        WritesAgain::Merged,
+        WritesAgain::MergedAfterItWalked,
+    ] {
+        with_region(move |server, region, shared| {
+            light_the_exit(server);
+            resident(server, region, Arc::clone(&shared));
+            server.save_game_with(false).unwrap();
+            let ask = server.save_ask();
+            let set = server.regions.resident.get_mut(&server.dim).unwrap();
+            let mut region = set.games[0].game.take().unwrap();
+            region.take_save_ask(ask);
+            region.save_region_if_due();
+            let uuid = cow_leaves(server, 930, server.dim);
+            server.route_portal_arrivals(Some(&shared));
+            region.run_region_tasks();
+            light_the_exit(&mut region);
+            region.land_portal_arrivals();
+            assert_eq!(cows(&region, uuid), 1);
+
+            // The other region has the round behind it too.
+            let mut other = regions_tests::spare_game(server);
+            other.dim = server.dim;
+            other.save = Arc::clone(&server.save);
+            other.world_root = server.world_root.clone();
+            other.regions.tasks = Arc::clone(&server.regions.tasks);
+            other.regions.worker = true;
+            other.regions.saves.inherit_from(&region.regions.saves, true);
+            let (mut parent, other) = if again == WritesAgain::MergedAfterItWalked {
+                let mut link = region.regions.link.clone().unwrap();
+                link.id = REGION + 1;
+                for (&section, &kind) in server.regions.area.iter().filter(|(s, _)| s.0 > 40) {
+                    assert!(shared.map.hand(REGION, link.id, section, kind));
+                }
+                other.regions.link = Some(link);
+                let ground = Chunk::empty(300, 0);
+                other.streaming.insert_remote(&mut other.world, ground);
+                region.mobs.iter_mut().for_each(|m| m.position.x += 4800.0);
+                region.hand_off_strays(None);
+                other.run_region_tasks();
+                (region, other)
+            } else {
+                // The part with the cow is the one split off.
+                other.regions.link = region.regions.link.take();
+                (other, region)
+            };
+            assert_eq!(parent.queue_id(), REGION);
+            assert_eq!((cows(&parent, uuid), cows(&other, uuid)), (0, 1));
+            match again {
+                WritesAgain::Extra => {
+                    parent.regions.saves.resave = true;
+                    parent.write_crossed_entities();
+                }
+                WritesAgain::SameRound => {
+                    parent.regions.saves.due = Some((ask.0, false));
+                    parent.save_region_if_due();
+                }
+                WritesAgain::Merged | WritesAgain::MergedAfterItWalked => {
+                    let mut behind = regions_tests::spare_game(server);
+                    behind.dim = server.dim;
+                    behind.save = Arc::clone(&server.save);
+                    behind.world_root = server.world_root.clone();
+                    behind.regions.tasks = Arc::clone(&server.regions.tasks);
+                    behind.regions.worker = true;
+                    parent.absorb_region(&mut behind);
+                    assert_eq!(parent.regions.saves.due, Some((ask.0, false)));
+                    parent.save_region_if_due();
+                }
+            }
+            let set = server.regions.resident.get_mut(&server.dim).unwrap();
+            set.games = vec![Slot::new(parent, REGION), Slot::new(other, REGION + 1)];
+            server.save.flush().unwrap();
+            let copies = |server: &Game<'_>| -> usize {
+                let walked = server.save.try_load_entities(300, 0).unwrap();
+                let same = |tag: &&Tag| horizon_client::entity_nbt::uuid(tag) == Some(uuid);
+                on_the_disk(server, uuid) + walked.iter().filter(same).count()
+            };
+            assert!(server.finish_arrivals_save(), "{again:?}: all have saved");
+            save(server);
+            assert_eq!(copies(server), 0, "{again:?}");
+            assert_eq!(on_their_way(server, &[uuid]), [true], "{again:?}");
+
+            server.save_game().unwrap();
+            assert_eq!(copies(server), 1, "{again:?}");
+            assert_eq!(on_their_way(server, &[uuid]), [false], "{again:?}");
+        });
+    }
+}
+
 /// A cow in chunk (40, 40), which is not loaded.
 fn cow_in_the_unreadable_chunk(game: &mut Game<'_>) {
     let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();

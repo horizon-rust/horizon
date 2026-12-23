@@ -245,6 +245,17 @@ impl ArrivalList {
         }
     }
 
+    /// The region `game` merges with one that is behind it in the save rounds, and they write its last round together.
+    /// What has landed in it may have gone to another region since it wrote that round itself: none of it counts as
+    /// [`Self::written`] with a region any more, it waits for the next save.
+    pub(super) fn merges_ahead(&self, game: RegionId) {
+        for entry in self.lock().entries.values_mut() {
+            if entry.holder == Some(game) && matches!(entry.stage, Stage::Landed(_)) {
+                entry.holder = None;
+            }
+        }
+    }
+
     /// Every game has written its entities since the save with this number began, and all of it is on the disk: what
     /// had landed before is with them, and off the list.
     pub(super) fn saved(&self, save: u64) {
