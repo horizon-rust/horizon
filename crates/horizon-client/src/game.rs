@@ -5865,32 +5865,7 @@ impl Game<'_> {
             })
         };
         laps.lap("eg_prep");
-        for item in &self.dropped {
-            if item.fire_ticks > 0
-                && self
-                    .stack_can_be_hurt_by(&item.stack, "minecraft:in_fire")
-                    .unwrap_or(true)
-            {
-                let at = item.previous.lerp(item.position, alpha);
-                if !fire_visible([at.x, at.y, at.z], 0.25, 0.25) {
-                    continue;
-                }
-                horizon_client::fire_render::flames(
-                    [at.x, at.y, at.z],
-                    0.25,
-                    0.25,
-                    camera,
-                    fire_yaw,
-                    &self.gui.atlas.sprites,
-                    self.world.light(
-                        at.x.floor() as i32,
-                        at.y.floor() as i32,
-                        at.z.floor() as i32,
-                    ),
-                    &mut out,
-                );
-            }
-        }
+        let item_flames = self.dropped_item_flames(camera, alpha, fire_view, &mut out);
         laps.lap("eg_fire_items");
         for stand in &self.armor_stands {
             if stand.fire_ticks > 0 && !stand.marker {
@@ -5917,6 +5892,7 @@ impl Game<'_> {
         }
         laps.lap("eg_fire_stands");
         self.joined_geometry(camera, alpha, fire_view, &mut out, additive);
+        self.hide_canceled_flames(item_flames, &mut out);
         self.mark_entity(out.len(), "minecraft:entity_flame");
         self.mob_flame_geometry(camera, alpha, fire_yaw, fire_view, &mut out);
         self.mark_entity(out.len(), "minecraft:leash_knot");
@@ -5926,6 +5902,7 @@ impl Game<'_> {
         self.players_after_geometry(camera, alpha, &mut out);
         self.block_item_display_geometry(camera, alpha, &mut out);
         self.general_entity_geometry(camera, alpha, &mut out);
+        self.bolt_render_hooks(camera, alpha as f32, &mut out);
         laps.lap("eg_entities");
         let mut see_through = std::mem::take(&mut self.see_through_vertices);
         see_through.clear();
@@ -8986,6 +8963,7 @@ impl Game<'_> {
                 renderer.start_occlusion(camera, (self.streaming.radius * 16) as f32)
             });
         }
+        self.wake_hidden_meshes(camera, cave_culling);
         pr.lap("pr_occlusion");
         let biome = self
             .world
@@ -9122,8 +9100,7 @@ impl Game<'_> {
             sky.lightning_flash = true;
         }
         pr.lap("pr_environment");
-        let mut lines = self.fishing_line(alpha, size);
-        let fishing_end = lines.len();
+        let mut lines = Vec::new();
         let visuals = if self.title.is_none() {
             self.native_frame_visuals(alpha, &mut lines)
         } else {
@@ -9413,6 +9390,7 @@ impl Game<'_> {
         }
         self.view_frustum =
             self.world_view_frustum(camera, [fov_degrees, yaw, pitch], bob * spin, depth_far);
+        self.streaming.set_view(camera, self.view_frustum);
         // The world is jittered by the player's TAA or by a pack's `[frame] jitter`.
         let jittered =
             self.settings.horizon.taa || self.renderer.as_ref().is_some_and(|r| r.pack_jitters());
@@ -9499,11 +9477,15 @@ impl Game<'_> {
             // be drawn over the title (#8192). Its models stay stored.
             self.skin_frame.get_mut().clear_draws();
         }
+        // After the entities: a mod may have hidden a bobber, and its line with it.
+        let fishing = self.fishing_line(alpha, size);
+        let fishing_end = fishing.len();
+        lines.splice(0..0, fishing);
         pr.lap("pr_entities");
         let bolts = if title {
             Vec::new()
         } else {
-            self.bolt_instances(camera)
+            self.drawn_bolts(camera)
         };
         pr.lap("pr_bolts");
         let (celestial, stars) = if title {
