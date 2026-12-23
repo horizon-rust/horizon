@@ -1128,6 +1128,7 @@ fn particle_fields(id: &str) -> &'static [&'static str] {
         "dust_color_transition" => &["from_color", "to_color", "scale"],
         "entity_effect" | "tinted_leaves" | "flash" => &["color"],
         "sculk_charge" => &["roll"],
+        "current_down" => &["radius"],
         "item" => &["item"],
         "vibration" => &["destination", "arrival_in_ticks"],
         "trail" => &["target", "color", "duration"],
@@ -1149,8 +1150,9 @@ pub fn particle_options(
         return Err(not_map(t));
     };
     let checks = particle_value_checks(id);
+    let required = particle_fields(id);
     let mut errors: Vec<String> = Vec::new();
-    for field in particle_fields(id).iter().rev() {
+    for field in required.iter().rev() {
         let Some(value) = get(map, field) else {
             errors.push(no_key(field, t));
             continue;
@@ -1158,6 +1160,14 @@ pub fn particle_options(
         // The option class's own codec: a value it refuses fails the argument
         // before the particle is made.
         if let Some((_, check)) = checks.iter().find(|(name, _)| name == field)
+            && let Err(message) = check(value, reg)
+        {
+            errors.push(message);
+        }
+    }
+    for &(field, check) in checks.iter().rev() {
+        if !required.contains(&field)
+            && let Some(value) = get(map, field)
             && let Err(message) = check(value, reg)
         {
             errors.push(message);
@@ -1193,6 +1203,8 @@ fn particle_value_checks(id: &str) -> &'static [(&'static str, OptionCheck)] {
         ],
         "entity_effect" | "tinted_leaves" | "flash" => &[("color", argb_color_option)],
         "sculk_charge" => &[("roll", float_value_option)],
+        "current_down" => &[("radius", non_negative_float_option)],
+        "bubble_column_up" => &[("pop_chance", probability_option)],
         "item" => &[ITEM],
         "vibration" => &[
             ("destination", vibration_destination_option),
@@ -1276,6 +1288,28 @@ fn float_value_option(t: &Tag, _reg: &Registries) -> Result<(), String> {
         Ok(())
     } else {
         Err("Not a number".into())
+    }
+}
+/// `ExtraCodecs.NON_NEGATIVE_FLOAT`.
+fn non_negative_float_option(t: &Tag, _reg: &Registries) -> Result<(), String> {
+    match float_option(t) {
+        None => Err("Not a number".into()),
+        Some(value) if value >= 0.0 => Ok(()),
+        Some(value) => Err(format!(
+            "Value must be non-negative: {}",
+            horizon_core::java_number::float_to_string(value)
+        )),
+    }
+}
+/// `BubbleColumnUpParticleOptions.popChance` uses `ExtraCodecs.floatRange(0, 1)`.
+fn probability_option(t: &Tag, _reg: &Registries) -> Result<(), String> {
+    match float_option(t) {
+        None => Err("Not a number".into()),
+        Some(value) if (0.0..=1.0).contains(&value) => Ok(()),
+        Some(value) => Err(format!(
+            "Value must be within range [0.0;1.0]: {}",
+            horizon_core::java_number::float_to_string(value)
+        )),
     }
 }
 /// `ExtraCodecs.POSITIVE_INT` (`intRange(1, 2147483647)`).

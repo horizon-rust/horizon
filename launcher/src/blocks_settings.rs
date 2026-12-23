@@ -1106,6 +1106,15 @@ impl Launcher {
                     }))
                     .into_any_element(),
             )
+        } else if self.sign_in_needs_restart() {
+            Some(
+                button("sign-in-restart", "Restart now", Kind::Secondary, &t)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.restart_for_sign_in(cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
         } else {
             let target = self.sign_in_target.as_ref().map(|a| a.uuid.clone());
             let targeted = target.is_some();
