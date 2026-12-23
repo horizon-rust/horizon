@@ -39,16 +39,6 @@ impl MainQueue {
     pub(crate) fn releases_main_turn(&self) -> bool {
         matches!(self, Self::Client(_) | Self::ClientBundled { .. })
     }
-    /// Hand over a play packet that waited behind a payload. Only a server's connection has any.
-    pub(super) fn send_packet(&self, event: NetEvent) -> Result<(), Refused<NetEvent>> {
-        match self {
-            Self::Server { events, .. } => events.send(event),
-            Self::Client(_) | Self::ClientBundled { .. } => Err(Refused {
-                reason: Refusal::Closed,
-                value: event,
-            }),
-        }
-    }
 }
 pub(crate) enum PreparedMain {
     Client(Prepared<Event>),

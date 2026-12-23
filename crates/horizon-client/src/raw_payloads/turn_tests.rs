@@ -169,13 +169,11 @@ fn a_packet_waits_behind_a_busy_network_handler() {
     with_peer(|peer| {
         let connection = peer.transport.connection.as_ref().unwrap();
         let punch = || {
-            NetEvent::Packet(
-                1,
-                Box::new(horizon_protocol::packets::play::Serverbound::Punch(
-                    horizon_protocol::packets::Empty,
-                )),
-                0,
-            )
+            let packet = horizon_protocol::packets::play::Serverbound::Punch(
+                horizon_protocol::packets::Empty,
+            );
+            let event = NetEvent::Packet(1, Box::new(packet), 0);
+            peer.events.prepare(event).ok().unwrap()
         };
         assert!(connection.queue_packet(punch()).is_some(), "nothing waits");
         peer.network.busy.store(true, Ordering::Relaxed);

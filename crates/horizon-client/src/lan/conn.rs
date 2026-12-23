@@ -3536,8 +3536,7 @@ impl io_pool::Session for PlayConn {
             let mut body = horizon_protocol::buf::Writer::new();
             body.varint(id);
             body.bytes(&payload);
-            self.fences.push(body.data);
-            self.resume_payloads();
+            self.fence(body.data);
             return Verdict::Go;
         }
         // Only the ids the protocol has: a client sending others (up to 2^31 of them) must not grow the
@@ -3683,22 +3682,7 @@ impl io_pool::Session for PlayConn {
                 if !self.undrained.handed(payload.len()) {
                     return kick(undrained_exceeded(&self.shared, &self.name));
                 }
-                let mut event = NetEvent::Packet(self.conn, Box::new(p), payload.len());
-                // Behind a mod's payload that waits, so it doesn't run before it. One the game's
-                // queue could never take is refused below.
-                if self.resume_payloads()
-                    && self.shared.events.fits(&event)
-                    && let Some(connection) = self.payload_transport.connection.as_ref()
-                {
-                    match connection.queue_packet(event) {
-                        Some(back) => event = back,
-                        None => return Verdict::Go,
-                    }
-                }
-                match self.shared.events.send(event) {
-                    Ok(()) => Verdict::Go,
-                    Err(err) => self.refused(err),
-                }
+                self.forward(NetEvent::Packet(self.conn, Box::new(p), payload.len()))
             }
             // A malformed packet disconnects like vanilla's decoder exception.
             Err(e) => Verdict::Close(format!("Invalid packet {id}: {e}")),
@@ -3709,10 +3693,7 @@ impl io_pool::Session for PlayConn {
         let Some(event) = self.deferred.take() else {
             return Verdict::Go;
         };
-        match self.shared.events.send(event) {
-            Ok(()) => Verdict::Go,
-            Err(err) => self.refused(err),
-        }
+        self.forward(event)
     }
     /// ServerCommonPacketListenerImpl.keepConnectionAlive: a keep-alive 15 s
     /// after the last was answered. The game thread times a client out

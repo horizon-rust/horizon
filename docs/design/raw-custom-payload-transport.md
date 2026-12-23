@@ -114,7 +114,9 @@ without waiting for the one before to finish, at most 64 of a connection and 256
 at once (a single larger one goes alone), because players share the LAN host inbox. A
 NETWORK handler runs once everything received before it has been handed over, without
 waiting for the MAIN roots to run, as on the client and in NeoForge. While a payload
-waits on the connection, the player's own packets received after it wait behind it.
+waits on the connection, the player's own packets received after it wait behind it,
+charged to the game's queue from the start. An export fence lifts the limit for what came
+before it, because the export grants the next tick only once the fence is echoed.
 Configuration MAIN payloads keep the receiving turn until their handlers finish: their
 batch has no ordered per-connection inbox. A Busy retry deferred on the connection also
 keeps the turn at the head until it completes; one refused on the main thread goes back

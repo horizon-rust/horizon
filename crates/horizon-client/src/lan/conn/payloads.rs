@@ -6,6 +6,9 @@ impl PlayConn {
     /// something still waits: what the player sends next has to go behind it.
     pub(super) fn resume_payloads(&mut self) -> bool {
         let Some(connection) = self.payload_transport.connection.as_ref() else {
+            for fence in self.fences.drain(..) {
+                self.payload_sender.send(fence);
+            }
             return false;
         };
         if connection.payloads_pending() {
@@ -22,10 +25,42 @@ impl PlayConn {
                 return true;
             }
         }
-        for fence in self.fences.drain(..) {
-            self.payload_sender.send(fence);
+        if !self.fences.is_empty() {
+            connection.lift_main_limit(false);
+            for fence in self.fences.drain(..) {
+                self.payload_sender.send(fence);
+            }
         }
         false
+    }
+    /// Echo an export fence once every packet received before it is with the game. The export
+    /// grants the tick that runs them only after the echo.
+    pub(super) fn fence(&mut self, body: Vec<u8>) {
+        self.fences.push(body);
+        if let Some(connection) = self.payload_transport.connection.as_ref() {
+            connection.lift_main_limit(true);
+        }
+        self.resume_payloads();
+    }
+    /// Hand a decoded event to the game, behind a mod's payload that waits so it doesn't run
+    /// before it. Its room in the game's queue is taken first either way.
+    pub(super) fn forward(&mut self, event: NetEvent) -> io_pool::Verdict {
+        let mut packet = match self.shared.events.prepare(event) {
+            Ok(packet) => packet,
+            Err(err) => return self.refused(err),
+        };
+        if self.resume_payloads()
+            && let Some(connection) = self.payload_transport.connection.as_ref()
+        {
+            match connection.queue_packet(packet) {
+                Some(back) => packet = back,
+                None => return io_pool::Verdict::Go,
+            }
+        }
+        match packet.publish() {
+            Ok(()) => io_pool::Verdict::Go,
+            Err(err) => self.refused(err),
+        }
     }
     pub(super) fn payload_tick(&mut self, now: Instant) -> Option<Vec<u8>> {
         self.resume_payloads();

@@ -4,7 +4,6 @@ use super::{
     connection::Waiting,
     main_queue::{FailedMain, PreparedMain},
 };
-use crate::net::ingress::Refusal;
 use mod_api::{
     IPayloadContext, PayloadAccepted, PayloadBytes, PayloadContextError, PayloadDirection,
     PayloadId, PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus, PlayerRef, Text,
@@ -56,14 +55,11 @@ pub(super) fn dispatch_pending_at(endpoint: &Endpoint, main: &MainQueue, now: st
     while let Some(next) = connection.next_waiting() {
         let incoming = match next {
             Waiting::Payload(incoming) => incoming,
-            Waiting::Packet(event) => {
-                let Err(refused) = main.send_packet(event) else {
-                    continue;
-                };
-                if refused.reason == Refusal::Pressure {
-                    connection.defer_packet(refused.value);
+            Waiting::Packet(packet) => {
+                if packet.publish().is_err() {
+                    break; // The server closed.
                 }
-                break;
+                continue;
             }
         };
         if let Some(incoming) = execute(incoming, endpoint, main, now) {

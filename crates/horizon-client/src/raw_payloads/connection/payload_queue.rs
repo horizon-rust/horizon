@@ -7,7 +7,7 @@
 //! runs once everything before it has been handed over, not run, as NeoForge's does. While
 //! something waits here, the player's own packets wait behind it.
 use super::Connection;
-use crate::{lan::NetEvent, raw_payloads::Incoming};
+use crate::{lan::NetEvent, net::ingress::Prepared, raw_payloads::Incoming};
 use std::sync::atomic::Ordering;
 use std::{
     collections::VecDeque,
@@ -18,8 +18,9 @@ use std::{
 /// What waits for its receiving turn.
 pub(in crate::raw_payloads) enum Waiting {
     Payload(Incoming),
-    /// A packet of the player's received behind a waiting payload.
-    Packet(NetEvent),
+    /// A packet of the player's received behind a waiting payload, its place in the game's queue
+    /// already reserved: what it decoded to is charged while it waits, too.
+    Packet(Prepared<NetEvent>),
 }
 
 #[derive(Default)]
@@ -30,6 +31,8 @@ pub(super) struct PayloadQueue {
     /// The main roots handed over and not finished, and the bytes they own.
     main: usize,
     main_bytes: usize,
+    /// The limits on main roots are off (`lift_main_limit`).
+    unlimited: bool,
     busy: Option<mod_api::PayloadBusy>,
 }
 
@@ -97,20 +100,19 @@ impl Connection {
     }
 
     /// Keep a play packet behind the payloads received before it; given back when none waits.
-    pub(crate) fn queue_packet(&self, event: NetEvent) -> Option<NetEvent> {
+    pub(crate) fn queue_packet(&self, packet: Prepared<NetEvent>) -> Option<Prepared<NetEvent>> {
         let mut queue = self.payloads.lock().unwrap();
         if queue.pending.is_empty() {
-            return Some(event);
+            return Some(packet);
         }
-        queue.pending.push_back(Waiting::Packet(event));
+        queue.pending.push_back(Waiting::Packet(packet));
         None
     }
 
-    /// A packet the main queue had no room for, back at the head.
-    pub(in crate::raw_payloads) fn defer_packet(&self, event: NetEvent) {
-        let mut queue = self.payloads.lock().unwrap();
-        queue.pending.push_front(Waiting::Packet(event));
-        self.payload_pending.store(true, Ordering::Release);
+    /// Hand over main roots past the limits, or no longer. A live export's next tick waits until
+    /// everything sent before its fence is with the game, so nothing may wait for a tick then.
+    pub(crate) fn lift_main_limit(&self, lift: bool) {
+        self.payloads.lock().unwrap().unlimited = lift;
     }
 
     pub(in crate::raw_payloads) fn next_waiting(self: &Arc<Self>) -> Option<Waiting> {
@@ -177,6 +179,7 @@ impl PayloadQueue {
     fn starts(&self, incoming: &Incoming) -> bool {
         !self.network
             && (self.main == 0
+                || self.unlimited
                 || !incoming.runs_on_main()
                 || (self.main < MAIN_ROOTS
                     && self.main_bytes + incoming.lease.owned_bytes <= MAIN_BYTES))
