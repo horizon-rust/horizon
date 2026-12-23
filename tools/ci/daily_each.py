@@ -6,11 +6,12 @@
 
 ignored_tests.py runs a leg's tests in one process. With the vanilla data, half of horizon-client's needed over 10 GB
 that way and the process died before it was through (2026-12-23), which lost every later result. Here a test that
-crashes or hangs costs its own result only.
+crashes or hangs costs its own result only, and what it leaves in its working folder is gone before the next one.
 
 Which tests: the `lib` rows marked `daily` of tools/ci/ignored-tests/ and the known failures there (a row without a
-mark, and `flaky`), split and judged as ignored_tests.py does. A test that fails runs once more after all the others,
-alone; when it passes then, it counts as passed and is named as `unsteady`.
+mark, and `flaky`), split and judged as ignored_tests.py does. Not the ones that need the compiled wasm fixture, which
+no workflow builds. A test that fails runs once more after all the others, alone; when it passes then, it counts as
+passed and is named as `unsteady`.
 
 HORIZON_TEST_RESOURCES points at the prepared vanilla data. What a test prints stays here: the log and REPORT carry
 test names, panic locations in tracked sources and fixed words only (ignored_tests.failure_diagnostics). The names are
@@ -21,6 +22,7 @@ row whose test is gone, or a test without a result.
 
 import argparse
 import concurrent.futures
+import contextlib
 import json
 import os
 import re
@@ -43,7 +45,8 @@ PASSED = re.compile(r"^test result: ok\. 1 passed;", re.M)
 
 def build(package, dest):
     """`package`'s library tests as one program at `dest`; the exit status of the build."""
-    built = subprocess.run(["cargo", "test", "--locked", "-p", package, "--lib", "--no-run", "--message-format=json"],
+    built = subprocess.run(["cargo", "test", "--locked", "-p", package, "--lib", "--no-run",
+                            "--message-format=json-render-diagnostics"],
                            stdout=subprocess.PIPE, text=True, cwd=ROOT)
     if built.returncode:
         return built.returncode
@@ -66,6 +69,8 @@ def selection(package, number, count):
     for row in policy.listed_entries():
         if row.package != package or not policy.in_leg(row.test, number, count):
             continue
+        if row.reason == "wasm-fixture":
+            continue
         if row.mark in (None, "flaky") or row.mark == "daily" and row.reference == "lib":
             marks[row.test] = row.mark
             files[row.test] = row.file
@@ -81,13 +86,30 @@ def listed(program):
     return names
 
 
+@contextlib.contextmanager
+def private_folder(folder):
+    """A stand-in for `folder`, the package's folder, for one test: a new folder at the same depth, with links to what
+    is there and beside each folder above it. Tests leave files in their working folder (player data, a config), and
+    another test that finds them can fail for that."""
+    with tempfile.TemporaryDirectory(prefix="horizon-daily-") as scratch:
+        real, here = ROOT, Path(scratch)
+        for part in (*folder.relative_to(ROOT).parts, None):
+            for entry in real.iterdir():
+                if entry.name != part:
+                    (here / entry.name).symlink_to(entry)
+            if part is not None:
+                real, here = real / part, here / part
+                here.mkdir()
+        yield here
+
+
 def run_one(program, test, folder, timeout):
     """(passed, how its process ended: None, `timed out` or `signal N`, its output) of one test."""
-    with policy.scratch_env() as env, tempfile.TemporaryFile() as output:
+    with policy.scratch_env() as env, private_folder(folder) as cwd, tempfile.TemporaryFile() as output:
         env["CARGO_MANIFEST_DIR"] = str(folder)
         # Its own process group: a test that starts processes of its own takes them with it when it hangs.
         process = subprocess.Popen([program, "--include-ignored", "--exact", test], stdout=output,
-                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=folder,
+                                   stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, cwd=cwd,
                                    start_new_session=True)
         ended = None
         try:

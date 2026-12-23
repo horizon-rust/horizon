@@ -73,7 +73,8 @@ class CollectTests(unittest.TestCase):
 
     def test_the_expected_tests_are_the_rows(self):
         rows = {row.test for row in ignored_tests.daily_rows()
-                if row.package == "horizon-client" and row.reference == "lib"}
+                if row.package == "horizon-client" and row.reference == "lib"
+                and row.reason != "wasm-fixture"}
         legs = summary.expected_legs("horizon-client", 8)
         self.assertEqual(sorted(legs), [f"horizon-client#{number}of8" for number in range(1, 9)])
         self.assertLessEqual(rows, set().union(*legs.values()))
