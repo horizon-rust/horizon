@@ -80,8 +80,9 @@ impl Deferred {
             let Some(column) = self.columns.get_mut(&(x, z)) else {
                 continue;
             };
-            let near = (x - camera.0).pow(2) + (z - camera.1).pow(2)
-                <= crate::streaming::NEAR_CHUNKS.pow(2);
+            let away = |at: i32, camera: i32| (i64::from(at) - i64::from(camera)).pow(2);
+            let near = away(x, camera.0) + away(z, camera.1)
+                <= i64::from(crate::streaming::NEAR_CHUNKS).pow(2);
             if !all && !near && column.search > landed {
                 continue;
             }
@@ -124,7 +125,9 @@ impl Renderer {
     /// Whether something drawn or read now takes sections without asking the
     /// cave culling graph: a shader or mod pack's passes, mesh shader
     /// terrain (it culls every meshlet it holds itself), ray tracing, world
-    /// views (portals, cameras, panorama faces), scene captures, frame export.
+    /// views (portals, cameras), scene captures, frame export. Not a panorama's
+    /// faces, drawn as a world view: they look from the player's own eye, which
+    /// sees nothing the graph doesn't reach.
     pub fn draws_hidden_sections(&self) -> bool {
         self.external.is_some()
             || self.mesh_terrain.is_some()
@@ -132,8 +135,7 @@ impl Renderer {
             || self.pack_post.as_ref().is_some_and(|(_, p)| p.is_some())
             || self.ray_looks
             || self.ray_scene.is_some()
-            || self.world_views.sections.any_view()
-            || self.cube_capture_busy()
+            || (self.world_views.sections.any_view() && !self.cube_capture_busy())
             || self.capture_copies.is_some()
             || self.frame_export.is_some()
     }

@@ -31,7 +31,8 @@ impl Deferral {
     /// Whether the job for section `sy` of column (x, z) may answer with its
     /// visibility alone; one that may not is remembered as built.
     pub(super) fn job(&mut self, x: i32, sy: i32, z: i32) -> bool {
-        let far = (x - self.center.0).pow(2) + (z - self.center.1).pow(2) > NEAR_CHUNKS.pow(2);
+        let away = |at: i32, center: i32| (i64::from(at) - i64::from(center)).pow(2);
+        let far = away(x, self.center.0) + away(z, self.center.1) > i64::from(NEAR_CHUNKS).pow(2);
         if self.on
             && far
             && !self

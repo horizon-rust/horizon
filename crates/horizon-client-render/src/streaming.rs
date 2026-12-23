@@ -3260,6 +3260,10 @@ impl Streaming {
                     self.meshing.remove(&(x, sy, z));
                     self.compile_started.insert((x, sy, z), seq);
                     self.meshed_total += 1;
+                    // Meshed in full though it could have waited: it had block entities.
+                    if !mesh.deferred {
+                        self.deferral.keep(x, sy, z);
+                    }
                     resume.uploads.push(((x, sy, z), mesh));
                 }
             }
