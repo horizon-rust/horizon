@@ -1,4 +1,7 @@
 ids = [
+    "call:Backend::player_hidden_messages",
+    "call:BackendMut::player_hide_messages",
+    "call:BackendMut::player_set_display_score",
     "handle:PlayerRef::hidden_messages",
     "handle:PlayerRef::hide_messages",
     "handle:PlayerRef::set_display_score",
