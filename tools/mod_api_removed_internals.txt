@@ -19,6 +19,9 @@ horizon_client::game::native_replay::DEVICE_NAMES  #19310
 horizon_client::game::native_replay::MAX_RECORDING_ID  #19310
 horizon_client::game::native_replay::reparse_point  #19310
 horizon_client::game::native_replay::valid_id  #19310
+# A capture's memory snapshots wait over later frames, in `profile_capture::snapshot`.
+horizon_client::game::profile_capture::Game<'_>::poll_memory_snapshot  kind=method  #27096
+horizon_client::game::profile_capture::Game<'_>::take_memory_snapshot  kind=method  #27096
 # The old per-player square cache of the spawning pass: the counter it fed is gone (#16223).
 horizon_client::game::natural_spawning::SpawnScratch::holds  #16223
 horizon_client::game::natural_spawning::SpawnScratch::neighbours  #16223
@@ -100,6 +103,9 @@ horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::replac
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::retire_extracted  #16831
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::slot  #16831
 horizon_client::game::native_entity_refs::dragon_parts_table::DragonSlot::table  #16831
+horizon_client::game::dragon::residency::Game<'_>::discard_resident_dragon  #16831
+horizon_client::game::dragon::residency::Game<'_>::replace_resident_dragon  #16831
+horizon_client::game::dragon::Game<'_>::dragon_target  kind=method  #16831
 horizon_client::game::tnt::Game<'_>::prime_tnt_event_checked  #21954
 horizon_client::entry::horizon_look  #15407
 horizon_client_render::sprites::Sprites::decode_file  kind=method  #20091
@@ -731,6 +737,11 @@ horizon_client_lib::debug_overlay::Displayer  kind=struct  #26116
 horizon_client_lib::vanillagen::VanillaTerrain::climate_debug_line  kind=method  #26116
 horizon_client_lib::vanillagen::VanillaTerrain::density_debug_line  kind=method  #26116
 
+# The region thread pool keeps its queue and its idle count under one lock (`Pool::state`), so a thread can end.
+horizon_client::game::region_pool::Pool::idle  kind=field  #27148
+horizon_client::game::region_pool::Pool::jobs  kind=field  #27148
+horizon_client::game::region_pool::Pool::queue  kind=field  #27148
+horizon_client::game::region_pool::Pool::started  kind=field  #27148
 # The numbers of a level's changes of hands are unique for the process, not for one split (`region_map::stamp`).
 horizon_client::game::region_map::SectionMap::changes  #26121
 horizon_client::game::region_map::SectionMap::stamp  #26121
@@ -743,6 +754,16 @@ horizon_client_lib::lan::far::Done  kind=type  #25993
 horizon_client_lib::lan::far::Key  kind=type  #25993
 horizon_client_lib::lan::far::ReadBody  kind=type  #25993
 horizon_client_lib::lan::far::Reader  kind=type  #25993
+
+# An item's crash details are kept by reference and formatted only when a report is written.
+horizon_client::game::item_draw::ITEM_CRASH_KEYS  kind=const  #27090
+horizon_client::game::item_draw::ItemCrashGuard  kind=struct  #27090
+horizon_client::game::item_draw::ItemCrashGuard::new  kind=method  #27090
+horizon_client::game::item_draw::ItemCrashGuard::previous  kind=field  #27090
+horizon_client::game::item_draw::item_crash_details  kind=fn  #27090
+
+# A payload a busy guest refused waits at the head of its player's inbox, not in a map of the hub's.
+horizon_client_lib::lan::hub::raw_inbox::DeferredPayload  kind=struct  #27074
 
 # Every player list follows from one comparison (`Hub::sync_tab_list`), not from packets sent per event.
 horizon_client_lib::lan::hub::Hub::INFO_ACTIONS  kind=const  #25381
@@ -758,3 +779,7 @@ horizon_client::game::native_hooks::OpenNativeScreen::player_equipment  kind=fie
 
 # A spawner's display mob is loaded from the whole next spawn data (`spawner_display_data`), not its id.
 horizon_client::game::spawner::Game<'_>::spawner_display_kind  kind=method  #27072
+horizon_client::game::regions::Game<'_>::answer_region_claims  kind=method  #27009
+
+# Every world open hands its data preload over (`finish_open_world_with_sync`); this one is left for tests.
+horizon_client::game::Game<'_>::finish_open_world  kind=method  #25257

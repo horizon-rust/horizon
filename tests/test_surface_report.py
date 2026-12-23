@@ -320,7 +320,8 @@ class LayoutsTests(unittest.TestCase):
     def test_only_a_push_to_main_stores_and_the_newest_are_kept(self):
         store = self.dir / "kept"
         for event in ({}, {"GITHUB_EVENT_NAME": "pull_request", "GITHUB_REF": "refs/pull/1/merge"},
-                      {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/feature"}):
+                      {"GITHUB_EVENT_NAME": "push", "GITHUB_REF": "refs/heads/feature"},
+                      {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_REF": "refs/heads/gh-readonly-queue/other/pr-1"}):
             with patched_environment(event, clear=True), self.assertRaises(SystemExit):
                 surface_report.store_layouts(store, build=lambda: LAYOUTS, run_git=lambda *args: "a\n")
         self.assertFalse(store.exists())
@@ -331,6 +332,10 @@ class LayoutsTests(unittest.TestCase):
                 os.utime(store / f"{sha}.json", (ord(sha), ord(sha)))
             surface_report.store_layouts(store, build=lambda: LAYOUTS, run_git=lambda *args: "d\n")
         self.assertEqual(sorted(path.name for path in store.iterdir()), ["c.json", "d.json"])
+        queue = {"GITHUB_EVENT_NAME": "merge_group", "GITHUB_REF": "refs/heads/gh-readonly-queue/main/pr-1-a"}
+        with patched_environment(queue):
+            stored = surface_report.store_layouts(store, build=lambda: LAYOUTS, run_git=lambda *args: "e\n")
+        self.assertEqual(stored.read_text(), LAYOUTS)
 
 
 STEP = '''      - name: The mod API keeps what mods built before it use
@@ -448,7 +453,7 @@ class MainTests(unittest.TestCase):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),
             unpack=lambda sha, into: fetched.append(sha),
-            notes_and_growth=lambda sha: (False, False),
+            notes_and_growth=lambda sha: (False, False, False),
             compiled_layouts=compiled,
             gate_changed=lambda sha: "",
             report=report)
@@ -468,7 +473,7 @@ class MainTests(unittest.TestCase):
                 gate=lambda _: gate_on, notes_and_growth=touched, report=lambda *a: (0, "Surface: additive\n"),
                 **patches)
 
-        grown = lambda sha: (False, True)
+        grown = lambda sha: (False, True, False)
         for patches in ({"previous_sdk": broken}, {"previous_sdk": lambda sha: None},
                         {"previous_sdk": lambda sha: "sdk", "historical_surface": broken}):
             code, out, _ = run(True, grown, **patches)
@@ -477,10 +482,12 @@ class MainTests(unittest.TestCase):
             code, out, _ = run(False, grown, **patches)
             self.assertEqual(code, 0)
             self.assertIn("::warning::The last published SDK could not be read", out)
+            # Any change to the API's code needs that SDK too: its types keep their shape.
+            self.assertEqual(run(True, lambda sha: (False, False, True), **patches)[0], 1, patches)
         # Whether a type grew is itself not known.
         self.assertEqual(run(True, broken)[0], 1)
         # A note alone is judged against the base when that SDK cannot be read.
-        self.assertEqual(run(True, lambda sha: (True, False), previous_sdk=broken)[0], 0)
+        self.assertEqual(run(True, lambda sha: (True, False, False), previous_sdk=broken)[0], 0)
         seen = []
         code, _, _ = self.run_main(
             base_commit=lambda *a: ("abcd", ""), unpack=lambda sha, into: None, gate_changed=lambda sha: "",
@@ -488,6 +495,19 @@ class MainTests(unittest.TestCase):
             historical_surface=lambda *a: ("s", "c"),
             report=lambda *a: (seen.append(a[-1]), (0, "Surface: additive\n"))[1])
         self.assertEqual((code, seen), (0, [("s", "c")]))
+
+    def test_the_api_code_is_every_crate_the_exporter_reads(self):
+        self.assertLessEqual({"crates/horizon-mod-api/src", "crates/horizon-mod-vocab/src", "crates/horizon-core/src",
+                              "crates/horizon-mod-package/src"}, set(surface_report.API_CODE))
+
+    def test_an_allowed_shape_needs_a_reason(self):
+        with tempfile.TemporaryDirectory() as directory:
+            config = Path(directory) / "surface.toml"
+            config.write_text('[allowed_shapes]\n"type:A.b" = "No mod can build it."\n')
+            self.assertEqual(surface_report.allowed_shapes(config), ["type:A.b"])
+            config.write_text('[allowed_shapes]\n"type:A.b" = " "\n')
+            with self.assertRaises(SystemExit):
+                surface_report.allowed_shapes(config)
 
     def test_both_spellings_of_a_mark_count_as_growth(self):
         before = {"mark": "    #[wire(since = 3, absent = 0)]\n", "handwritten": '    layout_fields!("tag" => u32, '
@@ -513,7 +533,7 @@ class MainTests(unittest.TestCase):
                 base = git("rev-parse", "HEAD").strip()
                 (source / f"{name}.rs").write_text(line.replace("3", "4").replace("= 4;", "= 5;").replace("one", "two"))
                 commit()
-                self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other"), name)
+                self.assertEqual(surface_report.notes_and_growth(base, git), (False, name != "other", True), name)
 
     def test_a_grown_type_is_compared_with_the_last_sdk_in_a_full_clone(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -572,7 +592,7 @@ class MainTests(unittest.TestCase):
         code, out, summary = self.run_main(
             base_commit=lambda *a: ("abcd", ""),
             unpack=lambda sha, into: None,
-            notes_and_growth=lambda sha: (False, False),
+            notes_and_growth=lambda sha: (False, False, False),
             gate_changed=lambda sha: "Warning: this pull request changes the gate's own code (x).\n",
             report=lambda *a: (0, "Surface: identical\n"))
         self.assertEqual(code, 0)

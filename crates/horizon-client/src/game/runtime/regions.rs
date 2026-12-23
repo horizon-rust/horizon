@@ -421,6 +421,10 @@ pub(super) struct RegionState {
     /// A player came to or left this region game during its tick (a hand-off): the server's thread is told its
     /// connections.
     pub(super) conns_dirty: bool,
+    /// A region's: the chunks it keeps loaded for joins the server's game is waiting to place.
+    pub(super) join_load: Vec<(i32, i32)>,
+    /// The server's: chunks of waiting joins' areas that their region holds loaded and lit.
+    pub(super) join_ready: FxHashSet<(i32, i32)>,
     /// The tick a command run again first ran in, while it is.
     pub(super) deferred_since: Option<u64>,
     /// Who typed the command this game now runs for another region (game/administration/commands/
@@ -571,6 +575,10 @@ impl Spares {
         drop_off_thread(old_streaming);
         if let Some(host) = game.lan.as_mut() {
             host.hub.reset_region_shell();
+            // A shell in the pool holds no level, so its far ring keeps no level's save open.
+            if let Some(far) = host.hub.far.as_mut() {
+                far.release();
+            }
             host.hub.wake_request.clear();
             host.hub.away_sleep.clear();
             host.hub.wake_epoch = 0;
@@ -1228,7 +1236,7 @@ pub(super) fn region_is_spent(w: &Game<'_>) -> bool {
         && w.others.is_empty()
         && w.bolts.is_empty()
         && w.fangs.list.is_empty()
-        && w.dragon.as_ref().is_none()
+        && w.dragon.is_none()
         && w.resident_entities.knots.is_empty()
         && w.world.loaded_entities.is_empty()
         && w.persist.unknown.is_empty()
@@ -1581,6 +1589,9 @@ impl Game<'_> {
         w.carts.extend(part.carts);
         w.bolts = part.bolts;
         w.crystals.extend(part.crystals);
+        for d in part.dragons {
+            w.dragon.push(d);
+        }
         w.breath_clouds
             .append(&mut part.breath_clouds.into_iter().collect());
         w.tridents.extend(part.tridents);
@@ -1616,6 +1627,7 @@ impl Game<'_> {
         ids.extend(w.tridents.iter().map(|t| t.id));
         ids.extend(w.rockets.iter().map(|r| r.id));
         ids.extend(w.crystals.iter().map(|c| c.id));
+        ids.extend(w.dragon.iter().flat_map(|d| d.entity_ids()));
         ids.extend(w.bolts.iter().map(|b| b.id));
         ids.extend(w.ominous_spawners.iter().map(|o| o.id));
         ids.extend(w.breath_clouds.iter().map(|b| b.id));
@@ -1824,6 +1836,11 @@ impl Game<'_> {
         self.carts.append(&mut w.carts);
         self.bolts.append(&mut w.bolts);
         self.crystals.append(&mut w.crystals);
+        // The End fight's own goes with the fight (`take_level_owned_back`).
+        let fight_dragon = w.fight_dragon_id();
+        for d in w.dragon.extract_if(|d| Some(d.id) != fight_dragon) {
+            self.dragon.push(d);
+        }
         self.breath_clouds.append(&mut w.breath_clouds);
         self.tridents.append(&mut w.tridents);
         self.rockets.append(&mut w.rockets);
@@ -1994,6 +2011,12 @@ impl Game<'_> {
         }
         let dim = self.dim;
         let entered = std::time::Instant::now();
+        // `/tick step` counts the ticks it runs; a region on its own schedule would not. A step that arrives with
+        // the freeze finds the regions still out.
+        if self.clock.frozen() {
+            self.land_frozen_level();
+            return Ok(());
+        }
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.regions.prof.note_resident();
             // What the server's own tick left in ground a resident region owns goes to that region, and the chunks
@@ -2273,6 +2296,13 @@ impl Game<'_> {
             }
         }
         self.stock_spares();
+        // Ground a region gave up is the server's to load again, for a join, a portal trip or a forced chunk there.
+        if set.shared.map.take_vacated() {
+            self.streaming.lent = None;
+            let shared = &set.shared;
+            Arc::make_mut(&mut set.lent).retain(|&c| !shared.server_owns(c));
+            self.streaming.rescan_generation();
+        }
         self.streaming.lent = Some(Arc::clone(&set.lent));
         // The server's own streamer keeps to what no resident region owns; a region's streamer loads, lights and
         // saves its own.
@@ -2302,6 +2332,9 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|h| h.hub.has_wake_request(dim_id));
         let mut away_out = std::mem::take(&mut self.regions.away_out);
+        // The waiting joins' areas where regions hold the ground: only their streamers may load it.
+        let joins = self.join_area_in_regions(&set.shared);
+        self.regions.join_ready.retain(|c| joins.contains(c));
         for slot in &mut set.games {
             // What is for its next tick, whether or not it is in a tick now: the night skip's wake-up, a save the
             // server ran since, a native mod's packets for its players.
@@ -2357,6 +2390,7 @@ impl Game<'_> {
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
+            self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
                 shell.hub.copy_region_settings(&host.hub);
             }
@@ -2378,6 +2412,8 @@ impl Game<'_> {
                 w.copy_tick_settings_from(self);
                 w.take_save_ask(save);
                 sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
+                // What split off with it may be ground a join waits on.
+                self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             }
             slot.fresh = false;
             slot.save_sent = save.0;
@@ -2387,6 +2423,58 @@ impl Game<'_> {
         }
         self.record_region_health(&set);
         Some(set)
+    }
+
+    /// What the waiting joins need of region `uid`, asked while its game `w` is between two ticks: it goes on
+    /// with a new player's spawn search where that reached its ground, keeps the ground loading that the search
+    /// or a join's area waits on, and reports the area's chunks that are there.
+    fn serve_waiting_joins(
+        &mut self,
+        w: &mut Game<'_>,
+        uid: u64,
+        shared: &SetShared,
+        joins: &FxHashSet<(i32, i32)>,
+    ) {
+        let owned = |c| shared.map.owner_of_chunk(c).is_some_and(|o| o.id == uid);
+        w.regions.join_load.clear();
+        if self.dim == super::Dim::Overworld {
+            // A search the server's game started: it reads the finder's columns wherever they are, so each game
+            // takes it as far as its own ground goes.
+            for p in &mut self.pending_spawns {
+                if p.5.is_some() || p.1.is_none() {
+                    continue;
+                }
+                match w.server_player_spawn(p.3, &mut p.1) {
+                    Ok(feet) => p.5 = Some(feet),
+                    Err(c) if owned(c) => w.regions.join_load.push(c),
+                    Err(_) => {}
+                }
+            }
+        }
+        for &c in joins {
+            if owned(c) {
+                w.regions.join_load.push(c);
+                if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
+                    self.regions.join_ready.insert(c);
+                }
+            }
+        }
+    }
+
+    /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_missing`) that `shared`'s regions own.
+    fn join_area_in_regions(&self, shared: &SetShared) -> FxHashSet<(i32, i32)> {
+        if self.dim != super::Dim::Overworld {
+            return FxHashSet::default();
+        }
+        self.pending_spawns
+            .iter()
+            .filter_map(|p| p.5)
+            .flat_map(|feet| {
+                let (cx, cz) = ((feet[0].floor() as i32) >> 4, (feet[2].floor() as i32) >> 4);
+                (-3..=3).flat_map(move |dz| (-3..=3).map(move |dx| (cx + dx, cz + dz)))
+            })
+            .filter(|&c| !shared.server_owns(c))
+            .collect()
     }
 
     /// `/tps`' regions and the night skip's sleep counts, from what the regions last reported.
@@ -2632,6 +2720,7 @@ impl Game<'_> {
         self.regions.tasks.forget_level_map(&set.shared);
         self.route_region_chat(Some(&mut set));
         self.streaming.lent = None;
+        self.regions.join_ready.clear();
         // Everything is home: the server's streamer owns the level again, once the regions' chunks are in.
         self.streaming.set_own(None);
         // One still ticking is waited for (the watchdog's limit at most: one that hangs or failed is let go alone),
@@ -2863,15 +2952,6 @@ impl Game<'_> {
                 .any(|set| set.games.iter().any(|s| !s.stopped))
     }
 
-    /// The server's game tells the regions of the level in place which chunks of their ground it still holds:
-    /// in the ticks it takes no turn with them too (`/tick freeze`), or they would wait to load what they claim.
-    pub(super) fn answer_region_claims(&self) {
-        if let Some(set) = self.regions.resident.get(&self.dim) {
-            set.shared
-                .set_server_held(self.world.chunks.keys().copied());
-        }
-    }
-
     /// Whether chunk `key` is owned by another resident region (so this game must not write its
     /// entity file or count its entities as this game's own responsibility). A chunk the server's game holds in
     /// a region's ground is the server's until it has unloaded and saved it: the region reads it from disk then,
@@ -2927,6 +3007,16 @@ impl Game<'_> {
             .resident
             .get(&dim)
             .is_some_and(|set| !set.games.is_empty())
+    }
+
+    /// `/tick freeze`: a region ticks on its own schedule and hears of the server's clock only at its turn, so the
+    /// level's come home for a frozen tick. The server's thread then holds the world still, and loads the ground
+    /// and answers the players that join, until the level is split again.
+    pub(super) fn land_frozen_level(&mut self) {
+        if self.level_has_residents(self.dim) {
+            self.regions.prof.landed_because("a frozen level");
+            self.land_level_residents();
+        }
     }
 
     /// The resident regions of the level being ticked back.
@@ -4251,6 +4341,8 @@ pub(super) struct RegionPart {
     pub(super) carts: Vec<super::minecarts::Minecart>,
     pub(super) bolts: Vec<super::lightning::Bolt>,
     pub(super) crystals: Vec<super::dragon::Crystal>,
+    /// Without the End fight's own, which goes with the fight.
+    pub(super) dragons: Vec<super::dragon::Dragon>,
     pub(super) breath_clouds: Vec<super::dragon::Breath>,
     pub(super) tridents: Vec<super::trident::ThrownTrident>,
     pub(super) rockets: Vec<super::fireworks::Rocket>,
@@ -4307,6 +4399,11 @@ impl Game<'_> {
         // Entities read from chunk files still wait in the world: they join the level first (the step a tick
         // takes), or they would be added to chunks this game no longer holds once those went to a region.
         self.spawn_loaded_entities();
+        // The fight names its own dragon, which `lend_level_owned` moves with it.
+        if self.dimension_type().has_ender_dragon_fight && self.holds_fight() {
+            self.load_fight();
+        }
+        let fight_dragon = self.fight_dragon_id();
         let mut chunks: Vec<Vec<ChunkPos>> = vec![Vec::new(); n];
         match &scope {
             Some(keys) => {
@@ -4355,6 +4452,7 @@ impl Game<'_> {
         let mut carts = Vec::new();
         let mut bolts = Vec::new();
         let mut crystals = Vec::new();
+        let mut dragons = Vec::new();
         let mut breath_clouds = Vec::new();
         let mut tridents = Vec::new();
         let mut rockets = Vec::new();
@@ -4409,6 +4507,11 @@ impl Game<'_> {
             carts = split_list(&mut self.carts, regions, |c| v3(&c.position));
             bolts = split(&mut self.bolts, regions, |b| a3(&b.at));
             crystals = split_list(&mut self.crystals, regions, |c| v3(&c.position));
+            dragons = by_region(
+                regions,
+                |d: &super::dragon::Dragon| v3(&d.position),
+                |take| self.dragon.extract_if(|d| Some(d.id) != fight_dragon && take(d)),
+            );
             breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
             tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));
             rockets = split_list(&mut self.rockets, regions, |r| v3(&r.position));
@@ -4473,6 +4576,7 @@ impl Game<'_> {
                 carts: std::mem::take(&mut carts[r]),
                 bolts: std::mem::take(&mut bolts[r]),
                 crystals: std::mem::take(&mut crystals[r]),
+                dragons: std::mem::take(&mut dragons[r]),
                 breath_clouds: std::mem::take(&mut breath_clouds[r]),
                 tridents: std::mem::take(&mut tridents[r]),
                 rockets: std::mem::take(&mut rockets[r]),
@@ -5081,6 +5185,35 @@ pub(super) mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn a_region_loads_only_the_ticket_areas_on_its_own_ground() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|game, spare, shared, spares| {
+                // The level's tickets, of which every region holds a copy: one by each player.
+                game.tickets.add_player_spawn((2, 0));
+                game.tickets.add_player_spawn((302, 0));
+                game.update_chunk_tickets();
+                spares.give(spare);
+                let mut other = game.region_topology().born.into_iter().next().unwrap().game;
+                assert_ne!(
+                    shared.map.owner_of_chunk((2, 0)).unwrap().id,
+                    shared.map.owner_of_chunk((302, 0)).unwrap().id
+                );
+                other.tick_lan(false);
+                let loads = |chunk| {
+                    other
+                        .streaming
+                        .extra
+                        .iter()
+                        .any(|&(center, _)| center == chunk)
+                };
+                assert!(loads((302, 0)), "its own player's ticket");
+                assert!(!loads((2, 0)), "the other region's");
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn vanished_staff_keep_a_view_across_a_region_split() {
         use horizon_client::lan::guest::SPECTATOR;
         use mod_api::{PermissionNode, PermissionValueType};
@@ -5526,6 +5659,7 @@ pub(super) mod tests {
                 use horizon_client::lan::playerdata;
                 use horizon_core::nbt::Tag;
                 let level = horizon_client::save::Level {
+                    dimension: a.dim.id().into(),
                     player_extra: Some(Tag::compound([(
                         "locator_bar_icon",
                         Tag::compound([("style", Tag::String("example:flag".into()))]),
@@ -5559,7 +5693,7 @@ pub(super) mod tests {
                 // place; B takes them in at its own next tick.
                 assert_eq!(guest_conns(a), Vec::<u32>::new());
                 assert!(a.regions.conns_dirty);
-                assert_eq!(a.regions.tasks.region_len(born.id), 1);
+                assert!(a.regions.tasks.has_transfers(born.id));
                 // A task for the player queued meanwhile follows them: B runs it, not A.
                 let ran = Arc::new(AtomicU32::new(0));
                 let seen = Arc::clone(&ran);
@@ -7894,6 +8028,7 @@ pub(super) mod tests {
                         crate::game::dragon::Dragon::new(Vec3::new(0.0, 90.0, 0.0), 0.0, 1);
                     dragon.id = 810;
                     a.dragon.replace(dragon);
+                    a.fight.dragon_uuid = Some(a.uuid_for(810));
                     a.native_joins_flush(false, 0);
                     assert_eq!(
                         joins
@@ -7940,6 +8075,56 @@ pub(super) mod tests {
                         "receiver must not emit duplicate entity_join_level for handed-off dragon"
                     );
                 });
+            });
+        });
+    }
+
+    /// A dragon that is not the End fight's own goes with the ground it stands in, as any entity
+    /// does; the fight takes its own dragon and leaves the others where they are.
+    #[test]
+    #[ignore = "daily"]
+    fn dragons_cross_regions_by_where_they_stand() {
+        use crate::game::dragon::Dragon;
+        use horizon_core::geometry::Vec3;
+
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, spare, _shared, spares| {
+                let add = |game: &mut Game<'_>, id: u32, x: f64| {
+                    let mut dragon = Dragon::new(Vec3::new(x, 90.0, 5.0), 0.0, 1);
+                    dragon.id = id;
+                    game.dragon.push(dragon);
+                    game.persist.uuids.insert(id, [id as i32, 0, 0, 0]);
+                };
+                let held = |game: &Game<'_>| {
+                    game.dragon
+                        .iter()
+                        .map(|d| (d.id, game.persist.uuids.get(&d.id).copied()))
+                        .collect::<Vec<_>>()
+                };
+                let of = |id: u32| (id, Some([id as i32, 0, 0, 0]));
+                add(a, 810, 4805.5);
+                add(a, 820, 5.5);
+                spares.give(spare);
+                // The split: 810 stands in the far player's ground.
+                let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+                assert_eq!((held(a), held(&b)), (vec![of(820)], vec![of(810)]));
+
+                // 820 flies over there: handed off at the end of the tick.
+                a.dragon.get_mut(820).unwrap().position.x = 4805.5;
+                a.hand_off_strays(None);
+                b.run_region_tasks();
+                assert_eq!((held(a), held(&b)), (vec![], vec![of(810), of(820)]));
+
+                // The fight leaves with its own dragon alone.
+                b.fight.dragon_uuid = of(820).1;
+                let moving = b.take_fight_out();
+                assert_eq!(held(&b), [of(810)]);
+                a.put_fight_in(moving);
+                assert_eq!(held(a), [of(820)]);
+
+                // And the region comes home with the rest.
+                a.absorb_region(&mut b);
+                assert_eq!(held(a), [of(820), of(810)]);
             });
         });
     }

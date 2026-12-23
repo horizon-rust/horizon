@@ -334,9 +334,12 @@ impl Game<'_> {
         let Some(player) = self.player.as_mut() else {
             return Ok(());
         };
+        // `Entity.isPassenger()` for this tick, from the vehicle the player
+        // rides (as a guest turn sets it from the guest's vehicle): the
+        // flying fall reset in `Player.aiStep` and the swim gate read it.
+        player.is_passenger = riding;
         if !riding {
             player.fluids.boat = None;
-            player.is_passenger = false;
         }
         if !riding && !self.replay.playing() {
             self.previous_position = player.position;
@@ -400,7 +403,8 @@ impl Game<'_> {
                     if bypass_square_movement {
                         motion.controlled_simulation_tick_with_linear_stick(keys, sprint_window)?;
                     } else {
-                        motion.controlled_simulation_tick_with_sprint_window(keys, sprint_window)?;
+                        motion
+                            .controlled_simulation_tick_with_sprint_window(keys, sprint_window)?;
                     }
                     Ok(())
                 })

@@ -758,6 +758,14 @@ fn load_provenance(world_dir: &Path) -> Result<Option<Arc<dyn horizon_core::prov
     load_provenance_from(Path::new("server.toml"), world_dir)
 }
 
+/// Starts reading what [`load_provenance`] will need beside the resource load. It reports
+/// nothing: the load itself does, and stops the start where it did.
+pub(in crate::game) fn preload_provenance(world_dir: &Path) {
+    if let Ok(text) = std::fs::read_to_string("server.toml") {
+        horizon_core::provenance::preload(&text, world_dir);
+    }
+}
+
 /// [`load_provenance`] from `file`. Only a missing file means no anti-dupe: one that can't be read
 /// (permissions, an I/O error, not UTF-8) may well enable it, so the start stops and says why.
 fn load_provenance_from(
@@ -1938,6 +1946,11 @@ mod preset_dimensions_tests {
             .unwrap();
         assert_eq!(preset, "minecraft:normal");
         assert!(fallback);
+        // A content mod's preset is below the pack even when the pack is below vanilla.
+        bundled.insert("fixture:terraces".into(), r#"{"dimensions":{}}"#.into());
+        let selection = vec!["file/b".into(), "vanilla".into()];
+        super::load_world_presets(&selection, &packs, &mut bundled).unwrap();
+        assert_eq!(bundled.keys().collect::<Vec<_>>(), ["minecraft:normal"]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2025,11 +2038,11 @@ fn load_world_presets(
         };
         if let Some(filter) = pack.filter() {
             overrides.hide_lower(&filter);
-            if seen_vanilla {
-                bundled.retain(|preset_id, _| {
-                    !filter.hides_resource(WORLD_PRESET_FOLDER, preset_id, ".json")
-                });
-            }
+            // Content mods' presets sit below every world pack, those under vanilla too.
+            bundled.retain(|preset_id, _| {
+                (!seen_vanilla && preset_id.starts_with("minecraft:"))
+                    || !filter.hides_resource(WORLD_PRESET_FOLDER, preset_id, ".json")
+            });
         }
         for file in pack.list_folder(WORLD_PRESET_FOLDER) {
             if overrides.add_file(&pack.id, &file, || {
@@ -2776,7 +2789,8 @@ impl Game<'_> {
         }
         // The registries the server sends are read on a helper thread while the world prepares, as
         // single player's server thread does (`integrated::serve`): they need only the item data.
-        // `adopt` keeps them only for a world without data packs of its own.
+        // The world's open adopts them, only without data packs of its own, before its mod hooks
+        // can ask for them.
         let sync = super::lan::sync::preload_sync_data(&self.res.core.item_data);
         let startup_control = self.control.take().map(StartupControl::start).transpose()?;
         let mut request = WorldRequest::new(
@@ -2803,7 +2817,9 @@ impl Game<'_> {
         let provenance = startup::time("server.provenance", || load_provenance(&world_dir))?;
         prepared.save.set_provenance(provenance.is_some());
         drop(hooks_step);
-        startup::time("server.open_world", || self.finish_open_world(prepared))?;
+        startup::time("server.open_world", || {
+            self.finish_open_world_with_sync(prepared, sync)
+        })?;
         // Main.main's `access.saveDataTag`: the packs loaded, so their selection is the world's.
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self);
@@ -3002,9 +3018,6 @@ impl Game<'_> {
             force_game_mode: props.force_game_mode,
         };
         drop(net_step);
-        if let Some(sync) = sync {
-            startup::time("server.sync_adopt", || sync.adopt(&self.pack_files()));
-        }
         let host_step = startup::step("server.lan_host");
         if let Err(e) = self.lan_host(settings, net, config) {
             log("WARN", "**** FAILED TO BIND TO PORT!");

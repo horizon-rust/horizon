@@ -114,7 +114,7 @@ macro_rules! entity_count_view {
                 // Multipart hitboxes are not independently admitted world entities.
                 (
                     "minecraft:ender_dragon",
-                    usize::from($level.dragon.as_ref().is_some()),
+                    $level.dragon.iter().count(),
                 ),
             ],
             mobs: &$level.mobs,
@@ -594,6 +594,9 @@ pub(super) struct Levels {
     /// The mod ticket records `open_saved_portal_levels` read for the level it is opening, which
     /// takes them instead of reading the file again.
     startup_mod_tickets: Option<(Dim, Vec<horizon_core::nbt::Tag>)>,
+    /// The saves of the vanilla levels a reset dropped that were still in use then (`SaveDir::closed`): a reset
+    /// that was refused for them is refused again until they are closed.
+    pub(super) closing: Vec<(Dim, std::sync::Weak<()>)>,
     /// The levels mods opened while the server runs, and the requests waiting to be applied.
     pub(super) runtime: super::runtime_levels::RuntimeTable,
 }
@@ -914,7 +917,7 @@ impl Levels {
                 + l.others.len()
                 + l.bolts.len()
                 + l.fangs.list.len()
-                + usize::from(l.dragon.as_ref().is_some())
+                + l.dragon.iter().count()
                 + l.knots.len(),
         )
     }

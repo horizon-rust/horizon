@@ -252,6 +252,21 @@ fn same_enchantment_damage_tags(
         })
 }
 
+/// Whether an installed mod can make the world's recipe, station or profession tables differ
+/// from the ones built at resource load: it decodes recipes, answers their ingredients, adds
+/// recipe property sets or declares villager professions.
+pub(super) fn mods_shape_recipe_tables() -> bool {
+    use mod_api::HookId;
+    !mod_api::__private::parts_installation::recipe_serializers().is_empty()
+        || [
+            HookId::Ingredient,
+            HookId::RecipePropertySets,
+            HookId::RegisterVillagerProfessions,
+        ]
+        .into_iter()
+        .any(mod_api::__private::listened)
+}
+
 /// Owned inputs for [`horizon_world::loot::PackOverlay`], assembled the same way for world open,
 /// `/reload`, and offline world conversion.
 pub(super) struct PackOverlayData {
@@ -716,7 +731,7 @@ impl Game<'_> {
             files,
             conditions,
             hidden: filters,
-        } = build_pack_overlay(&self.mods, stack, root, contributed)?;
+        } = horizon_client::spans::startup::time("wt.overlay", || build_pack_overlay(&self.mods, stack, root, contributed))?;
         let overlay = horizon_world::loot::PackOverlay {
             conditions: &conditions,
             files: &files,
@@ -729,7 +744,7 @@ impl Game<'_> {
         } else {
             &self.res.motion().health
         };
-        let health = base.with_packs(root, &overlay, reload)?;
+        let health = horizon_client::spans::startup::time("wt.health", || base.with_packs(root, &overlay, reload))?;
         let shared = self.res.rest.get().filter(|rest| {
             let inputs = &rest.table_inputs;
             !reload
@@ -743,9 +758,9 @@ impl Game<'_> {
                 && std::ptr::eq(inputs.registry, self.pack.assets.registry)
         });
         // Reading items calls no mod code, so a code mod's server shares them
-        // too. Its recipe kinds do parse through mod code, so the tables built
-        // from recipes are read again.
-        let code_mods = mod_api::__private::installed_code_ids().next().is_some();
+        // too. The tables built from recipes are read again when a mod decodes
+        // recipes, answers their ingredients or adds to what they hold.
+        let mods_shape_recipes = mods_shape_recipe_tables();
         let (items, bindings_match) = startup::time("world.items", || -> Result<_> {
             let mut items = if let Some(rest) = shared {
                 (*rest.items).clone()
@@ -776,11 +791,14 @@ impl Game<'_> {
         })?;
         let bound = match self.world_tables.as_ref().filter(|_| reload) {
             Some(tables) => tables.bound.clone(),
-            None => Arc::new(self.bind_world_registries(root, &overlay, &items, &health.damage)?),
+            None => Arc::new(horizon_client::spans::startup::time("wt.bind_registries", || {
+                self.bind_world_registries(root, &overlay, &items, &health.damage)
+            })?),
         };
         let (recipes, stations, reload_sources) = if let Some(rest) = shared
             && bindings_match
-            && !code_mods
+            && !mods_shape_recipes
+            && !rest.table_inputs.mods_shape_recipes
             && !rest.table_inputs.recipes_use_class_tags
         {
             (rest.recipes.clone(), rest.stations.clone(), None)
@@ -824,6 +842,7 @@ impl Game<'_> {
         // the registries they list.
         // Resolve membership against the very generation that will be published.
         // In particular, generation exhaustion refuses preparation before any state changes.
+        let registries_step = horizon_client::spans::startup::step("wt.datapack_registries");
         let mut datapack_candidate = self.datapack_candidate(stack, &conditions)?;
         if let Some(candidate) = &mut datapack_candidate {
             native_registry_entries::bind_datapack_tags(root, &overlay, candidate)?;
@@ -841,6 +860,8 @@ impl Game<'_> {
                 },
             )
             .transpose()?;
+        drop(registries_step);
+        let _rest_step = horizon_client::spans::startup::step("wt.tail");
         let received = horizon_client::datapack_net::received();
         let datapack_set = if self.is_logical_server() {
             datapack_registries.as_ref()
@@ -964,9 +985,7 @@ impl Game<'_> {
                 pack_tags
                     .get("worldgen/structure")
                     .unwrap_or(&HashMap::new()),
-                pack_tags
-                    .get("worldgen/biome")
-                    .unwrap_or(&HashMap::new()),
+                pack_tags.get("worldgen/biome").unwrap_or(&HashMap::new()),
             )),
         };
         // After the variant load: filtering its entries records condition errors.
@@ -1473,3 +1492,30 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "world_entry/tests.rs"]
 mod tests;
+
+#[cfg(test)]
+mod recipe_table_sharing_tests {
+    struct Quiet;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Quiet {}
+    struct Professions;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Professions {
+        fn register_villager_professions(
+            &self,
+            _: &mod_api::RegistrationContext,
+            _: &mut mod_api::RegisterVillagerProfessionsEvent<'_>,
+        ) {
+        }
+    }
+
+    #[test]
+    fn only_a_mod_that_shapes_recipes_keeps_a_world_from_the_startup_tables() {
+        let shapes = super::mods_shape_recipe_tables;
+        let quiet = vec![mod_api::ModEntry::new("quiet", Box::new(Quiet))];
+        mod_platform::testing::with_mods(quiet.into(), || assert!(!shapes()));
+        let professions = vec![mod_api::ModEntry::new("jobs", Box::new(Professions))];
+        mod_platform::testing::with_mods(professions.into(), || assert!(shapes()));
+        mod_platform::testing::with_recipe_types(&["test:kind"], || assert!(shapes()));
+    }
+}

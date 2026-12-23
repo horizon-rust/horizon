@@ -469,9 +469,10 @@ impl EndState {
         for arrival in std::mem::take(&mut self.arrivals) {
             let moves = match &arrival.traveller {
                 Arriving::Live(id) => moved_ids.contains(id),
-                Arriving::Pearl(p) => {
-                    owns_chunk(((p.position.x.floor() as i32) >> 4, (p.position.z.floor() as i32) >> 4))
-                }
+                Arriving::Pearl(p) => owns_chunk((
+                    (p.position.x.floor() as i32) >> 4,
+                    (p.position.z.floor() as i32) >> 4,
+                )),
             };
             if moves {
                 if let Arriving::Pearl(p) = &arrival.traveller
@@ -771,13 +772,7 @@ impl Game<'_> {
             .get(&(pos.x >> 4, pos.z >> 4))
             .map(|c| &biomes.get(c.biome(pos.x, pos.y, pos.z)).attributes);
         let clock = |name: &str| self.named_clock_time(name);
-        match environment.value_at(
-            "gameplay/creaking_active",
-            &clock,
-            weather,
-            noise,
-            None,
-        ) {
+        match environment.value_at("gameplay/creaking_active", &clock, weather, noise, None) {
             Some(horizon_world::environment_attributes::Value::Bool(active)) => active,
             _ => false,
         }
@@ -1027,8 +1022,19 @@ impl Game<'_> {
         // A dragon or its fireball can leave a cloud in any dimension,
         // even one without an EnderDragonFight.
         self.tick_breath();
-        if let Some((id, from, to)) = self.dragon.as_ref().map(|d| (d.id, d.previous, d.position)) {
-            self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
+        let dragon_steps: Vec<_> = self
+            .dragon
+            .iter()
+            .map(|dragon| {
+                (
+                    dragon.id,
+                    [dragon.previous.x, dragon.previous.y, dragon.previous.z],
+                    [dragon.position.x, dragon.position.y, dragon.position.z],
+                )
+            })
+            .collect();
+        for (id, from, to) in dragon_steps {
+            self.entity_section_step(id, from, to);
         }
         // The spikes' crystals (placed above) join before they light a fire:
         // a mod that cancels one keeps its fire out too.
@@ -2100,13 +2106,7 @@ impl Game<'_> {
             .map(|p| {
                 let [width, height, _] = p.dims();
                 (
-                    p.id,
-                    p.owner,
-                    p.guest,
-                    p.previous,
-                    p.position,
-                    width,
-                    height,
+                    p.id, p.owner, p.guest, p.previous, p.position, width, height,
                 )
             })
             .collect();
@@ -2764,7 +2764,10 @@ mod tests {
         ids.insert(30);
         let taken = src.take_live_arrivals(&ids);
         assert_eq!(
-            taken.iter().filter_map(GatewayArrival::live_id).collect::<Vec<_>>(),
+            taken
+                .iter()
+                .filter_map(GatewayArrival::live_id)
+                .collect::<Vec<_>>(),
             vec![30]
         );
         assert_eq!(
