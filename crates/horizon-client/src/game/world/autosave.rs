@@ -292,16 +292,20 @@ impl Game<'_> {
         // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
         // until save_game_metadata has durably written the matching player files, so a crash in
         // between cannot make an older player file look authoritative without an alert.
+        use horizon_client::spans::startup;
         let mut limbo_error = None;
-        if let Err(error) = self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
-        {
+        if let Err(error) = startup::quiet_time("save.level", || {
+            self.save_level_pass_inner(wait, wait, false, false, terminal_shutdown)
+        }) {
             if super::persist::is_partial_save(error.as_ref()) {
                 limbo_error = Some(error);
             } else {
                 return Err(error);
             }
         }
-        if let Err(error) = self.save_parked_levels_inner(wait, false, false, terminal_shutdown) {
+        if let Err(error) = startup::quiet_time("save.parked_levels", || {
+            self.save_parked_levels_inner(wait, false, false, terminal_shutdown)
+        }) {
             if super::persist::is_partial_save(error.as_ref()) {
                 if limbo_error.is_none() {
                     limbo_error = Some(error);
@@ -320,7 +324,7 @@ impl Game<'_> {
         } else {
             None
         };
-        self.save_game_metadata(wait)?;
+        startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
         // A limbo-read failure fails this save below, after metadata and
         // players, so it must not fire the deferred "saved" notification.
         // Take the flag so `finish_player_autosaves` cannot notify: below, the
@@ -328,7 +332,7 @@ impl Game<'_> {
         // pass. An unfinished batch restores it for the tick poll.
         let notify_when_saved = !wait && limbo_error.is_none();
         self.pending_autosave_notification = false;
-        let players = self.finish_player_autosaves(wait);
+        let players = startup::quiet_time("save.players", || self.finish_player_autosaves(wait));
         if wait {
             let players_finished = match (players, &limbo_error) {
                 (Err(error), Some(partial)) => {
@@ -338,7 +342,7 @@ impl Game<'_> {
                 (players, _) => players?,
             };
             if let Some(round) = region_round {
-                self.wait_for_region_saves(round);
+                startup::quiet_time("save.region_wait", || self.wait_for_region_saves(round));
             }
             if players_finished {
                 let pending = std::mem::take(&mut self.pending_provenance_saves);
