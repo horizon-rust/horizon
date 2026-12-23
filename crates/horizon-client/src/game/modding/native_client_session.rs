@@ -3,6 +3,7 @@
 //! `ClientHost::send_spectator_teleport`).
 
 use super::{Game, Screen, remote::Remote};
+use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_protocol::packets::play::{self, Serverbound as S};
 #[cfg(test)]
 use mod_api::prelude::*;
@@ -594,6 +595,24 @@ impl Game<'_> {
     pub(in crate::game) fn local_chest_armor(&self) -> Option<horizon_client::items::ItemStack> {
         self.native_session()?;
         self.armor[1].clone()
+    }
+
+    /// The local player's stack in `slot` (`getItemBySlot`); None outside a logged-in client
+    /// world, for an empty slot and for the two slots a player has not.
+    pub(in crate::game) fn local_equipment(
+        &self,
+        slot: EquipmentSlot,
+    ) -> Option<horizon_client::items::ItemStack> {
+        self.native_session()?;
+        match slot {
+            EquipmentSlot::MainHand => self.held().cloned(),
+            EquipmentSlot::OffHand => self.offhand.clone(),
+            EquipmentSlot::Head => self.armor[0].clone(),
+            EquipmentSlot::Chest => self.armor[1].clone(),
+            EquipmentSlot::Legs => self.armor[2].clone(),
+            EquipmentSlot::Feet => self.armor[3].clone(),
+            EquipmentSlot::Body | EquipmentSlot::Saddle => None,
+        }
     }
 
     /// Returns true when the open screen's menu maps the given inventory slot `s`
@@ -2028,6 +2047,37 @@ pub(super) mod tests {
                 "a model left without its player is not written"
             );
             assert_eq!(game.player_model.as_ref().unwrap().body_yaw, 395.5);
+        });
+    }
+
+    #[ignore = "daily"]
+    #[test]
+    fn local_equipment_reads_each_slot_from_its_own_place() {
+        use horizon_client::items::ItemStack;
+        use horizon_core::equipment_slot::EquipmentSlot as Slot;
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let stack = |item: &str| Some(ItemStack::new(item, 1));
+            game.selected = 2;
+            game.inventory[2] = stack("minecraft:stick");
+            game.offhand = stack("minecraft:shield");
+            game.armor = [
+                stack("minecraft:iron_helmet"),
+                stack("minecraft:iron_chestplate"),
+                stack("minecraft:iron_leggings"),
+                None,
+            ];
+            let read = |slot| game.local_equipment(slot).map(|s| s.item.to_string());
+            assert_eq!(read(Slot::MainHand).as_deref(), Some("minecraft:stick"));
+            assert_eq!(read(Slot::OffHand).as_deref(), Some("minecraft:shield"));
+            assert_eq!(read(Slot::Head).as_deref(), Some("minecraft:iron_helmet"));
+            assert_eq!(
+                read(Slot::Chest).as_deref(),
+                Some("minecraft:iron_chestplate")
+            );
+            assert_eq!(read(Slot::Legs).as_deref(), Some("minecraft:iron_leggings"));
+            assert_eq!(read(Slot::Feet), None, "nothing worn");
+            assert_eq!(read(Slot::Body), None);
         });
     }
 

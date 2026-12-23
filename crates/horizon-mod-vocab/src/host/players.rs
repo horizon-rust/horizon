@@ -457,6 +457,13 @@ pub trait PlayersClientHost {
     #[access(ClientSetup)]
     fn local_chest_armor(&self) -> Option<ItemStack>;
     /// Side: client.
+    /// The local player's stack in `slot` (`LivingEntity.getItemBySlot`): the selected hotbar
+    /// stack, the off hand or a worn armor piece. `None` when the slot is empty, for `Body` and
+    /// `Saddle`, which a player has not, and outside a logged-in client world. This is the
+    /// client's own copy, and it sends nothing.
+    #[access(ClientSetup)]
+    fn local_equipment(&self, slot: EquipmentSlot) -> Option<ItemStack>;
+    /// Side: client.
     /// Swap the local player's chest armor (container slot 501) with an inventory slot
     /// `slot` (0..36) using pickup clicks, as a player dragging the chest armor would. True
     /// when the swap was made (the chest armor stack changed); false, with nothing changed,
