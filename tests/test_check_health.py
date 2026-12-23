@@ -30,6 +30,13 @@ def init_git_repo(tmp):
     git_run(tmp, "config", "commit.gpgsign", "false")
 
 
+def lose_object(tmp, sha):
+    """Make a blob unreadable, as when a partial clone cannot fetch it."""
+    path = Path(tmp) / ".git" / "objects" / sha[:2] / sha[2:]
+    path.chmod(0o600)  # git writes objects read-only, and Windows does not delete those
+    path.unlink()
+
+
 def run_main(*args):
     out = io.StringIO()
     with contextlib.redirect_stdout(out):
@@ -615,7 +622,7 @@ class PrDeltaTests(unittest.TestCase):
             args = self.repo(tmp, {"crates/demo/src/lib.rs": "#[allow(dead_code)]\nfn a() {}\n"})
             blob = git_run(tmp, "rev-parse", "HEAD:crates/demo/src/lib.rs").strip()
             write(tmp, "crates/demo/src/lib.rs", "#[allow(dead_code)]\nfn b() {}\n")
-            (Path(tmp) / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            lose_object(tmp, blob)
             code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 1, out)
             self.assertIn("could not compare the changed files", out)
@@ -625,7 +632,7 @@ class PrDeltaTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
             blob = git_run(tmp, "rev-parse", "HEAD:tools/health_baseline.json").strip()
-            (Path(tmp) / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            lose_object(tmp, blob)
             code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 1, out)
             self.assertIn("cannot read tools/health_baseline.json", out)
@@ -640,6 +647,28 @@ class PrDeltaTests(unittest.TestCase):
                     code, out = run_main(*args, "--base", "HEAD")
                 self.assertEqual(code, 1, out)
                 self.assertEqual(len(out.splitlines()), 1, out)
+
+    def test_names_from_the_pull_request_cannot_write_workflow_commands_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.repo(tmp, {"crates/a##[notice]b/src/lib.rs": "a\nb\nc\nd\n"},
+                             {"crates": {}, "max_file_lines": 3})
+            write(tmp, "crates/a##[notice]b/src/lib.rs", "a\nb\nc\nd\ne\n")
+            check_health.write_baseline(Path(tmp) / "tools" / "health_baseline.json",
+                                        {"crates": {"demo": {"allows": {"x\n::notice::y": 1}}}, "max_file_lines": 3})
+            code, out = run_main(*args, "--base", "HEAD")
+            self.assertEqual(code, 1, out)
+            self.assertIn("4 -> 5", out)
+            self.assertIn("x\\n::notice::y", out)
+            self.assertNotIn("##[", out)
+            self.assertFalse([line for line in out.splitlines() if line.lstrip().startswith("::")], out)
+
+    def test_update_reports_an_unreadable_old_baseline(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
+            lose_object(tmp, git_run(tmp, "rev-parse", "HEAD:tools/health_baseline.json").strip())
+            code, out = run_main(*args, "--base", "HEAD", "--update")
+            self.assertEqual(code, 1, out)
+            self.assertIn("cannot read tools/health_baseline.json", out)
 
     def test_pure_rename_of_a_legacy_oversized_file_passes_base(self):
         with tempfile.TemporaryDirectory() as tmp:

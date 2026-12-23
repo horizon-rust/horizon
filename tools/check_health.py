@@ -527,6 +527,12 @@ def _run_git(root, *arguments):
     return result
 
 
+def _log_line(text):
+    """`text` as one plain log line. File names and baseline keys come from the pull request, and GitHub reads `::` at
+    the start of a line and `##[` anywhere in one as a command."""
+    return "".join(c if c.isprintable() else ascii(c)[1:-1] for c in text).replace("##[", "## [")
+
+
 def resolve_merge_base(base, root=ROOT):
     """The merge-base SHA of `base` and HEAD under `root`, or None when it cannot be resolved."""
     if not base:
@@ -542,7 +548,8 @@ def _baseline_at_sha(sha, root=ROOT, relative_path=BASELINE_PATH):
         return None
     shown = _run_git(root, "show", f"{sha}:{relative_path}")
     if shown.returncode != 0:
-        if _run_git(root, "ls-tree", sha, "--", relative_path).stdout:
+        listed = _run_git(root, "ls-tree", sha, "--", relative_path)
+        if listed.returncode != 0 or listed.stdout:
             raise OSError(f"cannot read {relative_path} at {sha}: {shown.stderr.strip()}")
         return None  # there was no baseline yet
     try:
@@ -856,22 +863,22 @@ def main(argv=None):
                     relative = baseline_path.resolve().relative_to(root.resolve()).as_posix()
                     base_at_merge = _baseline_at_sha(merge_base_sha, root=root, relative_path=relative)
             except OSError as error:
-                print(f"Code-health check could not compare the changed files: {error}")
+                print(_log_line(f"Code-health check could not compare the changed files: {error}"))
                 return 1
             if base_at_merge is not None:
                 problems = list(dict.fromkeys(compare_baselines(baseline, base_at_merge) + problems))
             for note in notes:
-                print(f"note: {note}")
+                print(_log_line(f"note: {note}"))
             for path, warning in warnings:
                 # GitHub shows this form of line on the pull request; `%`, `:` and `,` have a meaning in it.
                 escaped = path.replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
                 prefix = f"::warning file={escaped}::" if os.environ.get("GITHUB_ACTIONS") else "warning: "
-                print(f"{prefix}{warning}")
+                print(_log_line(prefix + (warning.replace("%", "%25") if prefix[0] == ":" else warning)))
             if problems:
                 print("Code-health ratchet failed (--base PR delta): hard counts may only shrink "
                       "since the merge base:")
                 for problem in problems:
-                    print(f"  {problem}")
+                    print(_log_line(f"  {problem}"))
                 return 1
             print(f"Code-health ratchet passed (--base PR delta vs merge base "
                   f"{merge_base_sha[:12]}): only changed .rs files were checked; "
@@ -888,7 +895,11 @@ def main(argv=None):
         print(f"Code-health ratchet failed: cannot scan {root}: {error}")
         return 1
     problems, lowered = compare(current, baseline, max_file_lines=limit)
-    base = base_baseline(args.base, root=root) if args.base else None
+    try:
+        base = base_baseline(args.base, root=root) if args.base else None
+    except OSError as error:
+        print(f"Code-health ratchet failed: {error}")
+        return 1
 
     if args.update:
         if problems:
