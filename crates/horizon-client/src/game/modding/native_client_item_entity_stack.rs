@@ -1,8 +1,9 @@
 //! The stack of a dropped item a client sees (`ClientHost::client_item_entity_stack`): read from
 //! the entity data the server sent this client, the same data the item is drawn from.
-use super::{Game, api_values::TryIntoApi};
+use super::Game;
+use horizon_client::items::ItemStack;
 use horizon_protocol::{entity_data::Value, item::Stack};
-use mod_api::{EntityRef, ItemStack};
+use mod_api::EntityRef;
 
 /// `ItemEntity.DATA_ITEM`.
 const DATA_ITEM: u8 = 8;
@@ -29,7 +30,7 @@ impl Game<'_> {
         let id = super::entity_id_to_wire(entity.id());
         let data = self.remote.as_ref()?.entity_mirror.data(id);
         let stack = dropped_item_stack(kind, data)?;
-        self.to_stack(&stack)?.try_into_api().ok()
+        self.to_stack(&stack)
     }
 }
 
