@@ -63,6 +63,28 @@ fn changes_until(c: &mut Connection, last: &Change) -> Vec<Change> {
             play::Clientbound::KeepAlive(p) => {
                 c.send(&play::Serverbound::KeepAlive(p).encode()).unwrap()
             }
+            // The next chunks, and who stands in them, wait for these answers.
+            play::Clientbound::ChunkBatchFinished(_) => c
+                .send(
+                    &play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived {
+                        chunks_per_tick: 64.0,
+                    })
+                    .encode(),
+                )
+                .unwrap(),
+            play::Clientbound::PlayerPosition(p) => c
+                .send(
+                    &play::Serverbound::AcceptTeleportation(play::AcceptTeleportation {
+                        id: p.teleport,
+                        x: p.position[0],
+                        y: p.position[1],
+                        z: p.position[2],
+                        yaw: p.yaw,
+                        pitch: p.pitch,
+                    })
+                    .encode(),
+                )
+                .unwrap(),
             play::Clientbound::Disconnect(p) => panic!("disconnected: {p:?}"),
             _ => {}
         }
@@ -135,6 +157,7 @@ fn an_owner_only_value_is_sent_to_its_player_alone() {
             let mut watcher = peer(port, "SecretWatcher", true);
             let mut watched = Vec::new();
             with_server(game, |server, uuid| {
+                assert!(server.native_run_command("tp SecretWatcher SecretOwner"));
                 VALUE
                     .set(store(server), Holder::Player(uuid), 1)
                     .unwrap();
