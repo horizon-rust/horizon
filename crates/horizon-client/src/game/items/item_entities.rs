@@ -423,8 +423,8 @@ impl Game<'_> {
                 // `moveTowardsClosestSpace` draws the speed from the item's own random.
                 let escape_speed = no_physics.then(|| item.random.next_float() * 0.2 + 0.1);
                 let mut entered = Vec::new();
-                let (alive, discarded, landed, original, bubble_surfaces) =
-                    self.tick_item_with_block_contacts(
+                let (alive, discarded, landed, original, bubble_surfaces) = self
+                    .tick_item_with_block_contacts(
                         item,
                         escape_speed,
                         &nearby,
@@ -1318,7 +1318,7 @@ impl Game<'_> {
 
     /// Block.popResource
     pub(super) fn pop_resource(&mut self, pos: [i32; 3], mut stack: ItemStack) {
-        self.pending.attach(pos, &mut stack);
+        self.pending.attach(self.res.items(), pos, &mut stack);
         // Block.popResource: Mth.nextDouble offsets from the level random; the
         // motion is `new ItemEntity(..)`'s own, from the item's random.
         let p = spill::pop_position(&mut self.world.random, pos);
@@ -1361,7 +1361,7 @@ impl Game<'_> {
         face: [i32; 3],
         mut stack: ItemStack,
     ) {
-        self.pending.attach(pos, &mut stack);
+        self.pending.attach(self.res.items(), pos, &mut stack);
         let (p, v) = spill::pop_position_from_face(&mut self.world.random, pos, face);
         // The private overload checks the gamerule after the offsets are drawn.
         if !self
@@ -1406,7 +1406,12 @@ impl Game<'_> {
             .is_some_and(|(slot, _)| {
                 slot == self.selected && self.inventory[self.selected].is_none()
             })
-            .then(|| self.use_start.item.clone().unwrap_or_else(|| thrown.clone()));
+            .then(|| {
+                self.use_start
+                    .item
+                    .clone()
+                    .unwrap_or_else(|| thrown.clone())
+            });
         if let Some(stack) = &stop_stack {
             self.stop_using_item(stack);
         }
