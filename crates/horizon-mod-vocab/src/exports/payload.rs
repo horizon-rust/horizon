@@ -2,8 +2,7 @@ mod payload;
 pub mod __private {
     pub mod game {
         pub use crate::parts::{
-            PayloadReceiver, Payloads, asked_player_exhaustion, check_payload_token,
-            installed_payloads,
+            PayloadReceiver, Payloads, check_payload_token, installed_payloads,
         };
     }
 }

@@ -45,9 +45,8 @@ use horizon_protocol::{
     packets::custom_payload::{PayloadCodecs, PayloadFlow, PayloadProtocol as CodecProtocol},
     payload_negotiation::{self as negotiation, Flow, Manifest, Phase, RegistrationPhase},
 };
-use mod_api::__private::game::{
-    PayloadReceiver, Payloads, asked_player_exhaustion, installed_payloads,
-};
+use mod_api::__private::asked_player_exhaustion;
+use mod_api::__private::game::{PayloadReceiver, Payloads, installed_payloads};
 use mod_api::{PayloadDirection, PayloadId, PayloadProtocol, PayloadSendError};
 use std::{
     collections::HashMap,
