@@ -1,3 +1,0 @@
-ids = ["method:ClientHost::set_window_title"]
-why = "A client mod can rename the game window, as a modpack does through Window.setTitle. Splitscreen still appends its window and player names."
-migrate = "Additive; no change needed."
