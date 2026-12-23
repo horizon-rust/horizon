@@ -1141,18 +1141,11 @@ impl Game<'_> {
     /// `spawnExitPortal`'s place for a portal the fight knows no location of:
     /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, podium location).below()`.
     fn podium_ground(&self) -> [i32; 3] {
-        let mut y = (0..256)
-            .rev()
-            .find(|&y| {
-                let f = self.res.facts().get(self.world.block(0, y, 0));
-                (f.full_collision || f.fluid != horizon_client::blocks::Fluid::None)
-                    && !f.name.ends_with("_leaves")
-            })
-            .unwrap_or(0);
+        let mut y = self.motion_blocking_no_leaves(0, 0) - 1;
         while &*self.block_name([0, y, 0]) == "minecraft:bedrock" && y > 63 {
             y -= 1;
         }
-        [0, y.max(1), 0]
+        [0, y.max(self.world.bottom_y() + 1), 0]
     }
     /// Whether the chunks the podium stands in are here to read.
     fn podium_lit(&self) -> bool {
