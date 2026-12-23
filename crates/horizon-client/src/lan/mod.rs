@@ -47,6 +47,7 @@ pub mod handshake_gate;
 pub mod hub;
 pub mod import;
 mod io_pool;
+pub mod lids;
 pub mod menu;
 pub mod menu_extra_rev;
 pub mod outgoing_watch;
