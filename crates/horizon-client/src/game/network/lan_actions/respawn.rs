@@ -201,6 +201,7 @@ impl Game<'_> {
             g.food = 20;
             g.saturation = 5.0;
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             // ServerPlayer.restoreFrom(old, false): the base values come back,
             // and the new player has the max health they give.
             if let Some(m) = g.new_body(false) {
@@ -946,9 +947,7 @@ impl Game<'_> {
         if let Some((_, kind)) = self.combat.exploded_kinds.iter().rfind(|(m, _)| *m == id) {
             return Some(kind.clone());
         }
-        self.dragon
-            .get(id)
-            .map(|_| "minecraft:ender_dragon".into())
+        self.dragon.get(id).map(|_| "minecraft:ender_dragon".into())
     }
 
     /// The dying guest's last blow (`LivingEntity.getLastDamageSource`), its
