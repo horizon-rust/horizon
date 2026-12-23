@@ -346,3 +346,26 @@ fn a_band_aborted_with_decorations_out_still_updates_and_saves() {
         assert!(started.elapsed() < Duration::from_secs(10));
     }
 }
+
+/// A decoration `wait` already took in is part of the save after it, which does not wait for it.
+#[test]
+fn a_save_takes_the_decoration_a_wait_took_in() {
+    horizon_threads::jobs::configure(3);
+    let generator = Arc::new(NotingGenerator::default());
+    let mut streaming = streamer(&generator, 3);
+    let mut world = World::new(BlockStateId(0), 0);
+    let mut center = None;
+    sweep(&mut streaming, &mut world, |streaming, _, _| {
+        center = streaming.deferred.iter().find_map(|done| match done {
+            Done::Decorated(x, z, ..) => Some((*x, *z)),
+            _ => None,
+        });
+        center.is_none()
+    });
+    let center = center.expect("a wait that ended with a decoration");
+    let started = Instant::now();
+    streaming.save(&mut world, true);
+    assert!(started.elapsed() < Duration::from_secs(10));
+    let saved = generator.saved.lock().unwrap();
+    assert!(saved[&center].writes.contains(&center));
+}

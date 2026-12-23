@@ -4429,6 +4429,18 @@ impl Streaming {
         owed
     }
 
+    /// A result `wait` already took out of the mailbox that a save waits for (`save_waits`).
+    fn deferred_for_save(&mut self) -> Option<Done> {
+        let waited_for = |done: &Done| {
+            matches!(
+                done,
+                Done::Decorated(..) | Done::Generated(..) | Done::Saved(..) | Done::LightView(..)
+            )
+        };
+        let at = self.deferred.iter().position(waited_for)?;
+        Some(self.deferred.remove(at))
+    }
+
     /// Check out the proto saves, yielding for late full saves first.
     pub fn prepare_save(
         &mut self,
@@ -4455,7 +4467,9 @@ impl Streaming {
             // waits is seen at the top of the loop instead of after the
             // whole deadline.
             let left = deadline.saturating_duration_since(now);
-            match self.shared.done.recv_timeout(left.min(CRASH_POLL)) {
+            let done = (self.deferred_for_save())
+                .or_else(|| self.shared.done.recv_timeout(left.min(CRASH_POLL)));
+            match done {
                 Some(Done::Decorated(x, z, region, finals, writes)) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
@@ -4510,7 +4524,8 @@ impl Streaming {
         mut now: impl FnMut() -> std::time::Instant,
     ) -> SaveStep {
         while now() < deadline {
-            let Some(done) = self.shared.done.try_recv() else {
+            let Some(done) = (self.deferred_for_save()).or_else(|| self.shared.done.try_recv())
+            else {
                 break;
             };
             match done {
