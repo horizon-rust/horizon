@@ -1060,6 +1060,8 @@ mod main_dimension_tests {
 #[cfg(test)]
 mod rule_tests {
     use super::*;
+    use crate::game::api_values::install_parts;
+    use mod_api::{Hooks, ModEntry, Registrar};
 
     /// The day cycle names the timelines and the clock, and the game's facts read them back.
     #[test]
