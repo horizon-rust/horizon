@@ -330,7 +330,8 @@ def unbuildable(items: dict) -> set[str]:
     for name, signature in calls.items():
         takes, _, gives = signature.partition(") -> ")
         made |= {*re.findall(r"\w+", gives), *([name.split(":", 1)[1].split("::")[-2]] if "Self" in gives else [])}
-        if name.startswith("handle:") or items.get(f"trait:{name.split(':', 1)[1].rpartition('::')[0]}", {}).get("role") == "call":
+        owner = items.get(f"trait:{name.split(':', 1)[1].rpartition('::')[0]}", {})
+        if name.startswith("handle:") or owner.get("role") == "call":
             taken |= set(re.findall(r"\w+", takes))
     carried = {ref for name, item in items.items() if name.startswith("hook:") for ref in item.get("refs", [])}
     return {name for name, item in items.items() if item.get("kind") == "struct" and item.get("non_exhaustive")
