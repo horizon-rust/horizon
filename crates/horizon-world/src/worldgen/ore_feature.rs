@@ -915,6 +915,10 @@ mod section_column_tests {
         fn block_state(&mut self, position: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
             Ok(self.region.block(position)?)
         }
+        /// Leaves some columns out, and the top of the others.
+        fn ensure_can_write(&mut self, [x, y, _]: [i32; 3]) -> Result<bool, PlacementQueryError> {
+            Ok(x < 20 && y < 28)
+        }
         fn section_column(
             &mut self,
             [x, y, z]: [i32; 3],
@@ -960,7 +964,7 @@ mod section_column_tests {
     /// Reading a column at once, and writing its runs of equal blocks at once,
     /// places the same blocks, with the same draws, as block by block, also
     /// where ores fill sections that held only air and empty sections of their
-    /// last block.
+    /// last block, and at the edges of the blocks that may be written.
     #[test]
     fn whole_columns_place_the_blocks_single_reads_place() {
         let registry = registry();
