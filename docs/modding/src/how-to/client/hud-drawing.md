@@ -92,10 +92,11 @@ bar and count are not drawn twice. NeoForge has no counterpart.
 ## Changing or hiding an item's count
 
 `item_count_text` is asked just before the count in an item's corner is drawn, wherever the shared decorations path
-draws one. `event.text` arrives as the game would draw it (`"64"`, or a screen's own text such as a quick craft drag's
-yellow capped count) and `event.color` as white (`0xFFFFFFFF`, ARGB). Write a shorter text, clear it to hide the count,
-or change the colour; the text stays right-aligned to the slot's corner. A stack of one shows no count and is not asked
-about. The hook runs each frame a count is drawn, so keep it cheap.
+draws one. `event.text` arrives as the game would draw it (`"64"`, or a caller's own text: a quick craft drag's yellow
+capped count, or a mod's `gui_draw_item_with` text) and `event.color` as white (`0xFFFFFFFF`, ARGB). Write a shorter
+text, clear it to hide the count, or change the colour; the text stays right-aligned to the slot's corner. A caller's
+own text is yours to keep or change, so leave text you don't recognise as it is. A stack of one shows no count and is
+not asked about, unless its caller gives text of its own. The hook runs each frame a count is drawn, so keep it cheap.
 
 ```rust,ignore
 fn item_count_text(&self, _: &dyn ClientHost, event: &mut ItemCountTextEvent<'_>) {
