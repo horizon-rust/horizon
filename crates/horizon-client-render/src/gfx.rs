@@ -2580,6 +2580,8 @@ pub struct Renderer {
     shadow_seen_scratch: crate::fast_hash::FxHashSet<SectionKey>,
     /// Shadow translucent section draws, retained between frames.
     shadow_translucent_scratch: Vec<(u64, [u32; 5], (u32, Option<u32>))>,
+    /// The frame's visible sections with translucent quads (`draw_frame`).
+    translucent_scratch: Vec<u32>,
     /// Lava's sprite layers, which a pack's solid terrain draws (`pack_atlas::game_terrain`).
     pack_lava_layers: Vec<u16>,
     pub hud: HudRenderer,
@@ -5976,6 +5978,7 @@ impl Renderer {
             shadow_boxed_scratch: Vec::new(),
             shadow_seen_scratch: crate::fast_hash::FxHashSet::default(),
             shadow_translucent_scratch: Vec::new(),
+            translucent_scratch: Vec::new(),
             pack_lava_layers: Vec::new(),
             hud,
             menu_blur: None,
@@ -6125,6 +6128,36 @@ impl Renderer {
     pub fn set_light_palettes(&mut self, palettes: Option<Arc<dyn crate::pack_hooks::Lightmaps>>) {
         self.light_palettes = palettes;
         self.lightmap_key = None;
+    }
+    /// Reads the streaks of `atlas`'s rain and snow sprites, which the renderer
+    /// holds, so the classic weather pass can draw only those.
+    pub fn set_weather_streaks(&mut self, atlas: &crate::hud::HudAtlas) {
+        let pixels = atlas.pixels();
+        for (kind, name) in ["environment/rain", "environment/snow"]
+            .into_iter()
+            .enumerate()
+        {
+            let Some(&r) = atlas.sprites.get(name) else {
+                self.weather.set_streaks(&self.queue, kind, [0.0; 2], None);
+                continue;
+            };
+            let (x, y) = (
+                (r.u0 * atlas.width as f32).round() as u32,
+                (r.v0 * atlas.height as f32).round() as u32,
+            );
+            let (w, h) = r.texels((atlas.width, atlas.height));
+            // A pack's animated sheet changes its streaks frame by frame.
+            let animated =
+                (atlas.sprite_animations.iter()).any(|(a, _)| [a.u0, a.v0] == [r.u0, r.v0]);
+            let streaks = (!animated)
+                .then(|| {
+                    crate::weather::streaks(w, h, |i, j| {
+                        pixels[((y + j) * atlas.width + x + i) as usize * 4 + 3]
+                    })
+                })
+                .flatten();
+            (self.weather).set_streaks(&self.queue, kind, [r.u0, r.v0], streaks.as_deref());
+        }
     }
     /// The resource packs' `core/position_tex_color` on the underwater overlay
     /// (`HudAtlas::water_shader`) over `misc/underwater` of `atlas`, or the native overlay.
@@ -7595,6 +7628,8 @@ impl Renderer {
         self.shadow_visible.clear();
         self.shadow_visible.shrink_to_fit();
         self.translucent_draws.clear();
+        self.translucent_scratch.clear();
+        self.translucent_scratch.shrink_to_fit();
         self.translucent_draws.shrink_to_fit();
         self.origins.clear();
         self.origins.shrink_to_fit();
@@ -11281,7 +11316,10 @@ impl Renderer {
                 self.origins.push(section_instance(v.origin, 0, 1.0));
             }
         } else {
-            for v in &visible {
+            for (i, v) in visible.iter().enumerate() {
+                if let Some(next) = visible.get(i + resident::PREFETCH_AHEAD) {
+                    sections.prefetch(next.slot);
+                }
                 let section = sections.get(v.slot);
                 let code = fade_code(section, &v.key);
                 self.origins
@@ -11432,9 +11470,21 @@ impl Renderer {
         // Listed sections whose solid quads the pass draws: it counts them among the
         // sections it kept.
         let mut gpu_solid = 0;
-        if !mesh_frame {
+        // The sections of `visible` with translucent quads, by their place in it: the sorting
+        // loop below visits only these, not every visible section a second time.
+        let mut translucent = std::mem::take(&mut self.translucent_scratch);
+        translucent.clear();
+        if mesh_frame {
+            translucent.extend(0..visible.len() as u32);
+        } else {
             for (i, v) in visible.iter().enumerate() {
+                if let Some(next) = visible.get(i + resident::PREFETCH_AHEAD) {
+                    self.sections.prefetch(next.slot);
+                }
                 let s = self.sections.get(v.slot);
+                if s.translucent > 0 {
+                    translucent.push(i as u32);
+                }
                 if gpu_frame
                     && s.gpu_draws_solid(crate::streaming::in_view_distance(
                         from, radius, v.key.0, v.key.2,
@@ -11692,7 +11742,12 @@ impl Renderer {
         let count = visible.len() + visible_lods.len();
         let budget = (count / 8).max(15).min(count);
         self.translucency_cursor %= count.max(1);
-        for (i, v) in visible.iter().enumerate().rev() {
+        for (at, &i) in translucent.iter().enumerate().rev() {
+            if let Some(next) = at.checked_sub(resident::PREFETCH_AHEAD) {
+                self.sections
+                    .prefetch(visible[translucent[next] as usize].slot);
+            }
+            let (i, v) = (i as usize, &visible[i as usize]);
             let s = self.sections.get_mut(v.slot);
             if s.translucent == 0 {
                 continue;
@@ -11762,6 +11817,7 @@ impl Renderer {
                 ));
             }
         }
+        self.translucent_scratch = translucent;
         // Sections went back to front (`visible` is sorted by distance, then
         // key): tiles' water only needs sorting in when there is some.
         let section_translucent = self.translucent_draws.len();
@@ -15649,7 +15705,14 @@ impl Renderer {
                 if !native
                     .is_some_and(|n| n.draw_weather(&mut pass, &self.weather, &self.entity_group))
                 {
-                    self.weather.draw(&mut pass, &self.entity_group);
+                    if frame.dynamic_lights.is_empty()
+                        && frame.colored_lights.is_empty()
+                        && frame.world_warp.is_none()
+                    {
+                        self.weather.draw_streaks(&mut pass, &self.entity_group);
+                    } else {
+                        self.weather.draw(&mut pass, &self.entity_group);
+                    }
                 }
                 pass.set_bind_group(0, &self.group, &[]);
             }
