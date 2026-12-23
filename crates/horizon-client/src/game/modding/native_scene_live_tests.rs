@@ -297,6 +297,31 @@ fn a_scene_draws_a_chest_with_the_built_in_renderer() {
             mod_api::SceneBlock::new([0, 0, 0], chest, Some(entity())),
         ]);
         assert_eq!(two, 2 * one);
+        // At the edge of the coordinates, and beyond what is drawn.
+        let at = |pos| mod_api::SceneBlock::new(pos, chest, Some(entity()));
+        assert_eq!(drawn(vec![at([i32::MAX, 400, i32::MIN])]), one);
+        let refused = |held: usize, blocks| {
+            let mut batch = HudBatch::scratch([320, 240]);
+            batch.vertices.resize(held, bytemuck::Zeroable::zeroed());
+            let result = GameDrawContext::new(game, &mut batch).draw_scene(
+                RECT,
+                &Scene::new(blocks),
+                view(),
+            );
+            assert_eq!(batch.vertices.len(), held, "nothing is drawn");
+            result
+        };
+        assert_eq!(
+            refused(0, vec![at([0; 3]), at([0, 384, 0])]),
+            Err(SceneError::BadView)
+        );
+        assert_eq!(
+            refused(
+                crate::game::native_scene::SCENE_MAX_VERTICES - 1,
+                vec![at([0; 3])]
+            ),
+            Err(SceneError::TooManyBlocks)
+        );
     });
 }
 

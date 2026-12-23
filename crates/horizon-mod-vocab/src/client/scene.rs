@@ -389,9 +389,11 @@ pub enum SceneError {
     /// Not a client's drawing (a server, or no game window).
     Unavailable,
     /// The view or box is not finite, its scale isn't above 0, or the scene seen through
-    /// it would not stay in finite GUI coordinates.
+    /// it would not stay in finite GUI coordinates. Also a scene with `minecraft:` block
+    /// entities that is 384 blocks or more wide or tall.
     BadView,
-    /// More than [`SCENE_MAX_BLOCKS`] blocks.
+    /// More than [`SCENE_MAX_BLOCKS`] blocks, or `minecraft:` block entities with more to
+    /// draw than a screen can hold (thousands of signs full of glowing text).
     TooManyBlocks,
     /// More than [`SCENE_MAX_ENTITIES`] entities.
     TooManyEntities,

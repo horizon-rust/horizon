@@ -164,6 +164,42 @@ fn scene_pot_sherds(entity: &mod_api::SceneBlockEntity) -> [Option<String>; 4] {
     })
 }
 
+/// The most vertices a screen's batch may hold once a scene's built-in block entities are
+/// added: signs full of glowing text would otherwise outgrow the GPU's largest buffer.
+pub(super) const SCENE_MAX_VERTICES: usize = 1 << 21;
+/// The widest and tallest scene the built-in block entity renderers draw, in blocks: a
+/// level's height.
+pub(super) const SCENE_MAX_SPAN: i64 = 384;
+
+/// What to take off a scene's positions so that its temporary world holds them all: zero
+/// for a scene that fits as it is. `None` for a scene wider or taller than
+/// [`SCENE_MAX_SPAN`].
+fn scene_origin(positions: impl Iterator<Item = [i32; 3]>) -> Option<[i64; 3]> {
+    let mut bounds = [[i64::MAX, i64::MIN]; 3];
+    for pos in positions {
+        for ([min, max], at) in bounds.iter_mut().zip(pos.map(i64::from)) {
+            *min = (*min).min(at);
+            *max = (*max).max(at);
+        }
+    }
+    let mut origin = [0; 3];
+    for (axis, [min, max]) in bounds.into_iter().enumerate() {
+        if max - min >= SCENE_MAX_SPAN {
+            return None;
+        }
+        // The overworld's height, and its border.
+        let (low, high) = if axis == 1 {
+            (-64, 319)
+        } else {
+            (-30_000_000, 30_000_000)
+        };
+        if min < low || max > high {
+            origin[axis] = min - low;
+        }
+    }
+    Some(origin)
+}
+
 struct SceneWorldKeyBlock {
     pos: [i32; 3],
     state: horizon_world::registry::BlockStateId,
@@ -173,6 +209,8 @@ struct SceneWorldKeyBlock {
 
 struct PreparedSceneWorld {
     key: Vec<SceneWorldKeyBlock>,
+    /// [`scene_origin`]: `world` and `pot_sherds` are keyed by [`Self::local`] positions.
+    origin: [i64; 3],
     world: World,
     pot_sherds: std::collections::HashMap<(i32, i32, i32), [Option<String>; 4]>,
 }
@@ -192,24 +230,32 @@ impl SceneWorldCache {
         air: horizon_world::registry::BlockStateId,
         facts: &horizon_client::blocks::BlockFacts,
         blocks: &SceneBlocks<'_, '_>,
-    ) -> std::sync::Arc<PreparedSceneWorld> {
+    ) -> Result<std::sync::Arc<PreparedSceneWorld>, SceneError> {
         let matches = self
             .prepared
             .as_ref()
             .is_some_and(|prepared| prepared.matches(blocks));
         if !matches {
+            let origin =
+                scene_origin(blocks.cells.iter().map(|b| b.pos)).ok_or(SceneError::BadView)?;
             self.prepared = Some(std::sync::Arc::new(PreparedSceneWorld::build(
-                air, facts, blocks,
+                air, facts, blocks, origin,
             )));
         }
-        self.prepared
+        Ok(self
+            .prepared
             .as_ref()
             .expect("scene world cache was just prepared")
-            .clone()
+            .clone())
     }
 }
 
 impl PreparedSceneWorld {
+    /// Where the temporary world holds the scene's block at `pos`.
+    fn local(origin: [i64; 3], pos: [i32; 3]) -> [i32; 3] {
+        std::array::from_fn(|axis| (i64::from(pos[axis]) - origin[axis]) as i32)
+    }
+
     fn entity_key(entity: Option<&mod_api::SceneBlockEntity>) -> Option<mod_api::SceneBlockEntity> {
         entity.and_then(|entity| (entity.id.namespace() == "minecraft").then(|| (*entity).clone()))
     }
@@ -231,6 +277,7 @@ impl PreparedSceneWorld {
         air: horizon_world::registry::BlockStateId,
         facts: &horizon_client::blocks::BlockFacts,
         blocks: &SceneBlocks<'_, '_>,
+        origin: [i64; 3],
     ) -> Self {
         let mut world = World::new(air, 0);
         let mut section_lights = std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
@@ -243,31 +290,32 @@ impl PreparedSceneWorld {
                 light: block.light,
                 entity: Self::entity_key(block.entity),
             });
-            let at = (block.pos[0] >> 4, block.pos[2] >> 4);
+            let [x, y, z] = Self::local(origin, block.pos);
+            let at = (x >> 4, z >> 4);
             if world.chunks.get(&at).is_none() {
                 world.chunks.insert(
                     at,
                     std::sync::Arc::new(horizon_client::chunk::Chunk::empty(at.0, at.1)),
                 );
             }
-            let _ = world.set_stored(block.pos[0], block.pos[1], block.pos[2], block.state);
+            let _ = world.set_stored(x, y, z, block.state);
             if let Some(chunk) = world.chunks.get(&at)
-                && let Some(section) = chunk.section_index(block.pos[1])
+                && let Some(section) = chunk.section_index(y)
             {
                 let lights = section_lights.entry((at, section)).or_insert_with(|| {
                     Box::new(std::array::from_fn(|i| {
                         chunk.sections[section].light.get(i)
                     }))
                 });
-                lights[horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2])] =
+                lights[horizon_client::chunk::index(x, y, z)] =
                     packed_light(block.light);
             }
             if let Some(seed) = block.entity
                 && seed.id.namespace() == "minecraft"
             {
                 let name = &*facts.get(block.state).name;
-                let pos = (block.pos[0], block.pos[1], block.pos[2]);
-                let entity = scene_vanilla_block_entity(seed, block.pos, name)
+                let pos = (x, y, z);
+                let entity = scene_vanilla_block_entity(seed, [x, y, z], name)
                     .or_else(|| BlockEntity::for_block(name));
                 if name == "minecraft:decorated_pot" {
                     pot_sherds.insert(pos, scene_pot_sherds(seed));
@@ -286,6 +334,7 @@ impl PreparedSceneWorld {
         }
         Self {
             key,
+            origin,
             world,
             pot_sherds,
         }
@@ -686,7 +735,9 @@ impl Game<'_> {
     /// the order drawn. `extra` adds quads in the scene's coordinates before
     /// the scene is seen and sorted (a living scene's entities and particles,
     /// `native_scene_live`). Nothing is drawn when a quad seen through the
-    /// view isn't finite. API 422.
+    /// view isn't finite, or built-in block entities make the scene span
+    /// [`SCENE_MAX_SPAN`] blocks or fill the batch past [`SCENE_MAX_VERTICES`].
+    /// API 422.
     pub(super) fn draw_scene_quads(
         &self,
         batch: &mut HudBatch,
@@ -741,7 +792,7 @@ impl Game<'_> {
                 self.res.facts().air,
                 self.res.facts(),
                 blocks,
-            ))
+            )?)
         } else {
             None
         };
@@ -888,14 +939,14 @@ impl Game<'_> {
                     let local_camera = transform.map_or(scene_camera, |pose| {
                         pose.inverse().transform_point3(scene_camera)
                     });
+                    let prepared = prepared
+                        .as_ref()
+                        .expect("vanilla scene world is required for block entities");
+                    let origin = prepared.origin.map(|v| v as f64);
                     let vanilla_scene = scene_block_entity_context(
                         self,
-                        scene_world.expect("vanilla scene world is required for block entities"),
-                        DVec3::new(
-                            f64::from(local_camera.x),
-                            f64::from(local_camera.y),
-                            f64::from(local_camera.z),
-                        ),
+                        &prepared.world,
+                        local_camera.as_dvec3() - DVec3::from_array(origin),
                         partial,
                         i64::try_from(tick).unwrap_or(i64::MAX),
                         &anim,
@@ -908,13 +959,16 @@ impl Game<'_> {
                     let mut vertices = Vec::new();
                     self.res.block_entity_render().render_block(
                         &vanilla_scene,
-                        block.pos,
+                        PreparedSceneWorld::local(prepared.origin, block.pos),
                         block.state.0,
                         Mat4::from_translation(at),
                         packed_light(block.light),
                         &mut vertices,
                     );
                     append_entity_quads(&mut quads, &vertices, &point, &direction);
+                    if batch.vertices.len() + quads.len() * 6 > SCENE_MAX_VERTICES {
+                        return Err(SceneError::TooManyBlocks);
+                    }
                 } else {
                     let original;
                     let (entity, partial, game_time, animation_time) = if let Some((_, entity)) =
@@ -1188,5 +1242,21 @@ mod tests {
         assert!(min_quads.iter().any(|q| q.normal == Vec3::NEG_X));
         assert!(min_quads.iter().any(|q| q.normal == Vec3::NEG_Y));
         assert!(min_quads.iter().any(|q| q.normal == Vec3::NEG_Z));
+    }
+
+    #[test]
+    fn a_scene_outside_the_world_is_moved_into_it() {
+        let origin = |positions: &[[i32; 3]]| scene_origin(positions.iter().copied());
+        assert_eq!(origin(&[[0, -64, -5], [3, 319, 2]]), Some([0; 3]));
+        // Above the build height: both halves of a double chest land inside it, side by side.
+        let pair = [[0, 400, 0], [1, 400, 0]];
+        let moved = origin(&pair).unwrap();
+        let local = pair.map(|pos| PreparedSceneWorld::local(moved, pos));
+        assert_eq!(local, [[0, -64, 0], [1, -64, 0]]);
+        let edge = [i32::MAX, 0, i32::MIN];
+        let [x, _, z] = PreparedSceneWorld::local(origin(&[edge]).unwrap(), edge);
+        assert_eq!([x, z], [-30_000_000; 2]);
+        assert_eq!(origin(&[[0, 0, 0], [0, 384, 0]]), None);
+        assert_eq!(origin(&[[i32::MIN, 0, 0], [i32::MAX, 0, 0]]), None);
     }
 }
