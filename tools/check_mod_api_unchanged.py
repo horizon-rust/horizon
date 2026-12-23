@@ -15,7 +15,8 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   numbering, with --allow-added. A version-bumped hook named by a new surface change note in
   crates/horizon-mod-vocab/changes/ may change its own dispatch arm (the surface report checks its breaking
   change is noted); every other arm must still match. A hook or host call such a note names may also be
-  removed, or a named call change its signature: an API no SDK has published yet can still be taken back.
+  removed, or a named call change its signature, if the last published SDK does not have it: an API no SDK has
+  published can still be taken back. When that SDK can't be read, nothing may go.
   An additive change may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
@@ -50,6 +51,7 @@ run builds the generator's crates and their dependencies twice.
 import argparse
 from bisect import bisect_left
 import difflib
+import functools
 import hashlib
 import json
 import os
@@ -727,7 +729,7 @@ def noted_hooks(ids):
 def noted_calls(ids):
     """The host calls among a note's `ids`, by the names the guest imports them under: an area of the registrar
     (`MenusRegistrar::inventory_slot`) is one `Registrar`."""
-    calls = {entry.partition(":")[2] for entry in ids if entry.startswith(("call:", "method:"))}
+    calls = {entry.partition(":")[2].removeprefix("prelude::") for entry in ids if entry.startswith(("call:", "method:"))}
     return calls | {f"Registrar::{call.partition('::')[2]}" for call in calls
                     if call.partition("::")[0].endswith("Registrar")}
 
@@ -746,18 +748,80 @@ def noted_bumped_hooks(base_dir, head_dir, ids):
     return noted_hooks(ids) & before & after
 
 
-def guest_wire_without_noted_calls(guest, calls):
-    """The guest wire with the forwarders of the host calls `calls` removed, and those found."""
-    kept, found = [], set()
-    for line in guest.splitlines(keepends=True):
-        names = [name.partition("#")[0] for name in HOST_IMPORT.findall(line)]
-        if not names and (stub := GUEST_UNSUPPORTED.match(line)):
-            names = [stub[1]]
-        if len(names) == 1 and names[0] in calls:
-            found.add(names[0])
-        else:
-            kept.append(line)
-    return "".join(kept), found
+def forwarded_call(line):
+    """The name of the one host call the forwarder on `line` makes, or None."""
+    names = [name.partition("#")[0] for name in HOST_IMPORT.findall(line)]
+    if not names and (stub := GUEST_UNSUPPORTED.match(line)):
+        names = [stub[1]]
+    return names[0] if len(names) == 1 else None
+
+
+def changed_calls(guest, base):
+    """The host calls whose forwarders are not the same on both sides, but for the imports' position numbers."""
+    def lines(text):
+        blank = HOST_IMPORT.sub(lambda match: f'host_import!("{match[1]}", 0u32', text)
+        return {(call, line) for line in blank.splitlines(keepends=True) if (call := forwarded_call(line))}
+    return {call for call, _ in lines(guest) ^ lines(base)}
+
+
+def guest_wire_without_calls_named(guest, calls):
+    """The guest wire without the forwarders of the host calls `calls`."""
+    return "".join(line for line in guest.splitlines(keepends=True) if forwarded_call(line) not in calls)
+
+
+def surface_names(surface, calls):
+    """The hooks and host calls of an exported surface and its calls (`horizon-stage surface --calls`), by the names
+    `noted_hooks` and `noted_calls` give a note's."""
+    ids = set()
+
+    def walk(value):
+        if isinstance(value, dict):
+            if isinstance(value.get("id"), str):
+                ids.add(value["id"])
+            value = value.values()
+        elif not isinstance(value, list):
+            return
+        for item in value:
+            walk(item)
+    walk(surface)
+    hooks, methods = noted_hooks(ids), noted_calls(ids) | {call["key"] for call in calls["calls"]}
+    if not hooks or not methods:
+        raise ValueError("its surface names no hooks or no calls")
+    return hooks, methods
+
+
+def published_names(base, target):
+    """The hooks and host calls of the last SDK published before `base`. Raises when that can't be read: a guess would
+    let a published one go."""
+    sys.path.insert(0, str(ROOT / "tools/ci"))
+    import surface_report
+    sdk = surface_report.previous_sdk(base)
+    if not sdk:
+        raise ValueError("no published SDK's tag was found")
+    env = dict(os.environ, CARGO_TARGET_DIR=str(target))
+    subprocess.run(["cargo", "build", "--locked", "--quiet", "-p", "horizon-stage", "--bin", "horizon-stage"],
+                   cwd=ROOT, env=env, check=True)
+    with tempfile.TemporaryDirectory(prefix="mod-api-sdk-") as work:
+        surface, calls = surface_report.historical_surface(target / "debug/horizon-stage", sdk, Path(work))
+        return surface_names(json.loads(surface.read_text(encoding="utf-8")), json.loads(calls.read_text(encoding="utf-8")))
+
+
+def unpublished(hooks, calls, published):
+    """Those of `hooks` and `calls` the last published SDK does not have: only these can be taken back. `published`
+    reads that SDK's; when it can't, or there is none to ask, nothing counts as unpublished."""
+    if not hooks and not calls:
+        return set(), set()
+    try:
+        if published is None:
+            raise ValueError("this comparison has no repository to read it from")
+        sdk_hooks, sdk_calls = published()
+    except (OSError, subprocess.CalledProcessError, RuntimeError, ValueError, KeyError, TypeError) as error:
+        print(f"The last published SDK could not be read ({error}), so nothing a change note names may be removed "
+              "or changed.")
+        return set(), set()
+    if kept := (hooks & sdk_hooks) | (calls & sdk_calls):
+        print("Published in an SDK, so a change note cannot remove or change them: " + ", ".join(sorted(kept)))
+    return hooks - sdk_hooks, calls - sdk_calls
 
 
 def hook_wire_names(root, revision=None):
@@ -842,11 +906,12 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
     return modules
 
 
-def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
+def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None,
+                        published=None):
     """The catalog hooks, host calls, handler traits, parts modules, change-noted version-bumped hooks and
     shared item overrides the head adds or bumps, when they explain every generated difference, whether
     a listed exact hook-notes revision was used, and the hooks and host calls it removes or changes under a new
-    change note; empty sets and False when they don't."""
+    change note, which no SDK may have published (`published`, see `unpublished`); empty sets and False when they don't."""
     nothing = set(), set(), set(), set(), set(), set(), False, set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
@@ -860,7 +925,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
     ids = new_note_ids(base_root, head_root, base_revision)
     removed_hooks = added_catalog_hooks(head_dir, base_dir) if HOOK_CATALOG in changed and not hooks else set()
-    if HOOK_CATALOG in changed and not hooks and (not removed_hooks or removed_hooks - noted_hooks(ids)):
+    if HOOK_CATALOG in changed and not hooks and (
+            not removed_hooks or removed_hooks - noted_hooks(ids)
+            or unpublished(removed_hooks, set(), published)[0] != removed_hooks):
         return nothing
     noted = set(removed_hooks)
     bumped = set() if hooks else noted_bumped_hooks(base_dir, head_dir, ids)
@@ -884,16 +951,16 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         head = canonical_guest_wire(read_text(head_dir / GUEST_WIRE, [head_root] if head_root else []))
         head = guest_wire_by_rust_names(head, hook_wire_names(head_root))
         # What a new note names may be gone or changed: it is left out on both sides, and everything else has to
-        # match as ever. That the note is right is the surface report's verdict.
+        # match as ever. Only what no SDK has published counts: the surface report takes any break a note explains.
         if removed_hooks:
             base, found = guest_wire_without_named_hooks(base, removed_hooks)
             if found != removed_hooks:
                 return nothing
             base = HOOK_NAME.sub(lambda name: "" if name[1] in removed_hooks else name[0], base)
-        calls_noted = noted_calls(ids)
-        head, found_head = guest_wire_without_noted_calls(head, calls_noted)
-        base, found_base = guest_wire_without_noted_calls(base, calls_noted)
-        noted |= found_head | found_base
+        named_calls = unpublished(set(), noted_calls(ids) & changed_calls(head, base), published)[1]
+        head = guest_wire_without_calls_named(head, named_calls)
+        base = guest_wire_without_calls_named(base, named_calls)
+        noted |= named_calls
         full, base_full = head, base
         head, held_calls = guest_wire_without_held_additions(head, base)
         if head is None:
@@ -1142,9 +1209,9 @@ def head_internal_keys(head_dir, head_root):
 
 
 def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=None, listed=None,
-            base_revision=None):
+            base_revision=None, published=None):
     """Compare two snapshot folders, print the report and return the exit status. `listed` is the removal file's
-    entries (default: tools/mod_api_removed_internals.txt)."""
+    entries (default: tools/mod_api_removed_internals.txt), `published` reads the last published SDK's names."""
     base_dir, head_dir = Path(base_dir), Path(head_dir)
     files_added, files_removed, diffs = diff_files(base_dir, head_dir, base_root, head_root)
     # A strict file only the head wrote (the base's older hook_snapshot does not write it yet) has nothing to compare.
@@ -1183,7 +1250,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     if allow_added and not files_added and not files_removed:
         (hook_additions, call_additions, handler_additions, parts_additions,
          bumped_hooks, shared, notes_revised, noted) = explained_additions(
-            base_dir, head_dir, diffs, base_root, head_root, base_revision)
+            base_dir, head_dir, diffs, base_root, head_root, base_revision, published)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
         if bumped_hooks:
@@ -1517,7 +1584,8 @@ def main(argv=None):
         head_compile, head_run = snapshot(ROOT, scratch / "head-out", target, "working tree")
         print(f"Mod API base snapshot: {route}; base {base_time}, working tree {head_compile + head_run:.0f} s "
               f"(compile {head_compile:.0f} s, generator {head_run:.0f} s).", flush=True)
-        return compare(base_dir, scratch / "head-out", args.allow_added, base_root, ROOT, base_revision=base)
+        return compare(base_dir, scratch / "head-out", args.allow_added, base_root, ROOT, base_revision=base,
+                       published=functools.lru_cache(lambda: published_names(base, target)))
     except (RuntimeError, OSError, ValueError, KeyError) as error:
         print(f"Mod API check failed: {error}")
         return 2
