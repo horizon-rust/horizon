@@ -270,9 +270,9 @@ WORKFLOW = ".github/workflows/ci.yml"
 
 
 def gate_steps(workflow: str) -> list[str]:
-    """The workflow's steps that run this script, or fetch what it compares with."""
-    scripts = ("tools/ci/surface_report.py", "tools/ci/mod_api_baseline.py")
-    return [step for step in workflow.split("\n      - ") if any(script in step for script in scripts)]
+    """The workflow's steps that run this script, or store, upload or fetch what it compares with."""
+    marks = ("tools/ci/surface_report.py", "tools/ci/mod_api_baseline.py", "name: mod-api-base-")
+    return [step for step in workflow.split("\n      - ") if any(mark in step for mark in marks)]
 
 
 def gate_changed(sha: str, run_git=git) -> str:

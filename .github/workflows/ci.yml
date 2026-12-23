@@ -645,15 +645,21 @@ jobs:
         run: |
           if [ "$STORE" = true ]; then
             python3 tools/check_mod_api_unchanged.py --store-snapshot "$CARGO_TARGET_DIR/mod-points-snapshots"
-            python3 tools/ci/surface_report.py --store-layouts "$CARGO_TARGET_DIR/wire-layouts"
-            python3 tools/ci/mod_api_baseline.py stage "$CARGO_TARGET_DIR" "$GITHUB_SHA" "$RUNNER_TEMP/mod-api-base"
           else
             cargo build --locked -p horizon-mod-api-gen --example hook_snapshot
-            cargo build --locked -p horizon-mod-api --example wire_layouts
           fi
-      # A failed upload or download only costs pull requests the time of building the base.
-      - name: Upload this commit's mod API results for pull requests
+          cargo build --locked -p horizon-mod-api --example wire_layouts
+      # The builds above must pass; keeping, uploading and fetching their results need not: a failure only costs pull
+      # requests the time of building the base, and must not hold up the merge queue.
+      - name: Keep this commit's compiled layouts, and stage both results
+        id: stage
         if: github.event_name != 'pull_request' && env.SAVE_BUILD_DISK == 'true' && startsWith(runner.name, 'blacksmith-')
+        continue-on-error: true
+        run: |
+          python3 tools/ci/surface_report.py --store-layouts "$CARGO_TARGET_DIR/wire-layouts"
+          python3 tools/ci/mod_api_baseline.py stage "$CARGO_TARGET_DIR" "$GITHUB_SHA" "$RUNNER_TEMP/mod-api-base"
+      - name: Upload this commit's mod API results for pull requests
+        if: steps.stage.outcome == 'success'
         continue-on-error: true
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
