@@ -6076,6 +6076,7 @@ mod tests {
         };
 
         super::super::native_guest_turn_tests::with_guests(|game| {
+            crate::game::native_entity_refs::tests::load_join_area(game);
             let dir = std::env::temp_dir()
                 .join(format!("hz-integrated-usercache-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -6735,17 +6736,6 @@ mod tests {
             ]
             .into();
             mod_platform::testing::with_mods(mods, || {
-                // The game fixture bypasses content_root, which normally resolves
-                // the particle registry before any hook converts particle values.
-                let particles: Vec<_> = ParticleType::ALL
-                    .iter()
-                    .map(|ty| format!("minecraft:{}", ty.name()))
-                    .collect();
-                mod_api::__private::resolve_particles(particles.iter().map(String::as_str), |id| {
-                    ParticleType::from_name(id)
-                        .map(|ty| mod_api::__private::ParticleKind::Vanilla(ty as u32))
-                })
-                .unwrap();
                 // The zombie's speed is replaced, its hidden strength shown,
                 // its omen back at the default and its regeneration hidden,
                 // and the strength it shows keeps the flag off. The guest's
@@ -6926,6 +6916,8 @@ pub(crate) mod world_spawn_sync_tests {
         );
         guest.placed = true;
         guest.dimension = "minecraft:the_nether".into();
+        // The guest's entity id is taken.
+        game.next_entity = game.next_entity.max(1);
         game.lan.as_mut().unwrap().hub.guests.push(guest);
         rx
     }
@@ -7428,6 +7420,7 @@ mod provenance_vehicle_tests {
                     held: &cargo,
                 });
             }
+            crate::game::native_entity_refs::tests::load_join_area(game);
             game.lan_guest_joined(12, &[], [3.0, 64.0, 5.0]);
             assert!(game.boats.is_empty() && game.world.loaded_entities.is_empty());
             let guest = game

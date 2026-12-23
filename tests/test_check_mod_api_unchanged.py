@@ -702,9 +702,10 @@ class CompareTests(unittest.TestCase):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
 
-    def compare_bumped_hook(self, edit, with_note=True, note_id="hook:dimension_transition_screen_draw"):
+    def compare_bumped_hook(self, edit, with_note=True, note_id="hook:dimension_transition_screen_draw",
+                            versions=(None, 2), published=lambda: ({"dimension_transition_screen_draw"}, {"other"})):
         """The gate's status for the base's dispatch against one whose first arm changed and whose later
-        records moved up by one, as a version bump's arm would."""
+        records moved up by one, as a version bump's arm would. `versions` are the hook's on each side."""
         snaps = Snapshots(self)
         base_root = Path(snaps.tmp.name, "base-root")
         head_root = Path(snaps.tmp.name, "head-root")
@@ -714,6 +715,13 @@ class CompareTests(unittest.TestCase):
         if with_note:
             (head_changes / "bumped-hook.toml").write_text(
                 f'ids = ["{note_id}"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        for root, version in zip((base_root, head_root), versions):
+            declarations = root / gate.HOOK_DECLARATIONS
+            declarations.mkdir(parents=True)
+            written = f"        version = {version}\n" if version else ""
+            (declarations / "dimension_transition_screen_draw.rs").write_text(
+                f'pub trait Hooks {{\n    /// Mods ask for `hook_version = 9`.\n    #[hook(\n        side = "client",\n'
+                f"{written}    )]\n    fn dimension_transition_screen_draw();\n}}\n", encoding="utf-8")
         hooks = [{"name": name, "neoforge": "none"} for name in (
             "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
         catalog = json.dumps({"hooks": hooks})
@@ -721,7 +729,24 @@ class CompareTests(unittest.TestCase):
                 "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
         head = {"catalog.json": catalog,
                 "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
-        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root,
+                         published=published)
+
+    def test_a_noted_hook_changes_its_arm_only_with_a_higher_version_or_unpublished(self):
+        def edit(dispatch):
+            return dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+
+        def unreadable():
+            raise OSError("no releases")
+        for versions in ((None, None), (None, 1), (2, 2), (3, 2)):
+            with self.subTest(versions=versions):
+                status, text = self.compare_bumped_hook(edit, versions=versions)
+                self.assertEqual(status, 1, text)
+                self.assertIn("Published in an SDK", text)
+                self.assertEqual(self.compare_bumped_hook(edit, versions=versions, published=unreadable)[0], 1)
+                status, text = self.compare_bumped_hook(
+                    edit, versions=versions, published=lambda: ({"other"}, {"other"}))
+                self.assertEqual(status, 0, text)
 
     def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
         for note_id in ("hook:dimension_transition_screen_draw", "method:Hooks::dimension_transition_screen_draw"):

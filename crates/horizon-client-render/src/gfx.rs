@@ -9054,6 +9054,11 @@ impl Renderer {
                 .mesh_terrain
                 .as_ref()
                 .map(|m| m.mesh_shape(&self.device)),
+            indirect: self
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
         };
         let snapshot = self.native_build_snapshot();
         self.native_pack_loader
@@ -9251,6 +9256,11 @@ impl Renderer {
             entity_maps: self.shared_material_maps.each_ref().map(Option::as_ref),
             looks: self.looks_layout.as_ref().filter(|_| terrain_looks),
             mesh: mesh_shape.as_ref(),
+            indirect: self
+                .adapter
+                .get_downlevel_capabilities()
+                .flags
+                .contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
         };
         let metadata = native_pack::Metadata::of(&report);
         let (pack, labels) = native_pack::NativePack::new(

@@ -1112,7 +1112,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         states: 0,
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
-        tabs: vec![&tab],
+        tabs: vec![tab.clone()],
         names: BTreeMap::new(),
         stew_effects: BTreeMap::new(),
     };
@@ -1188,7 +1188,7 @@ fn creative_tab_item_variants_emit_component_stacks() {
         states: 0,
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
-        tabs: vec![&tab],
+        tabs: vec![tab.clone()],
         names: BTreeMap::new(),
         stew_effects: BTreeMap::new(),
     };
@@ -1334,6 +1334,133 @@ fn creative_tab_ordering_and_rich_icons_merge_across_packages() {
     let error = Plan::new(&base, &mods).err().unwrap().to_string();
     assert!(error.contains("ordering cycle"), "{error}");
     assert!(error.contains("alpha:other") && error.contains("zeta:a"));
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// A creative tab leaves out the stacks it cannot show, and only those: unknown component types,
+/// and a second use for an item with `shrink_after_ticks`, here another mod's.
+#[test]
+fn creative_tabs_leave_out_only_the_stacks_they_cannot_show() {
+    let scratch = std::env::temp_dir().join(format!("horizon-tab-stacks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states":[{"item":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    let ruby = folder_mod(
+        &scratch.join("ruby"),
+        &[
+            ("horizon-mod.toml", &manifest("ruby", "")),
+            (
+                "data/ruby/horizon/item/snack.json",
+                r#"{"template":"minecraft:stick","shrink_after_ticks":20}"#,
+            ),
+        ],
+    );
+    let stack = |(id, components): &(&str, &str)| {
+        format!(r#"{{"id":"{id}","components":{{{components}}}}}"#)
+    };
+    let shown = [
+        (
+            "minecraft:painting",
+            r#""minecraft:painting/variant":"minecraft:kebab""#,
+        ),
+        (
+            "minecraft:stick",
+            r#""minecraft:custom_data":{"a":1},"!minecraft:lore":{}"#,
+        ),
+        ("minecraft:stick", r#""minecraft:consumable":{}"#),
+        (
+            "ruby:snack",
+            r#""minecraft:custom_name":"Snack","!minecraft:consumable":{}"#,
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:equippable":{"slot":"head","swappable":false}"#,
+        ),
+    ];
+    let second_use = "is a second use beside the item's shrink_after_ticks";
+    let left_out = [
+        (
+            "minecraft:stick",
+            r#""minecraft:fod":{}"#,
+            "minecraft:fod is not a known component type".to_owned(),
+        ),
+        (
+            "minecraft:stick",
+            r#""!minecraft:fod":{}"#,
+            "minecraft:fod is not a known component type".to_owned(),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:consumable":{}"#,
+            format!("minecraft:consumable {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:equippable":{"slot":"head"}"#,
+            format!("minecraft:equippable {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:blocks_attacks":{}"#,
+            format!("minecraft:blocks_attacks {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:kinetic_weapon":{}"#,
+            format!("minecraft:kinetic_weapon {second_use}"),
+        ),
+    ];
+    let items: Vec<String> = (left_out.iter().map(|(id, c, _)| stack(&(*id, *c))))
+        .chain(shown.iter().map(stack))
+        .collect();
+    let tab = |icon: &(&str, &str), items: &str| {
+        format!(
+            r#"{{"title":"T","icon":{},"items":[{items}]}}"#,
+            stack(icon)
+        )
+    };
+    let tabs = folder_mod(
+        &scratch.join("tabs"),
+        &[
+            ("horizon-mod.toml", &manifest("tabs", "")),
+            (
+                "data/tabs/horizon/creative_tab/a.json",
+                &tab(&shown[3], &items.join(",")),
+            ),
+            (
+                "data/tabs/horizon/creative_tab/b.json",
+                &tab(&("ruby:snack", r#""minecraft:consumable":{}"#), ""),
+            ),
+        ],
+    );
+    let mods = [ruby, tabs];
+    let plan = Plan::new(&base, &mods).unwrap();
+    let mut warnings: Vec<String> = (left_out.iter().enumerate())
+        .map(|(i, (id, _, why))| {
+            format!("mod tabs: creative tab tabs:a: items[{i}] {id} left out: {why}")
+        })
+        .collect();
+    warnings.push(format!(
+        "mod tabs: creative tab tabs:b: icon ruby:snack shown without its components: \
+         minecraft:consumable {second_use}"
+    ));
+    assert_eq!(plan.warnings, warnings);
+    let read = &mods[1].content.creative_tabs;
+    assert_eq!(plan.tabs[0].items, read[0].items[left_out.len()..]);
+    assert_eq!(plan.tabs[0].icon_components, read[0].icon_components);
+    assert!(plan.tabs[0].icon_components.is_some());
+    assert_eq!(plan.tabs[1].icon, "ruby:snack");
+    assert_eq!(plan.tabs[1].icon_components, None);
     fs::remove_dir_all(&scratch).unwrap();
 }
 

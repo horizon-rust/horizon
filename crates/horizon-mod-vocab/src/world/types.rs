@@ -2126,6 +2126,32 @@ impl StructureAt {
     }
 }
 
+/// A structure start a chunk refers to, from `LevelRef::structure_starts`: the structure, the
+/// chunk that owns the start, and its pieces as a save writes them (`id`, `BB`, a template
+/// piece's `Template`, `TPX`, `TPY`, `TPZ` and `Rot`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct StructureStartAt {
+    /// Registry id of the structure.
+    pub structure: String,
+    /// The chunk that owns the start.
+    pub chunk: [i32; 2],
+    /// Its pieces (`StructurePiece.createTag`); a piece Horizon cannot save is left out.
+    pub pieces: Vec<Compound>,
+}
+
+impl StructureStartAt {
+    /// A start of `structure` owned by `chunk`.
+    pub fn new(structure: String, chunk: [i32; 2], pieces: Vec<Compound>) -> Self {
+        Self {
+            structure,
+            chunk,
+            pieces,
+        }
+    }
+}
+
 /// A loaded block entity from `LevelRef::block_entities`: its block's position and its type.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[non_exhaustive]

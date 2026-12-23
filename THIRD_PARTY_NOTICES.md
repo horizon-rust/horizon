@@ -116,6 +116,8 @@ It limits recursive parsing and lowering of GLSL after preprocessing and reports
 when the nesting limit is exceeded.
 The HLSL backend writes an ordinary level-zero texture sample as `SampleLevel(..., 0.0)`, while
 comparison textures keep `SampleCmpLevelZero`; HLSL has no ordinary `SampleLevelZero` method.
+The MSL backend leaves `@invariant` out before MSL 2.1, which has no such attribute, where it
+refused the shader.
 The shared interpolation defaults also compile with `glsl-in` alone, without needing the
 SPIR-V or WGSL frontend to enable them.
 The HLSL backend's texture-sampling offset cast preserves the offset's scalar or vector width,
