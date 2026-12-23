@@ -266,7 +266,7 @@ impl Game<'_> {
     }
 
     /// Handle a client's `horizon:menu_extra` pickup or shift-click on an inventory mod slot.
-    pub(in crate::game) fn inventory_extra_slot_click(&mut self, conn: u32, payload: &[u8]) {
+    pub(in crate::game) fn inventory_extra_slot_pickup(&mut self, conn: u32, payload: &[u8]) {
         let Some((uuid, rev, dead, spectator, carried_before)) =
             self.lan.as_ref().and_then(|lan| {
                 let g = lan.hub.guest(conn)?;
