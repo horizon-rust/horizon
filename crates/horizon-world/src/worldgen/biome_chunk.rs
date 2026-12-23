@@ -358,6 +358,26 @@ impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
     }
 }
 
+/// The ids of the corners nearest to the four quarter steps along x of one
+/// cell row, from each corner's squared offsets; the first of equally near
+/// corners. The steps are compared side by side and without a branch: which
+/// corner is nearest is as good as random.
+#[inline(always)]
+fn nearest_corners(xs: &[[f64; 4]; 8], y: &[f64; 8], z: &[f64; 8], ids: &[u64; 8]) -> [u64; 4] {
+    let mut best = [f64::INFINITY; 4];
+    let mut nearest = [ids[0]; 4];
+    for corner in 0..8 {
+        let zy = z[corner] + y[corner];
+        for step in 0..4 {
+            let distance = zy + xs[corner][step];
+            let nearer = best[step] > distance;
+            best[step] = if nearer { distance } else { best[step] };
+            nearest[step] = if nearer { ids[corner] } else { nearest[step] };
+        }
+    }
+    nearest
+}
+
 /// Bake the 26.4 `CachedChunkBiomeResolver` result for one chunk. The source
 /// closure receives absolute quart coordinates, including the one-cell margin
 /// around the target chunk.
@@ -497,20 +517,7 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
                     for ly in ly0..ly1 {
                         for lz in lz0..lz1 {
                             let (y, z) = (&ys[step(ly)], &zs[step(lz)]);
-                            // The four steps along x side by side and without a branch:
-                            // which corner is nearest is as good as random.
-                            let mut best = [f64::INFINITY; 4];
-                            let mut nearest = [ids[0]; 4];
-                            for corner in 0..8 {
-                                let zy = z[corner] + y[corner];
-                                for step in 0..4 {
-                                    let distance = zy + xs[corner][step];
-                                    let nearer = best[step] > distance;
-                                    best[step] = if nearer { distance } else { best[step] };
-                                    nearest[step] =
-                                        if nearer { ids[corner] } else { nearest[step] };
-                                }
-                            }
+                            let nearest = nearest_corners(&xs, y, z, &ids);
                             let row = (ly << 8) | (lz << 4);
                             for lx in lx0..lx1 {
                                 let id = nearest[step(lx)] as u8;
@@ -858,6 +865,49 @@ mod tests {
     /// Each baked section against one compacted from the biome of every block,
     /// zoomed on its own: the same blocks, in the same form and size, also when
     /// a corner's biome gets no block and must not count as present.
+    /// Against the search this replaced, one block at a time. Every other
+    /// round draws from a few values only, so that many corners are equally
+    /// near.
+    #[test]
+    fn nearest_corners_are_those_a_search_block_by_block_finds() {
+        let mut state = 0x9e37_79b9_7f4a_7c15u64;
+        let mut ties = 0;
+        for round in 0..20_000 {
+            let mut term = || {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                if round % 2 == 0 {
+                    (state >> 62) as f64 * 0.25
+                } else {
+                    (state >> 11) as f64 / (1u64 << 53) as f64 * 2.0
+                }
+            };
+            let xs: [[f64; 4]; 8] = std::array::from_fn(|_| std::array::from_fn(|_| term()));
+            let y: [f64; 8] = std::array::from_fn(|_| term());
+            let z: [f64; 8] = std::array::from_fn(|_| term());
+            let zy: [f64; 8] = std::array::from_fn(|corner| z[corner] + y[corner]);
+            let expected: [u64; 4] = std::array::from_fn(|step| {
+                let mut selected = 0;
+                let mut best = f64::INFINITY;
+                for corner in 0..8 {
+                    let distance = zy[corner] + xs[corner][step];
+                    ties += u32::from(best == distance);
+                    if best > distance {
+                        best = distance;
+                        selected = corner;
+                    }
+                }
+                selected as u64
+            });
+            assert_eq!(
+                nearest_corners(&xs, &y, &z, &[0, 1, 2, 3, 4, 5, 6, 7]),
+                expected
+            );
+        }
+        assert!(ties > 1_000, "{ties}");
+    }
+
     #[test]
     fn baked_sections_equal_sections_compacted_from_every_block() {
         let (min_y, height) = (-16, 32);
