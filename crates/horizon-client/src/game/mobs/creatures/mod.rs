@@ -3062,7 +3062,7 @@ impl Game<'_> {
                     if self.combat.hit_landed
                         && let Some(snapshot) = snapshot
                     {
-                        self.mob_weapon_post_attack_on_player(snapshot, "minecraft:mob_attack");
+                        self.mob_weapon_post_attack_on_player(snapshot, &kind);
                     }
                 }
                 // Bee.doHurtTarget: a sting that hurt leaves the stinger in the
@@ -3089,7 +3089,7 @@ impl Game<'_> {
                     self.combat.hit_landed = self.attack_hits_player(amount, from, &kind);
                     if self.combat.hit_landed {
                         if let Some(attacker) = attacker {
-                            self.mob_weapon_post_attack_on_player(attacker, "minecraft:mob_attack");
+                            self.mob_weapon_post_attack_on_player(attacker, &kind);
                         }
                         self.give_player_effect(effect, ticks, amplifier);
                     }
@@ -3400,16 +3400,12 @@ impl Game<'_> {
                     target,
                     amount,
                     source,
-                    weapon,
                     motion,
                 } => {
                     // `Mob.doHurtTarget`: the held weapon's damage effects
                     // and attack bonus run over the base amount first.
-                    let (amount, source) = if weapon {
-                        self.mob_weapon_damage_for_mob(source, target, amount, motion)
-                    } else {
-                        (amount, source)
-                    };
+                    let (amount, source) =
+                        self.mob_weapon_damage_for_mob(source, target, amount, motion);
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
                 }
                 MobEvent::StabPostAttack {
@@ -3445,17 +3441,13 @@ impl Game<'_> {
                     effect,
                     ticks,
                     amplifier,
-                    weapon,
                     motion,
                 } => {
                     // CaveSpider, Husk and WitherSkeleton.doHurtTarget: the
                     // effect sits inside the branch where the hit landed, and
                     // `LivingEntity.addEffect` takes a mob as well as a player.
-                    let (amount, source) = if weapon {
-                        self.mob_weapon_damage_for_mob(source, target, amount, motion)
-                    } else {
-                        (amount, source)
-                    };
+                    let (amount, source) =
+                        self.mob_weapon_damage_for_mob(source, target, amount, motion);
                     self.combat.hit_landed = self.mob_attacks_mob(target, amount, source);
                     if self.combat.hit_landed
                         && let Some(t) = self.mobs.iter_mut().find(|m| m.id == target)

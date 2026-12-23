@@ -1793,6 +1793,10 @@ pub struct Mob {
     /// `LivingEntity.currentImpulseContextResetGraceTime`: ticks left to keep
     /// the impulse context after a wind charge or mace impulse.
     pub impulse_grace_time: i32,
+    /// `LivingEntity.currentImpulseImpactPos`: the point fall damage is
+    /// measured from while the impulse context stands (`storeNullable`
+    /// `current_explosion_impact_pos`, absent when null).
+    pub impulse_impact_pos: Option<Vec3>,
     pub age: u32,
     pub limb_position: f32,
     pub limb_speed: f32,
@@ -1803,13 +1807,6 @@ pub struct Mob {
     pub max_swell: i32,
     pub ambient_timer: i32,
     pub fall_distance: f64,
-    /// `LivingEntity.currentImpulseImpactPos`: where the impulse that waives
-    /// fall damage (`setIgnoreFallDamageFromCurrentImpulse`, a mace smash's
-    /// `MaceItem.hurtEnemy`) was struck. A fall is credited only the part
-    /// below this point while `impulse_grace_time` runs; a landing at or
-    /// below it resets the context. Saved beside the grace time
-    /// (`current_explosion_impact_pos`), as vanilla's `LivingEntity` does.
-    pub impulse_impact: Option<Vec3>,
     /// `Entity.stuckSpeedMultiplier`: the next move is scaled by it.
     pub stuck_multiplier: Vec3,
     /// `Entity.pistonDeltas` and `pistonDeltasGameTime`: how far a moving
@@ -2424,18 +2421,12 @@ pub enum MobEvent {
         amount: f32,
         source: Damage,
     },
-    /// An attack that runs post-attack effects when the hit lands. `weapon`
-    /// is `Mob.doHurtTarget`'s: the amount is the pre-enchantment base and
-    /// the game runs the held weapon's damage effects and attack bonus
-    /// over it; the paths that compute their own final amount (a hoglin's
-    /// throw, a goat's ram, a spear stab) leave it false.
+    /// An attack that runs post-attack effects when the hit lands.
     AttackMob {
         target: u32,
         amount: f32,
         source: Damage,
-        weapon: bool,
-        /// As [`MobEvent::AttackPlayer`]'s last field: the attacker's fall
-        /// state when the blow was struck.
+        /// As [`MobEvent::AttackPlayer`]'s last field.
         motion: Option<(f64, bool)>,
     },
     /// A melee hit on another mob whose effect rides the hit:
@@ -2449,9 +2440,7 @@ pub enum MobEvent {
         effect: &'static str,
         ticks: i32,
         amplifier: i32,
-        /// As [`MobEvent::AttackMob`]'s `weapon`.
-        weapon: bool,
-        /// As [`MobEvent::AttackMob`]'s `motion`.
+        /// As [`MobEvent::AttackPlayer`]'s last field.
         motion: Option<(f64, bool)>,
     },
     /// `ItemStack.hurtEnemy` of a mob's mace smash (`MaceItem.hurtEnemy`),
@@ -2472,7 +2461,7 @@ pub enum MobEvent {
         /// fall for this blow: a blow that did not land puts the removed
         /// fall-speed delta back (its fall was never stopped in vanilla).
         fall_velocity_y: f64,
-        /// The impulse context (`impulse_impact`, `impulse_grace_time`)
+        /// The impulse context (`impulse_impact_pos`, `impulse_grace_time`)
         /// before the tick recorded this blow's: a blow that did not land
         /// restores it, so an earlier context the blow reused survives.
         prev_impulse: Option<[f64; 3]>,
@@ -4516,6 +4505,7 @@ impl Mob {
             invulnerable_time: 0,
             death_time: 0,
             impulse_grace_time: 0,
+            impulse_impact_pos: None,
             age: 0,
             limb_position: 0.0,
             limb_speed: 0.0,
@@ -4526,7 +4516,6 @@ impl Mob {
             // Mob.ambientSoundTime starts at 0.
             ambient_timer: 0,
             fall_distance: 0.0,
-            impulse_impact: None,
             stuck_multiplier: Vec3::ZERO,
             piston: Default::default(),
             persistent: false,
@@ -5326,7 +5315,7 @@ impl Mob {
             && self.last_hurt_mob.is_none()
             && self.ai.last_hurt_by_player_ref.is_none()
             && self.impulse_grace_time == 0
-            && self.impulse_impact.is_none()
+            && self.impulse_impact_pos.is_none()
             && !self.ai.swinging
             && self.velocity == Vec3::ZERO
             && self.position == self.previous

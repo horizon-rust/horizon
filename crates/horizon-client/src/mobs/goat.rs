@@ -613,7 +613,6 @@ fn ram_tick(m: &mut Mob, cx: &mut Cx) {
             Target::Living(Who::Mob(id)) => cx.events.push(MobEvent::AttackMob {
                 target: id,
                 amount,
-                weapon: false,
                 motion: None,
                 // The same `noAggroMobAttack`: a ram angers no mob.
                 source: Damage {

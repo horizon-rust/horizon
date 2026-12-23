@@ -398,7 +398,6 @@ fn stab_attack(
                     target: id,
                     amount: damage,
                     source,
-                    weapon: false,
                     motion: None,
                 });
                 // `EnchantmentHelper.doPostAttackEffects` of the attacker

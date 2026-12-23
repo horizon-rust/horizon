@@ -598,7 +598,6 @@ impl Goal for Charge {
                 target: id,
                 amount,
                 source: super::Damage::mob(m.id, from),
-                weapon: false,
                 motion: None,
             },
         });

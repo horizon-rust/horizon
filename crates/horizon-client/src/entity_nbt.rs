@@ -11,8 +11,8 @@ use crate::{
     nbt_path::{byte_value, int_value, short_value},
     projectiles::{Projectile, ProjectileKind},
     save::{
-        IMPACT_POS_KEY, doubles, float, floats, item_from_nbt, item_to_nbt, number, put,
-        read_doubles, text, uuid_from_tag, uuid_tag,
+        doubles, float, floats, item_from_nbt, item_to_nbt, number, put, read_doubles, text,
+        uuid_from_tag, uuid_tag,
     },
 };
 use horizon_core::{geometry::Vec3, random::LegacyRandom};
@@ -1102,15 +1102,18 @@ pub fn mob_to_nbt(
         "current_impulse_context_reset_grace_time",
         Tag::Int(m.impulse_grace_time),
     );
-    // `LivingEntity.addAdditionalSaveData`: `storeNullable` of the impulse
-    // impact beside the grace, as the player save does. A mob with no
-    // impact leaves the key out, dropping any stale raw-compound copy.
-    match m.impulse_impact {
-        Some(at) => {
-            map.insert(IMPACT_POS_KEY.into(), doubles(&[at.x, at.y, at.z]));
+    // `LivingEntity.addAdditionalSaveData`:
+    // `storeNullable(current_explosion_impact_pos, …)` writes no key for a
+    // null impact point, so a stale loaded copy goes too.
+    match m.impulse_impact_pos {
+        Some(pos) => {
+            map.insert(
+                "current_explosion_impact_pos".into(),
+                crate::save::doubles(&[pos.x, pos.y, pos.z]),
+            );
         }
         None => {
-            map.remove(&horizon_core::nbt::JavaString::from(IMPACT_POS_KEY));
+            map.remove(&"current_explosion_impact_pos".into());
         }
     }
     // `LivingEntity.addAdditionalSaveData`: `lastHurtByPlayer` and its memory
@@ -2438,9 +2441,9 @@ fn mob_from_nbt_at(
     // `LivingEntity.readAdditionalSaveData`: the grace time
     // (`getIntOr(…, 0)`) and the impact point (`read(…).orElse(null)`), as
     // `save::saved_impulse` reads them for a player.
-    let saved_impulse = crate::save::saved_impulse(Some(tag));
-    m.impulse_grace_time = saved_impulse.reset_grace_time;
-    m.impulse_impact = saved_impulse.impact_position;
+    let impulse = crate::save::saved_impulse(Some(tag));
+    m.impulse_grace_time = impulse.reset_grace_time;
+    m.impulse_impact_pos = impulse.impact_position;
     // Mob.readAdditionalSaveData overrides what the constructor set (copper
     // golems and elder guardians start persistent).
     m.persistent = flag(tag, "PersistenceRequired");
@@ -5484,7 +5487,7 @@ mod mob_hidden_speed_tests {
         let mut m = mob_from_nbt(&input, &types(), 7, None).unwrap();
         assert_eq!(m.impulse_grace_time, 17);
         assert_eq!(
-            m.impulse_impact,
+            m.impulse_impact_pos,
             Some(Vec3::new(1.5, 60.0, -2.5)),
             "the impact point loads with the grace"
         );
@@ -5498,7 +5501,7 @@ mod mob_hidden_speed_tests {
             Some([1.5, 60.0, -2.5]),
             "and saves back beside it"
         );
-        m.impulse_impact = None;
+        m.impulse_impact_pos = None;
         let tag = mob_to_nbt(&m, [202, 0, 0, 1], Some(&input), None, |_| None);
         assert_eq!(
             tag.get("current_explosion_impact_pos"),

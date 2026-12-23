@@ -573,6 +573,7 @@ impl Game<'_> {
             return;
         }
         let feet = [m.position.x, m.position.y, m.position.z];
+        let silent = m.silent;
         let team = self.mob_team(attacker).cloned();
         let sound = if target_on_ground {
             if fall > HEAVY_THRESHOLD {
@@ -583,7 +584,9 @@ impl Game<'_> {
         } else {
             "minecraft:item.mace.smash_air"
         };
-        self.audio.play(sound, Some(feet), 1.0, 1.0);
+        if !silent {
+            self.audio.play(sound, Some(feet), 1.0, 1.0);
+        }
         // `MaceItem.knockback`: the dust pillar under the target, then every
         // living entity within 3.5 blocks of it but the attacker and the
         // target pushed away and up, harder after a fall of more than five.

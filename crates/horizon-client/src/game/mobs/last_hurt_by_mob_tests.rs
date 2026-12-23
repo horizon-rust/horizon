@@ -395,7 +395,7 @@ fn a_loaded_player_hurt_and_impulse_context_save_back() {
     let pig = index(&mut game, "00006094-0000-0000-0000-000000000007");
     let pig_id = game.mobs[pig].id;
     assert_eq!(
-        game.mobs[pig].impulse_impact,
+        game.mobs[pig].impulse_impact_pos,
         Some(Vec3::new(1.5, 80.0, -2.5))
     );
     assert_eq!(

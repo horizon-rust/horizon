@@ -3487,7 +3487,6 @@ pub fn hoglin_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
             target: id,
             amount,
             source: super::Damage::mob(m.id, from),
-            weapon: false,
             motion: None,
         }),
     }

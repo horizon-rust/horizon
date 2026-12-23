@@ -494,6 +494,21 @@ impl Game<'_> {
         self.world.random = random;
         value
     }
+    /// `Mob.doHurtTarget` on the player: with a recorded blow (`motion`
+    /// `Some`) the weapon's effects run over the base amount; without, the
+    /// event already carries its final amount.
+    pub(in crate::game) fn mob_melee_amount_on_player(
+        &mut self,
+        attacker: u32,
+        amount: f32,
+        motion: Option<(f64, bool)>,
+    ) -> (f32, String) {
+        let Some(motion) = motion else {
+            return (amount, "minecraft:mob_attack".to_owned());
+        };
+        let victim = self.player.as_ref().map(|p| p.entity_id as u32);
+        self.mob_weapon_damage(attacker, "minecraft:player", victim, amount, motion)
+    }
     /// `Mob.doHurtTarget`'s damage: the attacker's held weapon runs
     /// `EnchantmentHelper.modifyDamage` over the base amount
     /// (`getAttributeValue(ATTACK_DAMAGE)`, weapon modifiers included),
@@ -509,32 +524,14 @@ impl Game<'_> {
     /// attacker's fall state when the blow was struck, as the attack event
     /// recorded it: the smash bonus, the damage type and the effects'
     /// `direct_motion` read that, not the fall at delivery, which this
-    /// tick's travel has since grown (no landing) or reset (a landing);
-    /// `None` (a path with no recorded blow) reads the attacker's current
-    /// fall.
-    /// `Mob.doHurtTarget` on the player: with a recorded blow (`motion`
-    /// `Some`) the weapon's effects run over the base amount; without, the
-    /// event already carries its final amount.
-    pub(in crate::game) fn mob_melee_amount_on_player(
-        &mut self,
-        attacker: u32,
-        amount: f32,
-        motion: Option<(f64, bool)>,
-    ) -> (f32, String) {
-        if motion.is_none() {
-            return (amount, "minecraft:mob_attack".to_owned());
-        }
-        let victim = self.player.as_ref().map(|p| p.entity_id as u32);
-        self.mob_weapon_damage(attacker, "minecraft:player", victim, amount, motion)
-    }
-
+    /// tick's travel has since grown (no landing) or reset (a landing).
     pub(in crate::game) fn mob_weapon_damage(
         &mut self,
         attacker: u32,
         victim: &str,
         victim_id: Option<u32>,
         base: f32,
-        motion: Option<(f64, bool)>,
+        motion: (f64, bool),
     ) -> (f32, String) {
         use horizon_client::mobs::finalize as f;
         let Some(m) = self.mobs.iter().find(|m| m.id == attacker) else {
@@ -544,7 +541,6 @@ impl Game<'_> {
             return (base, "minecraft:mob_attack".into());
         };
         let kind = m.kind.id.clone();
-        let motion = motion.unwrap_or((m.fall_distance, m.extra.fall_flying));
         let damage_type = self.stack_melee_damage_type(Some(&held), motion, false);
         // `Enchantment.damageContext`: ORIGIN is the victim's position, on
         // this context itself, so the smash bonus below (run on a copy of
@@ -584,8 +580,8 @@ impl Game<'_> {
     /// resolved damage type, as `ItemStack.getDamageSource` resolves it
     /// for any victim (a smash is `minecraft:mace_smash`, an item
     /// `damage_type` component's type keeps its kind, an ordinary blow
-    /// stays `minecraft:mob_attack`). A source with no mob attacker, or a
-    /// victim no longer here, keeps its amount and kind.
+    /// stays `minecraft:mob_attack`). Without a recorded blow (`motion`), a
+    /// mob attacker or a victim still here, the amount and kind stay.
     pub(in crate::game) fn mob_weapon_damage_for_mob(
         &mut self,
         source: Damage,
@@ -602,8 +598,8 @@ impl Game<'_> {
             .iter()
             .find(|m| m.id == target)
             .map(|m| m.kind.id.clone());
-        match (attacker, victim) {
-            (Some(id), Some(victim)) => {
+        match (attacker, victim, motion) {
+            (Some(id), Some(victim), Some(motion)) => {
                 let (amount, kind) =
                     self.mob_weapon_damage(id, &victim, Some(target), amount, motion);
                 let kind = Self::damage_kind(&self.health_resources.damage, &kind);
@@ -681,12 +677,11 @@ impl Game<'_> {
                 let index = (level as usize).saturating_sub(1);
                 if let Some(sound) = sounds.get(index.min(sounds.len().saturating_sub(1))) {
                     let float = |key: &str| effect[key].as_f64().unwrap_or(1.0) as f32;
-                    let at = self
-                        .mobs
-                        .iter()
-                        .find(|m| m.id == attacker)
-                        .map(|m| [m.position.x, m.position.y, m.position.z]);
-                    self.audio.play(sound, at, float("volume"), float("pitch"));
+                    if let Some(m) = self.mobs.iter().find(|m| m.id == attacker && !m.silent) {
+                        let at = [m.position.x, m.position.y, m.position.z];
+                        self.audio
+                            .play(sound, Some(at), float("volume"), float("pitch"));
+                    }
                 }
             }
             _ => {}
@@ -3179,7 +3174,6 @@ mod tests {
                             direct: true,
                             direct_on_fire: false,
                         },
-                        weapon: false,
                     },
                     MobEvent::StabPostAttack {
                         attacker: 901,

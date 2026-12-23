@@ -144,7 +144,7 @@ fn a_falling_mobs_mace_smash_carries_density_and_stops_its_fall() {
     assert_eq!(health, 100.0 - base - 8.0 - 2.0, "smash tiers plus Density");
     assert_eq!(attacker.velocity.y, f64::from(0.01f32), "the fall stops");
     assert_eq!(
-        attacker.impulse_impact,
+        attacker.impulse_impact_pos,
         Some(Vec3::new(2.5, 64.0, 0.5)),
         "the waiver is recorded at the blow, impact at the attacker"
     );
@@ -234,7 +234,7 @@ fn rejected_mace_blow(prev: Option<(Vec3, i32)>) -> Mob {
     m.fall_distance = 2.0;
     m.velocity = Vec3::new(0.0, -0.5, 0.0);
     if let Some((impact, grace)) = prev {
-        m.impulse_impact = Some(impact);
+        m.impulse_impact_pos = Some(impact);
         m.impulse_grace_time = grace;
     }
     g.mobs.push(m);
@@ -272,7 +272,7 @@ fn a_rejected_mace_blow_restores_the_fall_and_the_earlier_impulse_context() {
         "a refused blow does not stop the fall"
     );
     assert_eq!(
-        attacker.impulse_impact,
+        attacker.impulse_impact_pos,
         Some(earlier),
         "the earlier impulse context survives the refused blow"
     );
@@ -280,7 +280,7 @@ fn a_rejected_mace_blow_restores_the_fall_and_the_earlier_impulse_context() {
     let attacker = rejected_mace_blow(None);
     assert_eq!(attacker.velocity.y, -0.5);
     assert_eq!(
-        attacker.impulse_impact, None,
+        attacker.impulse_impact_pos, None,
         "a refused blow leaves no waiver behind"
     );
     assert_eq!(attacker.impulse_grace_time, 0);

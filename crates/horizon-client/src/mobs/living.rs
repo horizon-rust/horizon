@@ -1159,7 +1159,7 @@ impl Mob {
     pub(super) fn set_ignore_fall_damage(&mut self, ignore: bool, impact: Option<Vec3>) {
         if ignore {
             self.impulse_grace_time = self.impulse_grace_time.max(40);
-            self.impulse_impact = impact;
+            self.impulse_impact_pos = impact;
         } else {
             self.impulse_grace_time = 0;
         }
@@ -1167,7 +1167,7 @@ impl Mob {
     /// `LivingEntity.resetCurrentImpulseContext`.
     pub(super) fn reset_impulse(&mut self) {
         self.impulse_grace_time = 0;
-        self.impulse_impact = None;
+        self.impulse_impact_pos = None;
     }
     /// `LivingEntity.tryResetCurrentImpulseContext`: the context ends once
     /// its grace has run out.
@@ -1178,7 +1178,7 @@ impl Mob {
     }
     /// Whether a fall waiver is in force (`isIgnoringFallDamageFromCurrentImpulse`).
     pub(super) fn is_ignoring_fall_damage(&self) -> bool {
-        self.impulse_impact.is_some()
+        self.impulse_impact_pos.is_some()
     }
     /// Take back an impulse context recorded for a blow that turned out not
     /// to land (`MaceItem.hurtEnemy` runs only inside `wasHurt`, which the
@@ -1186,8 +1186,8 @@ impl Mob {
     /// only if the recorded one still stands, so a landing that already
     /// ended it keeps it ended.
     pub fn restore_impulse(&mut self, recorded: Vec3, prev: Option<Vec3>, prev_grace: i32) {
-        if self.impulse_impact == Some(recorded) {
-            self.impulse_impact = prev;
+        if self.impulse_impact_pos == Some(recorded) {
+            self.impulse_impact_pos = prev;
             self.impulse_grace_time = prev_grace;
         }
     }
@@ -1771,7 +1771,7 @@ impl Mob {
         // and past the grace the context is dropped before the fall counts
         // whole (`LivingEntity.causeFallDamage`).
         let mut distance = distance;
-        if let Some(impact) = self.impulse_impact {
+        if let Some(impact) = self.impulse_impact_pos {
             let below = impact.y - self.position.y;
             if distance > below {
                 distance = below;
@@ -4198,7 +4198,7 @@ mod tests {
             waived.health, 23.0,
             "only the credited 10 below the impact hurt"
         );
-        assert_eq!(waived.impulse_impact, None, "a hurting landing ends it");
+        assert_eq!(waived.impulse_impact_pos, None, "a hurting landing ends it");
         // Past grace (the tick counted it down): vanilla still caps this
         // fall at the impact point and drops the context in the same call,
         // so the next fall counts whole: floor(15 - 3) = 12.
@@ -4212,7 +4212,7 @@ mod tests {
             "this fall is still capped at the impact"
         );
         assert_eq!(
-            expired.impulse_impact, None,
+            expired.impulse_impact_pos, None,
             "the expired context is dropped"
         );
         fall(&mut expired, 15.0, 23.0, &mut events);
@@ -4236,7 +4236,7 @@ mod tests {
             super::super::DamageKind::Fall,
         ));
         assert_eq!(landed.health, 30.0);
-        assert_eq!(landed.impulse_impact, None, "landing clears the context");
+        assert_eq!(landed.impulse_impact_pos, None, "landing clears the context");
         assert_eq!(landed.impulse_grace_time, 0);
     }
 }

@@ -155,7 +155,7 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     // `EnchantmentHelper.modifyDamage` and the weapon's
     // `getAttackDamageBonus` (a mace's smash bonus) run over it in the
     // game, which reads the weapon's enchantments from the registry: the
-    // attack events below carry this base amount with `weapon` set.
+    // attack events below carry this base amount with `motion` set.
     // The effect picked above goes with the hit: it applies only when the
     // target takes damage (a shield-blocked hit gives none), for a mob as for
     // the player, since those `doHurtTarget`s take any `LivingEntity`.
@@ -192,14 +192,12 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
                 effect,
                 ticks,
                 amplifier,
-                weapon: true,
                 motion: Some(motion),
             },
             None => MobEvent::AttackMob {
                 target: id,
                 amount,
                 source,
-                weapon: true,
                 motion: Some(motion),
             },
         }),
@@ -235,11 +233,11 @@ pub fn do_hurt_target(m: &mut Mob, who: Who, cx: &mut Cx) {
     if super::gear::can_smash_attack(m) {
         // `MaceItem.calculateImpactPosition`: an earlier impact at or below
         // the attacker stays, else the attacker's own position.
-        let impact = match m.impulse_impact {
+        let impact = match m.impulse_impact_pos {
             Some(at) if m.is_ignoring_fall_damage() && at.y <= m.position.y => at,
             _ => m.position,
         };
-        let prev_impulse = m.impulse_impact.map(|at| [at.x, at.y, at.z]);
+        let prev_impulse = m.impulse_impact_pos.map(|at| [at.x, at.y, at.z]);
         let prev_grace = m.impulse_grace_time;
         let fall_velocity_y = m.velocity.y;
         m.velocity =

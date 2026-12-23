@@ -100,7 +100,6 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                 target: 42,
                 amount: 1.0,
                 source,
-                weapon: false,
                 motion: None,
             }])
             .unwrap();
@@ -117,7 +116,6 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                     effect: "minecraft:poison",
                     ticks: 20,
                     amplifier: 0,
-                    weapon: false,
                     motion: None,
                 },
                 1 => MobEvent::CubeHurtMob {
@@ -143,7 +141,6 @@ fn mob_thorns_melee_projectiles_and_non_attacks() {
                         target: 42,
                         amount: 1.0,
                         source,
-                        weapon: false,
                         motion: None,
                     }
                 }

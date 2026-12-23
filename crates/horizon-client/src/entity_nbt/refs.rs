@@ -88,7 +88,7 @@ mod tests {
         assert_eq!(m.ai.last_hurt_by_player, 42);
         assert_eq!(m.impulse_grace_time, 7);
         assert_eq!(
-            m.impulse_impact,
+            m.impulse_impact_pos,
             Some(horizon_core::geometry::Vec3::new(1.5, 80.0, -2.5))
         );
         let tag = mob_to_nbt(&m, [5, 0, 0, 1], None, None, |_| None);
@@ -130,7 +130,7 @@ mod tests {
             load(r#"{id:"minecraft:pig",UUID:[I;5,0,0,1],Pos:[2.5d,200d,4.5d],Health:10f}"#);
         assert_eq!(plain.ai.last_hurt_by_player_ref, None);
         assert_eq!(plain.ai.last_hurt_by_player, 0);
-        assert_eq!(plain.impulse_impact, None);
+        assert_eq!(plain.impulse_impact_pos, None);
         assert_eq!(plain.impulse_grace_time, 0);
         let tag = mob_to_nbt(&plain, [5, 0, 0, 1], None, None, |_| None);
         assert_eq!(tag.get("last_hurt_by_player"), None);
