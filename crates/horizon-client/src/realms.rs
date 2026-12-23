@@ -6612,6 +6612,7 @@ impl Screen {
             // RealmsWorldsTab.switchToEmptySlot, answered: `forEmptySlot`'s reset screen
             // replaces the empty slot's world.
             Popup::SwitchEmpty { server, slot } => {
+                self.configure_changed = true;
                 self.open_reset_world(server, slot, ResetKind::Empty);
                 Outcome::None
             }

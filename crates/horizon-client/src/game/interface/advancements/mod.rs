@@ -1168,53 +1168,19 @@ impl Game<'_> {
             ..Default::default()
         })
     }
-    /// `Entity.getKnownMovement` of a vehicle `vehicle` a player controls:
-    /// the controlling player's own known movement — the window player's
-    /// when it rides the vehicle (`known_player_movement`), else the guest
-    /// that drives it (`vehicle_driver`: a boat's first player passenger).
+    /// The known movement of the player that sits first on `vehicle`
+    /// (`getControllingPassenger() instanceof Player`): the acting player's,
+    /// or that guest's. None when a mob or nobody sits first.
     fn controlling_movement(&self, vehicle: u32) -> Option<Vec3> {
-        if self.riding == Some(vehicle) {
-            // `AbstractBoat.getControllingPassenger`: only the first
-            // passenger drives a boat, and only when it is a player.
-            let boat = self.boats.iter().any(|b| b.id == vehicle);
-            if boat && !self.controls_boat(vehicle) {
-                return None;
-            }
-            // Local/LAN play: `controls_boat` holds whenever there is no
-            // remote player, without asking who boarded first. A guest
-            // seated first (`seated_passengers` is in boarding order, and
-            // lists the acting guest for itself) drives the boat, so the
-            // window player's move is not the controlling one — fall
-            // through to the guest-driver reading below. A mob seated
-            // first likewise leaves the boat driverless there.
-            let seated_first_is_other = boat
-                && self.remote.is_none()
-                && self
-                    .seated_passengers(vehicle)
-                    .first()
-                    .is_some_and(|&(_, first, _)| {
-                        // The window player itself sits first when it rides
-                        // (`vehicle_driver`); only an acting guest can be behind.
-                        self.lan_acting_entity.is_some_and(|me| first != me)
-                    });
-            if !seated_first_is_other {
-                return Some(self.known_player_movement());
-            }
-        }
-        // The same first-passenger rule for a guest driver: a mob seated
-        // first leaves the vehicle driverless (`seated_passengers` is in
-        // boarding order).
-        if self
-            .seated_passengers(vehicle)
-            .first()
-            .is_some_and(|&(_, _, player)| !player)
-        {
+        let &(_, first, player) = self.seated_passengers(vehicle).first()?;
+        if !player {
             return None;
         }
-        let host = self.lan.as_ref()?;
-        let driver = crate::game::lan_vehicles::vehicle_driver(&host.hub.guests, vehicle)?;
-        let g = host.hub.guests.iter().find(|g| g.conn == driver)?;
-        let [x, y, z] = g.known_movement;
+        if first == self.lan_acting_entity.unwrap_or(0) {
+            return Some(self.known_player_movement());
+        }
+        let guests = &self.lan.as_ref()?.hub.guests;
+        let [x, y, z] = guests.find_entity(first as i32, |_| true)?.known_movement;
         Some(Vec3::new(x, y, z))
     }
     /// A boat as the predicates see it: its type, and its passengers (the
@@ -1222,12 +1188,9 @@ impl Game<'_> {
     /// its driver's when a player drives it, else its own velocity
     /// (`Entity.getKnownMovement`).
     pub(super) fn boat_entity(&self, b: &super::boats::Boat) -> EntityView {
+        let v = self.controlling_movement(b.id).unwrap_or(b.velocity);
         let movement = adv::MovementView {
-            per_tick: self
-                .controlling_movement(b.id)
-                .map_or([b.velocity.x, b.velocity.y, b.velocity.z], |v| {
-                    [v.x, v.y, v.z]
-                }),
+            per_tick: [v.x, v.y, v.z],
             fall_distance: b.fall_distance,
         };
         EntityView {
@@ -1393,32 +1356,20 @@ impl Game<'_> {
             super::persist::add_passengers(&mut tag, riders);
             tag
         });
-        // `Entity.getKnownMovement`: a mount a player controls (saddled,
-        // with its stick held where one steers) takes its controller's
-        // movement; one nobody controls — unridden, or ridden without
-        // control — takes its own velocity (`getDeltaMovement`), as does
-        // a mount whose controller's movement this client cannot source.
-        // A mob that is itself a passenger keeps no movement view here.
-        let own_movement = || adv::MovementView {
-            per_tick: [m.velocity.x, m.velocity.y, m.velocity.z],
-            fall_distance: m.fall_distance,
-        };
-        let movement = if m.extra.mount.is_none()
-            && !m.removed
-            && horizon_client::mobs::equine::controlled(m)
-        {
-            Some(self.controlling_movement(m.id).map_or_else(
-                own_movement,
-                |v| adv::MovementView {
-                    per_tick: [v.x, v.y, v.z],
-                    fall_distance: m.fall_distance,
-                },
-            ))
-        } else if m.extra.mount.is_none() && !m.removed {
-            Some(own_movement())
-        } else {
-            None
-        };
+        // `Entity.getKnownMovement`: a living mount a player controls takes
+        // that player's movement, any other its own (`getDeltaMovement`). A
+        // mob that is itself a passenger keeps no movement view here.
+        let movement = m.extra.mount.is_none().then(|| {
+            let controlled = m.alive() && horizon_client::mobs::equine::controlled(m);
+            let v = controlled
+                .then(|| self.controlling_movement(m.id))
+                .flatten()
+                .unwrap_or(m.velocity);
+            adv::MovementView {
+                per_tick: [v.x, v.y, v.z],
+                fall_distance: m.fall_distance,
+            }
+        });
         EntityView {
             movement,
             kind: m.kind.id.clone(),
