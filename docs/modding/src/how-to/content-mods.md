@@ -325,7 +325,7 @@ rule), so leaf and ice graphics modes then follow the declared rule instead of t
 
 `redstone_conductor` sets `BlockBehaviour.Properties.isRedstoneConductor` (`true` or `false`) in both the block
 behaviour flags (redstone simulation, block-state queries, chests, minecarts) and mob data flags; unset inherits the
-template.
+template. A block declared in code sets `Block::redstone_conductor` instead, not one of its `properties`.
 
 `dynamic_light: true` makes a block's light depend on where it is, not only on its state
 (`IBlockExtension.hasDynamicLightEmission`): a lamp that glows only on a powered rail, a crystal brighter deeper
@@ -1091,7 +1091,8 @@ A mod block's container opens it when its
 its slots, then the player's 36. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 container's faces and `inputs`, so leave result slots out of `inputs`. The data slots are the block entity's `data`
-(16-bit on the network, as vanilla's), all sent when it opens, then each change. A Horizon client shows it through the
+(`i32` each: vanilla's 16-bit short on the network, and a Horizon client gets values outside it, and slots that
+change together, whole on `horizon:menu_data`), all sent when it opens, then each change. A Horizon client shows it through the
 mod's own screen (`screen`); without one it closes again. Clients join a server only with the same mods' menu
 types, as with its blocks, and a client that isn't Horizon's is never sent one: the block opens nothing for it. Its
 clicks run on the server's vanilla menu engine (`menu::Kind::Mod`), shift-clicks routed as `ChestMenu`'s, and a native
@@ -1405,6 +1406,24 @@ mod already has it. Its network id is its place in the registry sorted by path, 
 Saved worlds name a column's biomes, not their ids: a world saved before the mod existed holds only vanilla names and
 loads unchanged; a world saved with the mod and opened without it reads the mod's biomes as plains, and the next save
 writes plains. A mod biome appears in the world only where a dimension's biome source or a worldgen file uses it.
+
+**Terrain of your own.** A mod may ship the files a world data pack would for its own levels and world types, in any
+namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `density_function/`, `world_preset/` and
+`multi_noise_biome_source_parameter_list/` (its `preset` is `overworld` or `nether`), `data/<ns>/dimension/` and
+`data/<ns>/dimension_type/`. `material_rule/`, `material_condition/` and `block_state_provider/` are not read from
+mods, and the noise settings' `material_rule` must be the name of one of the game's rules, such as
+`minecraft:overworld`, not an inline object. A preset appears under
+"World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
+below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. A dimension the mod
+registers in code (`register_dimension`) wins over a file with the same id. Terrain under `minecraft` is not read from mods, since it would
+change ordinary worlds; ship that as a world data pack. Terrain in a mod's jar under another enabled mod's namespace
+is not read either. Each worldgen file left unread is listed in the content root's
+`horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,
+so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. When a world's pack hides or
+replaces something a mod's density function needs, that function is left out of that world. A level the world saved its
+own generator for keeps it over a mod's `dimension/` file. A dimension type must have both `min_y` and `height`. A
+world saved with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid range.
+Nor does a level open with a range that its last saved chunks' blocks don't fit in, wherever that range comes from.
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,

@@ -70,6 +70,10 @@ pub enum GeneratorError {
     Decode(DecodeError),
     /// A resource is missing or inconsistent with the block registry.
     Resource(String),
+    /// A world names a resource (its kind and id) that nothing loaded has.
+    Missing(&'static str, String),
+    /// A mod's or a data pack's dimension type whose build range is not usable.
+    BuildRange(String),
     /// A generation stage failed; the chunk is incomplete.
     Stage(&'static str, String),
 }
@@ -79,11 +83,62 @@ impl std::fmt::Display for GeneratorError {
             Self::Io(e) => e.fmt(f),
             Self::Decode(e) => e.fmt(f),
             Self::Resource(e) => write!(f, "invalid generator resources: {e}"),
+            Self::Missing(kind, id) => {
+                write!(f, "invalid generator resources: missing {kind} {id}")?;
+                if let Some(namespace) = added_namespace(id) {
+                    write!(
+                        f,
+                        ": the mod or data pack that adds \"{namespace}\" is not installed, \
+                         or its file was left out (see horizon-mod-content-warnings.txt)"
+                    )?;
+                }
+                Ok(())
+            }
+            Self::BuildRange(id) => write!(
+                f,
+                "invalid generator resources: dimension type {id} has no valid min_y and height: \
+                 update or fix the mod or data pack that adds it"
+            ),
             Self::Stage(stage, e) => write!(f, "{stage} failed: {e}"),
         }
     }
 }
 impl std::error::Error for GeneratorError {}
+impl GeneratorError {
+    /// Whether what is missing or unusable is a mod's or a data pack's, not the game's.
+    pub fn is_added_resource(&self) -> bool {
+        match self {
+            Self::Missing(_, id) => added_namespace(id).is_some(),
+            Self::BuildRange(_) => true,
+            _ => false,
+        }
+    }
+}
+/// The build range of a level stem's `type`. One that is gone with its mod, or
+/// unusable, must not give the level another build height: its saved chunks would
+/// be cut to it. A vanilla type that a pack breaks keeps vanilla's.
+pub(super) fn checked_height(
+    types: &BTreeMap<String, String>,
+    ty: &Value,
+) -> Result<overrides::LevelHeight, GeneratorError> {
+    overrides::LevelHeight::of_level_type(ty, types).ok_or_else(|| match ty {
+        Value::String(id) => {
+            let id = horizon_core::identifier::parse_or_keep(id);
+            if types.contains_key(&id) {
+                GeneratorError::BuildRange(id)
+            } else {
+                GeneratorError::Missing("dimension type", id)
+            }
+        }
+        Value::Object(_) => GeneratorError::BuildRange("(inline)".to_owned()),
+        _ => GeneratorError::BuildRange(ty.to_string()),
+    })
+}
+/// The namespace of `id` when it is not vanilla's (which an empty one is).
+pub fn added_namespace(id: &str) -> Option<&str> {
+    let (namespace, _) = id.split_once(':')?;
+    (!matches!(namespace, "" | "minecraft")).then_some(namespace)
+}
 impl From<io::Error> for GeneratorError {
     fn from(e: io::Error) -> Self {
         Self::Io(e)
@@ -474,8 +529,10 @@ struct Settings {
     disable_mob_generation: bool,
 }
 
-/// The seed-bound pipeline for one random-source kind.
-struct Pipeline<R: RandomSource> {
+/// What a [`Pipeline`] and its siblings share: the level's seeded samplers, rules and data, which
+/// never change once the level is built, and the caches of what those compute (a chunk's biomes,
+/// the density lattice and the carver origins' biomes depend on the seed and the position alone).
+struct PipelineCore<R: RandomSource> {
     data: Arc<GeneratorData>,
     seed: i64,
     /// The level's dimension id (`minecraft:overworld`), threaded into decoration.
@@ -505,13 +562,8 @@ struct Pipeline<R: RandomSource> {
     /// The structure pieces alone, for the chunks a mod owns that run structures but no features
     /// while the level's decoration is vanilla's whole.
     pub(super) decoration_pieces: Option<Arc<super::generator_decoration::Decoration>>,
-    pub(super) structures: Option<super::generator_structures::StructureState>,
-    /// Definitions for explicit placement when automatic structure starts are off.
-    manual_structures: std::sync::OnceLock<Option<super::generator_structures::StructureState>>,
     /// The noise settings' `spawn_target` points.
     spawn_target: Vec<SpawnTargetPoint>,
-    /// The chunks an older version generated, which new chunks blend with.
-    old_world: std::sync::OnceLock<Arc<dyn super::blending::OldWorld>>,
     /// Optional server salt mixed into placed-feature decoration seeding (`0` = vanilla).
     feature_seed_salt: std::sync::atomic::AtomicI64,
     /// The noise settings' `debug_functions`: label and sampler.
@@ -524,6 +576,33 @@ struct Pipeline<R: RandomSource> {
     /// What the level was built from, so the same level can be built again under another seed
     /// ([`OverworldGenerator::reseeded`]). Unset for a flat or a mod's terrain.
     recipe: std::sync::OnceLock<Arc<Recipe>>,
+}
+/// The seed-bound pipeline for one random-source kind.
+///
+/// The level (`core`) is shared by [`Pipeline::sibling`]s: they are separate generators over the
+/// same level, as if each were built from scratch, but hold the samplers, tables and caches once.
+/// What stays a pipeline's own is what generation changes in ways a neighbour must not see: its
+/// structure starts (their pieces carry one-shot placement flags) and its manual structure
+/// definitions. The old world it blends with is given once, before it has siblings.
+struct Pipeline<R: RandomSource> {
+    core: Arc<PipelineCore<R>>,
+    pub(super) structures: Option<super::generator_structures::StructureState>,
+    /// Definitions for explicit placement when automatic structure starts are off.
+    manual_structures: std::sync::OnceLock<Option<super::generator_structures::StructureState>>,
+    /// The chunks an older version generated, which new chunks blend with.
+    old_world: std::sync::OnceLock<Arc<dyn super::blending::OldWorld>>,
+}
+impl<R: RandomSource> std::ops::Deref for Pipeline<R> {
+    type Target = PipelineCore<R>;
+    fn deref(&self) -> &PipelineCore<R> {
+        &self.core
+    }
+}
+/// Changing the level is for building it: once a sibling holds it the level is fixed.
+impl<R: RandomSource> std::ops::DerefMut for Pipeline<R> {
+    fn deref_mut(&mut self) -> &mut PipelineCore<R> {
+        Arc::get_mut(&mut self.core).expect("a pipeline is only changed before it has siblings")
+    }
 }
 /// The inputs of [`OverworldGenerator::from_stem`] other than the data and the seed.
 struct Recipe {
@@ -902,7 +981,7 @@ where
             default("minecraft:lava")?,
             default("minecraft:air")?,
         );
-        let mut pipeline = Self {
+        let core = PipelineCore {
             coordinate_map,
             zoom: BiomeZoom::new(obfuscate_seed(seed)),
             data,
@@ -925,10 +1004,7 @@ where
             carver_cache: CarverCache::new(),
             decoration: None,
             decoration_pieces: None,
-            structures: None,
-            manual_structures: std::sync::OnceLock::new(),
             spawn_target,
-            old_world: std::sync::OnceLock::new(),
             feature_seed_salt: std::sync::atomic::AtomicI64::new(0),
             debug_density,
             spawn_position: std::sync::OnceLock::new(),
@@ -936,6 +1012,12 @@ where
             mod_terrain: None,
             recipe: std::sync::OnceLock::new(),
             dimension: None,
+        };
+        let mut pipeline = Self {
+            core: Arc::new(core),
+            structures: None,
+            manual_structures: std::sync::OnceLock::new(),
+            old_world: std::sync::OnceLock::new(),
         };
         pipeline.decoration = pipeline
             .data
@@ -2472,6 +2554,8 @@ trait SeededPipeline: Send + Sync {
     fn sea_level(&self) -> i32;
     /// The level built again under `seed`, when it has a recipe.
     fn reseeded(&self, seed: i64) -> Option<Result<OverworldGenerator, GeneratorError>>;
+    /// [`OverworldGenerator::sibling`].
+    fn sibling(&self) -> Arc<dyn SeededPipeline>;
     /// A mod's terrain's answer for the chunk at `pos`: whether it gets vanilla's creature packs.
     fn mod_mobs_at(&self, pos: ChunkPos) -> Option<bool>;
     /// `NoiseGeneratorSettings.disableMobGeneration`, which
@@ -2679,6 +2763,18 @@ where
     }
     fn sea_level(&self) -> i32 {
         self.settings.sea_level
+    }
+    fn sibling(&self) -> Arc<dyn SeededPipeline> {
+        Arc::new(Pipeline {
+            core: self.core.clone(),
+            structures: self
+                .structures
+                .as_ref()
+                .map(super::generator_structures::StructureState::sibling),
+            manual_structures: std::sync::OnceLock::new(),
+            // The shared biome cache holds biomes blended with it.
+            old_world: self.old_world.clone(),
+        })
     }
     fn reseeded(&self, seed: i64) -> Option<Result<OverworldGenerator, GeneratorError>> {
         let recipe = self.recipe.get()?;
@@ -3722,10 +3818,11 @@ impl OverworldGenerator {
             let preset_json: Value = serde_json::from_str(
                 data.world_presets
                     .get(preset)
-                    .ok_or_else(|| resource(format!("missing world preset {preset}")))?,
+                    .ok_or_else(|| GeneratorError::Missing("world preset", preset.to_owned()))?,
             )?;
             preset_json["dimensions"][dimension].clone()
         };
+        checked_height(&data.dimension_types, &stem["type"])?;
         match stem["generator"]["type"].as_str() {
             Some("minecraft:noise") => {}
             // `FlatLevelSource`: a data pack's or mod's level stem may be superflat too.
@@ -3776,13 +3873,13 @@ impl OverworldGenerator {
         let generator = &stem["generator"];
         // The level's build range: its dimension type's, a data pack's
         // over the vanilla one.
-        let level = overrides::LevelHeight::of_type(&stem["type"], &data.dimension_types)
-            .map(|h| (h.min_y, h.height));
+        let height = checked_height(&data.dimension_types, &stem["type"])?;
+        let level = Some((height.min_y, height.height));
         let mut settings_json: Value = match &generator["settings"] {
             Value::String(name) => serde_json::from_str(
                 data.settings
                     .get(name)
-                    .ok_or_else(|| resource(format!("missing noise settings {name}")))?,
+                    .ok_or_else(|| GeneratorError::Missing("noise settings", name.clone()))?,
             )?,
             inline => inline.clone(),
         };
@@ -3861,6 +3958,18 @@ impl OverworldGenerator {
     }
     pub fn data(&self) -> &Arc<GeneratorData> {
         self.pipeline.data()
+    }
+    /// A generator over the same level that shares this one's seeded samplers, tables and caches
+    /// (a chunk's biomes, the density lattice, the carvers' biomes). Its structure starts are its
+    /// own and empty: their pieces carry one-shot placement flags, which a neighbour decorating
+    /// another region must not consume. It has no saved starts. The cached biomes are blended
+    /// with the old world, so [`Self::set_old_world`] comes before the first sibling.
+    pub fn sibling(&self) -> Self {
+        Self {
+            pipeline: self.pipeline.sibling(),
+            noise_clamped: self.noise_clamped,
+            chunk_shaper: self.chunk_shaper.clone(),
+        }
     }
     /// The same level generated under `seed`, as a world made with that seed would: its own noise
     /// terrain, biomes, structures and features. None for a generator that cannot be built again
@@ -4186,6 +4295,8 @@ mod mod_density_tests;
 mod mod_feature_tests;
 #[cfg(test)]
 mod region_tests;
+#[cfg(test)]
+mod sibling_tests;
 #[cfg(test)]
 mod tests {
     use super::super::biome_chunk::BiomeRegion;
@@ -8791,5 +8902,75 @@ mod tests {
             results_a,
             "chunk output must be identical across 1 vs 8 concurrent workers"
         );
+    }
+}
+
+#[cfg(test)]
+mod missing_resource_tests {
+    use super::*;
+
+    #[test]
+    fn a_level_needs_its_dimension_types_build_range() {
+        let types = BTreeMap::from([
+            (
+                "litho:tall".to_owned(),
+                r#"{"min_y":-64,"height":512}"#.to_owned(),
+            ),
+            ("litho:partial".to_owned(), r#"{"height":128}"#.to_owned()),
+            ("litho:bad".to_owned(), r#"{"height":500}"#.to_owned()),
+            ("minecraft:overworld".to_owned(), "{}".to_owned()),
+        ]);
+        let check = |ty: Value| checked_height(&types, &ty);
+        for (ty, range) in [
+            (Value::from("litho:tall"), (-64, 512)),
+            // A pack broke this one.
+            ("minecraft:overworld".into(), (-64, 384)),
+            ("minecraft:the_end".into(), (0, 256)),
+            ("overworld".into(), (-64, 384)),
+            (":overworld".into(), (-64, 384)),
+            (serde_json::json!({"min_y": 0, "height": 256}), (0, 256)),
+        ] {
+            let height = check(ty.clone()).unwrap();
+            assert_eq!((height.min_y, height.height), range, "{ty}");
+        }
+        for ty in ["litho:gone", "minecraft:gone"] {
+            assert!(matches!(
+                check(ty.into()),
+                Err(GeneratorError::Missing("dimension type", _))
+            ));
+        }
+        for ty in [
+            Value::from("litho:bad"),
+            "litho:partial".into(),
+            serde_json::json!({"min_y": 0, "height": 250}),
+            Value::Null,
+            7.into(),
+            serde_json::json!([]),
+        ] {
+            assert!(matches!(check(ty), Err(GeneratorError::BuildRange(_))));
+        }
+    }
+
+    /// Preparing the game's data again can't bring back a mod's file, so its
+    /// absence names the mod, not the bundle.
+    #[test]
+    fn a_missing_mod_resource_names_its_namespace() {
+        let added = GeneratorError::Missing("noise settings", "litho:gameplay".into());
+        assert!(added.is_added_resource());
+        assert!(GeneratorError::BuildRange("litho:tall".into()).is_added_resource());
+        assert_eq!(
+            added.to_string(),
+            "invalid generator resources: missing noise settings litho:gameplay: the mod or data \
+             pack that adds \"litho\" is not installed, or its file was left out (see \
+             horizon-mod-content-warnings.txt)"
+        );
+        let vanilla = GeneratorError::Missing("noise settings", "minecraft:overworld".into());
+        assert!(!vanilla.is_added_resource());
+        assert_eq!(
+            vanilla.to_string(),
+            "invalid generator resources: missing noise settings minecraft:overworld"
+        );
+        // An empty namespace is vanilla's.
+        assert!(!GeneratorError::Missing("noise settings", ":gone".into()).is_added_resource());
     }
 }
