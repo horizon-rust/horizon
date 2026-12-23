@@ -1,6 +1,6 @@
 //! `LeashKnotRenderer` draws a leash knot whether or not a lead hangs on it.
 use super::*;
-use crate::game::native_entity_refs::tests::{with_client_game, with_game};
+use crate::game::native_entity_refs::tests::with_client_game;
 
 /// A knot is a box: six quads.
 const KNOT: usize = 6 * 4;
@@ -14,7 +14,7 @@ fn drawn(game: &Game<'_>, camera: [f64; 3]) -> usize {
 #[test]
 #[ignore = "daily"]
 fn a_summoned_knot_draws_without_a_lead_within_32_blocks() {
-    with_game(|game| {
+    with_client_game(|game| {
         game.build_registries();
         game.set_allow_commands(true);
         let chunk = horizon_client::chunk::Chunk::empty(0, 0);
