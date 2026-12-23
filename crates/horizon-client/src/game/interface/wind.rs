@@ -258,12 +258,9 @@ fn triggers(name: &str) -> bool {
 impl Game<'_> {
     /// `Player.itemAttackInteraction` applies trigger-only held-item effects
     /// after an EnderDragonPart is successfully hit.
-    pub(super) fn post_attack_dragon_burst(&mut self) {
+    pub(super) fn post_attack_dragon_burst(&mut self, dragon_id: u32) {
         if let Some(held) = self.held().cloned() {
-            let origin = self
-                .dragon
-                .as_ref()
-                .map(|d| [d.position.x, d.position.y, d.position.z]);
+            let origin = self.dragon.get(dragon_id).map(|d| [d.position.x, d.position.y, d.position.z]);
             self.post_attack_bursts(
                 &held,
                 "minecraft:ender_dragon",
@@ -284,30 +281,27 @@ impl Game<'_> {
         multiplier: f32,
         blocks: &[[i32; 3]],
     ) {
-        let Some(d) = self.dragon.as_ref() else {
-            return;
-        };
-        let whole = d.whole_box();
-        let (lo, hi) = (whole.min_position(), whole.max_position());
-        let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
-        let Some((id, mut push)) = self
-            .dragon
-            .as_ref()
-            .and_then(|d| Some((d.id, d.explosion_knockback(center, radius, exposure)?)))
-        else {
-            return;
-        };
-        for component in &mut push {
-            *component *= f64::from(multiplier);
-        }
-        self.native_explosion_knockback(self.dim.id(), center, blocks, Some(id), &mut push);
-        // As in `explosion_hits_special`: the dragon is stored apart from
-        // the mobs, so the finite gate is applied here whole or not at all.
-        if let Some(d) = self.dragon.as_mut()
-            && let Some(summed) =
-                finite_velocity_add(d.velocity, Vec3::new(push[0], push[1], push[2]))
-        {
-            d.velocity = summed;
+        let dragon_ids: Vec<_> = self.dragon.iter().map(|dragon| dragon.id).collect();
+        for id in dragon_ids {
+            let Some(d) = self.dragon.get(id) else { continue; };
+            let whole = d.whole_box();
+            let (lo, hi) = (whole.min_position(), whole.max_position());
+            let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+            let Some(mut push) = d.explosion_knockback(center, radius, exposure) else {
+                continue;
+            };
+            for component in &mut push {
+                *component *= f64::from(multiplier);
+            }
+            self.native_explosion_knockback(self.dim.id(), center, blocks, Some(id), &mut push);
+            let _ = self.with_dragon(id, |game| {
+                if let Some(d) = game.dragon.get_mut(id)
+                    && let Some(summed) =
+                        finite_velocity_add(d.velocity, Vec3::new(push[0], push[1], push[2]))
+                {
+                    d.velocity = summed;
+                }
+            });
         }
     }
 
@@ -466,16 +460,14 @@ impl Game<'_> {
             }
             // An ender dragon part takes the point of damage too; a crystal is
             // not hit (`AbstractWindCharge.canHitEntity`).
-            Who::Mob(id) if id >= super::dragon::SPECIAL => {
-                if id < super::dragon::SPECIAL + 8 {
-                    self.hit_special(
-                        id,
-                        1.0,
-                        p.owner == Some(Who::Player),
-                        horizon_client::mobs::DamageKind::WindCharge,
-                        Some(p),
-                    );
-                }
+            Who::Mob(id) if self.is_dragon_part_id(id) => {
+                self.hit_special(
+                    id,
+                    1.0,
+                    p.owner == Some(Who::Player),
+                    horizon_client::mobs::DamageKind::WindCharge,
+                    Some(p),
+                );
             }
             // A boat or a minecart (`VehicleEntity.hurtServer`): the point of
             // damage shakes it, and the fifth one in a row breaks it.

@@ -27,8 +27,15 @@ impl Game<'_> {
             }
             keep
         });
-        if self.dragon.as_ref().is_some_and(|d| gone(d.position)) {
-            self.discard_resident_dragon();
+        let dragon_ids: Vec<_> = self
+            .dragon
+            .iter()
+            .filter(|dragon| gone(dragon.position))
+            .map(|dragon| dragon.id)
+            .collect();
+        for id in dragon_ids {
+            self.remove_resident_dragon(id);
+            removed.push(id);
         }
         self.carts.retain(|c| {
             let keep = !gone(c.position) || Some(c.id) == riding;

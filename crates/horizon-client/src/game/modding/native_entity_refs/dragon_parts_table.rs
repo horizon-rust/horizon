@@ -180,6 +180,8 @@ pub(in crate::game) struct DragonSet {
     /// `(join, id)` of each dragon whose eight parts are in the table; a loaned
     /// dragon stays registered.
     registered: std::cell::RefCell<Vec<(horizon_client::join_seq::JoinSeq, u32)>>,
+    /// The dragon addressed by legacy single-dragon helpers during a scoped operation.
+    active: std::cell::Cell<usize>,
 }
 impl DragonSet {
     fn unregister(&self, join: horizon_client::join_seq::JoinSeq) {
@@ -238,6 +240,76 @@ impl DragonSet {
     pub(in crate::game) fn get_mut(&mut self, id: u32) -> Option<&mut crate::game::dragon::Dragon> {
         self.list.iter_mut().find(|d| d.id == id)
     }
+    pub(in crate::game) fn get_join(
+        &self,
+        join: horizon_client::join_seq::JoinSeq,
+    ) -> Option<&crate::game::dragon::Dragon> {
+        self.list.iter().find(|d| d.join == join)
+    }
+    pub(in crate::game) fn get_mut_join(
+        &mut self,
+        join: horizon_client::join_seq::JoinSeq,
+    ) -> Option<&mut crate::game::dragon::Dragon> {
+        self.list.iter_mut().find(|d| d.join == join)
+    }
+    pub(in crate::game) fn iter_mut(
+        &mut self,
+    ) -> horizon_client::join_seq::IterMut<'_, crate::game::dragon::Dragon> {
+        self.list.iter_mut()
+    }
+    pub(in crate::game) fn index_of(&self, id: u32) -> Option<usize> {
+        self.list.iter().position(|d| d.id == id)
+    }
+    pub(in crate::game) fn part_source(
+        &self,
+        id: u32,
+    ) -> Option<(&crate::game::dragon::Dragon, usize)> {
+        self.list.iter().find_map(|dragon| {
+            let first = dragon.id.checked_add(1)?;
+            let last = dragon.id.checked_add(8)?;
+            (dragon.id != 0 && (first..=last).contains(&id))
+                .then_some((dragon, (id - first) as usize))
+        })
+    }
+    pub(in crate::game) fn remove(&mut self, id: u32) -> Option<crate::game::dragon::Dragon> {
+        let index = self.index_of(id)?;
+        let join = self.list[index].join;
+        self.unregister(join);
+        let dragon = self.list.remove(index);
+        let len = self.list.iter().count();
+        self.active.set(if len == 0 {
+            0
+        } else if self.active.get() > index {
+            self.active.get() - 1
+        } else {
+            self.active.get().min(len - 1)
+        });
+        Some(dragon)
+    }
+    pub(in crate::game) fn extract_id(
+        &mut self,
+        id: u32,
+    ) -> Option<(usize, crate::game::dragon::Dragon)> {
+        let index = self.index_of(id)?;
+        let join = self.list[index].join;
+        let dragon = self.list.extract(join)?;
+        let len = self.list.iter().count();
+        self.active.set(if len == 0 {
+            0
+        } else if self.active.get() > index {
+            self.active.get() - 1
+        } else {
+            self.active.get().min(len - 1)
+        });
+        Some((index, dragon))
+    }
+    pub(in crate::game) fn put_back_at(
+        &mut self,
+        index: usize,
+        dragon: crate::game::dragon::Dragon,
+    ) {
+        self.list.put_back(index, dragon);
+    }
     pub(in crate::game) fn is_some(&self) -> bool {
         !self.list.is_empty()
     }
@@ -251,10 +323,24 @@ impl DragonSet {
         self.register(last.join, last.id);
     }
     pub(in crate::game) fn as_ref(&self) -> Option<&crate::game::dragon::Dragon> {
-        self.list.first()
+        self.list
+            .iter()
+            .nth(self.active.get())
+            .or_else(|| self.list.first())
     }
     pub(in crate::game) fn as_mut(&mut self) -> Option<&mut crate::game::dragon::Dragon> {
-        self.list.get_mut(0)
+        let index = self.active.get();
+        if index < self.list.iter().count() {
+            self.list.iter_mut().nth(index)
+        } else {
+            self.list.iter_mut().next()
+        }
+    }
+    pub(in crate::game) fn active_index(&self) -> usize {
+        self.active.get()
+    }
+    pub(in crate::game) fn set_active(&self, index: usize) -> usize {
+        self.active.replace(index)
     }
     pub(in crate::game) fn locate(&self, join: horizon_client::join_seq::JoinSeq) -> Option<usize> {
         self.list.locate(join)
@@ -264,7 +350,6 @@ impl DragonSet {
         self.discard();
         self.push(dragon);
     }
-    // Preserve the ownership-returning refusal contract without allocating.
     #[allow(clippy::result_large_err)]
     pub(in crate::game) fn install(
         &mut self,
@@ -276,13 +361,16 @@ impl DragonSet {
         self.replace(dragon);
         Ok(())
     }
-    /// Retire every dragon and forget their parts, an extracted dragon's too.
-    pub(in crate::game) fn discard(&mut self) {
+    pub(in crate::game) fn clear(&mut self) {
         let joins: Vec<_> = self.registered.borrow().iter().map(|e| e.0).collect();
         for join in joins {
             self.unregister(join);
         }
         self.list.clear();
+        self.active.set(0);
+    }
+    pub(in crate::game) fn discard(&mut self) {
+        self.clear();
     }
     /// Report the allocator's delayed zero-to-live id assignment.
     pub(in crate::game) fn id_assigned(&self) {

@@ -1053,7 +1053,7 @@ pub(super) fn region_is_spent(w: &Game<'_>) -> bool {
         && w.others.is_empty()
         && w.bolts.is_empty()
         && w.fangs.list.is_empty()
-        && w.dragon.as_ref().is_none()
+        && w.dragon.is_none()
         && w.resident_entities.knots.is_empty()
         && w.world.loaded_entities.is_empty()
         && w.persist.unknown.is_empty()

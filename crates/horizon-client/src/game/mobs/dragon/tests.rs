@@ -46,7 +46,7 @@ fn dragon_path_nodes_match_the_vanilla_sine_table() {
 
 #[test]
 #[ignore = "daily"]
-fn a_spawn_egg_dragon_joins_once_and_a_canceled_spawn_fails() {
+fn spawn_egg_dragons_join_independently_and_canceled_spawn_fails() {
     use mod_api::{EntityJoinLevelEvent, Flow, Hooks, ModEntry, ServerHost};
     use std::sync::{
         Arc, Mutex,
@@ -108,8 +108,8 @@ fn a_spawn_egg_dragon_joins_once_and_a_canceled_spawn_fails() {
             assert_eq!(joins.lock().unwrap().len(), 1, "a join is told only once");
             let dispenser =
                 SpawnSite::Finalizing(horizon_client::mobs::spawn_rules::Reason::Dispenser);
-            assert!(game.spawn_dragon_spawned(at, dispenser).is_none());
-            assert_eq!(joins.lock().unwrap().len(), 1, "no second dragon joins");
+            assert!(game.spawn_dragon_spawned(at, dispenser).is_some());
+            assert_eq!(joins.lock().unwrap().len(), 2, "both dragons join");
 
             game.dragon.discard();
             cancel.store(true, Ordering::Relaxed);

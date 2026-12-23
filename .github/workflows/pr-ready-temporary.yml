@@ -1,0 +1,80 @@
+name: temporary pr_ready
+
+on:
+  push:
+    branches:
+      - worktree-fix-16831
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pr-ready:
+    name: pr_ready
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    env:
+      HORIZON_TELEMETRY_URL: off
+      HORIZON_NO_AUDIO: "1"
+    steps:
+      - name: Check out the fork branch
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Fetch upstream main
+        run: git fetch --no-tags https://github.com/horizon-rust/horizon.git main:refs/remotes/upstream/main
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install Linux dependencies
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
+
+      - id: rust
+        name: Read the repository Rust version
+        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Set up Rust
+        uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: ${{ steps.rust.outputs.version }}
+          components: clippy, rustfmt
+
+      - name: Run pr_ready
+        id: checks
+        shell: bash
+        run: |
+          set +e
+          python3 tools/pr_ready.py --base upstream/main 2>&1 | tee pr-ready-report.md
+          status=${PIPESTATUS[0]}
+          echo "status=$status" >> "$GITHUB_OUTPUT"
+          exit "$status"
+
+      - name: Publish report to the job summary
+        if: always()
+        run: |
+          if [ -f pr-ready-report.md ]; then
+            cat pr-ready-report.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "pr_ready did not produce a report." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload pr_ready report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: pr-ready-report
+          path: pr-ready-report.md
+          if-no-files-found: warn
+
+      - name: Preserve pr_ready result
+        if: always()
+        run: exit "${{ steps.checks.outputs.status || 1 }}"

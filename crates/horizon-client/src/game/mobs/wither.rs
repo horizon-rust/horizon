@@ -205,7 +205,7 @@ impl Game<'_> {
             // part, a skull is no arrow a perched dragon shrugs off, and only
             // a player's skull takes health. A part is no LivingEntity
             // (no withering) and stays alive (no heal).
-            Some(Who::Mob(id)) if id >= super::dragon::SPECIAL => {
+            Some(Who::Mob(id)) if self.is_dragon_part_id(id) || id >= super::dragon::CRYSTAL_IDS => {
                 let by_player = live_owner == Some(Who::Player);
                 self.hit_special(id, amount, by_player, kind, Some(p));
             }

@@ -568,6 +568,24 @@ impl Game<'_> {
             ));
         }
         self.lan_projectile_states(out, after);
+        for dragon in self.dragon.iter().filter(|dragon| dragon.id > after) {
+            let e = add_state(
+                out,
+                dragon.id,
+                "minecraft:ender_dragon",
+                [dragon.position.x, dragon.position.y, dragon.position.z],
+                dragon.yaw,
+                false,
+            );
+            e.velocity = [dragon.velocity.x, dragon.velocity.y, dragon.velocity.z];
+            e.meta.extend(dragon.lan_meta(self.entity_silent(dragon.id)));
+            e.defaults.extend([
+                (4, serializer::BOOLEAN, Value::Bool(false)),
+                (9, serializer::FLOAT, Value::Float(1.0)),
+                (15, serializer::BYTE, Value::Byte(0)),
+                (16, serializer::INT, Value::Int(10)),
+            ]);
+        }
         for o in self.others.iter().filter(|o| o.id > after) {
             let p = o.position;
             let e = add_state(out, o.id, &o.kind, [p.x, p.y, p.z], o.yaw, false);
@@ -1241,7 +1259,28 @@ impl Game<'_> {
             e.defaults
                 .push((9, serializer::BOOLEAN, Value::Bool(false)));
         }
-        out.extend(self.lan_dragon_state());
+        for dragon in self.dragon.iter() {
+            if dragon.id == 0 {
+                continue;
+            }
+            let meta = dragon.lan_meta(self.entity_silent(dragon.id));
+            let e = add_state(
+                out,
+                dragon.id,
+                "minecraft:ender_dragon",
+                [dragon.position.x, dragon.position.y, dragon.position.z],
+                dragon.yaw,
+                false,
+            );
+            e.velocity = [dragon.velocity.x, dragon.velocity.y, dragon.velocity.z];
+            e.meta.extend(meta);
+            e.defaults.extend([
+                (4, serializer::BOOLEAN, Value::Bool(false)),
+                (9, serializer::FLOAT, Value::Float(1.0)),
+                (15, serializer::BYTE, Value::Byte(0)),
+                (16, serializer::INT, Value::Int(10)),
+            ]);
+        }
     }
 }
 

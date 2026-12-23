@@ -803,11 +803,9 @@ impl Game<'_> {
                 .cloned(),
             Target::Dragon(id) => self
                 .dragon
-                .as_ref()
-                .filter(|d| d.id == id)?
-                .equipment
-                .get(slot as usize)
-                .cloned(),
+                .get(id)
+                .map(|d| d.equipment.get(slot as usize).cloned())
+                .flatten(),
             _ => None,
         }
     }
@@ -848,11 +846,7 @@ impl Game<'_> {
                     .set(slot as usize, updated);
             }
             Target::Dragon(id) => {
-                self.dragon
-                    .as_mut()
-                    .filter(|dragon| dragon.id == id)?
-                    .equipment
-                    .set(slot as usize, updated);
+                self.dragon.get_mut(id)?.equipment.set(slot as usize, updated);
             }
             _ => return None,
         }
@@ -1002,7 +996,7 @@ impl Game<'_> {
                 true
             }
             Target::Dragon(id) => {
-                let Some(dragon) = self.dragon.as_mut().filter(|d| d.id == id) else {
+                let Some(dragon) = self.dragon.get_mut(id) else {
                     return false;
                 };
                 let Some(old) = dragon

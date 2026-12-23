@@ -57,7 +57,7 @@ struct Homecoming {
 /// The End's fight on its way from one game to another, with its dragon.
 pub(super) struct FightMove {
     fight: super::dragon::Fight,
-    dragon: Option<super::dragon::Dragon>,
+    dragons: Vec<super::dragon::Dragon>,
     memory: Vec<(u32, DragonMemory)>,
     pending_gateways: Vec<[i32; 3]>,
 }
@@ -286,10 +286,13 @@ impl Game<'_> {
         use horizon_client::join_seq::Joined as _;
 
         let fight = std::mem::replace(&mut self.fight, super::dragon::Fight::elsewhere());
-        let dragon = self.dragon.extract();
-        let mut memory = Vec::new();
-        if let Some(d) = &dragon {
+        let mut dragons = Vec::new();
+        while let Some(d) = self.dragon.extract() {
             self.dragon.retire_extracted(d.id, d.join_seq());
+            dragons.push(d);
+        }
+        let mut memory = Vec::new();
+        for d in &dragons {
             if d.id != 0 {
                 for id in d.id..=d.id.saturating_add(8) {
                     let live = self
@@ -313,7 +316,7 @@ impl Game<'_> {
         let pending_gateways = std::mem::take(&mut self.end.pending_gateways);
         FightMove {
             fight,
-            dragon,
+            dragons,
             memory,
             pending_gateways,
         }
@@ -338,7 +341,7 @@ impl Game<'_> {
                 self.persist.live.insert(i, (id, kind, true));
             }
         }
-        if let Some(d) = moving.dragon {
+        for d in moving.dragons {
             let unannounced = d.id == 0
                 || self
                     .persist
@@ -348,7 +351,7 @@ impl Game<'_> {
             if unannounced && d.join.is_joined() {
                 self.persist.joined_seq = self.persist.joined_seq.min(d.join.saturating_prev());
             }
-            self.dragon.replace(d);
+            self.dragon.push(d);
         }
         for pos in moving.pending_gateways {
             if !self.end.pending_gateways.contains(&pos) {
