@@ -1291,6 +1291,7 @@ pub enum ClipBlock {
     /// Outline.
     Outline,
     /// Visual.
+    #[wire(since = 3)]
     Visual,
 }
 
@@ -1302,12 +1303,15 @@ pub enum ClipFluid {
     None,
     /// Match only source fluids (`FluidState.isSource`, `ClipContext.Fluid.SOURCE_ONLY`),
     /// including waterlogged blocks.
+    #[wire(since = 3)]
     SourceOnly,
     /// Match any non-empty fluid (`!FluidState.isEmpty`, `ClipContext.Fluid.ANY`),
     /// including waterlogged blocks.
+    #[wire(since = 3)]
     Any,
     /// Match fluids in the `minecraft:water` fluid tag (`FluidState.is(FluidTags.WATER)`,
     /// `ClipContext.Fluid.WATER`), including tagged mod fluids and waterlogged blocks.
+    #[wire(since = 3)]
     Water,
 }
 
@@ -1631,6 +1635,49 @@ impl SweptEntity {
             shift_key_down,
             fall_distance,
             living,
+        }
+    }
+}
+
+/// An entity's read-only state during `living_incoming_damage`: the hurt entity, as it stood when
+/// the hit reached the hook. A snapshot like [`SweptEntity`], because the entity is in
+/// the middle of its own tick and its reads cannot be reached through a handle.
+#[derive(Clone, Copy, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct HitEntity {
+    /// Its entity id (the id the event carries).
+    pub id: i32,
+    /// Current world position in blocks (`Entity.position`).
+    pub position: [f64; 3],
+    /// Health (`LivingEntity.getHealth`).
+    pub health: f32,
+    /// Maximum health (`LivingEntity.getMaxHealth`).
+    pub max_health: f32,
+    /// Absorption hearts (`LivingEntity.getAbsorptionAmount`), which take a hit before
+    /// health does.
+    pub absorption: f32,
+    /// Alive (`LivingEntity.isAlive`): false for a dying entity mid death animation.
+    pub alive: bool,
+}
+
+impl HitEntity {
+    // hidden: the engine builds this snapshot from the entity its hit is about.
+    #[doc(hidden)]
+    pub fn new(
+        id: i32,
+        position: horizon_core::geometry::Vec3,
+        health: f32,
+        max_health: f32,
+        absorption: f32,
+        alive: bool,
+    ) -> Self {
+        Self {
+            id,
+            position: [position.x, position.y, position.z],
+            health,
+            max_health,
+            absorption,
+            alive,
         }
     }
 }

@@ -37,11 +37,13 @@ pub struct SceneBlock {
     /// An invalid or unavailable state refuses the entire scene before drawing.
     pub state: BlockState,
     /// Optional owned block entity drawing data. Vanilla identifiers use the built-in renderer;
-    /// other identifiers use the type's native mod callback.
+    /// other identifiers use the type's native mod callback. Of two vanilla block entities at
+    /// one position, both are drawn with the last one's data.
     pub entity: Option<SceneBlockEntity>,
     /// The sky and block light levels (0 to 15) the block is drawn under: its colours
     /// times this frame's lightmap at those levels, as the world's terrain and built-in block
     /// entities are lit (time of day, night vision, a torch's flicker). None draws it full bright.
+    #[wire(since = 2, absent = None)]
     pub light: Option<[u8; 2]>,
 }
 
@@ -398,7 +400,7 @@ pub enum SceneError {
     /// [`SCENE_MAX_ANIMATING`] other scenes already animated this frame: this one drew its
     /// blocks and its last state, and its clock did not advance.
     TooManyScenes,
-    /// A block state this game doesn't have, or a position an earlier block already has.
+    /// A block state this game doesn't have.
     BadBlock {
         /// The block's index in `blocks`.
         index: u32,

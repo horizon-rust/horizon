@@ -10,6 +10,7 @@ use glam::{Affine3A, DVec3, EulerRot, Mat4, Quat, Vec3};
 use horizon_client::{
     block_entity_render::{
         BlockAnim, END_GATEWAY_LAYER, END_PORTAL_LAYER, Scene as BlockEntityScene, diffuse_lights,
+        vertex_light,
     },
     containers::BlockEntity,
     hud::{HudAtlas, HudBatch, OverlayDepth},
@@ -110,6 +111,11 @@ impl<'a, 'b> SceneBlocks<'a, 'b> {
     }
 }
 
+/// A scene block's light as the level packs it, `sky << 4 | block`: full bright without one.
+fn packed_light(light: Option<[u8; 2]>) -> u8 {
+    light.map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15))
+}
+
 /// A vanilla block entity supplied by a scene, kept beside the temporary scene world.
 /// Mod block entities stay in the API callback path and are not decoded here.
 fn scene_vanilla_block_entity(
@@ -168,7 +174,6 @@ struct SceneWorldKeyBlock {
 struct PreparedSceneWorld {
     key: Vec<SceneWorldKeyBlock>,
     world: World,
-    lights: std::collections::HashMap<(i32, i32, i32), u8>,
     pot_sherds: std::collections::HashMap<(i32, i32, i32), [Option<String>; 4]>,
 }
 
@@ -206,9 +211,7 @@ impl SceneWorldCache {
 
 impl PreparedSceneWorld {
     fn entity_key(entity: Option<&mod_api::SceneBlockEntity>) -> Option<mod_api::SceneBlockEntity> {
-        entity.and_then(|entity| {
-            (entity.id.namespace() == "minecraft").then(|| (*entity).clone())
-        })
+        entity.and_then(|entity| (entity.id.namespace() == "minecraft").then(|| (*entity).clone()))
     }
 
     fn matches(&self, blocks: &SceneBlocks<'_, '_>) -> bool {
@@ -230,9 +233,7 @@ impl PreparedSceneWorld {
         blocks: &SceneBlocks<'_, '_>,
     ) -> Self {
         let mut world = World::new(air, 0);
-        let mut section_lights =
-            std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
-        let mut lights = std::collections::HashMap::new();
+        let mut section_lights = std::collections::HashMap::<_, Box<[u8; 4096]>>::new();
         let mut pot_sherds = std::collections::HashMap::new();
         let mut key = Vec::with_capacity(blocks.cells.len());
         for (block, _, _) in blocks.iter() {
@@ -250,18 +251,16 @@ impl PreparedSceneWorld {
                 );
             }
             let _ = world.set_stored(block.pos[0], block.pos[1], block.pos[2], block.state);
-            let scene_light = block
-                .light
-                .map_or(0xFF, |[sky, block]| sky.min(15) << 4 | block.min(15));
-            lights.insert((block.pos[0], block.pos[1], block.pos[2]), scene_light);
             if let Some(chunk) = world.chunks.get(&at)
                 && let Some(section) = chunk.section_index(block.pos[1])
             {
                 let lights = section_lights.entry((at, section)).or_insert_with(|| {
-                    Box::new(std::array::from_fn(|i| chunk.sections[section].light.get(i)))
+                    Box::new(std::array::from_fn(|i| {
+                        chunk.sections[section].light.get(i)
+                    }))
                 });
                 lights[horizon_client::chunk::index(block.pos[0], block.pos[1], block.pos[2])] =
-                    scene_light;
+                    packed_light(block.light);
             }
             if let Some(seed) = block.entity
                 && seed.id.namespace() == "minecraft"
@@ -288,7 +287,6 @@ impl PreparedSceneWorld {
         Self {
             key,
             world,
-            lights,
             pot_sherds,
         }
     }
@@ -626,12 +624,10 @@ pub(super) fn shaded(color: u32, shade: f32) -> u32 {
     (color & 0xFF00_0000) | ch(0) | ch(8) | ch(16)
 }
 
-/// Add block entity vertices to a scene. `origin` moves renderer-local vertices to the
-/// scene block's corner; a native mod callback already places its vertices there.
+/// Adds a block entity's vertices, already placed at its block, to a scene.
 fn append_entity_quads(
     quads: &mut Vec<SceneQuad>,
     vertices: &[Vertex],
-    origin: Vec3,
     point: &impl Fn(Vec3) -> Vec3,
     direction: &impl Fn(Vec3) -> Vec3,
 ) {
@@ -644,7 +640,7 @@ fn append_entity_quads(
         ) {
             continue;
         }
-        let local = q.each_ref().map(|v| Vec3::from_array(v.pos) + origin);
+        let local = q.each_ref().map(|v| Vec3::from_array(v.pos));
         let corners = local.map(point);
         let [nx, ny, nz, w] = q[0].normal;
         let mut normal = (local[1] - local[0])
@@ -741,11 +737,11 @@ impl Game<'_> {
                 .is_some_and(|entity| entity.id.namespace() == "minecraft")
         });
         let prepared = if vanilla {
-            Some(
-                self.scene_world_cache
-                    .borrow_mut()
-                    .get_or_build(self.res.facts().air, self.res.facts(), blocks),
-            )
+            Some(self.scene_world_cache.borrow_mut().get_or_build(
+                self.res.facts().air,
+                self.res.facts(),
+                blocks,
+            ))
         } else {
             None
         };
@@ -910,22 +906,15 @@ impl Game<'_> {
                         &glyph,
                     );
                     let mut vertices = Vec::new();
-                    let packed = prepared
-                        .as_ref()
-                        .expect("vanilla scene world is required for block entities")
-                        .lights
-                        .get(&(block.pos[0], block.pos[1], block.pos[2]))
-                        .copied()
-                        .unwrap_or(0xFF);
                     self.res.block_entity_render().render_block(
                         &vanilla_scene,
                         block.pos,
                         block.state.0,
                         Mat4::from_translation(at),
-                        packed,
+                        packed_light(block.light),
                         &mut vertices,
                     );
-                    append_entity_quads(&mut quads, &vertices, Vec3::ZERO, &point, &direction);
+                    append_entity_quads(&mut quads, &vertices, &point, &direction);
                 } else {
                     let original;
                     let (entity, partial, game_time, animation_time) = if let Some((_, entity)) =
@@ -950,9 +939,7 @@ impl Game<'_> {
                     let mut draw = BlockEntityDraw::posed(
                         partial,
                         game_time,
-                        block.light.map_or(240 | 240 << 8, |[sky, block]| {
-                            (u32::from(sky) * 16) | ((u32::from(block) * 16) << 8)
-                        }),
+                        vertex_light(packed_light(block.light)),
                         block.pos,
                         Mat4::IDENTITY,
                         diffuse_lights(false),
@@ -972,15 +959,13 @@ impl Game<'_> {
                     let (drawn, spins) = draw.into_turning();
                     let mut placed: Vec<Vertex> = Vec::with_capacity(drawn.len());
                     place_turning(&drawn, &spins, time, at, &mut placed);
-                    append_entity_quads(&mut quads, &placed, Vec3::ZERO, &point, &direction);
+                    append_entity_quads(&mut quads, &placed, &point, &direction);
                 }
             }
-            if let Some(lightmap) = lightmap {
-                let block_light = block.light;
+            // A block with no light of its own is full bright, its entity's quads too.
+            if let (Some(light), Some(lightmap)) = (block.light, lightmap) {
                 for q in &mut quads[first..] {
-                    if let Some(light) = q.light.or(block_light) {
-                        q.color = lit(q.color, lightmap, light);
-                    }
+                    q.color = lit(q.color, lightmap, q.light.unwrap_or(light));
                 }
             }
         }

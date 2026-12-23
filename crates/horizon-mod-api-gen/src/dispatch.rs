@@ -357,7 +357,7 @@ pub(super) fn emit<'a>(
             }
         };
         let event = fresh_name("event", &mut used);
-        let event_type = format!("{}Event", hook_id(name));
+        let event_type = crate::event_type(name);
         let hook_id = event_type.strip_suffix("Event").unwrap();
         if !is_render {
             hook_ids.push_str(&format!("{hook_id},\n"));
@@ -568,6 +568,15 @@ pub(super) fn emit<'a>(
             "#[derive(horizon_mod_api_macros::Wire)]"
         } else {
             "// no wire: borrowed event crosses as call arguments."
+        };
+        // An owned event keeps the layout a published SDK had under its other name.
+        let under_wire_name = |declaration: String| match &hook.wire {
+            Some(wire) => {
+                let name = crate::event_type(wire);
+                let named = format!("::Wire)]\n#[wire(name = {name:?})]\n");
+                declaration.replacen("::Wire)]\n", &named, 1)
+            }
+            None => declaration,
         };
         if is_render {
             render_dispatch.push_str(&format!(
@@ -863,9 +872,9 @@ pub(super) fn emit<'a>(
         let trait_name = scoped
             .as_ref()
             .map_or(trait_name, |(part_trait, _)| part_trait);
-        dispatch.push_str(&format!(
+        dispatch.push_str(&under_wire_name(format!(
             "/// What [`{trait_name}::{name}`] is told. Each field is that hook's argument of the same name, described in the hook's doc.\n#[allow(missing_docs)]\n{wire_form}\npub struct {event_type}{generics} {{\n{fields}}}\n"
-        ));
+        )));
         let build = format!(
             "{stack_snapshots}{}let {}{event} = {event_type} {{ {} }};",
             if answered && contract == Contract::Collect {
@@ -2115,6 +2124,25 @@ fn generic_of<'a>(ty: &'a Type, name: &str) -> Option<&'a Type> {
 mod tests {
     use super::*;
 
+    fn compile_probe(dir: &Path, name: &str, program: &str) -> std::path::PathBuf {
+        let source = dir.join(format!("{name}.rs"));
+        let binary = dir.join(name);
+        std::fs::write(&source, program).unwrap();
+        let output = std::process::Command::new("rustc")
+            .arg("--edition=2024")
+            .arg(&source)
+            .arg("-o")
+            .arg(&binary)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        binary
+    }
+
     #[test]
     #[ignore = "daily"]
     fn setting_changes_notify_only_the_owner() {
@@ -2168,21 +2196,7 @@ pub struct SettingChangedEvent<'a> {{ pub mod_id: &'a str, pub key: &'a str }}
 fn main() {{ generated::dispatch_setting_changed(&mut (), "a", "toggle"); assert_eq!(A.load(Ordering::Relaxed), 1); assert_eq!(B.load(Ordering::Relaxed), 0); }}
 "#
             );
-            let source = dir.join(format!("{name}.rs"));
-            let binary = dir.join(name);
-            std::fs::write(&source, program).unwrap();
-            let output = std::process::Command::new("rustc")
-                .arg("--edition=2024")
-                .arg(&source)
-                .arg("-o")
-                .arg(&binary)
-                .output()
-                .unwrap();
-            assert!(
-                output.status.success(),
-                "{}",
-                String::from_utf8_lossy(&output.stderr)
-            );
+            let binary = compile_probe(&dir, name, &program);
             assert_eq!(
                 std::process::Command::new(binary)
                     .status()
@@ -2318,21 +2332,7 @@ pub fn run(root: PathBuf) {{
 fn main() {{ game::run(std::env::args_os().nth(1).unwrap().into()); }}
 "#
         );
-        let source = dir.join("boundary.rs");
-        let binary = dir.join("boundary");
-        std::fs::write(&source, program).unwrap();
-        let output = std::process::Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(&source)
-            .arg("-o")
-            .arg(&binary)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let binary = compile_probe(&dir, "boundary", &program);
         let data = dir.join("data");
         if data.exists() {
             std::fs::remove_dir_all(&data).unwrap();
@@ -2396,21 +2396,7 @@ fn main() {{
         );
         let dir = root.join("target/answered-collect-test");
         std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("main.rs");
-        let binary = dir.join("main");
-        std::fs::write(&source, program).unwrap();
-        let output = std::process::Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(&source)
-            .arg("-o")
-            .arg(&binary)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let binary = compile_probe(&dir, "main", &program);
         let run = std::process::Command::new(binary).output().unwrap();
         assert!(
             run.status.success(),
@@ -2484,21 +2470,7 @@ fn main() {{
         );
         let dir = root.join("target/answered-owner-test");
         std::fs::create_dir_all(&dir).unwrap();
-        let source = dir.join("main.rs");
-        let binary = dir.join("main");
-        std::fs::write(&source, program).unwrap();
-        let output = std::process::Command::new("rustc")
-            .arg("--edition=2024")
-            .arg(&source)
-            .arg("-o")
-            .arg(&binary)
-            .output()
-            .unwrap();
-        assert!(
-            output.status.success(),
-            "{}",
-            String::from_utf8_lossy(&output.stderr)
-        );
+        let binary = compile_probe(&dir, "main", &program);
         let run = std::process::Command::new(binary).output().unwrap();
         assert!(
             run.status.success(),
