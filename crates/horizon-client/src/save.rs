@@ -6786,8 +6786,7 @@ pub fn write_world_seed(dir: &Path, seed: i64) -> Result<()> {
     match read_saved_data(dir, "world_gen_settings") {
         Some(Tag::Compound(mut settings)) => {
             settings.insert("seed".into(), Tag::Long(seed));
-            write_saved_data(dir, "world_gen_settings", Tag::Compound(settings));
-            Ok(())
+            write_saved_data_checked(dir, "world_gen_settings", Tag::Compound(settings))
         }
         _ => write_world_gen_settings(dir, seed, WorldGen::default()),
     }
