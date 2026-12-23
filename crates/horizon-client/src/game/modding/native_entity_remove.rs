@@ -222,9 +222,13 @@ impl Game<'_> {
     /// remove more while it hears the sweep. A general row can stay queued, still in the level:
     /// its rider may not be let off, or the rows are being walked.
     pub(in crate::game) fn sweep_removals_before_save(&mut self) {
-        self.native_removals_flush();
-        while (self.persist.removals.iter()).any(|t| !matches!(t, Target::General(_))) {
+        // Mods that always remove one more don't hold up the save.
+        for _ in 0..16 {
+            let before = self.persist.removals.clone();
             self.native_removals_flush();
+            if self.persist.removals.is_empty() || self.persist.removals == before {
+                break;
+            }
         }
     }
     /// Takes out the entities mods removed since the last sweep.
