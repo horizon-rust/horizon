@@ -1112,7 +1112,9 @@ impl Game<'_> {
         self.camera_type = horizon_client::camera::CameraType::FirstPerson;
         self.title = None;
         self.set_screen(Screen::Playing);
-        self.audio.resume();
+        if self.screen == Screen::Playing {
+            self.audio.resume();
+        }
         self.capture(false);
         self.dragging = false;
         // A standalone replay is a fresh ClientLevel; one opened over another already reset
