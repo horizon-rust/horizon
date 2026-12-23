@@ -141,7 +141,7 @@ fn uv_word(quad: &[TerrainVertex; 4]) -> Option<(u32, [[u32; 2]; 4])> {
 /// A quad's light in 12 bits, when it is on the steps of four smooth light averages to.
 fn light12(light: u16) -> Option<u32> {
     let raw = u32::from(light);
-    (raw & 0x0303 == 0).then(|| ((raw & 0xFF) >> 2) | ((raw >> 10) << 6))
+    (raw & 0x0303 == 0).then_some(((raw & 0xFF) >> 2) | ((raw >> 10) << 6))
 }
 
 /// `quad` as a box quad's record (its distance to the second slot left 0) and second slot.
