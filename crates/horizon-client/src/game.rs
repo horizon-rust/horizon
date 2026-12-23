@@ -6602,13 +6602,6 @@ impl Game<'_> {
         )
         .map_err(|e| format!("world registries: {e}"))?;
         drop(sync_step);
-        // Adopt the no-pack preload before mod hooks below call `registry_sync()`;
-        // otherwise `sync_data` misses the cache and builds network recipes twice (#25257).
-        if let Some(sync) = sync {
-            horizon_client::spans::startup::time("server.sync_adopt", || {
-                sync.adopt(&pack_files(&self.world_tables))
-            });
-        }
         // Warm this world's pack-aware loot data before gameplay can unpack
         // a container's pending table on its first inventory access.
         startup::time("open.loot", || self.load_server_loot());
@@ -6621,6 +6614,14 @@ impl Game<'_> {
         // server event; their randoms are seeded on the first raid tick.
         if self.remote.is_none() {
             self.read_raids();
+        }
+        // Adopt the no-pack preload before mod hooks below call `registry_sync()`;
+        // otherwise `sync_data` misses the cache and builds network recipes twice (#25257).
+        // No earlier: it waits for the preload, which has the work above to finish beside.
+        if let Some(sync) = sync {
+            horizon_client::spans::startup::time("server.sync_adopt", || {
+                sync.adopt(&pack_files(&self.world_tables))
+            });
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
         self.announce_loot_tables_all_loaded(false);
