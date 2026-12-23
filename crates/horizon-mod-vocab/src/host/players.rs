@@ -443,6 +443,21 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn set_local_player_on_ground(&mut self, on_ground: bool);
     /// Side: client.
+    /// For a client mod: moves the local player's feet to `position` on this client only, at
+    /// once and without interpolating from where it was (for predicting a server teleport:
+    /// show the landing at once, and the server's own teleport corrects it if it differs).
+    /// Velocity, fall distance and look are left as they are. Sends nothing itself: the
+    /// client's next tick reports the position to the server as it does any move (a move
+    /// that small is still reported), the server decides whether it accepts it, and a
+    /// teleport it answers with applies as usual. This puts the player ahead of the server,
+    /// so a mod using it is a cheat on servers that forbid it. True when the player moved.
+    /// Refused with nothing changed (false) when there is no local player, when it is dead,
+    /// sleeping or riding, when a component is not finite, when the position is outside the
+    /// range the server accepts (x and z within 3.0E7, y within 2.0E7), more than 128 blocks
+    /// from where the player is, or in a chunk the client has not loaded.
+    #[access(WorldOnly)]
+    fn set_local_player_position(&mut self, position: [f64; 3]) -> bool;
+    /// Side: client.
     /// For a client mod: sets the local player's raw glide flag
     /// (`LivingEntity.startFallFlying`), typically from `player_tick_pre` so the tick's own
     /// glide detection sends `START_FALL_FLYING` as a jump-started glide does. Does not run
