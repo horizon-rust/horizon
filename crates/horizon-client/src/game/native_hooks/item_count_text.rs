@@ -18,7 +18,9 @@ impl Game<'_> {
         stack: &ItemStack,
         count_text: Option<String>,
     ) -> (Option<String>, Option<u32>) {
-        if !mod_api::__private::listened(mod_api::HookId::ItemCountText) {
+        // A mod may listen for its own items only (`scope = "item"`), which `listened` misses.
+        let hook = mod_api::HookId::ItemCountText;
+        if !(mod_api::__private::listened(hook) || mod_api::__private::has_part_hook(hook)) {
             return (count_text, None);
         }
         let mut text = match count_text {
@@ -46,7 +48,9 @@ mod tests {
     use super::*;
     use crate::game::native_entity_refs::tests::with_client_game;
     use horizon_client::items::ItemStack;
-    use mod_api::{ClientHost, Hooks, ItemCountTextEvent, ModEntry};
+    use mod_api::{
+        ClientHost, Hooks, ItemCountTextEvent, ItemPart, ModEntry, Registrar, RegistrationContext,
+    };
     use mod_platform::testing::with_mods;
     use std::sync::{Arc, Mutex};
 
@@ -58,17 +62,19 @@ mod tests {
         Red,
     }
 
-    struct Counts(Arc<Mutex<(Answer, Vec<(u32, String, u32)>)>>);
+    type Heard = Arc<Mutex<(Answer, Vec<(u32, String, u32)>)>>;
 
-    #[mod_api::__subscriptions]
-    impl Hooks for Counts {
+    /// The apple's own part: `item_count_text` is scoped to the item (`scope = "item"`).
+    #[derive(Clone)]
+    struct Counts(Heard);
+
+    #[mod_api::horizon_part]
+    impl ItemPart for Counts {
         fn item_count_text(&self, _: &dyn ClientHost, event: &mut ItemCountTextEvent<'_>) {
             let mut heard = self.0.lock().unwrap();
-            heard.1.push((
-                event.stack.count(),
-                event.text.clone(),
-                event.color,
-            ));
+            heard
+                .1
+                .push((event.stack.count(), event.text.clone(), event.color));
             match heard.0 {
                 Answer::Keep => {}
                 Answer::Short => *event.text = format!("{}k", event.stack.count() / 10),
@@ -78,16 +84,33 @@ mod tests {
         }
     }
 
-    /// A mod hears the count about to be drawn and may shorten it, hide it or recolour it;
-    /// a stack of one, which shows no count, is not asked about.
+    struct Apples(Heard);
+
+    #[mod_api::__subscriptions]
+    impl Hooks for Apples {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let key = r.item_key("minecraft:apple");
+            r.item_part(key, Counts(self.0.clone()));
+        }
+    }
+
+    /// A mod hears the count about to be drawn for its own item and may shorten it, hide it or
+    /// recolour it; a stack of one, which shows no count, and other items are not asked about.
     #[test]
     #[ignore = "daily"]
-    fn a_mod_changes_hides_and_recolours_an_item_count() {
-        let heard: Arc<Mutex<(Answer, Vec<(u32, String, u32)>)>> =
-            Arc::new(Mutex::new((Answer::Keep, Vec::new())));
+    fn a_mod_changes_hides_and_recolours_its_item_s_count() {
+        crate::game::in_own_process(
+            "game::native_hooks::item_count_text::tests::a_mod_changes_hides_and_recolours_its_item_s_count",
+            counts_change,
+        );
+    }
+
+    fn counts_change() {
+        let heard: Heard = Arc::new(Mutex::new((Answer::Keep, Vec::new())));
         let mods: mod_api::Mods =
-            vec![ModEntry::new("counts", Box::new(Counts(heard.clone())))].into();
-        with_mods(mods, || {
+            vec![ModEntry::new("counts", Box::new(Apples(heard.clone())))].into();
+        with_mods(mods.clone(), || {
+            crate::game::api_values::install_parts(&mods).unwrap();
             with_client_game(|game| {
                 let apples = ItemStack::new("minecraft:apple", 40);
                 let ask = |answer, stack: &ItemStack, text: Option<String>| {
@@ -95,12 +118,12 @@ mod tests {
                     game.item_count_text(stack, text)
                 };
                 assert_eq!(ask(Answer::Keep, &apples, None), (Some("40".into()), None));
-                assert_eq!(
-                    heard.lock().unwrap().1,
-                    [(40, "40".into(), 0xFFFF_FFFF)]
-                );
+                assert_eq!(heard.lock().unwrap().1, [(40, "40".into(), 0xFFFF_FFFF)]);
                 assert_eq!(ask(Answer::Short, &apples, None), (Some("4k".into()), None));
-                assert_eq!(ask(Answer::Hide, &apples, None), (Some(String::new()), None));
+                assert_eq!(
+                    ask(Answer::Hide, &apples, None),
+                    (Some(String::new()), None)
+                );
                 assert_eq!(
                     ask(Answer::Red, &apples, None),
                     (Some("40".into()), Some(0xFFFF_5555))
@@ -113,8 +136,16 @@ mod tests {
                 heard.lock().unwrap().1.clear();
                 let one = ItemStack::new("minecraft:apple", 1);
                 assert_eq!(ask(Answer::Short, &one, None), (None, None));
-                assert_eq!(ask(Answer::Short, &apples, Some(String::new())), (Some(String::new()), None));
-                assert!(heard.lock().unwrap().1.is_empty(), "nothing shows, nothing is asked");
+                let stone = ItemStack::new("minecraft:stone", 40);
+                assert_eq!(ask(Answer::Short, &stone, None), (Some("40".into()), None));
+                assert_eq!(
+                    ask(Answer::Short, &apples, Some(String::new())),
+                    (Some(String::new()), None)
+                );
+                assert!(
+                    heard.lock().unwrap().1.is_empty(),
+                    "nothing shows, nothing is asked"
+                );
             });
         });
     }

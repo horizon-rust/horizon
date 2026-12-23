@@ -16,6 +16,8 @@ It is not asked for a stack of one, which shows no count; `item_decorations` can
     #[hook(
         side = "client",
         contract = "listen",
+        scope = "item",
+        key = "stack",
         neoforge = "none (vanilla GuiGraphicsExtractor.itemCount; Java mods mix into it)"
     )]
     fn item_count_text(stack: &ItemStack, text: &mut String, color: &mut u32);
