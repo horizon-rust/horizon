@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
 
       - name: Fetch upstream main as the pr_ready base
-        run: git fetch --no-tags --depth=1 https://github.com/horizon-rust/horizon.git main:refs/remotes/upstream/main
+        run: git fetch --no-tags https://github.com/horizon-rust/horizon.git main:refs/remotes/upstream/main
 
       - name: Install Rust and native dependencies
         env:
