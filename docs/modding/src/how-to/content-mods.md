@@ -751,6 +751,11 @@ doesn't have are left out, whether the entry is a plain ID or an object.
 }
 ```
 
+Object `items` entries are an addition to content API `0.2`. Object entries
+need a build with this reader; older builds cannot read them, and an older
+`0.2` reader rejects the package's content. Keep the string form while older
+readers are supported.
+
 Custom tabs appear after vanilla's tabs, ten to a page. The buttons above the
 inventory turn the pages. Use `before` or `after` (or both) to name another
 custom tab by its full ID. Vanilla positions are unchanged. When several tabs
