@@ -2329,6 +2329,8 @@ pub enum MobEvent {
         /// custom `minecraft:post_attack` enchantment effects when the hit lands.
         wielder: Option<u32>,
     },
+    /// A damage hook's write to something other than the hurt mob's own body, for the game.
+    HitWrite(Box<crate::health::HitWrite>),
     /// `ElderGuardian`'s curse (`MobEffectUtil.addEffectToPlayersAround` with
     /// the elder as source) on players within 50 blocks; a silent elder's
     /// shows the apparition without the curse sound.
@@ -2719,6 +2721,10 @@ pub enum MobEvent {
     /// break sound, then one egg fewer, or the block destroyed when it was
     /// the last.
     CrackTurtleEgg {
+        pos: [i32; 3],
+    },
+    /// `BrittleIceBlock.stepOn` by a mob that may crack the ice.
+    StepBrittleIce {
         pos: [i32; 3],
     },
     /// `LivingEntity.startSleeping` / `stopSleeping`: the bed head at `pos`
@@ -4883,11 +4889,14 @@ impl Mob {
         // `LivingIncomingDamageEvent` may change or cancel it.
         let mut container = DamageContainer::new(amount);
         let victim = self.victim();
-        if level.incoming_canceled(
+        let canceled = level.incoming_canceled(
             crate::health::Hurting::Mob(self, &source),
             victim,
             &mut container,
-        ) {
+        );
+        // A hook that cancels the hit may still push or play a sound.
+        self.apply_hit_writes(level);
+        if canceled {
             // Ghast.hurtServer: true for a reflected fireball whatever
             // super.hurtServer did.
             return reflected;
@@ -4909,6 +4918,7 @@ impl Mob {
         } else {
             0.0
         };
+        self.apply_hit_writes(level);
         amount -= blocked;
         container.record_block(blocked);
         // #damages_helmet: falling anvils, blocks and stalactites.
@@ -5064,6 +5074,7 @@ impl Mob {
         if !absorbed {
             container.enter_pre(dealt);
             level.damage_pre(crate::health::Hurting::Mob(self, &source), &mut container);
+            self.apply_hit_writes(level);
             dealt = container.capture_inflicted();
         }
         let mut through = 0.0;
@@ -5208,6 +5219,7 @@ impl Mob {
         }
         // The last of `LivingEntity.hurtServer`: `LivingDamageEvent.Post`, health taken or not.
         level.damage_post(crate::health::Hurting::Mob(self, &source), &container);
+        self.apply_hit_writes(level);
         // Shulker.hurtServer: the low-health teleport roll after `super.hurtServer`.
         if success && self.species() == Species::Shulker {
             shulker::after_hurt(self);

@@ -825,3 +825,18 @@ horizon_client_render::font::Font::has_default  #27425
 # Every section draw goes through `draw_sections_from`, and whether translucent quads read the page is the device's flat answer.
 horizon_client_render::gfx::Renderer::draw_sections  #27536
 horizon_client_render::gfx::translucent_pulled  #27536
+# Moved into horizon-pregen-runner beside horizon-client (#18047).
+horizon_client::game::commands::pregen::PregenTask  #18047
+horizon_client::game::commands::pregen::PregenTask::dim  #18047
+horizon_client::game::commands::pregen::PregenTask::moved  #18047
+horizon_client::game::commands::pregen::PregenTask::owner  #18047
+horizon_client::game::commands::pregen::PregenTask::paused  #18047
+horizon_client::game::commands::pregen::PregenTask::pregen  #18047
+horizon_client::game::commands::pregen::PregenTask::progress  #18047
+horizon_client::game::commands::pregen::PregenTask::ran  #18047
+horizon_client::game::commands::pregen::PregenTask::reported  #18047
+horizon_client::game::commands::pregen::PregenTask::resumed  #18047
+horizon_client::game::commands::pregen::PregenTask::running_for  #18047
+horizon_client::game::commands::pregen::REPORT_EVERY  #18047
+horizon_client::game::commands::pregen::STALL  #18047
+horizon_client::game::commands::pregen::duration  #18047

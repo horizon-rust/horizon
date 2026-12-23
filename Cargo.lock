@@ -2479,6 +2479,7 @@ dependencies = [
  "horizon-optifine",
  "horizon-perf",
  "horizon-perf-format",
+ "horizon-pregen-runner",
  "horizon-protocol",
  "horizon-server-files",
  "horizon-shader-api",
@@ -2592,6 +2593,7 @@ dependencies = [
  "horizon-server-files",
  "horizon-shader-api",
  "horizon-shaders",
+ "horizon-system",
  "horizon-telemetry",
  "horizon-theme",
  "horizon-threads",
@@ -3037,6 +3039,7 @@ dependencies = [
  "horizon-mod-render",
  "horizon-mod-wasm",
  "horizon-pack-formats",
+ "horizon-pregen-runner",
  "libloading",
  "log",
  "serde",
@@ -3368,6 +3371,13 @@ version = "0.1.0"
 dependencies = [
  "horizon-hooks",
  "horizon-platform",
+]
+
+[[package]]
+name = "horizon-pregen-runner"
+version = "0.1.0"
+dependencies = [
+ "horizon-hooks",
 ]
 
 [[package]]

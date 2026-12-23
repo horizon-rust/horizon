@@ -245,6 +245,20 @@ it draws. Change `alpha` (0 to 1) to fade it, or cancel the hook to leave it out
 HUD layer registered below `minecraft:crosshair`. The block, water and fire overlays are
 `extract_block_screen_effect`'s, and the nausea swirl is not asked about.
 
+## Skipping or changing the totem animation
+
+`item_activation` is asked once before the item activation animation starts: the item that flies up to the screen
+when a totem of undying saves the player (`GameRenderer.displayItemActivation`). `event.stack` is the item the game
+would show; change it to show another one, or cancel the hook to skip the animation. The totem's particles, sound and
+rumble still happen. `ClientHost::show_item_activation(stack)` plays the animation with any item, as Java mods do with
+`GameRenderer.displayItemActivation`; that call is not asked through `item_activation`.
+
+```rust,ignore
+fn item_activation(&self, _: &dyn ClientHost, event: &mut ItemActivationEvent<'_>) -> Flow {
+    Flow::Cancel // no totem animation
+}
+```
+
 ## Pausing and stopping sounds by source
 
 `ClientHost::sound_source_pause(source, paused)` pauses every sound of one `SoundSource` (`true`) or resumes them (`false`), for example to pause the game's music while a mod's own player runs:

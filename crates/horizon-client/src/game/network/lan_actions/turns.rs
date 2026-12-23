@@ -750,6 +750,8 @@ impl Game<'_> {
             if displaced {
                 return None;
             }
+            // A hit its hook cancelled leaves writes and no event.
+            self.apply_player_hit_writes();
             if !turn_events.is_empty() {
                 self.record_combat(&turn_events);
                 self.wear_armor(&turn_events);
