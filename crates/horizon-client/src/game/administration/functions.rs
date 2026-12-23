@@ -1486,6 +1486,7 @@ impl Game<'_> {
     }
     /// `FunctionCommand.queueFunctionsNoReturn`: starts are emitted while the
     /// eligible direct plain-function calls are prepared, before their bodies.
+    #[inline(never)]
     pub(in crate::game) fn prepare_function_batch(
         &mut self,
         ctx: &Context,
