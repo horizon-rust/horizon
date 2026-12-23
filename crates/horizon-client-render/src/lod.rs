@@ -3174,7 +3174,7 @@ pub struct Lod {
     meshed: FxHashSet<TileKey>,
     /// Dirty tiles waiting out [`REFINE_REMESH`]: only detail changed them.
     refining: FxHashSet<TileKey>,
-    /// `apply_detail` is marking: what `mark_mesh` marks may wait.
+    /// Arriving detail is being applied: what `mark_mesh` marks may wait.
     marking_detail: bool,
     /// The tiles meshed within the last [`REFINE_REMESH`], and when.
     recent_meshes: FxHashMap<TileKey, std::time::Instant>,
@@ -3976,6 +3976,7 @@ impl Lod {
                     self.meshed.remove(&node);
                     self.unmeshed.remove(&node);
                     self.dirty.remove(&node);
+                    self.refining.remove(&node);
                     self.transfer_cutout_wait(node);
                 }
             }
@@ -4224,7 +4225,7 @@ impl Lod {
         if self.keeps_observed {
             self.resample_over(key);
         }
-        self.finish_detail(key, columns);
+        self.finish_detail(key, columns, false);
     }
     /// Drops the oldest saved summaries until at most `keep` are left.
     fn trim_saved(&mut self, keep: usize) {
@@ -4392,12 +4393,10 @@ impl Lod {
                 modified.push((key, sides));
             }
         }
-        self.marking_detail = true;
         for (key, sides) in modified {
             self.sync_sample(key);
             self.mark_data_changed(key, sides);
         }
-        self.marking_detail = false;
     }
     #[cfg(test)]
     fn finish_sample(&mut self, key: TileKey, samples: Vec<Column>) {
@@ -4444,7 +4443,9 @@ impl Lod {
             self.refresh_ready(key, existed);
         }
     }
-    fn finish_detail(&mut self, key: (i32, i32), mut columns: ReducedColumns) {
+    /// `arriving`: detail that was asked for, whose meshes may wait ([`REFINE_REMESH`]); an
+    /// observed chunk's edits may not.
+    fn finish_detail(&mut self, key: (i32, i32), mut columns: ReducedColumns, arriving: bool) {
         if let Some(visited) = self.saved.get(&key).cloned()
             && !Arc::ptr_eq(&visited, &columns.columns)
         {
@@ -4458,7 +4459,9 @@ impl Lod {
             // so `reduced[key].columns` stays canonical and coarse bits update.
             columns.columns = visited;
         }
+        self.marking_detail = arriving;
         self.apply_detail(key, &columns);
+        self.marking_detail = false;
         if self.saved.contains_key(&key) {
             self.reduced.insert(key, Arc::new(columns));
         }
@@ -4895,6 +4898,7 @@ impl Lod {
             hashes.retain(|key, _| self.active.contains(key));
         }
         self.dirty.retain(|key, _| self.active.contains(key));
+        self.refining.retain(|key| self.active.contains(key));
         self.meshed.retain(|key| self.active.contains(key));
         self.unmeshed.retain(|key| self.active.contains(key));
         let inactive_waiting: Vec<_> = self
@@ -4979,7 +4983,7 @@ impl Lod {
     fn apply_summary(&mut self, summary: Summary) {
         crate::spans::time("lod_detail", || match summary {
             Summary::Detail(key, _, asked) if self.refreshed_since(key, asked) => {}
-            Summary::Detail(key, columns, _) => self.finish_detail(key, columns),
+            Summary::Detail(key, columns, _) => self.finish_detail(key, columns, true),
             Summary::Observed(key, columns) => self.finish_observed(key, columns),
         });
     }
@@ -7808,7 +7812,11 @@ mod tests {
             level: 0,
         };
         lod.ready.insert(fine, TileColumns::empty());
-        lod.finish_detail((-1, -1), ReducedColumns::from_tile(TileColumns::empty()));
+        lod.finish_detail(
+            (-1, -1),
+            ReducedColumns::from_tile(TileColumns::empty()),
+            true,
+        );
         assert_eq!(
             lod.ready[&fine].surface(0).unwrap().height,
             121,
@@ -7869,7 +7877,7 @@ mod tests {
             vec![(120, 121, stone), (130, 131, stone)]
         );
         // A seed reduction arriving after the edit cannot restore old data.
-        lod.finish_detail((-1, -1), ReducedColumns::from_tile(old));
+        lod.finish_detail((-1, -1), ReducedColumns::from_tile(old), true);
         assert_eq!(lod.ready[&fine].surface(0).unwrap().height, 131);
         assert_eq!(
             reduced_spans(&lod),
@@ -8388,7 +8396,7 @@ mod tests {
             lod.dispatch_meshes([0, 0]);
             std::mem::take(&mut *lod.shared.mesh_jobs.lock().unwrap()).len()
         };
-        let detail = |lod: &mut Lod, height| {
+        let detail = |lod: &mut Lod, height, arriving| {
             let column = Column::from_surface(Some(Surface {
                 height,
                 state: BlockStateId(1),
@@ -8396,21 +8404,22 @@ mod tests {
                 biome: 0,
             }));
             let columns = ReducedColumns::new(Arc::new(std::array::from_fn(|_| column.clone())));
-            lod.apply_detail((0, 0), &columns);
+            lod.finish_detail((0, 0), columns, arriving);
         };
         lod.mark_mesh(key);
         assert_eq!(jobs(&mut lod), 1);
         // Not drawn yet: detail meshes it at once.
-        detail(&mut lod, 70);
+        detail(&mut lod, 70, true);
         assert_eq!(jobs(&mut lod), 1);
         lod.shown_version.insert(key, 0);
-        detail(&mut lod, 71);
+        detail(&mut lod, 71, true);
         assert_eq!(jobs(&mut lod), 0);
         std::thread::sleep(REFINE_REMESH);
         assert_eq!(jobs(&mut lod), 1);
-        detail(&mut lod, 72);
+        detail(&mut lod, 72, true);
         assert_eq!(jobs(&mut lod), 0);
-        lod.mark_mesh(key);
+        // An observed edit goes at once, and takes the waiting detail with it.
+        detail(&mut lod, 73, false);
         assert_eq!(jobs(&mut lod), 1);
     }
     /// Through the first load a larger machine meshes one far tile at a
@@ -9455,7 +9464,7 @@ mod tests {
 
         // Same raw Arc converted a second time must still refine the coarse
         // tile and set its detail bits, sharing the canonical `saved` Arc.
-        lod.finish_detail(chunk, ReducedColumns::new(Arc::clone(&raw_v1)));
+        lod.finish_detail(chunk, ReducedColumns::new(Arc::clone(&raw_v1)), true);
         let mask = lod
             .detail_masks
             .get(&coarse)
@@ -9502,7 +9511,7 @@ mod tests {
         Arc::make_mut(&mut lod.plan.nodes).insert(wider);
         lod.ready.insert(wider, TileColumns::empty());
 
-        lod.finish_detail(chunk, ReducedColumns::new(Arc::clone(&raw_v1)));
+        lod.finish_detail(chunk, ReducedColumns::new(Arc::clone(&raw_v1)), true);
         assert!(
             !lod.detail_masks.contains_key(&wider),
             "stale response must not mark newly-ready coarse bits"
