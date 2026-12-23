@@ -499,8 +499,11 @@ fn packets_behind_the_one_that_hands_a_player_off_are_handled_where_they_went() 
                 .unwrap();
             region_packet_step(a);
             assert_eq!(guest_conns(a), [13]);
-            let kit = a.regions.tasks.take_handoffs(|_| true).pop().unwrap().kit;
+            let mut kit = a.regions.tasks.take_handoffs(|_| true).pop().unwrap().kit;
             assert_eq!(kit.guest.selected, 0, "nothing of it was done here");
+            // Newer input, read only once the older is done.
+            let newer = S::SetCarriedItem(play::SetCarriedItem { slot: 7 });
+            kit.guest.inbox.push_back(InboxItem::Packet(newer, None));
             b.lan = Some(a.lan.as_ref().unwrap().region_shell());
             b.give_player_kit(kit, dim);
             region_packet_step(&mut b);
@@ -509,6 +512,8 @@ fn packets_behind_the_one_that_hands_a_player_off_are_handled_where_they_went() 
                 3,
                 "both slots, in order"
             );
+            region_packet_step(&mut b);
+            assert_eq!(b.lan.as_ref().unwrap().hub.guest(12).unwrap().selected, 7);
         });
     });
 }

@@ -788,12 +788,12 @@ fn waiting_packets_from_before_a_level_change_are_dropped() {
     assert!(hub.guests[0].move_packet_queue.is_empty());
 }
 
-#[test]
-fn landing_hears_the_client_let_go_of_an_item() {
+/// Whether the game is told of `PlayerAction` `action` sent while landing, by a teleport's hold or another trip.
+fn landing_action_heard(action: i32, tp_held: bool) -> (bool, Option<bool>) {
     let mut hub = standing(
         false,
         vec![S::PlayerAction(play::PlayerAction {
-            action: 6,
+            action,
             pos: [0; 3],
             direction: 0,
             sequence: 0,
@@ -803,13 +803,57 @@ fn landing_hears_the_client_let_go_of_an_item() {
         g.loaded = true;
         g.load_timeout = 0;
         g.landing = true;
+        g.tp_held = tp_held;
         g.heard_use = Some(true);
     });
-    let events = drain(&mut hub);
-    assert!(events.iter().any(|event| matches!(event,
-        HostEvent::Packet(_, packet)
-            if matches!(&**packet, S::PlayerAction(p) if p.action == 6))));
-    assert_eq!(hub.guests[0].heard_use, None);
+    let heard = drain(&mut hub).iter().any(|event| {
+        matches!(event, HostEvent::Packet(_, packet)
+            if matches!(&**packet, S::PlayerAction(p) if p.action == action))
+    });
+    (heard, hub.guests[0].heard_use)
+}
+
+#[test]
+fn landing_hears_the_client_let_go_of_an_item() {
+    for action in [6, 7] {
+        for tp_held in [false, true] {
+            assert_eq!(landing_action_heard(action, tp_held), (true, None));
+        }
+    }
+}
+
+#[test]
+fn a_teleports_hold_hears_drops_and_hand_swaps_and_a_portal_trip_does_not() {
+    for action in [4, 5, 8] {
+        assert!(landing_action_heard(action, true).0, "action {action}");
+        assert!(!landing_action_heard(action, false).0, "action {action}");
+    }
+}
+
+#[test]
+fn what_came_with_a_player_is_done_before_their_new_input_is_read() {
+    let slot = |slot| S::SetCarriedItem(play::SetCarriedItem { slot });
+    let mut hub = standing(false, vec![slot(2), slot(3)]);
+    let conn = hub.guests[0].conn;
+    let slots = |events: &[HostEvent]| {
+        let packets = events
+            .iter()
+            .filter(|event| matches!(event, HostEvent::Packet(..)));
+        packets.count()
+    };
+    hub.guests.update(0, |g| {
+        g.unhandled = vec![HostEvent::Packet(conn, Box::new(slot(1)))];
+        g.use_on_waits.push_back(true);
+    });
+    assert_eq!(slots(&drain(&mut hub)), 0);
+    assert_eq!(hub.guests[0].use_on_waits, [true], "read with what came");
+    assert_eq!(
+        hub.guests[0].inbox.len(),
+        2,
+        "still queued, with its credit"
+    );
+    hub.guests.update(0, |g| g.unhandled.clear());
+    assert_eq!(slots(&drain(&mut hub)), 2);
 }
 
 #[test]

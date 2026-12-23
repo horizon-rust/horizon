@@ -364,13 +364,13 @@ pub enum HostEvent {
 impl HostEvent {
     /// Whether this is what the game still has to do for guest `g` alone, so that it goes with them to the game
     /// they are handed to. A held packet or move ([`Self::PacketHeard`], [`Self::PlayerMove`]) is the hub's to
-    /// rule on; a join, a leave and a kick belong to the game that tells them.
+    /// rule on; a join, a leave and a kick belong to the game that tells them. What only tells the mods of a move
+    /// ([`Self::PlayerMovePacket`]) is dropped, as at every level change.
     pub fn follows(&self, g: &Guest) -> bool {
         match self {
             Self::Packet(conn, _)
             | Self::TickEnd(conn)
             | Self::ClientInformation(conn, ..)
-            | Self::PlayerMovePacket { conn, .. }
             | Self::Jump { conn, .. }
             | Self::PlayerLoaded(conn)
             | Self::RecipeBookSettings { conn, .. }
@@ -379,6 +379,10 @@ impl HostEvent {
             | Self::Pong { conn, .. }
             | Self::Flight { conn, .. } => *conn == g.conn,
             Self::ChatSubmitted { message, .. } => message.sender == g.uuid,
+            // Behind the message it was queued for (`Hub::announce_chat_session`).
+            Self::ChatSessionStarted(update) => {
+                update.entries.iter().any(|entry| entry.uuid == g.uuid)
+            }
             _ => false,
         }
     }
@@ -6089,7 +6093,9 @@ impl Hub {
                     g.restart_grace = None;
                 }
                 // The game has handled last tick's events: what it left (a use it dropped) is not this tick's.
-                g.use_on_waits.clear();
+                if g.unhandled.is_empty() {
+                    g.use_on_waits.clear();
+                }
             });
         }
         // An action the game runs after this pass has a move queued behind it: the
@@ -6099,6 +6105,11 @@ impl Hub {
         // strength again, #7817) and another drop (holding key.drop sends several a
         // tick; each reads the same position and slot as the one before it, #24560).
         loop {
+            // What came with the player from another game is done first (`Guest::unhandled`): what is read
+            // meanwhile would pile up behind it with its credit given back.
+            if !self.guests[i].unhandled.is_empty() {
+                break;
+            }
             if self.discard_closed_input(i) || self.holds_for_move(i) {
                 if self.pause_for_move(i, &mut credits, events) {
                     return true;
@@ -6188,14 +6199,14 @@ impl Hub {
                 // 2 = STOP_SPRINTING) and acknowledge discarded predicted block/item
                 // interactions so client predictions do not stay unresolved.
                 // What the client did with its own hands stands on its side and is never sent again, and
-                // vanilla has no such wait: a RELEASE_USE_ITEM (6) dropped here leaves the server using an
-                // item the client let go. Held by a teleport the player is already where they act from, so
-                // their drops (4, 5) and swaps (7) are handled too; on any other trip they get their slots
-                // back.
+                // vanilla has no such wait: a RELEASE_USE_ITEM (6) or CANCEL_USE_ITEM (7) dropped here leaves
+                // the server using an item the client let go. Held by a teleport the player is already where
+                // they act from, so their drops (4, 5) and hand swaps (8) are handled too; on any other trip
+                // they get their slots back.
                 S::PlayerAction(p)
                     if self.guests[i].landing
-                        && p.action != 6
-                        && !(self.guests[i].tp_held && matches!(p.action, 4 | 5 | 7)) =>
+                        && !matches!(p.action, 6 | 7)
+                        && !(self.guests[i].tp_held && matches!(p.action, 4 | 5 | 8)) =>
                 {
                     match p.action {
                         0..=3 => self.ack(conn, p.sequence),
