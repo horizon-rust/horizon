@@ -243,6 +243,22 @@ pub trait LevelsBackend {
     #[access(WorldOnly)]
     fn level_biome_properties(&self, level: LevelRef, biome: &str) -> Option<BiomeProperties>;
     /// Side: both.
+    /// `Biome.getHeightAdjustedTemperature` for the biome at `pos` (`LevelReader.getBiome`),
+    /// applying the biome's temperature modifier (such as `frozen`) and altitude cooling above
+    /// `sea_level + 17` using the level's sea level. Reads an active or parked server level,
+    /// or the client's current synchronized level. None for a stale or unavailable handle, or
+    /// an unloaded selected noise column. Never loads or generates chunks.
+    #[access(WorldOnly)]
+    fn level_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32>;
+    /// Side: both.
+    /// `Biome.getPrecipitationAt` for the biome at `pos` (`LevelReader.getBiome`), using the
+    /// level's sea level: `None` if the biome has no precipitation, `Rain` if its
+    /// height-adjusted temperature at `pos` is at least `0.15`, else `Snow`. Reads an active
+    /// or parked server level, or the client's current synchronized level. None for a stale or
+    /// unavailable handle, or an unloaded selected noise column. Never loads or generates chunks.
+    #[access(WorldOnly)]
+    fn level_precipitation_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<BiomePrecipitation>;
+    /// Side: both.
     /// The dimension's logical height (`ServerLevel.getLogicalHeight`), which may differ
     /// from build height. Reads active and parked server levels or the client's current level.
     /// None for a stale or unavailable level. Does not load chunks.
@@ -743,8 +759,9 @@ pub trait LevelsBackend {
     fn level_dimension_shape(&self, level: LevelRef) -> Option<LevelDimensionShape>;
     /// Side: both.
     /// The level's dimension type (`Level.dimensionType()` and its gameplay attributes): coordinate
-    /// scale, ambient light, fixed time, infiniburn, monster spawn light, sky and the gameplay
-    /// switches a mod's `DimensionSettings` or a data pack sets. A level whose type neither gave
+    /// scale, ambient light, fixed time (and the time it holds, if it names one), infiniburn,
+    /// monster spawn light, sky and the gameplay switches a mod's `DimensionSettings` or a data
+    /// pack sets. A level whose type neither gave
     /// fields for has the Overworld's. None for a stale handle; on a client, the level it shows.
     #[access(WorldOnly)]
     fn level_dimension_type(&self, level: LevelRef) -> Option<LevelDimensionType>;
@@ -1282,8 +1299,8 @@ pub trait LevelsBackendMut {
     /// scoped by (controller, owner, chunk), so two owners in one chunk, or
     /// two controllers, release separately. They are saved in
     /// `data/horizon/mod_chunk_tickets.dat` under the controller's id; when
-    /// the world loads, those of a controller no loaded mod registers are
-    /// discarded. False outside a mod's hook, for another mod's controller, on
+    /// the world loads, those of a controller no loaded mod registers stay
+    /// in the file and force nothing. False outside a mod's hook, for another mod's controller, on
     /// a client, for a chunk outside the world and for a level the server has
     /// not opened.
     #[access(WorldOnly)]
@@ -1311,6 +1328,23 @@ pub trait LevelsBackendMut {
         operation: u128,
         forced: bool,
         natural_spawning: bool,
+    ) -> bool;
+    /// Side: server.
+    /// `chunk_set_transient_forced` with natural spawning, for the chunk loader `loader` at a
+    /// block of this chunk: true when the controller's tickets changed. See [`ChunkLoader`] for
+    /// what a dedicated server does with a compact controller's ticket. A saved ticket whose
+    /// owner is a block in its chunk is a loader without this call, with monsters spawning. A
+    /// block outside the chunk counts as none. Release with `forced` false, or with
+    /// `chunk_set_transient_forced` and `natural_spawning` true. A ticket already held keeps its
+    /// loader: release it to change one.
+    #[access(WorldOnly)]
+    fn chunk_set_transient_loader(
+        &mut self,
+        chunk: ChunkRef,
+        controller: TicketController,
+        operation: u128,
+        loader: ChunkLoader,
+        forced: bool,
     ) -> bool;
     /// Side: server.
     /// The state `block` would take if placed with `context` (`Block.getStateForPlacement`),

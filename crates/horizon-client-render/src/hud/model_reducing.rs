@@ -342,9 +342,8 @@ mod tests {
     use super::{HashMap, HashSet, HudAtlas, PackedImage};
     use crate::hud::{GLYPH_ROWS, MAX_ATLAS_SIZE, clamp_atlas_limit, wrap_border};
 
-    /// A  square of , but for its first texel, which names the image: images of one
-    /// colour are repeats, which the atlas lays out once (), and a pack
-    /// of distinct images is what these tests are about.
+    /// A square of `value`, but for its first texel, which tells images of one colour
+    /// apart: the atlas lays out repeats once, and these tests need every image placed.
     fn solid(name: &str, side: u32, value: u8) -> PackedImage {
         let mut pixels = vec![value; (side * side * 4) as usize];
         let marker = name
