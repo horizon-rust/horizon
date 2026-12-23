@@ -219,7 +219,7 @@ impl Game<'_> {
         self.flush_spill();
     }
     /// Whether a mod removed entity `id` and the sweep has not taken it out yet.
-    pub(in crate::game) fn removal_pending(&self, id: u32) -> bool {
+    pub(in crate::game) fn awaits_sweep(&self, id: u32) -> bool {
         let mut pending = self.persist.removals.iter();
         pending.any(|&t| super::native_entities::target_id(t) == Some(id))
     }
@@ -506,6 +506,7 @@ mod tests {
     fn a_save_before_the_sweep_leaves_removed_entities_out() {
         use super::super::native_entity_refs::tests::with_game;
         use horizon_client::{chunk::Chunk, save::SaveDir};
+        use horizon_core::nbt::Tag;
         use std::sync::Arc;
 
         with_game(|game| {
@@ -534,7 +535,7 @@ mod tests {
                 "end_crystal",
                 "evoker_fangs",
                 "marker",
-                "zombie",
+                "pig",
             ];
             for summon in summons {
                 let run = format!("execute positioned 8 70 8 run summon {summon}");
@@ -548,12 +549,17 @@ mod tests {
             for id in game.live_entity_ids() {
                 assert!(game.entity(id).unwrap().discard(game));
             }
-            let left = saved(game);
-            assert_eq!(left.len(), 1, "{left:?}");
-            let kept = format!("{left:?}");
-            assert!(kept.contains("minecraft:diamond"), "{kept}");
+            // Only the cart's diamonds are left, spilled once.
+            let diamonds = |tags: Vec<Tag>| {
+                let count = |tag: &Tag| match tag.get("Item").and_then(|i| i.get("count")) {
+                    Some(Tag::Int(n)) => *n,
+                    _ => panic!("a removed entity was saved: {tag:?}"),
+                };
+                tags.iter().map(count).sum::<i32>()
+            };
+            assert_eq!(diamonds(saved(game)), 5);
             game.native_removals_flush();
-            assert_eq!(saved(game).len(), 1, "the cart spills once");
+            assert_eq!(diamonds(saved(game)), 5);
         });
     }
 

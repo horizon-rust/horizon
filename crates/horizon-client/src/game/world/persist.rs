@@ -1439,7 +1439,7 @@ impl Game<'_> {
         for slot in slots {
             match slot {
                 PassengerSlot::Live(rider_id) => {
-                    if self.removal_pending(rider_id) {
+                    if self.awaits_sweep(rider_id) {
                         continue;
                     }
                     if let Some(object) = self.mob_object_slot(rider_id) {
@@ -2130,7 +2130,7 @@ impl Game<'_> {
         let mut add = |id, at| {
             // Saved under its stored chunk, as the entity itself is.
             let key = chunks.canonical(chunk_of(at));
-            if keys.contains(&key) && !self.removal_pending(id) {
+            if keys.contains(&key) && !self.awaits_sweep(id) {
                 owners.insert(id, key);
             }
         };
@@ -2514,7 +2514,7 @@ impl Game<'_> {
         // `Entity.shouldBeSaved`: not one a mod removed whose sweep is still to come.
         if !self.persist.removals.is_empty() {
             for tags in roots.values_mut() {
-                tags.retain(|(id, ..)| !self.removal_pending(*id));
+                tags.retain(|(id, ..)| !self.awaits_sweep(*id));
             }
         }
         // `PersistentEntitySectionManager.storeChunkSections`: section by
