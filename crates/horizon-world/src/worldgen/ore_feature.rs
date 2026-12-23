@@ -13,7 +13,7 @@ use crate::heightmap::HeightmapType;
 use crate::registry::BlockStateId;
 use horizon_core::{
     geometry::Direction,
-    jmath::{ceil_i32, floor_i32, floor_i64},
+    jmath::{ceil_i32, floor_i32, floor_i32_in_range, floor_i64},
     random::RandomSource,
 };
 
@@ -448,7 +448,10 @@ const MAX_COLUMN: usize = 16;
 /// The Y interval of a column no sphere reaches.
 const NO_CELLS: (i32, i32) = (i32::MAX, i32::MIN);
 /// Widens each column's Y interval in `tested` (X-major, `size_xz` a side from
-/// `start`) to every surviving sphere's cells there. Returns the X and Z offsets
+/// `start`) to every surviving sphere's cells there: with
+/// `dy = sqrt(r^2 - dx^2 - dz^2)` over cell-centre offsets, the cells whose
+/// centre offset lies strictly inside `dy`, via `floor(cy - 0.5 - dy) + 1` to
+/// `ceil(cy - 0.5 + dy) - 1`, clamped to the level height. Returns the X and Z offsets
 /// the spheres' boxes span, or None for an empty box (`sphere_box`).
 fn tested_columns(
     spheres: &[[f64; 4]],
@@ -468,17 +471,38 @@ fn tested_columns(
         overall[1] = overall[1].max(x_hi.wrapping_sub(x_start));
         overall[2] = overall[2].min(z_lo.wrapping_sub(z_start));
         overall[3] = overall[3].max(z_hi.wrapping_sub(z_start));
+        let [cx, cy, cz, r] = sphere;
+        // Every bound below lies in the range of the cheap floor.
+        let near = cy.abs() + r < 1.0e9;
         for x in x_lo..=x_hi {
-            for z in z_lo..=z_hi {
-                let Some((y_lo, y_hi)) = sphere_column_range(sphere, x, z, level_min, level_max)
-                else {
+            let dx = f64::from(x) + 0.5 - cx;
+            let rem_x = r * r - dx * dx;
+            if rem_x <= 0.0 {
+                continue;
+            }
+            let row = x.wrapping_sub(x_start).wrapping_mul(size_xz);
+            let first = row.wrapping_add(z_lo.wrapping_sub(z_start)) as usize;
+            for (z, (lo, hi)) in (z_lo..=z_hi).zip(&mut tested[first..]) {
+                let dz = f64::from(z) + 0.5 - cz;
+                let rem_xz = rem_x - dz * dz;
+                if rem_xz <= 0.0 {
                     continue;
+                }
+                let dy = rem_xz.sqrt();
+                let (low, high) = (cy - 0.5 - dy, cy - 0.5 + dy);
+                // Not `f64::floor`/`ceil`: libm calls on a baseline x86-64
+                // build, two per column of every sphere.
+                let (floor, ceil) = if near {
+                    (floor_i32_in_range(low), -floor_i32_in_range(-high))
+                } else {
+                    (floor_i32(low), ceil_i32(high))
                 };
-                let row = x.wrapping_sub(x_start).wrapping_mul(size_xz);
-                let index = row.wrapping_add(z.wrapping_sub(z_start)) as usize;
-                let (lo, hi) = &mut tested[index];
-                *lo = y_lo.min(*lo);
-                *hi = y_hi.max(*hi);
+                let y_lo = floor.wrapping_add(1).max(level_min);
+                let y_hi = ceil.wrapping_sub(1).min(level_max);
+                if y_lo <= y_hi {
+                    *lo = y_lo.min(*lo);
+                    *hi = y_hi.max(*hi);
+                }
             }
         }
     }
@@ -519,35 +543,6 @@ fn sphere_box(
     ))
 }
 
-/// The Y interval `doPlace` derives for one sphere `[cx, cy, cz, r]` at
-/// column `(x, z)`, or None when the column misses the sphere: with
-/// `dy = sqrt(r^2 - dx^2 - dz^2)` over cell-centre offsets, the cells whose
-/// centre offset lies strictly inside `dy`, via `floor(cy - 0.5 - dy) + 1`
-/// to `ceil(cy - 0.5 + dy) - 1`, clamped to the level height.
-fn sphere_column_range(
-    [cx, cy, cz, r]: [f64; 4],
-    x: i32,
-    z: i32,
-    level_min: i32,
-    level_max: i32,
-) -> Option<(i32, i32)> {
-    let dx = f64::from(x) + 0.5 - cx;
-    let rem_x = r * r - dx * dx;
-    if rem_x <= 0.0 {
-        return None;
-    }
-    let dz = f64::from(z) + 0.5 - cz;
-    let rem_xz = rem_x - dz * dz;
-    if rem_xz <= 0.0 {
-        return None;
-    }
-    let dy = rem_xz.sqrt();
-    // Not `f64::floor`/`ceil`: libm calls on a baseline x86-64 build, two per
-    // column of every sphere.
-    let y_lo = floor_i32(cy - 0.5 - dy).wrapping_add(1).max(level_min);
-    let y_hi = ceil_i32(cy - 0.5 + dy).wrapping_sub(1).min(level_max);
-    (y_lo <= y_hi).then_some((y_lo, y_hi))
-}
 /// Recent (state, Y ranges) -> matching targets of a pure-rule ore.
 #[derive(Default)]
 struct TargetMemo {
@@ -589,7 +584,35 @@ fn skip_air_check(random: &mut impl RandomSource, discard: f32) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{NO_CELLS, sphere_box, sphere_column_range, tested_columns};
+    use super::{NO_CELLS, ceil_i32, floor_i32, sphere_box, tested_columns};
+
+    /// The Y interval `doPlace` derives for one sphere `[cx, cy, cz, r]` at
+    /// column `(x, z)`, or None when the column misses the sphere: with
+    /// `dy = sqrt(r^2 - dx^2 - dz^2)` over cell-centre offsets, the cells whose
+    /// centre offset lies strictly inside `dy`, via `floor(cy - 0.5 - dy) + 1`
+    /// to `ceil(cy - 0.5 + dy) - 1`, clamped to the level height.
+    fn sphere_column_range(
+        [cx, cy, cz, r]: [f64; 4],
+        x: i32,
+        z: i32,
+        level_min: i32,
+        level_max: i32,
+    ) -> Option<(i32, i32)> {
+        let dx = f64::from(x) + 0.5 - cx;
+        let rem_x = r * r - dx * dx;
+        if rem_x <= 0.0 {
+            return None;
+        }
+        let dz = f64::from(z) + 0.5 - cz;
+        let rem_xz = rem_x - dz * dz;
+        if rem_xz <= 0.0 {
+            return None;
+        }
+        let dy = rem_xz.sqrt();
+        let y_lo = floor_i32(cy - 0.5 - dy).wrapping_add(1).max(level_min);
+        let y_hi = ceil_i32(cy - 0.5 + dy).wrapping_sub(1).min(level_max);
+        (y_lo <= y_hi).then_some((y_lo, y_hi))
+    }
 
     /// The interval table holds, for every column, the lowest and the highest
     /// cell of the spheres over it, and the spans their boxes cover; dropped
@@ -609,14 +632,19 @@ mod tests {
             let size = [4, 8, 10, 16, 26][round % 5];
             let start = [-37 + round as i32 % 60, 11 - round as i32 % 45];
             let bound = start.map(|s| s + size - 1);
-            let level = [[-64, 319], [0, 3]][round % 2];
+            // Heights whole and half blocks apart, and past both ends of i32.
+            let height = [0.0, 0.0, 70.5, -1.5e9, 3.0e9, -3.0e9, 2_147_483_647.0][round % 7];
+            let level = match height.abs() < 1.0e9 {
+                true => [[-64, 319], [0, 3]][round % 2],
+                false => [i32::MIN, i32::MAX],
+            };
             let spheres: Vec<[f64; 4]> = (0..round % 9)
                 .map(|_| {
                     let dropped = unit() < 0.2;
                     let radius = 0.5 + unit() * 4.0;
                     [
                         f64::from(start[0]) + unit() * f64::from(size),
-                        unit() * 12.0 - 4.0,
+                        height + [unit() * 12.0 - 4.0, (unit() * 8.0).floor() / 2.0][round % 2],
                         f64::from(start[1]) + unit() * f64::from(size),
                         if dropped { -1.0 } else { radius },
                     ]
