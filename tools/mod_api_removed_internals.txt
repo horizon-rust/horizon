@@ -774,3 +774,6 @@ horizon_client::game::native_hooks::OpenNativeScreen::player_equipment  kind=fie
 # A spawner's display mob is loaded from the whole next spawn data (`spawner_display_data`), not its id.
 horizon_client::game::spawner::Game<'_>::spawner_display_kind  kind=method  #27072
 horizon_client::game::regions::Game<'_>::answer_region_claims  kind=method  #27009
+
+# A payload a busy guest refused waits at the head of its player's inbox, not in a map of the hub's.
+horizon_client_lib::lan::hub::raw_inbox::DeferredPayload  kind=struct  #27074
