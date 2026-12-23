@@ -2757,9 +2757,6 @@ impl Game<'_> {
         } else {
             self.save.save_entities_fenced(chunks, wait, fence)?;
         }
-        if self.regions.worker {
-            self.regions.tasks.arrivals.written(self.queue_id());
-        }
         if let Some(census) = census {
             self.publish_provenance_census(horizon_core::provenance::Pass::Save, &census);
         }

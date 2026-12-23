@@ -7282,6 +7282,39 @@ fn a_save_folder_is_settled_again_once_a_failed_write_has_been_made_good() {
 }
 
 #[test]
+fn a_save_folder_is_not_settled_while_a_replacement_is_registered_but_not_submitted() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let register = |n| {
+        let root = NamedTag {
+            name: "".into(),
+            tag: Tag::compound([
+                ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+                ("Entities", Tag::List(vec![Tag::compound([("n", Tag::Int(n))])])),
+            ]),
+        };
+        let record = Record::Tag(Arc::new(root));
+        save.register_fenced_with_poi_and_callbacks(
+            Folder::Entities,
+            vec![((0, 0), record, None)],
+            Vec::new(),
+            None,
+        )
+        .unwrap()
+    };
+    let (first, second) = (register(1), register(2));
+    save.submit(first).unwrap();
+    save.flush().unwrap();
+    assert!(!save.settled(), "neither is on the disk");
+    save.submit(second).unwrap();
+    save.flush().unwrap();
+    assert!(save.settled());
+    let opened = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let saved = opened.try_load_entities(0, 0).unwrap();
+    assert_eq!(saved, [Tag::compound([("n", Tag::Int(2))])]);
+}
+
+#[test]
 fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ender_dragon_fight.dat");

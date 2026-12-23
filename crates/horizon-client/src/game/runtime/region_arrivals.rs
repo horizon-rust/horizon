@@ -227,8 +227,12 @@ impl ArrivalList {
     }
 
     /// The region `game` has just queued all its entities for writing: what has landed in it is in the last save that
-    /// began, whichever part of the world still misses. One of them that has left for another region since is in that
-    /// one's part of the save (`Game::adopt_parcel`).
+    /// began, whichever part of the world still misses.
+    ///
+    /// Only for a round `game` writes for the first time. Then every landed entry that names it is of an entity that
+    /// is in this write, or that has gone to a game that writes it in this round or again after it: a region split off,
+    /// or one that took it in (`Game::adopt_parcel`). After that `game` may hold entries of entities that have gone to
+    /// a game with the round behind it, which does not write them.
     pub(super) fn written(&self, game: RegionId) {
         let mut state = self.lock();
         let before = state.saves.saturating_sub(1);

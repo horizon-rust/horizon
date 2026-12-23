@@ -362,6 +362,9 @@ impl Game<'_> {
                 if !self.region_write_allowed() {
                     return RegionSaveStep::Abandoned;
                 }
+                if round > self.regions.saves.saved {
+                    self.regions.tasks.arrivals.written(self.queue_id());
+                }
                 self.regions.saves.saved = round;
                 self.regions.saves.saved_flush = flush;
                 self.regions.saves.due = None;
@@ -484,10 +487,12 @@ impl Game<'_> {
                 "a region of {} did not save at the stop: {e}",
                 self.dim.id()
             );
-            if !super::persist::is_partial_save(&*e) {
-                self.regions.tasks.arrivals.keep_landed();
-            }
             save_err = Some(e);
+        }
+        if (save_err.as_deref()).is_none_or(super::persist::is_partial_save) {
+            self.regions.tasks.arrivals.written(self.queue_id());
+        } else {
+            self.regions.tasks.arrivals.keep_landed();
         }
         if self.region_write_allowed() {
             self.save_region_level_data();
