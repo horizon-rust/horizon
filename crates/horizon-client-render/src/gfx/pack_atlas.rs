@@ -614,6 +614,30 @@ uvec2 hz_record_rest(uvec3 hz_lo, uvec3 hz_hi, uint hz_k) {\n    \
         | ((hz_g * (hz_t & 255u) / 255u) << 16u) | hz_alpha;\n    \
     return uvec2((hz_hi.x & 0xffffu) | (hz_pl << 16u), hz_c);\n\
 }\n\
+void hz_box_corner(uvec3 hz_lo, uvec3 hz_hi, uvec3 hz_lower, uvec3 hz_upper, uint hz_k,\n    \
+    out uvec3 hz_p, out uint hz_uv) {\n    \
+    uint hz_sides = hz_hi.z >> (16u + 3u * hz_k);\n    \
+    hz_p = uvec3((hz_sides & 1u) != 0u ? hz_upper.x : hz_lower.x,\n        \
+        (hz_sides & 2u) != 0u ? hz_upper.y : hz_lower.y,\n        \
+        (hz_sides & 4u) != 0u ? hz_upper.z : hz_lower.z);\n    \
+    uint hz_sel = hz_lo.z >> 24u;\n    \
+    uint hz_u = (hz_lo.z >> (6u * ((hz_sel >> (2u * hz_k)) & 1u))) & 63u;\n    \
+    uint hz_v = (hz_lo.z >> (12u + 6u * ((hz_sel >> (2u * hz_k + 1u)) & 1u))) & 63u;\n    \
+    hz_uv = (hz_u << 10u) | (hz_v << 26u);\n\
+}\n\
+uvec2 hz_box_rest(uvec3 hz_lo, uvec3 hz_hi, uint hz_k) {\n    \
+    uint hz_l = hz_k == 0u ? (hz_hi.x >> 16u) & 0xfffu : (hz_k == 1u ? hz_hi.y & 0xfffu\n        \
+        : (hz_k == 2u ? (hz_hi.y >> 12u) & 0xfffu : ((hz_hi.x >> 28u) << 8u) | (hz_hi.y >> 24u)));\n    \
+    uint hz_pl = ((hz_l & 63u) << 2u) | (((hz_l >> 6u) & 63u) << 10u);\n    \
+    uint hz_c = hz_lo.x;\n    \
+    if ((hz_hi.z & 0x20000000u) != 0u) {\n        \
+        uint hz_g = (hz_lo.y >> (8u * hz_k)) & 255u;\n        \
+        uint hz_t = hz_lo.x;\n        \
+        hz_c = (hz_g * ((hz_t >> 16u) & 255u) / 255u) | ((hz_g * ((hz_t >> 8u) & 255u) / 255u) << 8u)\n            \
+            | ((hz_g * (hz_t & 255u) / 255u) << 16u) | (hz_t & 0xff000000u);\n    \
+    }\n    \
+    return uvec2((hz_hi.x & 0xffffu) | (hz_pl << 16u), hz_c);\n\
+}\n\
 void hz_far_corner(uvec3 hz_lo, uvec3 hz_hi, uint hz_k, out uvec3 hz_p, out uint hz_uv) {\n    \
     uint hz_axis = hz_hi.z & 3u;\n    \
     uint hz_rev = (hz_hi.z >> 2u) & 1u;\n    \
@@ -648,6 +672,7 @@ const PULL_FLAT: &str = "    uint hz_qv = uint(gl_VertexIndex);\n    \
     uint hz_slot = hz_qv;\n    \
     bool hz_far = false;\n    \
     bool hz_rec = false;\n    \
+    bool hz_box = false;\n    \
     uvec3 hz_lo = uvec3(0u);\n    \
     uvec3 hz_hi = uvec3(0u);\n    \
     if (hz_av >= 0x20000000u) {\n        \
@@ -663,8 +688,9 @@ const PULL_FLAT: &str = "    uint hz_qv = uint(gl_VertexIndex);\n    \
         uint hz_rw = hz_slot * 6u;\n        \
         hz_lo = uvec3(hz_vertices[hz_rw], hz_vertices[hz_rw + 1u], hz_vertices[hz_rw + 2u]);\n        \
         hz_hi = uvec3(hz_vertices[hz_rw + 3u], hz_vertices[hz_rw + 4u], hz_vertices[hz_rw + 5u]);\n        \
-        hz_rec = (hz_hi.z & 0x80000000u) == 0u;\n        \
-        hz_av = hz_slot + hz_lo.x;\n    \
+        hz_box = (hz_hi.z & 0xc0000000u) == 0xc0000000u;\n        \
+        hz_rec = (hz_hi.z & 0x80000000u) == 0u || hz_box;\n        \
+        hz_av = hz_slot + (hz_box ? hz_hi.z & 0xffffu : hz_lo.x);\n    \
     }\n    \
     uvec3 hz_cp0; uvec3 hz_cp1; uvec3 hz_cp2; uvec3 hz_cp3;\n    \
     uint hz_uv0; uint hz_uv1; uint hz_uv2; uint hz_uv3;\n    \
@@ -675,6 +701,15 @@ const PULL_FLAT: &str = "    uint hz_qv = uint(gl_VertexIndex);\n    \
         hz_far_corner(hz_lo, hz_hi, 2u, hz_cp2, hz_uv2);\n        \
         hz_far_corner(hz_lo, hz_hi, 3u, hz_cp3, hz_uv3);\n        \
         hz_rest = uvec2(hz_lo.y, hz_lo.x);\n    \
+    } else if (hz_box) {\n        \
+        uint hz_ew = hz_av * 6u;\n        \
+        uvec3 hz_el = uvec3(hz_vertices[hz_ew], hz_vertices[hz_ew + 1u], hz_vertices[hz_ew + 2u]);\n        \
+        uvec3 hz_eh = uvec3(hz_vertices[hz_ew + 3u], hz_vertices[hz_ew + 4u], hz_vertices[hz_ew + 5u]);\n        \
+        hz_box_corner(hz_lo, hz_hi, hz_el, hz_eh, 0u, hz_cp0, hz_uv0);\n        \
+        hz_box_corner(hz_lo, hz_hi, hz_el, hz_eh, 1u, hz_cp1, hz_uv1);\n        \
+        hz_box_corner(hz_lo, hz_hi, hz_el, hz_eh, 2u, hz_cp2, hz_uv2);\n        \
+        hz_box_corner(hz_lo, hz_hi, hz_el, hz_eh, 3u, hz_cp3, hz_uv3);\n        \
+        hz_rest = hz_box_rest(hz_lo, hz_hi, hz_own);\n    \
     } else if (hz_rec) {\n        \
         hz_record_corner(hz_lo, hz_hi, 0u, hz_cp0, hz_uv0);\n        \
         hz_record_corner(hz_lo, hz_hi, 1u, hz_cp1, hz_uv1);\n        \
@@ -988,13 +1023,35 @@ mod tests {
             layer: 0x8134,
         });
         let [a, b, c, d, e, f] = packed::pack_quad(&vertices, packed::UNKNOWN_TINT).unwrap();
+        // The same face bent and lit unevenly: a box quad, with its own grey levels.
+        let mut boxed = vertices;
+        boxed[0].pos[1] = 11.57;
+        boxed[1].pos[1] = 11.57;
+        for (v, (g, light)) in
+            boxed
+                .iter_mut()
+                .zip([(200, 0x00F0), (150, 0x40FC), (90, 0xF000), (255, 0xA4A4)])
+        {
+            v.color = g * 0x01_0101 | 0xFF00_0000;
+            v.light = light;
+        }
+        let (words, ends) = packed::pack_box(&boxed, packed::WHITE).unwrap();
+        let list = |w: [u32; 6]| w.map(|w| format!("{w}u")).join(", ");
+        let (words, ends) = (list(words), list(ends));
+        let vertices: Vec<TerrainVertex> = vertices.into_iter().chain(boxed).collect();
         let wgsl = super::super::terrain_shader()
             + &format!(
                 r#"
 @group(0) @binding(29) var<storage, read_write> decoded: array<u32>;
-@compute @workgroup_size(4)
+@compute @workgroup_size(8)
 fn main(@builtin(local_invocation_index) i: u32) {{
-    let v = packed_corner(vec3({a}u, {b}u, {c}u), vec3({d}u, {e}u, {f}u), i);
+    var v = packed_corner(vec3({a}u, {b}u, {c}u), vec3({d}u, {e}u, {f}u), i & 3u);
+    if i >= 4u {{
+        let w = array<u32, 6>({words});
+        let e = array<u32, 6>({ends});
+        v = box_corner(vec3(w[0], w[1], w[2]), vec3(w[3], w[4], w[5]), vec3(e[0], e[1], e[2]),
+            vec3(e[3], e[4], e[5]), i & 3u);
+    }}
     let j = 6u * i;
     decoded[j] = v.p.x;
     decoded[j + 1u] = v.p.y;
@@ -1006,7 +1063,7 @@ fn main(@builtin(local_invocation_index) i: u32) {{
             );
         let glsl = format!(
             r#"#version 450
-layout(local_size_x = 4) in;
+layout(local_size_x = 8) in;
 layout(set = 0, binding = 29, std430) buffer Decoded {{ uint hz_vertices[]; }};
 {CORNER_FN}
 void main() {{
@@ -1014,8 +1071,15 @@ void main() {{
     uvec3 lo = uvec3({a}u, {b}u, {c}u), hi = uvec3({d}u, {e}u, {f}u);
     uvec3 pos;
     uint uv;
-    hz_record_corner(lo, hi, i, pos, uv);
-    uvec2 rest = hz_record_rest(lo, hi, i);
+    hz_record_corner(lo, hi, i & 3u, pos, uv);
+    uvec2 rest = hz_record_rest(lo, hi, i & 3u);
+    if (i >= 4u) {{
+        uint w[6] = uint[6]({words});
+        uint e[6] = uint[6]({ends});
+        uvec3 blo = uvec3(w[0], w[1], w[2]), bhi = uvec3(w[3], w[4], w[5]);
+        hz_box_corner(blo, bhi, uvec3(e[0], e[1], e[2]), uvec3(e[3], e[4], e[5]), i & 3u, pos, uv);
+        rest = hz_box_rest(blo, bhi, i & 3u);
+    }}
     uint j = 6u * i;
     hz_vertices[j] = pos.x;
     hz_vertices[j + 1u] = pos.y;
@@ -1035,7 +1099,7 @@ void main() {{
         let Some((_, device, queue)) = test_gpu::optional_device() else {
             return;
         };
-        let size = std::mem::size_of_val(&vertices) as u64;
+        let size = std::mem::size_of_val(vertices.as_slice()) as u64;
         let buffer = |usage| {
             device.create_buffer(&wgpu::BufferDescriptor {
                 label: None,
@@ -1087,7 +1151,7 @@ void main() {{
             rx.recv().unwrap().unwrap();
             assert_eq!(
                 &*read.get_mapped_range(..).unwrap(),
-                bytemuck::cast_slice::<_, u8>(&vertices)
+                bytemuck::cast_slice::<_, u8>(vertices.as_slice())
             );
             read.unmap();
         }
