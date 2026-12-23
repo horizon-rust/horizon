@@ -94,12 +94,34 @@ impl Targets {
 }
 
 /// Open `internal` on the router for `client` (this machine's LAN address),
-/// trying each method in turn. The error lists why each failed.
+/// trying each method in turn. The error lists why each failed. A UPnP router that only takes
+/// mappings without a lease gets one, which stays until [`Mapping::remove`].
 pub fn map(
     targets: &Targets,
     client: Ipv4Addr,
     internal: u16,
     lease: Duration,
+) -> Result<Mapping, String> {
+    map_with(targets, client, internal, lease, true)
+}
+
+/// [`map`], but never without a lease: whatever happens to this process, the router ends the
+/// mapping by itself. A router that only takes permanent ones is refused.
+pub fn map_leased(
+    targets: &Targets,
+    client: Ipv4Addr,
+    internal: u16,
+    lease: Duration,
+) -> Result<Mapping, String> {
+    map_with(targets, client, internal, lease, false)
+}
+
+fn map_with(
+    targets: &Targets,
+    client: Ipv4Addr,
+    internal: u16,
+    lease: Duration,
+    or_permanent: bool,
 ) -> Result<Mapping, String> {
     let mut why = Vec::new();
     for &gw in &targets.pmp {
@@ -142,7 +164,9 @@ pub fn map(
         }
     }
     for location in &targets.upnp {
-        match Igd::from_location(location).and_then(|igd| upnp_map(igd, client, internal, lease)) {
+        match Igd::from_location(location)
+            .and_then(|igd| upnp_map(igd, client, internal, lease, or_permanent))
+        {
             Ok(m) => return Ok(m),
             Err(e) => why.push(format!("UPnP: {e}")),
         }
@@ -153,7 +177,13 @@ pub fn map(
     Err(why.join("; "))
 }
 
-fn upnp_map(igd: Igd, client: Ipv4Addr, internal: u16, lease: Duration) -> io::Result<Mapping> {
+fn upnp_map(
+    igd: Igd,
+    client: Ipv4Addr,
+    internal: u16,
+    lease: Duration,
+    or_permanent: bool,
+) -> io::Result<Mapping> {
     let mut permanent = false;
     let mut last = io::Error::other("no port");
     // The same port outside first (easy to forward by hand later), then others.
@@ -182,6 +212,11 @@ fn upnp_map(igd: Igd, client: Ipv4Addr, internal: u16, lease: Duration) -> io::R
                         permanent,
                     },
                 });
+            }
+            Err(UpnpError::Code(725)) if !or_permanent => {
+                return Err(io::Error::other(
+                    "the router only opens ports without a time limit",
+                ));
             }
             // OnlyPermanentLeasesSupported: ask without a lease (deleted on stop).
             Err(UpnpError::Code(725)) if !permanent => {
@@ -1227,6 +1262,29 @@ mod tests {
         assert_eq!(entry, (25580, "10.0.0.2".into(), 0));
         m.remove();
         assert!(table.lock().unwrap().is_empty());
+    }
+
+    /// Nobody would remove a permanent mapping after a crash, so none is asked for.
+    #[test]
+    fn a_leased_mapping_is_never_asked_for_without_a_lease() {
+        let client = Ipv4Addr::new(10, 0, 0, 2);
+        let on = |permanent_only| {
+            let (location, table) = mock_igd(permanent_only, 0);
+            let targets = Targets {
+                pmp: vec![],
+                upnp: vec![location],
+            };
+            let mapped = map_leased(&targets, client, 25580, LEASE);
+            let entries: Vec<_> = table.lock().unwrap().values().cloned().collect();
+            (mapped, entries)
+        };
+        let (mapped, entries) = on(true);
+        let why = mapped.unwrap_err();
+        assert!(why.contains("without a time limit"), "{why}");
+        assert!(entries.is_empty(), "{entries:?}");
+        let (mapped, entries) = on(false);
+        mapped.unwrap();
+        assert_eq!(entries, [(25580, "10.0.0.2".into(), 3600)]);
     }
 
     #[test]

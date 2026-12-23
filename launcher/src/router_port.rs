@@ -8,9 +8,8 @@
 //! running as a background service included: [`begin_stop`] tells every job at once, without
 //! waiting, and the process is kept alive while [`removals_pending`] says so, for at most
 //! [`QUIT_WAIT`], long enough for a call already blocked on a router and then the removal.
-//! After a crash nothing removes it: the router's lease
-//! ends it (an hour), except on a router that only gives permanent UPnP leases, where `portmap`
-//! asks for none and the mapping stays until it is removed.
+//! After a crash nothing removes it: the router's lease ends it (an hour). A router that only gives
+//! permanent UPnP leases gets no mapping (`portmap::map_leased`), since nothing would end that one.
 //!
 //! [`Hold`] is the mapping and its rules with no thread and no router behind it (a [`Gateway`]
 //! stands in for the router in tests), [`Job`] runs one on a thread, [`Jobs`] keeps one job per
@@ -112,7 +111,7 @@ impl Gateway for Router {
     fn map(&mut self, port: u16) -> Result<portmap::Mapping, Failure> {
         let client = private_client(crate::servers::lan_address())?;
         let targets = Targets::discover(Duration::from_millis(1500));
-        portmap::map(&targets, client, port, portmap::LEASE).map_err(Failure::Router)
+        portmap::map_leased(&targets, client, port, portmap::LEASE).map_err(Failure::Router)
     }
     fn due(&self, mapping: &portmap::Mapping) -> bool {
         mapping.due()
