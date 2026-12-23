@@ -303,13 +303,6 @@ impl DragonSet {
         });
         Some((index, dragon))
     }
-    pub(in crate::game) fn put_back_at(
-        &mut self,
-        index: usize,
-        dragon: crate::game::dragon::Dragon,
-    ) {
-        self.list.put_back(index, dragon);
-    }
     pub(in crate::game) fn is_some(&self) -> bool {
         !self.list.is_empty()
     }
@@ -332,9 +325,6 @@ impl DragonSet {
         } else {
             self.list.iter_mut().next()
         }
-    }
-    pub(in crate::game) fn active_index(&self) -> usize {
-        self.active.get()
     }
     pub(in crate::game) fn set_active(&self, index: usize) -> usize {
         self.active.replace(index)

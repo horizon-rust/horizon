@@ -4126,16 +4126,6 @@ impl Breath {
     }
 }
 impl Game<'_> {
-    /// Every dragon in the level, in join order.
-    pub(super) fn dragons(&self) -> impl Iterator<Item = &Dragon> {
-        self.dragon.iter()
-    }
-    pub(super) fn dragon_by_id(&self, id: u32) -> Option<&Dragon> {
-        self.dragon.get(id)
-    }
-    pub(super) fn dragon_mut_by_id(&mut self, id: u32) -> Option<&mut Dragon> {
-        self.dragon.get_mut(id)
-    }
     pub(super) fn dragon_part_owner_id(&self, id: u32) -> Option<u32> {
         if (SPECIAL..SPECIAL + 8).contains(&id) {
             return self.dragon.iter().next().map(|dragon| dragon.id);

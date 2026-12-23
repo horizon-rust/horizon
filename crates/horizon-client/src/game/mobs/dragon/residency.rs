@@ -50,15 +50,6 @@ impl Game<'_> {
         self.forget_entity(id);
     }
 
-    /// Physical retirement of every dragon in this level.
-    pub(in crate::game) fn discard_resident_dragon(&mut self) {
-        let ids: Vec<_> = self.dragon.iter().map(|dragon| dragon.id).collect();
-        for id in ids {
-            self.forget_resident_dragon(id);
-        }
-        self.dragon.discard();
-    }
-
     /// Remove one dragon and its sidecars, leaving all other dragons in place.
     pub(in crate::game) fn remove_resident_dragon(&mut self, id: u32) -> bool {
         let Some(dragon) = self.dragon.remove(id) else {
