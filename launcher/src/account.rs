@@ -2787,12 +2787,18 @@ fn note_unsaved(said: String) {
 }
 
 /// Keeps a renewed sign-in. One the keychain kept until now and `store` has only for this run from
-/// here on is said once ([`take_unsaved`]).
-fn keep_renewed(store: &dyn SecretStore, uuid: &str, secrets: &str) -> Result<(), String> {
+/// here on is said once ([`take_unsaved`]), with the account's `name`.
+fn keep_renewed(
+    store: &dyn SecretStore,
+    uuid: &str,
+    name: &str,
+    secrets: &str,
+) -> Result<(), String> {
     let kept = store.keeps(uuid);
     store.set(uuid, secrets)?;
     if kept && !store.keeps(uuid) {
-        note_unsaved(crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED).into());
+        let said = crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED);
+        note_unsaved(format!("{name}: {said}"));
     }
     Ok(())
 }
@@ -2937,7 +2943,7 @@ fn launch_inner(
         if after != before && !beside {
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
-                if let Err(e) = keep_renewed(store, &account.uuid, &text) {
+                if let Err(e) = keep_renewed(store, &account.uuid, &account.name, &text) {
                     let said = unsaved_notice(&account.name, &e.to_string());
                     note_unsaved(said.clone());
                     pass.unsaved = Some(said);
@@ -3425,7 +3431,7 @@ fn account_sessions_until(
         // silently stop being offered next launch.
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
-            if let Err(e) = keep_renewed(store, &uuid, &text) {
+            if let Err(e) = keep_renewed(store, &uuid, &partner_name, &text) {
                 let said = unsaved_notice(&partner_name, &e.to_string());
                 log_line(format_args!("Horizon: {said}"));
                 note_unsaved(said);

@@ -298,6 +298,7 @@ impl Launcher {
             profile_heads: profile_heads::Heads::default(),
             auth_checked: None,
             sign_in_target: None,
+            sign_in_restart_failed: None,
             auth_busy: HashMap::new(),
             auth_next: 0,
             pending_recheck: None,
@@ -730,12 +731,20 @@ impl Launcher {
             Ok(false) => {
                 let tx = self.tx.clone();
                 let failed = move |why| {
-                    let _ = tx.send(Msg::LauncherUpdated(Err(why)));
+                    let _ = tx.send(Msg::LauncherRestartFailed(why));
                 };
                 internet::restart(for_minimum, failed, cx)
             }
-            Err(e) => self.self_update = SelfUpdate::Failed(e),
+            Err(e) => self.launcher_restart_failed(e),
         }
+    }
+
+    /// Why the launcher couldn't restart: under Update, and under a sign-in that waits for it.
+    pub(crate) fn launcher_restart_failed(&mut self, why: String) {
+        if self.sign_in_needs_restart() {
+            self.sign_in_restart_failed = Some(why.clone());
+        }
+        self.self_update = SelfUpdate::Failed(why);
     }
 
     /// A launcher older than links.json's `min_launcher` installs its downloaded update and restarts

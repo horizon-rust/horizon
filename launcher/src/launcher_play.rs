@@ -1177,16 +1177,15 @@ impl Launcher {
     /// servers started here go on. Why it couldn't is said by [`Self::sign_in_error`], and the
     /// button stays.
     pub(crate) fn restart_for_sign_in(&mut self, cx: &mut App) {
+        self.sign_in_restart_failed = None;
         self.apply_launcher_update(cx);
     }
 
     /// The failed sign-in's `error` as the player reads it.
     pub(crate) fn sign_in_error(&self, error: &str) -> String {
-        match &self.self_update {
-            SelfUpdate::Failed(why) if self.sign_in_needs_restart() => {
-                format!("{}\n{why}", tr(error))
-            }
-            _ => tr(error).to_string(),
+        match &self.sign_in_restart_failed {
+            Some(why) => format!("{}\n{why}", tr(error)),
+            None => tr(error).to_string(),
         }
     }
 
@@ -1196,6 +1195,7 @@ impl Launcher {
         }
         self.sign_in_state = None;
         self.sign_in_target = None;
+        self.sign_in_restart_failed = None;
     }
 
     pub(crate) fn choose_folder(&mut self, cx: &mut Context<Self>) {

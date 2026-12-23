@@ -129,7 +129,7 @@ impl Session {
                 }
                 let instance = instances::for_launch(arg_str(args, "instance"))?;
                 let tag = instance.resolve_version(arg_str(args, "version"))?;
-                let (mut cmd, recheck) = backend::client_with_recheck(&tag)?;
+                let (mut cmd, recheck) = backend::client_leaving_unsaved(&tag, None)?;
                 instances::apply(&mut cmd, &instance)?;
                 cmd.args(game_tools::control_args());
                 if let Some(world) = arg_str(args, "world") {
@@ -385,6 +385,11 @@ impl Session {
                 let (text, error) = match self.call(name, &args) {
                     Ok(text) => (text, false),
                     Err(e) => (e, true),
+                };
+                let text = match name {
+                    // It renews sign-ins: one that wasn't kept is said with the answer.
+                    "play" => account::with_unsaved(Some(text)).unwrap_or_default(),
+                    _ => text,
                 };
                 let mut result =
                     json!({ "content": [{ "type": "text", "text": text }], "isError": error });

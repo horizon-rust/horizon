@@ -2183,6 +2183,18 @@ fn say_held() {
     }
 }
 
+/// A sign-in kept only in this process is gone when the command ends.
+fn kept_after_exit(account: &account::Account) -> Result<(), String> {
+    match account::no_keychain(std::slice::from_ref(account)) {
+        Some(said) => Err(format!(
+            "{}'s sign-in is not saved, and this command ends now: sign in from the launcher's \
+             window instead. {said}",
+            account.name
+        )),
+        None => Ok(()),
+    }
+}
+
 /// `account …`: names and UUIDs only; tokens are never printed.
 fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     let mut accounts = Accounts::load();
@@ -2234,10 +2246,8 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
             }
         }
         AccountCmd::Refresh { who } => {
-            let status = account::session::refresh(&who)?;
-            if let Some(said) = account::take_unsaved() {
-                eprintln!("{said}");
-            }
+            let status =
+                account::session::refresh(&who)?.after_this_process(account::take_unsaved());
             if as_json {
                 json(serde_json::to_value(&status).map_err(|e| e.to_string())?);
             } else if status.state != account::session::State::Ready {
@@ -2284,6 +2294,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
+            kept_after_exit(&signed_in)?;
             if as_json {
                 json(serde_json::json!({ "signed_in": signed_in.uuid }));
             } else {
@@ -2311,10 +2322,8 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 }
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
+            kept_after_exit(&signed_in)?;
             println!("Signed in as {}.", signed_in.name);
-            if let Some(said) = account::no_keychain(std::slice::from_ref(&signed_in)) {
-                eprintln!("{said}");
-            }
         }
         AccountCmd::SignOut { who } => {
             let a = find(&accounts, &who)?;
