@@ -910,6 +910,15 @@ impl AttributeMap {
         self.0.is_empty()
     }
 
+    /// Whether both maps hold the same entries in the same order, every number to its bits:
+    /// `==` takes 0.0 for -0.0, and the printed form tells those apart (but not two functions).
+    pub fn same_entries(&self, other: &Self) -> bool {
+        self.0.len() == other.0.len()
+            && self.0.iter().zip(&other.0).all(|((a, x), (b, y))| {
+                a.id == b.id && x == y && format!("{x:?}") == format!("{y:?}")
+            })
+    }
+
     pub fn get(&self, attribute: &Attribute) -> Option<&Entry> {
         self.0
             .iter()
