@@ -12516,7 +12516,7 @@ impl Renderer {
         {
             let (rebuilt, uniform) =
                 crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertices.len() as u64;
+            let vertices = self.cloud_mesh.vertex_count() as u64;
             if rebuilt && vertices > 0 {
                 if vertices > self.cloud_capacity {
                     let capacity = vertices.next_power_of_two();
@@ -12557,11 +12557,21 @@ impl Renderer {
                     self.cloud_index_capacity = capacity;
                     self.cloud_index_buffer = buffer;
                 }
-                self.uploads.buffer(
+                let mesh = &self.cloud_mesh;
+                let bytes = vertices * std::mem::size_of::<Vertex>() as u64;
+                self.uploads.write_buffer(
                     &mut encoder,
                     &self.cloud_buffer,
                     0,
-                    bytemuck::cast_slice(&self.cloud_mesh.vertices),
+                    bytes,
+                    |mut view| {
+                        let mut at = 0;
+                        mesh.write_vertices(|quad| {
+                            let quad: &[u8] = bytemuck::cast_slice(quad);
+                            view.slice(at..at + quad.len()).copy_from_slice(quad);
+                            at += quad.len();
+                        });
+                    },
                 );
                 self.uploads.buffer(
                     &mut encoder,
