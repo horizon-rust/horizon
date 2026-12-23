@@ -587,7 +587,7 @@ horizon-client game::entity::restore_tests::restoring_keeps_both_owners_bound_an
 horizon-client game::entity::taken_pass_tests::data_merge_preserves_two_distinct_other_joins_for_every_runtime_kind lib daily resources
 horizon-client game::entity::taken_pass_tests::lifecycle_fixture_walks_fangs_owners lib daily resources
 horizon-client game::entity::taken_pass_tests::lifecycle_fixture_walks_other_owners lib daily resources
-horizon-client game::entity::taken_pass_tests::mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering lib daily resources
+horizon-client game::entity::taken_pass_tests::mob_tick_restores_multiple_survivors_before_spawn_buffer_without_renumbering lib daily resources
 horizon-client game::entity_die_tests::entity_die_commands lib daily resources
 horizon-client game::entity_die_tests::entity_die_explosions lib daily resources
 horizon-client game::entity_initialization::tests::a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_by_type lib daily resources
@@ -1768,6 +1768,7 @@ horizon-client game::native_level_world::tests::dimension_shape_reads_current_pa
 horizon-client game::native_level_world::tests::enabled_features_default_to_vanilla_and_follow_the_world lib daily resources
 horizon-client game::native_level_world::tests::native_mod_reads_registered_bool_rule_by_key lib daily resources
 horizon-client game::native_level_world::tests::rain_at_a_position_checks_sky_roof_and_biome lib daily resources
+horizon-client game::native_level_world::tests::rain_at_a_position_needs_no_worldgen_features lib daily resources
 horizon-client game::native_level_world::tests::rule_reads_distinguish_unknown_stale_and_unavailable_and_snapshot_values lib daily resources
 horizon-client game::native_level_world::tests::weather_read_resolves_levels_and_refuses_stale_or_unavailable_handles lib daily resources
 horizon-client game::native_live_holder_tests::a_declared_type_ticks_once_whichever_path_named_it lib daily resources

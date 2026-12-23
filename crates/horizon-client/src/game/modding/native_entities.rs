@@ -410,6 +410,11 @@ impl Game<'_> {
         for (i, f) in self.item_frames.iter().enumerate() {
             offer(Slot::Apart(Apart::Frame(i)), f.id, f.join);
         }
+        for (i, o) in self.others.iter().enumerate() {
+            if is_joinable_other(&o.kind) {
+                offer(Slot::Apart(Apart::Other(i)), o.id, o.join);
+            }
+        }
         for (index, d) in self.dragon.iter().enumerate() {
             offer(Slot::Apart(Apart::Dragon(index)), d.id, d.join);
         }
@@ -1189,7 +1194,8 @@ mod tests {
                 dragon.id = base + 8;
                 dragon.join = horizon_client::join_seq::JoinSeq::next();
                 game.dragon.replace(dragon);
-                game.next_entity = base + 8;
+                // The dragon's eight parts hold the ids after its own.
+                game.next_entity = base + 16;
                 game.native_joins_flush(true, 0);
                 game.native_joins_flush(true, 0);
                 let seen = joins.lock().unwrap();
@@ -1230,10 +1236,10 @@ mod tests {
                 });
                 game.native_joins_flush(false, 0);
                 game.native_joins_flush(false, 0);
-                assert_eq!(game.tnts.last().unwrap().id, base + 9);
+                assert_eq!(game.tnts.last().unwrap().id, base + 17);
                 assert_eq!(
                     joins.lock().unwrap().last(),
-                    Some(&(base + 9, "minecraft:tnt".into(), false))
+                    Some(&(base + 17, "minecraft:tnt".into(), false))
                 );
                 assert_eq!(joins.lock().unwrap().len(), 9);
             });

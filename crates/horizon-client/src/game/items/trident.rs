@@ -173,7 +173,7 @@ impl Game<'_> {
             return;
         };
         let state = self.world.block(hit.block.x, hit.block.y, hit.block.z);
-        if !self.res.facts().get(state).name.ends_with("lightning_rod") {
+        if !self.in_lightning_rods_tag(state) {
             return;
         }
         let edge = f64::from(1.0e-5f32);
@@ -568,7 +568,12 @@ impl Game<'_> {
             });
         }
         if let Some(host) = self.lan.as_ref() {
-            for g in host.hub.guests.iter().filter(|g| host.hub.here(g) && !g.won_game) {
+            for g in host
+                .hub
+                .guests
+                .iter()
+                .filter(|g| host.hub.here(g) && !g.won_game)
+            {
                 let [x, y, z] = g.position;
                 out.push(Catcher {
                     guest: Some(g.conn),

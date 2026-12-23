@@ -3019,7 +3019,7 @@ mod tests {
 
         // Server side: fake player runs listeners in order in its turn, returns edits or None on cancel/stale.
         mod_platform::testing::with_mods(Arc::clone(&mods), || {
-            super::super::native_entity_refs::tests::with_game(|game| {
+            super::super::native_guest_turn_tests::with_guests(|game| {
                 let diamond_sword = api_stack("minecraft:diamond_sword", 1);
                 *replacement.lock().unwrap() = Some(diamond_sword.clone());
                 let inputs = AnvilUpdateInputs {
@@ -3083,6 +3083,14 @@ mod tests {
                     xp_cost: 3,
                     material_cost: 1,
                 };
+                let _server = crate::game::native_client_session::tests::logged_client(game);
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+                    )
+                    .unwrap(),
+                );
                 let local = game.local_player().unwrap();
                 *target.lock().unwrap() = Some(local);
 

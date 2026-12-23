@@ -454,8 +454,8 @@ fn a_creeper_blast_kills_a_guest_and_drops_its_inventory_where_it_stood() {
                 g.health = 10.0;
                 if let Some(body) = g.motion.as_mut() {
                     body.health.dead = false;
-                    // The first blast's ten ticks of no weaker hits are over.
-                    body.health.invulnerable_time = 0;
+                    // The first blast's ticks of no weaker hits are over.
+                    body.health.hurt.cooldown = 0;
                     let _ = body.set_health(10.0, false);
                 }
                 g.position = AT;
