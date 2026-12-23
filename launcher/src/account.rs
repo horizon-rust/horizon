@@ -1965,23 +1965,18 @@ fn credential_manager_says(code: u32) -> Option<&'static str> {
 
 /// A launcher whose files were replaced or removed while it runs can't create Keychain
 /// credentials. The window shows a restart button beside it ([`needs_launcher_restart`]).
-pub fn macos_launcher_restart() -> &'static str {
-    crate::i18n::tr(
-        "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.",
-    )
-}
+/// In English, translated where it is shown: the launcher tells it by its text, and the language can
+/// change while it is on screen.
+pub const MACOS_LAUNCHER_RESTART: &str = "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.";
 
 /// macOS can't match the running launcher to its signature and refuses to keep a sign-in for it.
 /// What [`ThisRun`] keeps instead, and what the player can do.
-pub fn macos_launcher_unverified() -> &'static str {
-    crate::i18n::tr(
-        "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.",
-    )
-}
+/// In English, as [`MACOS_LAUNCHER_RESTART`].
+pub const MACOS_LAUNCHER_UNVERIFIED: &str = "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.";
 
 /// Whether a failed sign-in works again only once the launcher is restarted.
 pub fn needs_launcher_restart(error: &str) -> bool {
-    error == macos_launcher_restart()
+    error == MACOS_LAUNCHER_RESTART
 }
 
 /// The saved sign-in is another build's: macOS knows an app without a Developer ID by its exact
@@ -1996,11 +1991,11 @@ pub fn macos_keychain_refused() -> &'static str {
 fn macos_keychain_says(code: i32) -> Option<&'static str> {
     match code {
         // CSSM's Unix ENOENT and errSecCSStaticCodeNotFound: the executable is gone.
-        100002 | -67068 => Some(macos_launcher_restart()),
+        100002 | -67068 => Some(MACOS_LAUNCHER_RESTART),
         // errSecCSStaticCodeChanged and errSecCSInfoPlistFailed: what macOS finds at the running
         // launcher's path isn't one whole launcher. Opening it again didn't help the player of
         // #27130, whose app on disk verified; restarting the Mac did.
-        -67034 | -67030 => Some(macos_launcher_unverified()),
+        -67034 | -67030 => Some(MACOS_LAUNCHER_UNVERIFIED),
         // errSecAuthFailed, whose own text blames a user name or passphrase nobody entered.
         -25293 => Some(macos_keychain_refused()),
         _ => None,
@@ -2169,13 +2164,13 @@ pub fn no_keychain() -> Option<String> {
     }
     Some(match NO_KEYCHAIN_WHY.get() {
         Some(why) => format!("{NO_KEYCHAIN} The keychain said: {why}"),
-        None if cfg!(target_os = "macos") => macos_launcher_unverified().into(),
+        None if cfg!(target_os = "macos") => crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED).into(),
         None => NO_KEYCHAIN.into(),
     })
 }
 
 /// The Keychain, with memory for the sign-ins macOS refuses to keep because it can't verify the
-/// launcher ([`macos_launcher_unverified`], #27130): they last until the launcher closes, as
+/// launcher ([`MACOS_LAUNCHER_UNVERIFIED`], #27130): they last until the launcher closes, as
 /// without a keychain, and are never written to disk. Every other refusal stays an error.
 #[cfg(any(target_os = "macos", test))]
 struct ThisRun {
@@ -2212,7 +2207,7 @@ impl SecretStore for ThisRun {
                 self.kept().remove(key);
                 Ok(())
             }
-            Err(why) if why == macos_launcher_unverified() => {
+            Err(why) if why == MACOS_LAUNCHER_UNVERIFIED => {
                 self.kept().insert(key.into(), secret.into());
                 Ok(())
             }
@@ -3126,7 +3121,7 @@ impl SignIn {
             let result = (|| {
                 // Before Microsoft's page, not after: the sign-in couldn't be saved.
                 if crate::backend::replaced_while_running() {
-                    return Err(macos_launcher_restart().into());
+                    return Err(MACOS_LAUNCHER_RESTART.into());
                 }
                 let ep = Endpoints::live();
                 let client_id = client_id().ok_or(NOT_CONFIGURED)?;

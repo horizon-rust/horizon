@@ -1494,7 +1494,7 @@ fn macos_removed_launcher_errors_request_a_restart_and_new_sign_in() {
         assert!(needs_launcher_restart(said));
     }
     assert!(!needs_launcher_restart(macos_keychain_refused()));
-    assert!(!needs_launcher_restart(macos_launcher_unverified()));
+    assert!(!needs_launcher_restart(MACOS_LAUNCHER_UNVERIFIED));
     for code in [0, 2, -25300, -25291, 100001, 100003, -67061, -67063] {
         assert_eq!(macos_keychain_says(code), None, "OSStatus {code}");
     }
@@ -1558,13 +1558,13 @@ fn only_the_typed_macos_removed_executable_failure_gets_the_restart_message() {
     let failure = |code| {
         keyring::Error::PlatformFailure(Box::new(security_framework::base::Error::from_code(code)))
     };
-    assert_eq!(keyring_error(failure(100002)), macos_launcher_restart());
-    assert_eq!(keyring_error(failure(-67030)), macos_launcher_unverified());
+    assert_eq!(keyring_error(failure(100002)), MACOS_LAUNCHER_RESTART);
+    assert_eq!(keyring_error(failure(-67030)), MACOS_LAUNCHER_UNVERIFIED);
     assert_eq!(keyring_error(failure(-25293)), macos_keychain_refused());
     for code in [-25300, -25291, 100003] {
         let error = failure(code);
         let original = error.to_string();
-        assert_ne!(original, macos_launcher_restart());
+        assert_ne!(original, MACOS_LAUNCHER_RESTART);
         assert_eq!(keyring_error(error), original);
     }
     let unrelated = keyring::Error::PlatformFailure(Box::new(std::io::Error::other(

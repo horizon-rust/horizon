@@ -727,7 +727,11 @@ impl Launcher {
                 servers_page::keep_running_through_update();
                 shut_down(cx)
             }
-            Ok(false) => self.self_update = SelfUpdate::Failed(backend::restart_with(for_minimum)),
+            Ok(false) => {
+                // As at quitting: never halfway through creating a game's process.
+                play_step::stop_on_quit();
+                self.self_update = SelfUpdate::Failed(backend::restart_with(for_minimum));
+            }
             Err(e) => self.self_update = SelfUpdate::Failed(e),
         }
     }
