@@ -8,7 +8,11 @@ static MOD_TITLE: Mutex<Option<String>> = Mutex::new(None);
 /// A mod's title as the window can take it: without control characters (an embedded NUL
 /// panics on Wayland) and at most 256 characters. None when nothing is left.
 fn clean_title(title: &str) -> Option<String> {
-    let title: String = title.chars().filter(|c| !c.is_control()).take(256).collect();
+    let title: String = title
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(256)
+        .collect();
     (!title.is_empty()).then_some(title)
 }
 
