@@ -478,6 +478,11 @@ impl Game<'_> {
         if self.guest_window_open(conn) {
             return true;
         }
+        if input(p.input) == Input::QuickMove
+            && self.inventory_extra_from_inventory_quick_move(conn, p)
+        {
+            return true;
+        }
         let Some(host) = self.lan.as_mut() else {
             return true;
         };

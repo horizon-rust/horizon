@@ -1,15 +1,18 @@
-//! Server-authoritative inventory mod slots (`horizon:menu_extra` revision 2).
+//! Server-authoritative inventory mod slots (`horizon:menu_extra` revision 2+).
 //! Registered slots are resolved per player, synchronized over `horizon:menu_extra`,
-//! and mutated transactionally on pickup requests without using window-0 slot indices.
+//! and mutated transactionally on pickup and revision-3 quick-move requests without
+//! using window-0 slot indices.
 use super::Game;
 use super::api_values::TryIntoEngine;
 use horizon_client::items::ItemStack;
 use horizon_protocol::{
     menu_extra,
     menu_extra_inventory::{self, Snapshot},
-    packets::{custom_payload::CustomPayload, play::Clientbound as C},
+    packets::{custom_payload::CustomPayload, play, play::Clientbound as C},
 };
-use mod_api::{HostTransaction, InventorySlot, ItemPlace, MenuRef, PlayerRef, ServerHost};
+use mod_api::{
+    HostTransaction, InventorySlot, ItemPlace, ItemResource, MenuRef, PlayerRef, ServerHost,
+};
 
 /// Internal slot index base for mod inventory slots (`2000..2064`, above `Creative::DISPLAY` and
 /// 255-slot mount chests at `710..965`, and never mapped as window-0 slots).
@@ -255,6 +258,28 @@ impl Game<'_> {
         }
     }
 
+    /// Dispatch a client's `horizon:menu_extra` inventory-slot click.
+    pub(in crate::game) fn inventory_extra_slot_click(&mut self, conn: u32, payload: &[u8]) {
+        let rev = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.hub.guest(conn).map(|g| g.sender.menu_extra_rev))
+            .unwrap_or(0);
+        if rev >= 3 && menu_extra_inventory::decode_quick_move(payload).is_ok() {
+            self.inventory_extra_slot_quick_move(conn, payload);
+            return;
+        }
+        if rev < 3 && menu_extra_inventory::decode_quick_move(payload).is_ok() {
+            // A peer that did not negotiate revision 3 must not move stacks with
+            // the new message; resync as a refused pickup would.
+            if rev >= 2 {
+                self.sync_guest_inventory_extra_slots(conn, true);
+            }
+            return;
+        }
+        self.inventory_extra_slot_pickup(conn, payload);
+    }
+
     /// Handle a client's `horizon:menu_extra` pickup request for an inventory mod slot.
     pub(in crate::game) fn inventory_extra_slot_pickup(&mut self, conn: u32, payload: &[u8]) {
         let Some((uuid, rev, dead, spectator, carried_before)) =
@@ -447,6 +472,366 @@ impl Game<'_> {
         }
         self.sync_guest_inventory_extra_slots(conn, false);
     }
+
+    /// Handle a client's revision-3 `horizon:menu_extra` quick move from a registered slot.
+    pub(in crate::game) fn inventory_extra_slot_quick_move(&mut self, conn: u32, payload: &[u8]) {
+        let Some((uuid, rev, dead, spectator, carried_before)) =
+            self.lan.as_ref().and_then(|lan| {
+                let g = lan.hub.guest(conn)?;
+                Some((
+                    g.uuid,
+                    g.sender.menu_extra_rev,
+                    g.dead,
+                    g.spectator(),
+                    g.carried.clone(),
+                ))
+            })
+        else {
+            return;
+        };
+        if rev < 3 || dead || spectator {
+            if rev >= 2 {
+                self.sync_guest_inventory_extra_slots(conn, true);
+            }
+            return;
+        }
+        let Ok(click) = menu_extra_inventory::decode_quick_move(payload) else {
+            log::debug!("Horizon: malformed inventory extra quick move from conn {conn}");
+            return;
+        };
+        if self.guest_window_open(conn) {
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
+        let Some((_, def)) = mod_api::__private::parts_installation::inventory_slots()
+            .into_iter()
+            .find(|(id, _)| *id == click.id)
+        else {
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        };
+        let Some(player) = self.player(uuid) else {
+            return;
+        };
+        if self.player_container_menu(player).is_none() {
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
+        let Some((provider, key)) = def.behavior.place(self, player) else {
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        };
+        let backing = def.behavior.provenance_place(self, player);
+        let advertised = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.menus.get(&conn))
+            .is_some_and(|menu| {
+                menu.inventory_extra_generation == click.generation
+                    && menu
+                        .inventory_extra_bindings
+                        .as_ref()
+                        .is_some_and(|bindings| {
+                            bindings.iter().any(|(id, p, k, b)| {
+                                id == &click.id && *p == provider && *k == key && *b == backing
+                            })
+                        })
+            });
+        if !advertised {
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
+        let slot_stack = match (ItemPlace::Mod { provider, key }).stack(self) {
+            Some(stack) => match stack.try_into_engine(self.items()) {
+                Ok(stack) => Some(stack),
+                Err(_) => {
+                    self.sync_guest_inventory_extra_slots(conn, true);
+                    return;
+                }
+            },
+            None => None,
+        };
+        let quarantined = carried_before
+            .as_ref()
+            .is_some_and(|stack| self.quarantine_holds(stack))
+            || slot_stack
+                .as_ref()
+                .is_some_and(|stack| self.quarantine_holds(stack));
+        if quarantined {
+            if let Some(lan) = self.lan.as_mut()
+                && let Some(gi) = lan.hub.guests.connection_index(conn)
+            {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
+        let at = ItemPlace::Mod { provider, key };
+        let was = at.resource(self);
+        let mut observation = self.provenance_player_before(conn, None);
+        if let Some(before) = observation.as_mut() {
+            let valid = match backing {
+                Some(
+                    ref place @ ItemPlace::PlayerSlot {
+                        player: owner,
+                        slot,
+                    },
+                ) if owner == uuid && matches!(slot, 0..=35 | 100..=103 | -106) => {
+                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                }
+                Some(
+                    ref place @ ItemPlace::BlockEntity {
+                        level,
+                        pos,
+                        side: None,
+                        slot,
+                    },
+                ) if player.level(self) == Some(level) => {
+                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                        && self.provenance_inventory_block_before(before, pos, slot)
+                }
+                _ => false,
+            };
+            if !valid {
+                self.sync_guest_inventory_extra_slots(conn, true);
+                return;
+            }
+        }
+        if observation.is_some() {
+            let place = backing.as_ref().expect("validated provenance backing");
+            let concrete = match place.stack(self) {
+                Some(stack) => match stack.try_into_engine(self.items()) {
+                    Ok(stack) => Some(stack),
+                    Err(_) => {
+                        self.sync_guest_inventory_extra_slots(conn, true);
+                        return;
+                    }
+                },
+                None => None,
+            };
+            if concrete
+                .as_ref()
+                .is_some_and(|stack| self.quarantine_holds(stack))
+            {
+                self.sync_guest_inventory_extra_slots(conn, true);
+                return;
+            }
+            self.transaction(|host, _| {
+                click_inventory_extra_quick_move_to_inventory(host, uuid, provider, key);
+                if matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key }) {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            })
+            .ok();
+        } else {
+            click_inventory_extra_quick_move_to_inventory(self, uuid, provider, key);
+        }
+        if let Some(observation) = observation {
+            self.provenance_player_after(
+                observation,
+                horizon_core::provenance::Cause::Click { menu: 0, mode: 1 },
+                None,
+            );
+        }
+        if was.is_some() && at.resource(self) != was {
+            self.close_menus_bound_to_mod_place(provider, key);
+        }
+        if let Some(lan) = self.lan.as_mut()
+            && let Some(gi) = lan.hub.guests.connection_index(conn)
+        {
+            lan.hub.send_inventory(gi);
+        }
+        self.sync_guest_inventory_extra_slots(conn, false);
+    }
+
+    /// Intercept a window-0 inventory quick move so a stack can land in a registered slot.
+    /// Returns true when this path handled the click (moved, or refused after a revision-3
+    /// attempt). Armour for an empty armour slot stays on the vanilla path.
+    pub(in crate::game) fn inventory_extra_from_inventory_quick_move(
+        &mut self,
+        conn: u32,
+        p: &play::ContainerClick,
+    ) -> bool {
+        let Some((uuid, rev, dead, spectator)) = self.lan.as_ref().and_then(|lan| {
+            let g = lan.hub.guest(conn)?;
+            Some((g.uuid, g.sender.menu_extra_rev, g.dead, g.spectator()))
+        }) else {
+            return false;
+        };
+        if rev < 3 || dead || spectator || self.guest_window_open(conn) {
+            return false;
+        }
+        let Some(source) = window0_inventory_place(uuid, p.slot) else {
+            return false;
+        };
+        let Some(api_stack) = source.stack(self) else {
+            return false;
+        };
+        let Ok(engine) = api_stack.try_into_engine(self.items()) else {
+            return false;
+        };
+        if engine_stack_equips_empty_armour(self, conn, &engine) {
+            return false;
+        }
+        if self.quarantine_holds(&engine) {
+            if let Some(lan) = self.lan.as_mut()
+                && let Some(gi) = lan.hub.guests.connection_index(conn)
+            {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return true;
+        }
+        let Some(player) = self.player(uuid) else {
+            return false;
+        };
+        let Some((id, provider, key, behavior)) =
+            self.first_empty_accepting_extra_slot(conn, player, &api_stack)
+        else {
+            return false;
+        };
+        let backing = mod_api::__private::parts_installation::inventory_slots()
+            .into_iter()
+            .find(|(slot_id, _)| slot_id == &id)
+            .and_then(|(_, def)| def.behavior.provenance_place(self, player));
+        let mut observation = self.provenance_player_before(conn, None);
+        if observation.is_some() {
+            let valid = match backing {
+                Some(
+                    ref place @ ItemPlace::PlayerSlot {
+                        player: owner,
+                        slot,
+                    },
+                ) if owner == uuid && matches!(slot, 0..=35 | 100..=103 | -106) => {
+                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                }
+                Some(
+                    ref place @ ItemPlace::BlockEntity {
+                        level,
+                        pos,
+                        side: None,
+                        slot,
+                    },
+                ) if player.level(self) == Some(level) => {
+                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                        && observation.as_mut().is_some_and(|before| {
+                            self.provenance_inventory_block_before(before, pos, slot)
+                        })
+                }
+                _ => false,
+            };
+            if !valid {
+                self.sync_guest_inventory_extra_slots(conn, true);
+                if let Some(lan) = self.lan.as_mut()
+                    && let Some(gi) = lan.hub.guests.connection_index(conn)
+                {
+                    lan.hub.send_inventory(gi);
+                }
+                return true;
+            }
+        }
+        let moved = if observation.is_some() {
+            let place = backing.as_ref().expect("validated provenance backing");
+            self.transaction(|host, _| {
+                if click_inventory_extra_quick_move_from_place(
+                    host, player, &*behavior, provider, key, &source,
+                ) && matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key })
+                {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            })
+            .is_ok()
+        } else {
+            click_inventory_extra_quick_move_from_place(
+                self, player, &*behavior, provider, key, &source,
+            )
+        };
+        if let Some(observation) = observation {
+            self.provenance_player_after(
+                observation,
+                horizon_core::provenance::Cause::Click { menu: 0, mode: 1 },
+                None,
+            );
+        }
+        if let Some(lan) = self.lan.as_mut()
+            && let Some(gi) = lan.hub.guests.connection_index(conn)
+        {
+            lan.hub.send_inventory(gi);
+        }
+        self.sync_guest_inventory_extra_slots(conn, !moved);
+        true
+    }
+
+    fn first_empty_accepting_extra_slot(
+        &mut self,
+        conn: u32,
+        player: PlayerRef,
+        stack: &mod_api::ItemStack,
+    ) -> Option<(String, &'static str, u64, std::sync::Arc<dyn InventorySlot>)> {
+        let advertised = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.menus.get(&conn)?.inventory_extra_bindings.clone())?;
+        for (id, def) in mod_api::__private::parts_installation::inventory_slots() {
+            let Some((provider, key)) = def.behavior.place(self, player) else {
+                continue;
+            };
+            let backing = def.behavior.provenance_place(self, player);
+            if !advertised
+                .iter()
+                .any(|(aid, p, k, b)| aid == &id && *p == provider && *k == key && *b == backing)
+            {
+                continue;
+            }
+            let at = ItemPlace::Mod { provider, key };
+            if at.amount(self) != 0 || at.stack(self).is_some() {
+                continue;
+            }
+            if def.behavior.may_place(self, player, stack) {
+                return Some((id, provider, key, def.behavior.clone()));
+            }
+        }
+        None
+    }
+}
+
+fn window0_inventory_place(uuid: u128, slot: i16) -> Option<ItemPlace> {
+    let slot = i32::from(slot);
+    let player_slot = match slot {
+        5 => 103,
+        6 => 102,
+        7 => 101,
+        8 => 100,
+        9..=35 => slot,
+        36..=44 => slot - 36,
+        45 => -106,
+        _ => return None,
+    };
+    Some(ItemPlace::PlayerSlot {
+        player: uuid,
+        slot: player_slot,
+    })
+}
+
+fn engine_stack_equips_empty_armour(game: &Game<'_>, conn: u32, stack: &ItemStack) -> bool {
+    let Some(wanted) = horizon_client::item_sync::equippable_slot(stack, game.items()) else {
+        return false;
+    };
+    let index = match wanted.as_str() {
+        "head" => 0,
+        "chest" => 1,
+        "legs" => 2,
+        "feet" => 3,
+        _ => return false,
+    };
+    game.lan
+        .as_ref()
+        .and_then(|lan| lan.hub.guest(conn))
+        .is_some_and(|g| g.armor[index].is_none())
 }
 
 // Compare the saved representation, including provenance IDs; ordinary SDK equality
@@ -623,6 +1008,113 @@ fn click_inventory_extra_pickup(
             Ok(())
         });
     }
+}
+
+/// Move the whole registered-slot stack into the player's inventory: main slots, then hotbar,
+/// merging into matching stacks before filling empty ones.
+fn click_inventory_extra_quick_move_to_inventory(
+    host: &mut dyn ServerHost,
+    player: u128,
+    provider: &'static str,
+    key: u64,
+) {
+    let at = ItemPlace::Mod { provider, key };
+    let _ = host.transaction(|host, tx| -> Result<(), ()> {
+        let Some(held) = at.resource(host) else {
+            return Ok(());
+        };
+        let have = at.amount(host);
+        if have == 0 {
+            return Ok(());
+        }
+        if at.extract(host, tx, &held, have) != have || at.resource(host).is_some() {
+            return Err(());
+        }
+        let left = insert_into_player_inventory(host, tx, player, &held, have);
+        if left > 0
+            && (at.insert(host, tx, &held, left) != left
+                || at.resource(host) != Some(held.clone())
+                || at.amount(host) != left)
+        {
+            return Err(());
+        }
+        Ok(())
+    });
+}
+
+/// Move a whole vanilla-inventory stack into an empty registered slot. A partial insert rolls back.
+fn click_inventory_extra_quick_move_from_place(
+    host: &mut dyn ServerHost,
+    player: PlayerRef,
+    behavior: &dyn InventorySlot,
+    provider: &'static str,
+    key: u64,
+    source: &ItemPlace,
+) -> bool {
+    host.transaction(|host, tx| -> Result<bool, ()> {
+        let Some(stack) = source.stack(host) else {
+            return Ok(false);
+        };
+        if !behavior.may_place(host, player, &stack) {
+            return Ok(false);
+        }
+        let Some(held) = source.resource(host) else {
+            return Ok(false);
+        };
+        let have = source.amount(host);
+        if have == 0 {
+            return Ok(false);
+        }
+        let at = ItemPlace::Mod { provider, key };
+        if at.amount(host) != 0 || at.stack(host).is_some() {
+            return Ok(false);
+        }
+        if source.extract(host, tx, &held, have) != have || source.resource(host).is_some() {
+            return Err(());
+        }
+        let put = at.insert(host, tx, &held, have);
+        if put != have || at.resource(host) != Some(held.clone()) || at.amount(host) != have {
+            return Err(());
+        }
+        Ok(true)
+    })
+    .unwrap_or(false)
+}
+
+fn insert_into_player_inventory(
+    host: &mut dyn ServerHost,
+    tx: &mod_api::Transaction,
+    player: u128,
+    held: &ItemResource,
+    mut left: u32,
+) -> u32 {
+    let slots = (9..36).chain(0..9);
+    for slot in slots.clone() {
+        if left == 0 {
+            break;
+        }
+        let place = ItemPlace::PlayerSlot { player, slot };
+        let Some(here) = place.stack(host) else {
+            continue;
+        };
+        if !held.matches(&here) {
+            continue;
+        }
+        let put = place.insert(host, tx, held, left);
+        left = left.saturating_sub(put);
+    }
+    for slot in slots {
+        if left == 0 {
+            break;
+        }
+        let place = ItemPlace::PlayerSlot { player, slot };
+        if place.stack(host).is_some() {
+            continue;
+        }
+        let put = place.insert(host, tx, held, left);
+        left = left.saturating_sub(put);
+    }
+    left
 }
 
 #[cfg(test)]
