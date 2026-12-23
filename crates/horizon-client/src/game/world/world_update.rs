@@ -424,8 +424,9 @@ impl Game<'_> {
     /// something draws without its graph; `HORIZON_DEFER_HIDDEN=0` turns that
     /// off. Asks for the waiting ones that are now due.
     pub(crate) fn defer_hidden_meshes(&mut self, camera: glam::DVec3, cave_culling: bool) {
-        static ENABLED: std::sync::LazyLock<bool> =
-            std::sync::LazyLock::new(|| std::env::var_os("HORIZON_DEFER_HIDDEN").is_none_or(|v| v != "0"));
+        static ENABLED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| {
+            std::env::var_os("HORIZON_DEFER_HIDDEN").is_none_or(|v| v != "0")
+        });
         let Some(renderer) = self.renderer.as_mut() else {
             self.streaming.defer_hidden(false);
             return;
