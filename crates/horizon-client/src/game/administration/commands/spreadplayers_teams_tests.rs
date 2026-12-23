@@ -26,19 +26,35 @@ fn respect_teams_spreads_a_guest_with_its_team() {
         ] {
             assert!(game.run_command(command), "{command}");
         }
-        game.chat_capture = Some(Vec::new());
-        assert!(game.run_command("spreadplayers 8 8 0 2 true @a"));
-        let lines = game.chat_capture.take().unwrap();
-        let line = lines
-            .iter()
-            .find(|l| l.translation_key() == Some("commands.spreadplayers.success.teams"))
-            .unwrap_or_else(|| panic!("no spreadplayers reply in {lines:?}"));
-        // Both players are on red: one team, one position.
-        let teams = &line.component()["with"][0];
-        assert_eq!(teams, 1, "{}", line.component());
-        let first = game.target_position(Target::Guest(12)).unwrap();
-        let second = game.target_position(Target::Guest(13)).unwrap();
-        assert_eq!([first[0], first[2]], [second[0], second[2]]);
-        assert_ne!([first[0], first[2]], [3.0, 5.0], "they were moved");
+        // Both guests are on red: one team, one position.
+        let [first, second] = spread(game, 1);
+        assert_eq!(first, second);
+        assert_ne!(first, [3.0, 5.0], "they were moved");
+        // One guest on each team: two teams, two positions 4 blocks apart.
+        for command in ["team add blue", "team join blue guest13"] {
+            assert!(game.run_command(command), "{command}");
+        }
+        let [first, second] = spread(game, 2);
+        let apart = (first[0] - second[0]).hypot(first[1] - second[1]);
+        // Each position is moved to the middle of its block after the spreading.
+        assert!(apart > 4.0 - 2.0_f64.sqrt(), "{first:?} {second:?}");
     });
+}
+
+/// Spreads both guests by team, checks how many teams the command counted and returns where the
+/// guests stand.
+fn spread(game: &mut Game<'_>, teams: i32) -> [[f64; 2]; 2] {
+    game.chat_capture = Some(Vec::new());
+    assert!(game.run_command("spreadplayers 8 8 4 7 true @a"));
+    let lines = game.chat_capture.take().unwrap();
+    let line = lines
+        .iter()
+        .find(|l| l.translation_key() == Some("commands.spreadplayers.success.teams"))
+        .unwrap_or_else(|| panic!("no spreadplayers reply in {lines:?}"));
+    let counted = &line.component()["with"][0];
+    assert_eq!(counted, teams, "{}", line.component());
+    [12, 13].map(|conn| {
+        let at = game.target_position(Target::Guest(conn)).unwrap();
+        [at[0], at[2]]
+    })
 }
