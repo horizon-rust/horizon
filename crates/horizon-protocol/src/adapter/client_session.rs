@@ -3070,13 +3070,11 @@ mod tests {
     }
 
     /// White banner is item 1442 and `banner_patterns` component 75 in 26.4, 1417 and 74 in 26.3 (both
-    /// releases' registries reports). An icon 26.3 has no item for is a barrier (577 there).
+    /// releases' registries reports). An icon 26.3 has no item for is its stand-in under the item's name: calcite
+    /// pillar (12) is shown as quartz pillar (559 there), with the name and the custom data added.
     #[test]
     fn a_26_3_advancement_icon_takes_its_item_and_component_ids() {
         use crate::item::{Component, Stack, component::BANNER_PATTERNS};
-        let lacking = (0..1686)
-            .find(|&id| ServerVersion::V26_3.ids().unwrap().item.down(id).is_none())
-            .unwrap();
         let mut banner = Stack::new(1442, 1);
         banner
             .added
@@ -3116,8 +3114,8 @@ mod tests {
         let (head, rest) = icon(banner);
         assert_eq!(head, [1417, 1, 1, 0]);
         assert_eq!(rest[0], 74);
-        let (head, _) = icon(Stack::new(lacking, 1));
-        assert_eq!(head, [577, 1, 0, 0]);
+        let (head, _) = icon(Stack::new(12, 1));
+        assert_eq!(head, [559, 1, 2, 0]);
     }
 
     /// Every other packet that numbers items, blocks, entity types, particles or sounds for a 26.3 client.
@@ -3171,7 +3169,7 @@ mod tests {
                 data: None,
             }),
             sound: Some((sound, None)),
-            // 26.3's 33 is 26.4's 34; it lacks 26.4's 31.
+            // 26.3's 33 is 26.4's 34; it lacks 26.4's 31 (freezing), shown as snowflake (26.4's 104).
             block_particles: vec![scattered(34), scattered(31)],
         }));
         let mut r = Reader::new(&sent);
@@ -3186,7 +3184,7 @@ mod tests {
             r.varint().unwrap() - 1,
             ids.sound_event.down(sound).unwrap()
         );
-        assert_eq!(r.varint().unwrap(), 1, "one scattered particle is left");
+        assert_eq!(r.varint().unwrap(), 2, "both scattered particles are left");
         assert_eq!(r.varint().unwrap(), 33);
     }
 
