@@ -24,7 +24,7 @@ use horizon_protocol::{
     packets::{Empty, configuration as cfg, handshake, login, play},
     registry::Dynamic,
     rsa::RsaPublicKey,
-    servers::parse_address,
+    servers::parse_address_with_query,
     text::{Language, plain, translatable},
 };
 use queued_writer::QueuedWriter;
@@ -1238,12 +1238,30 @@ fn older_servers_setting(value: Option<&std::ffi::OsStr>) -> bool {
     value.is_none_or(|v| v != "0")
 }
 
+/// The adapter pinned by a `HORIZON_SERVER_PROTOCOL` value, for servers behind a proxy whose ping reports
+/// the client's own protocol. `None`: unset or not a known protocol, so the caller pings as usual;
+/// `Some(None)`: pinned to the current protocol, so no adapter.
+fn pinned_older_server(
+    value: Option<&str>,
+) -> Option<Option<horizon_protocol::adapter::ServerVersion>> {
+    use horizon_protocol::adapter::ServerVersion;
+    let protocol = value?.trim().parse::<i32>().ok()?;
+    let version = ServerVersion::from_protocol(protocol)?;
+    Some((version != ServerVersion::Current).then_some(version))
+}
+
 /// The older release a server speaks, by its status ping, when Horizon can translate it; `None` for the
 /// pinned version, an unknown one, a failed ping, or with the feature off.
 fn older_server(address: &str) -> Option<horizon_protocol::adapter::ServerVersion> {
     use horizon_protocol::adapter::ServerVersion;
     if !older_servers_enabled() {
         return None;
+    }
+    // Behind a proxy (Velocity) the ping reports the client's own protocol: let the user pin the server's.
+    if let Some(pinned) =
+        pinned_older_server(std::env::var("HORIZON_SERVER_PROTOCOL").ok().as_deref())
+    {
+        return pinned;
     }
     let (json, _) = match ping(address, Duration::from_secs(5)) {
         Ok(res) => res,
@@ -1377,7 +1395,6 @@ fn wait_out_rate_limit(
 /// over a local pipe, which cannot be reopened, the join is retried in place.
 /// A LAN entry that goes on after a failed join keeps doing so at once, rate
 /// limit included. `Ok(None)`: joined, or going on without it.
-#[allow(clippy::too_many_arguments)]
 fn join_server_waiting(
     auth: Option<&AuthSession>,
     hash: &str,
@@ -1458,6 +1475,7 @@ fn login_once(
     rate_limit_waits: &mut usize,
 ) -> Result<LoginAttempt, Reason> {
     let fresh_socket = local.is_none();
+    let mut query_suffix = String::new();
     let (host, port, mut c) = if let Some(pipe) = local {
         (address.to_owned(), 0, Connection::local(pipe))
     } else {
@@ -1465,11 +1483,11 @@ fn login_once(
             Some(code) => join_friend(code, lang, send)?,
             None => {
                 let target = if lan {
-                    lan_target(address)
+                    lan_target(address).map(|(host, port)| (host, port, String::new()))
                 } else {
-                    parse_address(address)
+                    parse_address_with_query(address)
                 };
-                let Some(target) = target else {
+                let Some((host, port, suffix)) = target else {
                     // A refusal: never retried (`horizon.multiplayer
                     // .invalid_address` is in reconnect's key list).
                     return Err(Reason::keyed_arg(
@@ -1478,6 +1496,7 @@ fn login_once(
                         address,
                     ));
                 };
+                query_suffix = suffix;
                 status(
                     send,
                     &tr(
@@ -1489,8 +1508,8 @@ fn login_once(
                         },
                     ),
                 );
-                log_connecting(&target.0, target.1);
-                (target.0, target.1, Vec::new())
+                log_connecting(&host, port);
+                (host, port, Vec::new())
             }
         };
         let (mut c, host, port) =
@@ -1521,7 +1540,7 @@ fn login_once(
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
             protocol: PROTOCOL_VERSION,
-            host: host.clone(),
+            host: format!("{host}{query_suffix}"),
             port,
             intent: if transferred {
                 handshake::TRANSFER
@@ -2012,7 +2031,6 @@ impl KeepAliveLookahead {
         result
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn poll_for_room(
         &mut self,
         reader: &mut ConnReader,
@@ -2100,7 +2118,6 @@ impl KeepAliveLookahead {
 
 /// Route one event the game must not lose: into the open bundle, or waiting
 /// for room outside one, as `deliver` does (#18380).
-#[allow(clippy::too_many_arguments)]
 fn emit_waiting(
     lookahead: &mut KeepAliveLookahead,
     reader: &mut ConnReader,
@@ -2793,7 +2810,9 @@ fn configure(
             }
             cfg::Clientbound::CustomPayload(p) if crate::menu_extra_net::asked(&p) => {
                 reply(crate::menu_extra_net::answer(&p.data).map_err(Reason::plain)?)?;
-                registries.menu_extra_revision = horizon_protocol::menu_extra::REVISION;
+                registries.menu_extra_revision =
+                    horizon_protocol::menu_extra::negotiated_revision(&p.data)
+                        .map_err(|error| Reason::plain(error.to_string()))?;
             }
             cfg::Clientbound::CustomPayload(p) if p.channel == crate::datapack_net::CHANNEL => {
                 crate::datapack_net::accept_chunk(&p.data).map_err(Reason::plain)?;
@@ -3168,14 +3187,14 @@ pub fn ping(
     timeout: Duration,
 ) -> Result<(serde_json::Value, u128), horizon_protocol::Error> {
     use horizon_protocol::packets::status;
-    let (host, port) =
-        parse_address(address).ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
+    let (host, port, query) = parse_address_with_query(address)
+        .ok_or_else(|| horizon_protocol::Error::new("Invalid address"))?;
     let (mut c, _, _) = open_server_socket(&host, port, timeout, false)?;
     c.reader.set_read_timeout(Some(timeout))?;
     c.send(
         &handshake::Serverbound::Intention(handshake::Intention {
             protocol: PROTOCOL_VERSION,
-            host: host.clone(),
+            host: format!("{host}{query}"),
             port,
             intent: handshake::STATUS,
         })
@@ -3250,7 +3269,7 @@ fn legacy_ping_request(host: &str, port: u16) -> Vec<u8> {
 /// `ServerStatusPinger.pingLegacyServer`: ask a server that does not answer
 /// the status handshake with the pre-1.7 ping.
 pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, String> {
-    let (host, port) = parse_address(address).ok_or("Invalid address")?;
+    let (host, port, query) = parse_address_with_query(address).ok_or("Invalid address")?;
     let (mut c, _, _) =
         open_server_socket(&host, port, timeout, false).map_err(|e| e.to_string())?;
     c.reader
@@ -3258,7 +3277,7 @@ pub fn ping_legacy(address: &str, timeout: Duration) -> Result<LegacyStatus, Str
         .map_err(|e| e.to_string())?;
     let e = |e: horizon_protocol::Error| e.to_string();
     c.writer
-        .write_raw(&legacy_ping_request(&host, port))
+        .write_raw(&legacy_ping_request(&format!("{host}{query}"), port))
         .map_err(e)?;
     let head = c.reader.read_raw(3).map_err(e)?;
     if head[0] != 255 {
@@ -3322,6 +3341,25 @@ mod tests {
     }
 
     #[test]
+    fn connection_id_shorthand_is_replayed_in_the_intention_host() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let probe = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut c = Connection::from_stream(stream).unwrap();
+            let (id, payload) = c.recv().unwrap();
+            handshake::Serverbound::decode(id, &payload).unwrap()
+        });
+        let _ = super::ping(&format!("panel@127.0.0.1:{port}"), Duration::from_secs(2));
+        let handshake::Serverbound::Intention(intention) = probe.join().unwrap() else {
+            panic!("expected an intention handshake");
+        };
+        assert_eq!(intention.host, "127.0.0.1?_id=panel");
+        assert_eq!(intention.port, port);
+        assert_eq!(intention.intent, handshake::STATUS);
+    }
+
+    #[test]
     fn a_refused_address_stays_out_of_the_logged_reason() {
         // The text is in the player's language and holds what they typed; the key says which
         // refusal it is.
@@ -3340,6 +3378,22 @@ mod tests {
         assert!(super::older_servers_setting(None));
         assert!(super::older_servers_setting(Some(OsStr::new("1"))));
         assert!(!super::older_servers_setting(Some(OsStr::new("0"))));
+    }
+
+    #[test]
+    fn pinned_server_protocol_is_used_only_when_known() {
+        use horizon_protocol::adapter::ServerVersion;
+        assert!(matches!(
+            super::pinned_older_server(Some("776")),
+            Some(Some(ServerVersion::V26_2))
+        ));
+        assert!(matches!(
+            super::pinned_older_server(Some(" 776 ")),
+            Some(Some(ServerVersion::V26_2))
+        ));
+        assert!(super::pinned_older_server(None).is_none());
+        assert!(super::pinned_older_server(Some("abc")).is_none());
+        assert!(super::pinned_older_server(Some("99999")).is_none());
     }
 
     #[test]
@@ -4247,7 +4301,7 @@ mod tests {
     #[test]
     fn the_connecting_line_is_vanillas() {
         let line = |address: &str| {
-            let (host, port) = parse_address(address).unwrap();
+            let (host, port) = horizon_protocol::servers::parse_address(address).unwrap();
             connecting_line(&host, port)
         };
         assert_eq!(
@@ -5283,12 +5337,12 @@ mod tests {
         assert!(!crate::reconnect::allowed(&text, key.as_deref(), false));
     }
 
-    #[test]
-    fn local_send_rejects_unknown_oversize_payload_before_writing() {
-        let (client, server) = horizon_protocol::connection::Pipe::pair();
-        let (_, writer) = Connection::local(client).split();
-        let (_, events) = event_channel();
-        let session = Session {
+    fn local_test_session(
+        writer: horizon_protocol::connection::ConnWriter,
+        events: ingress::Consumer<Event>,
+        name: &str,
+    ) -> Session {
+        Session {
             events,
             payload_events: event_channel().0,
             payloads: crate::raw_payloads::Transport::empty(),
@@ -5298,7 +5352,7 @@ mod tests {
             client_play_epoch: Arc::new(AtomicU64::new(0)),
             thread: None,
             address: "local".into(),
-            name: "Player".into(),
+            name: name.into(),
             counters: Arc::new(Mutex::new(None)),
             cookies: Cookies::default(),
             debug: false,
@@ -5307,7 +5361,15 @@ mod tests {
             serial: next_serial(),
             reached: Arc::default(),
             cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        }
+    }
+
+    #[test]
+    fn local_send_rejects_unknown_oversize_payload_before_writing() {
+        let (client, server) = horizon_protocol::connection::Pipe::pair();
+        let (_, writer) = Connection::local(client).split();
+        let (_, events) = event_channel();
+        let session = local_test_session(writer, events, "Player");
         let mut server = Connection::local(server);
         let payload = |size| {
             play::Serverbound::CustomPayload(cfg::CustomPayload {
@@ -5336,26 +5398,7 @@ mod tests {
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (mut reader, writer) = Connection::local(client).split();
         let (send, events) = event_channel();
-        let session = Session {
-            events,
-            payload_events: event_channel().0,
-            payloads: crate::raw_payloads::Transport::empty(),
-            writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
-            configuring: Arc::new(AtomicBool::new(false)),
-            play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: Arc::new(AtomicU64::new(0)),
-            thread: None,
-            address: "local".into(),
-            name: "Player".into(),
-            counters: Arc::new(Mutex::new(None)),
-            cookies: Cookies::default(),
-            debug: false,
-            far: Arc::default(),
-            recorder: Arc::new(Mutex::new(None)),
-            serial: next_serial(),
-            reached: Arc::default(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        let session = local_test_session(writer, events, "Player");
         let (thread_writer, thread_configuring, thread_play_epoch, thread_recorder) = (
             session.writer.clone(),
             session.configuring.clone(),
@@ -5723,26 +5766,7 @@ mod tests {
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (mut reader, writer) = Connection::local(client).split();
         let (send, events) = event_channel();
-        let session = Session {
-            events,
-            payload_events: event_channel().0,
-            payloads: crate::raw_payloads::Transport::empty(),
-            writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
-            configuring: Arc::new(AtomicBool::new(false)),
-            play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: Arc::new(AtomicU64::new(0)),
-            thread: None,
-            address: "local".into(),
-            name: "StudioTester".into(),
-            counters: Arc::new(Mutex::new(None)),
-            cookies: Cookies::default(),
-            debug: false,
-            far: Arc::default(),
-            recorder: Arc::new(Mutex::new(None)),
-            serial: next_serial(),
-            reached: Arc::default(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        let session = local_test_session(writer, events, "StudioTester");
         let recorder = TestRecorder::default();
         session.start_recording(recorder.clone(), |_| {});
         assert!(session.is_recording());
@@ -6640,26 +6664,7 @@ mod tests {
         let (client, server) = horizon_protocol::connection::Pipe::pair();
         let (_, writer) = Connection::local(client).split();
         let (_, events) = event_channel();
-        let session = Session {
-            events,
-            payload_events: event_channel().0,
-            payloads: crate::raw_payloads::Transport::empty(),
-            writer: Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap()))),
-            configuring: Arc::new(AtomicBool::new(false)),
-            play_epoch: Arc::new(AtomicU64::new(0)),
-            client_play_epoch: Arc::new(AtomicU64::new(0)),
-            thread: None,
-            address: "local".into(),
-            name: "Player".into(),
-            counters: Arc::new(Mutex::new(None)),
-            cookies: Cookies::default(),
-            debug: false,
-            far: Arc::default(),
-            recorder: Arc::new(Mutex::new(None)),
-            serial: next_serial(),
-            reached: Arc::default(),
-            cancelled: Arc::new(AtomicBool::new(false)),
-        };
+        let session = local_test_session(writer, events, "Player");
         let mut server = Connection::local(server);
         let tick_end = play::Serverbound::ClientTickEnd(Empty);
         let stale_ping =
@@ -6687,39 +6692,24 @@ mod tests {
         let (mut reader, writer) = Connection::local(client).split();
         let shared_writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
         let recorder: RecorderSlot = Arc::new(Mutex::new(None));
-        let (send, recv) = event_channel();
+        let (send, recv) = event_channel_with_capacity(ping_charge());
         let (mut server_reader, mut server_writer) = Connection::local(server).split();
+        server_reader.set_read_timeout(Some(WAIT)).unwrap();
 
-        let make_filler = || {
-            Event::Packet(Box::new(play::Clientbound::KeepAlive(cfg::KeepAlive {
-                id: 1,
-            })))
-        };
-        // Fill ingress so `wait_for_room` enters `poll_for_room`.
-        while let Ok(p) = send.prepare(make_filler()) {
-            let _ = p.publish();
+        // One ping fills the queue. Keep the consumer alive until the waiting ping is published.
+        assert!(send.send_waiting(Event::Packet(Box::new(ping(1)))).is_ok());
+        for packet in [
+            play::Clientbound::BundleDelimiter(Empty),
+            keepalive(77),
+            ping(99),
+            play::Clientbound::BundleDelimiter(Empty),
+            keepalive(88),
+        ] {
+            server_writer.send(&packet.encode()).unwrap();
         }
 
-        let t = std::thread::spawn(move || {
+        let waiter = std::thread::spawn(move || {
             let mut lookahead = KeepAliveLookahead::new();
-            // 1. Open bundle, then KeepAlive(77), then Ping(99), then close bundle.
-            let delim = play::Clientbound::BundleDelimiter(Empty).encode();
-            server_writer.send(&delim).unwrap();
-            server_writer
-                .send(&play::Clientbound::KeepAlive(cfg::KeepAlive { id: 77 }).encode())
-                .unwrap();
-            server_writer
-                .send(&play::Clientbound::Ping(cfg::Ping { id: 99 }).encode())
-                .unwrap();
-            server_writer.send(&delim).unwrap();
-
-            // Drain one slot after a short pause so `wait_for_room` reads the bundle packets.
-            let recv_clone = recv;
-            std::thread::spawn(move || {
-                std::thread::sleep(Duration::from_millis(50));
-                let _ = recv_clone.take_turn();
-            });
-
             let lang = Language::default();
             assert!(
                 lookahead
@@ -6729,36 +6719,40 @@ mod tests {
                         &recorder,
                         &send,
                         &lang,
-                        make_filler(),
+                        Event::Packet(Box::new(ping(2))),
                         |r| refusal(r, &lang),
                     )
                     .is_ok()
             );
-
-            // Because `BundleDelimiter` opened a bundle, KeepAlive(77) MUST be deferred (not answered out-of-band).
-            let mut ids = Vec::new();
-            while let Some((id, _payload, answered)) = lookahead.pop_front() {
-                ids.push((id, answered));
-            }
-            assert_eq!(
-                ids,
-                vec![
-                    (
-                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
-                        false
-                    ),
-                    (horizon_protocol::ids::play::clientbound::KEEP_ALIVE, false),
-                    (horizon_protocol::ids::play::clientbound::PING, false),
-                    (
-                        horizon_protocol::ids::play::clientbound::BUNDLE_DELIMITER,
-                        false
-                    ),
-                ]
-            );
-            // Server should NOT have received KeepAlive(77) out-of-band.
-            let _ = server_reader.set_read_timeout(Some(Duration::from_millis(40)));
-            assert!(server_reader.recv().is_err());
+            lookahead
         });
-        t.join().unwrap();
+
+        // Only the KeepAlive after the closing delimiter may be answered. Its reply also
+        // proves the whole bundle was read under pressure, so it is safe to release credit.
+        let (id, body) = server_reader.recv().expect("no reply outside the bundle");
+        assert_eq!(
+            play::Serverbound::decode(id, &body).unwrap(),
+            play::Serverbound::KeepAlive(cfg::KeepAlive { id: 88 })
+        );
+        assert_eq!(recv.take_turn().len(), 1);
+        let mut lookahead = waiter.join().unwrap();
+        assert_eq!(recv.take_turn().len(), 1);
+
+        use horizon_protocol::ids::play::clientbound::{BUNDLE_DELIMITER, KEEP_ALIVE, PING};
+        let mut ids = Vec::new();
+        while let Some((id, _, answered)) = lookahead.pop_front() {
+            ids.push((id, answered));
+        }
+        assert_eq!(
+            ids,
+            [
+                (BUNDLE_DELIMITER, false),
+                (KEEP_ALIVE, false),
+                (PING, false),
+                (BUNDLE_DELIMITER, false),
+                (KEEP_ALIVE, true),
+            ]
+        );
+        assert!(server_reader.recv().is_err(), "unexpected second reply");
     }
 }

@@ -5,7 +5,9 @@ use super::aquifer::{
 };
 use crate::{
     chunk::BlockSection,
-    heightmap::{Heightmap, HeightmapChunk, HeightmapError, HeightmapState, HeightmapType},
+    heightmap::{
+        Heightmap, HeightmapChunk, HeightmapError, HeightmapState, HeightmapType, SectionIds,
+    },
     registry::{BlockRegistry, BlockStateId},
 };
 use horizon_core::{
@@ -21,14 +23,27 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+#[derive(Default)]
+struct DensityScratch {
+    density: Vec<f32>,
+    gt_bits: Vec<u64>,
+    le_bits: Vec<u64>,
+}
+
 thread_local! {
-    static SCRATCH_DENSITY: RefCell<Vec<f32>> = const { RefCell::new(Vec::new()) };
+    static SCRATCH_DENSITY: RefCell<DensityScratch> = const {
+        RefCell::new(DensityScratch {
+            density: Vec::new(),
+            gt_bits: Vec::new(),
+            le_bits: Vec::new(),
+        })
+    };
 }
 
 pub(crate) fn release_scratch() {
     let _ = SCRATCH_DENSITY.try_with(|scratch| {
         if let Ok(mut guard) = scratch.try_borrow_mut() {
-            *guard = Vec::new();
+            *guard = DensityScratch::default();
         }
     });
 }
@@ -234,6 +249,26 @@ impl<B: TerrainBlockStates> HeightmapChunk for TerrainBlocks<'_, B> {
                 .uniform_state()
                 .map(|state| self.properties.heightmap_state(state))
         }
+    }
+    fn section_palette_ids<'a>(
+        &'a self,
+        section_y: i32,
+        palette: &mut Vec<B::State>,
+    ) -> Option<SectionIds<'a>> {
+        let section = self.section_index(section_y)?;
+        if self.non_air[section] == 0 {
+            return None;
+        }
+        let (bits, words, raw_palette, counts) = self.sections[section].packed_palette()?;
+        palette.clear();
+        palette.reserve(raw_palette.len());
+        // Dead palette slots (`count == 0`) are never referenced in `words`; mapping them to `air`
+        // prevents stale slots from defeating whole-section opacity skipping.
+        for (&id, &count) in raw_palette.iter().zip(counts) {
+            let state = if count == 0 { self.air } else { id };
+            palette.push(self.properties.heightmap_state(state));
+        }
+        Some(SectionIds::Packed { bits, words })
     }
 }
 impl<B: TerrainBlockStates> TerrainBlocks<'_, B> {
@@ -545,6 +580,13 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             .opaque_cache
             .store(packed | u64::from(result), Ordering::Relaxed);
         result
+    }
+    /// Move this chunk `[dx, dz]` chunks with its scheduled ticks (a chunk standing in for an
+    /// alias of itself); the blocks are stored by local position and stay.
+    pub(crate) fn shift_chunks(&mut self, [dx, dz]: [i32; 2]) {
+        self.position = ChunkPos::new(self.position.x + dx, self.position.z + dz);
+        self.block_ticks.shift([dx * 16, dz * 16]);
+        self.fluid_ticks.shift([dx * 16, dz * 16]);
     }
     pub fn position(&self) -> ChunkPos {
         self.position
@@ -949,11 +991,11 @@ pub fn fill_noise<B: TerrainBlockStates>(
     default_block: BlockStateId,
 ) -> Result<(), TerrainError> {
     let size = volume.size();
-    let mut run_with = |scratch: &mut Vec<f32>| {
-        if scratch.len() < size {
-            scratch.resize(size, 0.0);
+    let mut run_with = |scratch: &mut DensityScratch| {
+        if scratch.density.len() < size {
+            scratch.density.resize(size, 0.0);
         }
-        scratch[..size].fill(0.0);
+        scratch.density[..size].fill(0.0);
         fill_noise_inner(
             chunk,
             volume,
@@ -961,7 +1003,8 @@ pub fn fill_noise<B: TerrainBlockStates>(
             context,
             aquifer,
             default_block,
-            &mut scratch[..size],
+            scratch,
+            size,
         )
     };
     match SCRATCH_DENSITY.try_with(|cell| {
@@ -970,12 +1013,13 @@ pub fn fill_noise<B: TerrainBlockStates>(
     }) {
         Ok(Ok(res)) => res,
         _ => {
-            let mut local = Vec::new();
+            let mut local = DensityScratch::default();
             run_with(&mut local)
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn fill_noise_inner<B: TerrainBlockStates>(
     chunk: &mut TerrainChunk<'_, B>,
     volume: DensityVolume,
@@ -983,7 +1027,8 @@ fn fill_noise_inner<B: TerrainBlockStates>(
     context: &mut SamplerContext,
     aquifer: &mut (impl TerrainAquifer + ?Sized),
     default_block: BlockStateId,
-    density: &mut [f32],
+    scratch: &mut DensityScratch,
+    size: usize,
 ) -> Result<(), TerrainError> {
     let [sx, sy, sz] = volume.sizes();
     let [bx, by, bz] = volume.minimum();
@@ -1006,12 +1051,60 @@ fn fill_noise_inner<B: TerrainBlockStates>(
     } else {
         air_above.unwrap_or(i32::MAX)
     };
+    let density = &mut scratch.density[..size];
     context.sample_terrain(final_density, density, volume, limit)?;
     let default_props = chunk.blocks.properties.heightmap_state(default_block);
     // A non-air, non-fluid default block may be written as a run without asking
     // the aquifer or touching the heightmap below the run's top.
     let air_block = chunk.blocks.air;
     let solid_runs = default_block != air_block && !default_props.has_fluid();
+    let need_le = air_above.is_some_and(|lim| i64::from(by) + sy as i64 - 1 > i64::from(lim));
+    // Pre-classify chunk density signs in one SIMD pass (dispatched once per chunk via Wisdom).
+    // On `Isa::Scalar`, skip building the bitsets so scalar mode stays zero-overhead vs direct scans.
+    let scan_isa = if (solid_runs || need_le) && size >= 64 {
+        super::density_scan::sign_classify_isa()
+    } else {
+        horizon_simd::Isa::Scalar
+    };
+    let use_simd_bits = scan_isa != horizon_simd::Isa::Scalar;
+    let bit_words = size.div_ceil(64);
+    let use_gt_bits = use_simd_bits && solid_runs;
+    let use_le_bits = use_simd_bits && need_le;
+    if use_gt_bits && use_le_bits {
+        if scratch.gt_bits.len() < bit_words {
+            scratch.gt_bits.resize(bit_words, 0);
+        }
+        if scratch.le_bits.len() < bit_words {
+            scratch.le_bits.resize(bit_words, 0);
+        }
+        super::density_scan::classify_gt_and_le_zero_with_isa(
+            scan_isa,
+            &scratch.density[..size],
+            &mut scratch.gt_bits[..bit_words],
+            &mut scratch.le_bits[..bit_words],
+        );
+    } else if use_gt_bits {
+        if scratch.gt_bits.len() < bit_words {
+            scratch.gt_bits.resize(bit_words, 0);
+        }
+        super::density_scan::classify_gt_zero_with_isa(
+            scan_isa,
+            &scratch.density[..size],
+            &mut scratch.gt_bits[..bit_words],
+        );
+    } else if use_le_bits {
+        if scratch.le_bits.len() < bit_words {
+            scratch.le_bits.resize(bit_words, 0);
+        }
+        super::density_scan::classify_le_zero_with_isa(
+            scan_isa,
+            &scratch.density[..size],
+            &mut scratch.le_bits[..bit_words],
+        );
+    }
+    let density = &scratch.density[..size];
+    let gt_bits = &scratch.gt_bits;
+    let le_bits = &scratch.le_bits;
     const MAPS: [HeightmapType; 2] = [HeightmapType::OceanFloorWg, HeightmapType::WorldSurfaceWg];
     let default_opaque = MAPS.map(|kind| kind.is_opaque(default_props));
     for x in 0..sx {
@@ -1040,11 +1133,11 @@ fn fill_noise_inner<B: TerrainBlockStates>(
                 // through the section once instead of per block; the heightmap
                 // only changes at the run's top.
                 if solid_runs && value > 0.0 {
-                    let run = col_density[..=y]
-                        .iter()
-                        .rev()
-                        .take_while(|&&v| v > 0.0)
-                        .count();
+                    let run = if use_gt_bits {
+                        super::density_scan::count_backward_ones(gt_bits, col_base + y, y + 1)
+                    } else {
+                        super::density_scan::count_trailing_gt_zero_scalar(col_density, y)
+                    };
                     aquifer.note_skipped();
                     chunk.fill_solid_run(x as i32, world_y, z as i32, run as i32, default_block)?;
                     for (slot, kind) in MAPS.into_iter().enumerate() {
@@ -1086,12 +1179,19 @@ fn fill_noise_inner<B: TerrainBlockStates>(
                     // predicate below only extends it): `cap` more cells
                     // would reach `limit`, so at most `cap - 1` join it.
                     let cap = (i64::from(world_y) - i64::from(limit)) as usize;
-                    let run = 1 + col_density[..y]
-                        .iter()
-                        .rev()
-                        .take(cap - 1)
-                        .take_while(|&&v| v <= 0.0)
-                        .count();
+                    let run = 1 + if use_le_bits {
+                        if y == 0 {
+                            0
+                        } else {
+                            super::density_scan::count_backward_ones(
+                                le_bits,
+                                col_base + y - 1,
+                                (cap - 1).min(y),
+                            )
+                        }
+                    } else {
+                        super::density_scan::count_trailing_le_zero_scalar(col_density, y, cap - 1)
+                    };
                     aquifer.note_skipped();
                     y -= run - 1;
                     continue;
@@ -1213,6 +1313,44 @@ mod tests {
         .unwrap()
     }
 
+    /// A chunk standing in for an alias of itself moves with its scheduled ticks, and back.
+    #[test]
+    fn a_chunk_shifted_to_an_alias_takes_its_ticks_along() {
+        use horizon_core::position::BlockPos;
+        use horizon_core::ticks::{ScheduledTick, TickPriority, TickTypeId};
+        let registry = test_registry();
+        let mut chunk =
+            TerrainChunk::new(ChunkPos::new(2, -1), -64, 384, &registry, Properties).unwrap();
+        let tick = |x, z| ScheduledTick {
+            kind: TickTypeId(1),
+            pos: BlockPos::new(x, 70, z),
+            trigger_tick: 0,
+            priority: TickPriority::Normal,
+            sub_tick_order: 0,
+        };
+        chunk.block_ticks_mut().schedule(tick(37, -9));
+        chunk.fluid_ticks_mut().schedule(tick(40, -3));
+        chunk.shift_chunks([64, -1]);
+        assert_eq!(chunk.position(), ChunkPos::new(66, -2));
+        let at = |t: &ProtoChunkTicks| t.scheduled_ticks()[0].pos;
+        assert_eq!(
+            at(chunk.block_ticks()),
+            BlockPos::new(37 + 1024, 70, -9 - 16)
+        );
+        assert_eq!(
+            at(chunk.fluid_ticks()),
+            BlockPos::new(40 + 1024, 70, -3 - 16)
+        );
+        assert!(
+            chunk
+                .block_ticks()
+                .has_scheduled(BlockPos::new(37 + 1024, 70, -25), TickTypeId(1))
+        );
+        chunk.shift_chunks([-64, 1]);
+        assert_eq!(chunk.position(), ChunkPos::new(2, -1));
+        assert_eq!(at(chunk.block_ticks()), BlockPos::new(37, 70, -9));
+    }
+
     #[test]
     fn fill_noise_poisoned_scratch_does_not_leak() {
         let registry = test_registry();
@@ -1233,9 +1371,11 @@ mod tests {
         )
         .unwrap();
 
-        // Deliberately poison the thread-local scratch buffer with NaN
+        // Deliberately poison the thread-local scratch buffers
         SCRATCH_DENSITY.with_borrow_mut(|scratch| {
-            scratch.fill(f32::NAN);
+            scratch.density.fill(f32::NAN);
+            scratch.gt_bits.fill(u64::MAX);
+            scratch.le_bits.fill(u64::MAX);
         });
 
         let mut chunk_poisoned =
@@ -1546,9 +1686,52 @@ mod tests {
         )
         .unwrap();
         assert!(aquifer.released > 0);
-        // Once fill_noise finishes, a subsequent release_scratch drops the retained buffer.
+        // Once fill_noise finishes, a subsequent release_scratch drops the retained buffers.
         release_scratch();
-        let cap_after = SCRATCH_DENSITY.with_borrow(|scratch| scratch.capacity());
+        let cap_after = SCRATCH_DENSITY.with_borrow(|scratch| {
+            scratch.density.capacity() + scratch.gt_bits.capacity() + scratch.le_bits.capacity()
+        });
         assert_eq!(cap_after, 0);
+    }
+
+    #[test]
+    fn terrain_blocks_dead_palette_slot_heightmap_prime_matches_scalar() {
+        let registry = test_registry();
+        let mut chunk =
+            TerrainChunk::new(ChunkPos::new(0, 0), 0, 32, &registry, Properties).unwrap();
+        // Populate lower section with stone at y=3 and upper section with a temporary opaque block
+        // at (2, 20, 3) plus a non-air water block at (5, 18, 6), then erase the stone at (2, 20, 3)
+        // back to air so the upper section keeps a dead (`count == 0`) opaque palette slot.
+        chunk.set_block_raw(2, 3, 3, BlockStateId(2)).unwrap();
+        chunk.set_block_raw(5, 3, 6, BlockStateId(2)).unwrap();
+        chunk.set_block_raw(2, 20, 3, BlockStateId(2)).unwrap();
+        chunk.set_block_raw(5, 18, 6, BlockStateId(3)).unwrap();
+        chunk.set_block_raw(2, 20, 3, BlockStateId(0)).unwrap();
+
+        // Confirm `section_palette_ids` maps the dead slot to air and every ISA matches block-by-block.
+        let mut expected = HeightmapType::ALL.map(|k| Heightmap::new(k, 0, 32).unwrap());
+        for map in &mut expected {
+            for x in 0..16 {
+                for z in 0..16 {
+                    for y in (0..32).rev() {
+                        let s = chunk.blocks.block_state(x, y, z);
+                        if !s.is_air_block() && map.kind().is_opaque(s) {
+                            map.update(&chunk.blocks, x, y, z, s).unwrap();
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        for isa in horizon_simd::Isa::supported_list() {
+            let mut got = HeightmapType::ALL.map(|k| Heightmap::new(k, 0, 32).unwrap());
+            let mut refs: Vec<&mut Heightmap> = got.iter_mut().collect();
+            Heightmap::prime_with_isa(&chunk.blocks, &mut refs, isa).unwrap();
+            assert_eq!(
+                got, expected,
+                "TerrainBlocks prime_with_isa mismatch on {isa:?} with dead palette slot"
+            );
+        }
     }
 }
