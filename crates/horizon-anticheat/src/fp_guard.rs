@@ -312,7 +312,7 @@ impl Default for CircuitBreakerConfig {
             enabled: true,
             window_ms: 30_000.0,
             max_distinct_players: 5,
-            max_flags_in_window: 50,
+            max_flags_in_window: 30,
             cooldown_ms: 300_000.0,
             downgrade_to: CheckMode::LogOnly,
         }
