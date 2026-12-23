@@ -209,8 +209,10 @@ or a required payload the server sends to clients. Assets, lang and data vanilla
 are allowed. Where a hook runs is still the hook's own side: the manifest says what a client must have, not where a
 hook runs. A vanilla or other
 non-Horizon client is refused when the server needs both-side mods, with their names and versions and an English
-fallback for clients without Horizon translations. The content registry identity check remains separate; the
-mod list does not hash package bytes. Native build inventory validation is a separate server-export concern.
+fallback for clients without Horizon translations. It is also refused when any mod registers content, a
+`side = "client"` one on a LAN host included, as it could not read the new ids; mods that register nothing keep the
+world open to it. The content registry identity check remains separate; the mod list does not hash package bytes.
+Native build inventory validation is a separate server-export concern.
 
 A payload that breaks the format (an oversized list, a duplicate id, trailing bytes) is refused the same way a
 mismatch is: the join ends in a translated disconnect naming the decode error, never in play, and never as a
