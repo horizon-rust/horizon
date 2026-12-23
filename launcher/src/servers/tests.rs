@@ -1080,9 +1080,13 @@ fn a_running_servers_port_is_the_one_it_was_started_with() {
     };
     let text = "#Minecraft server properties\nquery.port=25565\nserver-ip=\nserver-port=25570\n";
     assert_eq!(port_of(text), Some(25570));
+    // Started again on another port: the router must not keep the old one open.
+    assert!(may_listen_on(&dir, 25570) && !may_listen_on(&dir, 25565));
     // Behind `[proxy]` the game listens on a port of its own, for this computer only.
     assert_eq!(port_of("server-ip=127.0.0.1\nserver-port=40123\n"), None);
     assert_eq!(port_of("server-port=\n"), None);
     fs::remove_dir_all(&dir).unwrap();
     assert_eq!(started_port(&dir), None);
+    // Not known: no reason to take the port away.
+    assert!(may_listen_on(&dir, 25565));
 }

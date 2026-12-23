@@ -1251,6 +1251,12 @@ pub fn started_port(dir: &Path) -> Option<u16> {
     value("server-port")?.parse().ok().filter(|p| *p != 0)
 }
 
+/// Whether the running server in `dir` may listen on `port`: false only when it is known to have
+/// been started with another one.
+pub fn may_listen_on(dir: &Path, port: u16) -> bool {
+    started_port(dir).is_none_or(|started| started == port)
+}
+
 /// What `config set` did: the settings applied now, and those waiting for a restart.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Applied {

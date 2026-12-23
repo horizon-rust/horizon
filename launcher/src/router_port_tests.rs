@@ -1121,6 +1121,34 @@ fn waiting_after_beginning_to_close_still_sends_every_removal() {
     assert!(calls.contains(&Call::Remove(26061)), "{calls:?}");
 }
 
+/// The new launcher could not start: the port is opened again, after the removal still under way.
+#[test]
+fn a_launcher_that_stays_open_after_all_opens_the_port_again() {
+    let fake = Fake::new();
+    let start = |_: &Path, port: u16, before: Vec<Previous>| job(&fake, port, before);
+    let mut jobs = Jobs::default();
+    let dir = PathBuf::from("a");
+    let wanted = [(dir.clone(), 26065)];
+    let open = |jobs: &Jobs| matches!(jobs.state(&dir), Some(State::Open { .. }));
+    jobs.sync(&wanted, start);
+    until("the mapping", || open(&jobs));
+    fake.hold_removals();
+    jobs.begin_stop();
+    jobs.sync(&wanted, start);
+    assert_eq!(jobs.state(&dir), None);
+    jobs.resume();
+    jobs.sync(&wanted, start);
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(jobs.state(&dir), Some(State::Asking));
+    fake.release();
+    until("the mapping again", || open(&jobs));
+    assert_eq!(
+        fake.calls(),
+        [Call::Map(26065), Call::Remove(26065), Call::Map(26065)]
+    );
+    jobs.stop_all(QUIT_WAIT);
+}
+
 /// A router call that does not come back keeps the removal pending, and closing stops waiting at
 /// `QUIT_WAIT` all the same: `still_waiting` is what bounds `router_panel::quit`'s loop.
 #[test]

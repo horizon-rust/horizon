@@ -50,16 +50,22 @@ async fn routers_told(cx: &gpui::AsyncApp) {
 
 /// Start the launcher again in place of this one (`backend::restart_with`) once the routers are
 /// told, as [`quit`] does: the new one knows nothing of the mappings this one holds. It returns
-/// only when the new one could not start, and `failed` gets the reason.
+/// only when the new one could not start: ports may be opened again, and `failed` gets the reason.
+/// Asked again while it waits, it does nothing.
 pub(in super::super) fn restart(
     for_minimum: bool,
     failed: impl FnOnce(String) + 'static,
     cx: &mut App,
 ) {
+    if router_port::closing() {
+        return;
+    }
     router_port::begin_stop();
     cx.spawn(async move |cx| {
         routers_told(cx).await;
-        failed(backend::restart_with(for_minimum));
+        let why = backend::restart_with(for_minimum);
+        router_port::resume();
+        failed(why);
     })
     .detach();
 }
@@ -182,8 +188,11 @@ impl Launcher {
             .filter(|(_, status)| status.phase == "running")
             .map(|(dir, _)| dir.clone())
             .collect();
-        router_port::sync(self.settings.router_port, &running, |dir| {
+        // A server that started again on another port while the page showed something else no
+        // longer listens on this one: its job ends, and the page maps the new port when it sees it.
+        router_port::sync(self.settings.router_port, &running, |dir, port| {
             horizon_launcher::servers::status(dir).phase == "running"
+                && horizon_launcher::servers::may_listen_on(dir, port)
         });
     }
 

@@ -309,8 +309,13 @@ fn gateway_socket(gateway: SocketAddr) -> io::Result<UdpSocket> {
 }
 
 /// Send `req` and wait for a datagram from the gateway, with RFC 6886's
-/// retransmissions (250 ms, doubling), three tries.
-fn exchange(socket: &UdpSocket, req: &[u8]) -> io::Result<Vec<u8>> {
+/// retransmissions (250 ms, doubling), three tries. A datagram `answers` refuses is skipped: it
+/// neither ends a try nor makes it longer.
+fn exchange(
+    socket: &UdpSocket,
+    req: &[u8],
+    answers: impl Fn(&[u8]) -> bool,
+) -> io::Result<Vec<u8>> {
     let mut wait = Duration::from_millis(250);
     let mut buf = [0u8; 1100];
     // A kept socket may still hold late answers to an earlier request, or its error.
@@ -323,12 +328,21 @@ fn exchange(socket: &UdpSocket, req: &[u8]) -> io::Result<Vec<u8>> {
     socket.set_nonblocking(false)?;
     for _ in 0..3 {
         socket.send(req)?;
-        socket.set_read_timeout(Some(wait))?;
-        match socket.recv(&mut buf) {
-            Ok(n) => return Ok(buf[..n].to_vec()),
-            Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
-            Err(_) => wait *= 2,
+        let end = Instant::now() + wait;
+        loop {
+            let left = end.saturating_duration_since(Instant::now());
+            if left.is_zero() {
+                break;
+            }
+            socket.set_read_timeout(Some(left))?;
+            match socket.recv(&mut buf) {
+                Ok(n) if answers(&buf[..n]) => return Ok(buf[..n].to_vec()),
+                Ok(_) => {}
+                Err(e) if e.kind() == io::ErrorKind::ConnectionRefused => return Err(e),
+                Err(_) => break,
+            }
         }
+        wait *= 2;
     }
     Err(io::Error::new(io::ErrorKind::TimedOut, "no answer"))
 }
@@ -357,7 +371,15 @@ fn pcp_map(
     req[40..42].copy_from_slice(&internal.to_be_bytes());
     req[42..44].copy_from_slice(&external.to_be_bytes());
     req[44..60].copy_from_slice(&mapped_v6(Ipv4Addr::UNSPECIFIED));
-    let r = exchange(socket, &req)?;
+    // The socket is kept for the mapping's life, so a late answer to a renewal can arrive after
+    // the removal was sent: it grants a lifetime, which the answer to a removal never does.
+    let r = exchange(socket, &req, |r| {
+        r.len() < 60
+            || r[0] != 2
+            || (r[1] == 0x81
+                && &r[24..36] == nonce
+                && (r[3] != 0 || !lease.is_zero() || r[4..8] == [0; 4]))
+    })?;
     if r.len() < 2 || r[0] != 2 {
         return Err(io::Error::other("not a PCP router"));
     }
@@ -378,7 +400,7 @@ fn pcp_map(
 
 /// NAT-PMP's external address request.
 pub fn natpmp_external(gateway: SocketAddr) -> io::Result<Ipv4Addr> {
-    let r = exchange(&gateway_socket(gateway)?, &[0, 0])?;
+    let r = exchange(&gateway_socket(gateway)?, &[0, 0], |_| true)?;
     if r.len() < 12 || r[0] != 0 || r[1] != 128 {
         return Err(io::Error::other("bad answer"));
     }
@@ -403,7 +425,7 @@ pub fn natpmp_map(
     req[4..6].copy_from_slice(&internal.to_be_bytes());
     req[6..8].copy_from_slice(&external.to_be_bytes());
     req[8..12].copy_from_slice(&(lease.as_secs() as u32).to_be_bytes());
-    let r = exchange(&gateway_socket(gateway)?, &req)?;
+    let r = exchange(&gateway_socket(gateway)?, &req, |_| true)?;
     if r.len() < 16 || r[0] != 0 || r[1] != 130 {
         return Err(io::Error::other("not a NAT-PMP router"));
     }
@@ -1005,12 +1027,31 @@ mod tests {
         m.renew().unwrap();
         m.clone().renew().unwrap();
         m.remove();
-        // A second answer to the renewal can end `remove` before the router has read the removal.
-        let end = Instant::now() + Duration::from_secs(5);
-        while held.lock().unwrap().is_some() {
-            assert!(Instant::now() < end, "the router still holds it");
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        // The renewal's second answer does not pass for the removal's.
+        assert_eq!(*held.lock().unwrap(), None, "the router still holds it");
+    }
+
+    /// The removal is lost and a late answer to a renewal comes instead: it is sent again.
+    #[test]
+    fn a_late_answer_to_a_renewal_is_not_the_answer_to_a_removal() {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let socket = gateway_socket(s.local_addr().unwrap()).unwrap();
+        let router = std::thread::spawn(move || {
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            let mut buf = [0u8; 1100];
+            for lifetime in [600u32, 0] {
+                let (n, from) = s.recv_from(&mut buf).expect("a removal");
+                assert_eq!(buf[4..8], [0; 4]);
+                let mut out = buf[..n].to_vec();
+                out[1] = 0x81;
+                out[4..8].copy_from_slice(&lifetime.to_be_bytes());
+                s.send_to(&out, from).unwrap();
+            }
+        });
+        let client = Ipv4Addr::new(192, 168, 1, 20);
+        let (_, life) = pcp_map(&socket, client, 25580, 25580, Duration::ZERO, &[7; 12]).unwrap();
+        assert_eq!(life, Duration::ZERO);
+        router.join().unwrap();
     }
 
     #[test]

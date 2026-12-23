@@ -548,6 +548,12 @@ impl Jobs {
         }
     }
 
+    /// The launcher stays open after all (the new one could not start): jobs may start again.
+    /// Removals still under way stay known, so a new job for the same port waits for them.
+    pub fn resume(&mut self) {
+        self.closing = false;
+    }
+
     /// Whether a router has still to be told something: some stopped job has not finished.
     pub fn removals_pending(&mut self) -> bool {
         self.stopping.retain(|job| !job.finished());
@@ -590,15 +596,19 @@ pub fn note_port(dir: &Path, port: Option<u16>, running: bool) {
 }
 
 /// Keep the real router's mappings as the switch (`on`) and the servers that run say: one for
-/// each, removed for the rest. `alive(dir)` asks whether that server still runs.
-pub fn sync(on: bool, running: &[PathBuf], alive: impl Fn(&Path) -> bool + Clone + Send + 'static) {
+/// each, removed for the rest. `alive(dir, port)` asks whether that server still runs on that port.
+pub fn sync(
+    on: bool,
+    running: &[PathBuf],
+    alive: impl Fn(&Path, u16) -> bool + Clone + Send + 'static,
+) {
     let mut guard = jobs();
     let jobs = guard.get_or_insert_with(Jobs::default);
     let wanted = jobs.wanted(on, running);
     jobs.sync(&wanted, |dir, port, before| {
         let dir = dir.to_path_buf();
         let alive = alive.clone();
-        Job::open_on_router(port, move || alive(&dir), before)
+        Job::open_on_router(port, move || alive(&dir, port), before)
     });
 }
 
@@ -612,6 +622,16 @@ pub fn state(dir: &Path) -> Option<State> {
 /// when they are over.
 pub fn begin_stop() {
     jobs().get_or_insert_with(Jobs::default).begin_stop();
+}
+
+/// Whether the launcher is closing or being replaced ([`begin_stop`], until [`resume`]).
+pub fn closing() -> bool {
+    jobs().as_ref().is_some_and(|j| j.closing)
+}
+
+/// The launcher stays open after all (see [`Jobs::resume`]).
+pub fn resume() {
+    jobs().get_or_insert_with(Jobs::default).resume();
 }
 
 /// Whether a router has still to be told something since [`begin_stop`].
