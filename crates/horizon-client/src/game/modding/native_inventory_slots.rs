@@ -387,7 +387,7 @@ impl Game<'_> {
                     right,
                 );
             }
-            ExtraClick::QuickMove => quick_move_to_inventory(host, uuid, &at, max),
+            ExtraClick::QuickMove => quick_move_to_inventory(host, uuid, &at, backing.as_ref(), max),
         };
         let done = if observation.is_some() {
             let place = backing.as_ref().expect("validated provenance backing");
@@ -517,7 +517,32 @@ impl Game<'_> {
             if g.sender.menu_extra_rev < 3 || g.dead || g.spectator() {
                 return None;
             }
+            // The next click of a drag only ends it.
+            let menu = lan.menus.get(&conn)?.crafting.inventory.as_ref();
+            if menu.is_some_and(|menu| menu.quick_crafting()) {
+                return None;
+            }
             let stack = g.inventory.get(index)?.clone()?;
+            // As `InventoryMenu`'s own shift-click asks: a mod may hold the stack in its slot.
+            let gives_up = horizon_client::menu::apply_menu_slot_pickup(
+                Some(&*self),
+                horizon_client::menu::PLAYER_INVENTORY_MENU,
+                index,
+                &stack,
+                horizon_client::menu::SlotContext {
+                    player: Some(g.uuid),
+                    pos: None,
+                    container: mod_api::MenuContainer::Player,
+                    slots: &[],
+                    main_crafting: None,
+                    grid: &g.craft_grid,
+                    result: std::slice::from_ref(&g.craft_result),
+                    snapshot: None,
+                },
+            );
+            if !gives_up {
+                return None;
+            }
             let equips = match horizon_client::item_sync::equippable_slot(&stack, self.items())
                 .as_deref()
             {
@@ -783,8 +808,15 @@ fn click_inventory_extra_pickup(
 
 /// Move the stack at the mod place `at` into the player's inventory as `moveItemStackTo(9, 45)`
 /// does: onto matching stacks, then into empty slots, main inventory before hotbar. What finds
-/// no room stays at `at`. `max` is the stack's largest size.
-fn quick_move_to_inventory(host: &mut dyn ServerHost, player: u128, at: &ItemPlace, max: u32) {
+/// no room stays at `at`. `backing` is where `at` keeps its stack, which is no destination when
+/// it is a player slot itself; `max` is the stack's largest size.
+fn quick_move_to_inventory(
+    host: &mut dyn ServerHost,
+    player: u128,
+    at: &ItemPlace,
+    backing: Option<&ItemPlace>,
+    max: u32,
+) {
     let _ = host.transaction(|host, tx| -> Result<(), ()> {
         let held = at.resource(host).ok_or(())?;
         let have = at.amount(host);
@@ -795,6 +827,9 @@ fn quick_move_to_inventory(host: &mut dyn ServerHost, player: u128, at: &ItemPla
         for merge in [true, false] {
             for slot in (9..36).chain(0..9) {
                 let place = ItemPlace::PlayerSlot { player, slot };
+                if backing == Some(&place) {
+                    continue;
+                }
                 let here = place.resource(host);
                 if here.is_some() != merge || here.is_some_and(|here| here != held) {
                     continue;
