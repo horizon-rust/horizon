@@ -5090,8 +5090,10 @@ mod tests {
 
     #[test]
     fn gamma_slider_preserves_extended_value_until_moved() {
-        let mut s = Settings::default();
-        s.gamma = 15.0;
+        let mut s = Settings {
+            gamma: 15.0,
+            ..Settings::default()
+        };
         Opt::Gamma.step_slider(&mut s, true, 150.0);
         assert_eq!(s.gamma, 15.0);
         Opt::Gamma.set_slider(&mut s, 1.0);
