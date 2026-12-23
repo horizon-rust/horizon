@@ -1905,13 +1905,8 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         if !resources_compatible(&source, &target, &manifest) {
             continue;
         }
-        // Never spreads a damaged report; one that is only missing is `complete_reports`' to add.
-        if !prepared_at(&from)
-            || RUNTIME_REPORTS
-                .iter()
-                .map(|name| from.join(name))
-                .any(|report| report.exists() && !parses(&report))
-        {
+        // Never spreads a damaged report.
+        if !prepared_at(&from) || has_cut_off_report(&from) {
             continue;
         }
         // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
@@ -1979,6 +1974,10 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         let copied = copy_dir_except(&from, &partial, Some(&data_file)).and_then(|_| {
             if to.join(RESOURCES_MANIFEST).exists() {
                 return Ok(false); // Prepared meanwhile, by another copy or the player.
+            }
+            // The copy too: a preparation may have been writing the donor's meanwhile.
+            if has_cut_off_report(&partial) {
+                return Err(std::io::ErrorKind::InvalidData.into());
             }
             let _ = fs::remove_dir_all(&to);
             fs::rename(&partial, &to).map(|_| true)
@@ -2198,6 +2197,15 @@ fn parses(path: &Path) -> bool {
     read_json(path).is_some()
 }
 
+/// Whether a report in `resources` is there but not whole JSON. A missing one is
+/// `complete_reports`' to add.
+fn has_cut_off_report(resources: &Path) -> bool {
+    RUNTIME_REPORTS
+        .iter()
+        .map(|name| resources.join(name))
+        .any(|report| report.exists() && !parses(&report))
+}
+
 /// The preparer's own locks on the version at `target` and its resources, without waiting. None
 /// while a preparation, which writes the reports in place, holds one.
 fn try_preparation_locks(target: &Path, resources: &Path) -> Option<Vec<fs::File>> {
@@ -2273,7 +2281,13 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         };
         // Copied beside it and renamed: an interrupted copy never looks complete.
         let partial = to.join(format!(".{name}.partial-{}", std::process::id()));
-        let copied = fs::copy(&from, &partial).and_then(|_| fs::rename(&partial, to.join(name)));
+        let copied = fs::copy(&from, &partial).and_then(|_| {
+            // The copy too: a preparation may have been writing the source meanwhile.
+            if !parses(&partial) {
+                return Err(std::io::ErrorKind::InvalidData.into());
+            }
+            fs::rename(&partial, to.join(name))
+        });
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
             if damaged(&to.join(name)) {
@@ -9155,7 +9169,7 @@ pub fn {f}("
             write(
                 tag,
                 &format!(".local/datagen/out/reports/{name}"),
-                &format!("{{{tag}}}"),
+                &format!(r#"{{"from":"{tag}"}}"#),
             );
         };
 
@@ -9172,7 +9186,7 @@ pub fn {f}("
             for name in RUNTIME_REPORTS {
                 assert_eq!(
                     fs::read_to_string(resources(tag).join(name)).unwrap(),
-                    "{v2026.10.13}"
+                    r#"{"from":"v2026.10.13"}"#
                 );
             }
         }
