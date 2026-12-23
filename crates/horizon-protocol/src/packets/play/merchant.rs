@@ -100,9 +100,12 @@ impl Codec<Vec<NetOffer>> for Offers {
             // Written for an older client, the item and the component types are its own ids, as a slot's are;
             // a component type it lacks is left out, as a stack's patch leaves it out.
             let older = matches!(ids::active(), Some((_, ids::Way::Down)));
+            let name = crate::adapter::stand_in::cost_name(c.item)
+                .filter(|(name, _)| c.components.iter().all(|(kind, _)| kind != name));
             let components: Vec<_> = c
                 .components
                 .iter()
+                .chain(&name)
                 .filter(|(kind, value)| !older || crate::item::sendable_added(*kind, value))
                 .collect();
             w.varint(if older { older_item(c.item) } else { c.item });

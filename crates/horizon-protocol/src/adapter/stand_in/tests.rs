@@ -88,3 +88,25 @@ fn a_text_naming_a_new_mob_carries_its_english_name() {
         name("entity.minecraft.frostbite", "Frostbite")
     );
 }
+
+/// A stack the server named itself keeps that name through the creative round trip, even when it reads as the
+/// one the adapter would have added.
+#[test]
+fn a_name_the_stack_already_had_is_not_taken_off() {
+    let ids = ServerVersion::V26_3.ids().unwrap();
+    let key = "block.minecraft.snow_bricks";
+    let snow_bricks = LACKED_NAMES.iter().find(|n| n.1 == key).unwrap().0;
+    let mut real = Stack::new(snow_bricks, 1);
+    real.added = vec![(ITEM_NAME, Component::Text(name(key, "Snow Bricks")))];
+    let mut sent = Writer::new();
+    {
+        let _down = ids::renumbering(ids, Way::Down);
+        DelimitedSlot::write(&Some(real.clone()), &mut sent);
+    }
+    let _up = ids::renumbering(ids, Way::Up);
+    let _restoring = Restoring::start();
+    let back = DelimitedSlot::read(&mut Reader::new(&sent.data))
+        .unwrap()
+        .unwrap();
+    assert_eq!(back, real);
+}
