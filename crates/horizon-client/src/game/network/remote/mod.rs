@@ -87,9 +87,8 @@ use {
 
 mod abilities;
 mod chat_received;
-mod chunk_batch;
 use chat_received::QueuedChat;
-use chunk_batch::ChunkBatchSizeCalculator;
+use horizon_protocol::chunk_batch::ChunkBatchSizeCalculator;
 pub(in crate::game) mod client_level_tick;
 mod entity_section_steps;
 mod item_use;
@@ -702,7 +701,7 @@ pub(super) struct Remote {
     /// holds its abilities from the login on; here the player is made at
     /// the first teleport, which takes them then.
     abilities: Option<play::PlayerAbilities>,
-    loaded_sent: bool,
+    pub(in crate::game) loaded_sent: bool,
     /// The dimension of the client level the mods heard made
     /// (`native_client_level_load`), to be told dropped once.
     pub(in crate::game) heard_level: Option<String>,

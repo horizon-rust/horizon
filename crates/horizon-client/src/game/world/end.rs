@@ -1120,9 +1120,7 @@ impl Game<'_> {
     /// gateway: vanilla places one only when the dragon dies
     /// (`setDragonKilled` → `spawnNewGateway`), and a removed one stays removed.
     pub(super) fn ensure_exit_portal(&mut self) -> Result<()> {
-        if !(-1..=0).all(|cz| (-1..=0).all(|cx| self.streaming.is_lit(cx, cz)))
-            || !self.fight_ready()
-        {
+        if !self.podium_lit() || !self.fight_ready() {
             return Ok(());
         }
         let won = self.fight.previously_killed;
@@ -1135,22 +1133,23 @@ impl Game<'_> {
         if self.exit_portal().is_some() {
             return Ok(());
         }
-        // getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, podium location).below()
-        let mut y = (0..256)
-            .rev()
-            .find(|&y| {
-                let f = self.res.facts().get(self.world.block(0, y, 0));
-                (f.full_collision || f.fluid != horizon_client::blocks::Fluid::None)
-                    && !f.name.ends_with("_leaves")
-            })
-            .unwrap_or(0);
-        while &*self.block_name([0, y, 0]) == "minecraft:bedrock" && y > 63 {
-            y -= 1;
-        }
-        let origin = [0, y.max(1), 0];
+        let origin = self.podium_ground();
         self.set_exit_portal(origin);
         self.place_podium(origin, won)?;
         Ok(())
+    }
+    /// `spawnExitPortal`'s place for a portal the fight knows no location of:
+    /// `getHeightmapPos(MOTION_BLOCKING_NO_LEAVES, podium location).below()`.
+    fn podium_ground(&self) -> [i32; 3] {
+        let mut y = self.motion_blocking_no_leaves(0, 0) - 1;
+        while &*self.block_name([0, y, 0]) == "minecraft:bedrock" && y > 63 {
+            y -= 1;
+        }
+        [0, y.max(self.world.bottom_y() + 1), 0]
+    }
+    /// Whether the chunks the podium stands in are here to read.
+    fn podium_lit(&self) -> bool {
+        (-1..=0).all(|cz| (-1..=0).all(|cx| self.streaming.is_lit(cx, cz)))
     }
     /// The portal level of the podium around the centre column, read from the
     /// bedrock that EndPodiumFeature places (rim at the portal level, disc
@@ -1179,14 +1178,20 @@ impl Game<'_> {
             .max()
             .map(|(_, y)| y)
     }
-    /// `spawnExitPortal(true)` after the dragon dies.
+    /// `spawnExitPortal(true)` after the dragon dies. The fight remembers a
+    /// place it did not know yet, for the respawn's crystals.
     pub(super) fn activate_exit_portal(&mut self) -> Result<()> {
         let origin = match self.exit_portal() {
             Some(o) => o,
-            None => {
-                // The rim's level, found without assuming the centre column is intact.
-                [0, self.podium_level().unwrap_or(61), 0]
+            // The rim's level, found without assuming the centre column is intact.
+            None if self.podium_lit() => {
+                let origin = self
+                    .podium_level()
+                    .map_or_else(|| self.podium_ground(), |level| [0, level, 0]);
+                self.set_exit_portal(origin);
+                origin
             }
+            None => [0, 61, 0],
         };
         self.place_podium(origin, true)
     }
@@ -1740,8 +1745,21 @@ impl Game<'_> {
             if rel.length_squared() > 256.0 * 256.0 {
                 return;
             }
-            self.mark_entity(out.len(), "minecraft:end_crystal");
             self.mark_object_motion(out.len(), crystal.id);
+            if !self.mod_entity_pre(camera, out, || {
+                super::native_thing_draw::Thing::new(
+                    crystal.id,
+                    "minecraft:end_crystal",
+                    partial,
+                    feet,
+                    feet,
+                )
+                .turned(None, crystal.rotation)
+                .aged(crystal.time as f32)
+            }) {
+                return;
+            }
+            self.mark_entity(out.len(), "minecraft:end_crystal");
             let age = crystal.time as f32 + partial;
             let light = self.world.light(
                 feet.x.floor() as i32,
@@ -1978,6 +1996,19 @@ impl Game<'_> {
             self.mark_entity(out.len(), "minecraft:eye_of_ender");
             self.mark_object_motion(out.len(), eye.id);
             let p = eye.previous + (eye.position - eye.previous) * alpha;
+            if !self.mod_entity_pre(camera, out, || {
+                super::native_thing_draw::Thing::new(
+                    eye.id,
+                    "minecraft:eye_of_ender",
+                    alpha as f32,
+                    eye.previous,
+                    eye.position,
+                )
+                .aged(eye.life as f32)
+                .lit(light)
+            }) {
+                return;
+            }
             let owner = super::item_draw::owner_at(p.to_array(), 0.0, "minecraft:eye_of_ender");
             let state = self.resolve_item(
                 &eye.item,

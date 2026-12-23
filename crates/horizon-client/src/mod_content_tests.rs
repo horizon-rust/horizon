@@ -1098,6 +1098,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         items: Vec::new(),
         vanilla_items: tab.items.iter().cloned().collect(),
         effects: Vec::new(),
+        potions: Vec::new(),
         fluids: Vec::new(),
         entity_types: Vec::new(),
         block_entity_types: Vec::new(),
@@ -1447,6 +1448,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             "minecraft:iron_block":{"protocol_id":11}}},
             "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
             "minecraft:luck":{"protocol_id":25}}},
+            "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
             "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
             "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
             "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1475,6 +1477,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             (
                 "data/ruby/horizon/mob_effect/glow.json",
                 r#"{"category":"beneficial","color":16711680}"#,
+            ),
+            (
+                "data/ruby/horizon/potion/haste.json",
+                r#"{"effects":[{"id":"ruby:glow","duration":100}]}"#,
             ),
             (
                 "data/ruby/horizon/fluid/honey.json",
@@ -1549,6 +1555,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
                 "minecraft:iron_block":{"protocol_id":11}}},
                 "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
                 "minecraft:luck":{"protocol_id":25}}},
+                "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
                 "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
                 "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
                 "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1584,6 +1591,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(id("minecraft:mob_effect", "alpha:dull"), 26);
         assert_eq!(id("minecraft:mob_effect", "alpha:zap"), 27);
         assert_eq!(id("minecraft:mob_effect", "ruby:glow"), 28);
+        assert_eq!(id("minecraft:potion", "ruby:haste"), 1);
         // Each mod fluid after vanilla's, by id: its source, then its flowing form.
         assert_eq!(id("minecraft:fluid", "minecraft:lava"), 4);
         assert_eq!(id("minecraft:fluid", "alpha:molten/tin"), 5);
@@ -1595,6 +1603,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         let mut commands: J = serde_json::from_str(
             r#"{"blocks":[],"items":[],"effects":["minecraft:speed"],
                 "by_registry":{"minecraft:mob_effect":{"ids":["minecraft:speed"]},
+                "minecraft:potion":{"ids":["minecraft:water"]},
                 "minecraft:fluid":{"ids":["minecraft:water"]}}}"#,
         )
         .unwrap();
@@ -1606,6 +1615,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(
             commands["by_registry"]["minecraft:mob_effect"]["ids"],
             serde_json::json!(want)
+        );
+        assert_eq!(
+            commands["by_registry"]["minecraft:potion"]["ids"],
+            serde_json::json!(["minecraft:water", "ruby:haste"])
         );
         // Fluid tag files and fluid arguments check ids against this table.
         assert_eq!(
@@ -2668,6 +2681,82 @@ fn content_root_registers_a_mod_mob_effect() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A `side = "client"` mod is in no mod list, but on a LAN host its items, blocks and effects
+/// take ids after vanilla's: a vanilla client is refused rather than sent an id it can't read.
+/// A mod that registers nothing keeps the world open to it.
+#[test]
+#[ignore = "daily"]
+fn a_vanilla_client_joins_only_worlds_whose_mods_register_nothing() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let count = |ids: &horizon_protocol::registry::Builtin, registry: &str| {
+        ids.get(registry).unwrap().names.len()
+    };
+    let vanilla = horizon_protocol::registry::Builtin::load(&base.join("registries.json")).unwrap();
+    for (name, file, text, registry) in [
+        (
+            "item",
+            "data/gem/horizon/item/opal.json",
+            r#"{"template": "minecraft:diamond"}"#,
+            Some("minecraft:item"),
+        ),
+        (
+            "block",
+            "data/gem/horizon/block/opal_ore.json",
+            r#"{"template": "minecraft:stone"}"#,
+            Some("minecraft:block"),
+        ),
+        (
+            "effect",
+            "data/gem/horizon/mob_effect/shine.json",
+            r#"{"category": "beneficial", "color": 16773120}"#,
+            Some("minecraft:mob_effect"),
+        ),
+        (
+            "nothing",
+            "data/gem/tags/item/shiny.json",
+            r#"{"values": ["minecraft:diamond"]}"#,
+            None,
+        ),
+    ] {
+        // No `side` line: a client-side mod.
+        let manifest = manifest("gem", "");
+        let files = [("horizon-mod.toml", manifest.as_str()), (file, text)];
+        let m = folder_mod(&scratch.path().join(name), &files);
+        let root = resource_root_fixture(
+            &base,
+            Path::new(""),
+            std::slice::from_ref(&m),
+            &scratch.path().join(format!("{name}-cache")),
+        )
+        .unwrap();
+        if let Some(registry) = registry {
+            let ids =
+                horizon_protocol::registry::Builtin::load(&root.join("registries.json")).unwrap();
+            assert_eq!(
+                count(&ids, registry),
+                count(&vanilla, registry) + 1,
+                "{name}"
+            );
+        }
+        let sync = crate::lan::data::SyncData::load(
+            &root,
+            &horizon_world::loot::PackOverlay::NONE,
+            &horizon_world::item_defaults::read(&root).unwrap(),
+            &crate::crafting::ResolvedSources::default(),
+        )
+        .unwrap();
+        let joined = crate::lan::viewed_levels::capability::tests::vanilla_join(sync);
+        let expected = match registry {
+            Some(_) => Err(crate::content_identity::NEEDS_HORIZON.to_owned()),
+            None => Ok(()),
+        };
+        assert_eq!(joined, expected, "{name}");
+    }
+}
+
 /// A mod that adds only an item still moves the item network ids, so a game
 /// without it must fail the content check rather than show other items.
 #[test]
@@ -2704,6 +2793,47 @@ fn content_root_with_only_an_item_checks_its_identity() {
         crate::content_identity::identity(&root, &defaults).unwrap(),
         crate::content_identity::identity(&base, &base_defaults).unwrap()
     );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// A mod that adds only a potion moves the potion network ids, so a game without
+/// it must fail the content check too.
+#[test]
+#[ignore = "daily"]
+fn content_root_with_only_a_potion_checks_its_identity() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("horizon-mod-potion-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let m = folder_mod(
+        &scratch.join("gem"),
+        &[
+            ("horizon-mod.toml", &manifest("gem", "")),
+            (
+                "data/gem/horizon/potion/haste.json",
+                r#"{"effects": [{"id": "minecraft:haste", "duration": 3600}]}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(
+        &base,
+        Path::new(""),
+        std::slice::from_ref(&m),
+        &scratch.join("cache"),
+    )
+    .unwrap();
+    let ids = |root: &Path| {
+        horizon_protocol::registry::Builtin::load(&root.join("registries.json")).unwrap()
+    };
+    let (vanilla, ids) = (ids(&base), ids(&root));
+    let vanilla = vanilla.get("minecraft:potion").unwrap();
+    let count = (0..).take_while(|&i| vanilla.name(i).is_some()).count() as i32;
+    assert_eq!(
+        ids.get("minecraft:potion").unwrap().id("gem:haste"),
+        Some(count)
+    );
+    assert!(root.join(crate::content_identity::MARKER).exists());
     fs::remove_dir_all(&scratch).unwrap();
 }
 

@@ -4101,8 +4101,7 @@ impl Game<'_> {
                             let name = self.res.facts().get(old).name.clone();
                             self.pending
                                 .record_from(&self.world, pos, &block_entity, &name);
-                        } else if let Some(tag) =
-                            crate::game::spill::saved_entity(&self.world, pos)
+                        } else if let Some(tag) = crate::game::spill::saved_entity(&self.world, pos)
                         {
                             self.pending.record_saved(pos, &tag);
                         }
@@ -5086,11 +5085,9 @@ impl Game<'_> {
         let rocket = std::mem::take(&mut self.combat.rocket_hit);
         let pierce = std::mem::take(&mut self.combat.piercing_hit);
         let melee = self.combat.melee_mob.take();
-        // ServerPlayer.canHarmPlayer refused another player's projectile.
-        if self.abilities_refuse_hit(damage_type) || self.combat.refuse_player_hit {
-            self.combat.forget_noted(false);
-            return false;
-        }
+        // `Player.hurtServer`'s abilities or `ServerPlayer.canHarmPlayer` refuse the hit, both only
+        // after `isInvulnerableTo` was asked: the hit runs up to there.
+        let refused = self.abilities_refuse_hit(damage_type) || self.combat.refuse_player_hit;
         // A projectile entity dealt it: `#is_projectile`, or a firework
         // rocket (its `fireworks` type is not in the tag).
         let projectile = rocket
@@ -5237,7 +5234,7 @@ impl Game<'_> {
         // The view is stashed for `record_combat` to fire when the hurt's
         // Criterion event drains: environmental hurts fire from there too,
         // and no hurt fires twice.
-        self.combat.forget_noted(outcome.canceled);
+        self.combat.forget_noted(outcome.canceled || refused);
         if outcome.hurt || outcome.sound {
             let source = attacker
                 .or(owner)
@@ -6283,11 +6280,13 @@ impl Game<'_> {
             }
         }
     }
-    /// `AmethystBlock.onProjectileHit`, inherited by every cluster, bud and
-    /// budding amethyst: a projectile that strikes one rings the chime there.
+    /// `onProjectileHit` of `AmethystBlock` (budding amethyst inherits it) and
+    /// `AmethystClusterBlock` (the cluster and the buds): a projectile that
+    /// strikes one rings the chime there.
     pub(super) fn amethyst_projectile_hit(&mut self, pos: [i32; 3]) {
         let state = self.world.block(pos[0], pos[1], pos[2]);
-        if !self.res.facts().get(state).has_class("AmethystBlock") {
+        let facts = self.res.facts().get(state);
+        if !facts.has_class("AmethystBlock") && !facts.has_class("AmethystClusterBlock") {
             return;
         }
         let pitch = 0.5 + self.world.random.next_float() * 1.2;
@@ -10125,8 +10124,27 @@ impl Game<'_> {
                 a.previous.y + (a.position.y - a.previous.y) * alpha,
                 a.previous.z + (a.position.z - a.previous.z) * alpha,
             ];
-            self.mark_entity(out.len(), a.entity_type());
             self.mark_object_motion(out.len(), a.id);
+            if !self.mod_entity_pre(camera, out, || {
+                super::native_thing_draw::Thing::new(
+                    a.id,
+                    a.entity_type(),
+                    alpha as f32,
+                    super::entity_culling::at(a.previous),
+                    super::entity_culling::at(a.position),
+                )
+                .turned(Some([a.previous_yaw, a.previous_pitch]), [a.yaw, a.pitch])
+                .aged(a.age as f32)
+                .lit(self.projectile_light(a, at, alpha).1)
+                .outlined(
+                    (a.id != 0)
+                        .then(|| self.thing_outline(a.id, a.entity_type()))
+                        .flatten(),
+                )
+            }) {
+                return;
+            }
+            self.mark_entity(out.len(), a.entity_type());
             draw(a, at, out);
         }
     }
@@ -10148,6 +10166,27 @@ impl Game<'_> {
         }
     }
 
+    /// The light a projectile is drawn in: the level's at its light probe, and that packed with
+    /// its type's own block light.
+    fn projectile_light(&self, a: &Projectile, at: [f64; 3], alpha: f64) -> (u8, u32) {
+        // EntityRenderer.getPackedLightCoords: the block its light probe
+        // (the eye) is in, at the position this frame draws rather than
+        // this tick's, and not the one under its feet.
+        let light = self.world.light(
+            at[0].floor() as i32,
+            a.light_probe_y(alpha).floor() as i32,
+            at[2].floor() as i32,
+        );
+        let mut packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
+        // EntityRenderer.getBlockLightLevel: a shulker bullet and anything
+        // on fire are drawn at 15 block light (the fireball renderers'
+        // own override); the sky light stays the level's.
+        if let Some(block) = a.block_light_override() {
+            packed = (packed & 0xFF) | (u32::from(block) * 16) << 8;
+        }
+        (light, packed)
+    }
+
     fn projectile_geometry(
         &self,
         camera: glam::DVec3,
@@ -10167,21 +10206,7 @@ impl Game<'_> {
                 self.lit_entity(start..out.len());
                 return;
             }
-            // EntityRenderer.getPackedLightCoords: the block its light probe
-            // (the eye) is in, at the position this frame draws rather than
-            // this tick's, and not the one under its feet.
-            let light = self.world.light(
-                at[0].floor() as i32,
-                a.light_probe_y(alpha).floor() as i32,
-                at[2].floor() as i32,
-            );
-            let mut packed = (u32::from(light >> 4) * 16) | ((u32::from(light & 15) * 16) << 8);
-            // EntityRenderer.getBlockLightLevel: a shulker bullet and anything
-            // on fire are drawn at 15 block light (the fireball renderers'
-            // own override); the sky light stays the level's.
-            if let Some(block) = a.block_light_override() {
-                packed = (packed & 0xFF) | (u32::from(block) * 16) << 8;
-            }
+            let (light, packed) = self.projectile_light(a, at, alpha);
             if a.is_arrow() {
                 let Some(model) = self.arrow_model.as_ref() else {
                     return;
