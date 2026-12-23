@@ -185,6 +185,7 @@ fn a_mob_bounces_off_a_bouncy_block_and_not_off_stone() {
             village: None,
             species_slots: None,
             others_solid: None,
+            solid_entities: &[],
             daylight: true,
             monsters_burn: false,
             entity_tags: None,
@@ -311,6 +312,7 @@ fn a_ridden_horse_floats_in_deep_water() {
         village: None,
         species_slots: None,
         others_solid: None,
+        solid_entities: &[],
         daylight: true,
         monsters_burn: false,
         entity_tags: None,
@@ -465,6 +467,7 @@ fn a_falling_mob_lands_on_a_shulker_or_a_held_happy_ghast() {
             village: None,
             species_slots: None,
             others_solid: None,
+            solid_entities: &[],
             daylight: true,
             monsters_burn: false,
             entity_tags: None,
@@ -1355,5 +1358,66 @@ fn a_strider_landing_in_lava_takes_no_fall_damage() {
     assert_eq!(
         strider_stone, 3.0,
         "a strider landing on stone takes it too"
+    );
+}
+
+#[test]
+fn mob_collides_with_solid_general_entity() {
+    use std::sync::Arc;
+    let mut ran = false;
+    let mut blocked_x = 0.0;
+    let mut free_x = 0.0;
+    crate::mobs::world::with_built_test_world(
+        &[],
+        |world, registry| {
+            let stone = registry.default_state("minecraft:stone").unwrap();
+            for cx in -1..1 {
+                for cz in -1..1 {
+                    world
+                        .chunks
+                        .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                }
+            }
+            for x in -4..4 {
+                for z in -4..4 {
+                    world.set(x, 1, z, stone).unwrap();
+                }
+            }
+        },
+        |w, types| {
+            ran = true;
+            let kind = Arc::new(types.types["minecraft:pig"].clone());
+            // A 0.25 x 0.375 solid general entity sitting at x = 1.5, y = 2.0, z = 0.5
+            // (box x in [1.375, 1.625]).
+            let solid = [(
+                42u32,
+                None,
+                Aabb::new(Vec3::new(1.375, 2.0, 0.375), Vec3::new(1.625, 2.375, 0.625)),
+            )];
+            let mut blocked_world = w.clone();
+            blocked_world.solid_entities = &solid;
+
+            let mut mob = Mob::new(1, Arc::clone(&kind), Vec3::new(0.5, 2.0, 0.5), 0.0);
+            mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+            let mut events = Vec::new();
+            let mut level =
+                crate::health::DamageLevel::readonly(w.world, w.registry, None, None, None);
+            let mut gate = crate::move_gate::MoveGate::default();
+            mob.do_move(&blocked_world, &mut level, &mut events, &mut gate);
+            blocked_x = mob.position.x;
+
+            let mut free_mob = Mob::new(2, kind, Vec3::new(0.5, 2.0, 0.5), 0.0);
+            free_mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+            let mut gate = crate::move_gate::MoveGate::default();
+            free_mob.do_move(w, &mut level, &mut events, &mut gate);
+            free_x = free_mob.position.x;
+        },
+    );
+    if !ran {
+        return;
+    }
+    assert!(
+        blocked_x < free_x - 0.5,
+        "collidable general entity should stop a moving mob (blocked_x={blocked_x}, free_x={free_x})"
     );
 }

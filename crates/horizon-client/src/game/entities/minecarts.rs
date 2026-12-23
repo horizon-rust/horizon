@@ -224,6 +224,24 @@ impl Game<'_> {
                     .filter(close),
             );
         }
+        if !self.resident_entities.general.rows.is_empty() {
+            use super::entity::Entity as _;
+            for row in self.resident_entities.general.rows.iter() {
+                if row.id != 0
+                    && row.is_collidable()
+                    && row.mount != Some(c.id)
+                    && !self
+                        .persist
+                        .removals
+                        .contains(&super::commands::Target::General(row.id))
+                {
+                    let b = row.bounds();
+                    if close(&b) {
+                        boxes.push(b);
+                    }
+                }
+            }
+        }
         boxes
     }
     fn max_speed(&self, c: &Minecart) -> f64 {
