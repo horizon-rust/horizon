@@ -116,6 +116,7 @@ class ParityRunnerTests(unittest.TestCase):
         records = {f"known{index}": {"dependencies": ["tools/x.py"], "artifacts": [own], "tests": []}
                    for index in range(25)}
         killed = {"dependencies": [], "artifacts": [], "tests": []}  # it ended before writing its trace
+        early = {"status": "fail", "dependencies": ["tools/x.py"], "artifacts": [], "tests": []}  # before its first build
         # Named here as Cargo gets them, so the list can't lose the build the harnesses then wait for.
         common = {"--profile fast -p horizon-world --example world_probe",
                   "--profile dev -p horizon-client-lib --example client_probe",
@@ -133,7 +134,8 @@ class ParityRunnerTests(unittest.TestCase):
             only_own = {"--profile dev -p horizon-items --example own_probe"}
             self.assertEqual(commands(records, records), only_own)
             for selected, known in (([*records, "new"], records),
-                                    (records, {**records, "known3": killed})):
+                                    (records, {**records, "known3": killed}),
+                                    (records, {**records, "known3": early})):
                 built = commands(selected, known)
                 self.assertLessEqual(common | only_own, built)
                 game = built - common - only_own

@@ -919,13 +919,15 @@ def recorded_builds(selected, records):
     artifacts, built_by, tests, unrecorded = [], {}, [], []
     for name in selected:
         record = records.get(name) or {}
-        traced = "artifacts" in record and bool(record.get("dependencies"))  # else never ran, or killed first
+        # Else it never ran here, was killed before its trace was written, or failed before its first build.
+        traced = bool(record.get("dependencies")) and "artifacts" in record and bool(
+            record["artifacts"] or record.get("status", "pass") == "pass")
         if not traced or "tests" not in record:
             # A record from before `tests` was recorded takes another worktree's test selections meanwhile.
             template = SHARED / "dependencies" / f"{name}.json"
             shared = json.loads(template.read_text(encoding="utf-8")) if template.exists() else {}
             record = {**shared, **record} if traced else shared
-        if not record.get("dependencies"):  # never ran, or killed before its trace was written (outcome)
+        if not record.get("dependencies"):  # no list in the shared folder either
             unrecorded.append(name)
         built_by[name] = recorded_artifacts(record)
         artifacts += [artifact for artifact in built_by[name] if artifact not in artifacts]
