@@ -420,7 +420,7 @@ impl Far {
 
 impl Drop for Far {
     fn drop(&mut self) {
-        self.count(0, self.bytes);
+        self.release();
         self.pool.leave(self.id);
         if self.pool.rings.fetch_sub(1, Ordering::Relaxed) == 1 {
             self.pool.stop();
@@ -593,25 +593,38 @@ mod tests {
         }
     }
 
-    /// A level let go before its terrain is removed: what is being read of it is not kept, and what is only
-    /// listed is not read.
+    /// A level let go before its terrain is removed, by a region's ring that goes on or one that is dropped: what
+    /// is being read of it is not kept, and what is only listed is not read.
     #[test]
     fn nothing_read_of_a_released_level_is_kept() {
-        let gate = Arc::new(Mutex::new(()));
-        let held_reads = gate.lock().unwrap();
-        let (mut far, reads) = held(&gate);
-        let threads = far.pool.threads;
-        far.serve(1);
-        far.window(64);
-        ask(&mut far, 0, threads as i32 + 5);
-        while reads.lock().unwrap().len() < threads {
-            std::thread::yield_now();
+        for dropped in [false, true] {
+            let gate = Arc::new(Mutex::new(()));
+            let held_reads = gate.lock().unwrap();
+            let (mut far, reads) = held(&gate);
+            let threads = far.pool.threads;
+            let mut region = far.sibling();
+            let source = &far.levels[0].source;
+            region.set_level("overworld", &source.save, &source.encoder);
+            region.serve(1);
+            region.window(64);
+            ask(&mut region, 0, threads as i32 + 5);
+            while reads.lock().unwrap().len() < threads {
+                std::thread::yield_now();
+            }
+            let region = if dropped {
+                drop(region);
+                None
+            } else {
+                region.release();
+                Some(region)
+            };
+            far.release();
+            drop(held_reads);
+            far.finish_reads();
+            assert_eq!(reads.lock().unwrap().len(), threads, "dropped {dropped}");
+            assert_eq!(far.pool.kept(), (0, 0), "dropped {dropped}");
+            drop(region);
         }
-        far.release();
-        drop(held_reads);
-        far.finish_reads();
-        assert_eq!(reads.lock().unwrap().len(), threads);
-        assert_eq!(far.pool.kept(), (0, 0));
     }
 
     /// The readers take the players in turn, closest column first, and no count of reads stops

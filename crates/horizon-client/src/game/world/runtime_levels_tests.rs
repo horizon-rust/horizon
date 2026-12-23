@@ -1597,6 +1597,48 @@ fn a_reset_regenerates_the_vanilla_levels_from_the_new_seed_and_keeps_the_world_
     });
 }
 
+/// A reset refused because a vanilla level's save is still in use leaves the old seed in force, on disk too, and is
+/// refused again for as long as that save is open: the level it had dropped is not there to say so any more.
+#[test]
+#[ignore = "daily"]
+fn a_native_reset_refused_for_a_save_in_use_is_refused_until_it_closes() {
+    with_opener("rst5", "rst5:hold", flat(), |game, seen| {
+        tick_post(game);
+        game.apply_runtime_levels();
+        let hold = super::Dim::extra("rst5:hold").unwrap();
+        game.level.seed = 7;
+        game.player = None;
+        game.enter_level(super::Dim::Nether).unwrap();
+        let reader = Arc::clone(&game.save);
+        game.enter_level(hold).unwrap();
+        write_file(&game.world_root.join(horizon_client::save::NATIVE_LEVEL));
+        let region = game
+            .world_root
+            .join("dimensions/minecraft/the_nether/region/r.0.0.mca");
+        write_file(&region);
+        let seed_on_disk = |game: &super::Game<'_>| {
+            horizon_client::save::read_saved_dat(
+                &game.world_root.join("data/minecraft/world_gen_settings.dat"),
+            )
+            .and_then(|t| t.get("data")?.get("seed").cloned())
+        };
+        for attempt in ["first", "second"] {
+            assert_eq!(game.check_level_reset(Some("rst5"), 99, true), Ok(()));
+            game.apply_runtime_levels();
+            assert!(region.exists(), "{attempt}: the terrain stays");
+            assert_eq!(game.level.seed, 7, "{attempt}");
+            assert_eq!(seed_on_disk(game), Some(horizon_core::nbt::Tag::Long(7)), "{attempt}");
+        }
+        assert!(seen.resets.lock().unwrap().is_empty());
+        drop(reader);
+        assert_eq!(game.check_level_reset(Some("rst5"), 99, true), Ok(()));
+        game.apply_runtime_levels();
+        assert!(!region.exists(), "the terrain is removed");
+        assert_eq!(seed_on_disk(game), Some(horizon_core::nbt::Tag::Long(99)));
+        assert_eq!(seen.resets.lock().unwrap().len(), 1);
+    });
+}
+
 /// A native world is reset only once nothing holds a vanilla level's save: the far ring that read it for its
 /// players and the generator the server published to its window let go of theirs.
 #[test]
