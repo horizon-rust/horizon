@@ -3346,13 +3346,13 @@ mod tests {
     }
 
     #[test]
-    fn stacks_the_older_side_lacks_are_left_out_of_a_bundle() {
+    fn stacks_the_older_side_lacks_are_left_out_of_a_crossbow() {
         use crate::adapter::{ServerVersion, ids::Way};
         let _down = ids::renumbering(ServerVersion::V26_1.ids().unwrap(), Way::Down);
         // Pinned 38 is sulfur, which 26.1 has no id for; pinned 1 is stone, which it has as 1.
         let stacks = Component::Stacks(vec![Stack::new(38, 1), Stack::new(1, 2)]);
         let mut w = Writer::new();
-        stacks.write(component::BUNDLE_CONTENTS, &mut w);
+        stacks.write(component::CHARGED_PROJECTILES, &mut w);
         // The count of the stacks left, then stone as an ItemStackTemplate: item, count, no components.
         assert_eq!(w.data, [1, 1, 2, 0, 0]);
     }
