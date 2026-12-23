@@ -333,7 +333,7 @@ pub struct HealthInputs {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::wire::{Put, Reader, Wire, Writer};
+    use crate::wire::{Reader, Writer};
 
     fn inputs(exhaustion: Option<f32>) -> HealthInputs {
         HealthInputs {
