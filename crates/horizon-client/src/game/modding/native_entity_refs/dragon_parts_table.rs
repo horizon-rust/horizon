@@ -303,6 +303,7 @@ impl DragonSet {
         });
         Some((index, dragon))
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(in crate::game) fn is_some(&self) -> bool {
         !self.list.is_empty()
     }
@@ -337,6 +338,7 @@ impl DragonSet {
         self.discard();
         self.push(dragon);
     }
+    #[cfg_attr(not(test), allow(dead_code))]
     #[allow(clippy::result_large_err)]
     pub(in crate::game) fn install(
         &mut self,

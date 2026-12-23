@@ -4725,6 +4725,7 @@ impl Game<'_> {
     /// the synched data that differs from the defaults: its health, defined
     /// as 1, and `DATA_PHASE`, defined as hovering). Vanilla pairs it with no
     /// attribute instances.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(super) fn lan_dragon_state(&self) -> Option<horizon_client::lan::entity::EntityState> {
         use horizon_protocol::entity_data::{Value, serializer};
         let d = self.dragon.as_ref().filter(|d| d.id != 0)?;
