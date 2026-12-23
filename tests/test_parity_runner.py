@@ -137,9 +137,16 @@ class ParityRunnerTests(unittest.TestCase):
                 built = commands(selected, known)
                 self.assertLessEqual(common | only_own, built)
                 game = built - common - only_own
-                self.assertEqual(len(game), 1)
-                self.assertTrue(game.pop().endswith("--bin horizon-client --bin horizon-ctl"))
+                self.assertEqual(game, {" ".join(fast_bins.command("horizon-client", "horizon-ctl"))
+                                        .removeprefix("cargo build --locked ")})
             self.assertEqual(commands(["known1", "new"], records), only_own, "a short run builds only what is recorded")
+            # A harness killed here takes the list another worktree traced for it.
+            probe = ["example", "traced_probe", "dev", ["-p", "horizon-items"], True]
+            traced = {**records["known3"], "artifacts": [probe]}
+            (Path(shared) / "dependencies").mkdir()
+            (Path(shared) / "dependencies/known3.json").write_text(json.dumps(traced))
+            self.assertEqual(commands(["known3"], {"known3": killed}),
+                             {"--profile dev -p horizon-items --example traced_probe"})
 
     def test_prebuild_follows_a_moved_target_without_losing_features(self):
         selection = ["-p", "horizon-client", "--no-default-features", "--features", "horizon-client/rng-trace"]
