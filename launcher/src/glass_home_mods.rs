@@ -363,12 +363,14 @@ impl Launcher {
             .entry
             .as_ref()
             .and_then(|entry| (!entry.page.trim().is_empty()).then(|| installed_project(entry)));
-        let destination = project.map(|project| ModDestination::Project(Box::new(project))).or_else(|| {
-            row.native
-                .as_ref()
-                .and_then(|n| n.origin.as_ref())
-                .map(|origin| ModDestination::External(origin.source_url()))
-        });
+        let destination = project
+            .map(|project| ModDestination::Project(Box::new(project)))
+            .or_else(|| {
+                row.native
+                    .as_ref()
+                    .and_then(|n| n.origin.as_ref())
+                    .map(|origin| ModDestination::External(origin.source_url()))
+            });
         let menu = self.mod_menu(&row, busy, cx);
         let switch_row = row.clone();
         // A missing file has nothing to switch: its one action is Remove.
