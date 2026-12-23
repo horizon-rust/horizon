@@ -1311,7 +1311,7 @@ fn poi_records_encode_their_taken_tickets() {
 #[test]
 fn level_attachments_survive_save_and_load() {
     use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
+        AttachmentCodec, AttachmentError, AttachmentType, Attachments,
     };
     let dir =
         std::env::temp_dir().join(format!("horizon-level-attachments-{}", std::process::id()));
@@ -1328,7 +1328,7 @@ fn level_attachments_survive_save_and_load() {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let mut map = Attachments::default();
     key.set(&mut map, horizon_mod_runtime::attachments::Holder::Level, 7)
@@ -1893,9 +1893,7 @@ fn chunk_assets() -> Option<(crate::assets::Assets, Biomes)> {
 
 #[test]
 fn chunk_attachments_survive_save_and_load() {
-    use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
-    };
+    use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
     let Some((assets, biomes)) = chunk_assets() else {
         return;
     };
@@ -1911,7 +1909,7 @@ fn chunk_attachments_survive_save_and_load() {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let mut chunk = Chunk::empty(2, 3);
     let mut extras = ChunkExtras::default();

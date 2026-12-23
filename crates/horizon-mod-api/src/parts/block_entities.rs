@@ -251,7 +251,7 @@ pub mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     /// How many times a `doubler:hoard` was asked about its removal.
     pub static HOARD_ASKED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);

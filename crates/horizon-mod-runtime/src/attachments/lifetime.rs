@@ -115,9 +115,7 @@ impl Eq for AttachmentLifetime {}
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{
-        AttachmentSyncAudience, AttachmentType, Attachments, Holder, index::AttachmentIndex,
-    };
+    use crate::attachments::{AttachmentType, Attachments, Holder, index::AttachmentIndex};
     use std::sync::{Arc, Mutex};
 
     static VALUE: AttachmentType<i32> = AttachmentType {
@@ -126,7 +124,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     fn values(index: &Arc<Mutex<AttachmentIndex<u32>>>) -> Vec<(u32, i32)> {
@@ -257,7 +255,7 @@ mod tests {
             default: || panic!("no default"),
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let index = Arc::new(Mutex::new(AttachmentIndex::default()));
         let dropped = Arc::new(AtomicBool::new(false));

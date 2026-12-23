@@ -468,7 +468,7 @@ static VEHICLE_VALUE: mod_api::AttachmentType<i32> = mod_api::AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 fn bind_vehicle_test_attachment(game: &mut Game<'_>, cart: bool) {

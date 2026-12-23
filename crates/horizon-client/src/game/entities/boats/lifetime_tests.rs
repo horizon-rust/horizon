@@ -1,6 +1,6 @@
 use super::*;
 use horizon_mod_runtime::attachments::{
-    AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+    AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
 };
 use std::sync::Mutex;
 
@@ -10,7 +10,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 #[test]

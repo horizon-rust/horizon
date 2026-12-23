@@ -415,16 +415,16 @@ fn snapshot_and_reload_records_have_declared_field_bytes() {
     fields(
         AttachmentPolicy {
             copy_on_death: true,
-            sync: crate::AttachmentSyncAudience::NotSynced,
+            sync: false,
         },
-        (true, crate::AttachmentSyncAudience::NotSynced),
+        (true, false),
     );
     fields(
         AttachmentForm {
             encoded: Some(Compound::new()),
             policy: AttachmentPolicy {
                 copy_on_death: false,
-                sync: crate::AttachmentSyncAudience::SelfOnly,
+                sync: true,
             },
             write: AttachmentWrite::Set,
         },
@@ -432,7 +432,7 @@ fn snapshot_and_reload_records_have_declared_field_bytes() {
             Some(Compound::new()),
             AttachmentPolicy {
                 copy_on_death: false,
-                sync: crate::AttachmentSyncAudience::SelfOnly,
+                sync: true,
             },
             AttachmentWrite::Set,
         ),

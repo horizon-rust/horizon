@@ -7,7 +7,7 @@ use horizon_client::{
     },
 };
 use horizon_core::random::LegacyRandom;
-use horizon_mod_runtime::attachments::{AttachmentSyncAudience, AttachmentType, Holder};
+use horizon_mod_runtime::attachments::{AttachmentType, Holder};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -239,7 +239,7 @@ const VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 struct Scratch(std::path::PathBuf);
 impl Drop for Scratch {

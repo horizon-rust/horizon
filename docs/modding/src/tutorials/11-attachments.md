@@ -7,8 +7,7 @@ counter on the level that survives a save.
 ## A counter on the level
 
 ```rust,ignore
-use mod_api::{AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
-    Compound, Holder, Hooks,
+use mod_api::{AttachmentCodec, AttachmentError, AttachmentType, Compound, Holder, Hooks,
     ServerHost, ServerTickEvent, Tag};
 
 #[derive(Default)]
@@ -27,7 +26,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 #[mod_api::horizon_mod]
@@ -52,7 +51,8 @@ Read it field by field:
   `encode` turns the value into an NBT compound; `decode` reads it back or returns `AttachmentError::Decode`.
   `set` runs the codec before changing the value.
 - `copy_on_death` copies the value to the new body on player respawn (it needs a codec).
-- `sync` names who receives the value: `AttachmentSyncAudience::NotSynced` sends it nowhere, `AllTracking` sends it to every client that tracks the holder, and `SelfOnly` sends it only to the holder's own client (a holder with no own client sends it nowhere). A syncing audience needs a codec; the wire form is the codec's compound.
+- `sync` sends the value to clients that track the holder (it needs a codec; the wire form is the codec's
+  compound). For data only its own player may receive, use an `OwnerAttachmentType` instead.
 
 `COUNTER.get(host, Holder::Level)` returns a clone of the stored value, inserting the default on first access;
 `set` stores a new one. `has` and `get_existing` read without inserting. Holders are `Holder::Level`,
@@ -74,7 +74,7 @@ The full rules are in [Attachments](../concepts/attachments.md) and
 
 - An attachment is your own typed data on a game object, with an optional codec to save it.
 - `get` inserts the default; `set` encodes; `has` reads without inserting.
-- `copy_on_death` and a syncing `sync` audience both need a codec.
+- `sync` and `copy_on_death` both need a codec.
 
 ## Next
 

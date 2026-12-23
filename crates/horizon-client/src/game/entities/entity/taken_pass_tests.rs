@@ -2,7 +2,7 @@
 use crate::game::Game;
 use horizon_client::join_seq::JoinList;
 use horizon_mod_runtime::attachments::{
-    AttachmentRegistration, AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder,
+    AttachmentRegistration, AttachmentType, Attachments, HasAttachmentLifetime, Holder,
     index::AttachmentIndex,
 };
 use mod_api::{EntityRef, WorldEpoch};
@@ -57,7 +57,7 @@ static LIFECYCLE_VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// Registration memory shared by slot-bearing adapters to the lifecycle walk.

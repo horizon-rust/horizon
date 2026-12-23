@@ -1,7 +1,7 @@
 use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_core::nbt::Tag;
-use mod_api::{AttachmentQueries, AttachmentQueriesMut, AttachmentSyncAudience, AttachmentType};
+use mod_api::{AttachmentQueries, AttachmentQueriesMut, AttachmentType};
 
 static VALUE: AttachmentType<i32> = AttachmentType {
     namespace: "test",
@@ -9,7 +9,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 fn mob(uuid: [i32; 4]) -> Tag {

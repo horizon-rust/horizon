@@ -994,7 +994,7 @@ mod tests {
     #[ignore = "daily"]
     fn pending_assignment_refuses_a_bound_zero_owner_before_consuming_an_id() {
         use horizon_mod_runtime::attachments::{
-            AttachmentSyncAudience, AttachmentType, Attachments, Holder, index::AttachmentIndex,
+            AttachmentType, Attachments, Holder, index::AttachmentIndex,
         };
         use std::sync::{Arc, Mutex};
         static VALUE: AttachmentType<i32> = AttachmentType {
@@ -1003,7 +1003,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         for (kind, nbt) in [
             (

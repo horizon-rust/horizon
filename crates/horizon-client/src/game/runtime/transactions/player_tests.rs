@@ -1,7 +1,7 @@
 use super::super::native_guest_turn_tests::with_guests;
 use horizon_core::nbt::{Compound, Tag};
 use horizon_mod_runtime::attachments::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Holder, index::AttachmentIndex,
+    AttachmentCodec, AttachmentError, AttachmentType, Holder, index::AttachmentIndex,
 };
 use mod_api::{AttachmentAccess, AttachmentHolder, ServerHost};
 use std::sync::{Arc, Mutex};
@@ -18,7 +18,7 @@ const VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: true,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 const OTHER: AttachmentType<i32> = AttachmentType {
     name: "other",

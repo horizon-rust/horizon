@@ -1,7 +1,7 @@
 use super::*;
 use crate::game::native_guest_turn_tests::with_guests;
 use horizon_core::nbt::{Compound, Tag};
-use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType};
+use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
 use mod_api::{AttachmentAccess, ServerHost};
 
 const VALUE: AttachmentType<i32> = AttachmentType {
@@ -16,7 +16,7 @@ const VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: true,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 fn snapshot(

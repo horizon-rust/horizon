@@ -10,7 +10,7 @@ use horizon_client::{chunk::Chunk, items::ItemStack, mobs::StoredEffect};
 use horizon_core::nbt::{Tag, parse_snbt};
 use horizon_mod_runtime::attachments::Holder;
 use mod_api::{
-    AttachmentSyncAudience, AttachmentType, EntityConstructingEvent, EntityJoinLevelEvent, EntityLeaveLevelEvent,
+    AttachmentType, EntityConstructingEvent, EntityJoinLevelEvent, EntityLeaveLevelEvent,
     EntityRef, Flow, Hooks, HostSide, RemovalReason, ServerHost,
 };
 
@@ -23,7 +23,7 @@ static MARK: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// What the observer heard, in order.

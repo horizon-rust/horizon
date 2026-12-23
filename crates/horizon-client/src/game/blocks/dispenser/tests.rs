@@ -529,8 +529,7 @@ fn a_can_equip_part_decides_whether_a_dispenser_dresses_a_guest() {
 #[ignore = "daily"]
 fn bucket_ambient_extraction_keeps_the_bound_mob_owner() {
     use horizon_mod_runtime::attachments::{
-        AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder,
-        index::AttachmentIndex,
+        AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
     };
     use std::sync::{Arc, Mutex};
     static VALUE: AttachmentType<i32> = AttachmentType {
@@ -539,7 +538,7 @@ fn bucket_ambient_extraction_keeps_the_bound_mob_owner() {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     super::super::native_entity_refs::tests::with_game(|game| {
         let kind = game.res.mob_types().get("minecraft:cod").unwrap().clone();

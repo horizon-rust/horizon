@@ -1,10 +1,10 @@
 //! Typed reads of data maps (NeoForge's `DataMapType` and `IWithData.getData`): the value the
 //! server's data packs and mods' files gave a registry entry, after every pack was applied.
 use crate::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Backend, BiomeKey,
-    BlockEntityTypeKey, BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync,
-    DataMapType, EffectKey, EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier,
-    ItemKey, NoBackend, ProfessionKey, ServerHost,
+    AttachmentCodec, AttachmentError, AttachmentType, Backend, BiomeKey, BlockEntityTypeKey,
+    BlockKey, DataMapEntryKey, DataMapMerger, DataMapRemover, DataMapSync, DataMapType, EffectKey,
+    EnchantmentKey, EntityTypeKey, FluidKey, Holder, Host, Identifier, ItemKey, NoBackend,
+    ProfessionKey, ServerHost,
 };
 use horizon_core::nbt::{Limits, NamedTag, Tag};
 use std::collections::{BTreeMap, BTreeSet};
@@ -456,7 +456,7 @@ pub enum DataMapProjectionError {
         /// The full id of the offending entry.
         entry: String,
     },
-    /// The attachment was not declared to sync to every client that sees the holder.
+    /// The attachment was not declared with `sync: true`.
     NotSync,
     /// The projection's encoded form is too large to send safely.
     TooLarge {
@@ -521,9 +521,7 @@ fn encoded_projection_len<T>(
 /// Data maps stay server-only. A mod relying on a small client-side view reads
 /// the map after its data loads, stores the decoded entries in this attachment
 /// and lets the normal attachment sync send only that view to the clients that
-/// see `holder`; no whole data pack crosses the wire. The attachment must declare
-/// AttachmentSyncAudience::AllTracking; sync refuses a narrower audience rather
-/// than reporting success for a view no client receives.
+/// see `holder`; no whole data pack crosses the wire.
 // no wire: a mod-local map and a host-local attachment key, neither sent as a value.
 // exhaustive: its fields are private, so mods can only construct it with `new`.
 pub struct DataMapProjection<M: DataMap>
@@ -544,10 +542,7 @@ where
     /// unsent, so keep this well below a payload frame.
     pub const DEFAULT_MAX_BYTES: usize = 256 * 1024;
 
-    /// A projection of `map` into `attachment`, which must sync to every tracking
-    /// client (AttachmentSyncAudience::AllTracking) and have a codec; a self-only
-    /// projection would reach no client for a level or chunk holder, so sync
-    /// refuses it.
+    /// A projection of `map` into `attachment`, which must have `sync: true` and a codec.
     pub fn new(map: M, attachment: AttachmentType<BTreeMap<String, M::Value>>) -> Self {
         Self::with_limit(map, attachment, Self::DEFAULT_MAX_BYTES)
     }
@@ -566,7 +561,7 @@ where
     }
 
     /// Read the map now, replace the projection at `holder` and queue its sync.
-    /// `set` already queues the sync of a syncing attachment, so this does
+    /// `set` already queues the sync of a `sync: true` attachment, so this does
     /// not send a second notification. Call this from a server hook after the
     /// data load, not from a client.
     ///
@@ -578,7 +573,7 @@ where
         host: &mut dyn ServerHost,
         holder: Holder,
     ) -> Result<(), DataMapProjectionError> {
-        if self.attachment.sync != AttachmentSyncAudience::AllTracking {
+        if !self.attachment.sync {
             return Err(DataMapProjectionError::NotSync);
         }
         let projected = project_data_map(&*host, &self.map)?;
@@ -602,7 +597,6 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::AttachmentSyncAudience;
 
     /// A host whose data maps hold `test:emc` for items, coal at 10 and a stick at a string,
     /// and `test:hardness` for blocks, stone at 3; every other read answers no value.
@@ -792,30 +786,18 @@ mod tests {
     crate::impl_server_host_areas!(NoBackendServer);
 
     #[test]
-    fn a_projection_refuses_a_non_all_tracking_attachment_before_touching_the_host() {
+    fn a_projection_refuses_a_non_sync_attachment_before_touching_the_host() {
         let non_sync = AttachmentType::<BTreeMap<String, i64>> {
             namespace: "test",
             name: "local",
             default: BTreeMap::new,
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let mut host = NoBackendServer;
         assert_eq!(
             DataMapProjection::new(Hardness, non_sync).sync(&mut host, Holder::Level),
-            Err(DataMapProjectionError::NotSync)
-        );
-        let self_only = AttachmentType::<BTreeMap<String, i64>> {
-            namespace: "test",
-            name: "self_only",
-            default: BTreeMap::new,
-            codec: None,
-            copy_on_death: false,
-            sync: AttachmentSyncAudience::SelfOnly,
-        };
-        assert_eq!(
-            DataMapProjection::new(Hardness, self_only).sync(&mut host, Holder::Level),
             Err(DataMapProjectionError::NotSync)
         );
     }

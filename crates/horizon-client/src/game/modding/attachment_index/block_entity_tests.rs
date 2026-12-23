@@ -3,7 +3,7 @@ use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::{chunk::Chunk, containers::BlockEntity};
 use horizon_core::nbt::Tag;
 use horizon_mod_runtime::attachments::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
+    AttachmentCodec, AttachmentError, AttachmentType, Attachments,
 };
 use mod_api::HostTransaction;
 
@@ -19,7 +19,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 fn saved(value: i32) -> Attachments {
     let mut map = Attachments::default();

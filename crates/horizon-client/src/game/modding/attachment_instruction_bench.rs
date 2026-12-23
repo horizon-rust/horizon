@@ -8,7 +8,7 @@ static VALUE: mod_api::AttachmentType<u32> = mod_api::AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: mod_api::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 #[test]
 #[ignore = "callgrind fixture; needs HORIZON_TEST_RESOURCES"]

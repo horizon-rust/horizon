@@ -93,14 +93,14 @@ fn a_chemical_moves_between_two_mods_parts_and_an_abort_puts_it_back() {
 fn entity_and_player_attachments_stay_on_commit_and_go_back_on_abort() {
     use horizon_client::entities::ArmorStand;
     use horizon_core::geometry::Vec3;
-    use mod_api::{AttachmentSyncAudience, AttachmentType, Holder};
+    use mod_api::{AttachmentType, Holder};
     const ENERGY: AttachmentType<i32> = AttachmentType {
         namespace: "robot",
         name: "energy",
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     with_game(|game| {
         game.options.dedicated = Some(Vec::new());

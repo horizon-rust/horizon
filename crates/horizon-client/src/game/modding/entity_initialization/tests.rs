@@ -4,7 +4,7 @@ use crate::game::{
     native_entity_refs::tests::{with_client_game, with_game},
 };
 use horizon_core::nbt::Tag;
-use mod_api::{AttachmentSyncAudience, AttachmentType, EntityConstructingEvent, Hooks, HostSide};
+use mod_api::{AttachmentType, EntityConstructingEvent, Hooks, HostSide};
 use std::sync::{Arc, Mutex};
 
 const VALUE: AttachmentType<i32> = AttachmentType {
@@ -13,7 +13,7 @@ const VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 type Calls = Arc<Mutex<Vec<(bool, Holder)>>>;
 
@@ -544,7 +544,7 @@ const SAVED: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: Some(mod_api::AttachmentCodec { encode, decode }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 type Kinds = Arc<Mutex<Vec<(Holder, String)>>>;
 

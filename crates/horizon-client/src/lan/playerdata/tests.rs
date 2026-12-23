@@ -550,9 +550,7 @@ fn the_owner_loads_its_own_file_when_the_named_one_is_missing() {
 
 #[test]
 fn player_attachments_survive_playerdata_and_respawn() {
-    use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType,
-    };
+    use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError, AttachmentType};
     let keep = AttachmentType {
         namespace: "test",
         name: "keep",
@@ -565,7 +563,7 @@ fn player_attachments_survive_playerdata_and_respawn() {
             },
         }),
         copy_on_death: true,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let dir = world("attachments");
     let mut original = guest();

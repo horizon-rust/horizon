@@ -27,7 +27,7 @@ static ITEMS: AttachmentType<StackList<ItemResource>> = AttachmentType {
     default: Vec::new,
     codec: Some(ITEM_STACKS),
     copy_on_death: false,
-    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 static VALID_ITEMS: AttachmentType<StackList<ItemResource>> = AttachmentType {
     namespace: "attached_storage_test",
@@ -35,7 +35,7 @@ static VALID_ITEMS: AttachmentType<StackList<ItemResource>> = AttachmentType {
     default: Vec::new,
     codec: Some(ITEM_STACKS),
     copy_on_death: false,
-    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 static FLUIDS: AttachmentType<StackList<FluidResource>> = AttachmentType {
     namespace: "attached_storage_test",
@@ -43,7 +43,7 @@ static FLUIDS: AttachmentType<StackList<FluidResource>> = AttachmentType {
     default: Vec::new,
     codec: Some(FLUID_STACKS),
     copy_on_death: false,
-    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 static ENERGY: AttachmentType<u32> = AttachmentType {
     namespace: "attached_storage_test",
@@ -51,7 +51,7 @@ static ENERGY: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 const CHUNK: Holder = Holder::Chunk([2, 3]);
 

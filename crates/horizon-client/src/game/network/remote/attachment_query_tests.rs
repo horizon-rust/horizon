@@ -2,7 +2,7 @@ use super::*;
 use crate::game::native_entity_refs::tests::with_client_game;
 use horizon_mod_runtime::attachments::AttachmentSync;
 use horizon_protocol::attachment_sync::{Message, encode};
-use mod_api::{AttachmentCodec, AttachmentSyncAudience, AttachmentType, Host};
+use mod_api::{AttachmentCodec, AttachmentType, Host};
 
 static VALUE: AttachmentType<i32> = AttachmentType {
     namespace: "mirror",
@@ -16,7 +16,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::AllTracking,
+    sync: true,
 };
 fn values(game: &Game<'_>) -> Vec<i32> {
     let host: &dyn Host = game;
@@ -39,7 +39,6 @@ fn sync(game: &mut Game<'_>, holder: Holder, value: i32) {
                 namespace: "mirror".into(),
                 name: "value".into(),
                 value: Some([("n".into(), Tag::Int(value))].into()),
-                audience: AttachmentSyncAudience::AllTracking,
             }],
         })
         .unwrap(),

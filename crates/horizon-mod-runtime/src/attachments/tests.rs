@@ -15,7 +15,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: Some(AttachmentCodec { encode, decode }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 static SYNCED: AttachmentType<i32> = AttachmentType {
     namespace: "test",
@@ -23,14 +23,13 @@ static SYNCED: AttachmentType<i32> = AttachmentType {
     default: || 7,
     codec: Some(AttachmentCodec { encode, decode }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::AllTracking,
+    sync: true,
 };
 fn change(name: &str, value: Option<i32>) -> AttachmentSync {
     AttachmentSync {
         namespace: "test".into(),
         name: name.into(),
         value: value.map(|n| encode(&n).unwrap()),
-        audience: AttachmentSyncAudience::AllTracking,
     }
 }
 static MEMORY: AttachmentType<i32> = AttachmentType {
@@ -39,7 +38,7 @@ static MEMORY: AttachmentType<i32> = AttachmentType {
     default: || 3,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 fn rows(
     index: &Arc<Mutex<index::AttachmentIndex<u32>>>,
@@ -282,7 +281,7 @@ fn retirement_and_rebind_drop_mod_payloads_only_after_unlock() {
         default: || panic!("no default"),
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let mut outcomes = Vec::new();
     for rebind in [false, true] {
@@ -345,7 +344,7 @@ fn defaults_and_codecs_run_without_an_index_lock() {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let index = INDEX.get_or_init(Default::default);
     let mut map = Attachments::default();
@@ -440,7 +439,7 @@ fn raw_read_cache_borrows_without_claiming_the_canonical_type_or_policy() {
             },
         }),
         copy_on_death: true,
-        sync: AttachmentSyncAudience::AllTracking,
+        sync: true,
     };
     let mut original = Attachments::default();
     COUNTER.set(&mut original, Holder::Level, 42).unwrap();
@@ -567,7 +566,7 @@ fn untouched_saved_value_copies_on_respawn() {
         default: || 0,
         codec: Some(AttachmentCodec { encode, decode }),
         copy_on_death: true,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     let mut original = Attachments::default();
     keep.set(&mut original, Holder::Level, 42).unwrap();
@@ -679,7 +678,7 @@ fn sync_without_a_codec_is_refused() {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::AllTracking,
+        sync: true,
     };
     let mut map = Attachments::default();
     assert_eq!(
@@ -815,7 +814,7 @@ fn read_only_holder_reads_without_caching_and_refuses_writes_before_callbacks() 
             decode: decode_i32,
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::AllTracking,
+        sync: true,
     };
     const UNSYNCED: AttachmentType<i32> = AttachmentType {
         namespace: "ro_test",
@@ -823,7 +822,7 @@ fn read_only_holder_reads_without_caching_and_refuses_writes_before_callbacks() 
         default: count_default,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     const SAVED_ONLY: AttachmentType<i32> = AttachmentType {
         namespace: "ro_test",
@@ -834,7 +833,7 @@ fn read_only_holder_reads_without_caching_and_refuses_writes_before_callbacks() 
             decode: decode_i32,
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     struct RoHost {
@@ -931,139 +930,44 @@ fn read_only_holder_reads_without_caching_and_refuses_writes_before_callbacks() 
     assert_eq!(TRACKED.get_existing(&mut host, Holder::Level), Ok(Some(7)));
 }
 
-static SELF_ONLY: AttachmentType<i32> = AttachmentType {
-    namespace: "test",
-    name: "self_only",
-    default: || 3,
-    codec: Some(AttachmentCodec { encode, decode }),
-    copy_on_death: false,
-    sync: AttachmentSyncAudience::SelfOnly,
-};
-fn self_change(value: Option<i32>) -> AttachmentSync {
-    AttachmentSync {
-        audience: AttachmentSyncAudience::SelfOnly,
-        ..change("self_only", value)
-    }
-}
+static OWNED: OwnerAttachmentType<i32> =
+    OwnerAttachmentType::new("test", "owned", || 7, AttachmentCodec { encode, decode });
+
 #[test]
-fn self_only_changes_drain_with_their_audience() {
+fn an_owner_only_value_is_never_among_everyones_changes() {
     let mut map = Attachments::default();
-    SELF_ONLY.set(&mut map, Holder::Level, 4).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(Some(4))]);
-    SELF_ONLY.remove(&mut map, Holder::Level).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(None)]);
+    let me = Holder::Player(1);
+    assert_eq!(OWNED.get(&mut map, 1), Ok(7));
+    assert_eq!(map.take_owner_sync_changes(), [change("owned", Some(7))]);
+    OWNED.set(&mut map, 1, 8).unwrap();
+    // A plain read or write under the key, or a queued sync to all, does not widen it.
+    OWNED.key().set(&mut map, me, 9).unwrap();
+    AttachmentStore::queue_sync(&mut map, me, "test", "owned").unwrap();
+    assert_eq!(map.take_sync_changes(), [change("owned", None)]);
+    assert_eq!(map.take_owner_sync_changes(), [change("owned", Some(9))]);
+    assert!(map.synced().is_empty());
+
+    // Saved, or kept on death, it is still the owner's before its mod reads it.
+    let mut loaded = Attachments::from_nbt(map.to_nbt());
+    assert!(loaded.synced().is_empty());
+    assert_eq!(loaded.owner_synced(), [change("owned", Some(9))]);
+    assert_eq!(OWNED.get(&mut loaded, 1), Ok(9));
+    assert!(loaded.take_owner_sync_changes().is_empty());
+    assert_eq!(loaded.owner_synced(), [change("owned", Some(9))]);
+
+    assert_eq!(OWNED.remove(&mut loaded, 1), Ok(Some(9)));
+    OWNED.sync_data(&mut loaded, 1).unwrap();
+    assert!(loaded.take_sync_changes().is_empty());
+    assert_eq!(loaded.take_owner_sync_changes(), [change("owned", None)]);
 }
+
 #[test]
-fn a_tracker_snapshot_omits_self_only_values_and_the_owners_includes_them() {
+fn a_value_saved_as_a_plain_type_becomes_the_owners_when_read() {
     let mut map = Attachments::default();
-    SYNCED.set(&mut map, Holder::Level, 1).unwrap();
-    SELF_ONLY.set(&mut map, Holder::Level, 2).unwrap();
-    assert_eq!(map.synced_for(false), [change("synced", Some(1))]);
-    assert_eq!(
-        map.synced_for(true),
-        [self_change(Some(2)), change("synced", Some(1))]
-    );
-    assert_eq!(map.synced(), map.synced_for(true));
-}
-#[test]
-fn a_restored_self_only_value_keeps_its_audience_before_redeclaration() {
-    let mut map = Attachments::default();
-    SELF_ONLY.set(&mut map, Holder::Level, 5).unwrap();
-    let saved = map.to_nbt();
-    let Some(Tag::Compound(names)) = saved.get(&"test".into()) else {
-        panic!("namespace saved");
-    };
-    let Some(Tag::Compound(envelope)) = names.get(&"self_only".into()) else {
-        panic!("entry saved");
-    };
-    assert_eq!(envelope.get(&"sync".into()), Some(&Tag::Byte(2)));
-    // No type has been redeclared against the loaded map: the saved audience
-    // alone keeps the value out of a tracking client's snapshot.
-    let loaded = Attachments::from_nbt(saved);
-    assert!(loaded.synced_for(false).is_empty());
-    assert_eq!(loaded.synced_for(true), [self_change(Some(5))]);
-}
-#[test]
-fn self_only_without_a_codec_is_refused_like_all_tracking() {
-    let broken = AttachmentType {
-        sync: AttachmentSyncAudience::SelfOnly,
-        ..AttachmentType {
-            namespace: "test",
-            name: "broken_self",
-            default: || 0,
-            codec: None,
-            copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
-        }
-    };
-    let mut map = Attachments::default();
-    assert_eq!(
-        broken.set(&mut map, Holder::Level, 1),
-        Err(AttachmentError::InvalidSyncPolicy)
-    );
-    assert!(map.take_sync_changes().is_empty());
-}
-#[test]
-fn self_only_removal_then_sync_data_stays_self_only() {
-    let mut map = Attachments::default();
-    SELF_ONLY.set(&mut map, Holder::Level, 4).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(Some(4))]);
-    SELF_ONLY.remove(&mut map, Holder::Level).unwrap();
-    SELF_ONLY.sync_data(&mut map, Holder::Level).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(None)]);
-}
-#[test]
-fn sync_data_for_an_absent_self_only_value_queues_a_self_only_removal() {
-    let mut map = Attachments::default();
-    SELF_ONLY.sync_data(&mut map, Holder::Level).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(None)]);
-}
-#[test]
-fn sync_data_sends_a_restored_value_under_its_declared_audience() {
-    let mut source = Attachments::default();
-    COUNTER.set(&mut source, Holder::Level, 9).unwrap();
-    let mut map = Attachments::from_nbt(source.to_nbt());
-    static DECLARED: AttachmentType<i32> = AttachmentType {
-        namespace: "test",
-        name: "counter",
-        default: || 0,
-        codec: Some(AttachmentCodec { encode, decode }),
-        copy_on_death: false,
-        sync: AttachmentSyncAudience::AllTracking,
-    };
-    DECLARED.sync_data(&mut map, Holder::Level).unwrap();
-    assert_eq!(map.take_sync_changes(), [change("counter", Some(9))]);
-}
-#[test]
-fn sync_data_never_widens_a_restored_self_only_value() {
-    let mut source = Attachments::default();
-    SELF_ONLY.set(&mut source, Holder::Level, 5).unwrap();
-    let mut map = Attachments::from_nbt(source.to_nbt());
-    static DECLARED: AttachmentType<i32> = AttachmentType {
-        namespace: "test",
-        name: "self_only",
-        default: || 0,
-        codec: Some(AttachmentCodec { encode, decode }),
-        copy_on_death: false,
-        sync: AttachmentSyncAudience::AllTracking,
-    };
-    DECLARED.sync_data(&mut map, Holder::Level).unwrap();
-    assert_eq!(map.take_sync_changes(), [self_change(Some(5))]);
-}
-#[test]
-fn disabling_sync_suppresses_a_queued_explicit_change() {
-    let mut map = Attachments::default();
-    SYNCED.set(&mut map, Holder::Level, 4).unwrap();
-    map.take_sync_changes();
-    SYNCED.sync_data(&mut map, Holder::Level).unwrap();
-    static DISABLED: AttachmentType<i32> = AttachmentType {
-        namespace: "test",
-        name: "synced",
-        default: || 0,
-        codec: Some(AttachmentCodec { encode, decode }),
-        copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
-    };
-    DISABLED.set(&mut map, Holder::Level, 6).unwrap();
-    assert!(map.take_sync_changes().is_empty());
+    OWNED.key().set(&mut map, Holder::Player(1), 5).unwrap();
+    assert!(map.take_owner_sync_changes().is_empty());
+    let mut loaded = Attachments::from_nbt(map.to_nbt());
+    assert_eq!(OWNED.get(&mut loaded, 1), Ok(5));
+    assert_eq!(loaded.take_owner_sync_changes(), [change("owned", Some(5))]);
+    assert!(loaded.take_sync_changes().is_empty());
 }

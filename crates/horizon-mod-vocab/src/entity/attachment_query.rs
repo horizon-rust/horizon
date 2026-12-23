@@ -136,7 +136,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     #[test]
     fn wire_attachment_batch_refuses_duplicate_residencies() {
@@ -185,7 +185,7 @@ mod tests {
                 },
             }),
             copy_on_death: false,
-            sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let holder = AttachmentHolder::Entity(EntityRef::new(WorldEpoch::new(1), 42));
         let index = Arc::new(std::sync::Mutex::new(index::AttachmentIndex::default()));

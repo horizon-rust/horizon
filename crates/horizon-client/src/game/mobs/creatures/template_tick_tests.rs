@@ -10,7 +10,7 @@ use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::chunk::Chunk;
 use horizon_core::nbt::{Compound, Tag};
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, EntityPart, EntityTickListenedEvent,
+    AttachmentCodec, AttachmentError, AttachmentType, EntityPart, EntityTickListenedEvent,
     EntityTickPreEvent, Flow, GeneralEntityTickEvent, Holder, Hooks, Registrar, ServerHost,
 };
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -28,7 +28,7 @@ static COUNTER: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// The pass's moments in call order: a mob's id and what it heard.

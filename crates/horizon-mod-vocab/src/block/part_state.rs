@@ -267,7 +267,7 @@ impl PartStateDeclaration {
             name: key.name,
             layout,
             data_name: std::any::type_name::<T>(),
-            sync: key.sync.syncs(),
+            sync: key.sync,
             copy_on_death: key.copy_on_death,
             codec: key.codec.is_some(),
             resource,
@@ -486,10 +486,7 @@ mod tests {
                 false => None,
             },
             copy_on_death,
-            sync: match sync {
-                true => crate::AttachmentSyncAudience::AllTracking,
-                false => crate::AttachmentSyncAudience::NotSynced,
-            },
+            sync,
         }
     }
 
@@ -518,7 +515,7 @@ mod tests {
             default: || None,
             codec: None,
             copy_on_death: false,
-            sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         for wasm in [false, true] {
             assert_eq!(

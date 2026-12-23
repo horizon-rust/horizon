@@ -1,7 +1,7 @@
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::join_seq::Joined;
 use horizon_mod_runtime::attachments::{
-    AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+    AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
 };
 use std::sync::{Arc, Mutex};
 
@@ -52,7 +52,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 #[test]
