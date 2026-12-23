@@ -39,6 +39,7 @@
 use horizon_protocol::{
     PROTOCOL_VERSION,
     buf::{Reader, Writer},
+    chunk_batch::ChunkBatchSizeCalculator,
     connection::{ConnWriter, Connection, Counters},
     crypto::{OPTION_COMPRESSION, offline_uuid},
     entity_data, ids,
@@ -139,7 +140,8 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.4.1 server (offline
   --name PREFIX          bot names: PREFIX0, PREFIX1...; default Bot
   --first-index N        number the bots from N (PREFIXN, PREFIXN+1...); default 0: a second run of bots
                          beside the first, with names of their own
-  --brand B              the client brand sent in configuration (minecraft:brand); default none
+  --brand B              the client brand sent in configuration (minecraft:brand); default none. horizon
+                         also paces chunk batches as the game does, not by their download time as vanilla
   --far D                ask the server for far terrain out to D chunks, 1024 at most (horizon:lod, needs
                          --brand horizon and a server with horizon-lod-distance), as a Horizon client with
                          LOD Distance D does: one pass of its plan, nearest first; the report gives each
@@ -1249,35 +1251,10 @@ fn raw_protocol_answer(
     }
 }
 
-/// ChunkBatchSizeCalculator: the chunks per tick a vanilla client asks for, from how long its batches take
-/// to arrive.
-struct BatchSize {
-    nanos_per_chunk: f64,
-    old_samples_weight: u32,
-    started: Instant,
-}
-
-impl BatchSize {
-    fn new() -> Self {
-        Self {
-            nanos_per_chunk: 2_000_000.0,
-            old_samples_weight: 1,
-            started: Instant::now(),
-        }
-    }
-    fn finished(&mut self, size: i32) {
-        if size > 0 {
-            let per_chunk = self.started.elapsed().as_nanos() as f64 / f64::from(size);
-            let clamped = per_chunk.clamp(self.nanos_per_chunk / 3.0, self.nanos_per_chunk * 3.0);
-            let weight = f64::from(self.old_samples_weight);
-            self.nanos_per_chunk = (self.nanos_per_chunk * weight + clamped) / (weight + 1.0);
-            self.old_samples_weight = (self.old_samples_weight + 1).min(49);
-        }
-    }
-    fn desired_chunks_per_tick(&self) -> f32 {
-        (7_000_000.0 / self.nanos_per_chunk) as f32
-    }
-}
+/// What a chunk costs the game's batch timer. The game times a batch by the work its polls did, not the
+/// wait for its bytes; a bot does no such work, so `--brand horizon` counts this much a chunk instead. It
+/// reproduces what the game asked for offscreen on 16 threads: 5.2 chunks a tick, rising to about 25.
+const GAME_TIME_PER_CHUNK: Duration = Duration::from_micros(250);
 
 /// `--capture`: one record per play packet, little-endian: u32 milliseconds since the
 /// bot joined, i32 packet id, u32 body length, then the body (without the id).
@@ -1337,7 +1314,8 @@ fn read(
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
     let send = |body: Vec<u8>| lock(&writer).send(&body);
-    let mut batch = BatchSize::new();
+    let mut batch = ChunkBatchSizeCalculator::default();
+    let as_game = brand.as_deref() == Some("horizon");
     // The spot the bot's walk centres on, as the teleports tell it: the spawn (the first), then the last far one.
     let mut anchor: Option<[f64; 3]> = None;
     loop {
@@ -1502,15 +1480,19 @@ fn read(
                 Ok(())
             }
             cb::CHUNK_BATCH_START => {
-                batch.started = Instant::now();
+                batch.on_batch_start();
                 Ok(())
             }
             cb::CHUNK_BATCH_FINISHED => {
-                batch.finished(r.varint().unwrap_or(0));
+                let size = r.varint().unwrap_or(0);
+                let desired = if as_game {
+                    batch.on_batch_took(size, GAME_TIME_PER_CHUNK * size.max(0) as u32)
+                } else {
+                    batch.on_batch_finished(size)
+                };
                 send(
                     play::Serverbound::ChunkBatchReceived(play::ChunkBatchReceived {
-                        chunks_per_tick: ack_rate
-                            .unwrap_or_else(|| batch.desired_chunks_per_tick()),
+                        chunks_per_tick: ack_rate.unwrap_or(desired),
                     })
                     .encode(),
                 )
