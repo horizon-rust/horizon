@@ -2,7 +2,7 @@
 //! feedback, or on Linux the pad's event device itself where gilrs offers none.
 use super::{PadId, describe, play_pulse};
 use horizon_client::gamepad::Pulse;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 /// How a pad vibrates, found at its first vibration.
 enum Path {
@@ -47,7 +47,7 @@ impl Grips {
             Path::Evdev(link) => link.play(horizon_dualsense::evdev::Pulse {
                 strong: magnitude(pulse.strong),
                 weak: magnitude(pulse.weak),
-                length: Duration::from_millis(u64::from(pulse.millis)),
+                length: std::time::Duration::from_millis(u64::from(pulse.millis)),
             }),
             Path::None => {}
         }
@@ -118,6 +118,7 @@ fn find_path(pad: &gilrs::Gamepad) -> Path {
     Path::None
 }
 
+#[cfg(target_os = "linux")]
 fn magnitude(level: f32) -> u16 {
     (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16
 }
