@@ -555,6 +555,8 @@ pub struct Hub {
     /// turns are booked in the server's ledger and its mints come from the server's counter,
     /// never an independent per-region one. Locked only for a booking, never across a tick.
     pub(super) provenance: Option<Arc<Mutex<super::provenance::ProvenanceHost>>>,
+    /// The watchdog's mark of the region this hub is of; None for the server's.
+    pub abandoned: Option<Arc<std::sync::atomic::AtomicBool>>,
     /// The word list behind `text_allowed`, `server.toml`'s `[chat_filter]` (dedicated servers):
     /// nothing else asks it; chat is the chat-guard mod's. One for the whole server: the server's hub
     /// and every resident region's hold the same one ([`SharedChatGuard`]).
@@ -1393,6 +1395,7 @@ impl Hub {
             lids: Default::default(),
             anticheat: None,
             provenance: None,
+            abandoned: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,

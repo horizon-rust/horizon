@@ -20,6 +20,7 @@
 //! Nothing else is locked under it. A tick without arrivals takes neither.
 use super::nether_portal::ArrivalParcel;
 use super::region_map::RegionId;
+use super::region_tasks::let_go;
 use horizon_core::fast_hash::{FxHashMap, FxHashSet};
 use horizon_core::nbt::Tag;
 use std::collections::BTreeMap;
@@ -133,10 +134,6 @@ pub(super) struct ArrivalList {
     changed: AtomicBool,
     /// The last write of the file failed.
     failed: Arc<AtomicBool>,
-}
-
-fn let_go(abandoned: Option<&AtomicBool>) -> bool {
-    abandoned.is_some_and(|a| a.load(Ordering::Acquire))
 }
 
 impl ArrivalList {

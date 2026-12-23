@@ -141,7 +141,11 @@ impl Game<'_> {
             games.push(SERVER);
         }
         for game in games.into_iter().filter(|&g| g != me) {
-            tasks.region(game, move |w| w.file_pearls_of(uuid));
+            tasks.region(
+                game,
+                move |w| w.file_pearls_of(uuid),
+                self.regions.abandoned.as_deref(),
+            );
         }
     }
 
@@ -161,7 +165,7 @@ impl Game<'_> {
         let mut files = pearl_files();
         let key = (self.world_root.clone(), uuid);
         // They joined again before this ran: their pearls are theirs in the world, not in a file they have read.
-        if files.online.contains(&key) {
+        if files.online.contains(&key) || self.region_abandoned() {
             return;
         }
         let file = playerdata::path(&self.world_root, uuid);
@@ -184,7 +188,7 @@ impl Game<'_> {
                 }
             }
         }
-        match horizon_client::save::write_dat(&file, tag) {
+        match playerdata::write_fenced(&file, tag, false, self.regions.abandoned.as_deref()) {
             Ok(()) => {
                 files.filed.insert(key);
             }
@@ -315,9 +319,11 @@ impl Game<'_> {
         let owns = self.regions.tasks.owner(dim, chunk);
         let me = self.regions.link.as_ref().map_or(SERVER, |l| l.id);
         if owns != me {
-            self.regions
-                .tasks
-                .region(owns, move |w| w.place_ender_pearl(owner, dim, tag));
+            self.regions.tasks.region(
+                owns,
+                move |w| w.place_ender_pearl(owner, dim, tag),
+                self.regions.abandoned.as_deref(),
+            );
             return;
         }
         let id = dim.id();
@@ -393,9 +399,11 @@ impl Game<'_> {
         }
         for w in moved {
             let owns = self.regions.tasks.owner(w.dim, w.chunk);
-            self.regions
-                .tasks
-                .region(owns, move |g| g.wait_for_ender_pearl(w));
+            self.regions.tasks.region(
+                owns,
+                move |g| g.wait_for_ender_pearl(w),
+                self.regions.abandoned.as_deref(),
+            );
         }
         for w in ready {
             self.spawn_saved_ender_pearl(w.owner, w.chunk, w.tag, dim.id());

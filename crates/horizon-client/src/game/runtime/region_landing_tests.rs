@@ -257,9 +257,8 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
                 .hub
                 .update_guest(12, |g| g.placed = true)
                 .unwrap();
-            a.regions
-                .tasks
-                .note_gateway(super::region_tasks::GatewayHandoff {
+            a.regions.tasks.note_gateway(
+                super::region_tasks::GatewayHandoff {
                     conn: 12,
                     dim,
                     job: super::end::GatewayJob::Known {
@@ -269,7 +268,9 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
                     destination: [-3999.5, 64.0, 0.5],
                     origin: [3.5, 64.0, 5.5],
                     since: a.regions.tasks.now(),
-                });
+                },
+                None,
+            );
             a.bind_lan_residents();
             assert!(!a.on_server_trip(12));
             a.adopt_gateway_trips();
