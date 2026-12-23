@@ -8760,6 +8760,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
     fn forget_kept_starts(&self) {
         self.inner.forget_kept_starts();
     }
+    fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        self.inner.forget_starts_of(which);
+    }
     fn all_idle(&self) {
         self.inner.all_idle();
     }

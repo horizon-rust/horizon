@@ -45,6 +45,13 @@ const STRIP_WIDTH: i32 = 256;
 /// How many chunks a band holds at least: enough to keep every worker busy
 /// while the rows before it finish.
 const BAND_CHUNKS: i32 = 1024;
+/// How far a chunk reads structure starts (`ChunkGenerator.createReferences`).
+const START_REACH: i32 = 8;
+/// Rows the sweep is past the last chunk a start reaches before it is forgotten: the start's own
+/// chunk has left the band by then and was saved.
+const FORGET_AFTER: i32 = 16;
+/// Rows between two passes over the kept starts.
+const FORGET_EVERY: i32 = 8;
 
 pub struct Pregen {
     /// The centre chunk and the radius in chunks.
@@ -56,6 +63,8 @@ pub struct Pregen {
     strip: usize,
     /// The band's first row: every row of the strip before it is done.
     row: i32,
+    /// The strip and row at the last [`Self::take_swept`] that named some.
+    forgotten: (usize, i32),
     /// Chunks of the area lit so far, and in all.
     pub done: u64,
     pub total: u64,
@@ -77,6 +86,7 @@ impl Pregen {
             strips,
             strip: 0,
             row: 0,
+            forgotten: (0, i32::MIN),
             done: 0,
             total: 0,
         };
@@ -153,6 +163,40 @@ impl Pregen {
         moved
     }
 
+    /// The chunks whose structure starts no chunk of the area needs any more, as a test for a
+    /// chunk: every chunk within [`START_REACH`] of them is in the area and done. Each chunk is
+    /// named once; None until the sweep has gone on far enough to name more.
+    pub fn take_swept(&mut self) -> Option<impl Fn(i32, i32) -> bool + '_> {
+        let (first, _) = self.rows()?;
+        let (before, now) = (self.forgotten, (self.strip, self.row));
+        let next = if before.0 == now.0 {
+            before.1.saturating_add(FORGET_EVERY)
+        } else {
+            first
+        };
+        if now.1 < next.max(first + START_REACH + FORGET_AFTER) {
+            return None;
+        }
+        self.forgotten = now;
+        let this = &*self;
+        Some(move |x, z| this.swept(now, x, z) && !this.swept(before, x, z))
+    }
+
+    /// Whether every chunk within [`START_REACH`] of a chunk was done [`FORGET_AFTER`] rows before
+    /// the sweep came to row `row` of strip `strip`.
+    fn swept(&self, (strip, row): (usize, i32), x: i32, z: i32) -> bool {
+        let (x0, x1) = self.strips[strip];
+        // The area is convex: it holds the square when it holds the corners.
+        let inside = [-START_REACH, START_REACH].iter().all(|dx| {
+            [-START_REACH, START_REACH]
+                .iter()
+                .all(|dz| self.contains(x + dx, z + dz))
+        });
+        inside
+            && x + START_REACH <= x1
+            && (x + START_REACH < x0 || z + START_REACH + FORGET_AFTER < row)
+    }
+
     /// The chunks of the band's first row, which it waits for.
     pub fn first_row(&self) -> Vec<(i32, i32)> {
         let Some(&(x0, x1)) = self.strips.get(self.strip) else {
@@ -206,6 +250,50 @@ mod tests {
                     "{shape:?} {radius}"
                 );
             }
+        }
+    }
+
+    /// A start is forgotten once, only when the chunks it reaches are done, and most are
+    /// forgotten during the sweep.
+    #[test]
+    fn starts_are_forgotten_behind_the_sweep() {
+        for (shape, radius) in [
+            (Shape::Square, 60),
+            (Shape::Circle, 60),
+            (Shape::Square, 140),
+        ] {
+            let center = (-40, 12);
+            let mut p = Pregen::new(center, radius, shape);
+            let mut done = std::collections::HashSet::new();
+            let mut forgotten = std::collections::HashSet::new();
+            while !p.finished() {
+                let row = p.first_row();
+                done.extend(row.iter().copied());
+                let z = p.row;
+                p.advance(|_, at| at == z);
+                let Some(swept) = p.take_swept() else {
+                    continue;
+                };
+                for x in center.0 - radius - 20..=center.0 + radius + 20 {
+                    for z in center.1 - radius - 20..=center.1 + radius + 20 {
+                        if !swept(x, z) {
+                            continue;
+                        }
+                        assert!(forgotten.insert((x, z)), "{x} {z} twice");
+                        assert!(
+                            (x - 8..=x + 8)
+                                .all(|x| (z - 8..=z + 8).all(|z| done.contains(&(x, z)))),
+                            "{x} {z} still needed"
+                        );
+                    }
+                }
+            }
+            assert!(
+                forgotten.len() * 2 > done.len(),
+                "{shape:?} {radius}: {} of {}",
+                forgotten.len(),
+                done.len()
+            );
         }
     }
 
