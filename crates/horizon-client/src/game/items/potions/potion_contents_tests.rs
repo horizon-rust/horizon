@@ -8,12 +8,16 @@ use horizon_client::motion::PlayerMotion;
 /// A server's game with a player standing at the origin's block.
 fn player_game(resources: &mut Option<std::sync::Arc<crate::game::Resources>>) -> Game<'_> {
     let mut game = server_game(resources);
+    add_player(&mut game);
+    game
+}
+
+fn add_player(game: &mut Game<'_>) {
     game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
     // A fixed name: no generated horizon-player.txt in the working directory.
     game.options.player_name = Some("PotionContents".into());
     game.build_registries();
     game.set_allow_commands(true);
-    game
 }
 
 /// A stack with `custom_effects` of `(effect, duration, amplifier)` on top of
@@ -330,8 +334,13 @@ fn a_lingering_cloud_skips_a_player_no_effect_can_affect() {
         }
     }
 
-    let mut resources = None;
-    let mut game = player_game(&mut resources);
+    // Mods are asked by effect key, which `server_game` does not resolve.
+    crate::game::native_entity_refs::tests::with_game(|game| {
+        add_player(game);
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
     game.mode = horizon_client::command::args::GameMode::Survival;
     let stack =
         ItemStack::new("minecraft:lingering_potion", 1).with_potion("minecraft:night_vision");
@@ -352,7 +361,7 @@ fn a_lingering_cloud_skips_a_player_no_effect_can_affect() {
         .as_ref()
         .unwrap()
         .radius_per_tick;
-    let start = radius(&game);
+    let start = radius(game);
     let kind = game
         .res
         .mob_types()
@@ -395,10 +404,11 @@ fn a_lingering_cloud_skips_a_player_no_effect_can_affect() {
     // dose costs `radiusOnUse`; the denied player costs nothing.
     let ticked = start + shrink - 0.5;
     assert!(
-        (radius(&game) - ticked).abs() < 1.0e-4,
+        (radius(game) - ticked).abs() < 1.0e-4,
         "only the mob's dose costs radiusOnUse: {} vs {ticked}",
-        radius(&game)
+        radius(game)
     );
+    });
 }
 
 /// A stack whose `custom_effects` carry `MobEffectInstance.Details`' flags:
