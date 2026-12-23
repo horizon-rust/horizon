@@ -671,7 +671,7 @@ impl Game<'_> {
         for task in tasks.take_region(id) {
             (task.run)(self);
         }
-        for parcel in tasks.arrivals.take(id) {
+        for parcel in tasks.arrivals.take(id, self.regions.abandoned.as_deref()) {
             self.add_arrivals(parcel);
         }
         for transfer in tasks.take_transfers(id) {
@@ -1072,7 +1072,7 @@ mod tests {
             assert_eq!(tasks.region_len(SERVER), sent + 1);
         }
         assert_eq!(tasks.take_parcels(SERVER).len(), 2);
-        assert_eq!(tasks.arrivals.take(SERVER).len(), 2);
+        assert_eq!(tasks.arrivals.take(SERVER, None).len(), 2);
     }
 
     #[test]

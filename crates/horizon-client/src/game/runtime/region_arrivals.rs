@@ -280,12 +280,20 @@ impl ArrivalList {
         }
     }
 
-    /// The parcels queued for `game`, which holds them from now on.
-    pub(super) fn take(&self, game: RegionId) -> Vec<ArrivalParcel> {
+    /// The parcels queued for `game`, which holds them from now on. A game the watchdog let go gets none: they are for
+    /// the one that takes its place ([`Self::merge`]).
+    pub(super) fn take(
+        &self,
+        game: RegionId,
+        abandoned: Option<&AtomicBool>,
+    ) -> Vec<ArrivalParcel> {
         if self.queued.load(Ordering::Acquire) == 0 {
             return Vec::new();
         }
         let mut state = self.lock();
+        if let_go(abandoned) {
+            return Vec::new();
+        }
         let mut parcels = state.queues.remove(&game).unwrap_or_default();
         self.queued.fetch_sub(parcels.len(), Ordering::Release);
         for parcel in &mut parcels {
@@ -382,10 +390,18 @@ mod tests {
         let abandoned = AtomicBool::new(false);
         let saved = Tag::Int(1);
         let old = list.leave(7, Some(saved.clone()), Some(&abandoned));
+        // One a mod keeps out of saves, still queued: there is nothing to make it again from.
+        let unsaved = list.leave(0, None, None);
+        list.send(ArrivalParcel::of(unsaved), || 7);
         abandoned.store(true, Ordering::Release);
+        assert!(list.take(7, Some(&abandoned)).is_empty());
         assert!(!list.claim(old, Some(&abandoned)));
         let late = list.leave(7, Some(Tag::Int(2)), Some(&abandoned));
         list.merge(7, 0);
+        let queued: Vec<_> = list.take(0, None).iter().map(ArrivalParcel::len).collect();
+        assert_eq!(queued, [1]);
+        assert!(list.claim(unsaved, None));
+        list.landed(unsaved, None);
         let taken = list.take_over(7, 0);
         let [(new, tag)] = &taken[..] else {
             panic!("{taken:?}");
