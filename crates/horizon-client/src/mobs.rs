@@ -1962,6 +1962,11 @@ pub struct Mob {
     /// True for a client's tracked copy of a server entity (`Mob::new_remote`): its pose
     /// is its synched `DATA_POSE`, not server-side bed/camel state.
     pub client_copy: bool,
+    /// A client copy the server has sent entity data for. Until then its health, age and the
+    /// like are the type's defaults, not what the server holds.
+    pub data_synced: bool,
+    /// A client copy the server has sent the health of. The server leaves out a health of 1.
+    pub health_synced: bool,
 }
 /// A mannequin's `description` and `hide_description` (`Mannequin.updateDescription`):
 /// the default `entity.minecraft.mannequin.label`, none at all, or a component.
@@ -4523,6 +4528,8 @@ impl Mob {
             random_textures: Default::default(),
             size_answer: None,
             client_copy: false,
+            data_synced: false,
+            health_synced: false,
             attrs: Attrs {
                 speed: kind.speed,
                 attack_damage: kind.attack_damage,

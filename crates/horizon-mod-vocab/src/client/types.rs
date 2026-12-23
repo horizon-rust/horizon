@@ -1418,6 +1418,8 @@ pub struct ClientLivingSnapshot {
     /// Current health (`LivingEntity.getHealth`) as synced to this client.
     pub health: Option<f32>,
     /// Maximum health (`LivingEntity.getMaxHealth`) as this client holds it.
+    /// The server sends only a changed one, so once the entity's data has
+    /// arrived an unsent maximum is its type's default.
     pub max_health: Option<f32>,
     /// Absorption (`LivingEntity.getAbsorptionAmount`) as synced to this client.
     pub absorption: Option<f32>,

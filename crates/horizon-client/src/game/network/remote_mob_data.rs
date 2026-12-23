@@ -90,7 +90,10 @@ pub(super) fn apply(
             }
             // LivingEntity.DATA_HEALTH_ID: the boss bars and the death
             // animation follow it.
-            (9, Value::Float(health)) => m.health = *health,
+            (9, Value::Float(health)) => {
+                m.health = *health;
+                m.health_synced = true;
+            }
             // LivingEntity.DATA_EFFECT_PARTICLES and DATA_EFFECT_AMBIENCE_ID:
             // the swirls of its effects (`tickEffects` draws them).
             (10, Value::Particles(list)) => m.extra.effect_particles = swirls(list, builtin),
@@ -548,6 +551,7 @@ impl Game<'_> {
         });
         let professions = r.professions.clone();
         if let Some(m) = self.mob_index.get_mut(&mut self.mobs, id as u32) {
+            m.data_synced = true;
             let stare_sound =
                 super::villager_client::receive(m, values, &r.builtin, r.entity_id, &professions);
             apply_registry_data(m, values, &r.registries, self.world.game_time);

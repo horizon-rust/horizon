@@ -1486,6 +1486,7 @@ impl Game<'_> {
                     && let Some(m) = self.mob_index.get_mut(&mut self.mobs, p.id as u32)
                 {
                     m.health = 0.0;
+                    m.health_synced = true;
                 }
                 // LivingEntity.handleEntityEvent 3 on this player: its death
                 // sound at `(nextFloat() - nextFloat()) * 0.2F + 1.0F` from

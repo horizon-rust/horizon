@@ -66,10 +66,17 @@ impl Game<'_> {
             }
             Target::Mob(id) => {
                 let mob = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
-                snapshot.health = Some(mob.health);
-                snapshot.max_health = Some(mob.attrs.max_health);
                 // Absorption is never synced for tracked mobs (seeded 0.0, no update path), so it stays unknown.
-                snapshot.alive = Some(mob.health > 0.0);
+                if mob.health_synced {
+                    snapshot.health = Some(mob.health);
+                    snapshot.alive = Some(mob.health > 0.0);
+                }
+                if !mob.data_synced {
+                    return Some(snapshot);
+                }
+                // The server leaves out what is at its default, so from here
+                // on a value it did not send is that default.
+                snapshot.max_health = Some(mob.attrs.max_health);
                 snapshot.baby = if &*mob.kind.id == "minecraft:player" {
                     Some(false)
                 } else if horizon_client::mobs::species::can_be_a_baby(mob.species()) {
@@ -128,9 +135,10 @@ mod tests {
     use horizon_core::geometry::Vec3;
     use horizon_protocol::{
         connection::Pipe,
+        entity_data::Value,
         packets::play::{self, AddEntity, Clientbound as C},
     };
-    use mod_api::{EntityRef, WorldEpoch};
+    use mod_api::{ClientLivingSnapshot, EntityRef, WorldEpoch};
 
     #[test]
     #[ignore = "daily"]
@@ -165,14 +173,29 @@ mod tests {
                 .unwrap();
             };
 
+            let sync_health = |game: &mut super::super::Game<'_>, id: i32, health: f32| {
+                game.handle_packet(C::SetEntityData(play::SetEntityData {
+                    id,
+                    values: vec![(9, 3, Value::Float(health))],
+                }))
+                .unwrap();
+            };
+
+            // Before the server's entity data arrives nothing is known: the
+            // type's defaults are not reported as the wolf's own.
+            add(game, 31, "minecraft:wolf");
+            let wolf = game.entity(31).unwrap();
+            assert_eq!(
+                game.client_living_snapshot(wolf),
+                Some(ClientLivingSnapshot::new(wolf, game.entity_kind(wolf)))
+            );
+
             // A tracked wolf with synced state: every field the client holds
             // is Some, effects are unknown until sent, and LivingRef still
             // does not resolve for it on a client.
-            add(game, 31, "minecraft:wolf");
-            let wolf = game.entity(31).unwrap();
+            sync_health(game, 31, 12.5);
             {
                 let mob = game.mobs.iter_mut().find(|m| m.id == 31).unwrap();
-                mob.health = 12.5;
                 mob.absorption = 2.0;
                 mob.attrs.max_health = 24.0;
                 mob.extra.tame = true;
@@ -215,7 +238,7 @@ mod tests {
             // A dying creeper: synced zero health is Some, and the questions
             // that do not apply to its kind are None.
             add(game, 32, "minecraft:creeper");
-            game.mobs.iter_mut().find(|m| m.id == 32).unwrap().health = 0.0;
+            sync_health(game, 32, 0.0);
             let creeper = game.entity(32).unwrap();
             let snapshot = game.client_living_snapshot(creeper).unwrap();
             assert_eq!(snapshot.health, Some(0.0));
