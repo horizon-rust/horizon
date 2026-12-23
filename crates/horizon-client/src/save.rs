@@ -8383,6 +8383,9 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         chunk.entities.extend(self.save.load_entities(x, z));
         Some(chunk)
     }
+    fn stored_entities(&self, x: i32, z: i32) -> Vec<Tag> {
+        self.save.load_entities(x, z)
+    }
     fn lod_surface(&self, worker: &mut G::Worker, x: i32, z: i32) -> Option<crate::lod::Surface> {
         // Resident/visited summaries override this procedural fallback in the LOD cache.
         self.inner.lod_surface(worker, x, z)

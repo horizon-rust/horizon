@@ -1051,6 +1051,9 @@ pub struct Chunk {
     /// Finished from a proto chunk just now, in any kind of world, not read
     /// from a save (`ChunkEvent.Load`'s `isNewChunk`).
     pub generated: bool,
+    /// Of a generated chunk, how many of `entities` its generation placed: they come first, then
+    /// the ones the save held for it.
+    pub generated_entities: usize,
     /// Block entities read from a save, moved into the world on arrival.
     pub block_entities: Vec<((i32, i32, i32), block_entity::BlockEntity)>,
     /// On a save snapshot, the store revision each of `block_entities` had
@@ -1194,6 +1197,7 @@ impl Chunk {
             light_loaded: false,
             fresh: false,
             generated: false,
+            generated_entities: 0,
             block_entities: Vec::new(),
             block_entity_revisions: Vec::new(),
             block_names: Vec::new(),
