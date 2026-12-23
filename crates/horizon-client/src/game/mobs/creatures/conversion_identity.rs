@@ -254,7 +254,12 @@ mod tests {
         with_game(|game| {
             game.world.health_rules.difficulty = Difficulty::Hard;
             let at = Vec3::new(0.5, 64.0, 0.5);
-            let zombie_kind = game.res.mob_types().get("minecraft:zombie").unwrap().clone();
+            let zombie_kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
             let villager_kind = game
                 .res
                 .mob_types()
