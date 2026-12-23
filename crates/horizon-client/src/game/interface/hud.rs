@@ -479,6 +479,7 @@ impl Game<'_> {
             let kind = (!self.creative && !spectator)
                 .then(|| self.player_heart_kind())
                 .flatten();
+            let exhaustion = self.hud_exhaustion();
             if let Some(kind) = kind
                 && let Some(p) = &mut self.player
             {
@@ -498,7 +499,7 @@ impl Game<'_> {
                         .unwrap_or(0.0) as i32,
                     food: p.health.food.food,
                     saturation: p.health.food.saturation,
-                    exhaustion: self.hud_exhaustion(),
+                    exhaustion,
                     kind,
                     regeneration: effects.get("regeneration").is_some(),
                     hunger: effects.get("hunger").is_some(),
