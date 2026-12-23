@@ -1855,6 +1855,11 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         }
         play::Clientbound::DisguisedChat(m) => {
             stand_in::text_down(ids, &mut m.message);
+            // The speaker, a mob for `/execute as <mob> run say`, and whom a message is for.
+            stand_in::text_down(ids, &mut m.chat_type.name);
+            if let Some(target) = &mut m.chat_type.target {
+                stand_in::text_down(ids, target);
+            }
             Some(())
         }
         play::Clientbound::PlayerCombatKill(m) => {
@@ -3412,6 +3417,43 @@ mod tests {
             expected.bytes(&list(&[(own(APPLE), 2)])[1..]);
             assert_eq!(sent, expected.data, "container for {version:?}");
         }
+    }
+
+    /// `/execute as <frostbite> run say`: 26.3 fails the whole packet on a hover naming a mob it lacks.
+    #[test]
+    fn a_26_3_client_reads_what_a_new_mob_says() {
+        use horizon_core::nbt::Tag;
+        let string = |s: &str| Tag::String(s.into());
+        let speaker = |hover: bool, fallback: bool| {
+            let mut name = vec![("translate", string("entity.minecraft.frostbite"))];
+            if hover {
+                name.push((
+                    "hover_event",
+                    Tag::compound([
+                        ("action", string("show_entity")),
+                        ("id", string("minecraft:frostbite")),
+                        ("uuid", Tag::IntArray(vec![1, 2, 3, 4])),
+                    ]),
+                ));
+            }
+            if fallback {
+                name.push(("fallback", string("Frostbite")));
+            }
+            Tag::compound(name)
+        };
+        let said = |name: Tag| play::DisguisedChat {
+            message: string("hi"),
+            chat_type: play::ChatTypeBound {
+                chat_type: play::ChatTypeHolder::Registry(1),
+                target: Some(name.clone()),
+                name,
+            },
+        };
+        let sent = read_as_26_3(&play::Clientbound::DisguisedChat(said(speaker(
+            true, false,
+        ))));
+        let read = play::DisguisedChat::read(&mut Reader::new(&sent)).unwrap();
+        assert_eq!(read, said(speaker(false, true)));
     }
 
     #[test]
