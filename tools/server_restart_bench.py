@@ -224,11 +224,28 @@ def server_env(trace):
     return env
 
 
+# Marks a folder as the tool's own: only such a folder is ever cleared.
+MARKER = ".restart-bench"
+
+
+def claim(folder):
+    """Makes `folder` the tool's own, refusing one that holds files it did not put there."""
+    if folder.exists() and not (folder / MARKER).is_file() and any(folder.iterdir()):
+        sys.exit(f"{folder} holds files this tool did not make; move them or pick another --work")
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / MARKER).touch()
+
+
+def refuse_in_work(option, path, work):
+    if path.is_relative_to(work):
+        sys.exit(f"{option} {path} is inside {work}, which the tool clears; keep it elsewhere")
+
+
 def prepare(args, binary, folder, port):
     """A server folder with server.toml for `binary`. Its `.horizon-cache` stays from run to run."""
-    folder.mkdir(parents=True, exist_ok=True)
+    claim(folder)
     for name in os.listdir(folder):
-        if name == ".horizon-cache":
+        if name in (".horizon-cache", MARKER):
             continue
         path = folder / name
         shutil.rmtree(path) if path.is_dir() and not path.is_symlink() else path.unlink()
@@ -606,36 +623,33 @@ def summarize(results, labels, floor):
 
 def make_world(args, binary, folder, out):
     """Bots spread over a grid and explore outwards (`--explore` seconds); then, on a restarted server, they go
-    back to their spots and stay, so their player data is saved there. An existing `--make-world` folder is
-    carried on from."""
-    port = free_port()
+    back to their spots and stay, so their player data is saved there. It is made in the scratch folder and
+    moved to `--make-world` once every session is done; an existing path there is never touched."""
     args.world, world = None, Path(args.make_world).resolve()
-    prepare(args, binary, folder, port)
     if world.exists():
-        shutil.move(world, folder / "world")
-    try:
-        sessions = ([("explore", args.explore)] if args.explore else []) + [("idle", 20)]
-        for behaviour, seconds in sessions:
-            # A server of its own each: the second bots join a freshly started one, as after a restart.
-            server = Server(binary, folder, out, f"make-{behaviour}", trace=False)
-            bots = None
-            try:
-                server.wait_up(port, server.launched, args.timeout)
-                extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
-                bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
-                wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout, server.process, 0.5)
-                spread_bots(server, bots, args)
-                time.sleep(seconds)
-                if behaviour == "idle":
-                    wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout,
-                             server.process, 0.5)
-            finally:
-                if bots:
-                    bots.stop()
-                server.stop()
-    finally:  # a failed session must not leave the world where the next run deletes it
-        if (folder / "world").exists():
-            shutil.move(folder / "world", world)
+        sys.exit(f"--make-world {world} exists already; name a new folder")
+    port = free_port()
+    prepare(args, binary, folder, port)
+    sessions = ([("explore", args.explore)] if args.explore else []) + [("idle", 20)]
+    for behaviour, seconds in sessions:
+        # A server of its own each: the second bots join a freshly started one, as after a restart.
+        server = Server(binary, folder, out, f"make-{behaviour}", trace=False)
+        bots = None
+        try:
+            server.wait_up(port, server.launched, args.timeout)
+            extra = ["--explore-distance", str(args.explore * 22)] if behaviour == "explore" else []
+            bots = Bots(binary, port, args, out, f"make-{behaviour}", behaviour, extra)
+            wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout, server.process, 0.5)
+            spread_bots(server, bots, args)
+            time.sleep(seconds)
+            if behaviour == "idle":
+                wait_for("every bot in play", lambda: len(bots.in_play()) == args.bots, args.timeout,
+                         server.process, 0.5)
+        finally:
+            if bots:
+                bots.stop()
+            server.stop()
+    shutil.move(folder / "world", world)
     subprocess.run(["du", "-sh", world], check=True)
 
 
@@ -663,8 +677,11 @@ def main():
     ap.add_argument("--make-world", help="make the large world here instead of measuring")
     ap.add_argument("--explore", type=float, default=600, help="seconds the bots explore in --make-world")
     args = ap.parse_args()
-    raise_stack()
     work = Path(args.work).expanduser().resolve()
+    for option, value in (("--world", args.world), ("--make-world", args.make_world)):
+        if value:
+            refuse_in_work(option, Path(value).expanduser().resolve(), work)
+    raise_stack()
     out = Path(args.out).expanduser().resolve() if args.out else work / time.strftime("out-%H%M%S")
     out.mkdir(parents=True, exist_ok=True)
     bins = [Path(b).expanduser().resolve() for b in args.bin]
@@ -680,7 +697,8 @@ def main():
     folders = [work / f"server-{label}" for label in labels]
     # One start per binary first fills its `.horizon-cache`, as a server that has run before has it.
     for binary, folder, label in zip(bins, folders, labels):
-        shutil.rmtree(folder, ignore_errors=True)
+        claim(folder)
+        shutil.rmtree(folder)
         prime = argparse.Namespace(**{**vars(args), "startup_only": True, "cold": False, "empty_cache": False,
                                       "settle": 2})
         run_once(prime, binary, folder, out, f"{label}-prime")

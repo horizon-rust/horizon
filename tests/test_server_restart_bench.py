@@ -1,7 +1,12 @@
+import argparse
 import json
+from pathlib import Path
+import sys
+import tempfile
 import unittest
+from unittest import mock
 
-from tools.server_restart_bench import Bots, spot
+from tools.server_restart_bench import Bots, main, make_world, spot
 
 
 class ServerRestartBenchTests(unittest.TestCase):
@@ -21,6 +26,26 @@ class ServerRestartBenchTests(unittest.TestCase):
         bots.output = type("Output", (), {"lines": [(0.0, line) for line in lines]})()
         self.assertEqual(bots.returned(10), {0: 14})
         self.assertEqual(bots.in_play(), {0, 2})
+
+    def test_make_world_leaves_an_existing_world_alone(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = Path(tmp, "world")
+            world.mkdir()
+            (world / "level.dat").write_text("mine")
+            args = argparse.Namespace(make_world=str(world))
+            with self.assertRaisesRegex(SystemExit, "exists already"):
+                make_world(args, Path(tmp, "bin"), Path(tmp, "work", "make"), Path(tmp, "out"))
+            self.assertEqual((world / "level.dat").read_text(), "mine")
+
+    def test_a_world_inside_the_work_folder_is_refused_and_kept(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            world = Path(tmp, "server-bin", "world")
+            world.mkdir(parents=True)
+            (world / "level.dat").write_text("mine")
+            argv = ["bench", "--bin", str(Path(tmp, "bin")), "--work", tmp, "--world", str(world)]
+            with mock.patch.object(sys, "argv", argv), self.assertRaisesRegex(SystemExit, "which the tool clears"):
+                main()
+            self.assertEqual((world / "level.dat").read_text(), "mine")
 
 
 if __name__ == "__main__":
