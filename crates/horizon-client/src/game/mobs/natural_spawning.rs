@@ -4375,7 +4375,7 @@ mod tests {
                     let mut player = mob.position;
                     player.x += 40.0;
                     world.nearest_player = Some(player);
-                    let kept = horizon_client::mobs::ai::despawn_check(&mut mob, &world);
+                    let kept = horizon_client::mobs::ai::despawn_check(&mut mob, &world, world.nearest_player, world.difficulty.effective == 0.0);
                     let untouched_random =
                         mob.random.next_int_bound(1 << 30) == untouched.next_int_bound(1 << 30);
                     (kept, untouched_random)
@@ -4428,7 +4428,7 @@ mod tests {
             let mut player = mob.position;
             player.x += 40.0;
             world.nearest_player = Some(player);
-            horizon_client::mobs::ai::despawn_check(&mut mob, &world);
+            horizon_client::mobs::ai::despawn_check(&mut mob, &world, world.nearest_player, world.difficulty.effective == 0.0);
             assert_eq!(mob.despawn, mod_api::Despawn::Default);
             assert_ne!(
                 mob.random.next_int_bound(1 << 30),
