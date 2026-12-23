@@ -3315,8 +3315,13 @@ impl Renderer {
         self.prepared_ranges.clear();
     }
 
-    pub async fn new(
-        window: Arc<Window>,
+    /// The window whose surface was configured, including a replacement at startup.
+    pub fn window(&self) -> &Arc<Window> {
+        &self.window
+    }
+
+    pub async fn new<'a>(
+        window: impl Into<RendererWindow<'a>>,
         offscreen: bool,
         sprite_pixels: &[u8],
         sprite_size: u32,
@@ -3341,6 +3346,7 @@ impl Renderer {
         display: output::DisplayReading,
     ) -> Result<Self> {
         shader_loop_proofs();
+        let mut target = window.into();
         let Opened {
             instance,
             surface,
@@ -3367,7 +3373,7 @@ impl Renderer {
                             .take();
                         Some(match spare {
                             Some(surface) => surface,
-                            None => renderer.instance.create_surface(window.clone())?,
+                            None => renderer.instance.create_surface(target.current.clone())?,
                         })
                     },
                     instance: renderer.instance.clone(),
@@ -3381,7 +3387,7 @@ impl Renderer {
             None => {
                 let _step = crate::spans::startup::step("renderer.open_device");
                 open_device(
-                    &window,
+                    &mut target,
                     offscreen,
                     api,
                     request.needs(layers, settings.ray_tracing, settings.terrain_pipeline),
@@ -3389,6 +3395,7 @@ impl Renderer {
                 .await?
             }
         };
+        let window = target.current;
         // A device that is already lost, one `previous` handed over included, makes every
         // resource built below invalid, so building them is work nobody can use (#15464).
         // Report the loss, which the game answers with a renderer on a new device.
