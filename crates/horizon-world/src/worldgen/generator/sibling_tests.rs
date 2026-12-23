@@ -259,10 +259,18 @@ fn a_rebuilt_start_is_the_unplaced_one() {
     let keys: Vec<_> = (-24..24)
         .flat_map(|x| (-24..24).map(move |z| ChunkPos::new(x, z)))
         .collect();
-    let all = |worker: &mut GeneratorWorker| -> Vec<(ChunkPos, String)> {
+    // What a save keeps of the starts: the placement state, and none of the lazily filled caches.
+    let saved = |worker: &mut GeneratorWorker, key: ChunkPos| -> Vec<horizon_core::nbt::Tag> {
+        (worker.structure_starts(key).iter())
+            .map(|start| {
+                (start.save()).unwrap_or_else(|| panic!("{} at {key:?} has no save", start.name))
+            })
+            .collect()
+    };
+    let all = |worker: &mut GeneratorWorker| -> Vec<(ChunkPos, Vec<horizon_core::nbt::Tag>)> {
         keys.iter()
-            .map(|&key| (key, format!("{:?}", worker.structure_starts(key))))
-            .filter(|(_, starts)| starts != "[]")
+            .map(|&key| (key, saved(worker, key)))
+            .filter(|(_, starts)| !starts.is_empty())
             .collect()
     };
     let made = all(&mut worker);
@@ -283,7 +291,7 @@ fn a_rebuilt_start_is_the_unplaced_one() {
                 .expect("proto")
         });
         worker.decorate(&mut region).expect("decorate");
-        placed += usize::from(format!("{:?}", worker.structure_starts(*key)) != *made);
+        placed += usize::from(saved(&mut worker, *key) != *made);
     }
     assert!(placed > 0, "no start keeps what its placement did");
 }
