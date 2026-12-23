@@ -79,7 +79,7 @@ def measure(control, side, limit, stream, report):
     # The final baseline reply immediately precedes the ignition request.
     baseline = []
     start = time.monotonic()
-    while not baseline or baseline[-1][0] < 3:
+    while not baseline or baseline[-1][0] - baseline[0][0] < 3:
         if baseline:
             time.sleep(0.2)
         baseline.append(sample(control, start, 10))

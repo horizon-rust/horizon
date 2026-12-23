@@ -33,6 +33,13 @@ class ChainTests(unittest.TestCase):
         with patch.object(bench.time, "monotonic", return_value=0) as clock, patch.object(bench.time, "sleep"):
             bench.measure(control, 10, 60, self.stream, self.report)
 
+    def test_slow_first_reply_still_measures_three_seconds_of_baseline(self):
+        self.simulate(iter([(4, 100, 80, 0), (5, 160, 100, 0), (7, 460, 140, 0),
+                            (8, 580, 160, 1), (11, 880, 220, 42), (12, 940, 240, 0),
+                            (14, 1180, 280, 0)]))
+        self.assertEqual(self.report["baseline_fps"], 120)
+        self.assertEqual(self.report["first_secondary_s"], 4)
+
     def test_stall_in_first_blast_counts_and_recovery_is_separate(self):
         self.simulate(iter([(0, 0, 0, 0), (3, 900, 60, 0), (6, 1800, 120, 1),
                             (10, 1801, 125, 72), (11, 1810, 130, 0), (13, 2410, 170, 0)]))
