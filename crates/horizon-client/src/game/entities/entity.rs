@@ -801,20 +801,11 @@ mod render_bounds_tests {
         let mut stand = ArmorStand::new(1, Vec3::new(4.0, 64.0, -2.0), 90.0);
         stand.show_arms = true;
         stand.pose[2] = [180.0, 0.0, 45.0];
-        stand.equipment[0] = Some(horizon_client::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:iron_sword".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        });
-        stand.equipment[5] = Some(horizon_client::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:banner".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        });
+        stand.equipment[0] = Some(horizon_client::items::ItemStack::new(
+            "minecraft:iron_sword",
+            1,
+        ));
+        stand.equipment[5] = Some(horizon_client::items::ItemStack::new("minecraft:banner", 1));
         let bounds = stand.render_bounds(0.5);
         assert!(bounds.min_position().x <= 2.0);
         assert!(bounds.max_position().x >= 6.0);
@@ -1304,7 +1295,14 @@ macro_rules! define_entity_handles {
             /// Verify a stable identity before returning any index-bearing handle.
             /// Removed next identities resume at the next surviving original join.
             /// The captured join ceiling excludes entities spawned by callbacks.
-            pub(super) fn next_entity_id(&self, cursor: &mut EntityIdCursor) -> Option<(u32, EntityHandle)> {
+            /// Entities `passed` says by their position the caller would do
+            /// nothing to are stepped over in one run over their list: the same
+            /// as the caller skipping each. Projectiles are all returned.
+            pub(super) fn next_entity_id(
+                &self,
+                cursor: &mut EntityIdCursor,
+                passed: impl Fn(Vec3) -> bool,
+            ) -> Option<(u32, EntityHandle)> {
                 $({
                     let (next, hint, remaining) = &mut cursor.$field;
                     if *remaining > 0 {
@@ -1316,11 +1314,24 @@ macro_rules! define_entity_handles {
                                     self$(.$list)+.iter().position(|e| e.join_seq() > join && e.join_seq() < cursor.before)
                                 })
                             };
-                            if let Some(i) = index {
-                                *remaining -= 1;
-                                *hint = i + 1;
-                                *next = self$(.$list)+.get(i + 1).filter(|e| e.join_seq() < cursor.before).map(|e| (e.id(), e.join_seq()));
-                                return Some((self$(.$list)+[i].id(), EntityHandle::$kind(i)));
+                            if let Some(mut i) = index {
+                                if !matches!(EntityHandle::$kind(0), EntityHandle::Projectile(_)) {
+                                    let run = self$(.$list)+[i..]
+                                        .iter()
+                                        .take(*remaining)
+                                        .take_while(|e| e.join_seq() < cursor.before && passed(Entity::position(*e)))
+                                        .count();
+                                    i += run;
+                                    *remaining -= run;
+                                }
+                                if *remaining > 0
+                                    && let Some(e) = self$(.$list)+.get(i).filter(|e| e.join_seq() < cursor.before)
+                                {
+                                    *remaining -= 1;
+                                    *hint = i + 1;
+                                    *next = self$(.$list)+.get(i + 1).filter(|e| e.join_seq() < cursor.before).map(|e| (e.id(), e.join_seq()));
+                                    return Some((e.id(), EntityHandle::$kind(i)));
+                                }
                             }
                         }
                         *remaining = 0;
@@ -3322,6 +3333,8 @@ mod portal_bounds_tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 180.0,
@@ -3426,6 +3439,10 @@ mod trident_selector_tests {
 #[cfg(test)]
 #[path = "entity/restore_tests.rs"]
 mod restore_tests;
+
+#[cfg(test)]
+#[path = "entity/passing_walk_tests.rs"]
+mod passing_walk_tests;
 
 #[cfg(test)]
 mod join_order_tests {

@@ -1181,6 +1181,16 @@ fn installed_checked_in(versions: &Path) -> Result<Vec<String>, String> {
     Ok(tags)
 }
 
+/// `installed` with `tag` too, in the order [`installed`] will list them, and whether that order is
+/// certain ([`newest_first`]).
+pub(crate) fn installed_with(mut installed: Vec<String>, tag: &str) -> (Vec<String>, bool) {
+    if !installed.iter().any(|t| t == tag) {
+        installed.push(tag.to_owned());
+    }
+    let certain = newest_first(&mut installed, crate::nightly::published_at);
+    (installed, certain)
+}
+
 /// Sorts `tags` newest first: by [`release_order`], then Nightlies of one day by when they came
 /// out (`published`, `YYYY-MM-DD HH:MM` UTC), then by the tag, so the order never depends on the
 /// folder listing. False when two Nightlies of one day had no time to tell them apart.
@@ -1329,7 +1339,8 @@ fn pinned_file(
 /// it by the current release keys), checks it and unpacks it; `progress` gets the fraction done.
 pub fn install(release: &Release, progress: impl Fn(f32)) -> Result<(), String> {
     crate::launcher_log::info("Install: resolving the game build");
-    let result = install_release(release, progress);
+    let result = crate::held_update::before_install(&release.tag)
+        .and_then(|()| install_release(release, progress));
     crate::launcher_log::outcome("Install game build", result.is_ok());
     result
 }
@@ -1451,7 +1462,9 @@ fn disk_use_in(dir: &Path) -> u64 {
                 Ok(t) if t.is_dir() => size(&e.path()),
                 // `fs::metadata` follows the link (a file link counts its
                 // target); `file_type` above is what stops the recursion.
-                Ok(_) => fs::metadata(e.path()).map_or(0, |m| m.len()),
+                Ok(t) if t.is_symlink() => fs::metadata(e.path()).map_or(0, |m| m.len()),
+                // Windows already returned this metadata with the directory entry.
+                Ok(_) => e.metadata().map_or(0, |m| m.len()),
                 Err(_) => 0,
             })
             .sum()
@@ -4217,10 +4230,18 @@ fn launcher_update_from(releases: &[Release], own: &str) -> Option<Release> {
 
 /// Load the game's release list and both update kinds from the same snapshot. A list error
 /// reaches both.
+/// `fresh`: the bases are asked now, never the list read in the last [`FRESH`] (the Versions
+/// page's Refresh).
 pub fn releases_and_updates(
+    fresh: bool,
     on_releases: impl FnOnce(Result<Vec<Release>, String>),
 ) -> Result<Updates, String> {
-    releases_and_updates_with(release_list, installed, launcher_releases_in, on_releases)
+    releases_and_updates_with(
+        || release_list_with(fresh),
+        installed,
+        launcher_releases_in,
+        on_releases,
+    )
 }
 
 fn releases_and_updates_with(
@@ -4270,7 +4291,7 @@ fn architecture_update(releases: &[Release], installed: &[String]) -> Option<Rel
 
 /// A release-list check for both kinds of update.
 pub fn check_updates() -> Result<Updates, String> {
-    releases_and_updates(|_| {})
+    releases_and_updates(false, |_| {})
 }
 
 mod update_selection;
@@ -4296,9 +4317,11 @@ fn install_tag_with(
     let target = if as_update {
         None
     } else {
-        let id = Settings::load_checked()?
+        let settings = Settings::load_checked()?;
+        let id = settings
             .instance
-            .unwrap_or_else(|| crate::instances::DEFAULT.into());
+            .clone()
+            .unwrap_or_else(|| crate::instances::selected_with(&settings).id);
         Some(crate::instances::manual_install_target(id)?)
     };
     let releases = releases()?;
@@ -5290,7 +5313,7 @@ pub struct Running {
 }
 
 pub use crate::run_leases::control::startup_cleanup;
-pub use play_log::{prepare_command, RuntimeGuard};
+pub use play_log::{prepare_command, starting, RuntimeGuard};
 
 /// Spawn a terminal-attached game through the same lifetime protocol as GUI launches.
 pub fn spawn_attached(cmd: &mut Command) -> std::io::Result<std::process::Child> {
@@ -5336,6 +5359,13 @@ mod tests {
         if file_link(dir.join("a.txt"), dir.join("filelink")).is_ok() {
             expected += 100;
         }
+        // A dangling link counts 0 (`fs::metadata` on it fails, like a
+        // missing file), so creating one must not change the total. If the
+        // symlink arm ever dropped to entry metadata, this would count the
+        // target-name length instead and fail here.
+        let broken = file_link(dir.join("missing-target"), dir.join("brokenlink"));
+        // Windows refuses links without Developer Mode or admin rights.
+        assert!(cfg!(windows) || broken.is_ok(), "{broken:?}");
         if dir_link(dir.clone(), dir.join("cycle")).is_ok() {
             expected += fs::metadata(&dir).unwrap().len();
         }
@@ -9028,13 +9058,13 @@ pub fn {f}("
         // Once there they stay as they are, even when the scratch output is gone.
         fs::remove_dir_all(versions.join("v2026.10.13/.local/datagen")).unwrap();
         assert!(complete_reports(&versions, "v2026.10.13"));
-        let left: Vec<_> = fs::read_dir(resources("v2026.10.14"))
+        let left = fs::read_dir(resources("v2026.10.14"))
             .unwrap()
             .flatten()
             .map(|e| e.file_name().into_string().unwrap())
             .filter(|n| n.contains("partial"))
-            .collect();
-        assert!(left.is_empty());
+            .count();
+        assert_eq!(left, 0);
         let _ = fs::remove_dir_all(&versions);
     }
 

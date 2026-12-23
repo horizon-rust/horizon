@@ -1203,9 +1203,14 @@ pub fn width_over_depth(limb: usize, slim: bool, overlay: bool) -> f32 {
 
 /// The body's bend in `posed`, if a mod bent it: the matrix (in blocks, as [`super::render::posed`]
 /// gives it) of its upper half in the body's space, which carries what hangs from the shoulders,
-/// a cape or elytra.
-pub fn upper_body(posed: Option<&ModPose>) -> Option<glam::Mat4> {
+/// a cape or elytra. `None` when `model` (the body model being drawn) has no split upper half for
+/// the bend to turn: a custom model `split_limbs` never touched keeps its chest straight, so what
+/// hangs from it must not turn either.
+pub fn upper_body(posed: Option<&ModPose>, model: &super::Part) -> Option<glam::Mat4> {
     let bend = posed?.bends[BODY_BEND]?;
+    if !model.has_part(super::LIMBS[BODY_BEND].half) {
+        return None;
+    }
     let aspect = width_over_depth(BODY_BEND, false, false);
     let (upper, _) = bend_poses(joint(BODY_BEND, false), aspect, bend);
     Some(super::render::posed(glam::Mat4::IDENTITY, upper))
@@ -1703,11 +1708,26 @@ mod body_pose_tests {
         };
         let waist = joint(BODY_BEND, true);
         assert_eq!(waist, glam::Vec3::new(0.0, 6.0, 0.0));
+        // A body model split at the waist (a `chest` part) and one that was not.
+        let part = |name: &str, children: Vec<super::super::Part>| super::super::Part {
+            name: name.into(),
+            pose: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0],
+            polygons: Vec::new(),
+            children,
+        };
+        let split = part("root", vec![part("body", vec![part("chest", Vec::new())])]);
+        let whole = part("root", vec![part("body", Vec::new())]);
         let mut posed = ModPose::default();
-        assert!(upper_body(Some(&posed)).is_none() && upper_body(None).is_none());
+        assert!(
+            upper_body(Some(&posed), &split).is_none()
+                && upper_body(None, &split).is_none()
+                && upper_body(Some(&posed), &whole).is_none()
+        );
         // A quarter turn the positive way: the neck, 6 pixels above the waist, comes forwards
         // (towards -z, where the face looks).
         posed.bends[BODY_BEND] = Some([0.0, FRAC_PI_2]);
+        // No split chest, no bend: the cape must not be carried off a straight chest.
+        assert!(upper_body(Some(&posed), &whole).is_none());
         let (chest, _) = bend_poses(waist, 2.0, [0.0, FRAC_PI_2]);
         let neck = at(chest, glam::Vec3::ZERO);
         assert!(
@@ -1715,7 +1735,7 @@ mod body_pose_tests {
             "{neck}"
         );
         // The cape, hung from the shoulders at the back, goes with the chest.
-        let upper = upper_body(Some(&posed)).unwrap();
+        let upper = upper_body(Some(&posed), &split).unwrap();
         let cape = [0.0, 0.0, 2.0, 0.1, 0.0, 0.0, 1.0, 1.0, 1.0];
         let carried = carried(upper, cape);
         let hem = glam::Vec3::new(0.0, 16.0, 1.0);
@@ -1731,6 +1751,17 @@ mod flight_pose_tests {
     use super::*;
     use horizon_core::geometry::Vec3;
     use std::sync::Arc;
+
+    const STILL: State = State {
+        pos: 0.0,
+        speed: 0.0,
+        age: 0.0,
+        y_rot: 0.0,
+        x_rot: 0.0,
+        swing: 0.0,
+        baby: false,
+        partial: 0.0,
+    };
 
     #[test]
     fn spectators_show_only_the_head_and_its_hat() {
@@ -1829,16 +1860,7 @@ mod flight_pose_tests {
                 .into_iter()
                 .map(|n| (n, [0.0; 9])),
         );
-        let s = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 5.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let s = State { age: 5.0, ..STILL };
         humanoid(&mut p, &s, &Hum::new(ArmPose::Spyglass, ArmPose::Empty));
         // The pose alone, the head looking straight: no bob on the pitch or the roll.
         assert_eq!(p.get("right_arm")[3], -1.919_862_2);
@@ -1864,16 +1886,7 @@ mod flight_pose_tests {
         kind.species = Species::Enderman;
         let mut seated = Mob::new(1, Arc::new(kind), Vec3::ZERO, 0.0);
         seated.extra.passenger = true;
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         let mut poses = Poses::from_entries(
             [
                 "head",
@@ -1917,14 +1930,8 @@ mod flight_pose_tests {
     #[test]
     fn flight_slows_limbs_and_sets_the_head_pose() {
         let state = State {
-            pos: 0.0,
             speed: 1.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
+            ..STILL
         };
         let make = || {
             Poses::from_entries(
@@ -1966,16 +1973,7 @@ mod flight_pose_tests {
     /// little. Standing takes neither, legacy flag or not.
     #[test]
     fn the_legacy_crouch_pose_raises_the_legs_instead_of_sinking_the_body() {
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         let make = || {
             Poses::from_entries(
                 [
@@ -2029,12 +2027,8 @@ mod flight_pose_tests {
         let state = State {
             pos: 7.0,
             speed: 1.0,
-            age: 0.0,
-            y_rot: 0.0,
             x_rot: 30.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
+            ..STILL
         };
         let make = || {
             Poses::from_entries(
@@ -2130,16 +2124,7 @@ mod flight_pose_tests {
         // the arm's pose, and a shield (an item with `blocks_attacks`) uses
         // the BLOCK animation, so the arm is held up across the body
         // (#2289).
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         let mut p = Poses::from_entries(
             ["head", "right_arm", "left_arm"]
                 .into_iter()
@@ -2177,16 +2162,7 @@ mod flight_pose_tests {
         // AvatarRenderer.getArmPose: a brush being used is the BRUSH pose, and
         // HumanoidModel.poseRightArm drops that arm twice as far as ITEM
         // (#4273: brushing had no third-person arm pose at all).
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         let make = || {
             Poses::from_entries(
                 ["head", "right_arm", "left_arm"]
@@ -2241,16 +2217,7 @@ mod flight_pose_tests {
 
     #[test]
     fn a_declared_arm_pose_replaces_the_pose_the_held_item_gives() {
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         let make = || {
             Poses::from_entries(
                 ["head", "right_arm", "left_arm", "right_leg", "left_leg"]
@@ -2286,16 +2253,7 @@ mod flight_pose_tests {
 
     #[test]
     fn humanoid_mob_item_poses_reach_both_arms_and_ignore_empty_hands() {
-        let state = State {
-            pos: 0.0,
-            speed: 0.0,
-            age: 0.0,
-            y_rot: 0.0,
-            x_rot: 0.0,
-            swing: 0.0,
-            baby: false,
-            partial: 0.0,
-        };
+        let state = STILL;
         for (anim, pose, expected) in [
             (Anim::Zombie, ArmPose::ThrowTrident, -PI),
             (Anim::Drowned, ArmPose::ThrowTrident, -PI),
@@ -2363,16 +2321,7 @@ mod flight_pose_tests {
                 .into_iter()
                 .map(|part| (part, [0.0; 9])),
             );
-            let state = State {
-                pos: 0.0,
-                speed: 0.0,
-                age: 0.0,
-                y_rot: 0.0,
-                x_rot: 0.0,
-                swing: 0.0,
-                baby: false,
-                partial: 0.0,
-            };
+            let state = STILL;
             setup(&m, &state, &mut p, &HashMap::new());
             for arm in ["right_arm", "left_arm"] {
                 assert!((p.get(arm)[3] + PI / 2.0).abs() < 1e-6);

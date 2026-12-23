@@ -42,7 +42,6 @@ Cases:
 - long_label: a label too wide for its button slides, beside its glyph.
 - every_screen_has_targets: the title's submenus and every options page give the focus something to land on.
 - pause_icon: the pause menu's icons are targets, and A presses one.
-- studio_rows: the D-pad walks Replay Studio's recordings to its buttons, and B leaves.
 - erase_checkbox: the D-pad reaches Optimize World's Erase Cached Data box, and A ticks it.
 - controller_settings_pad: Controller Settings on the settings shell, by the pad alone: its pages, the D-pad through
   every page and its rows, the strip describing the focused row, A changing Vibration, X undoing it, B leaving.
@@ -81,8 +80,8 @@ Cases:
 - creative_destroy_slot: the creative inventory's Destroy Item slot is a target: a held D-pad stops at the hotbar's
   end, a fresh press steps onto it, a drag doesn't; A and X there destroy the carried stack and no other, and Y
   empties the inventory.
-- osk_labels: the on-screen keyboard over chat draws its keys' labels, in Horizon's look and with no menu style given
-  (`HORIZON_MENU_STYLE=vanilla`, where the overlays have no fonts of their own and use the pack's).
+- osk_labels: the on-screen keyboard over chat draws its keys' labels in the game's look, where the overlays have no
+  fonts of their own and use the pack's.
 - first_press_lands: on an inventory opened from the keyboard, or after the mouse moved, the first press of the left
   stick, View, A, X or Y lands the crosshair and changes nothing in the inventory; the next one acts.
 - keyboard_leaves_with_pad: the mouse taking over closes chat's on-screen keyboard and keeps chat and its text; the
@@ -1640,7 +1639,6 @@ OPTIONS_PAGES = ('main', 'video', 'sound', 'controls', 'keybinds', 'controller',
                  'graphics-hdr', 'extras', 'pvp', 'credits', 'horizon', 'agent')
 # Screens allowed to draw no target, and why. The pad falls back to the crosshair on these.
 TARGETS_WAIT = 5
-STUDIO_RECORDINGS, STUDIO_BUTTONS = 12, 3
 
 
 EXTRAS_ABOUT = 'Optional additions, all off by default'
@@ -2149,60 +2147,6 @@ def every_screen_has_targets(game, check, single, options, quit_game):
         game.ctl('options', page)
         time.sleep(SETTLE)
         check_has_targets(game, check, page)
-    game.ctl('options', 'horizon')
-    time.sleep(SETTLE)
-    click_widget(game, widget(game, 'studio'))
-    check_has_targets(game, check, 'studio')
-
-
-def seed_recordings(game_home):
-    """More saved recordings than the Studio page shows at once."""
-    folder = game_home / 'recordings'
-    folder.mkdir()
-    for i in range(STUDIO_RECORDINGS):
-        with zipfile.ZipFile(folder / f'run{i:02}.mcpr', 'w') as archive:
-            archive.writestr('metaData.json', json.dumps({'serverName': f'Server{i:02}', 'date': i, 'duration': 1000}))
-
-
-def studio_rows(args, name):
-    """The D-pad walks Replay Studio's recordings, scrolling the hidden ones, to its buttons."""
-    game = Game(args, name, seed=seed_recordings)
-    check = Check()
-    try:
-        game.wait_targets()
-        game.ctl('options', 'horizon')
-        time.sleep(SETTLE)
-        click_widget(game, widget(game, 'studio'))
-        time.sleep(SETTLE)
-        game.wait_targets()
-        first = game.rows()[0]['label']
-        for _ in range(4):
-            game.stick()
-        check(game.rows()[0]['label'] != first, f'the right stick did not scroll the list: {first} still on top')
-        for _ in range(8):
-            game.stick(1)
-        check(game.rows()[0]['label'] == first, f'the right stick did not scroll back: {game.rows()[0]["label"]} on top')
-        kinds = [t['kind'] for t in game.menu()['targets']]
-        check(kinds.count('row') > 0 and kinds.count('row') < STUDIO_RECORDINGS, f'recordings in view: {kinds}')
-        check(kinds.count('button') == STUDIO_BUTTONS, f'its buttons: {kinds}')
-        game.pad('down')
-        walked = set()
-        for _ in range(STUDIO_RECORDINGS + STUDIO_BUTTONS):
-            walked.add(game.focused_label())
-            before = game.focus()
-            kind = next((t['kind'] for t in game.menu()['targets'] if tuple(t['rect']) == before), None)
-            if kind == 'button':
-                break
-            game.pad('down')
-        check(kind == 'button', f'the D-pad never left the list for the buttons: on {kind}')
-        check(len(walked) >= STUDIO_RECORDINGS, f'the D-pad skipped hidden recordings: {sorted(map(str, walked))}')
-        check(game.menu()['actions'], 'Done declares no button')
-        game.pad('east')
-        time.sleep(SETTLE)
-        check(not any(w['id'] == 'open-folder' for w in game.widgets()), 'B stayed on the Studio page')
-    finally:
-        game.quit()
-    return check.failures
 
 
 def pause_icon(args, name):
@@ -2429,25 +2373,22 @@ def label_pixels(rows, width, channels, row, left, units):
 
 
 def osk_labels(args, name):
-    failures = []
-    for look, env in (('horizon', None), ('vanilla', {'HORIZON_MENU_STYLE': 'vanilla'})):
-        game = Game(args, f'{name}-{look}', world=True, env=env)
-        check = Check()
-        try:
-            game.pad('up')
-            time.sleep(SETTLE)
-            check(game.menu()['keyboard'], f'{look}: the keyboard did not open over chat')
-            path = game.home / 'keyboard.png'
-            game.ctl('screenshot', path, timeout=120)
-            shot(game, f'osk-labels-{look}')
-            rows, width, channels = png_rows(path)
-            for key, (row, left, units) in LABELLED_KEYS.items():
-                ink = label_pixels(rows, width, channels, row, left, units)
-                check(ink >= LABEL_PIXELS, f'{look}: the {key} key draws no label ({ink} bright pixels)')
-        finally:
-            game.quit()
-        failures += check.failures
-    return failures
+    game = Game(args, name, world=True)
+    check = Check()
+    try:
+        game.pad('up')
+        time.sleep(SETTLE)
+        check(game.menu()['keyboard'], 'the keyboard did not open over chat')
+        path = game.home / 'keyboard.png'
+        game.ctl('screenshot', path, timeout=120)
+        shot(game, 'osk-labels')
+        rows, width, channels = png_rows(path)
+        for key, (row, left, units) in LABELLED_KEYS.items():
+            ink = label_pixels(rows, width, channels, row, left, units)
+            check(ink >= LABEL_PIXELS, f'the {key} key draws no label ({ink} bright pixels)')
+    finally:
+        game.quit()
+    return check.failures
 
 def walk_to_field(game, check):
     """The D-pad, towards the screen's text field."""
@@ -5261,7 +5202,7 @@ CASES = {'idle_a': idle_a, 'idle_b': idle_b, 'idle_x': idle_x, 'release': releas
          'controller_settings_keys': controller_settings_keys,
          'controller_notices': controller_notices,
          'every_screen_has_targets': every_screen_has_targets,
-         'studio_rows': studio_rows, 'pause_icon': pause_icon,
+         'pause_icon': pause_icon,
          'erase_checkbox': erase_checkbox,
          'extras_shell': extras_shell,
          'extras_shell_edges': extras_shell_edges,
