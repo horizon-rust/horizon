@@ -938,7 +938,9 @@ impl Game<'_> {
             Providers::load_with_overlay(root, &overlay)
         });
         drop(registries);
-        let painting_variants = if shared.is_some() {
+        // The startup variants carry no content overlay either; a code mod's
+        // server keeps reading them with this world's.
+        let painting_variants = if shared.is_some() && !code_mods {
             self.painting_variants.clone()
         } else {
             paintings::PaintingVariants::load_with_overlay(root, &overlay)
