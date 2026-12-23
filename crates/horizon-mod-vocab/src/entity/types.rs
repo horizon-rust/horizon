@@ -1304,7 +1304,9 @@ pub struct PlayerFood {
     pub level: i32,
     /// The saturation, up to the food level.
     pub saturation: f32,
-    /// The exhaustion; the game takes a saturation or food point at 4.
+    /// The exhaustion; the game takes a saturation or food point at 4. On a client this
+    /// is the value a Horizon server sent on `horizon:exhaustion_sync`, or 0 before that
+    /// value arrives and on a vanilla server, which does not send exhaustion.
     pub exhaustion: f32,
 }
 

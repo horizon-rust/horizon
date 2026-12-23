@@ -348,6 +348,7 @@ fn into_helpers_match_vec_constructors_and_reuse_capacity() {
         armor: 13,
         food: 15,
         saturation: 0.0,
+        exhaustion: None,
         kind: HeartKind::Normal,
         regeneration: true,
         hunger: false,

@@ -11,7 +11,7 @@
 //! stays reserved, so no mod may declare it (`Local::capture`), and the generic packet API
 //! still refuses it.
 use horizon_protocol::{
-    attachment_sync, general_entity, head_rotation_sync, mod_particle_data,
+    attachment_sync, exhaustion_sync, general_entity, head_rotation_sync, mod_particle_data,
     payload_negotiation::{Error, Flow, ManifestBuilder, Phase, RegistrationPhase},
     player_displacement,
 };
@@ -37,6 +37,12 @@ pub(super) const DECLARATIONS: &[Declaration] = &[
         id: head_rotation_sync::CHANNEL,
         flow: Flow::ToClient,
         version: head_rotation_sync::VERSION,
+    },
+    Declaration {
+        phase: Phase::Play,
+        id: exhaustion_sync::CHANNEL,
+        flow: Flow::ToClient,
+        version: exhaustion_sync::VERSION,
     },
     Declaration {
         phase: Phase::Play,

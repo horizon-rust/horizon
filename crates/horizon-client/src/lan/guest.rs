@@ -16,7 +16,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use horizon_protocol::{
-    attachment_sync, head_rotation_sync,
+    attachment_sync, exhaustion_sync, head_rotation_sync,
     item::Stack,
     packets::{
         configuration::{ClientInformation, CustomPayload},
@@ -690,6 +690,9 @@ pub struct Guest {
     pub menu_state: i32,
     /// `lastSentHealth`, `lastSentFood` and `lastFoodSaturationZero`.
     pub sent_health: Option<(f32, i32, bool)>,
+    /// The exhaustion the player's client was last sent on `horizon:exhaustion_sync`.
+    /// `None` until the first send, and again after a respawn, dimension change or reconnect.
+    pub sent_exhaustion: Option<f32>,
     pub sent_xp: Option<(f32, i32, i32)>,
     /// The score (`Player.DATA_SCORE_ID`) the player's client was last sent.
     pub sent_score: i32,
@@ -1259,6 +1262,7 @@ impl Guest {
             sent_carried: Some(None),
             menu_state: 0,
             sent_health: None,
+            sent_exhaustion: None,
             sent_xp: None,
             sent_score: 0,
             sent_air: (300, 0.0),
@@ -1397,6 +1401,19 @@ impl Guest {
             self.sender.payload_transport(),
             head_rotation_sync::CHANNEL,
         )
+    }
+    /// Whether the guest's play epoch has exhaustion sync negotiated (a vanilla client
+    /// never offers it).
+    pub fn negotiated_exhaustion_sync(&self) -> bool {
+        crate::raw_payloads::negotiated(self.sender.payload_transport(), exhaustion_sync::CHANNEL)
+    }
+    /// The body's exhaustion, or the loaded body's until the first body exists.
+    pub fn exhaustion(&self) -> f32 {
+        self.motion
+            .as_ref()
+            .map(|m| m.health.food.exhaustion)
+            .or_else(|| self.loaded_body.as_ref().map(|b| b.food_exhaustion))
+            .unwrap_or(0.0)
     }
     /// Whether the guest's play epoch has `horizon:mod_particle_data` negotiated: it reads a
     /// mod particle's four numbers (`ParticleData::ModData`). An older Horizon build never
@@ -4581,5 +4598,24 @@ mod tests {
         guest.body_yaw = 412.5;
         guest.tick_head_turn(false);
         assert_eq!(guest.body_yaw, 410.0);
+    }
+
+    /// Respawn, dimension change and reconnect clear the last-sent exhaustion so the
+    /// next vitals pass sends it again.
+    #[test]
+    fn resetting_sent_exhaustion_asks_for_another_send() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(guest.sent_exhaustion, None);
+        guest.sent_exhaustion = Some(1.25);
+        assert!(!horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
+        guest.sent_health = None;
+        guest.sent_exhaustion = None;
+        assert!(horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
     }
 }

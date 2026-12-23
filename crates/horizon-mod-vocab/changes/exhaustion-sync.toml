@@ -1,0 +1,3 @@
+ids = ["type:HealthInputs", "type:HealthInputs.exhaustion"]
+why = "Adds HealthInputs.exhaustion as Option<f32> since wire revision 4, absent as None. A Horizon server sends the local player's exhaustion on the negotiated horizon:exhaustion_sync channel; a client reports that value on player_food once it arrives, and otherwise keeps the documented 0 with HealthInputs.exhaustion left None so a mod can hide the bar. Vanilla packets are unchanged."
+migrate = "Additive. Read HealthInputs.exhaustion; None means the value is unknown. Rebuild wasm mods for the new field. Existing player_food readers keep seeing 0 until a Horizon server delivers a value."

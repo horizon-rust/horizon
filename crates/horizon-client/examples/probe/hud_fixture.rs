@@ -268,6 +268,7 @@ fn decorations(c: &Value, atlas: &HudAtlas) -> Vec<GuiDraw> {
             armor: int("armor", 0),
             food: int("food", 20),
             saturation: float("saturation", 5.0),
+            exhaustion: None,
             kind,
             regeneration: has("minecraft:regeneration"),
             hunger: has("minecraft:hunger"),

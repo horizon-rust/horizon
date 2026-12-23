@@ -39,6 +39,16 @@ impl Game<'_> {
         }
         Some(metrics)
     }
+    /// Exhaustion for `HealthInputs`: the local body's value on a server, and on a
+    /// client the value `horizon:exhaustion_sync` delivered, or `None` before that
+    /// and on a vanilla server.
+    fn hud_exhaustion(&self) -> Option<f32> {
+        if let Some(remote) = self.remote.as_ref() {
+            remote.exhaustion
+        } else {
+            self.player.as_ref().map(|p| p.health.food.exhaustion)
+        }
+    }
     #[cfg(test)]
     pub(super) fn hud(&mut self, size: [u32; 2]) -> HudBatch {
         let mut batch = HudBatch::new(size, self.settings.gui_scale_inputs());
@@ -488,6 +498,7 @@ impl Game<'_> {
                         .unwrap_or(0.0) as i32,
                     food: p.health.food.food,
                     saturation: p.health.food.saturation,
+                    exhaustion: self.hud_exhaustion(),
                     kind,
                     regeneration: effects.get("regeneration").is_some(),
                     hunger: effects.get("hunger").is_some(),
