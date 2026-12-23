@@ -6516,6 +6516,7 @@ impl Game<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish_open_world(&mut self, prepared: world_loading::PreparedWorld) -> Result<()> {
         self.finish_open_world_with_sync(prepared, None)
     }
