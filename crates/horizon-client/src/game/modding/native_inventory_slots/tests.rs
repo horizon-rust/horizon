@@ -1683,7 +1683,7 @@ fn stale_generation_quick_move_is_refused_and_resyncs() {
 #[ignore = "daily"]
 fn client_revision_two_swallows_quick_move_and_revision_three_forwards_it() {
     with_client_game(|game| {
-        let (mut reader, mut writer) = crate::game::remote::tests::connect_menu_test(game);
+        let (mut reader, writer) = crate::game::remote::tests::connect_menu_test(game);
         crate::game::remote::tests::spawn_menu_test(game);
         game.screen = crate::game::Screen::Inventory;
         let snapshot = menu_extra_inventory::Snapshot {
