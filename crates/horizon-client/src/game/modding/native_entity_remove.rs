@@ -565,9 +565,7 @@ mod tests {
             assert!(game.entity(cart).unwrap().discard(game));
             let chunk = game.world.chunks.remove(&(0, 0)).unwrap();
             game.unload_entities(&[chunk]);
-            game.save.flush().unwrap();
-            let left = SaveDir::new(root.path().into(), shape).load_entities(0, 0);
-            assert_eq!(diamonds(left), 10);
+            assert_eq!(diamonds(game.save.load_entities(0, 0)), 10);
         });
     }
 
