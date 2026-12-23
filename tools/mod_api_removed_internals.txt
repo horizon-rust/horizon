@@ -806,3 +806,4 @@ horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_fi
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_start  #27203
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::on_batch_start_at  #27203
 horizon_client::game::remote::chunk_batch::ChunkBatchSizeCalculator::started  #27203
+horizon_client::game::native_panel_recipes::RECIPE_PANEL  #27239

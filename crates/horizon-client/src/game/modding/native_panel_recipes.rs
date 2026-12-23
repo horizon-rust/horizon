@@ -19,9 +19,7 @@ use mod_api::Stack as BrowserStack;
 use std::{cell::RefCell, time::Instant};
 
 const SLOT: f32 = 18.0;
-/// Recipe panel width at nine 18 px columns: a wider grid shrinks its cells to fit.
-const RECIPE_PANEL: f32 = 162.0;
-/// Largest grid side the panel lays out.
+/// The most columns and rows of a recipe's grid.
 const RECIPE_SIDE: u32 = 9;
 /// The title row's height, and the gap under each recipe.
 const TITLE: f32 = 18.0;
@@ -74,38 +72,26 @@ impl RecipePage {
         let recipes: Vec<BrowserRecipe> = recipes
             .into_iter()
             .take(RECIPES)
-            .map(|r| {
-                let width = r.width.clamp(1, RECIPE_SIDE);
-                let height = r.height.clamp(1, RECIPE_SIDE);
-                let mut slots: Vec<_> = r.slots.into_iter().take(RECIPE_SLOTS).map(cycle).collect();
-                // Sparse grids keep every cell: missing slots become empty ones.
-                if r.layout == BrowserLayout::Grid {
-                    let need = (width as usize * height as usize).min(RECIPE_SLOTS);
-                    if slots.len() < need {
-                        slots.resize(need, Vec::new());
-                    }
-                }
-                BrowserRecipe {
-                    width,
-                    height,
-                    slots,
-                    results: r
-                        .results
-                        .into_iter()
-                        .take(RESULTS)
-                        .map(|BrowserResult { stacks, chance }| BrowserResult {
-                            stacks: cycle(stacks),
-                            chance: chance
-                                .filter(|c| c.is_finite())
-                                .map(|c| c.clamp(0.0, 100.0)),
-                        })
-                        .collect(),
-                    fluid_inputs: r.fluid_inputs.into_iter().take(FLUIDS).collect(),
-                    fluid_outputs: r.fluid_outputs.into_iter().take(FLUIDS).collect(),
-                    extra_inputs: r.extra_inputs.into_iter().take(EXTRA_WELLS).collect(),
-                    extra_outputs: r.extra_outputs.into_iter().take(EXTRA_WELLS).collect(),
-                    ..r
-                }
+            .map(|r| BrowserRecipe {
+                width: r.width.clamp(1, RECIPE_SIDE),
+                height: r.height.clamp(1, RECIPE_SIDE),
+                slots: r.slots.into_iter().take(RECIPE_SLOTS).map(cycle).collect(),
+                results: r
+                    .results
+                    .into_iter()
+                    .take(RESULTS)
+                    .map(|BrowserResult { stacks, chance }| BrowserResult {
+                        stacks: cycle(stacks),
+                        chance: chance
+                            .filter(|c| c.is_finite())
+                            .map(|c| c.clamp(0.0, 100.0)),
+                    })
+                    .collect(),
+                fluid_inputs: r.fluid_inputs.into_iter().take(FLUIDS).collect(),
+                fluid_outputs: r.fluid_outputs.into_iter().take(FLUIDS).collect(),
+                extra_inputs: r.extra_inputs.into_iter().take(EXTRA_WELLS).collect(),
+                extra_outputs: r.extra_outputs.into_iter().take(EXTRA_WELLS).collect(),
+                ..r
             })
             .collect();
         (!recipes.is_empty()).then(|| Self {
@@ -454,7 +440,7 @@ struct SlotLayout {
     grid_h: usize,
     input_count: usize,
     result_count: usize,
-    /// Input cell size: 18 px at or under 3 wide, else shrunk so the grid fits.
+    /// An input cell's size (`grid_cell`).
     cell: f32,
     arrow: (f32, f32),
     first_result: (f32, f32),
@@ -501,7 +487,7 @@ impl SlotLayout {
         }
     }
 
-    /// Hit-test and draw size of slot `k`: scaled input cells, 18 px results.
+    /// The size slot `k` is drawn and hit at: only a grid's inputs shrink.
     fn slot_side(&self, k: usize) -> f32 {
         if k < self.input_count {
             self.cell
@@ -511,16 +497,12 @@ impl SlotLayout {
     }
 }
 
-/// Cell size for a `Grid` of `grid_w` columns in `room` pixels: 18 px at or
-/// under 3 wide (pixel-identical to the old panel), else shrunk so the block
-/// fits both the current room and the 162 px recipe panel.
-fn grid_cell(grid_w: usize, room: f32) -> f32 {
-    if grid_w <= 3 {
-        SLOT
-    } else {
-        let fit = if room.is_nan() { RECIPE_PANEL } else { room.clamp(1.0, RECIPE_PANEL) };
-        (fit / grid_w as f32).clamp(1.0, SLOT)
+/// A grid's cell size: 18 px, less where more than three columns don't fit in `room`.
+fn grid_cell(columns: usize, room: f32) -> f32 {
+    if columns <= 3 {
+        return SLOT;
     }
+    (room / columns as f32).clamp(1.0, SLOT)
 }
 
 /// Placement calculator for fluid wells and generic extra wells without
@@ -897,18 +879,11 @@ impl Game<'_> {
             for k in 0..r.slots.len() {
                 if let Some((sx, sy)) = slots.slot_pos(k) {
                     let side = slots.slot_side(k);
-                    if side == SLOT {
-                        batch.sprite(atlas, "gui/sprites/container/slot", x + sx, y + sy);
-                    } else {
-                        batch.sprite_scaled(
-                            atlas,
-                            "gui/sprites/container/slot",
-                            x + sx,
-                            y + sy,
-                            side,
-                            side,
-                            u32::MAX,
-                        );
+                    let start = batch.vertices.len();
+                    batch.sprite(atlas, "gui/sprites/container/slot", x + sx, y + sy);
+                    if side != SLOT {
+                        let scale = side / SLOT;
+                        batch.scale_since(start, x + sx, y + sy, scale, scale);
                     }
                 }
             }
@@ -976,20 +951,12 @@ impl Game<'_> {
                     continue;
                 };
                 let side = slots.slot_side(k);
-                let inset = if side == SLOT { 1.0 } else { (side / SLOT).max(0.0) };
-                let icon = (side - 2.0 * inset).max(0.0);
-                if side == SLOT {
-                    self.draw_item(batch, &stack, x + sx + 1.0, y + sy + 1.0);
-                } else {
-                    let start = batch.vertices.len();
-                    self.draw_item(batch, &stack, x + sx + inset, y + sy + inset);
-                    batch.scale_since(
-                        start,
-                        x + sx + inset,
-                        y + sy + inset,
-                        icon / 16.0,
-                        icon / 16.0,
-                    );
+                let scale = side / SLOT;
+                let (inset, icon) = (scale, 16.0 * scale);
+                let start = batch.vertices.len();
+                self.draw_item(batch, &stack, x + sx + inset, y + sy + inset);
+                if side != SLOT {
+                    batch.scale_since(start, x + sx + inset, y + sy + inset, scale, scale);
                 }
                 let chance = k.checked_sub(inputs).and_then(|j| r.chances[j].as_deref());
                 if let Some(text) = chance {

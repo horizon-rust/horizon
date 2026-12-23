@@ -1362,7 +1362,8 @@ pub trait EntitiesBackendMut {
     ///
     /// Players and mobs can ride a mob, boat, minecart or generic seat entity
     /// (an armor stand, display, marker or interaction). General entities
-    /// can ride a mob, boat or minecart. Returns false for
+    /// can ride a mob, boat, minecart or another general entity, stacked at
+    /// most 16 riders deep (what a save can hold). Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Mob vehicle capacity
     /// follows its species; minecarts store one passenger and boats store one
