@@ -1,10 +1,11 @@
-//! The decoration ranks of the pregeneration band's chunks ([`Streaming::set_band`]): row by row,
-//! whatever ranked them before.
+//! The decoration ranks of the pregeneration band's chunks ([`Streaming::set_band`]): row by row.
 use super::{Band, Streaming};
 
-/// How far past the band its chunks are ranked: decoration reaches two chunks past it and
-/// generation three.
-const REACH: i32 = 4;
+/// How far past the band its chunks are ranked: as far as it decorates (`DecorationWait::wants`).
+/// A chunk ranked but left undecorated would keep its rank for the next strip, ahead of all of
+/// that strip's own, and hold back the rows above it from the moment the band reaches it: whether
+/// they are decorated by then is up to the workers' timing.
+const REACH: i32 = 2;
 
 impl Streaming {
     /// Rank the chunks `band` newly reaches after every chunk ranked before.
@@ -243,17 +244,5 @@ mod tests {
             assert!(ranks[0].is_some() && ranks.is_sorted(), "from row {z0}");
             streaming.set_band(None);
         }
-    }
-
-    #[test]
-    fn a_new_strip_keeps_the_ranks_of_chunks_another_area_decorates() {
-        let mut streaming = streamer(&Default::default());
-        assert!(streaming.set_forced(20, 0, true));
-        streaming.rank_full_task(27, 0);
-        let forced = streaming.decoration_order.rank(20, 0);
-        assert!(forced.is_some());
-        streaming.set_band(Some(band(10, 30, -20)));
-        assert_eq!(streaming.decoration_order.rank(20, 0), forced);
-        assert_eq!(streaming.decoration_order.rank(27, 0), None);
     }
 }

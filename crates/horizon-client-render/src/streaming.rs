@@ -4882,8 +4882,9 @@ impl Streaming {
         }
         self.band = band;
         self.generation_scan.exhausted = false;
-        if let Some(band) = band {
-            self.rank_band(band);
+        match band {
+            Some(band) => self.rank_band(band),
+            None => self.band_ranked = None,
         }
     }
     /// What holds up the columns `keys`, for a task that stopped advancing:
