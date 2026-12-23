@@ -36,6 +36,7 @@ fn every_registered_engine_codec_refuses_a_hostile_oversized_body() {
             protocol::menu_extra::decode(body).is_err()
                 && protocol::menu_extra_inventory::decode_snapshot(body).is_err()
                 && protocol::menu_extra_inventory::decode_pickup(body).is_err()
+                && protocol::menu_extra_inventory::decode_quick_move(body).is_err()
         }),
         ("horizon:anvil_cost", |body| {
             protocol::anvil_cost::decode(body).is_err()

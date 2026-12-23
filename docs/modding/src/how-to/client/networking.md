@@ -107,3 +107,12 @@ On the server, `host.player_send_packet(player, ClientboundPlayPacket::new(id, b
 
 `Hooks::server_packet` is the same moment for what the server sends: a `ServerPacketEvent` with the receiver's `player` (UUID), the `packet_id`, the `packet` view and `body`, the bytes after the id, for each play packet sent to a player, in order. `Flow::Cancel` drops the packet; editing `body` sends the changed packet under the same id. A mod names the ids it wants with `watch_outgoing_packets`; other packets are sent at once. The first watched packet a player is sent holds that player's packets until the end of the tick, so order is kept, and they are ruled on then. With nothing watched a packet costs one flag read. Not heard: the connection's own packets (keep-alives, the configuration phase, disconnects), packets a mod sends to the player while it rules, and outbound packets captured directly by the dedicated server's console-only virtual operator (`[virtual_operator]`).
 
+## UDP beside the connection
+
+`client.open_udp_socket()` opens a non-blocking UDP socket, for a voice chat or a tracker that talks
+to a side channel of the server; the manifest declares `[native] udp_socket`. `poll()` gives the waiting
+`UdpDatagram`s, each with its `source`, and
+`send_to("203.0.113.7:24454", &bytes)` sends one. A host name in place of the IP address is looked up
+again on every send and blocks the calling thread until the name server answers, so look it up once,
+on a thread of a native mod's own, or send to the address the server gave the mod. Tests build the
+datagram a mod would receive with `UdpDatagram::new`.
