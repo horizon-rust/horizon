@@ -3991,8 +3991,10 @@ mod tests {
             horse.velocity = Vec3::new(0.0, 0.0, 9.0);
             horse.fall_distance = 2.5;
             game.mobs.push(horse);
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5)).unwrap());
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5))
+                    .unwrap(),
+            );
             game.previous_position = Vec3::new(0.0, 64.0, 5.5);
             game.riding = Some(32400);
             let view = game.mob_entity(&game.mobs[0]);
@@ -4020,8 +4022,7 @@ mod tests {
             let mut boat = super::super::boats::Boat::new(32430, "oak".into(), at, 0.0);
             boat.velocity = Vec3::new(0.0, 0.0, 9.0);
             game.boats.push(boat);
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
+            game.player = Some(horizon_client::motion::PlayerMotion::new(game.motion, at).unwrap());
             game.previous_position = Vec3::new(0.0, 64.0, 5.5);
             game.riding = Some(32430);
             let view = game.boat_entity(&game.boats[0]);
@@ -4043,8 +4044,10 @@ mod tests {
             horse.velocity = Vec3::new(0.25, 0.0, 0.0);
             horse.fall_distance = 1.5;
             game.mobs.push(horse);
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5)).unwrap());
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 5.5))
+                    .unwrap(),
+            );
             game.previous_position = Vec3::new(0.0, 64.0, 5.5);
             game.riding = Some(32420);
             let view = game.mob_entity(&game.mobs[0]);
@@ -4063,8 +4066,10 @@ mod tests {
     #[ignore = "daily"]
     fn looking_at_passes_through_a_spectator_to_whats_behind() {
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.player =
-                Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5))
+                    .unwrap(),
+            );
             game.yaw = 0.0;
             game.pitch = 0.0;
             // A spectator player mob (its flag set from the tab list,
