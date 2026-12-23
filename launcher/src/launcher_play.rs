@@ -1179,6 +1179,8 @@ impl Launcher {
         self.apply_launcher_update(cx);
         if let SelfUpdate::Failed(e) = &self.self_update {
             self.sign_in_state = Some(SignInState::Done(Err(e.clone())));
+            // The finished sign-in would put its own error back at the next poll.
+            self.sign_in = None;
         }
     }
 

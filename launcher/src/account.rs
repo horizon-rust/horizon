@@ -1971,6 +1971,14 @@ pub fn macos_launcher_restart() -> &'static str {
     )
 }
 
+/// macOS can't match the running launcher to its signature and refuses to keep a sign-in for it.
+/// What [`ThisRun`] keeps instead, and what the player can do.
+pub fn macos_launcher_unverified() -> &'static str {
+    crate::i18n::tr(
+        "macOS couldn't verify the launcher, so your sign-in lasts only until you close it. To keep it, restart your Mac and sign in again.",
+    )
+}
+
 /// Whether a failed sign-in works again only once the launcher is restarted.
 pub fn needs_launcher_restart(error: &str) -> bool {
     error == macos_launcher_restart()
@@ -1987,12 +1995,12 @@ pub fn macos_keychain_refused() -> &'static str {
 #[cfg(any(target_os = "macos", test))]
 fn macos_keychain_says(code: i32) -> Option<&'static str> {
     match code {
-        // The running code is no longer the code on disk. CSSM's Unix ENOENT and
-        // errSecCSStaticCodeNotFound: the executable is gone. errSecCSStaticCodeChanged: another
-        // one is in its place. errSecCSInfoPlistFailed: the new app's Info.plist against the old
-        // executable's signature (#27130). Not errSecCSSignatureFailed or errSecCSGuestInvalid,
-        // which a damaged app gives too.
-        100002 | -67068 | -67034 | -67030 => Some(macos_launcher_restart()),
+        // CSSM's Unix ENOENT and errSecCSStaticCodeNotFound: the executable is gone.
+        100002 | -67068 => Some(macos_launcher_restart()),
+        // errSecCSStaticCodeChanged and errSecCSInfoPlistFailed: what macOS finds at the running
+        // launcher's path isn't one whole launcher. Opening it again didn't help the player of
+        // #27130, whose app on disk verified; restarting the Mac did.
+        -67034 | -67030 => Some(macos_launcher_unverified()),
         // errSecAuthFailed, whose own text blames a user name or passphrase nobody entered.
         -25293 => Some(macos_keychain_refused()),
         _ => None,
@@ -2153,16 +2161,82 @@ pub const NO_KEYCHAIN: &str = "No keychain available: you are signed in until th
 /// What the keychain answered when [`store`] fell back to memory.
 static NO_KEYCHAIN_WHY: OnceLock<String> = OnceLock::new();
 
-/// What the window and the CLI say when sign-ins last only this run: [`NO_KEYCHAIN`] and why.
-/// None while the keychain keeps them.
+/// What the window and the CLI say when sign-ins last only this run: [`NO_KEYCHAIN`] and why, or
+/// that macOS refused one ([`ThisRun`]). None while the keychain keeps them.
 pub fn no_keychain() -> Option<String> {
     if store().persistent() {
         return None;
     }
     Some(match NO_KEYCHAIN_WHY.get() {
         Some(why) => format!("{NO_KEYCHAIN} The keychain said: {why}"),
+        None if cfg!(target_os = "macos") => macos_launcher_unverified().into(),
         None => NO_KEYCHAIN.into(),
     })
+}
+
+/// The Keychain, with memory for the sign-ins macOS refuses to keep because it can't verify the
+/// launcher ([`macos_launcher_unverified`], #27130): they last until the launcher closes, as
+/// without a keychain, and are never written to disk. Every other refusal stays an error.
+#[cfg(any(target_os = "macos", test))]
+struct ThisRun {
+    keychain: Box<dyn SecretStore>,
+    kept: Mutex<HashMap<String, String>>,
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl ThisRun {
+    fn new(keychain: Box<dyn SecretStore>) -> Self {
+        Self {
+            keychain,
+            kept: Mutex::default(),
+        }
+    }
+    fn kept(&self) -> std::sync::MutexGuard<'_, HashMap<String, String>> {
+        self.kept.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+#[cfg(any(target_os = "macos", test))]
+impl SecretStore for ThisRun {
+    /// The copy kept here first: the Keychain may still hold the one before it.
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        let kept = self.kept().get(key).cloned();
+        match kept {
+            Some(secret) => Ok(Some(secret)),
+            None => self.keychain.get(key),
+        }
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        match self.keychain.set(key, secret) {
+            Ok(()) => {
+                self.kept().remove(key);
+                Ok(())
+            }
+            Err(why) if why == macos_launcher_unverified() => {
+                self.kept().insert(key.into(), secret.into());
+                Ok(())
+            }
+            Err(why) => Err(why),
+        }
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.keychain.delete(key)?;
+        self.kept().remove(key);
+        Ok(())
+    }
+    /// False while a sign-in is only here.
+    fn persistent(&self) -> bool {
+        self.kept().is_empty()
+    }
+    fn still_waiting(&self, error: &str) -> bool {
+        self.keychain.still_waiting(error)
+    }
+    fn lock_file(&self) -> Option<PathBuf> {
+        self.keychain.lock_file()
+    }
+    fn operations(&self) -> &Mutex<()> {
+        self.keychain.operations()
+    }
 }
 
 /// What a keychain this run stopped asking answers.
@@ -2361,7 +2435,10 @@ fn keychain_or_why() -> Result<Box<dyn SecretStore>, String> {
             return Err("HORIZON_NO_KEYCHAIN is set.".into());
         }
         let keychain = Bounded::new(SystemStore, KEYCHAIN_WAIT);
-        keychain.get("probe").map(|_| Box::new(keychain) as _)
+        keychain.get("probe")?;
+        #[cfg(target_os = "macos")]
+        let keychain = ThisRun::new(Box::new(keychain));
+        Ok(Box::new(keychain))
     }
     #[cfg(not(all(
         not(test),

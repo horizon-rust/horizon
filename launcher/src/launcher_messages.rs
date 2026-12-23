@@ -836,7 +836,9 @@ impl Launcher {
                     // Sign-in refuses accounts that don't own the game.
                     self.owner = Some(true);
                     self.owner_screen_open = false;
-                    self.client_error = None;
+                    // The sign-in opened the store already, so this doesn't wait for it.
+                    self.keychain = account::no_keychain();
+                    self.client_error = self.keychain.clone();
                     if !self.settings.owner_notice_seen {
                         self.settings.owner_notice_seen = true;
                         self.save_settings();

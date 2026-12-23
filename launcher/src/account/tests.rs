@@ -1486,17 +1486,69 @@ fn credential_manager_error_8_says_the_store_is_full() {
 }
 
 #[test]
-fn macos_replaced_or_removed_launcher_errors_request_a_restart_and_new_sign_in() {
-    for code in [100002, -67068, -67034, -67030] {
+fn macos_removed_launcher_errors_request_a_restart_and_new_sign_in() {
+    for code in [100002, -67068] {
         let said = macos_keychain_says(code).unwrap();
         assert!(said.contains("Restart the launcher"), "OSStatus {code}");
         assert!(said.contains("sign in with Microsoft again"));
         assert!(needs_launcher_restart(said));
     }
     assert!(!needs_launcher_restart(macos_keychain_refused()));
+    assert!(!needs_launcher_restart(macos_launcher_unverified()));
     for code in [0, 2, -25300, -25291, 100001, 100003, -67061, -67063] {
         assert_eq!(macos_keychain_says(code), None, "OSStatus {code}");
     }
+}
+
+/// errSecCSInfoPlistFailed and errSecCSStaticCodeChanged (#27130): the player can play now, and
+/// nothing else the Keychain refuses is taken for that.
+#[test]
+fn a_sign_in_macos_cannot_verify_the_launcher_for_lasts_this_run() {
+    /// Refuses writes with the OSStatus in `.1`; 0 takes them.
+    struct Keychain(std::sync::Arc<MemoryStore>, std::sync::Arc<Mutex<i32>>);
+    impl SecretStore for Keychain {
+        fn get(&self, key: &str) -> Result<Option<String>, String> {
+            self.0.get(key)
+        }
+        fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+            match *self.1.lock().unwrap() {
+                0 => self.0.set(key, secret),
+                code => Err(macos_keychain_says(code).unwrap().into()),
+            }
+        }
+        fn delete(&self, key: &str) -> Result<(), String> {
+            self.0.delete(key)
+        }
+        fn persistent(&self) -> bool {
+            true
+        }
+    }
+    let items = std::sync::Arc::new(MemoryStore::default());
+    let code = std::sync::Arc::new(Mutex::new(0));
+    let store = ThisRun::new(Box::new(Keychain(items.clone(), code.clone())));
+    let get = |key: &str| store.get(key).unwrap();
+    store.set("a", "old").unwrap();
+    assert!(store.persistent());
+
+    for refusal in [-67030, -67034] {
+        *code.lock().unwrap() = refusal;
+        store.set("a", "new").unwrap();
+        assert_eq!(get("a").as_deref(), Some("new"));
+        assert_eq!(items.get("a").unwrap().as_deref(), Some("old"));
+        assert!(!store.persistent(), "the player is told");
+        *code.lock().unwrap() = 0;
+        store.set("a", "old").unwrap();
+        assert!(store.persistent(), "the Keychain has it again");
+    }
+
+    *code.lock().unwrap() = -67030;
+    store.set("a", "new").unwrap();
+    store.delete("a").unwrap();
+    assert_eq!(get("a"), None, "signed out of both");
+
+    *code.lock().unwrap() = -25293;
+    assert!(store.set("b", "secret").is_err());
+    assert_eq!(get("b"), None);
 }
 
 /// Constructs native errors, without creating or reading any Keychain entry.
@@ -1507,7 +1559,7 @@ fn only_the_typed_macos_removed_executable_failure_gets_the_restart_message() {
         keyring::Error::PlatformFailure(Box::new(security_framework::base::Error::from_code(code)))
     };
     assert_eq!(keyring_error(failure(100002)), macos_launcher_restart());
-    assert_eq!(keyring_error(failure(-67030)), macos_launcher_restart());
+    assert_eq!(keyring_error(failure(-67030)), macos_launcher_unverified());
     assert_eq!(keyring_error(failure(-25293)), macos_keychain_refused());
     for code in [-25300, -25291, 100003] {
         let error = failure(code);
