@@ -2328,13 +2328,16 @@ fn receive_play(
                 match bundling.take() {
                     Some(bundle) if bundle.is_empty() => {}
                     Some(bundle) => {
+                        // `bundle_bytes` stays: what its references expand to adds to it.
                         batch = Some(Vec::with_capacity(bundle.len()));
                         batch_left = bundle.len();
                         pending.extend(bundle);
                     }
-                    None => bundling = Some(Vec::new()),
+                    None => {
+                        bundling = Some(Vec::new());
+                        bundle_bytes = 0;
+                    }
                 }
-                bundle_bytes = 0;
                 continue;
             }
             if let Some(bundle) = bundling.as_mut() {
@@ -2367,11 +2370,21 @@ fn receive_play(
         // A reference becomes its chunk here, before anything records or applies it.
         let (id, payload, packet) = match crate::chunk_ref_net::ingress(&payload, &packet) {
             crate::chunk_ref_net::Ingress::Pass => (id, payload, packet),
-            crate::chunk_ref_net::Ingress::Chunk(payload, packet) => (
-                horizon_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
-                payload,
-                *packet,
-            ),
+            crate::chunk_ref_net::Ingress::Chunk(payload, packet) => {
+                // In a closed bundle the chunk is staged like any entry of it.
+                if batch.is_some() {
+                    bundle_bytes = bundle_bytes
+                        .saturating_add(bundle_entry_bytes(payload.capacity(), &packet));
+                    if send.stats().reserved_bytes.saturating_add(bundle_bytes) > send.capacity() {
+                        return Err(Reason::plain("bundle exceeds the incoming byte budget"));
+                    }
+                }
+                (
+                    horizon_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+                    payload,
+                    *packet,
+                )
+            }
             crate::chunk_ref_net::Ingress::Miss(miss) => {
                 if let Some(w) = shared_writer.lock().unwrap().as_mut() {
                     let _ = w.send(&miss.encode());

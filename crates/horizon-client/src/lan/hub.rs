@@ -3635,6 +3635,10 @@ impl Hub {
                     self.apply_last_seen(i, &c.last_seen, events);
                 }
                 S::ChatAck(c) => self.chat_ack(i, c.offset, events),
+                // A column whose reference the client could not use is queued again.
+                S::CustomPayload(p) if p.channel == horizon_protocol::chunk_ref::CHANNEL => {
+                    self.chunk_miss(i, &p.data);
+                }
                 S::CustomPayload(p)
                     if p.channel == horizon_protocol::player_displacement::CHANNEL =>
                 {

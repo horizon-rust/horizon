@@ -9,7 +9,9 @@ use horizon_protocol::{
 };
 
 pub struct Cache {
-    dir: PathBuf,
+    root: PathBuf,
+    /// The folder of the world the server named.
+    dir: Mutex<PathBuf>,
     tag: Mutex<Option<(chunk_ref::Chunk, Range<usize>)>>,
     /// Chunks kept this run, written at its end so that writing them does not slow its reading
     /// (the client writes on a thread of its own).
@@ -29,7 +31,8 @@ impl Cache {
     pub fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir_all(&dir)?;
         Ok(Self {
-            dir,
+            dir: Mutex::new(dir.clone()),
+            root: dir,
             tag: Mutex::default(),
             kept: Mutex::default(),
         })
@@ -45,20 +48,25 @@ impl Cache {
     }
 
     fn path(&self, hash: u64) -> PathBuf {
-        self.dir.join(format!("{hash:016x}"))
+        super::lock(&self.dir).join(format!("{hash:016x}"))
+    }
+
+    /// Forgets the tag of a `Store` whose chunk never came on the connection that sent it.
+    pub fn reset(&self) {
+        *super::lock(&self.tag) = None;
     }
 
     /// The answer to the server's query `data`.
     pub fn answer(&self, data: &[u8]) -> Result<Option<cfg::CustomPayload>, String> {
-        if chunk_ref::read_query(data)
-            .map_err(|e| e.to_string())?
-            .is_none()
-        {
+        let Some(world) = chunk_ref::read_query(data).map_err(|e| e.to_string())? else {
             return Ok(None);
-        }
+        };
         // `--reconnect` asks again in the run that kept them.
         self.flush();
-        let held: Vec<u64> = fs::read_dir(&self.dir)
+        let dir = self.root.join(format!("{world:016x}"));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        *super::lock(&self.dir) = dir.clone();
+        let held: Vec<u64> = fs::read_dir(dir)
             .map_err(|e| e.to_string())?
             .flatten()
             .filter_map(|f| u64::from_str_radix(f.file_name().to_str()?, 16).ok())
@@ -84,6 +92,8 @@ impl Cache {
                     let (at, stripped) = file.split_first_chunk::<4>()?;
                     chunk_ref::splice(stripped, u32::from_le_bytes(*at) as usize, &tags)
                 })
+                // A damaged file is a miss, not a chunk of somewhere else.
+                .filter(|payload| is_at(payload, chunk))
                 .map_or_else(
                     || {
                         Play::Miss(cfg::CustomPayload {
@@ -102,7 +112,7 @@ impl Cache {
         let Some((chunk, tags)) = super::lock(&self.tag).take() else {
             return;
         };
-        if tags.start > tags.end || tags.end > payload.len() {
+        if tags.start > tags.end || tags.end > payload.len() || !is_at(payload, chunk) {
             return;
         }
         let file = [
@@ -113,4 +123,9 @@ impl Cache {
         .concat();
         super::lock(&self.kept).insert(chunk.hash, file);
     }
+}
+
+/// Whether the chunk packet `payload` is of `chunk`'s column.
+fn is_at(payload: &[u8], chunk: chunk_ref::Chunk) -> bool {
+    payload.starts_with(&[chunk.x.to_be_bytes(), chunk.z.to_be_bytes()].concat())
 }

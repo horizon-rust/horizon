@@ -661,6 +661,9 @@ struct Bot {
 impl Bot {
     /// Forgets what the last connection told, as a client does at a new login.
     fn forget_level(&self) {
+        if let Some(cache) = &self.chunk_cache {
+            cache.reset();
+        }
         *lock(&self.cache_center) = None;
         lock(&self.held).clear();
         *lock(&self.teleport) = None;

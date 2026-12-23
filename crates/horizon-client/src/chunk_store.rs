@@ -12,7 +12,11 @@ use std::{
     fs,
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{
+        Arc, Mutex, OnceLock,
+        atomic::{AtomicU64, Ordering},
+        mpsc,
+    },
     time::SystemTime,
 };
 
@@ -100,7 +104,10 @@ impl Store {
             .lock()
             .unwrap()
             .insert(path.clone(), entry.clone());
-        let _ = self.jobs.send(Job::Write(path, entry));
+        if self.jobs.send(Job::Write(path.clone(), entry)).is_err() {
+            // No writer thread: nothing would ever take the entry out again.
+            self.pending.lock().unwrap().remove(&path);
+        }
     }
 
     /// The entry under `hash`, none when there is none or its file is damaged.
@@ -211,7 +218,10 @@ fn write(path: &Path, entry: &Entry) -> std::io::Result<u64> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let bytes = file_bytes(hash, entry)?;
     fs::create_dir_all(dir)?;
-    let partial = path.with_extension(format!("{}.part", std::process::id()));
+    // Unique per write: a reconnect's writer may still be draining beside the new one.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let write = WRITES.fetch_add(1, Ordering::Relaxed);
+    let partial = path.with_extension(format!("{}-{write}.part", std::process::id()));
     fs::write(&partial, &bytes)?;
     fs::rename(&partial, path)?;
     Ok(bytes.len() as u64)
