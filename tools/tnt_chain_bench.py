@@ -4,6 +4,7 @@ r"""Measure a single-point TNT chain in a disposable creative world.
 python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
     --resources .local/horizon-client/26.4.1 --side 10 --repeats 3 --out /tmp/tnt-10
 
+Use --mode tick-sprint for the 22³, 400-tick server workload.
 Use a fresh output directory per run. Compare the same build settings and GPU.
 Offscreen throughput excludes presentation. Use --windowed for player FPS.
 The CSV uses reply timestamps and counter deltas. A slow reply spans the stall.
@@ -135,7 +136,7 @@ SPRINT_TICKS = 400
 
 
 def game_time(control):
-    for line in control("command time query gametime")["chat"]:
+    for line in reversed(control("command time query gametime")["chat"]):
         match = re.search(r"The game time is (\d+) tick", line)
         if match:
             return int(match[1])
@@ -309,6 +310,7 @@ def series(args):
             report["error"] = str(error)
             raise
         finally:
+            report["load_after"] = bench.load_average()
             (directory / "summary.json").write_text(json.dumps(report, indent=2) + "\n")
     return aggregate(runs)
 

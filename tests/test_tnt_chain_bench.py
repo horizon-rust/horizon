@@ -128,6 +128,10 @@ class SprintTests(unittest.TestCase):
         self.assertEqual(result["frames"], [])
         self.assertNotIn("tnt.chain_fps", result["metrics"])
 
+    def test_old_chat_lines_do_not_hide_the_final_game_time(self):
+        reply = {"chat": ["The game time is 142 tick(s)", "The game time is 542 tick(s)"]}
+        self.assertEqual(bench.game_time(lambda line: reply), 542)
+
     def test_short_sprint_fails(self):
         with self.assertRaisesRegex(RuntimeError, "saw 399"):
             self.simulate(ticks=399)

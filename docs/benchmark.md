@@ -129,6 +129,8 @@ Use `--repeats N` for N independent launches in sequence (default 1). Multiple
 trials get `run-001/`, `run-002/`, etc. A single trial writes directly to the
 output directory. Only a complete series produces the top-level
 [`report.json`](benchmark-report.md). The scenario includes the cube dimensions.
+Each local `summary.json` includes the one-minute load average before and after
+the trial where available. Keep busy runs out of published comparisons.
 The report summarizes trials with equal weight. One trial has no standard
 deviation or confidence interval. Do not combine windowed and offscreen data.
 
