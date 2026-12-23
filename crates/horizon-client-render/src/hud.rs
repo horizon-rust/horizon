@@ -2692,7 +2692,7 @@ impl HudBatch {
         let moved = |at: u32| at.min(start) + at.saturating_sub(end);
         self.blends.retain_mut(|(range, _)| {
             *range = moved(range.start)..moved(range.end);
-            !range.is_empty()
+            range.start < range.end
         });
         self.vertices.drain(vertices);
     }
