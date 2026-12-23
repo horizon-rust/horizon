@@ -16,7 +16,9 @@ import argparse
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
+import tempfile
 import time
 
 
@@ -36,12 +38,29 @@ def load(snapshot):
     return {}
 
 
-def restore_and_snapshot(root, snapshot):
-    # The object IDs describe the checkout only while its tracked inputs are clean.
-    subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], cwd=root,
-                   check=True, stdout=subprocess.DEVNULL)
+def worktree_tree(root):
+    """The Git tree of the files as they are now, uncommitted and untracked ones included (ignored ones are not),
+    written through a copy of the index so the checkout's own stays as it was."""
+    index = subprocess.check_output(["git", "rev-parse", "--git-path", "index"], cwd=root, text=True).strip()
+    with tempfile.TemporaryDirectory() as scratch:
+        copy = os.path.join(scratch, "index")
+        # copy2 keeps the index's date, by which Git knows which entries to read again.
+        shutil.copy2(os.path.join(root, index), copy)
+        env = {**os.environ, "GIT_INDEX_FILE": copy}
+        subprocess.run(["git", "add", "--all"], cwd=root, env=env, check=True)
+        return subprocess.check_output(["git", "write-tree"], cwd=root, env=env, text=True).strip()
+
+
+def restore_and_snapshot(root, snapshot, worktree=False):
+    if worktree:
+        tree = worktree_tree(root)
+    else:
+        # The object IDs describe the checkout only while its tracked inputs are clean.
+        subprocess.run(["git", "diff", "--exit-code", "HEAD", "--"], cwd=root,
+                       check=True, stdout=subprocess.DEVNULL)
+        tree = "HEAD"
     entries = subprocess.check_output(
-        ["git", "ls-tree", "-r", "-t", "-z", "HEAD"], cwd=root,
+        ["git", "ls-tree", "-r", "-t", "-z", tree], cwd=root,
     )
     previous = load(snapshot)
     root = str(root)
@@ -83,5 +102,7 @@ def restore_and_snapshot(root, snapshot):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="snapshot inside the restored target directory")
+    parser.add_argument("--worktree", action="store_true",
+                        help="judge the files as they are now, not HEAD's (testbox.yml: a session's synced tree)")
     args = parser.parse_args()
-    restore_and_snapshot(Path.cwd(), args.snapshot)
+    restore_and_snapshot(Path.cwd(), args.snapshot, args.worktree)
