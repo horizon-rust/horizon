@@ -758,8 +758,7 @@ impl Writer {
 
     fn run(mut self, rx: mpsc::Receiver<Message>) {
         loop {
-            let now = Instant::now();
-            if self.pad.is_none() && self.scans_left > 0 && now >= self.next_scan {
+            if self.pad.is_none() && self.scans_left > 0 && Instant::now() >= self.next_scan {
                 self.scan();
             }
             let wake = [
@@ -770,7 +769,7 @@ impl Writer {
             .flatten()
             .min();
             let message = match wake {
-                Some(at) => rx.recv_timeout(at.saturating_duration_since(now)),
+                Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
             match message {
