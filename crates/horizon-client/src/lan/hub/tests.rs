@@ -3391,9 +3391,9 @@ fn client_ticks_in_one_drain_keep_the_last_ones_move() {
     // The second tick's end comes in the next drain.
     let (_, mut hub) = one_drain(&[Move(0.125), End, Move(0.375)], |_| {}, |_| {});
     assert_eq!(hub.guests[0].known_movement, [0.25, 0.0, 0.0]);
-    let known = hub.guests.update(0, Guest::end_movement_tick);
+    let end = hub.guests.update(0, Guest::end_movement_tick);
     let conn = hub.guests[0].conn;
-    hub.client_tick_end(conn, Some(known));
+    hub.client_tick_end(conn, Some(end));
     assert_eq!(hub.guests[0].known_movement, [0.25, 0.0, 0.0]);
 }
 
@@ -3420,6 +3420,13 @@ fn a_release_shoots_with_the_movement_of_its_client_tick() {
         run(&[Move(0.125), End, End, Release]),
         (vec![[0.0; 3]], [0.0; 3])
     );
+    // The ticks before it end with less, and nothing.
+    let moved = [0.5, 0.0, 0.0];
+    assert_eq!(run(&[End, Move(0.5), Release, End]), (vec![moved], moved));
+    assert_eq!(
+        run(&[Move(-0.25), End, Move(0.25), Release, End]),
+        (vec![moved], moved)
+    );
 }
 
 /// Getting on or off a vehicle between a drain's packets keeps the client tick's move, the player's
@@ -3429,8 +3436,7 @@ fn a_mount_or_dismount_in_the_drain_keeps_the_ticks_move() {
     use Sent::{End, Move, Release};
     let rides = |known| {
         move |g: &mut Guest| {
-            g.known_movement = known;
-            g.movement_this_tick = true;
+            g.set_known_movement(known, true);
         }
     };
     let on = |g: &mut Guest| g.vehicle = Some(7);

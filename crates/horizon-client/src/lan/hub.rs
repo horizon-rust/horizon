@@ -11,7 +11,7 @@ use super::{
     data::SyncData,
     entity::{Entities, EntityState},
     equipment_cache,
-    guest::{Guest, InboxItem, SentEffect, stack_to_network},
+    guest::{Guest, InboxItem, SentEffect, TickMovement, stack_to_network},
     pullback::Cause,
 };
 use crate::{
@@ -270,7 +270,7 @@ pub enum HostEvent {
     /// anticheat's tick end stay in the hub's drain, where no queued move bears on them.
     /// A player's own moves are made in the hub's drain, ahead of the queue, so its tick end
     /// carries the known movement that tick ended with. A rider's has none.
-    TickEnd(u32, Option<[f64; 3]>),
+    TickEnd(u32, Option<TickMovement>),
     /// A guest sent new client information: the values before and after, for the mods.
     ClientInformation(
         u32,
@@ -6722,20 +6722,17 @@ impl Hub {
     /// `MoveVehicle` packets queued before it, so a rider's move of the tick is kept and
     /// only a tick with no move of either zeroes the known movement. A guest that left
     /// mid-drain has nothing to reset.
-    /// `known` is the event's: what a player on foot ended the tick with, which a move made in the
-    /// drain since keeps from being set.
-    pub fn client_tick_end(&mut self, conn: u32, known: Option<[f64; 3]>) {
+    /// `known` is the event's: what a player on foot ended the tick with, which a move since keeps
+    /// from being set.
+    pub fn client_tick_end(&mut self, conn: u32, known: Option<TickMovement>) {
         let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
         self.guests.update(i, |g| {
-            g.known_movement = match known {
-                None => g.end_movement_tick(),
-                Some(known) if !g.movement_this_tick => known,
-                Some(_) => g.known_movement,
-            };
-            // It got on a vehicle in that tick and moved it: the tick that move is of ends here.
-            g.movement_this_tick &= known.is_some() && g.vehicle.is_none();
+            // One that got on a vehicle in that tick and moved it ends the tick of that move too.
+            let end = known.filter(|_| g.vehicle.is_none() || !g.movement_this_tick);
+            let end = end.unwrap_or_else(|| g.end_movement_tick());
+            g.leave_movement_tick(end);
         });
     }
 
