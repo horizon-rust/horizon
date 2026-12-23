@@ -4401,10 +4401,8 @@ impl Game<'_> {
         // crash interrupted is unplaced and keeps their last file.
         self.remove_all_players(false);
         drop(players_step);
-        startup::quiet_time("stop.recorder", || self.lan_recorder_stop());
-        startup::quiet_time("stop.pause", || {
-            std::thread::sleep(Duration::from_millis(100))
-        });
+        self.lan_recorder_stop();
+        std::thread::sleep(Duration::from_millis(100));
         log("INFO", "Saving worlds");
         let save = self.save.clone();
         // Held past the hub, which the save drops before the regions' last writes: the ledger is
