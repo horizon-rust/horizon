@@ -38,6 +38,8 @@ const CRASH_POLL: std::time::Duration = std::time::Duration::from_millis(50);
 pub mod job_stats;
 /// A chunk under generation, opaque to the streamer.
 pub type Proto = Box<dyn std::any::Any + Send>;
+/// `ChunkGenerator::forget_starts_of` of a streamer's generator.
+type ForgetStartsOf = dyn Fn(&dyn Fn(i32, i32) -> bool) + Send + Sync;
 
 /// A proto checked out for saving, before its worker takes ownership.
 pub struct ProtoSave {
@@ -117,6 +119,8 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// kept for them, which later chunks next to them would otherwise read again. Their own
     /// chunks saved them, and a start is read back from there when it is needed.
     fn forget_kept_starts(&self) {}
+    /// [`Self::forget_kept_starts`] for the chunks `which` names.
+    fn forget_starts_of(&self, _which: &dyn Fn(i32, i32) -> bool) {}
     fn proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Proto;
     fn decorates(&self) -> bool {
         false
@@ -1318,6 +1322,8 @@ pub struct Streaming {
     caches: Arc<dyn Fn() -> Vec<(&'static str, usize, Option<usize>)> + Send + Sync>,
     /// `ChunkGenerator::forget_kept_starts`.
     forget_starts: Arc<dyn Fn() + Send + Sync>,
+    /// `ChunkGenerator::forget_starts_of`.
+    forget_starts_of: Arc<ForgetStartsOf>,
     /// This streamer's place in the shared pool (`horizon_threads::jobs`);
     /// dropping it waits for its running jobs.
     jobs: Registration,
@@ -2243,6 +2249,10 @@ impl Streaming {
             let generator = generator.clone();
             Arc::new(move || generator.forget_kept_starts())
         };
+        let forget_starts_of = {
+            let generator = generator.clone();
+            Arc::new(move |which: &dyn Fn(i32, i32) -> bool| generator.forget_starts_of(which))
+        };
         Self {
             shared,
             forker,
@@ -2254,6 +2264,7 @@ impl Streaming {
             proto_bytes,
             caches,
             forget_starts,
+            forget_starts_of,
             jobs,
             workers,
             scheduled_at: None,
@@ -3134,6 +3145,10 @@ impl Streaming {
     /// [`ChunkGenerator::forget_kept_starts`].
     pub fn forget_kept_starts(&self) {
         (self.forget_starts)();
+    }
+    /// [`ChunkGenerator::forget_starts_of`].
+    pub fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
+        (self.forget_starts_of)(which);
     }
     /// How much work each stage holds: queued jobs, then what is in flight or
     /// waiting at each step from generation to meshing.
