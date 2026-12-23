@@ -136,6 +136,8 @@ impl Renderer {
         if attributes {
             self.packed_quads = false;
             packed::pack_quads(false);
+            self.narrow_quads = false;
+            narrow::narrow_quads(false);
         }
         self.arena.set_attributes(attributes);
         if let Some(arena) = &mut self.translucent_arena {

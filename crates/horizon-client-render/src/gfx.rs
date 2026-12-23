@@ -6,7 +6,7 @@ use crate::{
     fast_hash::FxHashMap,
     graphics::GraphicsApi,
     hud::{HudBatch, HudRenderer},
-    mesher::{Part as Quads, SectionMesh, Sides, TerrainVertex, Vertex, packed},
+    mesher::{Part as Quads, SectionMesh, Sides, TerrainVertex, Vertex, narrow, packed},
     section_mask::SectionMask,
     sprites::SpriteAnimation,
 };
@@ -1195,6 +1195,8 @@ struct SectionGpu {
     /// Its records are a far tile's (`lod::packed`), not a section's: the two
     /// layouts are told apart by the base vertex its draws use.
     packed_far: bool,
+    /// Its records are the 12-byte ones (`mesher::narrow`), told apart the same way.
+    narrow: bool,
     /// Where the solid quads' buckets by facing side end (`mesher::Sides`).
     sides: Sides,
     translucent: u32,
@@ -1284,6 +1286,9 @@ impl SectionGpu {
     fn solid_base(&self) -> u32 {
         if !self.packed {
             return self.start as u32;
+        }
+        if self.narrow {
+            return narrow::NARROW_BASE + 8 * self.start as u32;
         }
         let base = if self.packed_far {
             crate::lod::packed::FAR_BASE
@@ -2073,6 +2078,9 @@ pub struct Renderer {
     /// Sections upload their solid quads in the compact layout (`mesher::packed`): the solid
     /// passes read the arena themselves (`flat`) and no shader pack reads it as vertices.
     packed_quads: bool,
+    /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
+    /// data of them.
+    narrow_quads: bool,
     /// The running 0.2 pack's terrain pipelines take the quads' looks (`looks::wanted`):
     /// sections upload them (`follow_terrain_looks`).
     terrain_looks: bool,
@@ -2280,8 +2288,8 @@ pub struct Renderer {
     entity_skin: Option<entity_skin::EntitySkin>,
     /// This frame's particle quads as records (`stage_particle_quads`), and where they go.
     particle_quads: ParticleQuads,
-    /// Writes the records' vertices on the GPU; `None` without `HORIZON_PARTICLES_GPU` or
-    /// compute shaders (`EntityBatch` writes them then).
+    /// Writes the records' vertices on the GPU; `None` with `HORIZON_PARTICLES_GPU=0` or
+    /// without compute shaders (`EntityBatch` writes them then).
     particle_expand: Option<particle_expand::ParticleExpand>,
     /// The entity buffer's per-quad `[[entity_materials]]` ids, for an entity stage that reads them.
     entity_quads: native_entity::EntityQuads,
@@ -3308,8 +3316,13 @@ impl Renderer {
         self.prepared_ranges.clear();
     }
 
-    pub async fn new(
-        window: Arc<Window>,
+    /// The window whose surface was configured, including a replacement at startup.
+    pub fn surface_window(&self) -> &Arc<Window> {
+        &self.window
+    }
+
+    pub async fn new<'a>(
+        window: impl Into<RendererWindow<'a>>,
         offscreen: bool,
         sprite_pixels: &[u8],
         sprite_size: u32,
@@ -3334,6 +3347,7 @@ impl Renderer {
         display: output::DisplayReading,
     ) -> Result<Self> {
         shader_loop_proofs();
+        let mut target = window.into();
         let Opened {
             instance,
             surface,
@@ -3360,7 +3374,7 @@ impl Renderer {
                             .take();
                         Some(match spare {
                             Some(surface) => surface,
-                            None => renderer.instance.create_surface(window.clone())?,
+                            None => renderer.instance.create_surface(target.current.clone())?,
                         })
                     },
                     instance: renderer.instance.clone(),
@@ -3374,7 +3388,7 @@ impl Renderer {
             None => {
                 let _step = crate::spans::startup::step("renderer.open_device");
                 open_device(
-                    &window,
+                    &mut target,
                     offscreen,
                     api,
                     request.needs(layers, settings.ray_tracing, settings.terrain_pipeline),
@@ -3382,6 +3396,7 @@ impl Renderer {
                 .await?
             }
         };
+        let window = target.current;
         // A device that is already lost, one `previous` handed over included, makes every
         // resource built below invalid, so building them is work nobody can use (#15464).
         // Report the loss, which the game answers with a renderer on a new device.
@@ -4354,6 +4369,14 @@ impl Renderer {
             )
             .into());
         }
+        let mut atlas_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
+            | wgpu::TextureUsages::COPY_SRC;
+        if animate::SpriteAnimator::compute(&adapter, &device) {
+            // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
+            atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
         let atlas = upload::create_texture_with_data(
             &device,
             &queue,
@@ -4368,10 +4391,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
+                usage: atlas_usage,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },
@@ -5443,6 +5463,9 @@ impl Renderer {
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
         packed::pack_quads(packed_quads);
+        // The visibility buffer's ids name 24-byte records.
+        let narrow_quads = packed_quads && !visbuffer::wanted(&device);
+        narrow::narrow_quads(narrow_quads);
         let visbuf = flat
             .as_ref()
             .filter(|_| visbuffer::wanted(&device))
@@ -5696,6 +5719,7 @@ impl Renderer {
             translucent,
             flat_on: flat.is_some(),
             packed_quads,
+            narrow_quads,
             terrain_looks: false,
             ray_looks: false,
             look_groups: None,
@@ -6981,7 +7005,11 @@ impl Renderer {
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
-        let packed = self.packed_quads && !mesh.packed.is_empty() && solid > 0;
+        // A narrow layout meshed before the renderer left it goes up as vertices.
+        let packed = self.packed_quads
+            && !mesh.packed.is_empty()
+            && solid > 0
+            && (!mesh.narrow || (self.narrow_quads && !self.terrain_looks));
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -7085,7 +7113,10 @@ impl Renderer {
             }
         } else if solid_slots > 0 {
             let expanded_sources;
-            let solid_sources = if packed {
+            let solid_sources = if packed && mesh.narrow {
+                // Nothing reads them (`follow_narrow_layout`).
+                &[]
+            } else if packed {
                 expanded_sources = arena::expand_packed_sources(&mesh.packed, &mesh.solid_sources);
                 expanded_sources.as_slice()
             } else {
@@ -7178,6 +7209,7 @@ impl Renderer {
             solid_slots,
             packed,
             packed_far: packed && mesh.packed_far,
+            narrow: packed && mesh.narrow,
             sides: if mesh.sides.quads() == solid {
                 mesh.sides
             } else {
@@ -7537,12 +7569,15 @@ impl Renderer {
         let now = Instant::now();
         // No section uploaded within the fade: all are whole, none is looked up.
         let all = !self.sections_fading_in(fade, now);
-        let sections = self.block_entities.iter().filter(move |(key, _)| {
-            all || chunk_visibility(self.section_elapsed_ms(**key, now), fade)
+        // Asked only of the sections the view keeps: at far render distances most are out of
+        // it, and a hash lookup each, every frame something is fading, is most of this pass.
+        let shown = move |key: &SectionKey| {
+            all || chunk_visibility(self.section_elapsed_ms(*key, now), fade)
                 >= CHUNK_VISIBILITY_THRESHOLD
-        });
+        };
         select_block_entity_sections(
-            sections,
+            self.block_entities.iter(),
+            shown,
             self.layout.min_y(),
             camera,
             frustum,
@@ -7911,6 +7946,7 @@ impl Renderer {
             self.pack_terrain_flat,
             self.packed_on,
         );
+        self.follow_narrow_layout(want && !pack);
         if want == self.packed_quads {
             return;
         }
@@ -7924,6 +7960,21 @@ impl Renderer {
         let laid_out = self.sections.values().any(|s| s.packed)
             || self.lods.values().any(|t| t.holds_packed());
         if !want && laid_out {
+            self.sections_dropped = true;
+            self.clear_sections(self.layout);
+        }
+    }
+    /// Meshes compact records in their 12-byte form (`mesher::narrow`) while nothing reads
+    /// per-slot side data: no shader pack, no looks, no visibility buffer. Leaving it drops
+    /// narrow sections for the game to mesh again.
+    fn follow_narrow_layout(&mut self, compact: bool) {
+        let want = compact && !self.terrain_looks && self.visbuf.is_none();
+        if want == self.narrow_quads {
+            return;
+        }
+        self.narrow_quads = want;
+        narrow::narrow_quads(want);
+        if !want && self.sections.values().any(|s| s.narrow) {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -8416,7 +8467,7 @@ impl Renderer {
     }
 
     /// Whether this frame's particle quads may come as records (`stage_particle_quads`) instead
-    /// of vertices in `Frame::entities`: `HORIZON_PARTICLES_GPU=1`, and nothing reads the stream
+    /// of vertices in `Frame::entities`: unless `HORIZON_PARTICLES_GPU=0`, where nothing reads the stream
     /// they then stay out of. A shader pack's `gbuffers_particles` and `gbuffers_textured` draw
     /// its PARTICLES runs (and Horizon's own packs their entity stages), frame generation follows
     /// its motion, the ray scene's entity layer is built from its vertices, and a mod may read
@@ -16631,6 +16682,7 @@ enum SectionVisibility {
 
 fn select_block_entity_sections<'a>(
     sections: impl Iterator<Item = (&'a SectionKey, &'a Vec<BlockEntityBlock>)> + 'a,
+    shown: impl Fn(&SectionKey) -> bool + 'a,
     min_y: i32,
     camera: DVec3,
     frustum: Option<JoinedFrusta>,
@@ -16660,7 +16712,7 @@ fn select_block_entity_sections<'a>(
             _ if warm_cache && nearby => SectionVisibility::CacheOnly,
             _ => return None,
         };
-        Some((blocks.as_slice(), nearby, visibility))
+        shown(key).then_some((blocks.as_slice(), nearby, visibility))
     })
 }
 

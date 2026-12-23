@@ -2473,17 +2473,34 @@ impl Game<'_> {
         (modifier, pulse.max(0.0) * scale)
     }
 
+    /// `GameRenderer.nightVisionScale` for a night vision effect of `duration`
+    /// ticks, then `night_vision_scale` listeners' answer.
+    pub(in crate::game) fn night_vision_scale(&self, duration: i32, partial: f32) -> f32 {
+        // MobEffectInstance.endsWithin(200); -1 is infinite.
+        let vanilla = if !(0..=200).contains(&duration) {
+            1.0
+        } else {
+            0.7 + ((duration as f32 - partial) * std::f32::consts::PI * 0.2).sin() * 0.3
+        };
+        if !mod_api::__private::listened(mod_api::HookId::NightVisionScale) {
+            return vanilla;
+        }
+        let mut scale = vanilla;
+        self.native_night_vision_scale(partial, &mut scale);
+        // NaN is in no range, so it is refused too.
+        if (0.0..=1.0).contains(&scale) {
+            scale
+        } else {
+            vanilla
+        }
+    }
+
     /// `LightmapRenderStateExtractor`: the night vision effect's intensity
     /// (`GameRenderer.nightVisionScale`), or conduit power's water vision.
-    pub(super) fn night_vision_intensity(&self, partial: f32) -> f32 {
+    pub(in crate::game) fn night_vision_intensity(&self, partial: f32) -> f32 {
         use mod_api::client::fog::FogType;
         if let Some(e) = self.potions.effects.get("night_vision") {
-            // MobEffectInstance.endsWithin(200); -1 is infinite.
-            return if e.duration < 0 || e.duration > 200 {
-                1.0
-            } else {
-                0.7 + ((e.duration as f32 - partial) * std::f32::consts::PI * 0.2).sin() * 0.3
-            };
+            return self.night_vision_scale(e.duration, partial);
         }
         if self.potions.effects.get("conduit_power").is_some()
             && let Some(eye) = self.eye_position()
