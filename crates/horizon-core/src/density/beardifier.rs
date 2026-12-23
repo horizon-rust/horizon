@@ -481,6 +481,13 @@ impl Beardifier {
     }
 }
 impl DensitySampler for Beardifier {
+    fn slab_inputs<'a>(
+        &'a self,
+        _: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        Some(Vec::new())
+    }
     fn cell_range(
         &self,
         _: &SamplerContext,

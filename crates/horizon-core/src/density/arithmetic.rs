@@ -370,6 +370,13 @@ pub struct UnarySampler {
     pub operation: UnaryOp,
 }
 impl DensitySampler for UnarySampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        _: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        Some(vec![&*self.input])
+    }
     fn cell_range(
         &self,
         context: &SamplerContext,
@@ -522,6 +529,13 @@ pub struct BinarySampler {
     pub operation: BinaryOp,
 }
 impl DensitySampler for BinarySampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        _: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        Some(vec![&*self.left, &*self.right])
+    }
     fn cell_range(
         &self,
         context: &SamplerContext,

@@ -556,6 +556,17 @@ pub trait DensitySampler: std::fmt::Debug + Send + Sync {
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         None
     }
+    /// `Some(inputs)` when `sample_volume` over a chunk gives every block the bits it gives over
+    /// a slab of whole `cell`s of that chunk, whenever `inputs` do. An interpolation of that
+    /// cell size answers with no inputs: `sample_slabs` samples its corners once for all slabs.
+    /// `None` (the default) samples the chunk whole; a cache is one, since it keeps the volume.
+    fn slab_inputs<'a>(
+        &'a self,
+        _context: &'a SamplerContext,
+        _cell: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        None
+    }
     /// Like [`Self::pointwise_inputs`], within a single [`SamplerContext`] (so world fields
     /// are fixed; `single_y` indicates whether callers only query `sizes[1] == 1` volumes).
     fn sparse_batch_inputs<'a>(
@@ -734,6 +745,13 @@ fn visit(
 #[derive(Clone, Copy, Debug)]
 pub struct ConstantSampler(pub f32);
 impl DensitySampler for ConstantSampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        _: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        Some(Vec::new())
+    }
     fn cell_range(
         &self,
         _: &SamplerContext,
@@ -845,6 +863,13 @@ impl GradientSampler {
     }
 }
 impl DensitySampler for GradientSampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        _: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        Some(Vec::new())
+    }
     fn cell_range(
         &self,
         _: &SamplerContext,

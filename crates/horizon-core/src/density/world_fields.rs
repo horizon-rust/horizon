@@ -87,6 +87,14 @@ impl ContextBoundSampler {
     }
 }
 impl DensitySampler for ContextBoundSampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        context: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        let bound = context.fields.samplers[self.field as usize].as_ref();
+        Some(vec![&**bound.unwrap_or(&self.fallback)])
+    }
     fn sparse_batch_inputs<'a>(
         &'a self,
         context: &'a SamplerContext,
@@ -146,6 +154,16 @@ pub struct BlendDensitySampler {
     pub input: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for BlendDensitySampler {
+    fn slab_inputs<'a>(
+        &'a self,
+        context: &'a SamplerContext,
+        _: [i32; 3],
+    ) -> Option<Vec<&'a dyn DensitySampler>> {
+        let blender = context.fields.blender.as_ref();
+        blender
+            .is_none_or(|blender| blender.is_empty())
+            .then(|| vec![&*self.input])
+    }
     fn sparse_batch_inputs<'a>(
         &'a self,
         _context: &'a SamplerContext,

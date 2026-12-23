@@ -3,8 +3,8 @@ use crate::position::BlockPos;
 
 #[derive(Debug)]
 pub(super) struct CacheCell {
-    volume: Option<DensityVolume>,
-    buffer: Vec<f32>,
+    pub(super) volume: Option<DensityVolume>,
+    pub(super) buffer: Vec<f32>,
     value_key: i64,
     value: f32,
     active: bool,
