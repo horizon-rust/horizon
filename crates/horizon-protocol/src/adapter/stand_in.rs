@@ -47,20 +47,22 @@ fn translating<'a>(text: &'a mut Tag, key: &str) -> Option<&'a mut Compound> {
     }
 }
 
-/// `stack` as it is written for the client: renamed and marked if its item goes out as a stand-in.
+/// `stack` as it is written for the client: its texts readable there, and renamed and marked if its item goes out
+/// as a stand-in.
 pub(crate) fn mark(stack: &Stack) -> Cow<'_, Stack> {
     let Some((ids, Way::Down)) = ids::active() else {
         return Cow::Borrowed(stack);
     };
+    let stack = readable(ids, stack);
     if ids.item.down(stack.item).is_some()
         || down_or_substitute(ids.item, ids.substitutes.item, stack.item).is_none()
     {
-        return Cow::Borrowed(stack);
+        return stack;
     }
     let Some(&(_, key, english)) = LACKED_NAMES.iter().find(|n| n.0 == stack.item) else {
-        return Cow::Borrowed(stack);
+        return stack;
     };
-    let mut marked = stack.clone();
+    let mut marked = stack.into_owned();
     let mut data = match marked.component(CUSTOM_DATA) {
         Some(Component::Nbt(Tag::Compound(data))) => data.clone(),
         _ => Compound::default(),
@@ -224,26 +226,49 @@ fn hover_lacked(ids: &Ids, hover: &Tag) -> bool {
             .position(|name| *name == id)
             .is_some_and(|kind| ids.entity_type.down(kind as i32).is_none()),
         Some("show_item") => {
-            let path = id.strip_prefix("minecraft:").unwrap_or(&id);
-            LACKED_NAMES.iter().any(|&(item, key, _)| {
-                item >= 0 && key.rsplit('.').next() == Some(path) && ids.item.down(item).is_none()
-            })
+            hover.values().any(|part| names_lacked_item(ids, part)) || lacked_item(ids, &id)
+        }
+        _ => false,
+    }
+}
+
+/// Whether `id` is an item the client has no id for.
+fn lacked_item(ids: &Ids, id: &str) -> bool {
+    let path = id.strip_prefix("minecraft:").unwrap_or(id);
+    LACKED_NAMES.iter().any(|&(item, key, _)| {
+        item >= 0 && key.rsplit('.').next() == Some(path) && ids.item.down(item).is_none()
+    })
+}
+
+/// Whether a stack in `tag` (a hovered item's components: what a container or bundle holds) is of an item the
+/// client has no id for.
+fn names_lacked_item(ids: &Ids, tag: &Tag) -> bool {
+    match tag {
+        Tag::List(list) => list.iter().any(|t| names_lacked_item(ids, t)),
+        Tag::Compound(part) => {
+            matches!(part.get(&java("id")), Some(Tag::String(id)) if lacked_item(ids, &id.to_string_lossy()))
+                || part.values().any(|t| names_lacked_item(ids, t))
         }
         _ => false,
     }
 }
 
 /// Readies a text for the client of `ids`: a translation naming an item or mob newer than it carries the
-/// English name as the fallback, and a hover naming one it has no id for is left out.
-pub(crate) fn text_down(ids: &Ids, tag: &mut Tag) {
+/// English name as the fallback, and a hover naming one it has no id for is left out. Whether that changed it.
+pub(crate) fn text_down(ids: &Ids, tag: &mut Tag) -> bool {
     match tag {
-        Tag::List(list) => list.iter_mut().for_each(|t| text_down(ids, t)),
+        Tag::List(list) => list
+            .iter_mut()
+            .fold(false, |changed, t| text_down(ids, t) | changed),
         Tag::Compound(text) => {
-            if let Some(Tag::String(key)) = text.get(&java("translate")) {
+            let mut changed = false;
+            if let Some(Tag::String(key)) = text.get(&java("translate"))
+                && !text.contains_key(&java("fallback"))
+            {
                 let key = key.to_string_lossy();
                 if let Some(&(_, _, english)) = LACKED_NAMES.iter().find(|n| n.1 == key) {
-                    text.entry(java("fallback"))
-                        .or_insert_with(|| Tag::String(java(english)));
+                    text.insert(java("fallback"), Tag::String(java(english)));
+                    changed = true;
                 }
             }
             if text
@@ -251,11 +276,57 @@ pub(crate) fn text_down(ids: &Ids, tag: &mut Tag) {
                 .is_some_and(|hover| hover_lacked(ids, hover))
             {
                 text.remove(&java("hover_event"));
+                changed = true;
             }
-            text.values_mut().for_each(|t| text_down(ids, t));
+            text.values_mut()
+                .fold(changed, |changed, t| text_down(ids, t) | changed)
         }
-        _ => {}
+        _ => false,
     }
+}
+
+/// Whether a hover the client can't read is anywhere in `tag`.
+fn unreadable(ids: &Ids, tag: &Tag) -> bool {
+    match tag {
+        Tag::List(list) => list.iter().any(|t| unreadable(ids, t)),
+        Tag::Compound(text) => {
+            text.get(&java("hover_event"))
+                .is_some_and(|hover| hover_lacked(ids, hover))
+                || text.values().any(|t| unreadable(ids, t))
+        }
+        _ => false,
+    }
+}
+
+/// `stack` with the texts it carries readied ([`text_down`]) if the client can't read one of them.
+fn readable<'a>(ids: &Ids, stack: &'a Stack) -> Cow<'a, Stack> {
+    fn texts(component: &mut Component) -> Vec<&mut Tag> {
+        match component {
+            Component::Text(text) => vec![text],
+            Component::Lore(lines) => lines.iter_mut().collect(),
+            Component::WrittenBook(book) => (book.pages.iter_mut())
+                .chain(book.pages_filtered.iter_mut().flatten())
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+    let fails = stack.added.iter().any(|(_, component)| match component {
+        Component::Text(text) => unreadable(ids, text),
+        Component::Lore(lines) => lines.iter().any(|t| unreadable(ids, t)),
+        Component::WrittenBook(book) => (book.pages.iter())
+            .chain(book.pages_filtered.iter().flatten())
+            .any(|t| unreadable(ids, t)),
+        _ => false,
+    });
+    if !fails {
+        return Cow::Borrowed(stack);
+    }
+    let mut stack = stack.clone();
+    for text in stack.added.iter_mut().flat_map(|(_, c)| texts(c)) {
+        text_down(ids, text);
+    }
+    stack.wire = Default::default();
+    Cow::Owned(stack)
 }
 
 #[cfg(test)]
