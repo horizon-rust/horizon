@@ -225,7 +225,7 @@ struct PendingCompletion {
 /// The advancement tree another thread reads while the world opens
 /// (`prefetch_advancement_tree`), or the one its first reader read without that thread.
 #[derive(Default)]
-struct TreeLoad {
+pub(super) struct TreeLoad {
     thread: std::sync::Mutex<Option<std::thread::JoinHandle<Arc<Tree>>>>,
     tree: std::sync::OnceLock<Arc<Tree>>,
 }
