@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-  actions: write # reads the runs, starts one
+  actions: write # reads the runs, starts one, starts cancelled checks again
 concurrency:
   group: parity-catch-up
   cancel-in-progress: false
@@ -22,7 +22,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: A full run for main's head, when it has none
+      - name: A full run for main's head when it has none, and the checks beside a full run
         env:
           GH_TOKEN: ${{ github.token }}
         run: |

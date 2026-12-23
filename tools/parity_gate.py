@@ -2,7 +2,8 @@
 """Whether the vanilla harnesses passed on a commit of main: what a Nightly and an SDK may be published from.
 
     python3 tools/parity_gate.py SHA         # exit 0 when they did, else 1, and why
-    python3 tools/parity_gate.py --catch-up  # start hosted parity's full run for main's head when it has none
+    python3 tools/parity_gate.py --catch-up  # start hosted parity's full run for main's head when it has none, and
+                                             # the newest full run's checks again when they were cancelled
 
 A commit is green when hosted parity's full run (.github/workflows/parity-hosted.yml) at exactly that commit is. A commit
 from before that rule (2026-12) is also green when parity-main's run of its push is. parity-main's nightly runs are a
@@ -206,14 +207,15 @@ def passed(sha):
     return train.passed_on("parity-main", sha)
 
 
+def minutes(run):
+    """How long it took or, while it runs, has taken: from its creation, since a rerun of one failed job is short."""
+    end = dt.datetime.fromisoformat(run["updated_at"]) if run["status"] == "completed" else dt.datetime.now(dt.timezone.utc)
+    return (end - dt.datetime.fromisoformat(run["created_at"])).total_seconds() / 60
+
+
 def hosted_candidates():
     """The commits of main whose hosted full run may have passed: proposals, each still to be checked."""
     repository = api("")["id"]
-
-    def minutes(run):
-        # From its creation: a rerun of one failed job is short.
-        times = [dt.datetime.fromisoformat(run[key]) for key in ("created_at", "updated_at")]
-        return (times[1] - times[0]).total_seconds() / 60
     return {run["head_sha"] for run in runs_of_main("status=success")
             if ours(run, run["head_sha"], repository) and minutes(run) >= FULL_RUN_MINUTES}
 
@@ -254,11 +256,33 @@ def catch_up():
     return f"{head[:9]}: no full run yet, asked for one"
 
 
+def rerun_checks():
+    """Start the checks again at the newest commit hosted parity runs, or ran green, in full, when a later merge ended
+    them while they waited (ci.yml's concurrency). A Nightly needs both on one commit, and a full run is hours apart."""
+    repository, day = api("")["id"], dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
+    for run in runs_of_main(f"created=%3E{day:%Y-%m-%d}"):
+        sha = run["head_sha"]
+        if not ours(run, sha, repository) or minutes(run) < FULL_RUN_MINUTES:  # the spacing job ended it, or may still
+            continue
+        if run["status"] == "completed" and (
+                run["conclusion"] != "success" or (verdict(run) or {}).get("selection") != "full"):
+            continue
+        checks = train.gh_json("run", "list", "--repo", train.REPO, "--workflow", "checks", "--branch", BRANCH,
+                               "--event", "push", "--commit", sha, "--limit", "5",
+                               "--json", "databaseId,status,conclusion")
+        if not checks or any(entry["conclusion"] != "cancelled" for entry in checks):
+            return f"{sha[:9]}: its checks ran, run or wait"
+        train.run("gh", "run", "rerun", str(checks[0]["databaseId"]), "--repo", train.REPO)
+        return f"{sha[:9]}: its checks were cancelled, started again"
+    return "no full run whose checks could be missing"
+
+
 def main():
     if len(sys.argv) != 2:
         sys.exit("usage: tools/parity_gate.py SHA | --catch-up")
     if sys.argv[1] == "--catch-up":
         print(catch_up())
+        print(rerun_checks())
         return 0
     green = passed(sys.argv[1])
     print("green" if green else "not green")

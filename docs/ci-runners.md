@@ -219,7 +219,9 @@ plan had nothing to run.
   nothing back), with `actions: read`, the only permission any job has beyond `contents: read`; it checks nothing
   out, restores nothing and holds no secret. What it cannot read skips the run. A hand start (`-f full=true`, as the
   Nightly cut uses) is never spaced. When no push follows, `parity-catch-up.yml` asks every hour for a full run of
-  main's head if it has none, running, waiting or finished; that one is spaced as a push is.
+  main's head if it has none, running, waiting or finished; that one is spaced as a push is. It also starts the checks
+  again at the newest commit with a full run, going on or green, when a later merge cancelled them while they waited:
+  a Nightly needs both on one commit. Such a rerun has a concurrency group of its own.
 - **A failure in a full run** is judged as parity-main judges it: `tools/parity_main.py verdict` runs the shard's failed
   harnesses once more at the same commit, on the same runner, and the shard passes only when they all pass then. Each
   harness that needed it is named in the verdict, and again wherever a Nightly takes the commit. Runs by name or by
