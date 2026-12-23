@@ -42,7 +42,7 @@ use super::{
     ServerVersion,
     ids::{self, Ids, Way, down_or_substitute},
     layout_26_2,
-    pinned_ids::{entity_type::EXPERIENCE_ORB, item::BARRIER},
+    pinned_ids::entity_type::EXPERIENCE_ORB,
     translate::{packet_ids_entity::FALLING_BLOCK, swing_id},
 };
 use crate::{
@@ -1858,16 +1858,7 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             b.state = state_down(ids, b.state);
             Some(())
         }
-        // A template has no empty form: an icon the client has no item for is a barrier, as in
-        // `layout_26_2::advancements`.
-        play::Clientbound::UpdateAdvancements(a) => {
-            for display in a.added.iter_mut().filter_map(|a| a.display.as_mut()) {
-                if down_or_substitute(ids.item, ids.substitutes.item, display.icon.item).is_none() {
-                    display.icon = crate::item::Stack::new(BARRIER, 1);
-                }
-            }
-            Some(())
-        }
+        play::Clientbound::UpdateAdvancements(_) => Some(()),
         // A menu the client lacks (26.4's jukebox) has nothing to open: the screen is not sent.
         play::Clientbound::OpenScreen(s) => {
             s.menu = ids.menu.down(s.menu)?;
@@ -2001,20 +1992,12 @@ const JUKEBOX_SONG_EVENT: i32 = 1010;
 
 /// One entity data value renumbered for the older client: false drops it (a particle it lacks).
 fn entity_value(ids: &Ids, kind: i32, value: &mut Value) -> bool {
-    let particle = |p: &mut crate::entity_data::Particle| {
-        if ids.quirks.simple_spell_particles {
-            p.without_plain_options();
+    let particle = |p: &mut crate::entity_data::Particle| match world::particle_down(ids, p) {
+        Some(down) => {
+            *p = down;
+            true
         }
-        if let Some(ParticleData::State(s)) = &mut p.data {
-            *s = state_down(ids, *s);
-        }
-        match down_or_substitute(ids.particle_type, ids.substitutes.particle_type, p.id) {
-            Some(id) => {
-                p.id = id;
-                true
-            }
-            None => false,
-        }
+        None => false,
     };
     match value {
         // DYE_COLOR (43) came with 26.3 and only the cushion (also new in 26.3, never spawned for an older
@@ -3169,6 +3152,104 @@ mod tests {
         );
         assert_eq!(r.varint().unwrap(), 1, "one scattered particle is left");
         assert_eq!(r.varint().unwrap(), 33);
+    }
+
+    /// 26.3 has 1658 items (its registries report), disconnects on any other id, and an item template
+    /// can't be empty: every 26.4 item goes through each packet that shows an item's crumbs.
+    #[test]
+    fn a_26_3_client_gets_no_unknown_item_in_a_particle_or_template() {
+        use crate::adapter::pinned_ids::{item::BARRIER, particle_type};
+        use crate::entity_data::{Particle, ParticleData};
+        use crate::item::{Stack, Template};
+        const ITEM_PARTICLE: i32 = 58;
+        let ids = ServerVersion::V26_3.ids().unwrap();
+        // A template as 26.3 reads it: the item, its count, no components.
+        let template = |r: &mut Reader| {
+            let item = r.varint().unwrap();
+            assert!((0..1658).contains(&item), "item {item}");
+            assert_eq!([(); 3].map(|_| r.varint().unwrap()), [1, 0, 0]);
+            item
+        };
+        let own_particle = ids.particle_type.down(ITEM_PARTICLE).unwrap();
+        let mut lacking = 0;
+        for item in 0..1686 {
+            let own = ids.item.down(item);
+            lacking += usize::from(own.is_none());
+            let crumbs = Particle {
+                id: ITEM_PARTICLE,
+                data: Some(ParticleData::Item(Stack::new(item, 1))),
+            };
+
+            let sent = read_as_26_3(&play::Clientbound::Explode(play::Explode {
+                center: [0.0; 3],
+                radius: 4.0,
+                block_count: 1,
+                particle: Some(crumbs.clone()),
+                sound: None,
+                block_particles: vec![play::ExplosionParticle {
+                    particle: crumbs.clone(),
+                    scaling: 1.0,
+                    speed: 0.5,
+                    weight: 1,
+                }],
+            }));
+            // After the centre, the radius, the block count and the absent knockback.
+            let mut r = Reader::new(&sent[33..]);
+            let main = r.varint().unwrap();
+            if own.is_some() {
+                assert_eq!((main, Some(template(&mut r))), (own_particle, own));
+            } else {
+                assert_eq!(main, particle_type::EXPLOSION);
+            }
+            assert_eq!(r.varint().unwrap(), 0, "a sound sent in full");
+            assert_eq!(r.string(32767).unwrap(), "minecraft:intentionally_empty");
+            assert!(!r.bool().unwrap());
+            assert_eq!(r.varint().unwrap(), i32::from(own.is_some()), "scattered");
+            if own.is_some() {
+                assert_eq!(r.varint().unwrap(), own_particle);
+                assert_eq!(Some(template(&mut r)), own);
+            }
+
+            let level = play::Clientbound::LevelParticles(play::LevelParticles {
+                particle: crumbs.clone(),
+                override_limiter: false,
+                always_show: false,
+                pos: [0.0; 3],
+                dist: [0.0; 3],
+                max_speed: [0.0; 3],
+                count: 1,
+                randomization: 0,
+            });
+            let sent = ClientSession::in_play(ServerVersion::V26_3)
+                .clientbound(&level.encode())
+                .unwrap();
+            assert_eq!(sent.is_some(), own.is_some(), "particles of item {item}");
+            if let Some(sent) = sent {
+                // The item particle's options end the packet.
+                let mut w = Writer::new();
+                w.varint(own_particle);
+                w.varint(own.unwrap());
+                w.data.extend([1, 0, 0]);
+                assert!(sent.windows(w.data.len()).any(|part| part == w.data));
+            }
+
+            let mut value = Value::Particles(vec![crumbs]);
+            entity_value(ids, 0, &mut value);
+            let Value::Particles(kept) = value else {
+                unreachable!()
+            };
+            assert_eq!(kept.len(), usize::from(own.is_some()));
+
+            // Where a template is written with nothing left out before: an item 26.3 knows.
+            let mut w = Writer::new();
+            {
+                let _down = ids::renumbering(ids, ids::Way::Down);
+                Template::write(&Stack::new(item, 1), &mut w);
+            }
+            let written = template(&mut Reader::new(&w.data));
+            assert_eq!(written, own.or(ids.item.down(BARRIER)).unwrap());
+        }
+        assert_eq!(lacking, 28);
     }
 
     #[test]

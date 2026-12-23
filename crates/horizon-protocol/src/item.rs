@@ -3,7 +3,7 @@
 //! client sends back in container clicks (HashedStack).
 use crate::{
     Result,
-    adapter::ids,
+    adapter::{ids, pinned_ids::item::BARRIER},
     buf::{Codec, Reader, Writer, pack_block_pos, unpack_block_pos, varint_size},
 };
 use horizon_core::nbt::Tag;
@@ -2234,6 +2234,16 @@ impl Codec<Stack> for Template {
         })
     }
     fn write(s: &Stack, w: &mut Writer) {
+        // A template can't be empty, and the client refuses an item it doesn't know. Every template is
+        // written here, so one the client lacks, which the caller didn't leave out, goes as a barrier.
+        let barrier;
+        let s = match ids::active() {
+            Some((_, ids::Way::Down)) if ids::item(s.item) < 0 => {
+                barrier = Stack::new(BARRIER, s.count);
+                &barrier
+            }
+            _ => s,
+        };
         if matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates) {
             write_slot(Some(s), w);
             return;
