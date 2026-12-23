@@ -148,6 +148,26 @@ deviation or confidence interval. Do not combine windowed and offscreen data.
   Check `complete` before comparing runs. Keep partial samples for diagnosing
   stalls and inspect `client.log` for startup or renderer errors.
 
+#### Server tick sprint
+
+For the workload in [#26058](https://github.com/horizon-rust/horizon/issues/26058)
+and [#26109](https://github.com/horizon-rust/horizon/pull/26109), use:
+
+```sh
+python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
+    --resources .local/horizon-client/26.4.1 --mode tick-sprint --out /tmp/tnt-sprint
+```
+
+This mode defaults to a 22³ cube and one 400-tick sprint. It freezes the
+integrated server, counts the TNT, powers the center of the positive Z face,
+then runs `/tick sprint 400`. The server returns to its frozen state. A missing
+completion message, incorrect game-time delta or no secondary block removal
+invalidates the run. Inspect the remaining blocks and active entities for
+unfinished chains. The fixed tick budget measures server work, so this mode
+writes no frame samples. The scene and ignition location follow this tool's
+conventions. The upstream PR specifies the size and sprint, and alternated
+two builds for four rounds each. A single run cannot establish a speedup.
+
 ## Headless engine baselines
 
 The legacy item/session, chunk palette, block-tag and tick scheduler examples

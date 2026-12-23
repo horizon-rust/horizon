@@ -131,6 +131,57 @@ def measure(control, side, limit, stream, report):
         time.sleep(0.2)
 
 
+SPRINT_TICKS = 400
+
+
+def game_time(control):
+    for line in control("command time query gametime")["chat"]:
+        match = re.search(r"The game time is (\d+) tick", line)
+        if match:
+            return int(match[1])
+    raise RuntimeError("missing game time response")
+
+
+def tnt_count(control, side):
+    return sum(control("blocks " + " ".join(map(str, box)))["counts"].get("minecraft:tnt", 0)
+               for box in slabs(side))
+
+
+def sprint(control, side, limit, report):
+    """Use the integrated server's sprint clock, excluding setup and IPC."""
+    control("command tick freeze")
+    report["before_count"] = tnt_count(control, side)
+    if report["before_count"] != side**3:
+        raise RuntimeError("incomplete TNT cube")
+    before = game_time(control)
+    control(f"setblock 0 200 {(side + 1) // 2} redstone_block")
+    start = time.monotonic()
+    reply = control(f"command tick sprint {SPRINT_TICKS}", timeout=limit)
+    while True:
+        remaining = limit - (time.monotonic() - start)
+        if remaining <= 0:
+            raise TimeoutError("missing tick sprint completion report")
+        match = re.search(r"Sprint completed with (\d+) ticks per second, or (\d+(?:\.\d+)?) ms per tick",
+                          " ".join(reply["chat"]))
+        if match:
+            break
+        time.sleep(min(0.1, remaining / 2))
+        remaining = limit - (time.monotonic() - start)
+        if remaining <= 0:
+            raise TimeoutError("missing tick sprint completion report")
+        reply = control("chat-log 10", timeout=remaining)
+    report.update(sprint_reply=match[0], wall_s=time.monotonic() - start,
+                  sprint_mspt=float(match[2]), sprint_tps=int(match[1]))
+    report["sprint_ms"] = round(report["sprint_mspt"] * SPRINT_TICKS, 2)
+    report["ticks"] = game_time(control) - before
+    if report["ticks"] != SPRINT_TICKS:
+        raise RuntimeError(f"expected {SPRINT_TICKS} game ticks, saw {report['ticks']}")
+    report["remaining_count"] = tnt_count(control, side)
+    report["active_count"] = control("status")["server"]["entities"].get("minecraft:tnt", 0)
+    if report["remaining_count"] >= side**3 - 1:
+        raise RuntimeError("no secondary TNT removed")
+
+
 class ClientExit(Exception):
     pass
 
@@ -148,7 +199,7 @@ def run(args, report, directory, repeat):
         if not args.windowed:
             command.append("--offscreen")
         (root / "options.txt").write_text(
-            'simulationDistance:12\nenableVsync:false\nmaxFps:260\ninactivityFpsLimit:"minimized"\n'
+            'lang:en_us\nsimulationDistance:12\nenableVsync:false\nmaxFps:260\ninactivityFpsLimit:"minimized"\n'
         )
         with (directory / "client.log").open("w") as log:
             proc = subprocess.Popen(command, cwd=root, env=env, stdout=log, stderr=subprocess.STDOUT)
@@ -162,6 +213,9 @@ def run(args, report, directory, repeat):
                 setup(checked, args.side)
                 status = checked("status")
                 report.update(renderer=status["renderer"], render_distance=status["render_distance"])
+                if args.mode == "tick-sprint":
+                    sprint(checked, args.side, args.timeout, report)
+                    return None
                 # A single capture keeps stats serialization out of the timed chain.
                 checked("stats reset")
                 with (directory / "samples.csv").open("w", newline="") as stream:
@@ -198,10 +252,13 @@ def aggregate(runs):
     if not runs or not all(r.get("complete") for r in runs):
         raise ValueError("incomplete TNT series")
     first = runs[0]
+    mode = first.get("mode", "realtime")
     entries = [r["frames"] for r in runs if "frames" in r]
     if entries and len(entries) != len(runs):
         raise ValueError("inconsistent frame capture across repeats")
     for run in runs:
+        if run.get("mode", "realtime") != mode:
+            raise ValueError("cannot mix benchmark modes")
         if any(run[k] != first[k] for k in
                ("side", "seed", "render_distance", "offscreen", "client_sha256", "app")):
             raise ValueError("incomplete or incompatible TNT runs")
@@ -216,6 +273,11 @@ def aggregate(runs):
     if first.get("load_before") is not None:
         conditions["load_avg_1m"] = bench.rnd(first["load_before"])
     metrics = {}
+    if mode == "tick-sprint":
+        conditions["scenario"] += f":tick-sprint-{SPRINT_TICKS}"
+        for key in ("sprint_mspt", "sprint_ms", "wall_s", "remaining_count", "active_count"):
+            metrics["tnt." + key] = bench.summary([r[key] for r in runs])
+        return bench.game_report(first["app"], f"tnt-sprint-{side}", first["renderer"], conditions, metrics, [])
     for key in ("baseline_fps", "chain_fps", "min_interval_fps", "recovery_fps",
                 "first_secondary_s", "last_active_s", "quiet_s", "peak_active"):
         name = "peak_active_count" if key == "peak_active" else key
@@ -233,14 +295,15 @@ def series(args):
     for repeat in range(args.repeats):
         directory = args.out if args.repeats == 1 else args.out / f"run-{repeat + 1:03d}"
         directory.mkdir(exist_ok=True)
-        report = dict(side=args.side, blocks=args.side**3, seed=42, offscreen=not args.windowed,
+        report = dict(mode=args.mode, side=args.side, blocks=args.side**3, seed=42, offscreen=not args.windowed,
                       timeout_s=args.timeout, client_sha256=digest, load_before=bench.load_average(),
                       complete=False)
         try:
             entry = run(args, report, directory, repeat)
             report["app"] = client_app(directory / "client.log")
             report["complete"] = True
-            report["frames"] = entry
+            if entry is not None:
+                report["frames"] = entry
             runs.append(report)
         except (OSError, RuntimeError, ValueError, ClientExit) as error:
             report["error"] = str(error)
@@ -257,9 +320,12 @@ def main():
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--windowed", action="store_true", help="include window presentation")
     parser.add_argument("--repeats", type=int, default=1, help="independent worlds, one at a time")
-    parser.add_argument("--side", type=int, default=10)
-    parser.add_argument("--timeout", type=int, default=60, help="seconds after ignition")
+    parser.add_argument("--mode", choices=("realtime", "tick-sprint"), default="realtime")
+    parser.add_argument("--side", type=int, help="cube edge (default 10, or 22 for tick-sprint)")
+    parser.add_argument("--timeout", type=int, default=60, help="seconds after ignition or sprint request")
     args = parser.parse_args()
+    if args.side is None:
+        args.side = 22 if args.mode == "tick-sprint" else 10
     if not 2 <= args.side <= 100 or args.timeout < 5:
         parser.error("use --side 2..100 and --timeout >= 5")
     if args.repeats < 1:

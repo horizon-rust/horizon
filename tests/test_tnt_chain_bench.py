@@ -91,3 +91,47 @@ class ReportTests(unittest.TestCase):
                        dict(renderer={"size": [640, 480]}), dict(client_sha256="different")):
             with self.subTest(change=change), self.assertRaises(ValueError):
                 bench.aggregate([self.trial(), dict(self.trial(), **change)])
+
+
+class SprintTests(unittest.TestCase):
+    def simulate(self, ticks=400, remaining=0):
+        times = iter([142, 142 + ticks])
+        counts = iter([10648, remaining])
+
+        def control(line, **kwargs):
+            if line in ("command tick freeze", "setblock 0 200 11 redstone_block"):
+                return {}
+            if line == "command time query gametime":
+                return {"chat": [f"The game time is {next(times)} tick(s)"]}
+            if line == "blocks -11 189 -11 10 210 10":
+                return {"counts": {"minecraft:tnt": next(counts)}}
+            if line == "command tick sprint 400":
+                return {"chat": ["The game is sprinting"]}
+            if line == "chat-log 10":
+                return {"chat": ["[Server: Sprint completed with 40 ticks per second, or 24.75 ms per tick]"]}
+            if line == "status":
+                return {"server": {"entities": {}}}
+            raise ValueError(line)
+
+        report = dict(mode="tick-sprint", side=22, seed=42, offscreen=True, client_sha256="abc",
+                      app={"name": "horizon-client", "version": "test"}, render_distance=12,
+                      renderer={"size": [1280, 720]}, complete=True)
+        with patch.object(bench.time, "sleep"):
+            bench.sprint(control, 22, 60, report)
+        return report
+
+    def test_sprint_uses_server_time_and_distinct_scenario(self):
+        result = bench.aggregate([self.simulate()])
+        self.assertEqual(result["conditions"]["scenario"], "tnt_chain:22x22x22:tick-sprint-400")
+        self.assertEqual(result["metrics"]["tnt.sprint_mspt"]["mean"], 24.75)
+        self.assertEqual(result["metrics"]["tnt.sprint_ms"]["mean"], 9900)
+        self.assertEqual(result["frames"], [])
+        self.assertNotIn("tnt.chain_fps", result["metrics"])
+
+    def test_short_sprint_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "saw 399"):
+            self.simulate(ticks=399)
+
+    def test_igniting_only_one_block_fails(self):
+        with self.assertRaisesRegex(RuntimeError, "no secondary"):
+            self.simulate(remaining=10647)
