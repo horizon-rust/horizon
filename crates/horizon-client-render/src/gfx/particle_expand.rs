@@ -451,11 +451,10 @@ mod tests {
     #[test]
     fn the_shader_writes_what_the_cpu_makes() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some((adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+        let Some((_adapter, device, queue)) = crate::gfx::test_gpu::optional_device() else {
             eprintln!("no GPU adapter: skipped");
             return;
         };
-        eprintln!("proof adapter: {:?}", adapter.get_info());
         let Some(mut expand) = ParticleExpand::compile(&device) else {
             eprintln!("no compute shaders: skipped");
             return;

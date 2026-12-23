@@ -317,42 +317,6 @@ jobs:
   # requires both jobs, so waiting for verify-lint only serialised them on the pull-request critical path (a
   # lint-broken pull request now spends a native runner and fails both). Main and manual runs have no rust answer
   # from verify-scope and still lint. Native SDKs avoid cross-build setup; no tests or release builds here.
-  # TEMPORARY, removed before this merges: the particle shader's bit-for-bit test on DX12 (WARP).
-  particle-shader-proof:
-    name: particle shader proof (${{ matrix.backend }})
-    if: github.event_name == 'pull_request'
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - backend: dx12
-            runner: windows-latest
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
-        with:
-          toolchain: stable
-      - name: Show the DX12 libraries
-        run: ls -l /c/Windows/System32/d3d12.dll /c/Windows/System32/D3D12Core.dll /c/Windows/System32/d3d10warp.dll || true
-      - name: Run the test, failing if it skips
-        env:
-          WGPU_BACKEND: ${{ matrix.backend }}
-          HORIZON_GPU_TESTS_REQUIRE_ADAPTER: "1"
-        run: |
-          set -o pipefail
-          cargo test --locked -p horizon-client-render --lib the_shader_writes_what_the_cpu_makes -- --nocapture 2>&1 | tee proof.log
-          grep -q 'proof adapter' proof.log
-          ! grep -q 'skipped' proof.log
-          grep -q '1 passed' proof.log
   # verify-lint skips the merge queue, so this job does too; queued pull requests were already linted.
   # Windows runs on Blacksmith's 8 vCPU Windows Server 2025 (in beta there): the same lint on the same restored cache
   # took 118 s against 243 s on GitHub's windows-latest (one run each, 2026-12-23), and it skips GitHub's Windows queue.
