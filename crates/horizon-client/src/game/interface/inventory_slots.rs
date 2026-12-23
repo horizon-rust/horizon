@@ -12,9 +12,10 @@ impl Game<'_> {
         self.draw_item_icon(batch, stack, x, y, -1, false);
         self.draw_item_decorations(batch, stack, x, y, None);
     }
-    /// `GuiGraphicsExtractor.fakeItem`: the icon alone, no count, damage bar or cooldown.
+    /// `GuiGraphicsExtractor.fakeItem`: the icon alone, no stock count, damage bar or cooldown.
     pub(super) fn draw_fake_item(&self, batch: &mut HudBatch, stack: &ItemStack, x: f32, y: f32) {
         self.draw_item_icon(batch, stack, x, y, -1, false);
+        self.native_item_decorations(stack, x, y, batch);
     }
     /// The icon of `stack` at (x, y): the resolved item model, unless an `item_icon_draw`
     /// listener cancels it and draws its own. `slot` is the container screen slot the icon
