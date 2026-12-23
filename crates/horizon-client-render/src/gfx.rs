@@ -7536,12 +7536,15 @@ impl Renderer {
         let now = Instant::now();
         // No section uploaded within the fade: all are whole, none is looked up.
         let all = !self.sections_fading_in(fade, now);
-        let sections = self.block_entities.iter().filter(move |(key, _)| {
-            all || chunk_visibility(self.section_elapsed_ms(**key, now), fade)
+        // Asked only of the sections the view keeps: at far render distances most are out of
+        // it, and a hash lookup each, every frame something is fading, is most of this pass.
+        let shown = move |key: &SectionKey| {
+            all || chunk_visibility(self.section_elapsed_ms(*key, now), fade)
                 >= CHUNK_VISIBILITY_THRESHOLD
-        });
+        };
         select_block_entity_sections(
-            sections,
+            self.block_entities.iter(),
+            shown,
             self.layout.min_y(),
             camera,
             frustum,
@@ -20023,6 +20026,7 @@ enum SectionVisibility {
 
 fn select_block_entity_sections<'a>(
     sections: impl Iterator<Item = (&'a SectionKey, &'a Vec<BlockEntityBlock>)> + 'a,
+    shown: impl Fn(&SectionKey) -> bool + 'a,
     min_y: i32,
     camera: DVec3,
     frustum: Option<JoinedFrusta>,
@@ -20052,7 +20056,7 @@ fn select_block_entity_sections<'a>(
             _ if warm_cache && nearby => SectionVisibility::CacheOnly,
             _ => return None,
         };
-        Some((blocks.as_slice(), nearby, visibility))
+        shown(key).then_some((blocks.as_slice(), nearby, visibility))
     })
 }
 
