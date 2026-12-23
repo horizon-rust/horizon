@@ -753,6 +753,13 @@ impl Game<'_> {
                                 t.silent = *silent;
                             }
                         }
+                        if let (
+                            horizon_protocol::general_entity::PICKABLE_DATA,
+                            Value::Bool(pickable),
+                        ) = (*index, value)
+                        {
+                            r.general_entities.set_pickable(p.id, *pickable);
+                        }
                     }
                 }
                 // Entity.DATA_SHARED_FLAGS_ID, DATA_CUSTOM_NAME and
@@ -1028,6 +1035,12 @@ impl Game<'_> {
                                 {
                                     self.use_duration = self.use_duration(&stack);
                                     self.use_start = super::super::using_item::UseStart::of(stack);
+                                }
+                            }
+                            // Entity.DATA_NO_GRAVITY_ID: the server body stops falling, and so does this one.
+                            (5, Value::Bool(no_gravity)) => {
+                                if let Some(pl) = self.player.as_mut() {
+                                    pl.no_gravity = *no_gravity;
                                 }
                             }
                             _ => {}
@@ -1662,6 +1675,7 @@ impl Game<'_> {
                 // screen, whatever health was last sent, or `respawn()` at
                 // once when it is hidden.
                 if me && self.screen != Screen::Dead && self.player.is_some() {
+                    self.agent_player_died();
                     if self.remote.as_ref().is_none_or(|r| r.show_death_screen) {
                         self.close_dialogs();
                         self.set_screen(Screen::Dead);
@@ -2294,20 +2308,12 @@ impl Game<'_> {
                     r.simulation_distance = p.distance;
                 }
             }
-            C::SetChunkCacheRadius(p) => {
-                self.streaming.radius = self.streaming_render_distance(Some(p.distance));
-                if let Some(r) = self.remote.as_mut() {
-                    r.view_distance = p.distance;
-                    let center = r.chunk_center;
-                    // ClientChunkCache.updateViewRadius: a new storage of that size.
-                    self.drop_remote_chunks_out_of_range(center, p.distance);
-                }
-            }
+            C::SetChunkCacheRadius(p) => self.set_remote_chunk_cache_radius_body(p.distance),
             C::SetChunkCacheCenter(p) => {
                 if let Some(r) = self.remote.as_mut() {
+                    // ClientChunkCache.updateViewCenter: moving the view centre only
+                    // shifts Storage's range window without dropping cached columns.
                     r.chunk_center = (p.x, p.z);
-                    let distance = r.view_distance;
-                    self.drop_remote_chunks_out_of_range((p.x, p.z), distance);
                 }
             }
             C::BlockEntityData(p) => self.remote_block_entity_packet(p),

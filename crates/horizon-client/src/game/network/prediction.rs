@@ -26,6 +26,34 @@ impl Game<'_> {
     fn lan_recorder_windows(&mut self, stopping: bool) {
         // The stop's time runs from here: hearing the levels' blocks is part of it.
         let began = std::time::Instant::now();
+        if !stopping && self.lan.as_ref().is_some_and(|h| h.hub.recorder_active()) {
+            let crystals: Vec<horizon_client::lan::prediction::window::CrystalState> = self
+                .crystals
+                .iter()
+                .filter(|c| c.id != 0)
+                .map(|c| horizon_client::lan::prediction::window::CrystalState {
+                    entity_id: c.id,
+                    pos: [c.position.x, c.position.y, c.position.z],
+                })
+                .collect();
+            if let Some(host) = self.lan.as_mut() {
+                let conns: Vec<u32> = host
+                    .hub
+                    .guests
+                    .iter()
+                    .filter(|g| g.placed && g.dimension == host.hub.config.dimension)
+                    .map(|g| g.conn)
+                    .collect();
+                for conn in conns {
+                    host.hub.record_guest_equip(
+                        conn,
+                        horizon_client::lan::prediction::window::EquipSwapCause::Other,
+                    );
+                    host.hub.record_guest_vitals(conn);
+                }
+                host.hub.record_nearby_combatants(&crystals);
+            }
+        }
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -445,6 +473,40 @@ impl Game<'_> {
         let slowed = self.guest_use_slowdown(conn);
         if let Some(host) = self.lan.as_mut() {
             let _ = host.hub.update_guest(conn, |g| {
+                if let Some(record) = g.record.as_deref_mut() {
+                    record.judged(sequence, slowed);
+                }
+            });
+        }
+    }
+
+    /// The inventory slot of the item guest `conn` uses on the server, if it uses one.
+    pub(super) fn guest_using(&self, conn: u32) -> Option<usize> {
+        let play = self.lan.as_ref()?.play.get(&conn)?;
+        play.using().map(|(slot, _)| slot)
+    }
+
+    /// What the server made of guest `conn`'s use-on-block packet `sequence` for `hand`, `before`
+    /// being what it used when the packet came: the record's tick of the packet is a use's where
+    /// the packet started one with that hand, and its release is then listened for.
+    pub(super) fn guest_block_use_judged(
+        &mut self,
+        conn: u32,
+        sequence: i32,
+        hand: horizon_client::first_person::Hand,
+        before: Option<usize>,
+    ) {
+        let off_hand = hand == horizon_client::first_person::Hand::Off;
+        let started = before.is_none()
+            && self
+                .guest_using(conn)
+                .is_some_and(|slot| (slot == super::shield::OFFHAND_SLOT) == off_hand);
+        let slowed = started.then(|| self.guest_use_slowdown(conn)).flatten();
+        if let Some(host) = self.lan.as_mut() {
+            let _ = host.hub.update_guest(conn, |g| {
+                if started {
+                    g.heard_use = Some(off_hand);
+                }
                 if let Some(record) = g.record.as_deref_mut() {
                     record.judged(sequence, slowed);
                 }
