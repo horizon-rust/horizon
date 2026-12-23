@@ -298,7 +298,7 @@ macro_rules! checks {
             $(pub $field: $Config,)*
             /// `[anticheat.recorder]`: windows of play around each flag, written to files.
             pub recorder: RecorderConfig,
-            /// `[anticheat.export]`: versioned JSONL export with chained SHA-256 integrity hashes.
+            /// `[anticheat.export]`: versioned hash-chained JSONL export (unkeyed, not signed).
             pub export: ExportConfig,
         }
 
@@ -659,6 +659,8 @@ pub struct Player {
     pub autoclicker: autoclicker::ClickTracker,
     /// World interaction tracker (fast-break / nuker / scaffold).
     pub world_tracker: world::WorldTracker,
+    /// Its dig packets as they arrive, for `autoclicker` and `world_interaction`.
+    pub digs: world::DigPackets,
     /// Inventory click tracker.
     pub inventory_tracker: inventory::InventoryTracker,
     /// Wall-clock timestamp (ms) of the player's most recent attack (for rotation combat window).
@@ -700,6 +702,7 @@ impl Default for Player {
             rotation: rotation::RotationTracker::default(),
             autoclicker: autoclicker::ClickTracker::default(),
             world_tracker: world::WorldTracker::default(),
+            digs: world::DigPackets::default(),
             inventory_tracker: inventory::InventoryTracker::default(),
             last_attack_ms: f64::NEG_INFINITY,
         }

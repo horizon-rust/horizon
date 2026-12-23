@@ -593,3 +593,73 @@ fn bodies_cost() {
         );
     }
 }
+
+/// `world_interaction` counts what `BlockItem.place` placed: a lever turned over and over changes a
+/// block with each use and places none.
+#[test]
+#[ignore = "daily"]
+fn only_placed_blocks_count_toward_the_placement_cadence() {
+    use horizon_client::items::ItemStack;
+    use horizon_protocol::packets::play::{self, Serverbound as S};
+
+    let mut resources = None;
+    let mut game = game(&mut resources);
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    hub.set_anticheat(horizon_anticheat::Config {
+        log: String::new(),
+        ..Default::default()
+    });
+    let most = usize::from(
+        horizon_anticheat::Config::default()
+            .world_interaction
+            .max_places_per_second,
+    );
+    let click = |game: &mut Game<'_>, pos: [i32; 3]| {
+        game.lan_guest_packet(
+            3,
+            S::UseItemOn(play::UseItemOn {
+                hand: 0,
+                pos,
+                face: 1,
+                cursor: [0.5, 0.5, 0.5],
+                inside: false,
+                world_border: false,
+                sequence: 1,
+            }),
+        );
+    };
+    let level = |game: &Game<'_>| {
+        let hub = &game.lan.as_ref().unwrap().hub;
+        let ac = hub.anticheat.as_deref().unwrap();
+        let check = horizon_anticheat::Check::WorldInteraction;
+        let at = ac.now_ms(hub.ticks);
+        hub.guests[1].anticheat.vl_at(&ac.config, check, at)
+    };
+
+    assert!(game.run_command("setblock 13 100 8 lever[face=floor]"));
+    let mut turned = 0;
+    for _ in 0..most * 2 {
+        let before = game.world.block(13, 100, 8);
+        click(&mut game, [13, 100, 8]);
+        turned += usize::from(game.world.block(13, 100, 8) != before);
+    }
+    assert_eq!(turned, most * 2, "every click turned the lever");
+    assert_eq!(level(&game), 0.0);
+
+    let hub = &mut game.lan.as_mut().unwrap().hub;
+    hub.update_guest(3, |g| {
+        g.inventory[g.selected] = Some(ItemStack::new("minecraft:stone", 64));
+    })
+    .unwrap();
+    let stone = game.world.block(13, 99, 8);
+    let cells = (11..16)
+        .flat_map(|x| (5..12).map(move |z| [x, 99, z]))
+        .filter(|&[x, _, z]| (x, z) != (13, 8) && (x, z) != (14, 8));
+    let mut placed = 0;
+    for [x, y, z] in cells.take(most + 1) {
+        click(&mut game, [x, y, z]);
+        placed += usize::from(game.world.block(x, y + 1, z) == stone);
+    }
+    assert_eq!(placed, most + 1, "every click placed a block");
+    assert!(level(&game) > 0.0);
+}

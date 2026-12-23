@@ -1,5 +1,10 @@
-//! Versioned JSONL event export with chained SHA-256 integrity hashes and an
-//! in-process hook trait (`AnticheatHook`) for external wrappers (Discord, web panel, SIEM).
+//! Versioned hash-chained JSONL event export and an in-process hook trait (`AnticheatHook`) for
+//! external wrappers (Discord, web panel, SIEM).
+//!
+//! The chain is unkeyed SHA-256: it is not a signature. [`verify_chain`] finds a record that was
+//! changed, reordered or removed from the middle without the hashes behind it being worked out
+//! again. Anyone who can write the file can work them all out again, and records cut from the end
+//! leave a valid chain, so it doesn't prove who wrote the file or that it is complete.
 //!
 //! Routing to external services is intentionally out of scope for the anti-cheat itself.
 use crate::{BreakerTrip, FlagContext};
@@ -108,7 +113,7 @@ impl ExportEvent {
     }
 }
 
-/// Versioned envelope with chained integrity hash (`SHA-256(prev_hash || ":" || payload_json)`).
+/// Versioned envelope with an unkeyed chained hash (`SHA-256(seq ":" prev_hash ":" payload_json)`).
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ExportEnvelope {
     pub schema_version: u32,
@@ -270,7 +275,8 @@ impl Exporter {
     }
 }
 
-/// Verifies a slice of `ExportEnvelope` records against tamper/reordering.
+/// Whether a file's records, from its first, are consistent with their hash chain. It does not
+/// authenticate the writer, and can't tell a file cut short (see the module's docs).
 pub fn verify_chain(envelopes: &[ExportEnvelope]) -> bool {
     let mut expected_prev = "0".repeat(64);
     for (idx, env) in envelopes.iter().enumerate() {
@@ -385,7 +391,7 @@ mod tests {
     }
 
     #[test]
-    fn export_chain_verifies_and_detects_tampering() {
+    fn export_chain_verifies_and_detects_an_edit_that_leaves_the_hashes() {
         let mut exp = Exporter::new(ExportConfig {
             enabled: false,
             ..ExportConfig::default()
@@ -428,6 +434,8 @@ mod tests {
         if let ExportEvent::ModeratorLabel { ref mut note, .. } = tampered.payload {
             *note = "forged".into();
         }
-        assert!(!verify_chain(&[e1, tampered]));
+        assert!(!verify_chain(&[e1.clone(), tampered]));
+        // What the chain can't show: records cut from the end.
+        assert!(verify_chain(&[e1]));
     }
 }

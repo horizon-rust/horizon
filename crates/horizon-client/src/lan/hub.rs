@@ -6422,6 +6422,7 @@ impl Hub {
                 // the player (or land them on the ground, losing a falling attack's critical
                 // hit) before the game checks their reach and state.
                 S::Attack(p) => {
+                    self.guests.update(i, |g| g.anticheat.digs.released());
                     if !self.anticheat_attack(i, p.id, events) {
                         events.push(HostEvent::Packet(conn, Box::new(S::Attack(p))));
                         *held = self.move_queued(i);
@@ -6444,6 +6445,7 @@ impl Hub {
                     // anticheat tick end have no queued move to wait for.
                     self.guests.update(i, |g| {
                         g.position_this_tick = false;
+                        g.anticheat.digs.tick_end();
                     });
                     events.push(HostEvent::TickEnd(conn));
                     self.anticheat_tick_end(i, events);
@@ -6614,6 +6616,7 @@ impl Hub {
                 // Lunge's impulse, and the server took two moves in the next tick
                 // (lunge_motion, every jump phase).
                 S::PlayerAction(p) => {
+                    self.anticheat_dig_packet(i, p.action, p.pos);
                     let stab = p.action == 9;
                     // RELEASE_USE_ITEM and CANCEL_USE_ITEM, for the prediction's record: in the
                     // tick being heard. SWAP_ITEM_WITH_OFFHAND gives the hand in use the other's

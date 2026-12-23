@@ -350,6 +350,11 @@ impl Game<'_> {
                         });
                         StartDig::Accepted
                     });
+                    if matches!(start, Some(StartDig::Creative))
+                        && let Some(host) = self.lan.as_mut()
+                    {
+                        host.hub.anticheat_dig_broke_at_once(conn, pos);
+                    }
                     if matches!(start, Some(StartDig::Accepted | StartDig::Air)) {
                         let Some(host) = self.lan.as_mut() else {
                             return;
@@ -388,6 +393,8 @@ impl Game<'_> {
                         }
                         if !one_hit {
                             self.guest_dig_feedback(conn);
+                        } else if let Some(host) = self.lan.as_mut() {
+                            host.hub.anticheat_dig_broke_at_once(conn, pos);
                         }
                     }
                 }
@@ -737,19 +744,15 @@ impl Game<'_> {
                     .update(gi, |g| g.use_on_waiting = g.use_on_waits.pop_front());
                 let hit = Hit::from_use_item_on(&p);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
-                let place_pos = hit.beside();
-                let before_hit = self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]);
-                let before_place = self.world.block(place_pos[0], place_pos[1], place_pos[2]);
+                let blocks_placed = self.blocks_placed;
                 // An item put in a decorated pot: the ledger sees the hand and the pot.
                 let observation = self.provenance_pot_before(conn, hit.pos);
                 let using = self.guest_using(conn);
-                let placed = self.guest_use_item_on(conn, gi, hit, hand);
+                let _ = self.guest_use_item_on(conn, gi, hit, hand);
                 // A use this packet started (food that plants, a brush), for the prediction.
                 self.guest_block_use_judged(conn, p.sequence, hand, using);
-                let block_placed = placed == Ok(true)
-                    && (self.world.block(place_pos[0], place_pos[1], place_pos[2]) != before_place
-                        || self.world.block(hit.pos[0], hit.pos[1], hit.pos[2]) != before_hit);
-                if block_placed {
+                // A placement alone: a lever or a door the use turned changes a block too.
+                if self.blocks_placed != blocks_placed {
                     let ac_events = self
                         .lan
                         .as_mut()

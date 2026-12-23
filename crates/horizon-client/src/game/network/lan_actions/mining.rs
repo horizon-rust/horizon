@@ -34,10 +34,13 @@ impl Game<'_> {
             play.dig_ended();
             stop_dig(play, pos, air, ticks, per_tick)
         };
-        let ac_events = if matches!(decision, StopDig::Break) {
-            host.hub.anticheat_dig_stop(conn, pos, per_tick)
-        } else {
-            Vec::new()
+        // A STOP too early for a break is judged as well: that is a fast-breaking client's.
+        let ac_events = match decision {
+            StopDig::Break | StopDig::Delay(_) => {
+                let broke = decision == StopDig::Break;
+                host.hub.anticheat_dig_stop(conn, pos, per_tick, broke)
+            }
+            StopDig::Other | StopDig::Gone => Vec::new(),
         };
         match decision {
             StopDig::Other => {}
@@ -189,8 +192,9 @@ impl Game<'_> {
         let Some(mining) = play.mining.as_ref() else {
             return;
         };
-        let progress =
-            (mining.per_tick * (play.game_ticks - play.dig_start + 1) as f32 * 10.0) as i32;
+        let per_tick = mining.per_tick;
+        let progress = (per_tick * (play.game_ticks - play.dig_start + 1) as f32 * 10.0) as i32;
+        host.hub.anticheat_dig_progress(conn, pos, per_tick);
         self.guest_destroy_stage(conn, pos, progress);
     }
 

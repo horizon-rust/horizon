@@ -296,6 +296,15 @@ impl Anticheat {
         }
     }
 
+    /// Wall-clock time (ms) at which a packet being read arrives.
+    fn arrival_ms(&self) -> f64 {
+        #[cfg(any(test, feature = "test-anticheat-clock"))]
+        if let Some(now) = self.test_now_ms {
+            return now;
+        }
+        self.start.elapsed().as_secs_f64() * 1000.0
+    }
+
     /// Supply the elapsed time used by flags and violation-level reads in a test fixture.
     #[cfg(any(test, feature = "test-anticheat-clock"))]
     pub fn set_test_clock_ms(&mut self, now: f64) {
@@ -984,12 +993,13 @@ impl Hub {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        let arrival_ms = ac.start.elapsed().as_secs_f64() * 1000.0;
+        let arrival_ms = ac.arrival_ms();
         let run_auto = ac.config.runs(Check::Autoclicker);
         let auto_cfg = ac.config.autoclicker.clone();
         let foul = self.guests.update(i, |g| {
             g.anticheat.attacks.swing();
-            if run_auto {
+            // Attack held on a block swings every tick: no click to time.
+            if run_auto && !g.anticheat.digs.mining() {
                 g.anticheat.autoclicker.record_click(arrival_ms, &auto_cfg)
             } else {
                 None
@@ -1020,6 +1030,36 @@ impl Hub {
         }
     }
 
+    /// A `ServerboundPlayerActionPacket` as it arrives: what the client's own ticks say of its digs.
+    pub fn anticheat_dig_packet(&mut self, i: usize, action: i32, pos: [i32; 3]) {
+        self.guests.update(i, |g| match action {
+            0 => g.anticheat.digs.start(pos),
+            2 => g.anticheat.digs.released(),
+            3 => g.anticheat.digs.stop(pos),
+            _ => {}
+        });
+    }
+
+    /// The START on `pos` broke its block at once, so no STOP or ABORT will end that dig.
+    pub fn anticheat_dig_broke_at_once(&mut self, conn: u32, pos: [i32; 3]) {
+        let _ = self.update_guest(conn, |g| g.anticheat.digs.broke_at_once(pos));
+    }
+
+    /// Records the progress a tick of the dig on `pos` makes now.
+    pub fn anticheat_dig_progress(&mut self, conn: u32, pos: [i32; 3], per_tick_progress: f32) {
+        if self
+            .anticheat
+            .as_deref()
+            .is_some_and(|ac| ac.config.runs(Check::WorldInteraction))
+        {
+            let _ = self.update_guest(conn, |g| {
+                g.anticheat
+                    .world_tracker
+                    .on_dig_progress(pos, per_tick_progress);
+            });
+        }
+    }
+
     /// Records a survival block dig start for `world_interaction`.
     pub fn anticheat_dig_start(&mut self, conn: u32, pos: [i32; 3]) {
         let Some(ac) = self.anticheat.as_deref() else {
@@ -1034,12 +1074,14 @@ impl Hub {
         });
     }
 
-    /// Records a survival block dig completion for `world_interaction` (`fast_break` / `nuker`).
+    /// Judges a survival STOP on the block its START named for `world_interaction`: `fast_break`
+    /// whatever the server makes of the STOP, `nuker` when it `broke` the block.
     pub fn anticheat_dig_stop(
         &mut self,
         conn: u32,
         pos: [i32; 3],
         per_tick_progress: f32,
+        broke: bool,
     ) -> Vec<HostEvent> {
         let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref() else {
@@ -1061,9 +1103,14 @@ impl Hub {
             .load(Ordering::Relaxed)
             .clamp(0, i32::from(u16::MAX)) as u16;
         let foul = self.guests.update(i, |g| {
-            g.anticheat
-                .world_tracker
-                .on_dig_stop(ticks, pos, per_tick_progress, ping_ms, &cfg)
+            let client_ticks = g.anticheat.digs.take_stop(pos);
+            let tracker = &mut g.anticheat.world_tracker;
+            let early =
+                tracker.on_dig_stop(ticks, pos, per_tick_progress, client_ticks, ping_ms, &cfg);
+            let nuker = broke
+                .then(|| tracker.on_block_broken(ticks, &cfg))
+                .flatten();
+            nuker.or(early)
         });
         if let Some(foul) = foul {
             use horizon_anticheat::world::WorldFoul;
@@ -2015,6 +2062,7 @@ impl Hub {
                 vl: v.vl,
                 confidence: v.confidence,
                 severity: v.severity,
+                alert: v.alert && ac.config.alerts,
                 ping_ms,
                 jitter_ms,
                 server_tick_ms: ac.last_tick_ms,

@@ -1770,6 +1770,9 @@ struct Game<'a> {
     /// Swings of uses whose client predicts them (`SwingSource.PREDICTED`):
     /// a server does not send these back to the player who swung.
     predicted_swings: u32,
+    /// How many blocks `BlockItem.place` has set, for whoever ran a use to tell a placement from
+    /// a block the use changed.
+    blocks_placed: u32,
     /// The first-person equip heights and the items the hands show (with
     /// the slot each came from).
     heights: horizon_client::first_person::HandHeights,
@@ -12139,6 +12142,7 @@ impl<'a> Game<'a> {
             swings_started: 0,
             host_swings_sent: 0,
             predicted_swings: 0,
+            blocks_placed: 0,
             heights: Default::default(),
             sway: Default::default(),
             visible_hands: [(0, None), (0, None)],
