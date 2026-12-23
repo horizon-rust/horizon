@@ -2477,6 +2477,11 @@ impl MotionWorld<'_, '_, '_> {
         // `applyEffectsFromBlocks` sums the tick's movement records for the
         // fall update it runs after the inside blocks.
         let fall_dy: f64 = movements.iter().map(|m| m.to.y - m.from.y).sum();
+        // The water those moves touched, which the same walk tells the fall update of.
+        let touched_water = pass == BlockPass::Client
+            && had_history
+            && (fall_dy < 0.0 || self.player.fall_distance > 0.0)
+            && movements.iter().any(|m| self.move_touches_water(*m));
         drop(Restore(movements, visited, effects));
         sweep_result?;
         // `applyAndClear`: the plan applies in order, in this tick, until the
@@ -2517,9 +2522,37 @@ impl MotionWorld<'_, '_, '_> {
             let on_ground = self.player.ground.on_ground;
             let pos = self.legacy_on_position()?;
             let state = self.block(pos);
+            if touched_water {
+                self.player
+                    .fluids
+                    .interaction
+                    .visited_fluid_during_movement(horizon_world::fluid::FluidKind::Water);
+            }
             self.check_fall_damage(fall_dy, on_ground, state, pos)?;
         }
         Ok(())
+    }
+    /// `Entity.checkInsideBlocks`' fluid half over one move: whether the player's box touches
+    /// water on the way (`visitedFluidDuringMovement`).
+    fn move_touches_water(&mut self, movement: horizon_world::entity_move::MovementRecord) -> bool {
+        use crate::block_contact::{FallBreak, FallCell};
+        use horizon_world::fluid::FluidKind;
+        let dimensions = self.player.dimensions;
+        FallBreak::along(
+            movement,
+            |at| dimensions.bounds(at),
+            |at| {
+                let fluid = self.fluid_at(at);
+                let water = matches!(fluid.kind(), FluidKind::Water | FluidKind::FlowingWater)
+                    .then(|| fluid.height_at(self, [at.x, at.y, at.z]).ok())
+                    .flatten();
+                FallCell {
+                    resets: false,
+                    water: water.map(|height| FallCell::water_box(at, height)),
+                }
+            },
+        )
+        .water
     }
     /// `Entity.rideTick`: clear motion and run the passenger's base tick
     /// before the local player's flight toggle and travel.
