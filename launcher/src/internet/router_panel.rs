@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 /// a router here), so their removals go on while the servers are stopped and the rest of closing
 /// runs; [`quit`] waits for them.
 pub(in super::super) fn stop_on_quit() {
-    router_port::begin_stop();
+    router_port::begin_quit();
     servers_page::stop_on_quit();
 }
 
@@ -63,6 +63,10 @@ pub(in super::super) fn restart(
     router_port::begin_stop();
     cx.spawn(async move |cx| {
         routers_told(cx).await;
+        // Closed meanwhile: `quit` ends it, and no new one is started.
+        if router_port::quitting() {
+            return;
+        }
         let why = backend::restart_with(for_minimum);
         router_port::resume();
         failed(why);
@@ -190,9 +194,10 @@ impl Launcher {
             .collect();
         // A server that started again on another port while the page showed something else no
         // longer listens on this one: its job ends, and the page maps the new port when it sees it.
-        router_port::sync(self.settings.router_port, &running, |dir, port| {
-            horizon_launcher::servers::status(dir).phase == "running"
-                && horizon_launcher::servers::may_listen_on(dir, port)
+        router_port::sync(self.settings.router_port, &running, |dir, port, held| {
+            let status = horizon_launcher::servers::status(dir);
+            status.phase == "running"
+                && horizon_launcher::servers::may_listen_on(dir, port, &status, held)
         });
     }
 

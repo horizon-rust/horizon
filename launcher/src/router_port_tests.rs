@@ -1146,6 +1146,11 @@ fn a_launcher_that_stays_open_after_all_opens_the_port_again() {
         fake.calls(),
         [Call::Map(26065), Call::Remove(26065), Call::Map(26065)]
     );
+    // Closed by the person while the new launcher was failing to start: it stays closing.
+    jobs.begin_quit();
+    jobs.resume();
+    jobs.sync(&wanted, start);
+    assert_eq!(jobs.state(&dir), None);
     jobs.stop_all(QUIT_WAIT);
 }
 

@@ -1251,10 +1251,12 @@ pub fn started_port(dir: &Path) -> Option<u16> {
     value("server-port")?.parse().ok().filter(|p| *p != 0)
 }
 
-/// Whether the running server in `dir` may listen on `port`: false only when it is known to have
-/// been started with another one.
-pub fn may_listen_on(dir: &Path, port: u16) -> bool {
-    started_port(dir).is_none_or(|started| started == port)
+/// Whether the running server in `dir`, found on `port` a while (`held`) ago, may still listen on
+/// it: false only when it started again since and is known to have been started with another one.
+/// server.properties edited by hand under a running server says nothing about its port.
+pub fn may_listen_on(dir: &Path, port: u16, status: &Status, held: Duration) -> bool {
+    let same_run = status.uptime.is_some_and(|up| up >= held.as_secs());
+    same_run || started_port(dir).is_none_or(|started| started == port)
 }
 
 /// What `config set` did: the settings applied now, and those waiting for a restart.

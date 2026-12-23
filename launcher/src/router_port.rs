@@ -418,6 +418,8 @@ pub struct Jobs {
     stopping: Vec<Job>,
     /// The launcher is closing ([`Jobs::begin_stop`]): no new job is started.
     closing: bool,
+    /// The person closed the launcher ([`Jobs::begin_quit`]): it does not stay open after all.
+    quitting: bool,
     ports: HashMap<PathBuf, u16>,
     /// Servers that started again: the next port read for each is the one they started with.
     restarted: HashSet<PathBuf>,
@@ -549,9 +551,16 @@ impl Jobs {
     }
 
     /// The launcher stays open after all (the new one could not start): jobs may start again.
-    /// Removals still under way stay known, so a new job for the same port waits for them.
+    /// Removals still under way stay known, so a new job for the same port waits for them. Nothing
+    /// changes when it was closed meanwhile.
     pub fn resume(&mut self) {
-        self.closing = false;
+        self.closing = self.quitting;
+    }
+
+    /// [`Jobs::begin_stop`], for good.
+    pub fn begin_quit(&mut self) {
+        self.quitting = true;
+        self.begin_stop();
     }
 
     /// Whether a router has still to be told something: some stopped job has not finished.
@@ -596,11 +605,12 @@ pub fn note_port(dir: &Path, port: Option<u16>, running: bool) {
 }
 
 /// Keep the real router's mappings as the switch (`on`) and the servers that run say: one for
-/// each, removed for the rest. `alive(dir, port)` asks whether that server still runs on that port.
+/// each, removed for the rest. `alive(dir, port, held)` asks whether that server still runs on that
+/// port, `held` being how long ago its job was started.
 pub fn sync(
     on: bool,
     running: &[PathBuf],
-    alive: impl Fn(&Path, u16) -> bool + Clone + Send + 'static,
+    alive: impl Fn(&Path, u16, Duration) -> bool + Clone + Send + 'static,
 ) {
     let mut guard = jobs();
     let jobs = guard.get_or_insert_with(Jobs::default);
@@ -608,7 +618,8 @@ pub fn sync(
     jobs.sync(&wanted, |dir, port, before| {
         let dir = dir.to_path_buf();
         let alive = alive.clone();
-        Job::open_on_router(port, move || alive(&dir, port), before)
+        let since = Instant::now();
+        Job::open_on_router(port, move || alive(&dir, port, since.elapsed()), before)
     });
 }
 
@@ -622,6 +633,16 @@ pub fn state(dir: &Path) -> Option<State> {
 /// when they are over.
 pub fn begin_stop() {
     jobs().get_or_insert_with(Jobs::default).begin_stop();
+}
+
+/// The person closed the launcher: [`begin_stop`], and no [`resume`] after it.
+pub fn begin_quit() {
+    jobs().get_or_insert_with(Jobs::default).begin_quit();
+}
+
+/// Whether the person closed the launcher ([`begin_quit`]).
+pub fn quitting() -> bool {
+    jobs().as_ref().is_some_and(|j| j.quitting)
 }
 
 /// Whether the launcher is closing or being replaced ([`begin_stop`], until [`resume`]).
