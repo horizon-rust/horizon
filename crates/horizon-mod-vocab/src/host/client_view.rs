@@ -366,6 +366,13 @@ pub trait ClientViewClientHost {
     #[access(ClientSetup)]
     fn client_living_snapshot(&self, entity: EntityRef) -> Option<ClientLivingSnapshot>;
     /// Side: client.
+    /// The text of the text display `entity`, as this client holds it from the entity data the
+    /// server sent (`TextDisplay.getText`): servers use these as holograms. Empty text when the
+    /// server sent none (the default). `None` for a stale handle, an entity this client is not
+    /// shown, or another kind of entity. Reads only; asks the server for nothing.
+    #[access(ClientSetup)]
+    fn client_display_text(&self, entity: EntityRef) -> Option<Text>;
+    /// Side: client.
     /// Current targeting controls. Stale entity overrides are omitted. Reach comes from the
     /// player's vanilla interaction-range attributes, including server and equipment modifiers:
     /// this is the read for the player's block and entity reach.
