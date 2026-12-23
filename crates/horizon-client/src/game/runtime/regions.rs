@@ -2037,6 +2037,10 @@ impl Game<'_> {
         if !self.level_teleports.is_empty() || self.has_parked_vehicle_trip(dim) {
             return Ok(());
         }
+        // `/tick step` counts the ticks it runs; a region on its own schedule would not.
+        if self.clock.frozen() {
+            return Ok(());
+        }
         let Some(host) = self.lan.as_ref() else {
             return Ok(());
         };
@@ -2911,15 +2915,6 @@ impl Game<'_> {
                 .any(|set| set.games.iter().any(|s| !s.stopped))
     }
 
-    /// The server's game tells the regions of the level in place which chunks of their ground it still holds:
-    /// in the ticks it takes no turn with them too (`/tick freeze`), or they would wait to load what they claim.
-    pub(super) fn answer_region_claims(&self) {
-        if let Some(set) = self.regions.resident.get(&self.dim) {
-            set.shared
-                .set_server_held(self.world.chunks.keys().copied());
-        }
-    }
-
     /// Whether chunk `key` is owned by another resident region (so this game must not write its
     /// entity file or count its entities as this game's own responsibility). A chunk the server's game holds in
     /// a region's ground is the server's until it has unloaded and saved it: the region reads it from disk then,
@@ -2975,6 +2970,16 @@ impl Game<'_> {
             .resident
             .get(&dim)
             .is_some_and(|set| !set.games.is_empty())
+    }
+
+    /// `/tick freeze`: a region ticks on its own schedule and hears of the server's clock only at its turn, so the
+    /// level's come home for a frozen tick. The server's thread then holds the world still, and loads the ground
+    /// and answers the players that join, until the level is split again.
+    pub(super) fn land_frozen_level(&mut self) {
+        if self.level_has_residents(self.dim) {
+            self.regions.prof.landed_because("a frozen level");
+            self.land_level_residents();
+        }
     }
 
     /// The resident regions of the level being ticked back.

@@ -1339,6 +1339,9 @@ the edge keeps that approximate light: a known limitation, by design.
 region, which the server thread asks between its ticks. A new player's spawn search reads the blocks itself, so one
 that reaches a region's ground brings the level's regions home until it is over.
 
+**`/tick freeze`.** A frozen level ticks nothing, so its regions come home for a frozen tick and stay until it runs again;
+`/tick step` ticks the whole level on the server thread.
+
 **Level data.**
 
 - **The scoreboard, teams, custom boss bars and command storage** are the global tick's. A region changes its own

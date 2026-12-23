@@ -513,3 +513,61 @@ fn a_join_waiting_on_a_regions_ground_gets_into_play() {
         assert!(bravo.seen.lock().unwrap().left.is_none());
     });
 }
+
+/// `/tick freeze` with the level in regions: the world stands still in the regions' ground too, a new player whose
+/// spawn search reaches that ground still gets into play, and the level is split again once it runs.
+#[test]
+#[ignore = "daily"]
+fn a_new_player_joins_a_frozen_world_that_was_in_regions() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, port) = serve_by_regions(&mut resources, "region-join-frozen", 2);
+        let alpha = join_bot(&mut game, port, "Alpha");
+        let bravo = join_bot(&mut game, port, "Bravo");
+        until(&mut game, "the bots in the world", 120, |g| {
+            ["Alpha", "Bravo"].iter().all(|n| find(g, n).is_some())
+                && alpha.position().is_some()
+                && bravo.position().is_some()
+        });
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.ops.insert(offline_uuid("Bravo"), 4);
+        hub.refresh_permissions();
+        let y = find(&mut game, "Alpha").unwrap().position[1];
+        let conn = guest_conn(&game, "Bravo");
+        game.teleport_to(Target::Guest(conn), [4800.5, y, 5.5], None, true, false);
+        until(&mut game, "two regions", 240, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && ["Alpha", "Bravo"]
+                    .iter()
+                    .all(|n| find(g, n).is_some_and(|h| h.region.is_some()))
+        });
+        until(&mut game, "Bravo's moves taken", 60, |g| {
+            find(g, "Bravo").is_some_and(|h| h.moves)
+        });
+        bravo.command(&format!(
+            "summon minecraft:item 4810.5 {y} 5.5 {{Item:{{id:\"minecraft:stone\",count:1}}}}"
+        ));
+        until(&mut game, "an item in Bravo's region", 60, |g| {
+            in_region(g, "Bravo", |w| w.dropped.len()) == Some(1)
+        });
+
+        assert!(game.run_command("tick freeze"));
+        ticks(&mut game, "the freeze taken", 2);
+        let ages = |g: &Game<'_>| g.dropped.iter().map(|i| i.age).collect::<Vec<_>>();
+        let (time, age) = (game.world.game_time, ages(&game));
+        assert_eq!(age.len(), 1, "the region's item is with the frozen level");
+        let delta = join_bot(&mut game, port, "Delta");
+        until(&mut game, "Delta in play", 120, |g| {
+            find(g, "Delta").is_some() && delta.position().is_some()
+        });
+        assert_eq!(find(&mut game, "Delta").unwrap().position[1], y);
+        assert!(game.clock.frozen());
+        assert_eq!((game.world.game_time, ages(&game)), (time, age));
+
+        assert!(game.run_command("tick unfreeze"));
+        until(&mut game, "two regions again", 240, |g| {
+            regions_of(g, Dim::Overworld) == 2
+                && find(g, "Delta").is_some_and(|h| h.region.is_some())
+        });
+    });
+}
