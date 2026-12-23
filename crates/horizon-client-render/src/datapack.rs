@@ -1915,7 +1915,11 @@ fn layered_worldgen(
 ) -> (WorldgenOverrides, Vec<String>) {
     let mut out = WorldgenOverrides::default();
     for (bundle, id, json) in content {
-        out.set(bundle, id, json.clone());
+        if *bundle == overrides::DIMENSIONS {
+            out.set_content_level(id, json.clone());
+        } else {
+            out.set(bundle, id, json.clone());
+        }
     }
     // A level that a mod registers in code keeps its generator when the mod also carries a file
     // for it: the file was never read before, and worlds were saved with the code's terrain.

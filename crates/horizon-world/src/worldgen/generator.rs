@@ -8855,7 +8855,11 @@ mod missing_resource_tests {
     #[test]
     fn a_level_needs_its_dimension_types_build_range() {
         let types = BTreeMap::from([
-            ("litho:tall".to_owned(), r#"{"height":512}"#.to_owned()),
+            (
+                "litho:tall".to_owned(),
+                r#"{"min_y":-64,"height":512}"#.to_owned(),
+            ),
+            ("litho:partial".to_owned(), r#"{"height":128}"#.to_owned()),
             ("litho:bad".to_owned(), r#"{"height":500}"#.to_owned()),
             ("minecraft:overworld".to_owned(), "{}".to_owned()),
         ]);
@@ -8880,6 +8884,7 @@ mod missing_resource_tests {
         }
         for ty in [
             Value::from("litho:bad"),
+            "litho:partial".into(),
             serde_json::json!({"min_y": 0, "height": 250}),
             Value::Null,
             7.into(),

@@ -227,25 +227,16 @@ impl LevelHeight {
             has_ceiling: v["has_ceiling"].as_bool().unwrap_or(false),
         })
     }
-    /// The JSON of type `id`. The Overworld's range stands in for a field
-    /// that a type which is not vanilla's leaves out (`ModDimension`).
-    fn type_json(id: &str, json: &str) -> Option<Value> {
-        let mut ty: Value = serde_json::from_str(json).ok()?;
-        if !id.starts_with("minecraft:") {
-            let fields = ty.as_object_mut()?;
-            fields.entry("min_y").or_insert_with(|| (-64).into());
-            fields.entry("height").or_insert_with(|| 384.into());
-        }
-        Some(ty)
-    }
     /// A level stem's `type` (a dimension type id, or one inline), with the
-    /// packs' `types` over the vanilla ones.
+    /// packs' `types` over the vanilla ones. `DimensionType`'s codec requires `min_y` and
+    /// `height`: a type without both gives no range, never one made up from the other field,
+    /// which saved chunks could be cut to.
     pub fn of_type(ty: &Value, types: &BTreeMap<String, String>) -> Option<Self> {
         match ty {
             Value::String(id) => {
                 let id = parse_or_keep(id);
                 match types.get(&id) {
-                    Some(json) => Self::of_json(&Self::type_json(&id, json)?),
+                    Some(json) => Self::of_json(&serde_json::from_str(json).ok()?),
                     None => Self::vanilla(&id),
                 }
             }
@@ -270,6 +261,8 @@ pub struct WorldgenOverrides {
     tags: BTreeMap<String, Vec<(String, String, String)>>,
     /// Bundle name → the prepared entries a pack's filter hides (`hide_mod_terrain`).
     hidden: BTreeMap<String, BTreeSet<String>>,
+    /// The levels whose stem is a content mod's file (`set_content_level`).
+    content_levels: BTreeSet<String>,
 }
 impl WorldgenOverrides {
     /// Lazy gzip NBT entries, retaining their source generation for cache identity.
@@ -293,10 +286,35 @@ impl WorldgenOverrides {
     /// A pack's file for `id` in `bundle`: called for packs from the lowest
     /// to the highest, so the last call for an id wins.
     pub fn set(&mut self, bundle: &str, id: &str, json: String) {
+        if bundle == DIMENSIONS {
+            self.content_levels.remove(id);
+        }
         self.entries
             .entry(bundle.to_owned())
             .or_default()
             .insert(id.to_owned(), json);
+    }
+    /// The stem a content mod's file gives the level `id`: called before any other stem is set.
+    pub fn set_content_level(&mut self, id: &str, stem: String) {
+        self.set(DIMENSIONS, id, stem);
+        self.content_levels.insert(id.to_owned());
+    }
+    /// Drops the content mods' stems of the levels a world saved one for. Horizon did not read
+    /// those files before, so the world's chunks were generated with the saved stem.
+    pub fn keep_saved_levels(&mut self, saved: impl Fn(&str) -> bool) {
+        let Some(stems) = self.entries.get_mut(DIMENSIONS) else {
+            return;
+        };
+        self.content_levels.retain(|id| {
+            let keep = !saved(id);
+            if !keep {
+                stems.remove(id);
+            }
+            keep
+        });
+        if stems.is_empty() {
+            self.entries.remove(DIMENSIONS);
+        }
     }
     /// A mod's level: called before any pack's file, so a pack's replaces it.
     pub fn add_mod_dimension(&mut self, dimension: &ModDimension) {
@@ -352,6 +370,10 @@ impl WorldgenOverrides {
                 .or_default()
                 .extend(hidden);
         }
+    }
+    /// Whether the packs hide, replace or add an entry of `bundle`.
+    pub fn changes(&self, bundle: &str) -> bool {
+        self.entries.contains_key(bundle) || self.hidden.contains_key(bundle)
     }
     /// Whether a pack's filter hides the prepared entry `id` of `bundle`.
     pub fn hides(&self, bundle: &str, id: &str) -> bool {
@@ -539,7 +561,7 @@ impl WorldgenOverrides {
         let none = BTreeMap::new();
         let types = self.entries.get(DIMENSION_TYPES).unwrap_or(&none);
         match &self.level_type(level).ok()? {
-            Value::String(id) => Some((id.clone(), LevelHeight::type_json(id, types.get(id)?)?)),
+            Value::String(id) => Some((id.clone(), serde_json::from_str(types.get(id)?).ok()?)),
             inline @ Value::Object(_) => Some((level.to_owned(), inline.clone())),
             _ => None,
         }
@@ -1271,21 +1293,6 @@ mod level_facts_tests {
         assert!(o.level_facts("test:bad").unwrap().is_err());
     }
 
-    #[test]
-    fn a_type_without_its_whole_range_keeps_its_other_facts() {
-        let mut o = WorldgenOverrides::default();
-        o.add_mod_dimension(&ModDimension {
-            id: "test:tall".into(),
-            stem: r#"{"type":"test:tall"}"#.into(),
-            dimension_type: r#"{"height":512,"coordinate_scale":2}"#.into(),
-            sea_level: None,
-        });
-        let facts = o.level_facts("test:tall").unwrap().unwrap();
-        assert_eq!((facts.height.min_y, facts.height.height), (-64, 512));
-        assert_eq!(facts.coordinate_scale, 2.0);
-        assert_eq!(o.checked_level_type("test:tall").unwrap(), "test:tall");
-    }
-
     /// A filter hides the terrain a content mod put in a prepared bundle, not
     /// vanilla's, and a pack's own file for the id stays.
     #[test]
@@ -1328,16 +1335,12 @@ mod level_facts_tests {
             let types = BTreeMap::from([("litho:tall".to_owned(), json.to_owned())]);
             LevelHeight::of_type(&"litho:tall".into(), &types).map(|h| (h.min_y, h.height))
         };
-        // A field left out is the Overworld's.
-        for (json, expected) in [
-            ("{}", (-64, 384)),
-            (r#"{"min_y":-128,"height":512}"#, (-128, 512)),
-            (r#"{"height":512}"#, (-64, 512)),
-            (r#"{"min_y":0}"#, (0, 384)),
-        ] {
-            assert_eq!(range(json), Some(expected), "{json}");
-        }
+        assert_eq!(range(r#"{"min_y":-128,"height":512}"#), Some((-128, 512)));
         for json in [
+            // Vanilla requires both: a range made up from one could cut a saved level.
+            "{}",
+            r#"{"height":128}"#,
+            r#"{"min_y":0}"#,
             "not json",
             "[]",
             r#"{"height":"tall"}"#,

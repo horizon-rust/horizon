@@ -1199,8 +1199,9 @@ fn mod_terrain(
     if generators.is_empty() {
         return None;
     }
-    let (overrides, _) =
+    let (mut overrides, _) =
         worldgen_overrides_of(world_root, resources, biomes, enabled_features, additional);
+    horizon_client::save::keep_saved_levels(gen_settings, &mut overrides);
     let replacement = horizon_world::worldgen::mod_generators::level_generator_replacements()
         .get(dim.id())
         .cloned();
@@ -1651,13 +1652,14 @@ pub(super) fn make_streaming(
         // WorldOptions.generateStructures, from the world's settings.
         let structures = automatic_structures;
         let preset = horizon_client::save::WorldGen::preset_from_settings(gen_settings);
-        let overrides = world_worldgen_overrides(
+        let mut overrides = world_worldgen_overrides(
             world_root,
             &options.resources,
             &biomes,
             enabled_features,
             &pack.additional_data,
         );
+        horizon_client::save::keep_saved_levels(gen_settings, &mut overrides);
         let saved_stem = gen_settings
             .and_then(|s| s.get("dimensions")?.get(dim.id()))
             .map(horizon_client::scoreboard::tag_to_json);
