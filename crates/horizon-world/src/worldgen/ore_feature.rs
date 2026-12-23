@@ -633,7 +633,7 @@ mod tests {
             let start = [-37 + round as i32 % 60, 11 - round as i32 % 45];
             let bound = start.map(|s| s + size - 1);
             // Heights whole and half blocks apart, and past both ends of i32.
-            let height = [0.0, 0.0, 70.5, -1.5e9, 3.0e9, -3.0e9, 2_147_483_647.0][round % 7];
+            let height: f64 = [0.0, 0.0, 70.5, -1.5e9, 3.0e9, -3.0e9, 2_147_483_647.0][round % 7];
             let level = match height.abs() < 1.0e9 {
                 true => [[-64, 319], [0, 3]][round % 2],
                 false => [i32::MIN, i32::MAX],
