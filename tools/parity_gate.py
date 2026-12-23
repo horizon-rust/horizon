@@ -211,28 +211,21 @@ def hosted_candidates():
     repository = api("")["id"]
 
     def minutes(run):
-        times = [dt.datetime.fromisoformat(run[key]) for key in ("run_started_at", "updated_at")]
+        # From its creation: a rerun of one failed job is short.
+        times = [dt.datetime.fromisoformat(run[key]) for key in ("created_at", "updated_at")]
         return (times[1] - times[0]).total_seconds() / 60
     return {run["head_sha"] for run in runs_of_main("status=success")
             if ours(run, run["head_sha"], repository) and minutes(run) >= FULL_RUN_MINUTES}
 
 
-def published():
-    """The commit of the published Nightly, or None."""
-    try:
-        return api("commits/refs/tags/nightly")["sha"] if train.published_nightly() else None
-    except (SystemExit, LookupError, TypeError):
-        return None
-
-
 def newest_green(also=lambda sha: True):
     """The newest commit of main the harnesses passed on, and that `also` accepts, or None. Newest by its place on
-    main, whenever its run ended, and none older than the published Nightly's."""
+    main, whenever its run ended, and none older than the published Nightly's: when that can't be read, this fails."""
     legacy = {run["headSha"] for run in train.gh_json(
         "run", "list", "--repo", train.REPO, "--workflow", "parity-main", "--branch", BRANCH, "--event", "push",
         "--status", "success", "--limit", "20", "--json", "headSha,status,conclusion")
         if run["status"] == "completed" and run["conclusion"] == "success"}
-    proposed, last = hosted_candidates() | legacy, published()
+    proposed, last = hosted_candidates() | legacy, api("commits/refs/tags/nightly")["sha"]
     for sha in train.run("git", "rev-list", "--first-parent", f"origin/{BRANCH}").split():
         if sha in proposed and also(sha):
             problem, record = hosted(sha)

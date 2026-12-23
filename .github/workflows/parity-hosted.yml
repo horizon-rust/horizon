@@ -305,7 +305,8 @@ jobs:
             echo "::error::name harnesses (-f harnesses=...), a base commit (-f base=...) or -f full=true"
             exit 1
           fi
-          echo "full=$([ "${selection[0]}" = --all ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          # --all with more after it (exclusions) is not the full selection.
+          echo "full=$([ "${selection[*]}" = --all ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           python3 tools/parity_plan.py --hosted "${known[@]}" --plan "$RUNNER_TEMP/plan.json" -- "${selection[@]}" |
             tee -a "$GITHUB_STEP_SUMMARY"
           python3 - <<'EOF'

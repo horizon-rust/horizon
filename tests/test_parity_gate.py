@@ -35,7 +35,7 @@ class World:
         self.run = {"id": 70, "run_attempt": 1, "path": gate.WORKFLOW, "event": "push", "head_branch": "main",
                     "head_sha": SHA, "status": "completed", "conclusion": "success", "repository": {"id": REPOSITORY},
                     "head_repository": {"id": REPOSITORY},
-                    "run_started_at": "2026-12-23T10:00:00Z", "updated_at": "2026-12-23T11:00:00Z"}
+                    "created_at": "2026-12-23T10:00:00Z", "run_started_at": "2026-12-23T10:00:00Z", "updated_at": "2026-12-23T11:00:00Z"}
         self.runs = [self.run]
         self.jobs = [{"name": name, "conclusion": "success"} for name in (
             "hosted parity spacing", "hosted parity plan", "hosted parity 1/2 (game)", "hosted parity 2/2 (world)",
@@ -46,7 +46,7 @@ class World:
                        "failed": [], "did_not_finish": [], "known_failing_failed": ["sculk"], "passed_on_rerun": [],
                        "left_out": {"lan_integration": "named only: long"}}
         self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {"id": 70}}]
-        self.main, self.published, self.started = [SHA], None, []
+        self.main, self.published, self.started = [SHA], OTHER, []
         self.tree = {"food", "light", "sculk", "music", "lan_integration"}
         self.parity_main = []
 
@@ -63,6 +63,10 @@ class World:
                      and query.get("status") in (None, run["conclusion"])]
             first = 100 * (int(query["page"]) - 1)
             return {"workflow_runs": copy.deepcopy(found[first:first + 100])}
+        if path == "commits/refs/tags/nightly":
+            if self.published is None:
+                raise SystemExit("gh api: HTTP 502")
+            return {"sha": self.published}
         if path == "git/ref/heads/main":
             return {"object": {"sha": self.main[0]}}
         if path.startswith("actions/runs/70/jobs"):
@@ -91,7 +95,6 @@ class World:
         with mock.patch.object(gate, "api", self.api), mock.patch.object(train, "gh_json", self.gh_json), \
                 mock.patch.object(gate, "download", lambda artifact: zipped(self.record)), \
                 mock.patch.object(gate, "tree_harnesses", lambda sha: self.tree), \
-                mock.patch.object(gate, "published", lambda: self.published), \
                 mock.patch.object(train, "run", self.command), \
                 mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "GITHUB_STEP_SUMMARY": ""}):
             yield
@@ -243,9 +246,22 @@ class ParityGateTests(unittest.TestCase):
             self.assertEqual(gate.newest_green(), first)
             world.published = second
             self.assertIsNone(gate.newest_green(), "never one older than the published Nightly's")
-            world.published = None
+            world.published = OTHER
             world.main.remove(first)
             self.assertIsNone(gate.newest_green(), "a commit main doesn't hold")
+
+    def test_without_the_published_nightlys_commit_none_is_chosen(self):
+        world = World()
+        world.published = None
+        with world.answers(), self.assertRaises(SystemExit):
+            gate.newest_green()
+
+    def test_a_short_rerun_of_one_job_still_proposes_its_commit(self):
+        world = World()
+        world.run.update(run_attempt=2, run_started_at="2026-12-23T10:57:00Z")
+        world.record["attempt"] = "2"
+        with world.answers():
+            self.assertEqual(gate.newest_green(), SHA)
 
     def test_mains_head_gets_a_full_run_when_it_has_none(self):
         def started(change=lambda world: None):

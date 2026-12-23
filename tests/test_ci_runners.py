@@ -687,6 +687,7 @@ class HostedParityTests(unittest.TestCase):
             self.assertEqual(plan(FULL="true")[1], f"{hosted} --known-failing --plan {folder}/plan.json -- --all")
             self.assertEqual(plan(HARNESSES="food light", FULL="true"),
                              (0, f"{hosted} --plan {folder}/plan.json -- food light", "full=false\n"))
+            self.assertEqual(plan(HARNESSES="--all --exclude food")[2], "full=false\n")
             self.assertEqual(plan(BASE_SHA="abc")[1], f"{hosted} --plan {folder}/plan.json -- --changed abc")
             self.assertEqual(plan()[0], 1)
         merge = self.step("The head merged into main (what merging it would land)", self.plan)
