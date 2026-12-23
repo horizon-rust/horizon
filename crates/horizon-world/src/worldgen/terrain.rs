@@ -843,7 +843,7 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             if run == 1 {
                 storage.set(local_index(x, y, z), state)?;
             } else {
-                // Top down, which one old state cannot tell from bottom up.
+                // Written top down; with a single old state the order leaves no trace.
                 storage.fill_run(x & 15, y & 15, z & 15, run, state, self.blocks.air)?;
             }
             if old_air && !new_air {
