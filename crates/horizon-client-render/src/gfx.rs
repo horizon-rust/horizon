@@ -15856,6 +15856,7 @@ impl Renderer {
                 let reader = screenshot_readback::Reader {
                     device: self.device.clone(),
                     config: self.config.clone(),
+                    submission: submission.clone(),
                 };
                 if request.background {
                     if let Err(error) =
