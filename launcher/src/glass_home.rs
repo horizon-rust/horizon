@@ -59,7 +59,7 @@ impl Launcher {
         // that it takes what is left, and the puzzle (the Mods tab below does the same) gives
         // way to it.
         let wide = self.window_width >= WIDE;
-        let mods = ui::big_icon("home-mods", "puzzle", &self.theme)
+        let mods = ui::big_icon("home-mods", tr("Mods"), "puzzle", &self.theme)
             .tooltip(ui::tip(tr("Mods in this instance")))
             .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.home_tab = home_tabs::HomeTab::Mods;
@@ -74,12 +74,17 @@ impl Launcher {
                 None => "Edit this instance: its name, icon, version and more",
             };
             Some(
-                ui::big_icon("home-settings", "pencil-edit-02", &this.theme)
-                    .tooltip(ui::tip(tr(tip)))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.open_instance_sheet(instance.clone(), glass_sheet::SheetTab::General);
-                        cx.notify();
-                    })),
+                ui::big_icon(
+                    "home-settings",
+                    tr("Instance settings"),
+                    "pencil-edit-02",
+                    &this.theme,
+                )
+                .tooltip(ui::tip(tr(tip)))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.open_instance_sheet(instance.clone(), glass_sheet::SheetTab::General);
+                    cx.notify();
+                })),
             )
         };
         let actions = if wide {
@@ -136,6 +141,7 @@ impl Launcher {
                 actions,
             ))
             .children(self.prepare_notice(cx).map(|notice| notice.mt(px(12.))))
+            .children(self.held_notice(cx).map(|notice| notice.mt(px(12.))))
             .children(
                 self.client_error
                     .clone()
@@ -629,7 +635,7 @@ impl Launcher {
                 160.
             }))
             .h(px(TALL))
-            .overflow_hidden()
+            .cut_straight()
             .rounded(px(radius::LARGE));
         let body = |label: SharedString, icon: &'static str| {
             div()
@@ -662,15 +668,7 @@ impl Launcher {
         let group = match busy {
             Some((label, progress)) => base
                 .bg(accent.opacity(0.35))
-                .child(
-                    div()
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .h_full()
-                        .w(gpui::relative(progress.unwrap_or(0.).clamp(0., 1.)))
-                        .bg(accent),
-                )
+                .child(ui::filled(radius::LARGE, progress.unwrap_or(0.), accent))
                 .child(
                     ui::tabular(div())
                         .relative()
@@ -778,9 +776,8 @@ impl Launcher {
                         }))
                     }
                     (Some(_), _) if stable => {
-                        let release = stable_update.clone();
                         main.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                            if let Some(release) = release.clone() {
+                            if let Some(release) = stable_update.clone() {
                                 this.install_stable_update(release);
                             }
                             cx.notify();
@@ -842,7 +839,7 @@ impl Launcher {
                         main.rounded(px(radius::LARGE)),
                         on_accent,
                     ))
-                    .child(ui::sheen(&SharedString::from("play")))
+                    .child(ui::sheen(&SharedString::from("play"), radius::LARGE))
             }
         };
         // Ready to play: the accent's glow comes up under the pointer, a press dims it.
@@ -1106,7 +1103,7 @@ impl Launcher {
                     .pl(px(14.))
                     .pr(px(14.))
                     .rounded(px(radius::CONTROL))
-                    .overflow_hidden()
+                    .cut_straight()
                     .bg(danger.opacity(0.20))
                     .border_1()
                     .border_color(warn.opacity(0.85))
@@ -1134,7 +1131,7 @@ impl Launcher {
                         },
                     ]))
                     .child(ui::hover_edge(&id, radius::CONTROL, 0.06))
-                    .child(ui::sheen(&id))
+                    .child(ui::sheen(&id, radius::CONTROL))
                     .child(ui::icon("information-circle", 18., warn).relative())
                     .child(div().relative().child(label))
                     .child(div().relative().child(glass_versions::outdated_tag()))
@@ -1147,7 +1144,7 @@ impl Launcher {
             let accent = ui::color(self.look.accent);
             hero_button("home-version", "package-01", label.into())
                 .h(px(TALL))
-                .overflow_hidden()
+                .cut_straight()
                 .border_color(accent.opacity(0.8))
                 .shadow(ui::glows(vec![
                     gpui::BoxShadow {
@@ -1165,7 +1162,10 @@ impl Launcher {
                         inset: false,
                     },
                 ]))
-                .child(ui::sheen(&SharedString::from("home-version")))
+                .child(ui::sheen(
+                    &SharedString::from("home-version"),
+                    radius::CONTROL,
+                ))
                 .tooltip(ui::tip(tr("Change the version in instance settings")))
         };
         Some(
@@ -1198,7 +1198,7 @@ impl Launcher {
             .flex_none()
             .items_center()
             .justify_center()
-            .overflow_hidden()
+            .cut_straight()
             .h(px(40.))
             .w(px(36. * shown))
             .mr(px(8. * shown))
@@ -1377,7 +1377,7 @@ impl Launcher {
             .text_size(px(14.))
             .text_color(white(ink::FULL))
             .cursor_text()
-            .overflow_hidden()
+            .cut_straight()
             .child(
                 div()
                     .flex_1()
@@ -1412,6 +1412,12 @@ impl Launcher {
                 cx.stop_propagation();
                 cx.notify();
             }));
+        let field = crate::a11y::text_input(
+            "friend-code",
+            field,
+            tr("Paste an invite code"),
+            self.friend_code.text().to_string(),
+        );
         let field = line_edit::mouse(field, cx, |this| &mut this.friend_code);
         let valid = horizon_friends::invite::parse(self.friend_code.text()).is_some();
         let can = valid && (tag.is_empty() || self.can_start(tag));
@@ -1719,6 +1725,7 @@ mod tests {
             group: None,
             version: None,
             channel: Default::default(),
+            held: Default::default(),
             played: Duration::ZERO,
             last_played: last,
             launch: Default::default(),

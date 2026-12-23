@@ -306,6 +306,7 @@ impl Launcher {
                     .child(self.while_playing_row(n + 3, cx))
                     .child(group("Network", "globe"))
                     .child(self.proxy_row(n + 4, cx))
+                    .child(self.cert_row(n + 5, cx))
                     .child(group("Game", "gamepad"))
                     .child(self.game_architecture_row(n + 5, cx))
                     .child(self.game_args_row(n + 6, cx))
@@ -422,13 +423,15 @@ impl Launcher {
             .filter(|(id, _)| unconsented.is_empty() || unconsented.contains(id))
             .map(|(id, manifest_name)| self.native_mod_named(&id, Some(&manifest_name)))
             .collect();
-        self.pending_consent = Some(PendingConsent::Build(mods, home));
+        self.pending_consent = Some(PendingConsent::build(mods, home));
     }
 
     /// Cancel and Escape share the transition; neither can execute a pending action.
     pub(crate) fn cancel_native_consent(&mut self) {
         self.play_after_build = None;
         self.native_consent_build = None;
+        // An update's: only its own copies of the mods are turned off, not the installed ones.
+        let _along = self.native_along.take();
         if let Err(error) = native_consent::resolve(
             &mut self.pending_consent,
             false,
@@ -497,12 +500,13 @@ impl Launcher {
                         } else {
                             allow.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         match native_consent::resolve(&mut this.pending_consent, true, true, &mut this.settings, &this.mods.home()) {
+                            Err(error) if this.pending_consent.is_none() => {
+                                this.cancel_native_consent();
+                                this.native_error = Some(error);
+                            }
                             Err(error) => this.consent_error = Some(error),
                             Ok(Some(action)) => { this.consent_error = None; this.storage_revoke_error = None; match action {
-                                PendingConsent::Build(..) => {
-                                    let (base, back_up) = this.native_consent_build.take().unwrap_or_default();
-                                    this.build_native_on(base, back_up)
-                                }
+                                PendingConsent::Build(..) => this.build_native_allowed(),
                                 PendingConsent::Toggle(entry) => this.mods_switch(&entry),
                                 PendingConsent::Install(request) => this.mods_install(request),
                                 PendingConsent::Github(found, only) => this.github_install(found, only),
@@ -581,7 +585,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -656,7 +660,7 @@ impl Launcher {
             .w(px(300.))
             .h(px(30.))
             .px(px(12.))
-            .overflow_hidden()
+            .cut_straight()
             .bg(if focused {
                 t.accent.opacity(0.12)
             } else {
@@ -722,13 +726,117 @@ impl Launcher {
         )
     }
 
+    /// Settings' Custom Certificate row: the path to a self-signed cert.
+    pub(crate) fn cert_row(&self, n: usize, cx: &mut Context<Self>) -> Div {
+        let t = self.theme;
+        let focused = self.cert_focused;
+        let glass = glass_ui::flat();
+        let placeholder = tr("Path to certificate (PEM/DER)");
+        let field = div()
+            .id("cert-path")
+            .track_focus(&self.cert_focus)
+            .flex()
+            .items_center()
+            .w(px(300.))
+            .h(px(30.))
+            .px(px(12.))
+            .cut_straight()
+            .bg(if focused {
+                t.accent.opacity(0.12)
+            } else {
+                t.well
+            })
+            .font_family(theme::MONO)
+            .text_size(px(12.))
+            .cursor_text()
+            .child(if glass {
+                line_edit::content_in_width(&self.cert_input, &t, focused, placeholder)
+            } else {
+                line_edit::content_with(
+                    &self.cert_input,
+                    &t,
+                    focused,
+                    false,
+                    false,
+                    placeholder.into(),
+                )
+            })
+            .child(crate::pad_nav::field(&self.cert_focus))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                window.focus(&this.cert_focus, cx);
+                cx.notify();
+            }))
+            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, window, cx| {
+                match line_edit::handle(&mut this.cert_input, ev, cx) {
+                    line_edit::Key::Pass => return,
+                    line_edit::Key::Escape => window.blur(cx),
+                    line_edit::Key::Edited => this.save_cert(),
+                    _ => {}
+                }
+                cx.stop_propagation();
+                cx.notify();
+            }));
+        let field = line_edit::mouse(field, cx, |this| &mut this.cert_input);
+        let detail = match (&self.cert_error, focused) {
+            (Some(err), false) => div()
+                .text_color(t.danger)
+                .child(err.clone())
+                .into_any_element(),
+            _ => div()
+                .child(tr(
+                    "Path to a custom certificate file to trust (e.g. for a local proxy). \
+     WARNING: This certificate will be trusted for ALL launcher HTTPS requests, including Microsoft sign-in. \
+     Empty means none: SSL_CERT_FILE is used instead when the launcher was started with one.",
+                ))
+                .into_any_element(),
+        };
+
+        if glass {
+            return glass_ui::setting_row_stacked(
+                tr("Custom Certificate"),
+                Some(detail),
+                glass_ui::wide_field(field, focused).into_any_element(),
+            );
+        }
+        index_row(
+            n,
+            tr("Custom Certificate"),
+            Some(detail),
+            Some(field.into_any_element()),
+            &t,
+        )
+    }
+
     /// Keeps the Proxy field in `settings.json`, and tells the parts that build their own agents
     /// (`horizon-port-pack`) which proxy to use.
     pub(crate) fn save_proxy(&mut self) {
         let value = self.proxy_input.text().trim().to_owned();
         self.settings.proxy = (!value.is_empty()).then_some(value);
         self.save_settings();
-        horizon_launcher::proxy::announce(self.settings.proxy.clone());
+        horizon_launcher::proxy::announce(
+            self.settings.proxy.clone(),
+            self.settings.custom_cert_path.clone(),
+        );
+    }
+
+    /// Keeps the Certificate field in `settings.json` and validates the path.
+    pub(crate) fn save_cert(&mut self) {
+        let value = self.cert_input.text().trim().to_owned();
+        self.cert_error = None;
+
+        if !value.is_empty() {
+            if let Err(err) = horizon_launcher::proxy::validate_cert_file(&value) {
+                self.cert_error = Some(tr(&err).to_string());
+                return;
+            }
+        }
+
+        self.settings.custom_cert_path = (!value.is_empty()).then_some(value);
+        self.save_settings();
+        horizon_launcher::proxy::announce(
+            self.settings.proxy.clone(),
+            self.settings.custom_cert_path.clone(),
+        );
     }
 
     /// Settings' Microsoft accounts: who is signed in and plays, the sign-in with its code. The
@@ -842,7 +950,10 @@ impl Launcher {
             });
             n += 1;
             rows = rows.child(account_row(
-                Some(self.profile_heads.draw(Some(&a.uuid), 32., self.scale, &t)),
+                Some(
+                    self.profile_heads
+                        .draw(Some(&a.uuid), 32., slot_radius(), self.scale, &t),
+                ),
                 a.name.clone(),
                 Some(
                     div()

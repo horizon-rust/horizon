@@ -56,6 +56,7 @@ impl Render for Launcher {
         self.github.note_focus(window);
         self.args_focused = self.args_focus.is_focused(window);
         self.proxy_focused = self.proxy_focus.is_focused(window);
+        self.cert_focused = self.cert_focus.is_focused(window);
         self.settings_query_focused = self.settings_query_focus.is_focused(window);
         let size = window.viewport_size();
         self.window_width = f32::from(size.width);
@@ -406,6 +407,7 @@ impl Render for Launcher {
         if self.asking_owner() {
             root = root.child(self.owner_screen(cx));
         }
+        root = root.children(self.held_dialog(window, cx));
         root = root.children(self.build_import_consent(window, cx));
         root = root.children(self.toast_float());
         let launcher = div()

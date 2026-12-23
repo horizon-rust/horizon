@@ -3,6 +3,7 @@
 //! The launcher's own controls fit in: the filter and Update all in the head, a mod's update
 //! and its on/off `Toggle` at the row's end. Dark appearance only.
 use super::*;
+use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use build_mode::ModKind;
 use glass_home_lists::Listener;
@@ -274,13 +275,8 @@ impl Launcher {
                 .as_ref()
                 .is_some_and(|e| self.project_icon(e).is_some());
         let icon = if known {
-            div()
+            self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36., 9.)
                 .relative()
-                .flex_none()
-                .size(px(36.))
-                .rounded(px(9.))
-                .overflow_hidden()
-                .child(self.mod_icon(row.entry.as_ref(), row.icon.clone(), 36.))
                 .into_any_element()
         } else {
             glass_home_lists::picture(None, "puzzle")
@@ -321,11 +317,14 @@ impl Launcher {
         };
         let update = row.entry.as_ref().filter(|_| !row.missing).and_then(|e| {
             let key = (e.source, e.project.clone());
-            let number = self.mods.updates.get(&key)?.clone();
+            let offer = self.mods.updates.get(&key)?.clone();
             let (source, id) = key;
             let chip = ui::quiet(
                 SharedString::from(format!("mod-update-{id}")),
-                trf("Update {version}", &[("version", &number)]),
+                match offer.back {
+                    true => offer.label(),
+                    false => trf("Update {version}", &[("version", &offer.number)]),
+                },
                 32.,
                 &t,
             );
@@ -366,7 +365,8 @@ impl Launcher {
                 tr("Remove"),
                 32.,
                 &t,
-            );
+            )
+            .a11y_name(trf("Remove {name}", &[("name", &row.name)]));
             div().child(match busy {
                 true => chip.opacity(0.4).cursor_default(),
                 false => chip.on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -378,6 +378,7 @@ impl Launcher {
             div().children(row.has_switch().then(|| {
                 ui::toggle(
                     SharedString::from(format!("mod-switch-{}", row.file)),
+                    row.name.clone(),
                     row.on,
                     self.look.accent,
                     self.look.on_accent,
@@ -422,6 +423,7 @@ impl Launcher {
             )),
         };
         ui::list_row(key, hovered, hover, &t)
+            .a11y_name(row.name.clone())
             .child(select)
             .child(div().flex_none().opacity(dim).child(icon))
             .child(
@@ -472,11 +474,17 @@ impl Launcher {
         let left = id
             .as_deref()
             .and_then(|id| left_out.iter().find(|l| l.id == id));
+        let refused = self.instance_mods.refused.get(&row.file);
         let (word, color) = match id.as_deref() {
             _ if row.missing => (tr("File missing"), ui::warn()),
             _ if !row.on => (tr("Off"), white(ink::QUIET)),
             _ if row.error.is_some() => (tr("Failed"), ui::danger()),
             _ if !row.missing_deps.is_empty() => (tr("Missing dependency"), ui::warn()),
+            // The game refuses to load it.
+            None if refused.is_some() => (tr("Does not fit"), ui::warn()),
+            None if self.instance_mods.unchecked.contains(&row.file) => {
+                (tr("Unchecked"), white(ink::QUIET))
+            }
             None => (tr("Ready"), ui::live()),
             // The last build left it out: the card above says why, with Switch off.
             Some(_) if left.is_some() => (tr("Left out"), ui::warn()),
@@ -518,6 +526,13 @@ impl Launcher {
                     "Missing required dependencies: {deps}",
                     &[("deps", &row.missing_deps.join(", "))],
                 ),
+            ),
+            None if word == tr("Does not fit") && id.is_none() => {
+                self.with_reason(shown, refused.map_or("", String::as_str))
+            }
+            None if word == tr("Unchecked") => self.with_reason(
+                shown,
+                horizon_launcher::browser::horizon::wasm::not_comparable(),
             ),
             None if word == tr("Needs permission") => self.with_reason(
                 shown,
@@ -618,6 +633,7 @@ impl Launcher {
         let confirming = self.mods.route_open.as_deref() == Some(again.as_str());
         let button = ui::icon_button(
             format!("mod-more-{}", row.file),
+            trf("More for {name}", &[("name", &row.name)]),
             "more-vertical",
             32.,
             18.,

@@ -797,20 +797,11 @@ mod render_bounds_tests {
         let mut stand = ArmorStand::new(1, Vec3::new(4.0, 64.0, -2.0), 90.0);
         stand.show_arms = true;
         stand.pose[2] = [180.0, 0.0, 45.0];
-        stand.equipment[0] = Some(horizon_client::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:iron_sword".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        });
-        stand.equipment[5] = Some(horizon_client::items::ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
-            item: "minecraft:banner".into(),
-            count: 1,
-            damage: 0,
-            extra: None,
-        });
+        stand.equipment[0] = Some(horizon_client::items::ItemStack::new(
+            "minecraft:iron_sword",
+            1,
+        ));
+        stand.equipment[5] = Some(horizon_client::items::ItemStack::new("minecraft:banner", 1));
         let bounds = stand.render_bounds(0.5);
         assert!(bounds.min_position().x <= 2.0);
         assert!(bounds.max_position().x >= 6.0);
@@ -3335,6 +3326,8 @@ mod portal_bounds_tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 180.0,

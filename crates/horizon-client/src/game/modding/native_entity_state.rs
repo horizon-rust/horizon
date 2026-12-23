@@ -619,6 +619,22 @@ impl Game<'_> {
             })
     }
 
+    /// Sets whether a declared general entity is pickable by the player crosshair (`Entity.isPickable`).
+    pub(super) fn entity_set_pickable(&mut self, entity: EntityRef, pickable: bool) -> bool {
+        let Some(Target::General(id)) = self.native_entity_target(entity) else {
+            return false;
+        };
+        self.resident_entities
+            .general
+            .rows
+            .iter_mut()
+            .find(|row| row.id == id)
+            .is_some_and(|row| {
+                row.pickable_override = Some(pickable);
+                true
+            })
+    }
+
     /// Sets the entity's no-gravity flag (`Entity.setNoGravity`).
     pub(super) fn entity_set_no_gravity(&mut self, entity: EntityRef, no_gravity: bool) -> bool {
         let Some(target) = self.native_entity_target(entity) else {
@@ -1835,6 +1851,24 @@ mod tests {
             assert_eq!(player.no_gravity(game), Some(false));
             assert!(player.set_no_gravity(game, true));
             assert_eq!(player.no_gravity(game), Some(true));
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn guest_no_gravity_write_updates_server_state() {
+        use super::super::native_guest_turn_tests::with_guests;
+
+        with_guests(|game| {
+            let guest = game.entity(12).unwrap();
+            game.as_guest(12, |game| {
+                assert_eq!(guest.no_gravity(game), Some(false));
+                assert!(guest.set_no_gravity(game, true));
+                assert_eq!(guest.no_gravity(game), Some(true));
+            })
+            .unwrap();
+            let stored = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            assert!(stored.motion.as_ref().unwrap().no_gravity);
         });
     }
 

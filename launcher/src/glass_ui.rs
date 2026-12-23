@@ -2,7 +2,8 @@
 //! `components/launcher/launcher-ui.tsx` and its shell (`launcher-app.tsx`), at its sizes. White
 //! text and fills at a few opacities over [`glass`](crate::glass) plates; Geist throughout.
 use crate::{
-    hover_fade, hover_is, keyboard, note_hover, theme::Theme, track_hover, track_press, Kind,
+    a11y::A11yName, hover_fade, hover_is, keyboard, note_hover, theme::Theme, track_hover,
+    track_press, Kind,
 };
 use gpui::{
     canvas, div, prelude::*, px, rgb, rgba, svg, AnimationExt, AnyElement, App, ClickEvent, Div,
@@ -473,10 +474,98 @@ pub fn card(id: impl Into<SharedString>, r: f32, t: &Theme) -> Stateful<Div> {
     )
 }
 
+/// Cuts what a box draws at its straight edges. Use it, never `overflow_hidden`, on a box with
+/// rounded corners: GPUI then clips along the curve, and its Direct3D shader for that draws
+/// nothing at all on some AMD cards (#23691). Whatever reaches a corner rounds itself instead
+/// (`rounded` on the picture, [`filled`], [`band`]).
+pub trait CutStraight: Styled {
+    // One axis is enough: GPUI cuts at all four edges but keeps the cut a rectangle.
+    // `min_h_0` keeps the box as free to shrink as `overflow_hidden` leaves it.
+    fn cut_straight(self) -> Self {
+        self.overflow_x_hidden().min_h_0()
+    }
+}
+
+impl<T: Styled> CutStraight for T {}
+
+/// The first `fraction` of the box it sits in, in `c`, round where the box is (`r`).
+pub fn filled(r: f32, fraction: f32, c: Hsla) -> AnyElement {
+    let fraction = fraction.clamp(0., 1.);
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let mut shown = bounds;
+            shown.size.width = bounds.size.width * fraction;
+            let mask = gpui::ContentMask { bounds: shown };
+            window.with_content_mask(Some(mask), |window| {
+                window.paint_quad(gpui::fill(bounds, c).corner_radii(px(r)));
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+    .into_any_element()
+}
+
+/// A moving band over the box it sits in: `background` from `left` for `width` (both parts of the
+/// box's width), cut by the box's `r` corners.
+fn band(
+    r: f32,
+    left: f32,
+    width: f32,
+    background: impl Into<gpui::Background>,
+) -> impl IntoElement {
+    let background = background.into();
+    canvas(
+        |_, _, _| {},
+        move |bounds, (), window, _| {
+            let mut band = bounds;
+            band.origin.x += bounds.size.width * left;
+            band.size.width = bounds.size.width * width;
+            for row in rounded_rows(bounds, px(r), 1. / window.scale_factor()) {
+                let mask = gpui::ContentMask { bounds: row };
+                window.with_content_mask(Some(mask), |window| {
+                    window.paint_quad(gpui::fill(band, background));
+                });
+            }
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+/// `bounds` with `r` corners as rectangles: one row each `step` px through the corners, and what
+/// lies between them whole.
+fn rounded_rows(bounds: gpui::Bounds<Pixels>, r: Pixels, step: f32) -> Vec<gpui::Bounds<Pixels>> {
+    let r = f32::from(r.min(bounds.size.width / 2.).min(bounds.size.height / 2.)).max(0.);
+    let count = (r / step).ceil() as usize;
+    let row = |inset: f32, top: f32, bottom: f32| {
+        gpui::Bounds::from_corners(
+            gpui::point(bounds.left() + px(inset), bounds.top() + px(top)),
+            gpui::point(bounds.right() - px(inset), bounds.top() + px(bottom)),
+        )
+    };
+    let height = f32::from(bounds.size.height);
+    let mut rows = vec![row(0., r, height - r)];
+    for i in 0..count {
+        let (top, bottom) = (i as f32 * step, ((i + 1) as f32 * step).min(r));
+        let up = r - (top + bottom) / 2.;
+        let inset = r - (r * r - up * up).sqrt();
+        rows.push(row(inset, top, bottom));
+        rows.push(row(inset, height - bottom, height - top));
+    }
+    rows
+}
+
 /// One pass of light across a primary button while the pointer is on it (the site's sheen): a
 /// narrow band of white sliding through on its ease, and back the way it came when the pointer
-/// leaves. Put it inside the button, before its label. Reduced motion shows nothing.
-pub fn sheen(id: &SharedString) -> AnyElement {
+/// leaves. Put it inside the button, before its label; `r` is the button's corners. Reduced motion
+/// shows nothing.
+pub fn sheen(id: &SharedString, r: f32) -> AnyElement {
     if crate::motion::still() || !effects().sheen {
         // Out of the flow: an in-flow rest div would sit in the button's gap and widen it.
         return div().absolute().into_any_element();
@@ -489,21 +578,17 @@ pub fn sheen(id: &SharedString) -> AnyElement {
     };
     crate::hover_ease(
         id,
-        || {
-            div()
-                .absolute()
-                .top_0()
-                .bottom_0()
-                .w(gpui::relative(0.55))
-                // shortcut: GPUI gradients stop at two colours, so the sheen fades in but not
-                // out again; a second band mirrored would restore the full pass.
-                .bg(gpui::linear_gradient(
-                    105.,
-                    gpui::linear_color_stop(gpui::white().opacity(0.), 0.),
-                    gpui::linear_color_stop(gpui::white().opacity(0.3), 1.),
-                ))
+        || div().absolute().top_0().left_0().size_full(),
+        move |d, t| {
+            // shortcut: GPUI gradients stop at two colours, so the sheen fades in but not
+            // out again; a second band mirrored would restore the full pass.
+            let light = gpui::linear_gradient(
+                105.,
+                gpui::linear_color_stop(gpui::white().opacity(0.), 0.),
+                gpui::linear_color_stop(gpui::white().opacity(0.3), 1.),
+            );
+            d.child(band(r, -0.6 + 1.65 * t, 0.55, light))
         },
-        |d, t| d.left(gpui::relative(-0.6 + 1.65 * t)),
         SHEEN,
     )
 }
@@ -536,12 +621,13 @@ pub fn bar(value: f32, accent_soft: u32) -> Div {
         .h(px(4.))
         .w_full()
         .rounded_full()
-        .overflow_hidden()
         .bg(white(fill::ACTIVE))
         .child(
             div()
                 .h_full()
                 .rounded_full()
+                // Never narrower than its round ends, which would stick out of the track's.
+                .when(value > 0., |d| d.min_w(px(4.)))
                 .w(gpui::relative(value.clamp(0., 1.)))
                 .bg(color(accent_soft)),
         )
@@ -605,8 +691,10 @@ pub fn row_text(name: impl Into<SharedString>, state: (Tone, String)) -> Div {
 
 /// A square button with one icon (`ICON_BUTTON`): white at 65 %, white with a 8 % fill under
 /// the pointer, white with 12 % while `active`.
+#[allow(clippy::too_many_arguments)]
 pub fn icon_button(
     id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     name: &'static str,
     size: f32,
     icon_size: f32,
@@ -615,6 +703,7 @@ pub fn icon_button(
     t: &Theme,
 ) -> Stateful<Div> {
     let id = id.into();
+    let label: SharedString = label.into();
     let group = SharedString::from(format!("{id}-group"));
     let d = div()
         .id(id.clone())
@@ -639,7 +728,13 @@ pub fn icon_button(
     )
     .relative()
     .group_hover(group, |s| s.text_color(white(ink::FULL)));
-    keyboard(track_hover(d.child(glyph), id), t)
+    let a11y_id = id.clone();
+    crate::a11y::control(
+        a11y_id,
+        keyboard(track_hover(d.child(glyph), id), t),
+        gpui::Role::Button,
+        label,
+    )
 }
 
 /// A top-bar page, as the site's nav: a naked tab — no plate, no pill — its label brightening and
@@ -691,32 +786,39 @@ pub fn nav_tab(
         )
     };
     let label: SharedString = label.into();
-    keyboard(
-        track_hover(
-            div()
-                .id(id.clone())
-                .relative()
-                .flex()
-                .flex_none()
-                .items_center()
-                .h(px(36.))
-                .px(px(13.))
-                .rounded(px(radius::CONTROL))
-                .cursor_pointer()
-                .font_family(horizon_theme::glass::FONT)
-                .text_size(px(14.5))
-                .line_height(px(20.))
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(white(if open { ink::FULL } else { ink::MUTED }))
-                .when(!open, |d| {
-                    d.hover(|s| s.text_color(white(ink::FULL)))
-                        .child(back_tint(radius::CONTROL, white(0.04)))
-                })
-                .child(div().relative().child(label))
-                .child(bar),
-            id,
+    let name = label.clone();
+    let a11y_id = id.clone();
+    crate::a11y::tab(
+        a11y_id,
+        keyboard(
+            track_hover(
+                div()
+                    .id(id.clone())
+                    .relative()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(36.))
+                    .px(px(13.))
+                    .rounded(px(radius::CONTROL))
+                    .cursor_pointer()
+                    .font_family(horizon_theme::glass::FONT)
+                    .text_size(px(14.5))
+                    .line_height(px(20.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(white(if open { ink::FULL } else { ink::MUTED }))
+                    .when(!open, |d| {
+                        d.hover(|s| s.text_color(white(ink::FULL)))
+                            .child(back_tint(radius::CONTROL, white(0.04)))
+                    })
+                    .child(div().relative().child(label))
+                    .child(bar),
+                id,
+            ),
+            t,
         ),
-        t,
+        name,
+        open,
     )
 }
 const MENU_FONT_SIZE: f32 = 14.;
@@ -852,50 +954,58 @@ pub fn solid(
     t: &Theme,
 ) -> Stateful<Div> {
     let id = id.into();
-    keyboard(
-        div()
-            .id(id)
-            .flex()
-            .flex_none()
-            .items_center()
-            .justify_center()
-            .gap(px(8.))
-            // `h` is the least height: a label that wraps in a narrow button (a long translation)
-            // grows it instead of spilling out of it.
-            .min_h(px(h))
-            .py(px(4.))
-            .px(px(16.))
-            .rounded(px(radius::CONTROL))
-            .text_center()
-            .bg(paper())
-            .cursor_pointer()
-            .hover(|s| {
-                s.opacity(0.94).shadow(vec![gpui::BoxShadow {
-                    color: gpui::black().opacity(0.25),
-                    offset: gpui::point(px(0.), px(4.)),
-                    blur_radius: px(14.),
-                    spread_radius: px(0.),
-                    inset: false,
-                }])
-            })
-            .active(|s| s.opacity(0.85))
-            .font_family(horizon_theme::glass::FONT)
-            .text_size(px(size))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(on_paper())
-            .child(label.into()),
-        t,
-    )
+    let label: SharedString = label.into();
+    let name = label.clone();
+    let a11y_id = id.clone();
+    let el = div()
+        .id(id)
+        .flex()
+        .flex_none()
+        .items_center()
+        .justify_center()
+        .gap(px(8.))
+        // `h` is the least height: a label that wraps in a narrow button (a long translation)
+        // grows it instead of spilling out of it.
+        .min_h(px(h))
+        .py(px(4.))
+        .px(px(16.))
+        .rounded(px(radius::CONTROL))
+        .text_center()
+        .bg(paper())
+        .cursor_pointer()
+        .hover(|s| {
+            s.opacity(0.94).shadow(vec![gpui::BoxShadow {
+                color: gpui::black().opacity(0.25),
+                offset: gpui::point(px(0.), px(4.)),
+                blur_radius: px(14.),
+                spread_radius: px(0.),
+                inset: false,
+            }])
+        })
+        .active(|s| s.opacity(0.85))
+        .font_family(horizon_theme::glass::FONT)
+        .text_size(px(size))
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(on_paper())
+        .child(label);
+    crate::a11y::control(a11y_id, keyboard(el, t), gpui::Role::Button, name)
 }
 
 /// A big square button with one icon (`BIG_ICON`): 56 px, white at 8 %, 13 % under the pointer;
 /// the glyph white at 80 %, white under the pointer.
-pub fn big_icon(id: impl Into<SharedString>, name: &'static str, t: &Theme) -> Stateful<Div> {
+pub fn big_icon(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    name: &'static str,
+    t: &Theme,
+) -> Stateful<Div> {
     let id = id.into();
+    let label: SharedString = label.into();
+    let a11y_id = id.clone();
     let group = SharedString::from(format!("{id}-group"));
     let glyph = icon(name, 21., white(ink::STRONG))
         .group_hover(group.clone(), |s| s.text_color(white(ink::FULL)));
-    keyboard(
+    let el = keyboard(
         div()
             .id(id)
             .group(group)
@@ -912,7 +1022,8 @@ pub fn big_icon(id: impl Into<SharedString>, name: &'static str, t: &Theme) -> S
             .child(back_edge(radius::LARGE, 0.05))
             .child(glyph.relative()),
         t,
-    )
+    );
+    crate::a11y::control(a11y_id, el, gpui::Role::Button, label)
 }
 
 /// A menu row with a note under its label (`MENU_ITEM`): 14 px medium over 12 px at 55 %, white
@@ -925,6 +1036,9 @@ pub fn menu_item(
     t: &Theme,
 ) -> Stateful<Div> {
     let id = id.into();
+    let name = label.clone();
+    let description = note.clone();
+    let a11y_id = id.clone();
     let d = div()
         .id(id.clone())
         .relative()
@@ -961,6 +1075,8 @@ pub fn menu_item(
                         .child(note),
                 ),
         );
+    let d =
+        crate::a11y::control(a11y_id, d, gpui::Role::MenuItem, name).aria_description(description);
     if locked {
         return d.opacity(0.4);
     }
@@ -975,6 +1091,9 @@ pub fn pick_row(
     t: &Theme,
 ) -> Stateful<Div> {
     let id = id.into();
+    let label: SharedString = label.into();
+    let name = label.clone();
+    let a11y_id = id.clone();
     let d = div()
         .id(id.clone())
         .relative()
@@ -994,10 +1113,16 @@ pub fn pick_row(
             text(14., FontWeight::NORMAL, ink::FULL)
                 .relative()
                 .truncate()
-                .child(label.into()),
+                .child(label),
         )
         .children(picked.then(|| icon("tick-02", 17., color(look().accent_soft)).relative()));
-    keyboard(track_hover(d, id), t)
+    crate::a11y::control(
+        a11y_id,
+        keyboard(track_hover(d, id), t),
+        gpui::Role::MenuItem,
+        name,
+    )
+    .aria_selected(picked)
 }
 
 /// A quiet button (`QUIET`): white at 8 %, 14 % under the pointer, 14 px medium, `h` tall.
@@ -1021,28 +1146,27 @@ pub fn progress_button(
 ) -> Stateful<Div> {
     let id = id.into();
     let accent = color(look().accent);
-    let bar = div().absolute().top_0().bottom_0().left_0();
+    let full = || div().absolute().top_0().left_0().size_full();
     let bar = match fraction.filter(|f| *f > 0.) {
         Some(f) => {
             let f = crate::motion::follow(&id, f.clamp(0., 1.), horizon_theme::MOVE);
-            bar.w(gpui::relative(f))
-                .bg(accent.opacity(0.55))
-                .into_any_element()
+            filled(radius::CONTROL, f, accent.opacity(0.55))
         }
-        None if crate::motion::still() => bar.into_any_element(),
-        None => bar
-            .w(gpui::relative(0.35))
-            .bg(gpui::linear_gradient(
-                90.,
-                gpui::linear_color_stop(accent.opacity(0.), 0.),
-                gpui::linear_color_stop(accent.opacity(0.45), 1.),
-            ))
+        None if crate::motion::still() => full().into_any_element(),
+        None => full()
             .with_animation(
                 SharedString::from(format!("{id}-sweep")),
                 gpui::Animation::new(std::time::Duration::from_millis(1200))
                     .repeat()
                     .with_easing(gpui::ease_in_out),
-                |d, p| d.left(gpui::relative(-0.35 + 1.35 * p)),
+                move |d, p| {
+                    let sweep = gpui::linear_gradient(
+                        90.,
+                        gpui::linear_color_stop(accent.opacity(0.), 0.),
+                        gpui::linear_color_stop(accent.opacity(0.45), 1.),
+                    );
+                    d.child(band(radius::CONTROL, -0.35 + 1.35 * p, 0.35, sweep))
+                },
             )
             .into_any_element(),
     };
@@ -1060,7 +1184,7 @@ pub fn progress_button(
         .h(px(h))
         .min_w(px(120.))
         .px(px(14.))
-        .overflow_hidden()
+        .cut_straight()
         .rounded(px(radius::CONTROL))
         .bg(white(fill::BUTTON))
         .cursor_default()
@@ -1078,12 +1202,15 @@ pub fn progress_button(
 /// [`quiet`] with a 16 px icon before its label.
 pub fn quiet_icon(
     id: impl Into<SharedString>,
-    name: Option<&'static str>,
+    icon_name: Option<&'static str>,
     label: impl Into<SharedString>,
     h: f32,
     t: &Theme,
 ) -> Stateful<Div> {
     let id = id.into();
+    let label: SharedString = label.into();
+    let name = label.clone();
+    let a11y_id = id.clone();
     let d = div()
         .id(id.clone())
         .relative()
@@ -1103,9 +1230,14 @@ pub fn quiet_icon(
         .font_weight(FontWeight::MEDIUM)
         .text_color(white(ink::FULL))
         .child(hover_edge(&id, radius::CONTROL, 0.06))
-        .children(name.map(|n| icon(n, 16., white(ink::FULL)).relative()))
-        .child(div().relative().child(label.into()));
-    keyboard(track_hover(d, id), t)
+        .children(icon_name.map(|n| icon(n, 16., white(ink::FULL)).relative()))
+        .child(div().relative().child(label));
+    crate::a11y::control(
+        a11y_id,
+        keyboard(track_hover(d, id), t),
+        gpui::Role::Button,
+        name,
+    )
 }
 
 /// A list row (`ROW`): `rounded-[12px] px-3 py-2.5`, white at 6 % under the pointer. `on_hover`
@@ -1120,6 +1252,7 @@ pub fn list_row(
 ) -> Stateful<Div> {
     let id = id.into();
     let key = id.clone();
+    let a11y_id = id.clone();
     let fill = if held && !hover_is(&id) {
         layer(radius::ROW)()
             .bg(white(fill::ROW_HOVER))
@@ -1142,7 +1275,7 @@ pub fn list_row(
             note_hover(&key, *hovered, window);
             on_hover(hovered, window, cx);
         });
-    keyboard(d, t)
+    crate::a11y::role(a11y_id, keyboard(d, t), gpui::Role::ListItem)
 }
 
 /// A list row's two lines: the name (14 px medium) and a note (13 px, white at 55 %).
@@ -1199,14 +1332,18 @@ pub fn link(
     label: impl Into<SharedString>,
     t: &Theme,
 ) -> Stateful<Div> {
+    let id: SharedString = id.into();
+    let label: SharedString = label.into();
+    let name = label.clone();
+    let a11y_id = id.clone();
     let d = div()
-        .id(id.into())
+        .id(id)
         .font_weight(FontWeight::MEDIUM)
         .text_color(white(ink::FULL))
         .cursor_pointer()
         .hover(|s| s.underline())
-        .child(label.into());
-    keyboard(d, t)
+        .child(label);
+    crate::a11y::control(a11y_id, keyboard(d, t), gpui::Role::Link, name)
 }
 
 /// A field (`WIDE_FIELD`): 44 px, round at 12, white at 7 %, 11 % with the focus, 14 px. Red at
@@ -1227,7 +1364,7 @@ pub fn field(focused: bool, invalid: bool) -> Div {
         .items_center()
         .h(px(44.))
         .px(px(16.))
-        .overflow_hidden()
+        .cut_straight()
         .rounded(px(radius::ROW))
         .bg(bg)
         .child(back_edge(radius::ROW, 0.))
@@ -1239,12 +1376,13 @@ pub fn field(focused: bool, invalid: bool) -> Div {
 /// white at 14 % with a white knob at 70 % on the left while off.
 pub fn toggle(
     id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
     on: bool,
     accent: u32,
     on_accent: u32,
     t: &Theme,
 ) -> Stateful<Div> {
-    keyboard(toggle_face(id, on, accent, on_accent), t)
+    keyboard(toggle_face(id, on, accent, on_accent), t).a11y_name(label)
 }
 
 /// The switch without a tab stop, for use inside a focusable label.
@@ -1255,6 +1393,7 @@ pub(super) fn toggle_face(
     on_accent: u32,
 ) -> Stateful<Div> {
     let id = id.into();
+    let a11y_id = id.clone();
     // One eased value moves everything together: the knob slides, the accent fills the track
     // and the knob takes its ink, and a flip partway turns back from where it is.
     let p = crate::motion::settle(&format!("{id}-switch"), on, SWITCH);
@@ -1273,7 +1412,7 @@ pub(super) fn toggle_face(
                 .bg(color(on_accent))
                 .opacity(lit),
         );
-    div()
+    let d = div()
         .id(id)
         .relative()
         .flex_none()
@@ -1292,7 +1431,8 @@ pub(super) fn toggle_face(
                 .bg(color(accent))
                 .opacity(lit),
         )
-        .child(knob)
+        .child(knob);
+    crate::a11y::switch(a11y_id, d, on)
 }
 
 /// A switch's flip: the knob's slide and the track's colour together, settling with a hint of
@@ -1308,6 +1448,8 @@ const SWITCH: horizon_theme::Motion = horizon_theme::Motion {
 /// `Ghost` its text button (white at 70 %, white on 6 % under the pointer).
 pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> Stateful<Div> {
     let look = look();
+    let name = label.clone();
+    let a11y_id = id.clone();
     let d = div()
         .relative()
         .flex()
@@ -1326,7 +1468,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
         Kind::Primary => {
             let id2 = id.clone();
             let accent2 = self::accent2();
-            d.overflow_hidden()
+            d.cut_straight()
                 .bg(grad(135., color(look.accent), color(accent2)))
                 .text_color(color(look.on_accent))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1346,7 +1488,7 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
                         inset: false,
                     }]))
                 })
-                .child(sheen(&id2))
+                .child(sheen(&id2, radius::CONTROL))
         }
         Kind::Secondary => d
             .bg(white(fill::BUTTON))
@@ -1368,7 +1510,12 @@ pub fn button(id: SharedString, label: SharedString, kind: Kind, t: &Theme) -> S
         .flex_none()
         .cursor_pointer()
         .child(face);
-    keyboard(track_hover(track_press(base, id.clone()), id), t)
+    crate::a11y::control(
+        a11y_id,
+        keyboard(track_hover(track_press(base, id.clone()), id), t),
+        gpui::Role::Button,
+        name,
+    )
 }
 
 /// A pill's resting place (left, width) and the slide it plays: when it began, and from where.
@@ -1479,31 +1626,43 @@ pub fn sliding_pill(id: &str, active: usize, base: impl Fn() -> Div) -> Option<A
 
 /// A tab of a [`pill_strip`], `h` tall: one weight open or not (the pill and the ink mark the
 /// open one, so no name changes width), a faint fill under the pointer otherwise.
-pub fn pill_tab(id: impl Into<SharedString>, on: bool, h: f32, t: &Theme) -> Stateful<Div> {
+pub fn pill_tab(
+    id: impl Into<SharedString>,
+    label: impl Into<SharedString>,
+    on: bool,
+    h: f32,
+    t: &Theme,
+) -> Stateful<Div> {
     let id = id.into();
-    keyboard(
-        track_hover(
-            div()
-                .id(id.clone())
-                .relative()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap(px(7.))
-                .h(px(h))
-                .px(px(12.))
-                .rounded(px(radius::CONTROL))
-                .cursor_pointer()
-                .font_family(horizon_theme::glass::FONT)
-                .font_weight(FontWeight::MEDIUM)
-                .text_color(white(if on { ink::FULL } else { ink::BODY }))
-                .when(!on, |d| {
-                    d.child(hover_edge(&id, radius::CONTROL, 0.05))
-                        .hover(|s| s.text_color(white(ink::FULL)))
-                }),
-            id,
+    let a11y_id = id.clone();
+    crate::a11y::tab(
+        a11y_id,
+        keyboard(
+            track_hover(
+                div()
+                    .id(id.clone())
+                    .relative()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .gap(px(7.))
+                    .h(px(h))
+                    .px(px(12.))
+                    .rounded(px(radius::CONTROL))
+                    .cursor_pointer()
+                    .font_family(horizon_theme::glass::FONT)
+                    .font_weight(FontWeight::MEDIUM)
+                    .text_color(white(if on { ink::FULL } else { ink::BODY }))
+                    .when(!on, |d| {
+                        d.child(hover_edge(&id, radius::CONTROL, 0.05))
+                            .hover(|s| s.text_color(white(ink::FULL)))
+                    }),
+                id,
+            ),
+            t,
         ),
-        t,
+        label,
+        on,
     )
 }
 
@@ -1582,6 +1741,12 @@ pub fn segments<T: Copy + PartialEq + 'static>(
             .child(crate::tr(label))
             .child(pill_probe(key, i, origin))
             .on_click(move |_: &ClickEvent, window, cx| pick(value, window, cx));
+        let d = crate::a11y::radio(
+            SharedString::from(format!("{id}-{label}")),
+            d,
+            crate::tr(label),
+            active,
+        );
         seg = seg.child(keyboard(d, t));
     }
     let active = options
@@ -1737,5 +1902,95 @@ mod tabular_shaping_tests {
         } else {
             verify_shaping();
         }
+    }
+}
+
+#[cfg(test)]
+mod rounded_clip_tests {
+    use super::*;
+    use crate::{blocks, profile_heads, progress_bar, Theme};
+    use gpui::{Context, Render, TestAppContext};
+
+    struct Shown(fn(&Theme) -> Div);
+
+    impl Render for Shown {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            set_on(true);
+            (self.0)(&Theme::for_appearance(
+                horizon_launcher::backend::Appearance::Dark,
+                Default::default(),
+                gpui::WindowAppearance::Dark,
+            ))
+            .size_full()
+        }
+    }
+
+    /// How many groups GPUI hands its renderer to clip along a curve when `build` is drawn.
+    fn curved_clips(cx: &mut TestAppContext, build: fn(&Theme) -> Div) -> usize {
+        let (_, cx) = cx.add_window_view(|_, _| Shown(build));
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let scene = window.painted_scene();
+            assert!(!scene.quads.is_empty() || !scene.layers.frames.is_empty());
+            // A scroll layer has a tile size; a curved clip's group has none.
+            let groups = scene.layers.frames.iter();
+            groups.filter(|frame| frame.tile_size == 0).count()
+        })
+    }
+
+    #[gpui::test]
+    fn a_rounded_box_that_hides_overflow_is_clipped_along_its_curve(cx: &mut TestAppContext) {
+        let clips = curved_clips(cx, |_| {
+            let inside = div().size(px(20.)).bg(gpui::white());
+            div().child(
+                div()
+                    .size(px(40.))
+                    .rounded(px(8.))
+                    .overflow_hidden()
+                    .child(inside),
+            )
+        });
+        assert_eq!(clips, 1);
+    }
+
+    #[gpui::test]
+    fn controls_never_need_a_curved_clip(cx: &mut TestAppContext) {
+        let clips = curved_clips(cx, |t| {
+            let heads = profile_heads::Heads::default();
+            let on = SharedString::from("clip-hovered");
+            div()
+                .child(button(on.clone(), "Play".into(), Kind::Primary, t))
+                .child(progress_button("clip-some", "Installing", Some(0.4), 36.))
+                .child(progress_button("clip-none", "Installing", None, 36.))
+                .child(bar(0.01, look().accent_soft))
+                .child(progress_bar(Some((0.2, 0.4)), t))
+                .child(blocks::slot(None, "Sodium", 40., 8., t))
+                .child(heads.draw(None, 26., 7., 1., t))
+                .child(
+                    div()
+                        .relative()
+                        .size(px(40.))
+                        .cut_straight()
+                        .rounded(px(14.))
+                        .child(filled(14., 0.5, gpui::white()))
+                        .child(band(14., 0.2, 0.55, gpui::white())),
+                )
+        });
+        assert_eq!(clips, 0);
+    }
+
+    #[test]
+    fn rounded_rows_stay_inside_the_corners() {
+        let bounds =
+            gpui::Bounds::new(gpui::point(px(10.), px(20.)), gpui::size(px(100.), px(40.)));
+        let rows = rounded_rows(bounds, px(14.), 1.);
+        let area: f32 = rows
+            .iter()
+            .map(|r| f32::from(r.size.width) * f32::from(r.size.height))
+            .sum();
+        // The box less its four corners, each a square less a quarter circle.
+        let expected = 4000. - (4. - std::f32::consts::PI) * 14. * 14.;
+        assert!((area - expected).abs() < 4., "{area} for {expected}");
+        assert!(rows.iter().all(|r| bounds.intersect(r) == *r));
     }
 }

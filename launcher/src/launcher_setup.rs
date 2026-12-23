@@ -185,6 +185,7 @@ impl Launcher {
             storage_visit: 0,
             storage_revoke_error: None,
             native_consent_build: None,
+            native_along: None,
             disk_for: Vec::new(),
             install_error: None,
             importing_build: false,
@@ -194,6 +195,7 @@ impl Launcher {
             active_build_import_route: None,
             build_import_origin: None,
             build_import_dropped: false,
+            held: held_update_dialog::Held::new(cx),
             build_import_focus: cx.focus_handle(),
             build_import_cancel_focus: cx.focus_handle().tab_stop(true),
             build_import_trust_focus: cx.focus_handle().tab_stop(true),
@@ -255,6 +257,18 @@ impl Launcher {
             ),
             proxy_focused: false,
             proxy_focus: cx.focus_handle(),
+            cert_input: line_edit::LineEdit::new(
+                settings.custom_cert_path.clone().unwrap_or_default(),
+                256,
+                44,
+            ),
+            cert_focused: false,
+            cert_error: settings.custom_cert_path.as_ref().and_then(|path| {
+                horizon_launcher::proxy::validate_cert_file(path)
+                    .err()
+                    .map(|err| tr(&err).to_string())
+            }),
+            cert_focus: cx.focus_handle(),
             settings,
             settings_save_error: migration_error,
             links: backend::Links::default(),
@@ -360,6 +374,7 @@ impl Launcher {
             game_packs: packs_page::Packs::default(),
             shader_answers: 0,
             native_answers: 0,
+            late_keychain_read: false,
             world_packs: datapacks_page::WorldPacks::default(),
             export: None,
             launch: None,
@@ -387,14 +402,7 @@ impl Launcher {
         // background install work while it is open.
         if !specimen::wanted() {
             let tx = this.tx.clone();
-            let keychain_tx = this.tx.clone();
-            // Asking the keychain can block (D-Bus), so not on this thread.
-            let accounts = this.accounts.clone();
-            std::thread::spawn(move || {
-                let store = account::store();
-                let _ = keychain_tx.send(Msg::Keychain(account::no_keychain()));
-                let _ = keychain_tx.send(Msg::Owner(accounts.has_owner(store)));
-            });
+            this.read_owner();
             std::thread::spawn(move || {
                 let reused = backend::reuse_prepared_everywhere();
                 if !reused.is_empty() {
@@ -403,6 +411,8 @@ impl Launcher {
             });
             this.load_profile_heads();
             this.load_auth_statuses(true);
+            this.held_preview_from_env();
+            this.check_held();
             this.fetch_startup_releases();
             this.mods_auto_update();
             this.fetch_links();

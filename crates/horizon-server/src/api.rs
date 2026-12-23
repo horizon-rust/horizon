@@ -18,7 +18,7 @@ use std::{
     net::{SocketAddr, TcpListener},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
@@ -407,6 +407,8 @@ pub struct Shared {
     pub proxy: Mutex<Option<crate::proxy::Proxy>>,
     /// The address players connect to, once the supervisor starts it.
     pub hosting: Mutex<Option<Hosting>>,
+    /// The thread that runs the supervise loop, for [`Self::wake`].
+    pub supervisor: OnceLock<std::thread::Thread>,
 }
 
 impl Shared {
@@ -443,7 +445,15 @@ impl Shared {
             management: crate::management::Clients::default(),
             proxy: Mutex::new(None),
             hosting: Mutex::new(None),
+            supervisor: OnceLock::new(),
         })
+    }
+
+    /// Cuts the supervise loop's wait short: something it looks after has changed.
+    pub fn wake(&self) {
+        if let Some(thread) = self.supervisor.get() {
+            thread.unpark();
+        }
     }
 
     /// What `[proxy]` is told as the game starts, stops and ends (proxy/mod.rs); nothing when it is off.
@@ -482,6 +492,7 @@ impl Shared {
         update.busy = Some(format!("Restarting the game on {tag}"));
         update.pending = Some((tag, timeout));
         self.restart.store(true, Ordering::SeqCst);
+        self.wake();
     }
 
     /// `POST /api/v1/update`: switches to `tag`, or downloads the newest release first.
@@ -581,6 +592,7 @@ impl Shared {
     pub fn shut_down(&self) {
         self.shutdown.store(true, Ordering::SeqCst);
         self.stop.store(true, Ordering::SeqCst);
+        self.wake();
     }
 
     /// For a live Anvil backup, the game saves everything and pauses autosaving.
@@ -937,6 +949,7 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 return Response::error(409, "the game isn't stopped right now");
             }
             shared.restart.store(true, Ordering::SeqCst);
+            shared.wake();
             Response::json(200, &json!({ "ok": true }))
         }
         ("POST", "/api/v1/restart") => {
@@ -944,6 +957,7 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                 return Response::error(409, &error);
             }
             shared.restart.store(true, Ordering::SeqCst);
+            shared.wake();
             Response::json(200, &json!({ "ok": true }))
         }
         ("GET", "/api/v1/backups") => {
@@ -989,6 +1003,7 @@ pub fn route(shared: &Arc<Shared>, request: &Request) -> Response {
                     let mut restore = shared.restore.lock().unwrap();
                     *restore = Some((name.clone(), dimension.clone()));
                     shared.restart.store(true, Ordering::SeqCst);
+                    shared.wake();
                     Response::json(200, &json!({ "name": name, "dimension": dimension }))
                 }
                 Err(e) => Response::error(404, &e),
@@ -1482,6 +1497,16 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn test_request(method: &str, path: &str, query: impl Into<String>, body: Vec<u8>) -> Request {
+        Request {
+            method: method.into(),
+            path: path.into(),
+            query: query.into(),
+            headers: Vec::new(),
+            body,
+        }
+    }
+
     fn observability_reply(mut response: Response, dynamic: &[&str]) -> Value {
         assert!(response.stream.is_none());
         let mut body = serde_json::from_str::<Value>(&response.body)
@@ -1554,16 +1579,7 @@ mod tests {
 
         let call = |path: &str, query: &str, dynamic: &[&str]| {
             observability_reply(
-                route(
-                    &shared,
-                    &Request {
-                        method: "GET".into(),
-                        path: path.into(),
-                        query: query.into(),
-                        headers: Vec::new(),
-                        body: Vec::new(),
-                    },
-                ),
+                route(&shared, &test_request("GET", path, query, Vec::new())),
                 dynamic,
             )
         };
@@ -1660,13 +1676,7 @@ mod tests {
             let (path, query) = raw_path.split_once('?').unwrap_or((raw_path, ""));
             let response = route(
                 &shared,
-                &Request {
-                    method: case["method"].as_str().unwrap().into(),
-                    path: path.into(),
-                    query: query.into(),
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                },
+                &test_request(case["method"].as_str().unwrap(), path, query, Vec::new()),
             );
             let mut body: Value = serde_json::from_str(&response.body).unwrap();
             normalize_lifecycle_reply(path, &mut body);
@@ -2042,16 +2052,7 @@ mod tests {
         std::fs::write(dir.join("crash-reports/notes.log"), "skipped").unwrap();
         let shared = Shared::with_install(&dir, None);
         let get = |path: &str, query: &str| {
-            let r = route(
-                &shared,
-                &Request {
-                    method: "GET".into(),
-                    path: path.into(),
-                    query: query.into(),
-                    headers: Vec::new(),
-                    body: Vec::new(),
-                },
-            );
+            let r = route(&shared, &test_request("GET", path, query, Vec::new()));
             (r.status, r.body)
         };
         let (status, body) = get("/api/v1/crash-reports", "");
@@ -2100,13 +2101,7 @@ mod tests {
         let call = |method: &str, path: &str, query: &str, body: Value| {
             let response = route(
                 &shared,
-                &Request {
-                    method: method.into(),
-                    path: path.into(),
-                    query: query.into(),
-                    headers: Vec::new(),
-                    body: body.to_string().into_bytes(),
-                },
+                &test_request(method, path, query, body.to_string().into_bytes()),
             );
             (
                 response.status,
@@ -2163,13 +2158,12 @@ mod tests {
         let name = "2026-10-31T12-00-00Z-manual.zip";
         let response = route(
             &shared,
-            &Request {
-                method: "GET".into(),
-                path: "/api/v1/backups/download".into(),
-                query: format!("name={name}"),
-                headers: Vec::new(),
-                body: Vec::new(),
-            },
+            &test_request(
+                "GET",
+                "/api/v1/backups/download",
+                format!("name={name}"),
+                Vec::new(),
+            ),
         );
         assert!(response.stream.is_some());
         assert!(response.headers.contains(&("Content-Length", "7".into())));
@@ -2215,13 +2209,7 @@ mod tests {
         ] {
             let response = route(
                 &shared,
-                &Request {
-                    method: "POST".into(),
-                    path: "/api/v1/restore".into(),
-                    query: String::new(),
-                    headers: Vec::new(),
-                    body: body.as_bytes().to_vec(),
-                },
+                &test_request("POST", "/api/v1/restore", "", body.as_bytes().to_vec()),
             );
             assert_eq!(response.status, 400, "{body:?}");
             assert!(shared.restore.lock().unwrap().is_none(), "{body:?}");
@@ -2284,13 +2272,7 @@ mod tests {
             let (path, query) = target.split_once('?').unwrap_or((target, ""));
             route(
                 &shared,
-                &Request {
-                    method: method.into(),
-                    path: path.into(),
-                    query: query.into(),
-                    headers: Vec::new(),
-                    body: body.to_string().into_bytes(),
-                },
+                &test_request(method, path, query, body.to_string().into_bytes()),
             )
         };
         let check = |case: &str, response: Response| {
@@ -2367,16 +2349,7 @@ mod tests {
         let shared = Shared::with_install(&dir, None);
         shared.set_phase(Phase::Stopped);
         let request = |method: &str, path: &str, body: &[u8]| {
-            route(
-                &shared,
-                &Request {
-                    method: method.into(),
-                    path: path.into(),
-                    query: String::new(),
-                    headers: Vec::new(),
-                    body: body.to_vec(),
-                },
-            )
+            route(&shared, &test_request(method, path, "", body.to_vec()))
         };
         let response = request("POST", "/api/v1/players/op", br#"{"name":"Alex"}"#);
         assert_eq!(response.status, 200, "{}", response.body);
@@ -2419,13 +2392,7 @@ mod tests {
         let call = |method: &str, body: &[u8]| {
             config_reply(route(
                 &shared,
-                &Request {
-                    method: method.into(),
-                    path: "/api/v1/config".into(),
-                    query: String::new(),
-                    headers: Vec::new(),
-                    body: body.to_vec(),
-                },
+                &test_request(method, "/api/v1/config", "", body.to_vec()),
             ))
         };
         let check = |case: &str, method: &str, body: &[u8]| {
