@@ -3404,7 +3404,7 @@ impl Game<'_> {
                 }
             }
         }
-        self.draw_item(batch, icon, x + 8.0, y + 8.0);
+        self.draw_fake_item(batch, icon, x + 8.0, y + 8.0);
     }
 }
 /// Assign free slots in `0..Game::TOAST_SLOTS` to queued toasts in FIFO order.

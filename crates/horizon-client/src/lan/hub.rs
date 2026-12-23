@@ -11,7 +11,7 @@ use super::{
     data::SyncData,
     entity::{Entities, EntityState},
     equipment_cache,
-    guest::{Guest, InboxItem, SentEffect, stack_to_network},
+    guest::{Guest, InboxItem, SentEffect, TickMovement, stack_to_network},
     pullback::Cause,
 };
 use crate::{
@@ -269,7 +269,9 @@ pub enum HostEvent {
     /// known movement first, and the reset keeps it for that tick (vanilla runs both
     /// handlers in packet order on the main thread). The position flag and the
     /// anticheat's tick end stay in the hub's drain, where no queued move bears on them.
-    TickEnd(u32),
+    /// A player's own moves are made in the hub's drain, ahead of the queue, so its tick end
+    /// carries the known movement that tick ended with. A rider's has none.
+    TickEnd(u32, Option<TickMovement>),
     /// A guest sent new client information: the values before and after, for the mods.
     ClientInformation(
         u32,
@@ -370,7 +372,7 @@ impl HostEvent {
     pub fn follows(&self, g: &Guest) -> bool {
         match self {
             Self::Packet(conn, _)
-            | Self::TickEnd(conn)
+            | Self::TickEnd(conn, _)
             | Self::ClientInformation(conn, ..)
             | Self::Jump { conn, .. }
             | Self::PlayerLoaded(conn)
@@ -541,6 +543,8 @@ pub struct Hub {
     /// server (boats, living shulkers, held-still happy ghasts), set by the game before each
     /// drain: a guest's move collides with them (`EntityGetter.getEntityCollisions`).
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
+    /// Where those entities have been lately, for the copies the clients have of them.
+    pub solids: super::solids::Solids,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -1382,6 +1386,7 @@ impl Hub {
             limited_crafting: false,
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
+            solids: Default::default(),
             anticheat: None,
             provenance: None,
             chat_filter: None,
@@ -5366,6 +5371,7 @@ impl Hub {
         self.encoder.forget_cache();
         self.clear_terrain_cache();
         self.entities.clear();
+        self.solids.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
@@ -6511,10 +6517,13 @@ impl Hub {
                     // tick, not zero it before the move runs (vanilla's main thread
                     // handles the two in packet order). The position flag and the
                     // anticheat tick end have no queued move to wait for.
-                    self.guests.update(i, |g| {
+                    // A player's own moves were made in this drain already: what this tick
+                    // ended with goes along, before a later client tick's move changes it.
+                    let known = self.guests.update(i, |g| {
                         g.position_this_tick = false;
+                        g.vehicle.is_none().then(|| g.end_movement_tick())
                     });
-                    events.push(HostEvent::TickEnd(conn));
+                    events.push(HostEvent::TickEnd(conn, known));
                     self.anticheat_tick_end(i, events);
                 }
                 // ServerGamePacketListenerImpl.handleRecipeBookSeenRecipePacket:
@@ -6787,15 +6796,17 @@ impl Hub {
     /// `MoveVehicle` packets queued before it, so a rider's move of the tick is kept and
     /// only a tick with no move of either zeroes the known movement. A guest that left
     /// mid-drain has nothing to reset.
-    pub fn client_tick_end(&mut self, conn: u32) {
+    /// `known` is the event's: what a player on foot ended the tick with, which a move since keeps
+    /// from being set.
+    pub fn client_tick_end(&mut self, conn: u32, known: Option<TickMovement>) {
         let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
         self.guests.update(i, |g| {
-            if !g.movement_this_tick {
-                g.known_movement = [0.0; 3];
-            }
-            g.movement_this_tick = false;
+            // One that got on a vehicle in that tick and moved it ends the tick of that move too.
+            let end = known.filter(|_| g.vehicle.is_none() || !g.movement_this_tick);
+            let end = end.unwrap_or_else(|| g.end_movement_tick());
+            g.leave_movement_tick(end);
         });
     }
 
@@ -9694,11 +9705,11 @@ mod guest_lookup_and_tab_list_tests {
 
         hub.guests.extend([f0, f1, p0]);
 
-        hub.client_tick_end(0);
+        hub.client_tick_end(0, None);
         assert_eq!(hub.guests[0].known_movement, [0.0; 3]);
         assert_eq!(hub.guests[1].known_movement, [4.0, 5.0, 6.0]);
 
-        hub.client_tick_end(5);
+        hub.client_tick_end(5, None);
         assert_eq!(hub.guests[2].known_movement, [0.0; 3]);
 
         hub.flush_progress(0);

@@ -66,6 +66,7 @@ mod recording;
 mod registry_names;
 mod restart;
 pub mod scoreboard;
+mod solids;
 mod sound_order;
 mod terrain_view;
 pub mod tracking;

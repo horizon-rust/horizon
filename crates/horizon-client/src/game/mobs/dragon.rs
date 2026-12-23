@@ -2500,7 +2500,13 @@ impl Game<'_> {
         ))
         .then(|| self.player.as_ref().map(|p| p.position))
         .flatten();
-        self.hurt_dragon_part_at(
+        let taken = |g: &Self| {
+            g.dragon
+                .as_ref()
+                .map(|d| (d.id, d.invulnerable, d.last_hurt))
+        };
+        let before = taken(self);
+        let hurt = self.hurt_dragon_part_at(
             part,
             damage,
             counts,
@@ -2512,12 +2518,35 @@ impl Game<'_> {
                 from,
                 invulnerability_checked: false,
             },
-        )
+        );
+        // The end of `LivingEntity.hurtServer`: PLAYER_HURT_ENTITY with the part's
+        // damage, whole also when the damage cooldown let only its excess through.
+        // A hit that returned early left the cooldown as it was.
+        if let Some((id, _, amount)) = taken(self).filter(|now| Some(*now) != before)
+            && by == Some(self.acting_player())
+            && (direct.is_some() || super::creatures::melee(kind))
+        {
+            let victim = self.entity_view_of(Target::Dragon(id));
+            let direct = direct.map(|p| {
+                self.projectile_view(p.entity_type(), p.position, |g| g.projectile_nbt(p))
+            });
+            self.player_hit(
+                &victim,
+                super::creatures::damage_type(kind, true),
+                direct,
+                amount,
+            );
+        }
+        hurt
     }
     /// The parts a player's spear can hit (`PiercingWeapon.canHitEntity`), with
     /// their ids for `hit_special`: all of a dragon's, unless it is the player's
     /// root vehicle.
     pub(super) fn stabbable_dragon_parts(&self) -> Vec<(u32, Aabb)> {
+        // Before `special_targets`, which also lists every End crystal.
+        if self.dragon.is_none() {
+            return Vec::new();
+        }
         let own = (self.own_entity_id() as u32, self.riding);
         let mut parts = self.special_targets();
         parts.retain(|(id, _)| {

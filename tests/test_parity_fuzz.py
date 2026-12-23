@@ -318,6 +318,29 @@ class StackTests(unittest.TestCase):
             self.assertEqual(sorted(path.name for path in (out / 'checkout/.local/parity-fuzz').iterdir()),
                              ['slice-10', 'slice-20', 'slice-30', 'slice-7', 'slice-9'])
 
+    def test_a_timed_out_slice_stages_the_results_it_wrote(self):
+        import argparse
+        import io
+
+        stub = ('import sys, time\n'
+                'from pathlib import Path\n'
+                'work = Path(sys.argv[sys.argv.index("--work-dir") + 1])\n'
+                f'(work / "found.json").write_text({FOUND!r}, encoding="utf-8")\n'
+                'print("compared one scenario", flush=True)\n'
+                'time.sleep(30)\n')
+        with stand_in(stub) as (probe, folder):
+            out = folder / 'results'
+            args = argparse.Namespace(family='commands', seed=5, count=1, slices=1, seeds=None,
+                                      shrink_rounds=0, ordinary=False, binary=folder / 'game', limit=3, out=out)
+            log = io.StringIO()
+            with contextlib.redirect_stdout(log), self.assertRaises(SystemExit) as finished:
+                probe.slices(args)
+            self.assertEqual(finished.exception.code, 0)
+            self.assertIn('slice 5: stopped after 3 s', log.getvalue())
+            self.assertEqual(json.loads((out / 'slice-5/found.json').read_text(encoding='utf-8')),
+                             json.loads(FOUND))
+            self.assertIn('compared one scenario', (out / 'slice-5/output.txt').read_text(encoding='utf-8'))
+
     def test_slices_refuse_a_seed_twice_no_slice_and_a_results_folder_they_must_not_remove(self):
         import argparse
         import os

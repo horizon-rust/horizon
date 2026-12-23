@@ -3,7 +3,7 @@
 //! player are the same boxes its client moves it through.
 use super::{BlockCollisionRegistry, Guest, Hub, TickCtx, World};
 use crate::collisions::{EntityCollisions, SceneCollisions};
-use crate::lan::pullback::Cause;
+use crate::lan::{pullback::Cause, solids};
 use horizon_core::geometry::{Aabb, Axis, COLLISION_EPSILON, ShapeOp, Vec3, VoxelShape};
 use horizon_world::{
     block_collision_scan::{BlockCollisionScan, BlockCollisionWorld},
@@ -97,7 +97,48 @@ impl Hub {
             !owner
                 && crate::move_gate::move_check_allowed(&self.loop_context, g.uuid, &g.name, reason)
         };
-        check_scene_move(g, to, requested, movement, overridden, &allow, scene)
+        let check = check_scene_move(g, to, requested, movement, overridden, &allow, scene);
+        if overridden || !matches!(check.refusal, Some(Cause::Entity | Cause::MovedWrongly)) {
+            return check;
+        }
+        // The client moved against its own copies of the entities, which may be elsewhere
+        // than the server's: a boat's top a 1/4096 step lower or a boat still settling sent a
+        // player landing on it back into the air, again and again. What refuses it must stand
+        // in the way of every copy the client could have.
+        let reach = body(g, g.position)
+            .union_bounds(body(g, to))
+            .inflate(Vec3::new(0.6, 0.6, 0.6));
+        if !self.entity_colliders.iter().any(|b| b.intersects(reach)) {
+            return check;
+        }
+        let certain = self.solids.certain(
+            &g.dimension,
+            &self.entity_colliders,
+            self.entities_heard(i),
+            &reach,
+        );
+        let scene = EntityCollisions {
+            blocks: SceneCollisions {
+                world: ctx.world,
+                binding,
+                subject: None,
+            },
+            entities: &certain,
+            border: Some((ctx.border.geometry(), [g.position[0], g.position[2]])),
+        };
+        let own = check_scene_move(g, to, requested, movement, false, &|_| false, scene);
+        if own.refusal.is_none() { own } else { check }
+    }
+
+    /// The server tick guest `i`'s copies of the entities may still be from
+    /// ([`solids::heard_since`]).
+    pub(in crate::lan) fn entities_heard(&self, i: usize) -> u64 {
+        let g = &self.guests[i];
+        solids::heard_since(
+            self.ticks,
+            g.record.as_deref().and_then(|record| record.seen()),
+            g.latency.load(std::sync::atomic::Ordering::Relaxed),
+        )
     }
 
     /// Whether guest `i`'s box at `at` rests on something: the same collision as a move's,
@@ -272,6 +313,16 @@ fn check_scene_move(
             world: &mut scene,
             boxes: g.collision_exclusions.boxes(),
         },
+    )
+}
+
+/// Guest `g`'s box in its pose at `at`.
+fn body(g: &Guest, at: [f64; 3]) -> Aabb {
+    let d = g.dimensions();
+    let half = f64::from(d.width) / 2.0;
+    Aabb::new(
+        Vec3::new(at[0] - half, at[1], at[2] - half),
+        Vec3::new(at[0] + half, at[1] + f64::from(d.height), at[2] + half),
     )
 }
 

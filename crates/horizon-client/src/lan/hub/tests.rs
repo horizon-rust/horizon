@@ -3318,6 +3318,150 @@ fn a_stab_keeps_the_move_behind_it_in_its_tick() {
     assert_eq!(g.position[0], before.0[0] + 0.3, "the move was not handled");
 }
 
+/// What a guest sends in [`one_drain`]: a move to `x` past its start, a RELEASE_USE_ITEM (which the
+/// game runs after the drain) and the end of its client's tick.
+#[derive(Clone, Copy)]
+enum Sent {
+    Move(f64),
+    Release,
+    End,
+}
+
+/// The packets of one drain, their events applied in order as the game does, with `released` run at
+/// a release: the known movement each release ran with, and the hub after.
+fn one_drain(
+    sent: &[Sent],
+    setup: impl FnOnce(&mut Guest),
+    released: impl Fn(&mut Guest),
+) -> (Vec<[f64; 3]>, Hub) {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let [x, y, z] = hub.guests[0].position;
+    hub.guests.update(0, |g| {
+        g.load_timeout = 0;
+        setup(g);
+        for packet in sent {
+            g.inbox.push_back(InboxItem::uncredited(match *packet {
+                Sent::Move(dx) => S::MovePlayerPos(play::MovePlayerPos {
+                    x: x + dx,
+                    y,
+                    z,
+                    flags: 1,
+                }),
+                Sent::Release => S::PlayerAction(play::PlayerAction {
+                    action: 6,
+                    pos: [0; 3],
+                    direction: 0,
+                    sequence: 0,
+                }),
+                Sent::End => S::ClientTickEnd(horizon_protocol::packets::Empty),
+            }));
+        }
+    });
+    let mut world = floor_at(0);
+    let mut shots = Vec::new();
+    let events = {
+        let (mut next_entity, border) = (2, crate::worldborder::WorldBorder::default());
+        hub.drain_packets(&mut make_ctx(&mut world, &mut next_entity, &border))
+    };
+    for event in events {
+        match event {
+            HostEvent::Packet(_, p) if matches!(&*p, S::PlayerAction(_)) => {
+                shots.push(hub.guests[0].known_movement);
+                hub.guests.update(0, |g| released(g));
+            }
+            HostEvent::TickEnd(conn, known) => hub.client_tick_end(conn, known),
+            _ => {}
+        }
+    }
+    (shots, hub)
+}
+
+/// Client ticks that arrive in one drain (network jitter) leave the known movement that
+/// `handleMovePlayer` and `handleClientTickEnd` leave in packet order: the last tick's.
+#[test]
+fn client_ticks_in_one_drain_keep_the_last_ones_move() {
+    use Sent::{End, Move};
+    let known = |sent: &[Sent]| one_drain(sent, |_| {}, |_| {}).1.guests[0].known_movement;
+    assert_eq!(
+        known(&[Move(0.125), End, Move(0.375), End]),
+        [0.25, 0.0, 0.0]
+    );
+    assert_eq!(known(&[End, Move(0.125), End]), [0.125, 0.0, 0.0]);
+    assert_eq!(known(&[Move(0.125), End, End]), [0.0; 3]);
+    // The second tick's end comes in the next drain.
+    let (_, mut hub) = one_drain(&[Move(0.125), End, Move(0.375)], |_| {}, |_| {});
+    assert_eq!(hub.guests[0].known_movement, [0.25, 0.0, 0.0]);
+    let end = hub.guests.update(0, Guest::end_movement_tick);
+    let conn = hub.guests[0].conn;
+    hub.client_tick_end(conn, Some(end));
+    assert_eq!(hub.guests[0].known_movement, [0.25, 0.0, 0.0]);
+}
+
+/// A release shoots with the known movement of its place among the packets, however many client
+/// ticks end behind it before the game runs it.
+#[test]
+fn a_release_shoots_with_the_movement_of_its_client_tick() {
+    use Sent::{End, Move, Release};
+    let run = |sent: &[Sent]| {
+        let (shots, hub) = one_drain(sent, |_| {}, |_| {});
+        (shots, hub.guests[0].known_movement)
+    };
+    let moved = [0.125, 0.0, 0.0];
+    assert_eq!(run(&[Move(0.125), Release, End]), (vec![moved], moved));
+    assert_eq!(
+        run(&[Move(0.125), Release, End, End]),
+        (vec![moved], [0.0; 3])
+    );
+    assert_eq!(
+        run(&[Move(0.125), End, Release, End]),
+        (vec![moved], [0.0; 3])
+    );
+    assert_eq!(
+        run(&[Move(0.125), End, End, Release]),
+        (vec![[0.0; 3]], [0.0; 3])
+    );
+    // The ticks before it end with less, and nothing.
+    let moved = [0.5, 0.0, 0.0];
+    assert_eq!(run(&[End, Move(0.5), Release, End]), (vec![moved], moved));
+    assert_eq!(
+        run(&[Move(-0.25), End, Move(0.25), Release, End]),
+        (vec![moved], moved)
+    );
+}
+
+/// Getting on or off a vehicle between a drain's packets keeps the client tick's move, the player's
+/// own or its vehicle's, and the next tick without one has none.
+#[test]
+fn a_mount_or_dismount_in_the_drain_keeps_the_ticks_move() {
+    use Sent::{End, Move, Release};
+    let rides = |known| {
+        move |g: &mut Guest| {
+            g.set_known_movement(known, true);
+        }
+    };
+    let on = |g: &mut Guest| g.vehicle = Some(7);
+    let on_and_moves = |g: &mut Guest| {
+        on(g);
+        rides([0.5, 0.0, 0.0])(g);
+    };
+    let moves_and_off = |g: &mut Guest| {
+        rides([0.5, 0.0, 0.0])(g);
+        g.vehicle = None;
+    };
+    let after = |hub: &mut Hub| {
+        let conn = hub.guests[0].conn;
+        let first = hub.guests[0].known_movement;
+        hub.client_tick_end(conn, None);
+        (first, hub.guests[0].known_movement)
+    };
+    let mut hub = one_drain(&[Move(0.125), Release, End], |_| {}, on).1;
+    assert_eq!(after(&mut hub), ([0.125, 0.0, 0.0], [0.0; 3]));
+    let mut hub = one_drain(&[Release, End], |_| {}, on_and_moves).1;
+    assert_eq!(after(&mut hub), ([0.5, 0.0, 0.0], [0.0; 3]));
+    let mut hub = one_drain(&[Release, End], on, moves_and_off).1;
+    assert_eq!(after(&mut hub), ([0.5, 0.0, 0.0], [0.0; 3]));
+}
+
 /// #17206's review: a rider's MoveVehicle and its ClientTickEnd in one drain.
 /// The hub hands the game the move and queues the tick-end reset behind it, so
 /// the game sets the rider's movement before the reset keeps it for the tick
@@ -3357,7 +3501,7 @@ fn a_vehicle_move_and_its_tick_end_keep_packet_order() {
         .iter()
         .filter_map(|e| match e {
             HostEvent::Packet(_, p) if matches!(&**p, S::MoveVehicle(_)) => Some("move"),
-            HostEvent::TickEnd(_) => Some("tick-end"),
+            HostEvent::TickEnd(..) => Some("tick-end"),
             _ => None,
         })
         .collect();
@@ -3385,7 +3529,7 @@ fn a_vehicle_move_and_its_tick_end_keep_packet_order() {
         g.known_movement = [0.4, 0.0, 0.0];
         g.movement_this_tick = true;
     });
-    hub.client_tick_end(conn);
+    hub.client_tick_end(conn, None);
     assert_eq!(
         hub.guests[0].known_movement,
         [0.4, 0.0, 0.0],
@@ -3393,7 +3537,7 @@ fn a_vehicle_move_and_its_tick_end_keep_packet_order() {
     );
     assert!(!hub.guests[0].movement_this_tick);
     // The next tick has no move of either: its tick end zeroes the movement.
-    hub.client_tick_end(conn);
+    hub.client_tick_end(conn, None);
     assert_eq!(
         hub.guests[0].known_movement, [0.0; 3],
         "a client tick with no move of either has none"
