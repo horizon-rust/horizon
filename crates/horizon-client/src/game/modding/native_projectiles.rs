@@ -1,11 +1,11 @@
 //! Projectile impacts for native mods (`native_projectile_impact`, NeoForge's
 //! `ProjectileImpactEvent`). `tick_projectiles` flies every projectile first and
-//! collects the impacts; once its worlds are let go, the mods hear each one, and a
-//! projectile whose impact a mod canceled flies the tick again from where it was,
-//! through whatever it hit.
+//! collects the impacts; once its worlds are let go, the mods hear each one. A
+//! projectile whose impact a mod canceled stays at what it hit, as NeoForge's does;
+//! an arrow flies the tick again from where it was, through whatever it hit.
 use super::{
     Game,
-    creatures::{ProjWorld, pickable_projectile_hit},
+    creatures::pickable_projectile_hit,
     dragon::{CRYSTAL_IDS, SPECIAL},
     lan_pvp::meets_players,
     native_hooks::mob_kind,
@@ -373,10 +373,15 @@ impl Game<'_> {
 
     /// The end of a tick of `tick_projectiles` that met `impacts`, with
     /// `projectiles` in place (those it keeps, as `listed` says of the tick's
-    /// list): the mods hear each, and a projectile one canceled flies the tick
-    /// again from before it, through what it hit. Its hit and its arrow events are
-    /// taken out of `hits` and `arrow_events`, and it goes back among the
-    /// projectiles. One a mod removed in its hook stays removed.
+    /// list): the mods hear each. A projectile that is not an arrow and whose
+    /// impact one canceled stays where its tick took it, at what it hit, alive
+    /// and with its motion: `ThrowableProjectile.tick` and
+    /// `AbstractHurtingProjectile.tick` move it to the hit's location before
+    /// NeoForge's `ProjectileImpactEvent`, so a canceled skull rests against
+    /// the wall it met and does not pass through it. A canceled arrow flies the
+    /// tick again from before it, through what it hit. Its hit and its arrow
+    /// events are taken out of `hits` and `arrow_events`, and it goes back among
+    /// the projectiles. One a mod removed in its hook stays removed.
     pub(super) fn native_settle_impacts(
         &mut self,
         projectiles: &mut JoinList<Projectile, false>,
@@ -429,6 +434,15 @@ impl Game<'_> {
             {
                 continue;
             }
+            if impact.before.arrow.is_none() {
+                // Kept as its tick left it, at the hit; the next tick meets
+                // the same block or entity again, and its impact is asked again.
+                if present.is_none() {
+                    let i = ended.expect("unlisted impact owner");
+                    projectiles.push(removed.remove(i));
+                }
+                continue;
+            }
             let mut before = impact.before;
             // Replaying a canceled impact must not repeat the first-tick event
             // already queued by the original tick.
@@ -464,9 +478,9 @@ impl Game<'_> {
         arrow_events.extend(flown);
     }
 
-    /// `p`, as it was before its tick, flown that tick through what it hit
-    /// (`Projectile::tick_through`, `arrows::tick_through`): the projectile after
-    /// it, whether it stays, and the arrow events it made.
+    /// The arrow `p`, as it was before its tick, flown that tick through what it
+    /// hit (`arrows::tick_through`): the arrow after it, whether it stays, and
+    /// the arrow events it made.
     fn native_projectile_through(
         &self,
         mut p: Projectile,
@@ -489,20 +503,11 @@ impl Game<'_> {
         self.drop_no_physics_stands(&p.kind, &mut targets);
         let rain = self.arrow_rain();
         let scene = self.arrow_scene(&rain);
-        let (keep, _) = if p.arrow.is_some() {
-            if p.left_owner {
-                horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &[], &[])
-            } else {
-                let (who, boxes) = self.thrown_ridden(p.collision_owner(), &targets);
-                horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &who, &boxes)
-            }
+        let (keep, _) = if p.left_owner {
+            horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &[], &[])
         } else {
-            let w = self.mob_world_base(&[]);
-            p.tick_through(&ProjWorld {
-                w: &w,
-                targets: &targets,
-                border: Some(self.border.bounds()),
-            })
+            let (who, boxes) = self.thrown_ridden(p.collision_owner(), &targets);
+            horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &who, &boxes)
         };
         if shooter.is_some() {
             p.owner = Some(Who::Player);

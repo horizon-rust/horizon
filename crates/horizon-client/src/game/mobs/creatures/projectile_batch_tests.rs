@@ -262,7 +262,7 @@ fn no_impact_expiration_retires_only_the_expired_owner() {
 fn canceled_impacts_keep_projectile_batch_joins_and_survivor_order() {
     with_batch(false, |game, ids, joins, spawned, buffered| {
         let list = &mut game.creatures.projectiles;
-        // The replayed snowball is appended; the arrow keeps its original slot.
+        // The kept snowball is appended; the arrow keeps its original slot.
         assert_eq!(
             list.iter().map(|p| p.id).collect::<Vec<_>>(),
             [buffered, ids[1], ids[2], spawned, ids[0]]
@@ -271,7 +271,15 @@ fn canceled_impacts_keep_projectile_batch_joins_and_survivor_order() {
             let p = list.iter().find(|p| p.id == id).unwrap();
             assert_eq!(p.join, join);
             assert_eq!(p.age, 1);
-            assert!(p.position.x > 2.0);
+            if id == ids[0] {
+                // The snowball rests against the stone at x = 2 (NeoForge moves a thrown
+                // projectile to its hit before the event), with its motion.
+                assert_eq!(p.position.x, 2.0);
+                assert!(p.velocity.x > 0.0);
+            } else {
+                // The arrow flies on through; the third snowball met nothing.
+                assert!(p.position.x > 2.0);
+            }
             assert!(!p.stuck);
         }
         let snowball = list.iter().position(|p| p.id == ids[0]).unwrap();
@@ -353,6 +361,62 @@ fn a_wither_skull_discarded_in_its_canceled_impact_does_not_fly_on() {
             assert!(game.entity(id).is_none());
             game.native_removals_flush();
             assert!(!game.creatures.projectiles.iter().any(|p| p.id == id));
+        });
+    });
+}
+
+/// A wither skull whose impact a mod only cancels (a claims mod refusing the blast) rests
+/// against the wall it met and meets it again each tick; it does not fly on through it.
+/// NeoForge's `AbstractHurtingProjectile.tick` moves the skull to the hit before
+/// `ProjectileImpactEvent`, and the block's `VoxelShape.clip` from there hits again.
+#[test]
+#[ignore = "daily"]
+fn a_wither_skull_whose_impact_is_canceled_stays_at_the_wall() {
+    let observed = Arc::new(Mutex::new(Observed::default()));
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new(
+        "refuse-wither-skull",
+        Box::new(CancelImpacts(observed.clone())),
+    )]
+    .into();
+    mod_platform::testing::with_mods(mods, || {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            let obsidian = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:obsidian")
+                .unwrap();
+            game.world.set(2, 64, 0, obsidian).unwrap();
+            game.next_entity += 1;
+            let id = game.next_entity;
+            let mut skull = Projectile::new(
+                ProjectileKind::WitherSkull { dangerous: false },
+                Vec3::new(0.5, 64.5, 0.5),
+                None,
+            );
+            skull.id = id;
+            skull.velocity = Vec3::new(3.0, 0.0, 0.0);
+            game.creatures.projectiles.push(skull);
+            game.tick_projectiles().unwrap();
+            let at = |game: &Game<'_>| {
+                game.creatures
+                    .projectiles
+                    .iter()
+                    .find(|p| p.id == id)
+                    .map(|p| p.position.x)
+            };
+            assert_eq!(at(game), Some(2.0), "the skull stops at the wall's face");
+            for _ in 0..4 {
+                game.tick_projectiles().unwrap();
+            }
+            let impacts = observed.lock().unwrap().impacts.clone();
+            assert_eq!(impacts.iter().filter(|&&p| p == id).count(), 5);
+            let x = at(game).expect("a canceled skull stays alive");
+            assert!((2.0..2.1).contains(&x), "the skull stays at the wall: {x}");
         });
     });
 }

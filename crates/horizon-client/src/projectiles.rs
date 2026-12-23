@@ -2076,9 +2076,10 @@ impl Projectile {
             }
         }
     }
-    /// One tick that meets nothing: what `tick` would have done had its hit been
-    /// canceled (`ProjectileImpactEvent`). The projectile goes the whole way of its
-    /// motion and flies on, with no hit to act on.
+    /// One tick that meets nothing: the projectile goes the whole way of its
+    /// motion, through any block or entity on it, with no hit to act on. Not what
+    /// a canceled `ProjectileImpactEvent` does: that leaves the projectile where
+    /// its [`tick`](Self::tick) put it, at what it hit.
     pub fn tick_through(&mut self, w: &impl ProjectileWorld) -> (bool, Hit) {
         self.tick_with(w, false, false)
     }
@@ -3621,7 +3622,7 @@ mod tests {
                     )
             );
             assert_eq!(hit.position.x, 1.0);
-            // The same tick, canceled: on, as in open air.
+            // The same tick, meeting nothing: on, as in open air.
             let mut through = thrown(kind.clone());
             let mut open = thrown(kind);
             let (kept, none) = through.tick_through(&wall);
