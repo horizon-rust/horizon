@@ -10,7 +10,8 @@
 //! - **the End's dragon fight** belongs to the game that owns the island's centre, kept whole ([`FIGHT_ANCHOR`]
 //!   chunks, the 192 blocks `EnderDragonFight.validPlayer` reaches) while the dragon lives or a respawn runs. The
 //!   region that owns it ticks the fight, the dragon, its crystals and breath on its own thread; every other game of
-//!   the End holds a fight marked as elsewhere, which neither ticks nor writes;
+//!   the End holds a fight marked as elsewhere, which neither ticks nor writes. Any other dragon goes with the
+//!   ground it stands in, as every entity does;
 //! - **the raids file** (`raids.dat`) is written by whichever game saves its raids, from every game's last copy
 //!   under one lock, so no save drops a raid another region holds.
 //!
@@ -62,7 +63,7 @@ struct Homecoming {
 /// The End's fight on its way from one game to another, with its dragon.
 pub(super) struct FightMove {
     fight: super::dragon::Fight,
-    dragons: Vec<super::dragon::Dragon>,
+    dragon: Option<super::dragon::Dragon>,
     memory: Vec<(u32, DragonMemory)>,
     pending_gateways: Vec<[i32; 3]>,
 }
@@ -296,17 +297,17 @@ impl Game<'_> {
 
     /// The fight and its dragon out of this game, which then holds a fight marked as elsewhere.
     pub(super) fn take_fight_out(&mut self) -> FightMove {
-        use horizon_client::join_seq::Joined as _;
-
+        let own = self.fight.dragon_uuid;
         let fight = std::mem::replace(&mut self.fight, super::dragon::Fight::elsewhere());
-        let mut dragons = Vec::new();
-        while let Some(d) = self.dragon.extract() {
-            self.dragon.retire_extracted(d.id, d.join_seq());
-            dragons.push(d);
-        }
+        let uuids = &self.persist.uuids;
+        let dragon = self
+            .dragon
+            .extract_if(|d| own.is_some() && uuids.get(&d.id).copied() == own)
+            .pop();
         let mut memory = Vec::new();
-        for d in &dragons {
-            if d.id != 0 {
+        if let Some(d) = &dragon
+            && d.id != 0
+        {
                 for id in d.id..=d.id.saturating_add(8) {
                     let live = self
                         .persist
@@ -324,12 +325,11 @@ impl Game<'_> {
                         },
                     ));
                 }
-            }
         }
         let pending_gateways = std::mem::take(&mut self.end.pending_gateways);
         FightMove {
             fight,
-            dragons,
+            dragon,
             memory,
             pending_gateways,
         }
@@ -354,7 +354,7 @@ impl Game<'_> {
                 self.persist.live.insert(i, (id, kind, true));
             }
         }
-        for d in moving.dragons {
+        if let Some(d) = moving.dragon {
             let unannounced = d.id == 0
                 || self
                     .persist

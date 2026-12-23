@@ -232,7 +232,7 @@ impl Game<'_> {
     /// `id` stands for: a dragon part is the dragon, an End crystal its own id.
     fn native_impact_entity(&self, id: u32) -> (u32, String) {
         let entity = self.native_impact_entity_id(id);
-        if self.is_dragon_part_id(id) {
+        if self.hit_dragon_part(id).is_some() {
             return (entity, "minecraft:ender_dragon".into());
         }
         if id >= CRYSTAL_IDS {

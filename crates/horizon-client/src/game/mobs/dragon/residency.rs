@@ -77,7 +77,7 @@ impl Game<'_> {
         let Source::DragonPart(offset) = location.source else {
             return None;
         };
-        Some((self.dragon.part_source(id)?.0, usize::from(offset)))
+        Some((self.dragon.get_join(location.join)?, usize::from(offset)))
     }
 
     pub(super) fn assign_resident_crystal_ids(&mut self) {

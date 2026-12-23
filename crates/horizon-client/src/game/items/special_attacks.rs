@@ -69,7 +69,7 @@ impl Game<'_> {
             // post-attack effects run first, then `postHurtEnemy` wears the
             // weapon. A crystal is no LivingEntity, so destroying one never
             // wears it.
-            if self.is_dragon_part_id(id)
+            if self.hit_dragon_part(id).is_some()
                 && let Some(stack) = self.held().cloned()
             {
                 self.weapon_wear(&stack);

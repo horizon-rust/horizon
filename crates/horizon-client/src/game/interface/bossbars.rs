@@ -645,7 +645,7 @@ impl Game<'_> {
             .dragon
             .get(fight_id)
             .is_some_and(|d| !d.alive() || !d.no_ai);
-        if !ticks || !self.is_fight_dragon() {
+        if !ticks {
             return;
         }
         let custom = self

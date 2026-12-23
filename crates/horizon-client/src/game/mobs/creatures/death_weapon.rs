@@ -185,8 +185,8 @@ impl Game<'_> {
             Who::Player => player,
             Who::Mob(id) => id,
         };
-        let victim = if self.is_dragon_part_id(victim) {
-            self.dragon_part_owner_id(victim).unwrap_or(victim)
+        let victim = if let Some(dragon) = self.dragon_part_owner_id(victim) {
+            dragon
         } else if victim >= crate::game::dragon::CRYSTAL_IDS {
                 self.crystals
                     .get((victim - crate::game::dragon::CRYSTAL_IDS) as usize)

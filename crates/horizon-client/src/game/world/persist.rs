@@ -2345,8 +2345,10 @@ impl Game<'_> {
             if !keys.contains(&chunk) {
                 continue;
             }
-            let raw = anon_raw(&self.persist, "minecraft:ender_dragon", d.position);
             let uuid = saved_uuid(&self.persist, d.id);
+            // The place alone may name another dragon's record.
+            let raw = anon_raw(&self.persist, "minecraft:ender_dragon", d.position)
+                .filter(|raw| entity_nbt::uuid(raw).is_none_or(|u| u == uuid));
             // The fields kept with it (`remember_tags`: Silent, Tags, a
             // name...) once it has flown from where it was loaded.
             let mut tag = with_raw(d.to_nbt(uuid, raw.as_ref()), self.persist.raw.get(&d.id));

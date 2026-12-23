@@ -579,8 +579,7 @@ impl Game<'_> {
                 .map(|a| a.health),
             Target::Dragon(id) => self
                 .dragon
-                .as_ref()
-                .filter(|d| d.id == id)
+                .get(id)
                 .map(|d| d.health),
             _ => None,
         }

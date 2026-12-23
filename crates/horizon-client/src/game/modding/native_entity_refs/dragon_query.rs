@@ -6,11 +6,9 @@ impl Game<'_> {
         for dragon in self.dragon.iter().filter(|d| d.id != 0) {
             if parts {
                 ids.extend(self.dragon.parts_table().iter().filter(|&id| {
-                    let Some((owner, index)) = self.dragon.part_source(id) else {
-                        return false;
-                    };
-                    owner.join == dragon.join
-                        && bounds.intersects(owner.part_geometry(index).1)
+                    dragon
+                        .part_index(id)
+                        .is_some_and(|i| bounds.intersects(dragon.part_geometry(i).1))
                 }));
             } else {
                 // EntityType.ENDER_DRAGON dimensions: 16 wide, 8 high.

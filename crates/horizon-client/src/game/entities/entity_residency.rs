@@ -243,7 +243,7 @@ macro_rules! define_resident_access {
                 if let Target::DragonPart(_) = source.value.0 {
                     source.value.1 &= $this
                         .dragon
-                        .get(source.id)
+                        .get_join(at.join)
                         .is_some_and(|dragon| !$this.persist.removals.contains(&Target::Dragon(dragon.id)));
                 }
                 source

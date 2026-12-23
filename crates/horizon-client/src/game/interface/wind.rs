@@ -286,27 +286,41 @@ impl Game<'_> {
         multiplier: f32,
         blocks: &[[i32; 3]],
     ) {
-        let dragon_ids: Vec<_> = self.dragon.iter().map(|dragon| dragon.id).collect();
-        for id in dragon_ids {
-            let Some(d) = self.dragon.get(id) else { continue; };
-            let whole = d.whole_box();
-            let (lo, hi) = (whole.min_position(), whole.max_position());
-            let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
-            let Some(mut push) = d.explosion_knockback(center, radius, exposure) else {
-                continue;
-            };
-            for component in &mut push {
-                *component *= f64::from(multiplier);
-            }
-            self.native_explosion_knockback(self.dim.id(), center, blocks, Some(id), &mut push);
-            let _ = self.with_dragon(id, |game| {
-                if let Some(d) = game.dragon.get_mut(id)
-                    && let Some(summed) =
-                        finite_velocity_add(d.velocity, Vec3::new(push[0], push[1], push[2]))
-                {
-                    d.velocity = summed;
-                }
-            });
+        self.each_dragon(None, |game, _| {
+            game.wind_burst_dragon(center, radius, multiplier, blocks)
+        });
+    }
+    fn wind_burst_dragon(
+        &mut self,
+        center: [f64; 3],
+        radius: f32,
+        multiplier: f32,
+        blocks: &[[i32; 3]],
+    ) {
+        let Some(d) = self.dragon.as_ref() else {
+            return;
+        };
+        let whole = d.whole_box();
+        let (lo, hi) = (whole.min_position(), whole.max_position());
+        let exposure = self.seen_percent(center, [lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
+        let Some((id, mut push)) = self
+            .dragon
+            .as_ref()
+            .and_then(|d| Some((d.id, d.explosion_knockback(center, radius, exposure)?)))
+        else {
+            return;
+        };
+        for component in &mut push {
+            *component *= f64::from(multiplier);
+        }
+        self.native_explosion_knockback(self.dim.id(), center, blocks, Some(id), &mut push);
+        // As in `explosion_hits_special`: the dragon is stored apart from
+        // the mobs, so the finite gate is applied here whole or not at all.
+        if let Some(d) = self.dragon.as_mut()
+            && let Some(summed) =
+                finite_velocity_add(d.velocity, Vec3::new(push[0], push[1], push[2]))
+        {
+            d.velocity = summed;
         }
     }
 
@@ -472,7 +486,7 @@ impl Game<'_> {
             }
             // An ender dragon part takes the point of damage too; a crystal is
             // not hit (`AbstractWindCharge.canHitEntity`).
-            Who::Mob(id) if self.is_dragon_part_id(id) => {
+            Who::Mob(id) if self.hit_dragon_part(id).is_some() => {
                 self.hit_special(
                     id,
                     1.0,
