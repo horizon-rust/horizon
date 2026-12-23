@@ -1650,3 +1650,24 @@ pub struct ClientTargeting {
     /// Stale, self, unsupported, out-of-reach or occluded targets cannot be attacked.
     pub entity: Option<EntityRef>,
 }
+
+/// The synced entity flags of an entity this client is shown, from
+/// `ClientHost::client_entity_flags`: only what the server has sent this client
+/// (`Entity.DATA_SHARED_FLAGS_ID`), so an invisibility effect the server did not
+/// sync reads as visible.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct ClientEntityFlags {
+    /// `Entity.isInvisible` as synced (`FLAG_INVISIBLE`): the model is not drawn.
+    pub invisible: bool,
+    /// `Entity.isCurrentlyGlowing` as synced (`FLAG_GLOWING`): the outline is drawn.
+    pub glowing: bool,
+}
+
+impl ClientEntityFlags {
+    /// The flags from their two values.
+    pub fn new(invisible: bool, glowing: bool) -> Self {
+        Self { invisible, glowing }
+    }
+}
