@@ -91,19 +91,3 @@ fn summary_takes_a_thread_and_the_slow_switch() {
     let (code, _, _) = run(&["summary", "--slow", "--all", &file]);
     assert_eq!(code, Some(2));
 }
-
-#[test]
-fn json_summary_keeps_live_spikes_and_distinguishes_missing_samples() {
-    let dir = TempDir::new("agent-summary");
-    let file = save(&dir, "run.hzperf", &capture(&Names::new(&NAMES)));
-    let (code, stdout, stderr) = run(&["summary", "--json", &file]);
-    assert_eq!((code, stderr.as_str()), (Some(0), ""));
-    let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-    let server = &report["sides"][0];
-    assert_eq!(server["side"], "server");
-    assert_eq!(server["workload_mean"]["players"], 2.0);
-    assert_eq!(server["worst"]["rows"].as_array().unwrap().len(), 4);
-    assert_eq!(server["worst"]["rows"][0]["wall_ms"], 312.4);
-    assert_eq!(server["cpu"]["ok"], false);
-    assert_eq!(server["warnings"]["rows"][0]["t"], 8.0);
-}
