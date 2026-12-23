@@ -9819,8 +9819,7 @@ impl Game<'_> {
                 Default::default(),
                 out,
             );
-            // `_tint`: the model's tint from `render_living_pre`, until the next entity.
-            let Some((hidden, _tint)) = pre else {
+            let Some(hidden) = pre else {
                 // What the mods drew in its place is culled as the entity's own would be.
                 if culling.rays_only() {
                     self.ray_only(out, entity_start);
@@ -9833,6 +9832,8 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            // The colour of its own model as a mod's `render_living_tint` gave it.
+            let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
             let layer_plan = self.entity_layer_plan(mob);
             let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {

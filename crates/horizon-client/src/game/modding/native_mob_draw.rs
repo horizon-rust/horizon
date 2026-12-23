@@ -54,6 +54,7 @@ impl MobRenderHooks {
 struct EntityFrame {
     listened: MobRenderHooks,
     equipment: bool,
+    tint: bool,
     model_posed: bool,
     canceled: FxHashSet<u32>,
     mob_states: FxHashMap<(usize, usize, u32, u32), EntityRenderState>,
@@ -75,10 +76,12 @@ pub(in crate::game) fn begin_entity_frame() {
     };
     super::native_thing_draw::begin_entity_frame();
     let equipment = mod_api::__private::listened(HookId::RenderWornEquipment);
+    let tint = mod_api::__private::listened(HookId::RenderLivingTint);
     let model_posed = mod_api::__private::listened(HookId::LivingModelPosed);
     FRAME.with_borrow_mut(|frame| {
         frame.listened = hooks;
         frame.equipment = equipment;
+        frame.tint = tint;
         frame.model_posed = model_posed;
         frame.canceled.clear();
         frame.mob_states.clear();
@@ -239,8 +242,7 @@ impl Game<'_> {
     /// turned with the body, whose geometry is kept. None when one canceled: the entity draws
     /// nothing more this frame and its post hooks aren't asked, but for a player whose living pre
     /// alone canceled, whose `render_player_post` is asked here. Else the parts of the vanilla
-    /// model the hooks hid, and a scope that tints its own model while it is held when
-    /// `render_living_pre` changed the tint. `hooks` is the frame's [`Game::mob_render_listened`].
+    /// model the hooks hid. `hooks` is the frame's [`Game::mob_render_listened`].
     pub(super) fn mod_render_pre(
         &self,
         mob: &Mob,
@@ -251,13 +253,12 @@ impl Game<'_> {
         light: u32,
         mut hidden: HiddenParts,
         out: &mut Vec<Vertex>,
-    ) -> Option<(HiddenParts, Option<render::ModelTintScope>)> {
+    ) -> Option<HiddenParts> {
         if !hooks.any_pre() {
-            return Some((hidden, None));
+            return Some(hidden);
         }
         let local = who.as_ref().is_some_and(|who| who.local);
         let mut canceled = false;
-        let mut tint = u32::MAX;
         if hooks.player_pre
             && let Some(who) = &who
         {
@@ -267,7 +268,7 @@ impl Game<'_> {
         }
         if !canceled && hooks.living_pre {
             self.mod_entity_draw(mob, local, partial, camera, light, out, |render, draw| {
-                self.native_render_living_pre(render, draw, &mut hidden, &mut tint, &mut canceled);
+                self.native_render_living_pre(render, draw, &mut hidden, &mut canceled);
             });
             if canceled
                 && hooks.player_post
@@ -279,8 +280,7 @@ impl Game<'_> {
             }
         }
         if !canceled {
-            let tint = (tint != u32::MAX).then(|| render::ModelTintScope::enter(tint));
-            return Some((hidden, tint));
+            return Some(hidden);
         }
         let id = render_id(mob.id, local, self.own_entity_id());
         self.cancel_render(id);
@@ -304,6 +304,24 @@ impl Game<'_> {
         let mut equipment = EquipmentRender::new();
         self.native_render_worn_equipment(&entity, &mut equipment);
         (!equipment.is_empty()).then(|| render::EquipmentScope::enter(equipment))
+    }
+    /// The tint the mods' `render_living_tint` gave `mob`'s own model, asked after its pre hooks
+    /// didn't cancel (`local` marks this window's own player): a scope that draws its model in it
+    /// until it is dropped, or None when no mod listens or the tint stayed white.
+    pub(super) fn mod_render_tint(
+        &self,
+        mob: &Mob,
+        local: bool,
+        partial: f32,
+    ) -> Option<render::ModelTintScope> {
+        // Every mob in view each frame: only when a mod listens.
+        if !FRAME.with_borrow(|frame| frame.tint) {
+            return None;
+        }
+        let entity = mob_render(mob, render_id(mob.id, local, self.own_entity_id()), partial);
+        let mut tint = u32::MAX;
+        self.native_render_living_tint(&entity, &mut tint);
+        (tint != u32::MAX).then(|| render::ModelTintScope::enter(tint))
     }
     /// Enables `living_model_posed` for living models posed while the returned scope is held,
     /// returning `None` when no mod listens so the no-mod path allocates nothing.

@@ -1,3 +1,0 @@
-ids = ["hook:render_living_pre", "type:RenderLivingPreEvent"]
-why = "render_living_pre gets a tint (ARGB, white by default) that multiplies the colour of the model vanilla draws (LivingEntityRenderer.getModelTint), and an alpha below 255 draws it translucent as an invisible teammate's is (#27272). Mods could cancel or hide parts of a mob's model, but not colour it or fade it."
-migrate = "Additive. RenderLivingPreEvent has a new tint field; listeners that leave it alone draw as before. Code that builds a RenderLivingPreEvent itself sets tint: 0xFFFFFFFF."
