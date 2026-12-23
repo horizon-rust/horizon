@@ -363,6 +363,26 @@ impl OreFeature {
                         .then_some(&*states),
                     _ => None,
                 };
+                // Nothing here depends on Y, draws or reads a neighbour, so
+                // equal blocks in a row share one test and one write.
+                if let (Some(states), Some([])) = (states, self.heights.as_deref())
+                    && self.discard <= 0.0
+                {
+                    let mut y = lo;
+                    for run in states.chunk_by(|a, b| a == b) {
+                        let (p, len, state) = ([x, y, z], run.len() as i32, run[0]);
+                        y += len;
+                        let matched = matches.get(state, 0, || self.matching(state, p, random));
+                        let first = matched.trailing_zeros() as usize;
+                        if let Some((_, target)) = self.targets.get(first) {
+                            world
+                                .set_section_run(p, len, state, *target)
+                                .map_err(FeatureExecutionError::Query)?;
+                            placed += len;
+                        }
+                    }
+                    continue;
+                }
                 for y in lo..=hi {
                     let p = [x, y, z];
                     if !can_write
@@ -388,14 +408,7 @@ impl OreFeature {
                                 heights.iter().enumerate().fold(0u64, |m, (i, &(lo, hi))| {
                                     m | u64::from(lo <= p[1] && p[1] <= hi) << i
                                 });
-                            matches.get(state, ranges, || {
-                                self.targets
-                                    .iter()
-                                    .enumerate()
-                                    .fold(0u32, |m, (i, (rule, _))| {
-                                        m | u32::from(rule.test(state, p, random)) << i
-                                    })
-                            })
+                            matches.get(state, ranges, || self.matching(state, p, random))
                         }
                         None => u32::MAX,
                     };
@@ -439,6 +452,20 @@ impl OreFeature {
             }
         }
         Ok(placed > 0)
+    }
+    /// The targets whose rule matches, one bit each.
+    fn matching(
+        &self,
+        state: BlockStateId,
+        position: [i32; 3],
+        random: &mut impl RandomSource,
+    ) -> u32 {
+        self.targets
+            .iter()
+            .enumerate()
+            .fold(0u32, |m, (i, (rule, _))| {
+                m | u32::from(rule.test(state, position, random)) << i
+            })
     }
 }
 /// Columns up to this height are read at once (`section_column`). A blob of
@@ -817,6 +844,8 @@ mod section_column_tests {
         region: TerrainRegion<'r, States>,
         reads_columns: bool,
         columns: [usize; 2],
+        /// Runs written, those of several blocks, and those over a section border.
+        runs: [usize; 3],
     }
     impl<'r> World<'r> {
         fn new(registry: &'r BlockRegistry, seed: i64, reads_columns: bool) -> Self {
@@ -857,6 +886,7 @@ mod section_column_tests {
                 region: TerrainRegion::new(chunks, WorldGenerationContext::new(0, 32, 0)).unwrap(),
                 reads_columns,
                 columns: [0; 2],
+                runs: [0; 3],
             }
         }
     }
@@ -909,11 +939,28 @@ mod section_column_tests {
                 .map_err(RegionError::from)?;
             Ok(())
         }
+        fn set_section_run(
+            &mut self,
+            [x, y, z]: [i32; 3],
+            len: i32,
+            old: BlockStateId,
+            state: BlockStateId,
+        ) -> Result<(), PlacementQueryError> {
+            self.region
+                .chunk_mut(x >> 4, z >> 4)?
+                .replace_run([x, y, z], len, old, state)
+                .map_err(RegionError::from)?;
+            self.runs[0] += 1;
+            self.runs[1] += usize::from(len > 1);
+            self.runs[2] += usize::from(y >> 4 != (y + len - 1) >> 4);
+            Ok(())
+        }
     }
 
-    /// Reading a column at once places the same blocks, with the same draws, as
-    /// reading it block by block, also where ores fill sections that held only
-    /// air and empty sections of their last block.
+    /// Reading a column at once, and writing its runs of equal blocks at once,
+    /// places the same blocks, with the same draws, as block by block, also
+    /// where ores fill sections that held only air and empty sections of their
+    /// last block.
     #[test]
     fn whole_columns_place_the_blocks_single_reads_place() {
         let registry = registry();
@@ -960,6 +1007,7 @@ mod section_column_tests {
         });
 
         let mut columns = [0; 2];
+        let mut runs = [0; 3];
         let mut placed = 0;
         for seed in 0..60 {
             let mut whole = World::new(&registry, seed, true);
@@ -992,8 +1040,11 @@ mod section_column_tests {
                 }
             }
             columns = [0, 1].map(|read| columns[read] + whole.columns[read]);
+            runs = [0, 1, 2].map(|kind| runs[kind] + whole.runs[kind]);
+            assert_eq!(single.runs, [0; 3]);
         }
         assert!(placed > 100, "only {placed} blobs");
         assert!(columns.iter().all(|&n| n > 1_000), "{columns:?} columns");
+        assert!(runs[1] > 500 && runs[2] > 20, "{runs:?} runs");
     }
 }

@@ -85,6 +85,17 @@ pub trait PlacementContext {
     ) -> Result<(), PlacementQueryError> {
         Err(PlacementQueryError::Unavailable)
     }
+    /// `set_section_block` for `len` blocks from `low` up, which `section_column`
+    /// read as `old`.
+    fn set_section_run(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        len: i32,
+        _old: crate::registry::BlockStateId,
+        state: crate::registry::BlockStateId,
+    ) -> Result<(), PlacementQueryError> {
+        (y..y + len).try_for_each(|y| self.set_section_block([x, y, z], state))
+    }
     /// ChunkAccess.setBlockState(pos, state, false) in generation (a
     /// ProtoChunk write with its heightmaps, no neighbour or block-entity
     /// effects), as mods' structure processors write past their template.

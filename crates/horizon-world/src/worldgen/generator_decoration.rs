@@ -1634,6 +1634,18 @@ impl PlacementContext for World<'_> {
             .map_err(|e| query(format!("{e:?}")))?;
         Ok(())
     }
+    fn set_section_run(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        len: i32,
+        old: BlockStateId,
+        state: BlockStateId,
+    ) -> Result<(), PlacementQueryError> {
+        self.region
+            .chunk_mut(x >> 4, z >> 4)?
+            .replace_run([x, y, z], len, old, state)
+            .map_err(|e| query(format!("{e:?}")))
+    }
     /// Generation regions contain no entities.
     fn unobstructed_block(&mut self, _: [i32; 3]) -> Result<bool, PlacementQueryError> {
         Ok(true)

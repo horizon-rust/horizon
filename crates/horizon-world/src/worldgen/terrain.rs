@@ -821,6 +821,41 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
         }
         Ok(old)
     }
+    /// `set_block_raw` for `len` blocks from `y` up, which all hold `old`.
+    pub(crate) fn replace_run(
+        &mut self,
+        [x, mut y, z]: [i32; 3],
+        len: i32,
+        old: BlockStateId,
+        state: BlockStateId,
+    ) -> Result<(), TerrainError> {
+        let old_air = self.blocks.properties.heightmap_state(old).is_air();
+        let new_air = self.blocks.properties.heightmap_state(state).is_air();
+        let mut left = len;
+        while left > 0 {
+            let section = self
+                .blocks
+                .section_index(y)
+                .ok_or(TerrainError::OutsideBuildHeight)?;
+            // To this section's top, or the end of the run.
+            let run = (16 - (y & 15)).min(left);
+            let storage = &mut self.blocks.sections[section];
+            if run == 1 {
+                storage.set(local_index(x, y, z), state)?;
+            } else {
+                // Top down, which one old state cannot tell from bottom up.
+                storage.fill_run(x & 15, y & 15, z & 15, run, state, self.blocks.air)?;
+            }
+            if old_air && !new_air {
+                self.blocks.non_air[section] += run as u16;
+            } else if !old_air && new_air {
+                self.blocks.non_air[section] -= run as u16;
+            }
+            y += run;
+            left -= run;
+        }
+        Ok(())
+    }
     /// `set_block_raw`, also resolving the new state's properties for
     /// callers that need them for the heightmaps anyway: after the section
     /// write validates `state`, the same lookup serves both instead of two.
@@ -1400,6 +1435,71 @@ mod tests {
         chunk.shift_chunks([-64, 1]);
         assert_eq!(chunk.position(), ChunkPos::new(2, -1));
         assert_eq!(at(chunk.block_ticks()), BlockPos::new(37, 70, -9));
+    }
+
+    /// `replace_run` leaves the palettes, words and non-air counts one
+    /// `set_block_raw` per block leaves, across section borders, in uniform
+    /// sections, and where a run takes a state's last blocks or fills a section.
+    #[test]
+    fn replace_run_matches_single_writes() {
+        let registry = test_registry();
+        let chunk = || TerrainChunk::new(ChunkPos::new(0, 0), -64, 48, &registry, Properties);
+        let (mut runs, mut single) = (chunk().unwrap(), chunk().unwrap());
+        let mut seed = 0x2545_f491_4f6c_dd1d_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            ((seed >> 32) % bound) as i32
+        };
+        let (mut long, mut crossing) = (0, 0);
+        for round in 0..6_000 {
+            // Every third stretch fills the whole chunk with one state, column
+            // by column, so sections become uniform again.
+            let whole = round / 256 % 3 == 2;
+            let (x, z) = match whole {
+                true => (round & 15, round >> 4 & 15),
+                false => (next(16), next(16)),
+            };
+            let id = if whole { round / 256 % 4 } else { next(4) };
+            let state = BlockStateId(id as u32);
+            let mut y = if whole { -64 } else { next(48) - 64 };
+            let end = match whole {
+                true => -16,
+                false => y + 1 + next((-16 - y) as u64),
+            };
+            while y < end {
+                let index = |y: i32| (((y + 64) >> 4) as usize, local_index(x, y, z));
+                let held = |y: i32| {
+                    let (section, index) = index(y);
+                    single.section(section).unwrap().state(index)
+                };
+                let old = held(y);
+                let len = (y..end).take_while(|&y| held(y) == old).count() as i32;
+                runs.replace_run([x, y, z], len, old, state).unwrap();
+                for y in y..y + len {
+                    single.set_block_raw(x, y, z, state).unwrap();
+                }
+                long += usize::from(len > 1);
+                crossing += usize::from(y >> 4 != (y + len - 1) >> 4);
+                y += len;
+            }
+            assert_eq!(runs.blocks.non_air, single.blocks.non_air, "round {round}");
+            for section in [0, 1, 2] {
+                let (a, b) = (
+                    runs.section(section).unwrap(),
+                    single.section(section).unwrap(),
+                );
+                if whole && round & 255 == 255 {
+                    assert_eq!(a.uniform_state(), Some(state), "round {round}");
+                }
+                assert_eq!(a.to_nbt().unwrap(), b.to_nbt().unwrap(), "round {round}");
+            }
+        }
+        assert!(long > 1_000 && crossing > 200, "{long} {crossing}");
+        let stone = BlockStateId(2);
+        let past_the_top = runs.replace_run([0, -17, 0], 2, stone, stone);
+        assert!(past_the_top.is_err());
     }
 
     #[test]
