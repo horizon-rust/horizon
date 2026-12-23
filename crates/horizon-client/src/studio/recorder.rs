@@ -612,6 +612,7 @@ mod tests {
             namespace: "mana".into(),
             name: "pool".into(),
             value: Some([("value".into(), Tag::Int(12))].into()),
+            audience: horizon_mod_runtime::attachments::AttachmentSyncAudience::AllTracking,
         };
         let packet_for = |holder| {
             let message = Message {

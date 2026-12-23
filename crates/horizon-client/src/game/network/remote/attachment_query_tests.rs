@@ -39,6 +39,7 @@ fn sync(game: &mut Game<'_>, holder: Holder, value: i32) {
                 namespace: "mirror".into(),
                 name: "value".into(),
                 value: Some([("n".into(), Tag::Int(value))].into()),
+                audience: horizon_mod_runtime::attachments::AttachmentSyncAudience::AllTracking,
             }],
         })
         .unwrap(),
