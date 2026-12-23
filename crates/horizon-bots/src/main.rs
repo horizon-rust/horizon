@@ -2527,7 +2527,9 @@ mod tests {
 
     /// Exercise the production reader over framed connections. Pings are barriers
     /// so extra ACKs are observable without sleeps or timing guesses.
-    fn check_chunk_acks(ack_rate: Option<f32>) {
+    fn check_chunk_acks(ack_rate: Option<f32>, brand: Option<&str>) {
+        let brand = brand.map(str::to_owned);
+        let as_game = brand.as_deref() == Some("horizon");
         use horizon_protocol::connection::Pipe;
         let (client, server) = Pipe::pair();
         let (reader, writer) = Connection::local(client).split();
@@ -2546,7 +2548,7 @@ mod tests {
                 false,
                 ack_rate,
                 None,
-                None,
+                brand,
             )
         });
         for (nonce, size) in [0, 1, 5].into_iter().enumerate() {
@@ -2576,6 +2578,10 @@ mod tests {
             let rate = Reader::new(&body).f32().unwrap();
             if let Some(fixed) = ack_rate {
                 assert_eq!(rate, fixed);
+            } else if as_game {
+                // By hand: each of these batches is at the calculator's lower clamp, a third of what it held.
+                let want = [3.5, 5.25, 6.75][nonce];
+                assert!((rate - want).abs() < 1e-4, "{rate} for {want}");
             } else if size == 0 {
                 assert_eq!(rate, 3.5, "vanilla initial rate must remain the default");
             } else {
@@ -2595,12 +2601,18 @@ mod tests {
 
     #[test]
     fn fixed_64_ack_is_sent_once_per_finished_batch() {
-        check_chunk_acks(Some(64.0));
+        check_chunk_acks(Some(64.0), None);
     }
 
     #[test]
     fn vanilla_acks_remain_once_per_finished_batch() {
-        check_chunk_acks(None);
+        check_chunk_acks(None, None);
+    }
+
+    /// The game's own batches ask for the same whatever the wait for their bytes was.
+    #[test]
+    fn a_horizon_bot_paces_batches_by_the_games_work() {
+        check_chunk_acks(None, Some("horizon"));
     }
 
     /// A death (SetHealth 0) is answered with a respawn request (ClientCommand action 0); health above 0 is not.
