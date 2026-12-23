@@ -302,7 +302,8 @@ fn ray_tracing() -> String {
          its module, run in vertex shaders, and the check refuses a pack where either reaches a trace function.\n\
          A ray in `material` is paid for every terrain fragment drawn, overdraw included; a ray in a post pass once a\n\
          pixel. But a post pass knows only the solid terrain's surface (`surface_at` isn't `present` behind water or\n\
-         glass, nor on entities without `[entity] surface = true`) and has no albedo, so direct light that must be\n\
+         glass, nor on entities without `[entity] surface = true`; `[material] translucent_surface` adds the frontmost\n\
+         water or glass as `translucent_surface_at`) and has no albedo, so direct light that must be\n\
          right there is traced in `material`. With\n\
          `[material] reads`, a pack can also trace in a compute or `[[before_world]]` pass and apply the result in\n\
          `material`.\n\n\
@@ -448,6 +449,10 @@ they are. `material`, and every function it calls, may not `discard`: the check 
 holes sets `coverage = \"pack\"`: the returned alpha then drives the alpha test (below 0.5 on solid and cutout
 terrain, below 0.01 on translucent) and the stage may `discard`. Normal and parallax shading that keeps the
 silhouette needs no `\"pack\"`, and neither do `[vertex]` and `[displacement]`, which move geometry, not coverage.
+A pack that only needs translucent terrain (such as alpha-0 glass) to reach `material` and decide its own opacity
+sets `translucent_coverage = \"pack\"` beside `coverage = \"engine\"`: translucent terrain skips the engine's
+alpha pre-cut and cuts on the returned alpha (below 0.01), while solid terrain keeps the engine's coverage and its
+depth pre-pass (so `discard` stays disallowed while `coverage = \"engine\"`).
 The stage writes no depth of its own either way.
 
 ## `[entity] coverage`
@@ -500,6 +505,25 @@ apply.
 stores block light, sky light and a presence marker. The material stage gets `set_surface_albedo`; post and compute
 stages get `AlbedoData`, `albedo_at` and `scene_albedo` at binding 12. Traced post and compute LabPBR maps use bindings
 82 and 83. Terrain is single sampled while this feature is enabled because 4 times MSAA is not guaranteed for `Rg32Uint`.
+
+## `[material] translucent_surface`
+
+`translucent_surface = true` gives the frontmost translucent terrain (water, stained glass, ice) a surface layer of its
+own, in a second target the size of the world with the layout of `scene_surface` (and `surface_material`'s packed one
+under that key). Each translucent fragment the material stage draws stores what `set_surface` set there, or the
+normal its face points along and 0, 0 where it set none, and its own depth, as solid terrain does. Where translucent
+terrain overlaps, the frontmost fragment is the one stored, whatever order it is drawn in; a fragment that `discard`s
+stores nothing and hides nothing. Post and compute stages get `scene_translucent_surface` at binding 84 and
+`fn translucent_surface_at(texel: vec2<i32>) -> SurfaceData`, which decodes it exactly as `surface_at` does.
+
+Its `present` is true where translucent terrain is the frontmost thing in `scene_depth`: anything drawn nearer after
+it, an entity or a particle, hides it, and `surface_at` is not `present` there either. The layer has no depth of its
+own: where it is `present`, `scene_depth` holds its depth, and with `post_opaque = true` `opaque_depth` holds what
+lies behind it. Improved Transparency does not run while a pack runs, so translucent terrain is always drawn the
+classic way and the layer holds its nearest fragment. A device without independent blending (wgpu's
+`INDEPENDENT_BLEND`: the colour target blends and the surface target does not) refuses a pack that sets the key.
+Without the key (the default) nothing changes: no new name, no world-sized texture, and the translucent terrain
+draws into the world's colour alone.
 
 ";
 
@@ -558,6 +582,36 @@ the light act on rgb only. `lightmap` holds no coloured light: where `colored_li
 adds it to the light colour, and the expression above leaves it out.
 
 ";
+
+/// `blocks = true`: the blocks around the camera.
+fn blocks() -> String {
+    use crate::stages::{BLOCK_GRID, BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+    format!(
+        "### Blocks around the camera\n\n\
+         With `blocks = true` at the manifest root (it needs a `[[post]]` or `[[before_world]]` pass), the post, compute\n\
+         and `[[before_world]]` stages whose files name one of the names below get them all; the others, and a pack\n\
+         without the key, have none of them, and pay nothing for the grid. They read a grid of {BLOCK_GRID}³ blocks around the\n\
+         player's camera, one cell a block, moved in steps of 16 blocks so the camera stays near its middle. The game\n\
+         builds it off the render thread when the camera moves on to another step and, at most every 100 ms, when blocks\n\
+         change or chunks load, and uploads the 16-block slices that changed; the grid can lag a frame or two behind an\n\
+         edit.\n\n\
+         - `var block_ids: texture_3d<u32>` (binding {BLOCK_IDS_BINDING}): one `r32uint` texel a block; read it through\n  \
+         `block_at`.\n\
+         - `var<uniform> block_grid: vec4<f32>` (binding {BLOCK_GRID_BINDING}): xyz the grid's corner, camera-relative, in\n  \
+         blocks; w the side of a cell, 1, or 0 while the grid holds no blocks of the current world yet (after a world\n  \
+         change, until its first rebuild lands), when `block_at` reads air everywhere.\n\
+         - `struct GridBlock {{ material: u32, fluid: u32, fluid_level: u32, filled: bool }}`: the pack's `[[materials]]`\n  \
+         id of the block's model, as `RayHit.material` and `RayLight.material` report it (from one fixed model of the\n  \
+         state, its first face whose sprite has an id), 0 for none; the fluid in it, a waterlogged block's included\n  \
+         (`BLOCK_FLUID_NONE`, `BLOCK_FLUID_WATER`, `BLOCK_FLUID_LAVA`, `BLOCK_FLUID_OTHER` for a mod's); the fluid's\n  \
+         amount, 1 to 8 (8 a source or a falling column), 0 without one; and whether the block is anything but air.\n\
+         - `fn block_cell(position: vec3<f32>) -> vec3<i32>`: the cell holding a camera-relative point (it may lie\n  \
+         outside the grid).\n\
+         - `fn block_corner(cell: vec3<i32>) -> vec3<f32>`: a cell's camera-relative corner, its lowest x, y and z.\n\
+         - `fn block_at(cell: vec3<i32>) -> GridBlock`: the block in a cell; air (every field 0) outside the grid and in\n  \
+         chunks not loaded.\n\n"
+    )
+}
 
 /// The post stage's motion guide: `{binding}` stands for `MOTION_BINDING`.
 const MOTION_NOTES: &str = "\
@@ -744,6 +798,7 @@ pub fn markdown() -> String {
                     `scene_depth` still contain the scene after translucency.\n\n";
             out += &ray_tracing();
             out += &kept();
+            out += &blocks();
             out += &MOTION_NOTES.replace("{binding}", &MOTION_BINDING.to_string());
         }
     }

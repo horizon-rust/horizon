@@ -940,8 +940,8 @@ pub fn meet(
     let mine = requested_items(&mobs[a], table);
     let wanted: Vec<&str> = theirs
         .iter()
+        .filter(|item| !mine.contains(item))
         .map(String::as_str)
-        .filter(|i| !mine.iter().any(|item| item == *i))
         .collect();
     if !wanted.is_empty()
         && let Some(s) =
@@ -1568,6 +1568,7 @@ mod tests {
             waterlogged: false,
             random_offset: false,
             outline_offset: false,
+            spawn_terrain_particles: true,
             legacy_solid: full,
             sturdy_full: 0,
             classes: Arc::from([]),
@@ -1930,6 +1931,8 @@ mod tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,

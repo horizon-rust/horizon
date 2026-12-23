@@ -1789,7 +1789,7 @@ mod tests {
                 vec![("Final Density".to_owned(), samples.get().to_string())]
             };
             cache
-                .facts(dim, feet, if present { Some(sample) } else { None })
+                .facts(dim, feet, present.then_some(sample))
                 .and_then(|facts| facts.first().map(|f| f.1.clone()))
         };
         // Standing still draws the first sample again and again.

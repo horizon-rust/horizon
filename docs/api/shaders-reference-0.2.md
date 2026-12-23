@@ -123,6 +123,10 @@ they are. `material`, and every function it calls, may not `discard`: the check 
 holes sets `coverage = "pack"`: the returned alpha then drives the alpha test (below 0.5 on solid and cutout
 terrain, below 0.01 on translucent) and the stage may `discard`. Normal and parallax shading that keeps the
 silhouette needs no `"pack"`, and neither do `[vertex]` and `[displacement]`, which move geometry, not coverage.
+A pack that only needs translucent terrain (such as alpha-0 glass) to reach `material` and decide its own opacity
+sets `translucent_coverage = "pack"` beside `coverage = "engine"`: translucent terrain skips the engine's
+alpha pre-cut and cuts on the returned alpha (below 0.01), while solid terrain keeps the engine's coverage and its
+depth pre-pass (so `discard` stays disallowed while `coverage = "engine"`).
 The stage writes no depth of its own either way.
 
 ## `[entity] coverage`
@@ -175,6 +179,25 @@ apply.
 stores block light, sky light and a presence marker. The material stage gets `set_surface_albedo`; post and compute
 stages get `AlbedoData`, `albedo_at` and `scene_albedo` at binding 12. Traced post and compute LabPBR maps use bindings
 82 and 83. Terrain is single sampled while this feature is enabled because 4 times MSAA is not guaranteed for `Rg32Uint`.
+
+## `[material] translucent_surface`
+
+`translucent_surface = true` gives the frontmost translucent terrain (water, stained glass, ice) a surface layer of its
+own, in a second target the size of the world with the layout of `scene_surface` (and `surface_material`'s packed one
+under that key). Each translucent fragment the material stage draws stores what `set_surface` set there, or the
+normal its face points along and 0, 0 where it set none, and its own depth, as solid terrain does. Where translucent
+terrain overlaps, the frontmost fragment is the one stored, whatever order it is drawn in; a fragment that `discard`s
+stores nothing and hides nothing. Post and compute stages get `scene_translucent_surface` at binding 84 and
+`fn translucent_surface_at(texel: vec2<i32>) -> SurfaceData`, which decodes it exactly as `surface_at` does.
+
+Its `present` is true where translucent terrain is the frontmost thing in `scene_depth`: anything drawn nearer after
+it, an entity or a particle, hides it, and `surface_at` is not `present` there either. The layer has no depth of its
+own: where it is `present`, `scene_depth` holds its depth, and with `post_opaque = true` `opaque_depth` holds what
+lies behind it. Improved Transparency does not run while a pack runs, so translucent terrain is always drawn the
+classic way and the layer holds its nearest fragment. A device without independent blending (wgpu's
+`INDEPENDENT_BLEND`: the colour target blends and the surface target does not) refuses a pack that sets the key.
+Without the key (the default) nothing changes: no new name, no world-sized texture, and the translucent terrain
+draws into the world's colour alone.
 
 ## Stages
 
@@ -551,7 +574,8 @@ In the material stage only `material` traces: `displacement` and the vertex stag
 its module, run in vertex shaders, and the check refuses a pack where either reaches a trace function.
 A ray in `material` is paid for every terrain fragment drawn, overdraw included; a ray in a post pass once a
 pixel. But a post pass knows only the solid terrain's surface (`surface_at` isn't `present` behind water or
-glass, nor on entities without `[entity] surface = true`) and has no albedo, so direct light that must be
+glass, nor on entities without `[entity] surface = true`; `[material] translucent_surface` adds the frontmost
+water or glass as `translucent_surface_at`) and has no albedo, so direct light that must be
 right there is traced in `material`. With
 `[material] reads`, a pack can also trace in a compute or `[[before_world]]` pass and apply the result in
 `material`.
@@ -709,6 +733,32 @@ Limits: 32 resources, 8 `[[before_world]]` entries, 8 compute
 kept texture takes its two versions' size of the post targets' budget (Limits); a workgroup of up to [256, 256, 64] and
 256 invocations; 33554432 invocations a dispatch and 67108864 a frame over every
 compute pass, `[[before_world]]` and `[[post]]` together, counted as whole workgroups, a `"pixels"` dispatch as 3840×2160 (R isn't known at load).
+
+### Blocks around the camera
+
+With `blocks = true` at the manifest root (it needs a `[[post]]` or `[[before_world]]` pass), the post, compute
+and `[[before_world]]` stages whose files name one of the names below get them all; the others, and a pack
+without the key, have none of them, and pay nothing for the grid. They read a grid of 128³ blocks around the
+player's camera, one cell a block, moved in steps of 16 blocks so the camera stays near its middle. The game
+builds it off the render thread when the camera moves on to another step and, at most every 100 ms, when blocks
+change or chunks load, and uploads the 16-block slices that changed; the grid can lag a frame or two behind an
+edit.
+
+- `var block_ids: texture_3d<u32>` (binding 85): one `r32uint` texel a block; read it through
+  `block_at`.
+- `var<uniform> block_grid: vec4<f32>` (binding 86): xyz the grid's corner, camera-relative, in
+  blocks; w the side of a cell, 1, or 0 while the grid holds no blocks of the current world yet (after a world
+  change, until its first rebuild lands), when `block_at` reads air everywhere.
+- `struct GridBlock { material: u32, fluid: u32, fluid_level: u32, filled: bool }`: the pack's `[[materials]]`
+  id of the block's model, as `RayHit.material` and `RayLight.material` report it (from one fixed model of the
+  state, its first face whose sprite has an id), 0 for none; the fluid in it, a waterlogged block's included
+  (`BLOCK_FLUID_NONE`, `BLOCK_FLUID_WATER`, `BLOCK_FLUID_LAVA`, `BLOCK_FLUID_OTHER` for a mod's); the fluid's
+  amount, 1 to 8 (8 a source or a falling column), 0 without one; and whether the block is anything but air.
+- `fn block_cell(position: vec3<f32>) -> vec3<i32>`: the cell holding a camera-relative point (it may lie
+  outside the grid).
+- `fn block_corner(cell: vec3<i32>) -> vec3<f32>`: a cell's camera-relative corner, its lowest x, y and z.
+- `fn block_at(cell: vec3<i32>) -> GridBlock`: the block in a cell; air (every field 0) outside the grid and in
+  chunks not loaded.
 
 ### Motion guide
 
@@ -1028,7 +1078,7 @@ Each `[[options]]` entry sets the WGSL `override` of the same name when the pipe
 
 ## Limits
 
-- 40 post passes, 128 options, `budget.gpu_ms` up to 16.
+- 40 post passes, 1024 options, `budget.gpu_ms` up to 16.
 - Post targets: 16 `output`s, and 6 render-size `rgba16float` textures of memory with the
   R-relative kept textures: an `output` takes its `scale`² (1, 0.25 or 0.0625), an R-relative kept texture its two
   versions at their size, `2 × scale² × bytes a texel / 8` (`rgba16float` at scale 0.5 takes 0.5, `r32uint` at

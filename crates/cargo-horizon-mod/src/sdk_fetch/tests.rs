@@ -13,9 +13,24 @@ fn release(nightly: Option<&str>) -> (tempfile::TempDir, PublicKey) {
 
 /// The release folder `sdk-<build>` in `base`, signed with a fresh key: the key.
 fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
+    release_with(base, build, nightly, |_| {})
+}
+
+/// [`release_in`] with its `sdk.json` changed by `edit` before it is signed.
+fn release_with(
+    base: &Path,
+    build: &str,
+    nightly: Option<&str>,
+    edit: impl FnOnce(&mut Index),
+) -> PublicKey {
     let folder = base.join(format!("sdk-{build}"));
     fs::create_dir_all(&folder).unwrap();
     fs::write(folder.join(SURFACE), r#"{"schema":2,"hash":"ab"}"#).unwrap();
+    fs::write(
+        folder.join("calls.json"),
+        br#"{"schema":1,"core":"original","core_owned":[],"calls":[]}"#,
+    )
+    .unwrap();
     // Any archive the unpack reads stands in for the API source and the build data.
     for archive in [API_SOURCE, build_data::ARCHIVE] {
         fs::write(
@@ -30,7 +45,8 @@ fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
         date: "2026-11-13".into(),
         nightly: nightly.map(str::to_owned),
     };
-    let index = Index::of_folder(&folder, build_info, "1.99.1".into()).unwrap();
+    let mut index = Index::of_folder(&folder, build_info, "1.99.1".into()).unwrap();
+    edit(&mut index);
     fs::write(folder.join(sdk::INDEX), index.to_json()).unwrap();
     let digest = |name: &str| format!("{:x}", Sha256::digest(fs::read(folder.join(name)).unwrap()));
     let sums = horizon_release_sign::sums_file(
@@ -48,6 +64,18 @@ fn release_in(base: &Path, build: &str, nightly: Option<&str>) -> PublicKey {
     )
     .unwrap();
     pair.public_key().as_ref().try_into().unwrap()
+}
+
+/// The verified index of a signed SDK for `build`, made for another game version and with another
+/// mixins revision than this source's.
+pub(crate) fn index_of_another_game(build: &str, game: &str, mixins: &str) -> Index {
+    let base = tempfile::tempdir().unwrap();
+    let key = release_with(base.path(), build, None, |index| {
+        index.build.game = game.into();
+        index.mixins.rev = mixins.into();
+    });
+    let base = Base::Folder(base.path().to_owned());
+    release_index_from(&base, &trusting(key), build).unwrap()
 }
 
 /// SDKs checked by their signatures, against `key` alone.
@@ -268,17 +296,21 @@ fn the_pin_is_the_native_tables_or_the_cargo_metadata() {
             .unwrap_err()
             .contains("[package.metadata.horizon] sdk")
     );
+    // Replaced whole, never rewritten in place: another link to the old file keeps its text.
+    let old = project.path().join("old.toml");
+    fs::hard_link(project.path().join("Cargo.toml"), &old).unwrap();
+    let before = fs::read_to_string(&old).unwrap();
+    fs::create_dir_all(project.path().join(DIR)).unwrap();
     repin(project.path(), BUILD).unwrap();
     assert_eq!(pin(project.path()).unwrap(), BUILD);
+    assert_eq!(fs::read_to_string(&old).unwrap(), before);
+    assert!(!project.path().join(DIR).exists());
     let other = "89abcdef0123456789abcdef0123456789abcdef";
     write(
         MANIFEST,
-        &format!("{header}[native]\ngame='26.3'\nhorizon='{BUILD}'\nmixins='{BUILD}'\n"),
+        &format!("{header}[native]\ngame='26.3'\nhorizon='{other}'\nmixins='{BUILD}'\n"),
     );
-    fs::create_dir_all(project.path().join(DIR)).unwrap();
-    repin(project.path(), other).unwrap();
     assert_eq!(pin(project.path()).unwrap(), other);
-    assert!(!project.path().join(DIR).exists());
 }
 
 #[test]
@@ -714,6 +746,22 @@ fn prepared_sdk_reads_verified_sdk_offline_without_writing() {
     assert_eq!(pinned.name, "nightly-2026-11-13 (0123456)");
     assert_eq!(pinned.surface_bytes, br#"{"schema":2,"hash":"ab"}"#);
     assert_eq!(entries(&sdk_dir), before);
+}
+
+#[test]
+fn wasm_boundaries_are_pinned_even_on_a_cache_hit() {
+    let (release, key) = release(None);
+    let base = Base::Folder(release.path().to_owned());
+    let dir = tempfile::tempdir().unwrap();
+    let trust = trusting(key);
+    let sdk = fetch(&base, &trust, BUILD, &dir.path().join("cache"), false).unwrap();
+    assert_eq!(boundary_from(&base, &trust, &sdk).unwrap().core, "original");
+    let file = release.path().join(format!("sdk-{BUILD}/calls.json"));
+    let changed = br#"{"schema":1,"core":"tampered","core_owned":[],"calls":[]}"#;
+    fs::write(&file, changed).unwrap();
+    assert_eq!(boundary_from(&base, &trust, &sdk).unwrap().core, "original");
+    fs::write(sdk.dir.join("calls.json"), changed).unwrap();
+    assert!(boundary_from(&base, &trust, &sdk).is_err());
 }
 
 #[test]

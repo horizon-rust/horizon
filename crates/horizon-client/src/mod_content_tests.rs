@@ -386,7 +386,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
             world.insert((x, z), Arc::new(chunk));
         }
     }
-    let lit: Vec<_> = world
+    world = world
         .keys()
         .map(|&(x, z)| {
             let region = std::array::from_fn(|dz| {
@@ -402,7 +402,6 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
             ((x, z), Arc::new(chunk))
         })
         .collect();
-    world = lit.into_iter().collect();
     let level = |world: &HashMap<(i32, i32), Arc<Chunk>>, x: i32| {
         world[&(x >> 4, 0)].light(x & 15, 64, 8) & 15
     };
@@ -3143,7 +3142,9 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     );
     let pixels = crate::atlas_sources::generate(&origins[sprite], &|texture, dir| {
         let file = crate::atlas_sources::texture_resource(texture, dir);
-        crate::hud::decode_bytes(&source.read(&file).ok()?).ok()
+        crate::hud::decode_bytes(&source.read(&file).ok()?)
+            .ok()
+            .map(std::sync::Arc::new)
     });
     assert_eq!(pixels, Some((1, 1, ruby_color.to_vec())));
 }

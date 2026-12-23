@@ -26,7 +26,7 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError};
-use std::sync::{Arc, Weak};
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, Instant, SystemTime};
 
 /// Server ticks a second.
@@ -64,6 +64,8 @@ const COMBAT_ABOVE: i32 = 4;
 
 /// Maximum recent combatants tracked per ring and per window header.
 const MAX_PARTICIPANTS: usize = 32;
+/// Sealed windows one player keeps waiting to be written; the oldest go first.
+const MAX_SEALED: usize = 4;
 
 /// Unique monotonic fight ID generator (seeded from epoch micros on first use).
 fn next_fight_id() -> u64 {
@@ -163,10 +165,11 @@ struct Ring {
     attributes: Vec<u8>,
     turns: u64,
     open: Option<Open>,
-    last_incident: Option<u64>,
     /// Windows whose player left the level they were in, with that level: made with its blocks
     /// at the next tick's end.
     sealed: Vec<(String, Open)>,
+    /// Sealed windows dropped over [`MAX_SEALED`], not yet counted as unmade.
+    dropped: u64,
     /// The last turn left the player a replay.
     replayed: bool,
     /// Where among the turns the game last dropped the player's replay.
@@ -273,8 +276,8 @@ impl Ring {
             attributes: Vec::new(),
             turns: 0,
             open: None,
-            last_incident: None,
             sealed: Vec::new(),
+            dropped: 0,
             replayed: false,
             anew: None,
             pending: false,
@@ -289,7 +292,14 @@ impl Ring {
 
     /// Everything it holds.
     fn held(&self) -> usize {
-        self.bytes + self.flag_bytes
+        let names: usize = self
+            .open
+            .iter()
+            .chain(self.sealed.iter().map(|s| &s.1))
+            .flat_map(|open| &open.participants)
+            .map(|p| std::mem::size_of::<Participant>() + p.name.len())
+            .sum();
+        self.bytes + self.flag_bytes + names
     }
 
     /// A window to be made is taken away.
@@ -308,6 +318,7 @@ impl Ring {
             self.seal(seq);
         }
         self.dim = dim.to_owned();
+        self.forget_fights();
         true
     }
 
@@ -316,7 +327,19 @@ impl Ring {
         if let Some(mut open) = self.open.take() {
             open.sealed = Some(seq);
             self.sealed.push((self.dim.clone(), open));
+            if self.sealed.len() > MAX_SEALED {
+                let (_, oldest) = self.sealed.remove(0);
+                self.made(&oldest);
+                self.dropped += 1;
+            }
         }
+    }
+
+    /// The player left the fight: it respawned or changed level.
+    fn forget_fights(&mut self) {
+        self.recent_combatants.clear();
+        self.last_combat_tick = None;
+        self.last_pvp_tick = None;
     }
 
     /// The earliest tick a window still to be made starts at, else `otherwise`.
@@ -341,6 +364,17 @@ impl Ring {
             tail: 0,
             gap: false,
         });
+    }
+
+    /// Whether an incident may open or extend a window: one new incident window per
+    /// player-minute, noted in `incidents` (by player, so it goes with them to another
+    /// region). An open window always goes on.
+    fn may_open(&self, incidents: &Mutex<Incidents>) -> bool {
+        self.open.is_some()
+            || incidents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .admit(self.uuid)
     }
 
     /// A combat focus block (crystal place/detonate, attack) whose surrounding box is kept.
@@ -710,6 +744,53 @@ pub struct PvpDeath<'a> {
     pub nearby_conns: &'a [u32],
 }
 
+/// When each player's last incident window opened. The server's recorders share it, so its
+/// times are the server's one monotonic clock: each region counts its own ticks.
+#[derive(Default)]
+struct Incidents {
+    last: FxHashMap<u128, Instant>,
+    swept: Option<Instant>,
+    /// Set ahead by tests.
+    #[cfg(test)]
+    ahead: Duration,
+}
+
+impl Incidents {
+    fn now(&self) -> Instant {
+        #[cfg(test)]
+        return Instant::now() + self.ahead;
+        #[cfg(not(test))]
+        Instant::now()
+    }
+
+    /// Notes a new window of player `uuid`, unless one opened within the last minute.
+    fn admit(&mut self, uuid: u128) -> bool {
+        let now = self.now();
+        if self.last.get(&uuid).is_some_and(|&last| recent(now, last)) {
+            return false;
+        }
+        self.last.insert(uuid, now);
+        true
+    }
+
+    /// Drops the times that limit nothing any more, once a second between all the recorders.
+    fn sweep(&mut self) {
+        let now = self.now();
+        if self
+            .swept
+            .is_none_or(|at| now.saturating_duration_since(at) >= Duration::from_secs(1))
+        {
+            self.last.retain(|_, &mut at| recent(now, at));
+            self.swept = Some(now);
+        }
+    }
+}
+
+/// Whether `at` is within the minute before `now`.
+fn recent(now: Instant, at: Instant) -> bool {
+    now.saturating_duration_since(at) < Duration::from_secs(60)
+}
+
 /// The recorder (one per server, in [`super::anticheat::Anticheat`]).
 pub struct Recorder {
     config: RecorderConfig,
@@ -744,6 +825,8 @@ pub struct Recorder {
     made: Option<u64>,
     /// The tick the load markers were last pruned at.
     pruned: u64,
+    /// When each player's last incident window opened, shared by the server's recorders.
+    incidents: Arc<Mutex<Incidents>>,
     spare: Spare,
     /// Something of its own went wrong, or the server stopped: it records nothing more.
     broken: bool,
@@ -815,6 +898,7 @@ impl Recorder {
             flags_cut: 0,
             made: None,
             pruned: 0,
+            incidents: Default::default(),
             spare: Spare::default(),
             broken: false,
         }
@@ -828,6 +912,7 @@ impl Recorder {
             .map(Arc::downgrade)
             .or_else(|| self.region_writer.clone());
         region.broken = self.broken || region.region_writer.is_none();
+        region.incidents = Arc::clone(&self.incidents);
         region
     }
 
@@ -845,6 +930,11 @@ impl Recorder {
         if let Some(ring) = self.rings.get_mut(&conn) {
             ring.seal(self.seq);
             (ring.anew, ring.pending) = (Some(self.seq), true);
+            ring.forget_fights();
+            let left = ring.uuid;
+            for other in self.rings.values_mut() {
+                other.recent_combatants.retain(|(_, p)| p.uuid != left);
+            }
         }
     }
 
@@ -1354,7 +1444,8 @@ impl Recorder {
             Some(pos.map(|v| v.floor() as i32)),
             None,
         );
-        if !self.config.record_pvp_deaths {
+        // `alerts_only` windows open on alerts alone.
+        if !self.config.record_pvp_deaths || self.config.alerts_only {
             return;
         }
         let cutoff = tick.saturating_sub(COMBAT_RECENT_TICKS);
@@ -1401,7 +1492,9 @@ impl Recorder {
             }
         }
         for c in involved {
-            if let Some(ring) = self.rings.get_mut(&c) {
+            if let Some(ring) = self.rings.get_mut(&c)
+                && ring.may_open(&self.incidents)
+            {
                 ring.trigger_with(
                     "pvp_death",
                     tick,
@@ -1456,15 +1549,12 @@ impl Recorder {
                 return;
             };
             // One new alert window per player-minute. Kicks always qualify.
-            if self.config.alerts_only && ring.open.is_none() && !kick {
-                if !alert
-                    || ring
-                        .last_incident
-                        .is_some_and(|last| tick.saturating_sub(last) < 60 * TICKS)
-                {
-                    return;
-                }
-                ring.last_incident = Some(tick);
+            if self.config.alerts_only
+                && ring.open.is_none()
+                && !kick
+                && (!alert || !ring.may_open(&self.incidents))
+            {
+                return;
             }
             let recent: Vec<u128> = ring
                 .recent_combatants
@@ -1522,7 +1612,12 @@ impl Recorder {
         }
         if let Some(fid) = fight_id {
             for c in co_conns {
-                if let Some(ring) = self.rings.get_mut(&c) {
+                let limited = self.config.alerts_only;
+                if let Some(ring) = self.rings.get_mut(&c)
+                    && (!limited
+                        || ring.open.is_some()
+                        || ((alert || kick) && ring.may_open(&self.incidents)))
+                {
                     ring.trigger_with(
                         "pvp_flag",
                         tick,
@@ -1636,6 +1731,10 @@ impl Recorder {
         }
         if tick.abs_diff(self.pruned) >= TICKS {
             self.lost.retain(|_, at| *at >= oldest);
+            self.incidents
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .sweep();
             self.pruned = tick;
         }
     }
@@ -1724,6 +1823,7 @@ impl Recorder {
                 continue;
             };
             ring.made(&open);
+            self.unmade += std::mem::take(&mut ring.dropped);
             let Some(level) = levels.iter().find(|l| l.dim == dim) else {
                 self.unmade += 1;
                 continue;
@@ -1982,6 +2082,7 @@ impl Recorder {
             changes.push((w.seq, w.at, entry(w.new)?));
         }
         Some(Window {
+            legacy_status: false,
             commit: option_env!("HORIZON_COMMIT").unwrap_or("").to_owned(),
             dimension: level.dim.to_owned(),
             config: self.settings.clone(),
@@ -2039,23 +2140,21 @@ impl Recorder {
                 self.unmade += 1;
                 return;
             }
-            match writer.try_send(window) {
-                Ok(()) => self.sent += 1,
-                Err(TrySendError::Full(back)) if until.is_some() => {
+            match (writer.try_send(window), until) {
+                (Ok(()), _) => self.sent += 1,
+                (Err(TrySendError::Full(back)), Some(deadline)) => {
                     window = back;
-                    let left = until.map_or(Duration::ZERO, |t| {
-                        t.saturating_duration_since(Instant::now())
-                    });
+                    let left = deadline.saturating_duration_since(Instant::now());
                     std::thread::sleep(left.min(Duration::from_millis(5)));
                     continue;
                 }
-                Err(TrySendError::Full(_)) => {
+                (Err(TrySendError::Full(_)), None) => {
                     if self.dropped == 0 {
                         log::warn!("anticheat recorder: the writer is behind, windows are dropped");
                     }
                     self.dropped += 1;
                 }
-                Err(TrySendError::Disconnected(_)) => self.fail("its writer stopped"),
+                (Err(TrySendError::Disconnected(_)), _) => self.fail("its writer stopped"),
             }
             return;
         }
@@ -2092,6 +2191,22 @@ impl Recorder {
     /// The bytes the players' turns hold, keyframes, places and flags included.
     pub fn memory(&self) -> usize {
         self.rings.values().map(Ring::held).sum()
+    }
+
+    /// For tests of the game's calls: an empty ring for `conn`.
+    #[doc(hidden)]
+    pub fn watch(&mut self, conn: u32) {
+        self.rings
+            .entry(conn)
+            .or_insert_with(|| Ring::new(u128::from(conn), "", ""));
+    }
+
+    /// For tests of the game's calls: who `conn`'s ring holds as recent combatants.
+    #[doc(hidden)]
+    pub fn combatants_of(&self, conn: u32) -> Vec<u128> {
+        self.rings.get(&conn).map_or_else(Vec::new, |ring| {
+            ring.recent_combatants.iter().map(|c| c.1.uuid).collect()
+        })
     }
 }
 

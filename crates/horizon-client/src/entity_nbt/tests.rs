@@ -792,6 +792,22 @@ fn a_wolfs_save_keeps_its_armour_and_a_helmet_apart() {
     assert_eq!(m.extra.head_id(), Some("minecraft:iron_helmet"));
 }
 
+fn legacy_wolf_loader() -> impl Fn(&str) -> Mob {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:wolf".into();
+    ty.species = crate::mobs::Species::Wolf;
+    let types = [("minecraft:wolf".into(), kind)].into();
+    move |owner: &str| {
+        let raw = Tag::compound([
+            ("id", string("minecraft:wolf")),
+            ("Pos", doubles(&[4.5, 220.0, 4.5])),
+            ("Owner", string(owner)),
+        ]);
+        mob_from_nbt(&raw, &types, 1, None).unwrap()
+    }
+}
+
 /// `TamableAnimal.readAdditionalSaveData` on a legacy save whose `Owner` is
 /// a player name: the name converts to that player's UUID (here, with no
 /// dedicated server's cache, the offline player of the name as written), a
@@ -799,19 +815,7 @@ fn a_wolfs_save_keeps_its_armour_and_a_helmet_apart() {
 /// nobody — the mob comes up untamed.
 #[test]
 fn a_legacy_owner_name_converts_to_its_player() {
-    let mut kind = crate::mobs::sensor_scan_tests::kind();
-    let ty = Arc::make_mut(&mut kind);
-    ty.id = "minecraft:wolf".into();
-    ty.species = crate::mobs::Species::Wolf;
-    let types = [("minecraft:wolf".into(), kind)].into();
-    let load = |owner: &str| {
-        let raw = Tag::compound([
-            ("id", string("minecraft:wolf")),
-            ("Pos", doubles(&[4.5, 220.0, 4.5])),
-            ("Owner", string(owner)),
-        ]);
-        mob_from_nbt(&raw, &types, 1, None).unwrap()
-    };
+    let load = legacy_wolf_loader();
     let alex = horizon_protocol::crypto::offline_uuid("Alex");
     let wolf = load("Alex");
     assert_eq!(
@@ -841,19 +845,7 @@ fn a_legacy_owner_name_converts_to_its_player() {
 /// offline player.
 #[test]
 fn a_cached_owner_name_converts_to_the_cached_uuid_before_offline() {
-    let mut kind = crate::mobs::sensor_scan_tests::kind();
-    let ty = Arc::make_mut(&mut kind);
-    ty.id = "minecraft:wolf".into();
-    ty.species = crate::mobs::Species::Wolf;
-    let types = [("minecraft:wolf".into(), kind)].into();
-    let load = |owner: &str| {
-        let raw = Tag::compound([
-            ("id", string("minecraft:wolf")),
-            ("Pos", doubles(&[4.5, 220.0, 4.5])),
-            ("Owner", string(owner)),
-        ]);
-        mob_from_nbt(&raw, &types, 1, None).unwrap()
-    };
+    let load = legacy_wolf_loader();
     let cached = 0x069a79f444e94726a5befca90e38aaf5u128;
     crate::save::note_known_player("CachedOwnerMike", cached);
     for owner in ["CachedOwnerMike", "cachedownermike"] {
@@ -896,19 +888,7 @@ fn no_legacy_owner_cache(_name: &str) -> Option<u128> {
 /// the file's entry for it, as vanilla adds the join to that same cache.
 #[test]
 fn a_usercache_owner_name_converts_to_the_cached_uuid_before_offline() {
-    let mut kind = crate::mobs::sensor_scan_tests::kind();
-    let ty = Arc::make_mut(&mut kind);
-    ty.id = "minecraft:wolf".into();
-    ty.species = crate::mobs::Species::Wolf;
-    let types = [("minecraft:wolf".into(), kind)].into();
-    let load = |owner: &str| {
-        let raw = Tag::compound([
-            ("id", string("minecraft:wolf")),
-            ("Pos", doubles(&[4.5, 220.0, 4.5])),
-            ("Owner", string(owner)),
-        ]);
-        mob_from_nbt(&raw, &types, 1, None).unwrap()
-    };
+    let load = legacy_wolf_loader();
     crate::save::install_legacy_owner_cache(file_cached_owner);
     for owner in ["FileCacheMike", "filecachemike"] {
         let wolf = load(owner);
@@ -1776,13 +1756,7 @@ fn rocket_and_trident_round_trip() {
 /// back; a compound without an item is no spawner.
 #[test]
 fn ominous_item_spawner_round_trip() {
-    let item = ItemStack {
-        stack_id: horizon_core::provenance::StackId::NONE,
-        item: Arc::from("minecraft:ominous_trial_key"),
-        count: 1,
-        damage: 0,
-        extra: None,
-    };
+    let item = ItemStack::new("minecraft:ominous_trial_key", 1);
     let raw = Tag::compound([("CustomName", string("kept"))]);
     let at = Vec3::new(10.5, 64.25, -3.5);
     let tag = ominous_item_spawner_to_nbt(&item, at, 97, [1, 2, 3, 4], Some(&raw));
@@ -1987,6 +1961,52 @@ fn armor_stand_drops_a_motion_component_past_ten() {
     ]);
     let a = armor_stand_from_nbt(&tag, 7).unwrap();
     assert_eq!(a.velocity, Vec3::new(10.0, 0.0, -10.0), "10 itself stays");
+}
+
+/// `Entity.load`'s Motion clamp binds every loaded entity, not only the
+/// armor stand's: a mob, a dropped item and an arrow with a component past
+/// 10 blocks a tick load that component as 0, the others as saved.
+#[test]
+fn mobs_items_and_arrows_drop_a_motion_component_past_ten_on_load() {
+    let mut kind = crate::mobs::sensor_scan_tests::kind();
+    let ty = Arc::make_mut(&mut kind);
+    ty.id = "minecraft:cow".into();
+    ty.species = crate::mobs::Species::Cow;
+    let types = [("minecraft:cow".into(), kind)].into();
+    let tag = Tag::compound([
+        ("id", string("minecraft:cow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let m = mob_from_nbt(&tag, &types, 1, None).unwrap();
+    assert_eq!(m.velocity, Vec3::new(0.0, -0.5, 0.0));
+
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[20d,-0.5d,-10.5d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(item.velocity, Vec3::new(0.0, -0.5, 0.0));
+    let item_tag = horizon_core::nbt::parse_snbt(
+        "{Pos:[0d,64d,0d],Item:{id:\"minecraft:stone\",count:1},Motion:[10d,0d,-10d]}",
+    )
+    .unwrap()
+    .0;
+    let item = item_entity_from_nbt(&item_tag, 1, 0.0).unwrap();
+    assert_eq!(
+        item.velocity,
+        Vec3::new(10.0, 0.0, -10.0),
+        "10 itself stays"
+    );
+
+    let tag = Tag::compound([
+        ("id", string("minecraft:arrow")),
+        ("Pos", doubles(&[0.0, 64.0, 0.0])),
+        ("Motion", doubles(&[20.0, -0.5, -10.5])),
+    ]);
+    let (arrow, _) = arrow_from_nbt(&tag, None, |_| None).unwrap();
+    assert_eq!(arrow.velocity, Vec3::new(0.0, -0.5, 0.0));
 }
 
 fn falling_decode_registry() -> BlockRegistry {
@@ -3110,7 +3130,7 @@ fn a_stand_with_a_min_duration_effect_loads_and_drops_it_without_ticking() {
     let input = horizon_core::nbt::parse_snbt(r#"{id:"minecraft:armor_stand",Pos:[2.5d,200d,4.5d],active_effects:[{id:"minecraft:speed",duration:-2147483648,hidden_effect:{duration:-2147483648}}]}"#).unwrap().0;
     let mut stand = armor_stand_from_nbt(&input, 7).unwrap();
     assert_eq!(stand.effects[0].duration, i32::MIN);
-    stand.tick_effects();
+    stand.tick_effects(20.0);
     assert!(stand.effects.is_empty(), "the spent effect dropped");
     assert!(
         stand.effect_chains.is_empty(),

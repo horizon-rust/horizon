@@ -10,13 +10,15 @@ use crate::{
     chunk::block_entity::BlockEntity,
     chunk_map::ChunkMembershipDelta,
     graphics::LeafCullingMode,
-    light::{LightChanges, LightTables, light_chunk},
+    light::{LightChanges, LightScratch, LightTables, light_chunk_with_scratch},
     mesher::{MeshScratch, MeshTables, ModelData, Region, SectionMesh, borrow},
     world::World,
 };
 use horizon_core::biome::BiomeZoom;
+use horizon_core::chunk_alias::LevelAlias;
 use horizon_threads::jobs::{Class, PerWorker, Rank, Registration, Source};
 use horizon_world::worldgen::decoration_order::DecorationOrder;
+use smallvec::SmallVec;
 use std::{
     collections::{BinaryHeap, HashSet, VecDeque},
     sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, RwLock, TryLockError},
@@ -287,6 +289,18 @@ impl<G: ChunkGenerator> ProtoAccess for G {
         self.proto_block(proto, pos)
     }
 }
+/// A streamer's hold on a chunk of a level that several streamers share ([`Streaming::own`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Tenure {
+    /// Which stretch of holding the chunk this is: another number once any other streamer may have held it, and
+    /// never one given before, by whatever [`Streaming::own`] was set.
+    pub since: u64,
+    /// Whether the chunk may be in this streamer's world now: not while the holder before still has it, nor
+    /// while this one is giving it up.
+    pub open: bool,
+}
+/// [`Streaming::own`]: what the streamer holds of a chunk, `None` for one that is not its own.
+pub type Own = Arc<dyn Fn(i32, i32) -> Option<Tenure> + Send + Sync>;
 trait Saves: LodSource + ProtoAccess {
     fn save_protos(&self, protos: &[&Proto]);
     fn save_finished(&self, chunk: Chunk);
@@ -318,12 +332,19 @@ struct MeshSettings {
     leaf_culling: LeafCullingMode,
 }
 enum Job {
-    Generate(i32, i32),
+    /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
+    Generate(i32, i32, Option<u64>),
     /// A region to decorate, with the final chunks in it (region index and
     /// the chunk as it is): their slots hold nothing until the worker makes
     /// their proto chunks.
     Decorate(i32, i32, Box<[Proto; 9]>, Vec<(usize, Chunk)>),
-    Finish(Proto),
+    /// A proto chunk to finish, its position, and the [`Tenure::since`] it is finished under.
+    /// With the flag, another streamer may have finished and saved the chunk since the proto was made: a saved
+    /// one is taken instead.
+    Finish(Proto, (i32, i32), Option<u64>, bool),
+    /// A generated chunk that changed hands since its job was submitted, and the [`Tenure::since`] it is looked
+    /// for in the save under: the saved one is taken instead, if there is one.
+    Recheck(Chunk, Option<u64>),
     Light(i32, i32, Box<Region>, u64, bool),
     Mesh(
         i32,
@@ -350,7 +371,8 @@ pub struct FinalWrites {
     block_entities: Vec<((i32, i32, i32), crate::chunk::block_entity::BlockEntity)>,
 }
 pub enum Done {
-    Generated(Chunk),
+    /// A finished chunk, and the [`Tenure::since`] its job was submitted under.
+    Generated(Chunk, Option<u64>),
     /// A proto chunk, and whether it was decorated (loaded so from the save).
     Proto(i32, i32, Proto, bool),
     /// A decorated region, the region indices of its final chunks and what
@@ -975,10 +997,11 @@ impl DecorationWait<'_> {
     }
 
     fn waits_for(&self, x: i32, z: i32) -> bool {
+        let (x, z) = self.ranges.stored(x, z);
         self.wants(x, z)
             && (-1..=1).all(|dz| {
                 (-1..=1).all(|dx| {
-                    let n = (x + dx, z + dz);
+                    let n = self.ranges.stored(x + dx, z + dz);
                     if self.world.chunks.contains_key(&n) {
                         self.saves_beside_final
                     } else {
@@ -1248,7 +1271,10 @@ pub struct Streaming {
     /// Which chunks this streamer may hold finished in its world, when its world is a part of a level (a
     /// resident region's): a chunk that fails it is never finished here, and one in the world that fails it
     /// is unloaded. `None`: every chunk.
-    pub own: Option<Arc<dyn Fn(i32, i32) -> bool + Send + Sync>>,
+    /// Set with [`Streaming::set_own`].
+    pub own: Option<Own>,
+    /// How often `own` came or went.
+    own_changes: u64,
     /// Columns this streamer read and let go because they were not its own ([`Streaming::own`]): never asked for
     /// again while they are not. Without it the scan asked again at once for a saved column outside its own
     /// ground (an edge of its players' areas, a portal's ticket), read it and let it go, over and over: tens of
@@ -1279,6 +1305,8 @@ pub struct Streaming {
     order: u64,
     /// Ticks since the columns and protos that fell out of range were swept.
     scan_age: u8,
+    /// This update runs between two ticks: it does not count towards the sweep or the job caps' period.
+    pub between_ticks: bool,
     /// The centre and radius the sweep was last reset for.
     scan_area: ((i32, i32), i32),
     generating: FxHashSet<(i32, i32)>,
@@ -1350,6 +1378,11 @@ pub struct Streaming {
     mesh_jobs_scratch: Vec<Queued>,
     sequence: u64,
     pub center: (i32, i32),
+    /// The level's chunk alias (`horizon_core::chunk_alias`), taken from its chunk map at each
+    /// update: the areas are then moved to their stored chunks (`ChunkMap::canonical`).
+    alias: LevelAlias,
+    /// `alias`, shared with far terrain's samplers (`lod_source`).
+    lod_alias: Arc<std::sync::Mutex<LevelAlias>>,
     /// The view distance around `center`; below 0, no area there (a dedicated
     /// server nobody is on).
     pub radius: i32,
@@ -1629,6 +1662,7 @@ impl GenerationScan {
                     x1 = x1.max(next_x1);
                 }
                 for x in x0..=x1 {
+                    let (x, z) = input.ranges.stored(x, z);
                     if !input.ranges.requested(x, z, input.decorates)
                         || input.world.chunks.contains_key(&(x, z))
                         || input.lent.is_some_and(|l| l.contains(&(x, z)))
@@ -1654,7 +1688,7 @@ impl GenerationScan {
             for &(fx, fz) in input.ranges.forced {
                 for dz in -reach..=reach {
                     for dx in -reach..=reach {
-                        let (x, z) = (fx + dx, fz + dz);
+                        let (x, z) = input.ranges.stored(fx + dx, fz + dz);
                         // As in the sweep above: a failed generation is one
                         // attempt until the sweep drops its mark (neither the
                         // area nor any forced chunk's ring asks for the
@@ -1681,6 +1715,7 @@ impl GenerationScan {
                 cover: input.ranges.cover,
                 forced_cover: None,
                 band: input.ranges.band,
+                alias: input.ranges.alias,
             };
             self.remember(ranges, input.world);
             if wanted.is_empty() {
@@ -1745,10 +1780,17 @@ impl<W> GeneratorWorkers<W> {
 }
 /// What a pool worker keeps for one streamer between its jobs: the face visibility table and its occlusion
 /// cache (like vanilla's per-thread cache: cloning it per job copied every
-/// state and face shape) and the mesher's scratch.
+/// state and face shape), and the mesher's scratch.
 struct WorkerLocal {
     faces: Faces,
     mesh_scratch: MeshScratch,
+}
+/// What a pool worker keeps between its jobs for every streamer sharing it (one, and its forks):
+/// the generator's worker and the chunk lighting scratch. A server's regions are each a fork, so
+/// one of these per streamer would be one per region.
+struct PoolWorker<W> {
+    generator: W,
+    light_scratch: Option<LightScratch>,
 }
 /// A streamer's jobs, run by the process's shared pool (`horizon_threads::jobs`).
 struct Jobs<G: ChunkGenerator> {
@@ -1756,7 +1798,7 @@ struct Jobs<G: ChunkGenerator> {
     generator: Arc<G>,
     light: Arc<LightTables>,
     locals: PerWorker<WorkerLocal>,
-    workers: Arc<GeneratorWorkers<G::Worker>>,
+    workers: Arc<GeneratorWorkers<PoolWorker<G::Worker>>>,
 }
 impl<G: ChunkGenerator> Source for Jobs<G> {
     fn next(&self) -> Option<Rank> {
@@ -1820,7 +1862,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             let kind = match &job.job {
                 Job::Generate(..) => 1,
                 Job::Decorate(..) => 2,
-                Job::Finish(..) => 3,
+                Job::Finish(..) | Job::Recheck(..) => 3,
                 Job::Light(..) => 4,
                 Job::Mesh(..) => 5,
                 _ => 6,
@@ -1837,7 +1879,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         let _tag = horizon_threads::heap_tag(match &job.job {
             Job::Generate(..) => "stream.generate",
             Job::Decorate(..) => "stream.decorate",
-            Job::Finish(..) => "stream.finish",
+            Job::Finish(..) | Job::Recheck(..) => "stream.finish",
             Job::Light(..) => "stream.light",
             Job::Mesh(..) => "stream.mesh",
             _ => "stream.other",
@@ -1854,14 +1896,17 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             |local| {
                 self.workers.with(
                     worker,
-                    || self.generator.worker(),
-                    |generator| self.run_job(job.job, generator, local),
+                    || PoolWorker {
+                        generator: self.generator.worker(),
+                        light_scratch: None,
+                    },
+                    |shared| self.run_job(job.job, shared, local),
                 )
             },
         );
         if let Some((kind, started)) = started {
             // A generation job that found the column saved loaded it.
-            let kind = if kind == 1 && matches!(done, Some(Done::Generated(_))) {
+            let kind = if kind == 1 && matches!(done, Some(Done::Generated(..))) {
                 0
             } else {
                 kind
@@ -1881,10 +1926,12 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
     fn idle(&self, worker: usize) {
         // A server nobody is on, a client standing still: free the
-        // generator's buffers (and the mesher's face cache and scratch)
-        // until the next job needs them.
-        self.workers
-            .release_idle(worker, |generator| self.generator.idle(generator));
+        // generator's buffers and the lighting scratch (and the mesher's
+        // face cache and scratch) until the next job needs them.
+        self.workers.release_idle(worker, |shared| {
+            self.generator.idle(&mut shared.generator);
+            shared.light_scratch = None;
+        });
         self.locals.with_existing(worker, |local| {
             local.faces = None;
             local.mesh_scratch = MeshScratch::default();
@@ -1899,17 +1946,26 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
 }
 impl<G: ChunkGenerator> Jobs<G> {
-    fn run_job(&self, job: Job, worker: &mut G::Worker, local: &mut WorkerLocal) -> Option<Done> {
+    fn run_job(
+        &self,
+        job: Job,
+        shared_worker: &mut PoolWorker<G::Worker>,
+        local: &mut WorkerLocal,
+    ) -> Option<Done> {
         let (generator, shared, light) = (&self.generator, &self.shared, &self.light);
+        let PoolWorker {
+            generator: worker,
+            light_scratch,
+        } = shared_worker;
         let WorkerLocal {
             faces,
             mesh_scratch,
         } = local;
         let done = match job {
-            Job::Generate(x, z) => match generator.load(x, z) {
+            Job::Generate(x, z, read) => match generator.load(x, z) {
                 Some(chunk) => {
                     generator.prepare_loaded(&mut *worker, &chunk);
-                    Done::Generated(chunk)
+                    Done::Generated(chunk, read)
                 }
                 None => {
                     let proto = generator.proto(&mut *worker, x, z);
@@ -1945,10 +2001,23 @@ impl<G: ChunkGenerator> Jobs<G> {
                 let finals = finals.into_iter().map(|(i, _)| i).collect();
                 Done::Decorated(x, z, region, finals, writes)
             }
-            Job::Finish(proto) => {
-                let mut chunk = generator.finish(proto);
-                chunk.generated = true;
-                Done::Generated(chunk)
+            Job::Finish(proto, (x, z), read, shared) => {
+                let saved = shared.then(|| generator.load(x, z)).flatten();
+                let chunk = if let Some(chunk) = saved {
+                    generator.prepare_loaded(&mut *worker, &chunk);
+                    chunk
+                } else {
+                    let mut chunk = generator.finish(proto);
+                    chunk.generated = true;
+                    chunk
+                };
+                Done::Generated(chunk, read)
+            }
+            Job::Recheck(chunk, read) => {
+                let saved = generator.load(chunk.x, chunk.z).inspect(|saved| {
+                    generator.prepare_loaded(&mut *worker, saved);
+                });
+                Done::Generated(saved.unwrap_or(chunk), read)
             }
             Job::Save(protos) => {
                 let refs: Vec<&Proto> = protos.iter().map(|p| &p.proto).collect();
@@ -1964,7 +2033,19 @@ impl<G: ChunkGenerator> Jobs<G> {
                 return None;
             }
             Job::Light(x, z, region, seq, sky) => {
-                Done::Lit(x, z, light_chunk(&borrow(&region), light, sky), seq)
+                let scratch = light_scratch.get_or_insert_with(LightScratch::new);
+                Done::Lit(
+                    x,
+                    z,
+                    light_chunk_with_scratch(
+                        &borrow(&region),
+                        light,
+                        sky,
+                        scratch,
+                        horizon_simd::Isa::detect(),
+                    ),
+                    seq,
+                )
             }
             Job::Mesh(x, sy, z, region, model_data, seq, settings) => {
                 let context = shared.context.read().unwrap().clone();
@@ -1997,6 +2078,7 @@ pub struct WorkerContext {
     /// The client `BlockPart` answers the mesher reads (`Mesher::part_tables`); empty for none.
     pub part_tables: Arc<crate::mesher::part_tables::PartTables>,
 }
+mod alias_lod;
 mod bounded;
 mod dynamic_emission;
 mod queue_census;
@@ -2051,7 +2133,7 @@ impl Streaming {
         generator: Arc<G>,
         context: Arc<WorkerContext>,
         threads: usize,
-        generator_workers: Arc<GeneratorWorkers<G::Worker>>,
+        generator_workers: Arc<GeneratorWorkers<PoolWorker<G::Worker>>>,
     ) -> Self {
         let shared = Arc::new(Shared {
             queue: Mutex::new(BinaryHeap::new()),
@@ -2111,6 +2193,7 @@ impl Streaming {
             shared,
             forker,
             own: None,
+            own_changes: 0,
             foreign: FxHashSet::default(),
             non_air_sections,
             generated,
@@ -2122,6 +2205,7 @@ impl Streaming {
             scheduled_at: None,
             order: 0,
             scan_age: 0,
+            between_ticks: false,
             scan_area: ((i32::MIN, i32::MIN), i32::MIN),
             generating: Default::default(),
             failed: Default::default(),
@@ -2161,6 +2245,8 @@ impl Streaming {
             mesh_jobs_scratch: Vec::new(),
             sequence: 0,
             center: (0, 0),
+            alias: LevelAlias::default(),
+            lod_alias: Default::default(),
             radius: 8,
             forced: HashSet::new(),
             compact_forced: FxHashMap::default(),
@@ -2208,7 +2294,27 @@ impl Streaming {
     }
     /// Whether this streamer may hold chunk `(x, z)` finished in its world ([`Streaming::own`]).
     fn owns(&self, x: i32, z: i32) -> bool {
-        self.own.as_ref().is_none_or(|own| own(x, z))
+        self.tenure(x, z).is_some_and(|t| t.open)
+    }
+    fn tenure(&self, x: i32, z: i32) -> Option<Tenure> {
+        match &self.own {
+            Some(own) => own(x, z),
+            // Counted down, apart from the numbers `own` gives.
+            None => Some(Tenure {
+                since: u64::MAX - self.own_changes,
+                open: true,
+            }),
+        }
+    }
+    /// What a read of chunk `(x, z)` that starts now is read under: nothing while the chunk is not to be here,
+    /// as whoever holds it can still change it.
+    fn read_under(&self, x: i32, z: i32) -> Option<u64> {
+        self.tenure(x, z).filter(|t| t.open).map(|t| t.since)
+    }
+    /// Sets [`Streaming::own`].
+    pub fn set_own(&mut self, own: Option<Own>) {
+        self.own_changes += u64::from(self.own.is_some() != own.is_some());
+        self.own = own;
     }
     /// Another streamer for the same terrain, for a part of the level that ticks on a thread of its own (a
     /// resident region): it generates, saves and lights with the same generator and save folder and takes its
@@ -2227,6 +2333,9 @@ impl Streaming {
         s.leaf_culling = self.leaf_culling;
         s.mesh = self.mesh;
         s.remote = self.remote;
+        // A region's streamer keeps its columns by the level's alias, as this one does.
+        s.alias = self.alias.clone();
+        s.lod_alias = self.lod_alias.clone();
         s
     }
     /// A lightweight paused placeholder streamer with no generator worker state, proto chunks, or light views:
@@ -2294,14 +2403,20 @@ impl Streaming {
         }
         unfinished
     }
-    /// Shares generation resources, but gives distant work its own worker state.
+    /// Shares generation resources, but gives distant work its own worker state. Far terrain
+    /// from this level's generator and saves; with a chunk alias, asked of each column's stored
+    /// column (`alias_lod`).
     pub fn lod_source(&self) -> Arc<dyn LodSource> {
-        self.saves.clone()
+        Arc::new(alias_lod::AliasLodSource {
+            inner: self.saves.clone(),
+            alias: self.lod_alias.clone(),
+        })
     }
     /// Resource packs reloaded (`LevelExtractor.allChanged`): mesh with the new
     /// models and sprites, and rebuild every loaded section. Meshes in flight
     /// were made with the old resources; their results are dropped.
     pub fn reload_resources(&mut self, world: &mut World, context: Arc<WorkerContext>) {
+        world.mesh_reads_two_above = context.render.connected.reads_two_above();
         *self.shared.context.write().unwrap() = context;
         self.reload_sections(world);
     }
@@ -2341,7 +2456,7 @@ impl Streaming {
         let mask = SectionMask::below(world.layout().sections());
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = (key.0 + dx, key.1 + dz);
+                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
                 if n == key || world.chunks.contains_key(&n) {
                     world.dirty_sections.insert_column_mask(n, mask);
                 }
@@ -2500,11 +2615,17 @@ impl Streaming {
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
         for i in &finals {
-            self.decorating_finals
-                .remove(&(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1));
+            let key = self.stored(x + (i % 3) as i32 - 1, z + (i / 3) as i32 - 1);
+            self.decorating_finals.remove(&key);
         }
         let (kept, failed) = keep_decorated(region, (x, z), &finals, &*self.generated);
-        for (key, proto) in kept {
+        // Across an aliased edge a neighbour is its stored chunk.
+        let failed: Vec<(i32, i32)> = failed
+            .into_iter()
+            .map(|(fx, fz)| self.stored(fx, fz))
+            .collect();
+        for ((kx, kz), proto) in kept {
+            let key = self.stored(kx, kz);
             self.light_views.remove(&key);
             if world.chunks.contains_key(&key) {
                 continue;
@@ -2592,7 +2713,12 @@ impl Streaming {
         }
         self.saving == 0
     }
-    fn receive_generated(&mut self, mut chunk: Chunk, world: &mut World) -> Option<Chunk> {
+    fn receive_generated(
+        &mut self,
+        mut chunk: Chunk,
+        read: Option<u64>,
+        world: &mut World,
+    ) -> Option<Chunk> {
         self.generation_scan.exhausted = false;
         let key = (chunk.x, chunk.z);
         self.generating.remove(&key);
@@ -2605,13 +2731,34 @@ impl Streaming {
         if world.chunks.contains_key(&key) {
             return None;
         }
+        let tenure = self.tenure(key.0, key.1);
+        let foreign = !tenure.is_some_and(|t| t.open);
+        // Its job began before this streamer held the chunk, or it did not hold it all the time since: another
+        // one may have changed and saved it after the job read it. Read again once it is this one's; a
+        // generated one is good as long as nobody saved another, which a worker finds out. That look is good for
+        // the hold it is made under, so there is one for each change of hands.
+        let current = read.is_some() && tenure.map(|t| t.since) == read;
+        if !current && !foreign && chunk.generated {
+            self.finishing.insert(key);
+            let read = self.read_under(key.0, key.1);
+            self.submit(Some(key), 0, Job::Recheck(chunk, read));
+            return None;
+        }
+        if !current {
+            if foreign {
+                self.foreign.insert(key);
+            }
+            if !self.protos.contains_key(&key) {
+                self.decorated.remove(&key);
+            }
+            return None;
+        }
         // A column that finished after the player moved away is dropped
         // whole: its block entities and saved entities too, or they would
         // stay in the world (and the entities spawn again, duplicated, when
         // the column loads later). A generated one is saved first: its
         // neighbours were decorated around it, so generating it again would
         // not give it back.
-        let foreign = !self.owns(key.0, key.1);
         if foreign {
             self.foreign.insert(key);
         }
@@ -2657,7 +2804,7 @@ impl Streaming {
         }
         for dz in -1..=1 {
             for dx in -1..=1 {
-                let n = (key.0 + dx, key.1 + dz);
+                let n = world.chunks.canonical((key.0 + dx, key.1 + dz));
                 if !loaded || world.chunks.get(&n).is_some_and(|c| !c.light_loaded) {
                     world.dirty_light.insert(n);
                 }
@@ -2684,7 +2831,9 @@ impl Streaming {
         let mut complete = true;
         for dz in 0..3 {
             for dx in 0..3 {
-                let n = (x + dx as i32 - 1, z + dz as i32 - 1);
+                let n = world
+                    .chunks
+                    .canonical((x + dx as i32 - 1, z + dz as i32 - 1));
                 region[dz][dx] = match world.chunks.get(&n) {
                     Some(chunk) => Some(chunk.clone()),
                     None if !self.in_range(n.0, n.1, 1) && self.decorated.contains(&n) => {
@@ -2759,13 +2908,19 @@ impl Streaming {
         }
         Some(Arc::new(region))
     }
+    /// The stored chunk chunk (`x`, `z`) names on an aliased level (`ChunkMap::canonical`): the
+    /// columns this keeps are stored ones, whatever alias a caller names.
+    fn stored(&self, x: i32, z: i32) -> (i32, i32) {
+        self.alias.chunk(x, z)
+    }
     pub fn is_lit(&self, x: i32, z: i32) -> bool {
-        self.lit.contains(&(x, z))
+        self.lit.contains(&self.stored(x, z))
     }
     /// The non-air sections of a column held here as a proto chunk, if one
     /// is: a level chunk's light layers count them (#4294). Published on
     /// presence alone, without the `decorated` mark (see the free helper).
     pub fn proto_sections(&self, x: i32, z: i32) -> Option<SectionMask> {
+        let (x, z) = self.stored(x, z);
         proto_sections(&self.protos, &*self.non_air_sections, x, z)
     }
     /// `ChunkMap.getLatestStatus` for the loading screen's chunk map: the
@@ -2777,7 +2932,7 @@ impl Streaming {
         z: i32,
     ) -> Option<crate::level_loading::Status> {
         use crate::level_loading::Status;
-        let key = (x, z);
+        let key = self.stored(x, z);
         Some(if self.lit.contains(&key) {
             Status::Full
         } else if world.chunks.contains_key(&key) {
@@ -2819,6 +2974,10 @@ impl Streaming {
             || self.chunks_in_flight()
             || !self.meshing.is_empty()
             || self.pending() != 0
+    }
+    /// Whether the workers have finished something the next update takes in.
+    pub fn has_results(&self) -> bool {
+        !self.deferred.is_empty() || self.shared.done.has_pending()
     }
     /// Columns a parked server must sweep and work still to collect after its
     /// last full column leaves. A proto checked out to a save comes back on
@@ -2919,7 +3078,19 @@ impl Streaming {
 
     /// Start planning, yielding before any late-generated column is saved.
     pub fn begin_plan_update(&mut self, world: &mut World) -> PlanStep {
+        if !self.alias.same(world.chunks.alias()) {
+            self.alias = world.chunks.alias().clone();
+            *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = self.alias.clone();
+        }
         let mut hz_laps = crate::spans::laps();
+        world.mesh_reads_two_above = self
+            .shared
+            .context
+            .read()
+            .unwrap()
+            .render
+            .connected
+            .reads_two_above();
         if self.paused {
             return PlanStep::Ready(StreamingUpdate {
                 uploads: Vec::new(),
@@ -2927,6 +3098,19 @@ impl Streaming {
                 far: Vec::new(),
                 paused: true,
             });
+        }
+        if self.alias.is_some() {
+            self.center = self.alias.chunk(self.center.0, self.center.1);
+            for (centre, _) in &mut self.extra {
+                *centre = self.alias.chunk(centre.0, centre.1);
+            }
+            // The pregeneration band moves with its corner, as the alias moves every chunk near
+            // a position with it (`ChunkAlias::stored`): its chunks are asked for, kept and
+            // finished at stored positions like the player's.
+            if let Some(band) = &mut self.band {
+                let (x, z) = self.alias.chunk(band.x0, band.z0);
+                band.shift(x - band.x0, z - band.z0);
+            }
         }
         ExtraCover::refresh(&mut self.cover, &self.extra);
         if self.forced.is_empty() {
@@ -2942,24 +3126,23 @@ impl Streaming {
         // The sweep unloads columns, saving them and dropping their block entities' bindings:
         // never while a transaction is open, whose values may still be tentative. A due sweep
         // waits for the next update instead.
-        let sweep = (area != self.scan_area || self.scan_age >= 8)
+        let sweep = !self.between_ticks
+            && (area != self.scan_area || self.scan_age >= 8)
             && !world.block_entities.defers_retirement();
         if sweep {
             (self.scan_area, self.scan_age) = (area, 0);
             if !self.foreign.is_empty() {
                 let mut foreign = std::mem::take(&mut self.foreign);
                 let before = foreign.len();
-                let (own, ranges, decorates) = (self.own.as_ref(), self.ranges(), self.decorates);
-                foreign.retain(|&(x, z)| {
-                    own.is_some_and(|own| !own(x, z)) && ranges.requested(x, z, decorates)
-                });
+                let (ranges, decorates) = (self.ranges(), self.decorates);
+                foreign.retain(|&(x, z)| !self.owns(x, z) && ranges.requested(x, z, decorates));
                 if foreign.len() != before {
                     // Wanted again: the next scan plans afresh, with them.
                     self.generation_scan.invalidate();
                 }
                 self.foreign = foreign;
             }
-        } else {
+        } else if !self.between_ticks {
             self.scan_age = self.scan_age.saturating_add(1);
         }
         self.requeue();
@@ -3017,8 +3200,8 @@ impl Streaming {
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
-                Done::Generated(chunk) => {
-                    if let Some(chunk) = self.receive_generated(chunk, world) {
+                Done::Generated(chunk, read) => {
+                    if let Some(chunk) = self.receive_generated(chunk, read, world) {
                         return PlanStep::Save { chunk, resume };
                     }
                 }
@@ -3062,9 +3245,8 @@ impl Streaming {
         let far = if resume.sweep && !self.remote {
             let ranges = self.ranges();
             let decorates = self.decorates;
-            let own = self.own.clone();
             plan_unloads(world, |x, z| {
-                own.as_ref().is_some_and(|own| !own(x, z)) || ranges.unloaded(x, z, decorates)
+                !self.owns(x, z) || ranges.unloaded(x, z, decorates)
             })
         } else {
             Vec::new()
@@ -3178,13 +3360,17 @@ impl Streaming {
                     .protos
                     .iter()
                     .filter(|&(&(x, z), p)| {
+                        // Far at every alias (an aliased level's areas sit at stored chunks).
                         p.is_some()
-                            && (self.radius < 0
-                                || i64::from(x - center.0).pow(2) + i64::from(z - center.1).pow(2)
-                                    > r4 * r4)
-                            && !ranges.in_extra(x, z, 4)
-                            && !ranges.in_band(x, z, 4)
-                            && !ranges.forced_within(x, z, FORCED_TERRAIN_RING)
+                            && ranges.images(x, z).all(|(x, z)| {
+                                (self.radius < 0
+                                    || i64::from(x - center.0).pow(2)
+                                        + i64::from(z - center.1).pow(2)
+                                        > r4 * r4)
+                                    && !ranges.in_extra(x, z, 4)
+                                    && !ranges.in_band(x, z, 4)
+                                    && !ranges.forced_within(x, z, FORCED_TERRAIN_RING)
+                            })
                     })
                     .map(|(k, _)| *k)
                     .collect();
@@ -3281,7 +3467,8 @@ impl Streaming {
                     }
                     let ready = (-1..=1).all(|dz| {
                         (-1..=1).all(|dx| {
-                            self.decorated.contains(&(x + dx, z + dz))
+                            self.decorated
+                                .contains(&world.chunks.canonical((x + dx, z + dz)))
                                 || world.chunks.contains_key(&(x + dx, z + dz))
                         })
                     });
@@ -3299,7 +3486,9 @@ impl Streaming {
                 self.light_views.remove(&(x, z));
                 self.finishing.insert((x, z));
                 self.written.remove(&(x, z));
-                self.submit(Some((x, z)), 0, Job::Finish(proto));
+                let read = self.read_under(x, z);
+                let shared = self.own.is_some() || self.own_changes > 0;
+                self.submit(Some((x, z)), 0, Job::Finish(proto, (x, z), read, shared));
             }
             self.finalize_scratch = finalize;
         }
@@ -3313,7 +3502,9 @@ impl Streaming {
             .scheduled_at
             .map(|at| now.saturating_duration_since(at));
         let scale = gap.map_or(1, |gap| in_flight_scale(gap, UPDATE_PERIOD));
-        self.scheduled_at = Some(now);
+        if !self.between_ticks {
+            self.scheduled_at = Some(now);
+        }
         // Decorate chunks whose 3x3 proto neighbourhood is available, in
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).
@@ -3334,6 +3525,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
@@ -3372,6 +3564,7 @@ impl Streaming {
                     cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                     forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                     band: self.band.as_ref(),
+                    alias: &self.alias,
                 };
                 decoration_queue(
                     &mut order,
@@ -3399,18 +3592,28 @@ impl Streaming {
                     if self.decorating >= workers * 2 * scale {
                         break;
                     }
-                    if self.decoration_order.blocked(x, z, |nx, nz| {
-                        if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
-                            return known;
-                        }
-                        let known = waits_for(self, nx, nz);
-                        waiting.borrow_mut().insert((nx, nz), known);
-                        known
-                    }) {
+                    let alias = self.alias.clone();
+                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
+                    if self
+                        .decoration_order
+                        .blocked_stored(x, z, stored, |nx, nz| {
+                            if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
+                                return known;
+                            }
+                            let known = waits_for(self, nx, nz);
+                            waiting.borrow_mut().insert((nx, nz), known);
+                            known
+                        })
+                    {
                         continue;
                     }
-                    let keys: [(i32, i32); 9] =
-                        std::array::from_fn(|i| (x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1));
+                    // On an aliased level a neighbour across the aliased edge is its stored chunk:
+                    // the region's slots hold it where its alias lies.
+                    let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
+                        world
+                            .chunks
+                            .canonical((x + (i as i32 % 3) - 1, z + (i as i32 / 3) - 1))
+                    });
                     // A final neighbour cannot be generated again: a generator that
                     // can decorates beside it (a chunk of an older world), writing
                     // into it as vanilla's features do; the others skip decoration
@@ -3535,6 +3738,7 @@ impl Streaming {
                     cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                     forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                     band: self.band.as_ref(),
+                    alias: &self.alias,
                 };
                 self.waiting.retain(|&(x, z), sections| {
                     let back = ranges.in_view(x, z);
@@ -3569,6 +3773,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             };
             for ((x, z), sections) in columns.iter().copied() {
                 if !world.chunks.contains_key(&(x, z)) {
@@ -3588,7 +3793,7 @@ impl Streaming {
                 // back.
                 let ready = (-1..=1).all(|dz| {
                     (-1..=1).all(|dx| {
-                        let n = (x + dx, z + dz);
+                        let n = world.chunks.canonical((x + dx, z + dz));
                         self.lit.contains(&n) && !self.lighting.contains_key(&n)
                     })
                 });
@@ -3695,6 +3900,7 @@ impl Streaming {
                 cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
                 forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
                 band: self.band.as_ref(),
+                alias: &self.alias,
             },
             world,
             generating: &self.generating,
@@ -3710,7 +3916,8 @@ impl Streaming {
         if let Some(wanted) = self.generation_scan.candidates(input, capacity) {
             for (_, x, z) in wanted {
                 self.generating.insert((x, z));
-                self.submit(Some((x, z)), 0, Job::Generate(x, z));
+                let read = self.read_under(x, z);
+                self.submit(Some((x, z)), 0, Job::Generate(x, z, read));
             }
         }
     }
@@ -3851,6 +4058,7 @@ impl Streaming {
             cover: ExtraCover::current(&self.cover, &self.extra, self.cover_current),
             forced_cover: self.forced_cover.as_ref().filter(|_| self.cover_current),
             band: self.band.as_ref(),
+            alias: &self.alias,
         }
     }
     fn near_finished(&self, x: i32, z: i32, reach: i32) -> bool {
@@ -3886,7 +4094,7 @@ impl Streaming {
         self.waiting.clear();
         self.edge_since = None;
         self.meshing.clear();
-        self.lighting.clear();
+        // `lighting` stays: a save must know whose light is out of date (`owed_light`).
         self.jobs.notify_all();
     }
     /// `abort_generation` for a crash stop: a worker that panicked cannot
@@ -3986,6 +4194,30 @@ impl Streaming {
                 && (self.decorating > 0 || !self.finishing.is_empty() || !self.viewing.is_empty()))
     }
 
+    /// The lit columns whose light is behind their blocks: a relight of theirs is queued or
+    /// running, or an edit near them has not been lit yet (light reaches up to 15 blocks, so
+    /// into the eight columns around it). A save writes them as not lit rather than wait.
+    pub fn owed_light(&self, world: &World) -> FxHashSet<(i32, i32)> {
+        let mut owed: FxHashSet<(i32, i32)> = world
+            .dirty_light
+            .iter()
+            .chain(self.lighting.keys())
+            .copied()
+            .collect();
+        let alias = world.chunks.alias();
+        for &((x, _, z), old, new) in &world.light_edits {
+            if self.light_tables.differs(old, new) {
+                for dz in -1..=1 {
+                    for dx in -1..=1 {
+                        owed.insert(alias.chunk((x >> 4) + dx, (z >> 4) + dz));
+                    }
+                }
+            }
+        }
+        owed.retain(|key| world.chunks.get(key).is_some_and(|c| c.lit));
+        owed
+    }
+
     /// Check out the proto saves, yielding for late full saves first.
     pub fn prepare_save(
         &mut self,
@@ -4016,8 +4248,8 @@ impl Streaming {
                 Some(Done::Decorated(x, z, region, finals, writes)) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
-                Some(Done::Generated(chunk)) => {
-                    if let Some(chunk) = self.receive_generated(chunk, world) {
+                Some(Done::Generated(chunk, read)) => {
+                    if let Some(chunk) = self.receive_generated(chunk, read, world) {
                         return SaveStep::Full(chunk);
                     }
                 }
@@ -4073,8 +4305,8 @@ impl Streaming {
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
-                Done::Generated(chunk) => {
-                    if let Some(chunk) = self.receive_generated(chunk, world) {
+                Done::Generated(chunk, read) => {
+                    if let Some(chunk) = self.receive_generated(chunk, read, world) {
                         return SaveStep::Full(chunk);
                     }
                 }
@@ -4103,7 +4335,8 @@ impl Streaming {
     pub fn rank_full_task(&mut self, x: i32, z: i32) {
         for dx in -1..=1 {
             for dz in -1..=1 {
-                self.decoration_order.rank_or_append(x + dx, z + dz);
+                let (x, z) = self.stored(x + dx, z + dz);
+                self.decoration_order.rank_or_append(x, z);
             }
         }
     }
@@ -4257,6 +4490,7 @@ impl Streaming {
     /// Update one saved forced ticket without waiting for generation. An add
     /// ranks decoration; gameplay uses `set_forced_loaded` for the load barrier.
     pub fn set_forced(&mut self, x: i32, z: i32, forced: bool) -> bool {
+        let (x, z) = self.stored(x, z);
         let mut changed = false;
         self.set_forced_area((x, z), (x, z), forced, |_, _, c| changed = c);
         changed
@@ -4264,6 +4498,7 @@ impl Streaming {
     /// `ServerLevel.setChunkForced`: a newly forced column is present before
     /// returning. Repeated adds and removals only report the set change.
     pub fn set_forced_loaded(&mut self, world: &mut World, x: i32, z: i32, forced: bool) -> bool {
+        let (x, z) = self.stored(x, z);
         let changed = self.set_forced(x, z, forced);
         if forced && changed {
             while !world.chunks.contains_key(&(x, z)) {
@@ -4393,12 +4628,25 @@ impl Streaming {
             self.settle(chunk);
         }
     }
+    /// The level's chunk alias, given when the level opens: what [`Streaming::load_forced`] keeps
+    /// its chunks by. Each plan update takes the world's alias again.
+    pub fn set_alias(&mut self, alias: LevelAlias) {
+        self.alias = alias;
+    }
+    /// The level's chunk alias.
+    pub fn alias(&self) -> &LevelAlias {
+        &self.alias
+    }
     /// The level's saved forced state: `/forceload`'s chunks, and the mods'
     /// tickets (of controllers that are registered), which wait in
     /// `take_loaded_tickets`.
     pub fn load_forced(&mut self, commanded: HashSet<(i32, i32)>, tickets: Vec<ModTicket>) {
         self.mod_tickets = ModTickets::from_saved(tickets);
-        self.commanded = commanded;
+        // Kept by stored chunk, as `set_forced` keeps them.
+        self.commanded = commanded
+            .into_iter()
+            .map(|(x, z)| self.stored(x, z))
+            .collect();
         self.forced.clear();
         self.compact_forced.clear();
         let held: Vec<_> = self.commanded.iter().copied().collect();
@@ -4412,9 +4660,27 @@ impl Streaming {
     pub fn take_loaded_tickets(&mut self) -> Vec<ModTicket> {
         self.mod_tickets.take_loaded()
     }
+    /// The level's saved mod tickets did not read (`ModTickets::track_released`).
+    pub fn track_released_mod_tickets(&mut self) {
+        self.mod_tickets.track_released();
+    }
+    /// A save has read the level's mod tickets (`ModTickets::forget_released`).
+    pub fn forget_released_mod_tickets(&mut self, carried: bool) {
+        self.mod_tickets.forget_released(carried);
+    }
     /// The `/forceload`ed chunks.
     pub fn commanded(&self) -> &HashSet<(i32, i32)> {
         &self.commanded
+    }
+    /// Whether `/forceload` holds chunk (`x`, `z`), named at any alias: `commanded` is kept by
+    /// stored chunk.
+    pub fn is_commanded(&self, x: i32, z: i32) -> bool {
+        self.commanded.contains(&self.stored(x, z))
+    }
+    /// Whether a mod's ticket holds chunk (`x`, `z`): on an aliased level a ticket placed at any
+    /// alias of its stored chunk.
+    pub fn mod_holds(&self, x: i32, z: i32) -> bool {
+        mod_holds_at(&self.mod_tickets, &self.alias, x, z)
     }
     /// The chunk tickets of mods.
     pub fn mod_tickets(&self) -> &ModTickets {
@@ -4460,20 +4726,40 @@ impl Streaming {
         }
         changed
     }
-    /// Bring `forced` and `compact_forced` in line with who holds `chunk`: true
-    /// when it just became forced. The one writer of both sets.
-    fn settle(&mut self, chunk: (i32, i32)) -> bool {
-        let commanded = self.commanded.contains(&chunk);
-        if let Some(mut compact) = self.mod_tickets.compact_at(chunk) {
-            compact.also_vanilla |= commanded;
-            self.compact_forced.insert(chunk, compact);
-        } else {
-            self.compact_forced.remove(&chunk);
+    /// [`Self::set_transient_forced`]'s hold for a ticket that the loader block at `loader`
+    /// holds ([`crate::mod_chunk_tickets::CompactForced::loader`]). Released like any other.
+    pub fn hold_transient_loader(
+        &mut self,
+        ticket: crate::mod_chunk_tickets::TransientTicket,
+        footprint: crate::mod_chunk_tickets::TicketFootprint,
+        loader: mod_api::ChunkLoader,
+    ) -> bool {
+        let chunk = ticket.chunk;
+        let changed = self
+            .mod_tickets
+            .insert_transient_at(ticket, footprint, Some(loader));
+        if self.settle(chunk) {
+            self.rank_forced(chunk.0, chunk.1, chunk.0, chunk.1);
         }
-        if commanded || self.mod_tickets.holds(chunk) {
-            self.forced.insert(chunk)
+        changed
+    }
+    /// Bring `forced` and `compact_forced` in line with who holds `chunk`: true
+    /// when it just became forced. The one writer of both sets, which are kept
+    /// by stored chunk, as `commanded` is: a mod's ticket may be placed at any
+    /// alias of the chunk it holds.
+    fn settle(&mut self, chunk: (i32, i32)) -> bool {
+        let key = self.stored(chunk.0, chunk.1);
+        let commanded = self.commanded.contains(&key);
+        if let Some(mut compact) = compact_at_alias(&self.mod_tickets, &self.alias, key) {
+            compact.also_vanilla |= commanded;
+            self.compact_forced.insert(key, compact);
         } else {
-            self.forced.remove(&chunk);
+            self.compact_forced.remove(&key);
+        }
+        if commanded || self.mod_holds(key.0, key.1) {
+            self.forced.insert(key)
+        } else {
+            self.forced.remove(&key);
             false
         }
     }
@@ -4489,12 +4775,14 @@ impl Streaming {
     ) {
         for x in x0..=x1 {
             for z in z0..=z1 {
+                // Kept by stored chunk: an area may be named at any alias.
+                let key = self.stored(x, z);
                 let changed = if forced {
-                    self.commanded.insert((x, z))
+                    self.commanded.insert(key)
                 } else {
-                    self.commanded.remove(&(x, z))
+                    self.commanded.remove(&key)
                 };
-                self.settle((x, z));
+                self.settle(key);
                 each(x, z, changed);
             }
         }
@@ -4507,6 +4795,7 @@ impl Streaming {
     /// ranked before.
     fn rank_forced(&mut self, x0: i32, z0: i32, x1: i32, z1: i32) {
         for (x, z) in horizon_world::worldgen::decoration_order::forced_order(x0, z0, x1, z1) {
+            let (x, z) = self.stored(x, z);
             self.decoration_order.rank_or_append(x, z);
         }
     }
@@ -4659,8 +4948,57 @@ impl ViewArrival {
 const FORCED_FULL_RING: i32 = 2;
 const FORCED_FEATURES_RING: i32 = 3;
 const FORCED_TERRAIN_RING: i32 = 4;
+/// How far past the stored chunks an aliased level's areas reach (`Ranges::images`): the widest
+/// view distance with the generation margins and rings past it.
+const IMAGE_REACH: i32 = 48;
+
+/// The compact footprints holding stored chunk `key`: with an alias, those of
+/// the tickets placed at all of its aliases together.
+fn compact_at_alias(
+    tickets: &ModTickets,
+    alias: &LevelAlias,
+    key: (i32, i32),
+) -> Option<crate::mod_chunk_tickets::CompactForced> {
+    if !alias.is_some() {
+        return tickets.compact_at(key);
+    }
+    use crate::mod_chunk_tickets::CenterLoader;
+    let mut vanilla = false;
+    let mut all: Option<crate::mod_chunk_tickets::CompactForced> = None;
+    for (x, z) in tickets.chunks().filter(|&(x, z)| alias.chunk(x, z) == key) {
+        let Some(compact) = tickets.compact_at((x, z)) else {
+            vanilla = true;
+            continue;
+        };
+        let all = all.get_or_insert_default();
+        all.also_vanilla |= compact.also_vanilla;
+        all.compact_1x1 |= compact.compact_1x1;
+        all.compact_3x3 |= compact.compact_3x3;
+        // The stored chunk's loaders stand at its own blocks, not at the alias's.
+        all.loader = CenterLoader::preferred(all.loader, compact.loader.map(|l| l.stored(alias)));
+    }
+    if let Some(all) = &mut all {
+        all.also_vanilla |= vanilla;
+    }
+    all
+}
+/// Whether one of `tickets` holds chunk (`x`, `z`): with an alias, a ticket placed at any alias
+/// of the same stored chunk does.
+fn mod_holds_at(tickets: &ModTickets, alias: &LevelAlias, x: i32, z: i32) -> bool {
+    if !alias.is_some() {
+        return tickets.holds((x, z));
+    }
+    let key = alias.chunk(x, z);
+    tickets.chunks().any(|(cx, cz)| alias.chunk(cx, cz) == key)
+}
+/// No alias, for the ranges of a level without one.
+#[cfg(test)]
+static NO_ALIAS: LevelAlias = LevelAlias::NONE;
 /// The areas kept loaded: circles around the player and `extra`, and forced chunks.
 struct Ranges<'a> {
+    /// The level's chunk alias. The areas are given at stored chunks, and a stored chunk counts
+    /// as near one when an alias of it beside the stored ones is (`images`).
+    alias: &'a LevelAlias,
     center: (i32, i32),
     radius: i32,
     extra: &'a [((i32, i32), i32)],
@@ -4688,6 +5026,17 @@ pub struct Band {
     pub circle: Option<((i32, i32), i32)>,
 }
 impl Band {
+    /// The same band moved `dx`, `dz` chunks.
+    pub fn shift(&mut self, dx: i32, dz: i32) {
+        self.x0 += dx;
+        self.x1 += dx;
+        self.z0 += dz;
+        self.z1 += dz;
+        if let Some(((cx, cz), _)) = &mut self.circle {
+            *cx += dx;
+            *cz += dz;
+        }
+    }
     /// Whether (x, z) lies within `margin` (Chebyshev) of one of the band's
     /// chunks: the square of side `2 * margin + 1` around it meets the
     /// rectangle at a point inside the circle.
@@ -4950,8 +5299,8 @@ impl Ranges<'_> {
     /// `distance`, or the band's nearer priority close to it.
     fn priority(&self, x: i32, z: i32) -> i64 {
         let own = self.distance(x, z);
-        match self.band {
-            Some(band) if band.within(x, z, 4) => own.min(band.priority(x, z)),
+        match (self.band, self.band_image(x, z, 4)) {
+            (Some(band), Some((x, z))) => own.min(band.priority(x, z)),
             _ => own,
         }
     }
@@ -5002,6 +5351,22 @@ impl Ranges<'_> {
     /// circles, so a fixed margin alone misses the corners of those squares
     /// (render distance 2 never finished the chunks next to the player).
     fn near_finished(&self, x: i32, z: i32, reach: i32) -> bool {
+        self.images(x, z)
+            .any(|(x, z)| self.near_finished_flat(x, z, reach))
+    }
+    /// The stored chunk chunk (`x`, `z`) names: itself, without an alias.
+    fn stored(&self, x: i32, z: i32) -> (i32, i32) {
+        self.alias.chunk(x, z)
+    }
+    /// The positions of stored chunk (`x`, `z`) an area at stored chunks can be near: itself, and
+    /// on an aliased level its aliases within [`IMAGE_REACH`] of a stored chunk.
+    fn images(&self, x: i32, z: i32) -> impl Iterator<Item = (i32, i32)> {
+        let mut images: SmallVec<[(i32, i32); 4]> = smallvec::smallvec![(x, z)];
+        self.alias
+            .aliases_near(x, z, IMAGE_REACH, |at| images.push(at));
+        images.into_iter()
+    }
+    fn near_finished_flat(&self, x: i32, z: i32, reach: i32) -> bool {
         let gap = |d: i32| i64::from((d.abs() - reach).max(0));
         let (dx, dz) = (gap(x - self.center.0), gap(z - self.center.1));
         let r = i64::from(self.radius + 1);
@@ -5011,13 +5376,44 @@ impl Ranges<'_> {
             || self.in_band(x, z, 1 + reach)
     }
     fn in_range(&self, x: i32, z: i32, margin: i32) -> bool {
+        self.images(x, z)
+            .any(|(x, z)| self.in_range_flat(x, z, margin))
+    }
+    fn in_range_flat(&self, x: i32, z: i32, margin: i32) -> bool {
         self.in_main_range(x, z, margin)
             || self.in_extra(x, z, margin)
             || self.in_band(x, z, margin)
     }
-    /// Within `margin` of the pregeneration band.
+    /// Within `margin` of the pregeneration band, at any position naming stored chunk (`x`, `z`).
     fn in_band(&self, x: i32, z: i32, margin: i32) -> bool {
-        self.band.is_some_and(|b| b.within(x, z, margin))
+        self.band_image(x, z, margin).is_some()
+    }
+    /// The position naming stored chunk (`x`, `z`) within `margin` of the pregeneration band:
+    /// itself, or an alias. A band can reach much farther past the stored chunks than
+    /// [`IMAGE_REACH`] (a wide square or circle across an aliased edge), so its aliases are asked
+    /// out to the band's far edge.
+    fn band_image(&self, x: i32, z: i32, margin: i32) -> Option<(i32, i32)> {
+        let band = self.band?;
+        if band.within(x, z, margin) {
+            return Some((x, z));
+        }
+        if !self.alias.is_some() {
+            return None;
+        }
+        let reach = [band.x0, band.x1, band.z0, band.z1]
+            .into_iter()
+            .map(|v| v.unsigned_abs())
+            .max()
+            .unwrap_or(0)
+            .saturating_add(margin.unsigned_abs())
+            .min(i32::MAX as u32) as i32;
+        let mut image = None;
+        self.alias.aliases_near(x, z, reach, |(ax, az)| {
+            if image.is_none() && band.within(ax, az, margin) {
+                image = Some((ax, az));
+            }
+        });
+        image
     }
     /// Within `margin` of an extra area's square (Chebyshev distance, as
     /// vanilla's ticket levels spread).
@@ -5034,7 +5430,9 @@ impl Ranges<'_> {
     /// The columns meshed for drawing: those vanilla draws around the
     /// player (`in_view_distance`), and forced ones.
     fn in_view(&self, x: i32, z: i32) -> bool {
-        in_view_distance(self.center, self.radius, x, z) || self.forced.contains(&(x, z))
+        self.images(x, z).any(|(x, z)| {
+            in_view_distance(self.center, self.radius, x, z) || self.forced.contains(&(x, z))
+        })
     }
     fn in_main_range(&self, x: i32, z: i32, margin: i32) -> bool {
         let r = i64::from(self.radius + margin);
@@ -5190,7 +5588,9 @@ fn take_resent_column(
     if relight {
         for dz in -1..=1 {
             for dx in -1..=1 {
-                world.dirty_light.insert((key.0 + dx, key.1 + dz));
+                world
+                    .dirty_light
+                    .insert(world.chunks.canonical((key.0 + dx, key.1 + dz)));
             }
         }
     }
@@ -5646,6 +6046,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         retain_decoration_order(&mut order, &spawn_ranges, &empty_protos);
         for (x, z) in [(0, 0), (-1, 0), (0, -1), (1, 0)] {
@@ -5700,6 +6101,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: Some(&band),
+            alias: &NO_ALIAS,
         };
         let mut order = DecorationOrder::default();
         for z in band.z0 - 4..=band.z1 + 4 {
@@ -5909,7 +6311,7 @@ mod tests {
         let late = |x| {
             let mut chunk = Chunk::empty(x, 0);
             chunk.fresh = true;
-            Done::Generated(chunk)
+            Done::Generated(chunk, Some(u64::MAX))
         };
         streaming.finishing.extend([(100, 0), (101, 0)]);
         streaming.shared.done.send(late(100));
@@ -6034,7 +6436,12 @@ mod tests {
         let generator = Arc::new(Saved::default());
         let mut streaming = Streaming::new(generator.clone(), resources_context(), 2);
         streaming.radius = 2;
-        streaming.own = Some(Arc::new(|x, _| x <= 0));
+        streaming.set_own(Some(Arc::new(|x, _| {
+            (x <= 0).then_some(Tenure {
+                since: 1,
+                open: true,
+            })
+        })));
         let mut world = World::new(BlockStateId(0), 0);
         let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
         while std::time::Instant::now() < end {
@@ -6076,7 +6483,12 @@ mod tests {
             let mut streaming = Streaming::new(Arc::new(Saved), resources_context(), 2);
             streaming.radius = 3;
             if own {
-                streaming.own = Some(Arc::new(|x, _| x <= 0));
+                streaming.set_own(Some(Arc::new(|x, _| {
+                    (x <= 0).then_some(Tenure {
+                        since: 1,
+                        open: true,
+                    })
+                })));
             }
             let mut world = World::new(BlockStateId(0), 0);
             let end = std::time::Instant::now() + std::time::Duration::from_secs(3);
@@ -6101,6 +6513,40 @@ mod tests {
         let want: Vec<_> = all_lit.iter().filter(|k| k.0 <= 0).copied().collect();
         assert!(held.iter().all(|k| k.0 <= 0));
         assert_eq!(lit, want, "held {held:?}");
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn passes_between_ticks_do_not_bring_the_unload_sweep_forward() {
+        use horizon_world::registry::BlockStateId;
+        struct Unused;
+        impl ChunkGenerator for Unused {
+            type Worker = ();
+            fn worker(&self) {}
+            fn proto(&self, _: &mut (), _: i32, _: i32) -> Proto {
+                Box::new(())
+            }
+            fn finish(&self, _: Proto) -> Chunk {
+                Chunk::empty(0, 0)
+            }
+        }
+        let mut streaming = Streaming::new(Arc::new(Unused), resources_context(), 1);
+        streaming.radius = -1;
+        let mut world = World::new(BlockStateId(0), 0);
+        let _ = streaming.update(&mut world);
+        world
+            .chunks
+            .insert((100, 0), Arc::new(Chunk::empty(100, 0)));
+        streaming.between_ticks = true;
+        for _ in 0..40 {
+            let _ = streaming.update(&mut world);
+        }
+        assert!(world.chunks.contains_key(&(100, 0)));
+        streaming.between_ticks = false;
+        for _ in 0..9 {
+            let _ = streaming.update(&mut world);
+        }
+        assert!(!world.chunks.contains_key(&(100, 0)));
     }
 
     #[test]
@@ -7662,13 +8108,14 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         let generate = |x, z, priority, order| Queued {
             priority,
             at: Some((x, z)),
             bias: 0,
             order,
-            job: Job::Generate(x, z),
+            job: Job::Generate(x, z, None),
         };
         // Both queued around an earlier centre, where the farther job came first.
         let earlier = ranges((40, 0));
@@ -7717,7 +8164,7 @@ mod tests {
             at: Some((x, z)),
             bias: 0,
             order,
-            job: Job::Generate(x, z),
+            job: Job::Generate(x, z, None),
         };
         let save = |order| Queued {
             priority: i64::MIN,
@@ -7961,6 +8408,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 },
                 world: &self.world,
                 generating: &self.generating,
@@ -8486,6 +8934,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 };
                 let square = |x: i32, z: i32, n: i32| {
                     (-n..=n).flat_map(move |dz| (-n..=n).map(move |dx| (x + dx, z + dz)))
@@ -8543,6 +8992,7 @@ mod tests {
                     cover: None,
                     forced_cover: None,
                     band: None,
+                    alias: &NO_ALIAS,
                 };
                 let span = radius * 3 + 20;
                 for x in -span..=span {
@@ -8565,6 +9015,138 @@ mod tests {
         }
     }
 
+    /// On an aliased level the areas sit at stored chunks, and a stored chunk across the aliased
+    /// edge from one is kept as its alias beside the area is: a player at chunk 1 of a level
+    /// whose X repeats every 64 chunks keeps chunk 63 (its alias -1) and a forced chunk at 0 keeps
+    /// 63 meshed and loaded, as an endless level keeps -1.
+    /// A pregeneration band wider than the image reach across an aliased edge still asks for the
+    /// stored chunks its far aliases name: on a 64-chunk X repeat, a square band over X 63..=127
+    /// needs stored X 50 (its alias 114), and a circle shifted to X 1..=255 needs stored X 0 (its
+    /// alias 128).
+    #[test]
+    fn a_wide_band_across_an_aliased_edge_reaches_its_far_aliases() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let forced = HashSet::new();
+        let ranges = |band| Ranges {
+            center: (0, 0),
+            radius: -1,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: Some(band),
+            alias: &alias,
+        };
+        let square = Band {
+            x0: 63,
+            x1: 127,
+            z0: 968,
+            z1: 1032,
+            circle: None,
+        };
+        assert!(ranges(&square).in_range(50, 1000, 0));
+        assert!(!ranges(&square).in_range(50, 900, 0));
+        let circle = Band {
+            x0: 1,
+            x1: 255,
+            z0: 860,
+            z1: 880,
+            circle: Some(((128, 1000), 128)),
+        };
+        assert!(ranges(&circle).in_range(0, 873, 0));
+    }
+
+    /// A mod's ticket placed at a far alias holds its stored chunk and every alias of it: on a
+    /// 64-chunk X repeat a ticket at chunk 10265 holds stored chunk 25, and 89 and -39 with it.
+    #[test]
+    fn a_mod_ticket_at_a_far_alias_holds_its_stored_chunk() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let mut tickets = ModTickets::default();
+        let ticket = ModTicket {
+            controller: 0,
+            owner: crate::mod_chunk_tickets::TicketOwner::Entity(1),
+            chunk: (10265, 0),
+            natural_spawning: false,
+        };
+        assert!(tickets.insert(ticket.clone()));
+        for x in [25, 89, -39, 10265] {
+            assert!(mod_holds_at(&tickets, &alias, x, 0), "{x}");
+        }
+        assert!(!mod_holds_at(&tickets, &alias, 26, 0));
+        assert!(!mod_holds_at(&tickets, &alias, 25, 1));
+        // Without the alias only the chunk it was placed at.
+        assert!(mod_holds_at(&tickets, &NO_ALIAS, 10265, 0));
+        assert!(!mod_holds_at(&tickets, &NO_ALIAS, 25, 0));
+        assert!(tickets.remove(&ticket));
+        assert!(!mod_holds_at(&tickets, &alias, 25, 0));
+    }
+
+    /// Mobs measure from stored blocks: a loader named at a far alias must stand in its stored
+    /// chunk too.
+    #[test]
+    fn a_loader_at_a_far_alias_stands_in_its_stored_chunk() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let mut tickets = ModTickets::default();
+        assert!(tickets.insert_with_footprint(
+            ModTicket {
+                controller: 0,
+                owner: crate::mod_chunk_tickets::TicketOwner::Block([164248, 64, 8]),
+                chunk: (10265, 0),
+                natural_spawning: true,
+            },
+            crate::mod_chunk_tickets::TicketFootprint::Compact3x3,
+        ));
+        let loader = compact_at_alias(&tickets, &alias, (25, 0)).and_then(|c| c.loader);
+        assert_eq!(loader.map(|l| l.block), Some([408, 64, 8]));
+    }
+
+    #[test]
+    fn an_area_beside_an_aliased_edge_keeps_the_chunks_across_it() {
+        let alias = LevelAlias::new(Some(Arc::new(horizon_core::chunk_alias::RepeatX(64))));
+        let forced = HashSet::from([(0, 40)]);
+        let r = Ranges {
+            center: (1, 0),
+            radius: 8,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: None,
+            alias: &alias,
+        };
+        let flat = Ranges {
+            center: (1, 0),
+            radius: 8,
+            extra: &[],
+            forced: &forced,
+            cover: None,
+            forced_cover: None,
+            band: None,
+            alias: &NO_ALIAS,
+        };
+        for decorates in [true, false] {
+            for z in -12..=12 {
+                for x in 0..64 {
+                    // The alias of `x` beside the stored chunks at 0..64: x - 64 for the east end.
+                    let near = if x >= 32 { x - 64 } else { x };
+                    assert_eq!(
+                        r.requested(x, z, decorates),
+                        flat.requested(near, z, decorates),
+                        "({x}, {z})"
+                    );
+                    assert_eq!(
+                        r.unloaded(x, z, decorates),
+                        flat.unloaded(near, z, decorates),
+                        "({x}, {z})"
+                    );
+                    assert_eq!(r.in_view(x, z), flat.in_view(near, z), "({x}, {z})");
+                }
+            }
+        }
+        assert!(r.requested(63, 0, false) && !r.unloaded(63, 40, false));
+        assert_eq!(r.stored(-1, 5), (63, 5));
+    }
+
     /// An idle dedicated server keeps no area around its centre: only a spawn
     /// search's chunk (FULL alone: its 3x3 decorated, 5x5 generated) and the
     /// forced chunks.
@@ -8580,6 +9162,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         for x in -5i32..=15 {
             for z in -13i32..=7 {
@@ -8614,6 +9197,7 @@ mod tests {
                 cover: None,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let level = |x: i32, z: i32| 31 + ((x - 40).abs().max((z + 9).abs()) - view).max(0);
             for x in 40 - view - 8..=40 + view + 8 {
@@ -8669,6 +9253,7 @@ mod tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         let level = |x: i32, z: i32| 31 + (x - 40).abs().max((z + 40).abs());
         for x in 40 - 6..=40 + 6 {
@@ -8810,6 +9395,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let (scan, grid) = (ranges(None), ranges(Some(&cover)));
             let span = [4, 30, 120][case % 3] + 40;
@@ -8854,6 +9440,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             let (scan, buckets) = (ranges(None), ranges(Some(&cover)));
             // Around each area, and on a coarse lattice over the whole spread. A debug build
@@ -8930,6 +9517,7 @@ mod cover_tests {
                 cover,
                 forced_cover: None,
                 band: None,
+                alias: &NO_ALIAS,
             };
             // The columns streaming asks about: everything kept, and the
             // generation scan's ring past it.
@@ -9107,6 +9695,7 @@ mod reload_tests {
             cover: None,
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         assert_eq!(ranges.priority(4, 0), 0);
         assert_eq!(ranges.priority(1, 0), 9);
@@ -9121,6 +9710,7 @@ mod reload_tests {
             cover: Some(&cover),
             forced_cover: None,
             band: None,
+            alias: &NO_ALIAS,
         };
         assert_eq!(covered_ranges.priority(4, 0), 0);
         assert_eq!(covered_ranges.priority(20, 0), 0);
@@ -9195,6 +9785,215 @@ mod reload_tests {
                 "radius = -1 must not schedule or generate chunks around (0, 0)"
             );
             assert!(generator.saved_loads.load(Ordering::Relaxed) >= 98);
+        }
+    }
+
+    /// A level's save that several streamers write, and one streamer's hold on its chunk (1, 0).
+    struct SharedLevel {
+        /// The block chunk (1, 0) was saved with last.
+        saved: std::sync::Mutex<Option<u32>>,
+        hold: std::sync::Mutex<Option<Tenure>>,
+        /// Reads of (1, 0) that found what was saved, and wait to hand it over while `closed`.
+        read: std::sync::atomic::AtomicUsize,
+        closed: std::sync::atomic::AtomicBool,
+        /// How often (1, 0) was finished from its proto chunk, which waits while `finish_closed`.
+        finished: std::sync::atomic::AtomicUsize,
+        finish_closed: std::sync::atomic::AtomicBool,
+        /// The thread that ticks: it reads nothing from the save.
+        tick: std::thread::ThreadId,
+    }
+    impl SharedLevel {
+        fn new(saved: Option<u32>, hold: Option<Tenure>, closed: bool) -> Self {
+            Self {
+                saved: std::sync::Mutex::new(saved),
+                hold: std::sync::Mutex::new(hold),
+                read: Default::default(),
+                closed: std::sync::atomic::AtomicBool::new(closed),
+                finished: Default::default(),
+                finish_closed: Default::default(),
+                tick: std::thread::current().id(),
+            }
+        }
+        fn wait_while(gate: &std::sync::atomic::AtomicBool) {
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+            while gate.load(std::sync::atomic::Ordering::SeqCst)
+                && std::time::Instant::now() < deadline
+            {
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+    impl ChunkGenerator for SharedLevel {
+        type Worker = ();
+        fn worker(&self) {}
+        fn proto(&self, _: &mut (), x: i32, z: i32) -> Proto {
+            Box::new((x, z))
+        }
+        fn finish(&self, proto: Proto) -> Chunk {
+            let (x, z) = *proto.downcast::<(i32, i32)>().unwrap();
+            if (x, z) == (1, 0) {
+                self.finished
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Self::wait_while(&self.finish_closed);
+            }
+            Chunk::empty(x, z)
+        }
+        fn load(&self, x: i32, z: i32) -> Option<Chunk> {
+            use std::sync::atomic::Ordering;
+            assert_ne!(
+                std::thread::current().id(),
+                self.tick,
+                "a chunk read from the save on the thread that ticks"
+            );
+            let mut chunk = Chunk::empty(x, z);
+            chunk.lit = true;
+            chunk.light_loaded = true;
+            if (x, z) == (1, 0) {
+                let block = *self.saved.lock().unwrap();
+                self.read.fetch_add(1, Ordering::SeqCst);
+                Self::wait_while(&self.closed);
+                chunk.set(0, 64, 0, block?);
+            }
+            Some(chunk)
+        }
+    }
+
+    /// A streamer of `level` that holds chunk (1, 0) as the level says, and has it asked for.
+    fn streamer_of(level: &Arc<SharedLevel>) -> Streaming {
+        horizon_threads::jobs::configure(3);
+        let (_scratch, assets, render, tables, biomes) = crate::mesher::source_tests::fixture();
+        let context = Arc::new(WorkerContext {
+            assets: Arc::new(assets),
+            render: Arc::new(render),
+            tables: Arc::new(tables),
+            biomes: Arc::new(biomes),
+            light: Arc::new(crate::light::tests::tables()),
+            hidden_states: Arc::from([]),
+            part_tables: Default::default(),
+        });
+        let mut streaming = Streaming::new(level.clone(), context, 2);
+        streaming.mesh = false;
+        streaming.radius = -1;
+        streaming.extra = vec![((1, 0), 0)];
+        let own = level.clone();
+        streaming.set_own(Some(Arc::new(move |x, z| {
+            if (x, z) == (1, 0) {
+                *own.hold.lock().unwrap()
+            } else {
+                Some(Tenure {
+                    since: 1,
+                    open: true,
+                })
+            }
+        })));
+        streaming
+    }
+
+    /// Streams a level of `saved` with `hold` on chunk (1, 0) until `until`, then hands the chunk over: the
+    /// holder before saved it with block 42, and it is this streamer's under `then`. The block it gets.
+    fn block_after_a_hand_over(
+        saved: Option<u32>,
+        hold: Option<Tenure>,
+        closed: bool,
+        until: impl Fn(&Streaming, &SharedLevel) -> bool,
+        then: Tenure,
+    ) -> u32 {
+        use horizon_world::registry::BlockStateId;
+        use std::time::{Duration, Instant};
+        let level = Arc::new(SharedLevel::new(saved, hold, closed));
+        let mut streaming = streamer_of(&level);
+        let mut world = World::new(BlockStateId(0), 0);
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while !until(&streaming, &level) {
+            assert!(Instant::now() < deadline, "nothing to hand over");
+            let _ = streaming.update(&mut world);
+            streaming.wait(Duration::from_millis(5));
+        }
+        assert!(!world.chunks.contains_key(&(1, 0)));
+        *level.saved.lock().unwrap() = Some(42);
+        *level.hold.lock().unwrap() = Some(then);
+        level
+            .closed
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        while !world.chunks.contains_key(&(1, 0)) {
+            assert!(Instant::now() < deadline, "the chunk never came");
+            let _ = streaming.update(&mut world);
+            streaming.wait(Duration::from_millis(5));
+        }
+        world.block(16, 64, 0).0
+    }
+
+    /// A read of a chunk that began before the chunk was this streamer's brings what an earlier holder has saved
+    /// over since: it is read again.
+    #[test]
+    fn a_read_from_before_a_hand_over_is_not_used_after_it() {
+        use std::sync::atomic::Ordering;
+        let tenure = |since, open| Tenure { since, open };
+        for (name, hold, then) in [
+            ("somebody else's", None, tenure(3, true)),
+            (
+                "claimed, still held",
+                Some(tenure(3, false)),
+                tenure(3, true),
+            ),
+            ("given up and back", Some(tenure(2, true)), tenure(4, true)),
+        ] {
+            let started = |_: &Streaming, l: &SharedLevel| l.read.load(Ordering::SeqCst) == 1;
+            let got = block_after_a_hand_over(Some(7), hold, true, started, then);
+            assert_eq!(got, 42, "{name}");
+        }
+    }
+
+    /// The same for a chunk that was not saved yet when this streamer made its proto chunk, for the chunks beside
+    /// it: finishing that one would undo what was built in the chunk since.
+    #[test]
+    fn a_proto_from_before_a_hand_over_does_not_replace_the_chunk_saved_since() {
+        let made = |s: &Streaming, _: &SharedLevel| s.protos.contains_key(&(1, 0));
+        let then = Tenure {
+            since: 3,
+            open: true,
+        };
+        assert_eq!(block_after_a_hand_over(None, None, false, made, then), 42);
+    }
+
+    /// A chunk that changed hands while it was generated is looked for in the save by a worker, and once for each
+    /// change: what nobody saved is kept as it was generated, and what somebody did is taken instead.
+    #[test]
+    fn a_chunk_generated_across_a_hand_over_is_checked_off_the_tick_and_not_generated_again() {
+        use horizon_world::registry::BlockStateId;
+        use std::sync::atomic::Ordering;
+        use std::time::{Duration, Instant};
+        let held = |since| Some(Tenure { since, open: true });
+        for (name, saved, reads) in [("nobody saved it", None, 1), ("somebody did", Some(42), 2)] {
+            let level = Arc::new(SharedLevel::new(None, held(2), false));
+            level.finish_closed.store(true, Ordering::SeqCst);
+            let mut streaming = streamer_of(&level);
+            let mut world = World::new(BlockStateId(0), 0);
+            let deadline = Instant::now() + Duration::from_secs(20);
+            let mut run = |until: &dyn Fn(&World) -> bool| {
+                while !until(&world) {
+                    assert!(Instant::now() < deadline, "{name}: it never came");
+                    let _ = streaming.update(&mut world);
+                    streaming.wait(Duration::from_millis(5));
+                }
+                world.block(16, 64, 0).0
+            };
+            run(&|_| level.finished.load(Ordering::SeqCst) == 1);
+            let before = level.read.load(Ordering::SeqCst);
+            *level.hold.lock().unwrap() = held(4);
+            level.closed.store(true, Ordering::SeqCst);
+            level.finish_closed.store(false, Ordering::SeqCst);
+            run(&|_| level.read.load(Ordering::SeqCst) == before + 1);
+            // It changes hands once more under that look at the save.
+            if saved.is_some() {
+                *level.saved.lock().unwrap() = saved;
+                *level.hold.lock().unwrap() = held(6);
+            }
+            level.closed.store(false, Ordering::SeqCst);
+            let got = run(&|w| w.chunks.contains_key(&(1, 0)));
+            assert_eq!(got, saved.unwrap_or(0), "{name}");
+            assert_eq!(level.read.load(Ordering::SeqCst) - before, reads, "{name}");
+            assert_eq!(level.finished.load(Ordering::SeqCst), 1, "{name}");
         }
     }
 
@@ -9302,9 +10101,12 @@ mod reload_tests {
         streaming.radius = -1;
         streaming.center = (0, 0);
         streaming.extra = vec![((1, 0), 0)];
-        streaming.own = Some(Arc::new(move |x, _| {
-            x <= 0 || owns_one_cb.load(Ordering::Acquire)
-        }));
+        streaming.set_own(Some(Arc::new(move |x, _| {
+            (x <= 0 || owns_one_cb.load(Ordering::Acquire)).then_some(Tenure {
+                since: 1,
+                open: true,
+            })
+        })));
 
         let mut world = World::new(BlockStateId(0), 0);
         let _ = streaming.update(&mut world);
@@ -9329,7 +10131,7 @@ mod reload_tests {
         {
             let mut queue = streaming.shared.queue.lock().unwrap();
             for queued in queue.drain() {
-                if let Job::Generate(x, z) = queued.job {
+                if let Job::Generate(x, z, _) = queued.job {
                     streaming.generating.remove(&(x, z));
                 }
             }
@@ -9510,7 +10312,7 @@ mod reload_tests {
         {
             let mut queue = streaming.shared.queue.lock().unwrap();
             for queued in queue.drain() {
-                if let Job::Generate(x, z) = queued.job {
+                if let Job::Generate(x, z, _) = queued.job {
                     streaming.generating.remove(&(x, z));
                 }
             }

@@ -66,6 +66,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
             waterlogged: false,
             random_offset: false,
             outline_offset: false,
+            spawn_terrain_particles: true,
             legacy_solid: false,
             sturdy_full: 0,
             classes: Arc::from([]),
@@ -258,6 +259,7 @@ fn ravager_steering_follows_resolved_raiders_tag() {
         asks_baby_spawn: false,
         asks_is_ladder: false,
         border: None,
+        compact_tickets: None,
         section_writer: None,
     };
 
@@ -354,5 +356,30 @@ fn ravager_steering_follows_resolved_raiders_tag() {
             Some(&pack_tags)
         ) & CONTROLLED,
         CONTROLLED
+    );
+    // A pack's non_controlling_rider tag removes a rider's control.
+    let non_controlling = HashMap::from([(
+        "minecraft:non_controlling_rider".to_owned(),
+        HashSet::from(["minecraft:pillager".to_owned()]),
+    )]);
+    assert_eq!(
+        drive_flags(
+            Species::Spider,
+            Species::Pillager,
+            "minecraft:pillager",
+            None
+        ) & (CONTROLLED | TARGET),
+        CONTROLLED,
+        "a spider disables CONTROLLED for a pillager rider by default"
+    );
+    assert_eq!(
+        drive_flags(
+            Species::Spider,
+            Species::Pillager,
+            "minecraft:pillager",
+            Some(&non_controlling)
+        ) & (CONTROLLED | TARGET),
+        0,
+        "the pack's non_controlling_rider tag clears the spider's disabled flags"
     );
 }

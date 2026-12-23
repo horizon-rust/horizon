@@ -3182,6 +3182,7 @@ dependencies = [
  "horizon-game-discovery",
  "horizon-mod-api",
  "horizon-mod-api-gen",
+ "horizon-mod-api-macros",
  "horizon-mod-runtime",
  "horizon-world",
  "log",
@@ -3442,6 +3443,8 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "horizon-addresses",
+ "horizon-chunk-codec",
+ "horizon-chunk-store",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -3458,6 +3461,7 @@ dependencies = [
  "toml",
  "ureq",
  "windows-sys 0.61.2",
+ "xxhash-rust",
  "zip",
 ]
 
