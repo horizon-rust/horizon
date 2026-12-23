@@ -311,6 +311,15 @@ impl Game<'_> {
             .filter(|stack| stack.count > 0 && &*stack.item != "minecraft:air")
     }
 
+    /// Checked by the local rotation setters and reads: a logged-in client world with a local
+    /// player, else `NoWorld`.
+    fn local_rotation_ready(&self) -> Result<(), mod_api::LocalRotationError> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return Err(mod_api::LocalRotationError::NoWorld);
+        }
+        Ok(())
+    }
+
     /// `setYRot` / `setXRot` of the local player by a client mod: yaw as given, pitch `% 360`
     /// clamped to -90..90, the previous angles moved by as much (`Entity.turn`). Sends nothing:
     /// the tick's player sync (`remote_send_state`) carries the look.
@@ -319,9 +328,7 @@ impl Game<'_> {
         yaw: f32,
         pitch: f32,
     ) -> Result<(), mod_api::LocalRotationError> {
-        if self.native_session().is_none() || self.player.is_none() {
-            return Err(mod_api::LocalRotationError::NoWorld);
-        }
+        self.local_rotation_ready()?;
         if !(yaw.is_finite() && pitch.is_finite()) {
             return Err(mod_api::LocalRotationError::NotFinite);
         }
@@ -335,6 +342,132 @@ impl Game<'_> {
             model.previous_head_pitch += turned_pitch;
             model.head_pitch = pitch;
         }
+        Ok(())
+    }
+
+    /// The local player's previous view angles (`Entity.yRotO`, `Entity.xRotO`) set directly,
+    /// without wrapping or clamping and without changing the current view.
+    pub(in crate::game) fn set_local_rotation_previous(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !(yaw.is_finite() && pitch.is_finite()) {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_head_pitch = pitch;
+        self.rope_rot_old = (yaw, pitch);
+        Ok(())
+    }
+
+    /// The local player's body yaw as `[current, previous]`
+    /// (`LivingEntity.yBodyRot`, `yBodyRotO`). `[0.0, 0.0]` before the body model exists.
+    pub(in crate::game) fn local_body_yaw(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([0.0, 0.0], |m| [m.body_yaw, m.previous_body_yaw]),
+        )
+    }
+
+    /// Builds the local player's body model from the player's position and type when it is not
+    /// there yet, with the same initial body yaw as `tick_player_model`.
+    fn ensure_local_player_model(&mut self) -> bool {
+        // Reconfiguration removes the player before its unload hook runs: a model left over
+        // from then is not the local player's.
+        let Some(p) = self.player.as_ref() else {
+            return false;
+        };
+        if self.player_model.is_some() {
+            return true;
+        }
+        let Some(kind) = self.res.player_type().clone() else {
+            return false;
+        };
+        let mut m = horizon_client::mobs::Mob::new(0, kind, p.position, self.yaw);
+        m.body_yaw = 0.0;
+        m.previous_body_yaw = 0.0;
+        m.head_pitch = self.pitch;
+        // The view turns from its own previous pitch, not from level, on the first frame.
+        m.previous_head_pitch = self.rope_rot_old.1;
+        if let Some(mount) = self
+            .riding
+            .and_then(|id| self.mobs.iter().find(|mob| mob.id == id))
+        {
+            m.extra.mount = Some(mount.id);
+            m.extra.vehicle_body = Some((mount.id, mount.previous_body_yaw, mount.body_yaw));
+        }
+        self.player_model = Some(m);
+        true
+    }
+
+    /// The local player's body model, built when it is not there yet; `NoWorld` when it cannot be.
+    fn local_player_model(
+        &mut self,
+    ) -> Result<&mut horizon_client::mobs::Mob, mod_api::LocalRotationError> {
+        self.ensure_local_player_model();
+        self.player_model
+            .as_mut()
+            .ok_or(mod_api::LocalRotationError::NoWorld)
+    }
+
+    /// Sets the local player's head yaw (`Entity.setYHeadRot`) without wrapping or touching the
+    /// previous head yaw.
+    pub(in crate::game) fn set_local_head_yaw(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.head_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's previous-frame head yaw (`Entity.yHeadRotO`) without wrapping or
+    /// touching the current head yaw.
+    pub(in crate::game) fn set_local_head_yaw_previous(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_head_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping or
+    /// touching the previous body yaw.
+    pub(in crate::game) fn set_local_body_yaw(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.body_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's previous-frame body yaw (`LivingEntity.yBodyRotO`) without
+    /// wrapping or touching the current body yaw.
+    pub(in crate::game) fn set_local_body_yaw_previous(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_body_yaw = yaw;
         Ok(())
     }
 
@@ -605,25 +738,8 @@ impl Game<'_> {
         if !yaw.is_finite() || self.native_local_status(player).is_none() {
             return Ok(false);
         }
-        let Some(p) = self.player.as_ref() else {
+        if !self.ensure_local_player_model() {
             return Ok(false);
-        };
-        if self.player_model.is_none() {
-            let Some(kind) = self.res.player_type().clone() else {
-                return Ok(false);
-            };
-            let mut m = horizon_client::mobs::Mob::new(0, kind, p.position, self.yaw);
-            m.body_yaw = 0.0;
-            m.previous_body_yaw = 0.0;
-            m.head_pitch = self.pitch;
-            if let Some(mount) = self
-                .riding
-                .and_then(|id| self.mobs.iter().find(|mob| mob.id == id))
-            {
-                m.extra.mount = Some(mount.id);
-                m.extra.vehicle_body = Some((mount.id, mount.previous_body_yaw, mount.body_yaw));
-            }
-            self.player_model = Some(m);
         }
         if let Some(m) = self.player_model.as_mut() {
             m.body_yaw = yaw;
@@ -1819,6 +1935,99 @@ pub(super) mod tests {
                 !game.send_spectator_teleport([0, 0]),
                 "non-spectator teleport refused"
             );
+        });
+    }
+
+    /// `set_local_rotation_previous`, `local_body_yaw` and the local head/body yaw setters: each
+    /// writes its own field without disturbing the others, and needs a logged-in client world
+    /// with a local player.
+    #[ignore = "daily"]
+    #[test]
+    fn local_head_body_yaw_and_previous_rotation_setters() {
+        use mod_api::LocalRotationError;
+        with_client_game(|game| {
+            assert_eq!(game.local_body_yaw(), None, "no client world");
+            assert_eq!(
+                game.set_local_body_yaw(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            assert_eq!(
+                game.set_local_rotation_previous(10.0, 5.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            let _server = logged_client(game);
+            assert_eq!(game.local_body_yaw(), None, "no local player");
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.yaw = 15.0;
+            game.pitch = -30.0;
+            game.rope_rot_old = (1.0, 2.0);
+            assert_eq!(game.local_body_yaw(), Some([0.0, 0.0]));
+
+            // Each yaw setter may be the one that builds the model: the pitch the view turns
+            // from is kept.
+            for set in [
+                super::Game::set_local_head_yaw,
+                super::Game::set_local_head_yaw_previous,
+                super::Game::set_local_body_yaw,
+                super::Game::set_local_body_yaw_previous,
+            ] {
+                game.player_model = None;
+                assert_eq!(set(game, 5.0), Ok(()));
+                let model = game.player_model.as_ref().unwrap();
+                assert_eq!((model.previous_head_pitch, model.head_pitch), (2.0, -30.0));
+            }
+            game.player_model = None;
+
+            assert_eq!(game.set_local_rotation_previous(100.0, -12.0), Ok(()));
+            assert_eq!(game.rope_rot_old, (100.0, -12.0));
+            assert_eq!(game.local_rotation(), Some([15.0, -30.0]));
+            assert_eq!(
+                game.set_local_rotation_previous(f32::NAN, 0.0),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(game.rope_rot_old, (100.0, -12.0));
+
+            assert_eq!(game.set_local_body_yaw(395.5), Ok(()));
+            assert_eq!(game.local_body_yaw(), Some([395.5, 0.0]));
+            assert_eq!(game.set_local_body_yaw_previous(12.5), Ok(()));
+            assert_eq!(game.local_body_yaw(), Some([395.5, 12.5]));
+            assert_eq!(
+                game.set_local_body_yaw(f32::INFINITY),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(game.local_body_yaw(), Some([395.5, 12.5]));
+
+            assert_eq!(game.set_local_head_yaw(77.0), Ok(()));
+            assert_eq!(game.set_local_head_yaw_previous(66.0), Ok(()));
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_yaw, model.previous_head_yaw), (77.0, 66.0));
+            assert_eq!(model.previous_head_pitch, -12.0);
+            assert_eq!(
+                game.set_local_head_yaw(f32::NAN),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(
+                game.set_local_head_yaw_previous(f32::NAN),
+                Err(LocalRotationError::NotFinite)
+            );
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_yaw, model.previous_head_yaw), (77.0, 66.0));
+            assert_eq!(game.yaw, 15.0, "the view yaw is untouched");
+            assert_eq!(game.pitch, -30.0, "the view pitch is untouched");
+
+            let player = game.local_player().unwrap();
+            game.player = None;
+            assert!(
+                matches!(game.player_set_body_yaw(player, 1.0), Ok(false)),
+                "a model left without its player is not written"
+            );
+            assert_eq!(game.player_model.as_ref().unwrap().body_yaw, 395.5);
         });
     }
 

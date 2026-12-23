@@ -42,17 +42,21 @@ pub(super) fn ally_of_player(m: &Mob, player: Option<[i32; 4]>) -> bool {
     tamed_by(m, player) || m.species() == Species::Allay && m.extra.tame
 }
 
-/// A `TamableAnimal` that `isTame()` and `isOwnedBy` the player `owner` (its UUID).
-fn tamed_by(m: &Mob, owner: Option<[i32; 4]>) -> bool {
-    let tamable = matches!(
+/// A mob whose class is a `TamableAnimal`.
+pub(super) fn is_tamable(m: &Mob) -> bool {
+    matches!(
         m.species(),
         Species::Wolf
             | Species::Cat
             | Species::Parrot
             | Species::Nautilus
             | Species::ZombieNautilus
-    );
-    tamable && m.extra.tame && m.extra.owner.is_some() && m.extra.owner == owner
+    )
+}
+
+/// A `TamableAnimal` that `isTame()` and `isOwnedBy` the player `owner` (its UUID).
+fn tamed_by(m: &Mob, owner: Option<[i32; 4]>) -> bool {
+    is_tamable(m) && m.extra.tame && m.extra.owner.is_some() && m.extra.owner == owner
 }
 
 /// The player a server player's blow landed on, as `MaceItem.hurtEnemy` reads it for a smash.

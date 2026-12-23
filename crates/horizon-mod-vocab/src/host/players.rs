@@ -485,6 +485,35 @@ pub trait PlayersClientHost {
     #[access(ClientSetup)]
     fn local_selected_slot(&self) -> Option<u8>;
     /// Side: client.
+    /// Sets the local player's head yaw (`Entity.setYHeadRot`) without wrapping, leaving the
+    /// previous head yaw untouched. The local body model is built first if it has not been;
+    /// the view yaw and body yaw are not changed. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame head yaw (`Entity.yHeadRotO`) without wrapping,
+    /// leaving the current head yaw untouched. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping, leaving
+    /// the previous body yaw untouched. The local body model is built first if it has not been.
+    /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in
+    /// client world or without a local player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame body yaw (`LivingEntity.yBodyRotO`) without
+    /// wrapping, leaving the current body yaw untouched. `NotFinite`, changing nothing, for a
+    /// NaN or infinite value; `NoWorld` outside a logged-in client world or without a local
+    /// player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
     /// The local player's 36 main inventory slots (`Inventory.getItems`), hotbar first (0 to 8),
     /// the off hand, armor, the crafting grid and the cursor excluded; each slot `None` when it is
     /// empty. This is the client's own copy, as the hotbar and the inventory screen draw it, not

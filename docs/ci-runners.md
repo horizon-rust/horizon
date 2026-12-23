@@ -14,7 +14,7 @@ we have to the max") every job that can runs on our own machines, and GitHub's p
 | `playhorizon-light-1`…`-12` | playhorizon (partner's server, 8 vCPU) | `horizon-light`, `playhorizon-light` | The bots that run main's own scripts: `pr labels`, `overlap note`, `cancel-on-close`, `claim command`, `triage command`, `mojang republish`, `nightly build`'s `answer`, and `checks`' `parity-scope` |
 | `playhorizon-ci-1`, `playhorizon-ci-2` | playhorizon | `playhorizon-ci` | Nothing routed since 2026-11-03 (they took `checks` of this repository's own pull requests with the old `SELF_HOSTED_CI=all`) |
 | `playhorizon-horizon` | playhorizon, when registered | `horizon-game` | Pull-request parity ([release-flow.md](release-flow.md#the-parity-job)): automatic only with `SELF_HOSTED_PARITY=true`, otherwise only a `run-parity`/`frame-identity` label queues it; no current repository runner advertises this label |
-| `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` on pushes to `main` and trusted manual dispatches |
+| `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` every night and on trusted manual dispatches on `main` |
 | `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-release`, `horizon-nightly` | The nightly audit and any remaining Mac-only job wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
 
 The parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user homes,
@@ -202,9 +202,9 @@ builds twice.
 
 `.github/workflows/parity-hosted.yml` runs vanilla harnesses on Blacksmith's 16-vCPU runners, outside the Mac mini.
 A push to main starts it for every harness hosted runners can run, that commit alone (not merged with a newer
-main), at most every 3 hours, and a maintainer can start it by hand. It is advisory: no required check waits for
-it, and its jobs are named `hosted parity …` so nobody mistakes them for the Mac's `parity / parity`. The job to read is
-`hosted parity (advisory)`: it fails when a shard failed, when the plan failed, and when the run had no access to
+main), at most every 3 hours, and a maintainer can start it by hand. A full run of main is what a Nightly and an SDK
+wait for ([below](#the-nightlys-gate)); any other run is advisory. No required check waits for it, and its jobs are named `hosted parity …` so nobody mistakes them for the Mac's `parity / parity`. The job to read is
+`hosted parity verdict`: it fails when a shard failed, when the plan failed, and when the run had no access to
 the data ("hosted parity did not run: no access to the data"). It passes only when every shard passed, or when the
 plan had nothing to run.
 
@@ -212,32 +212,61 @@ plan had nothing to run.
   Of the runs waiting, GitHub keeps only the newest. A hand-started run has a group of its own. There is no
   schedule: a scheduled event carries no repository object, which the cache gate and the trusted commit read.
 - **Spacing.** A push runs in full only when main's last full push run started at least 3 hours ago, about 8 a day.
-  Otherwise its first job, `hosted parity spacing`, ends it: `hosted parity (advisory)` passes with one line saying
+  Otherwise its first job, `hosted parity spacing`, ends it: `hosted parity verdict` passes with one line saying
   when the last full run started and after when the next push runs in full, and leaves no verdict. A full push run
   uploads a `parity-hosted-full-start` artifact (kept a day). The spacing job reads the newest one whose run the
-  runs API names as this workflow file's, on a push to main of this repository (another workflow's marker holds
+  runs API names as this workflow file's, a push or hand start on main of this repository (another workflow's marker holds
   nothing back), with `actions: read`, the only permission any job has beyond `contents: read`; it checks nothing
   out, restores nothing and holds no secret. What it cannot read skips the run. A hand start (`-f full=true`, as the
-  Nightly cut uses) is never spaced.
-- **The verdict.** `hosted parity (advisory)` ends with the tested commit, the harnesses planned, passed and failed
-  (by name), those that passed only on retry, did not finish, or were left out (with why, as one escaped line), and
+  Nightly cut uses) is never spaced. When no push follows, `parity-catch-up.yml` asks every hour for a full run of
+  main's head if it has none, running, waiting or finished; that one is spaced as a push is. It also starts the checks
+  again at the newest commit with a full run, going on or green, when a later merge cancelled them while they waited:
+  a Nightly needs both on one commit. Such a rerun has a concurrency group of its own.
+- **A failure in a full run** is judged as parity-main judges it: `tools/parity_main.py verdict` runs the shard's failed
+  harnesses once more at the same commit, on the same runner, and the shard passes only when they all pass then. Each
+  harness that needed it is named in the verdict, and again wherever a Nightly takes the commit. Runs by name or by
+  `base` have no rerun.
+- **The verdict.** `hosted parity verdict` ends with the tested commit, the harnesses planned, passed and failed
+  (by name), those that passed only when run again or on a retry, did not finish, or were left out (with why, as one escaped line), and
   the known failing ones that failed again, passed in every harness or shard they cover (those can come off
   the differences registry once parity-main agrees, shards left out of the plan included), or passed where run but not in all
   of them. When shards ran, it passes only with every shard's results downloaded and a result for every planned
   harness; otherwise it fails as incomplete, naming what is missing. The same is in the `parity-hosted-verdict`
   artifact (`verdict.json`, kept 30 days) and on one `parity-hosted-verdict {...}` line of the job's log. Main's
-  verdict is the run whose `event` is `push` and `selection` is `full`.
+  verdict is the run whose `ref` is `refs/heads/main` and `selection` is `full`.
 
 ```sh
 gh workflow run parity-hosted.yml --ref <branch> -f harnesses="food light spawn_loot"   # these, by name
 gh workflow run parity-hosted.yml --ref <branch> -f base=<commit>                       # what the branch's changes reach
 gh workflow run parity-hosted.yml --ref <branch> -f full=true                           # everything, as main's pushes
+gh workflow run parity-hosted.yml --ref main -f full=true                               # main's newest commit, for a Nightly
+python3 tools/parity_gate.py <full SHA>                                                 # whether a Nightly may take a commit
 ```
+
+### The Nightly's gate
+
+`tools/parity_gate.py` decides whether the vanilla harnesses passed on a commit, for `tools/release_train.py`,
+`tools/ci/nightly.py` and the SDK's publication (`tools/prebuilt_game.py`). It asks GitHub's API, and anything missing,
+unreadable or unexpected is not green:
+
+- the run is `parity-hosted.yml`'s, of a push or a hand start on main, in this repository and not a fork (repository
+  ids compared), at exactly that commit, finished with success. The newest full run at the commit decides;
+- the plan job, every shard from 1 to N once and the verdict job all succeeded in the run's last attempt;
+- the verdict, downloaded by that run's id, names this run, this attempt and this commit alone (not merged with a newer
+  main), the full selection, no failure and nothing unfinished;
+- every harness in that commit's tree was planned, or is left out for a reason that holds everywhere: named only, deep
+  tier or known failing.
+
+A pull request can create artifacts, cache entries and statuses of any name, so none of those is read by its name alone.
+A push the spacing job ended is green but has no verdict, so it never counts.
+
+### How it runs
 
 - **The game's data.** Horizon's code never downloads the game. The data comes from `horizon-rust/vanilla-data`, a
   private repository of the maintainers' own Minecraft files.
   - It holds them encrypted (AES-256, zstd) in datasets made with `lab.py prepare`. The current dataset,
     `26.4.1-linux-x64`, contains jars and libraries without sources, sounds or other languages.
+    `tools/ci/vanilla-data.sh` adds the sounds and languages, checked against the version's asset index.
   - A read-only deploy key (`VANILLA_DATA_DEPLOY_KEY`) clones it. Workflows pass
     `VANILLA_DATA_PASSPHRASE_26_4_1` to the isolated fetch and cache scripts as `VANILLA_DATA_PASSPHRASE`.
     Older branches still use the original secret and `26.3-linux-x64`.
@@ -308,8 +337,8 @@ gh workflow run parity-hosted.yml --ref <branch> -f full=true                   
     records its own run finished (the restored state holds main's earlier ones). A harness without one, a shard
     stopped mid-run or mid-retry included, is listed as not finished, never as passed.
 - **Not run on hosted runners.** These are listed with their reason, never counted as passed:
-  - the harnesses the `hosted` entry of `tools/parity_hosts.json` excludes: sounds, other languages, sources, older
-    servers' worlds, the network;
+  - harnesses the `hosted` entry of `tools/parity_hosts.json` excludes (none now: `datafix` makes its shard's sample
+    worlds there with the older servers, which `tools/datafix_worlds.py` downloads and checks);
   - `named_only` and `local_only` ones, and known-failing registry ones except in a full run.
 - **A full run (main's pushes), 2026-11-23.** 659 harnesses (17 of them known failing; 42 left out), in 14 shards
   of about 50, then about 20-30 min a shard (a 50-harness shard took 29 min on 2026-11-22): about 280-420 minutes

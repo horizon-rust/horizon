@@ -110,6 +110,22 @@ carry rather than reading back intermediate ones.
 
 Native and wasm mods use the same listener ordering and cancellation rules. Wasm subscription records carry the hook name, signed priority, and receive-cancelled flag through the shared-memory Wire boundary at load time. The event's `cancelled` field crosses with its other writable fields.
 
+## Who an event is about
+
+Newer hooks carry a handle (`EntityRef`, `LivingRef`, `PlayerRef`). Older ones carry an id, and the common ones among
+them turn it into a handle: `event.player_ref(host)` for a player, `event.entity_ref(host)` for an entity.
+
+```rust,ignore
+fn living_death(&self, host: &mut dyn ServerHost, event: &mut LivingDeathEvent<'_>) -> Flow {
+    let Some(entity) = event.entity_ref(host) else { return Flow::Continue };
+    // …
+}
+```
+
+Both answer `None` once the player or entity is gone, and `player_ref` also for a fake player. Ask inside the hook: an entity id can name another entity later, so
+a mod that needs it afterwards keeps the handle, not the event. For an event without them, use `host.player(uuid)` or
+`host.entity(id)`; a `LevelHost` has neither.
+
 ## Events and shared state
 
 Each hook method takes its host, where it has one, and one event:

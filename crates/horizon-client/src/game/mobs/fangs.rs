@@ -461,7 +461,7 @@ impl Game<'_> {
     }
 }
 /// `EntityTypeTags.ILLAGER` members, the types of `ILLAGER_FRIENDS`.
-fn is_illager(s: Species) -> bool {
+pub(super) fn is_illager(s: Species) -> bool {
     matches!(
         s,
         Species::Evoker | Species::Illusioner | Species::Pillager | Species::Vindicator
@@ -469,13 +469,13 @@ fn is_illager(s: Species) -> bool {
 }
 /// One side of an ally check: whether it is an illager and its team.
 #[derive(Clone, Copy)]
-struct Party<'a> {
-    illager: bool,
-    team: Option<&'a horizon_client::scoreboard::Team>,
+pub(super) struct Party<'a> {
+    pub(super) illager: bool,
+    pub(super) team: Option<&'a horizon_client::scoreboard::Team>,
 }
 /// `AbstractIllager.considersEntityAsAlly(other)`: the base rule (the teams
 /// are allied), or an illager friend while both have no team.
-fn illager_considers(me: Party, other: Party) -> bool {
+pub(super) fn illager_considers(me: Party, other: Party) -> bool {
     horizon_client::scoreboard::teams_allied(me.team, other.team)
         || other.illager && me.team.is_none() && other.team.is_none()
 }

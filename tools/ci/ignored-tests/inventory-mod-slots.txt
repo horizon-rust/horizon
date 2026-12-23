@@ -18,3 +18,5 @@ horizon-client game::native_inventory_slots::tests::safety::shift_click_out_of_a
 horizon-client game::native_inventory_slots::tests::safety::shift_click_moves_only_what_the_registered_slot_holds lib daily game-boot
 horizon-client game::native_inventory_slots::tests::safety::shift_click_leaves_worn_armour_and_offhand_items_to_vanilla lib daily game-boot
 horizon-client game::native_inventory_slots::tests::safety::a_panicking_slot_callback_fails_the_click_and_keeps_the_items lib daily game-boot
+horizon-client game::native_inventory_slots::tests::safety::shift_click_respects_a_held_stack_and_an_open_drag lib daily game-boot
+horizon-client game::native_inventory_slots::tests::safety::shift_click_out_of_a_slot_skips_the_slot_that_backs_it lib daily game-boot

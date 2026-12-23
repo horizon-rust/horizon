@@ -2041,6 +2041,16 @@ pub enum TeamColor {
     White,
 }
 
+/// The colour a team has now, read with `TeamRef::color`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub enum TeamColorSetting {
+    /// The team has no colour.
+    Uncolored,
+    /// The team has this colour.
+    Color(TeamColor),
+}
+
 /// Who or what a team holds: the scoreboard keeps a player by name and any other entity by UUID.
 #[derive(Clone, Debug, PartialEq, Eq, Hash, horizon_mod_api_macros::Wire)]
 #[non_exhaustive]

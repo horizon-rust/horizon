@@ -79,6 +79,7 @@ thread_local! {
     static LEAK_OPEN: Cell<bool> = const { Cell::new(false) };
     /// The callback of the back provider or the dynamic slot that panics.
     static PANIC_IN: Cell<&'static str> = const { Cell::new("") };
+    static HELD: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 /// Per-player journaled back-slot storage in player slot 20 (distinct from redirect's slot 21)
@@ -340,12 +341,24 @@ impl InventorySlot for OwnSlot {
     }
 }
 
+/// Holds the stack in inventory slot `HELD` where it is.
+struct Hold;
+#[mod_api::horizon_part]
+impl mod_api::MenuPart for Hold {
+    fn menu_slot_pickup(&self, _: &dyn Host, event: &mut mod_api::MenuSlotPickupEvent<'_>) {
+        if event.container == mod_api::MenuContainer::Player && HELD.get() == Some(event.slot) {
+            event.may_pickup = false;
+        }
+    }
+}
+
 struct InventoryMod;
 #[mod_api::__subscriptions]
 impl Hooks for InventoryMod {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
         let shulker = r.item_key("minecraft:shulker_box");
         r.item_container(&shulker, |_: &dyn Host| Some(27));
+        r.menu_part("horizon:player_inventory", Hold);
         r.place_provider(BACK_PROVIDER, Arc::new(BackProvider));
         r.place_provider(REDIRECT_PROVIDER, Arc::new(RedirectProvider));
         r.place_provider(OWN_PROVIDER, Arc::new(OwnBackProvider));
@@ -387,6 +400,7 @@ fn with_inv_mod(test: impl FnOnce(&mut Game<'_>)) {
     WRONG_BACKING.set(false);
     LEAK_OPEN.set(false);
     PANIC_IN.set("");
+    HELD.set(None);
     let mods: mod_api::Mods =
         vec![ModEntry::new("inv_slot_fixture", Box::new(InventoryMod))].into();
     mod_platform::testing::with_mods(mods, || with_base_game(test));
@@ -1488,16 +1502,11 @@ fn shift_click_inventory_stack_equips_empty_accepting_registered_slot() {
         let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
         assert!(g.inventory[9].is_none(), "inventory slot empties");
         assert_eq!(
-            g.inventory[20].as_ref().map(|s| &*s.item),
-            Some("minecraft:shulker_box")
+            g.inventory[20].as_ref().map(|s| (&*s.item, s.count)),
+            Some(("minecraft:shulker_box", 1))
         );
-        let copies = g
-            .inventory
-            .iter()
-            .flatten()
-            .filter(|s| s.item.as_ref() == "minecraft:shulker_box")
-            .count();
-        assert_eq!(copies, 1, "no duplication");
+        let total: u32 = g.inventory.iter().flatten().map(|s| s.count).sum();
+        assert_eq!(total, 1, "no duplication");
     });
 }
 
@@ -1625,6 +1634,11 @@ fn revision_two_peer_keeps_pickup_and_ignores_shift_click() {
             g.inventory[20].is_none(),
             "revision 2 shift-click does not reach a registered slot"
         );
+        let shulker = Some(ItemStack::new("minecraft:shulker_box", 1));
+        game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+            g.inventory.fill(None);
+            g.inventory[20] = shulker.clone();
+        });
         send_extra(
             game,
             1,
@@ -1635,14 +1649,8 @@ fn revision_two_peer_keeps_pickup_and_ignores_shift_click() {
             .unwrap(),
         );
         let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
-        assert!(g.inventory[20].is_none());
-        assert_eq!(
-            g.inventory[9]
-                .as_ref()
-                .or(g.inventory[0].as_ref())
-                .map(|s| &*s.item),
-            Some("minecraft:shulker_box")
-        );
+        assert_eq!(g.inventory[20], shulker, "the registered slot keeps it");
+        assert_eq!(g.inventory.iter().flatten().count(), 1);
     });
 }
 

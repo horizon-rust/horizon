@@ -235,6 +235,25 @@ pub trait ClientViewClientHost {
     #[access(WorldOnly)]
     fn set_local_rotation(&mut self, yaw: f32, pitch: f32) -> Result<(), LocalRotationError>;
     /// Side: client.
+    /// Sets the local player's previous-frame view angles (`Entity.yRotO`, `Entity.xRotO`)
+    /// directly, as the fields are written: no wrapping or clamping, and the current view
+    /// ([`Self::set_local_rotation`]) is unchanged. The rendered model's previous head pitch and
+    /// the held lead's previous look follow the same value. `NotFinite`, changing nothing, for
+    /// a NaN or infinite value; `NoWorld` outside a client world.
+    #[access(WorldOnly)]
+    fn set_local_rotation_previous(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// The local player's body yaw as `[current, previous]`
+    /// (`LivingEntity.yBodyRot`, `yBodyRotO`), the body its model turns with; the head turns
+    /// against it. `[0.0, 0.0]` while the local body model has not been built yet. None outside
+    /// a logged-in client world or without a local player. Sends nothing.
+    #[access(ClientSetup)]
+    fn local_body_yaw(&self) -> Option<[f32; 2]>;
+    /// Side: client.
     /// The entity the view follows (`Minecraft.getCameraEntity`): the entity a server attached
     /// the camera to, else the local player. None outside a client world.
     #[access(ClientSetup)]
