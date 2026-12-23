@@ -286,7 +286,7 @@ pub(super) struct AdvState {
     pub(super) announced: Vec<(Option<u128>, Text)>,
     /// The tree being read since the world opened, until the first `advancement_tree`
     /// puts it in `tree`.
-    loading: TreeLoad,
+    pub(super) pending_tree: TreeLoad,
     /// `inventory_changed`'s criteria by item, built for `tree`.
     inventory_index: Option<(Arc<Tree>, Arc<adv::InventoryIndex>)>,
     /// Reusable candidate list for `tick_advancements` so matching ticks avoid allocating.
@@ -299,7 +299,7 @@ impl AdvState {
     /// Drop the prefetched tree and the index built for the old one (a
     /// `/reload` rebuilt the tree).
     pub(super) fn reset_tree(&mut self) {
-        self.loading = TreeLoad::default();
+        self.pending_tree = TreeLoad::default();
         self.inventory_index = None;
         self.reloads = self.reloads.wrapping_add(1);
     }
@@ -723,7 +723,7 @@ impl Game<'_> {
         if !self.adv.tree.list.is_empty() {
             return self.adv.tree.clone();
         }
-        self.adv.loading.wait(|| {
+        self.adv.pending_tree.wait(|| {
             Tree::shared(&self.options.resources.join("data"), &self.pack_files())
         })
     }
@@ -731,7 +731,7 @@ impl Game<'_> {
     pub(super) fn advancement_tree(&mut self) -> Arc<Tree> {
         if self.adv.tree.list.is_empty() {
             self.adv.tree = self.loaded_advancement_tree();
-            self.adv.loading = TreeLoad::default();
+            self.adv.pending_tree = TreeLoad::default();
             self.sync_advancement_registries();
             // With the tree, while the world loads: built on the first
             // inventory change it cost that tick ~10 ms.
@@ -762,7 +762,7 @@ impl Game<'_> {
     /// loads. The first tick's first criterion trigger used to read and parse
     /// all of them on the game thread (about 60 ms).
     pub(super) fn prefetch_advancement_tree(&mut self, stack: &super::functions::PackStack) {
-        if !self.adv.tree.list.is_empty() || self.adv.loading.started() {
+        if !self.adv.tree.list.is_empty() || self.adv.pending_tree.started() {
             return;
         }
         let data = self.options.resources.join("data");
@@ -782,7 +782,7 @@ impl Game<'_> {
             Some(tables) => tables.filters.clone(),
             None => super::functions::pack_filters(stack),
         };
-        *self.adv.loading.thread() = std::thread::Builder::new()
+        *self.adv.pending_tree.thread() = std::thread::Builder::new()
             .name("horizon-advancements".into())
             .spawn(move || {
                 Tree::shared(
