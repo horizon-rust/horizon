@@ -328,11 +328,11 @@ impl Hooks for Bracket {
         for vanilla in horizon_client::gui_layers::VANILLA {
             let name = vanilla.trim_start_matches("minecraft:");
             event.layers.push(GuiLayer {
-                id: format!("under:{name}").into(),
+                id: format!("under:{name}"),
                 placement: GuiLayerPlacement::Below(vanilla.into()),
             });
             event.layers.push(GuiLayer {
-                id: format!("over:{name}").into(),
+                id: format!("over:{name}"),
                 placement: GuiLayerPlacement::Above(vanilla.into()),
             });
         }
