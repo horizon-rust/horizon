@@ -2296,6 +2296,22 @@ impl Streaming {
     fn owns(&self, x: i32, z: i32) -> bool {
         self.tenure(x, z).is_some_and(|t| t.open)
     }
+    /// Whether the square of chunks out to `radius` round `center` has ground of this streamer's own
+    /// ([`Streaming::own`]): all of it, without one. A ticket of the level asks for its square only then:
+    /// otherwise every streamer of the level reads the square, and all but its owner throw it away.
+    pub fn holds_any(&self, (x, z): (i32, i32), radius: i32) -> bool {
+        // Ground changes hands in squares at least 4 chunks wide, so every 4th chunk and the far edge
+        // meet each one. A level's alias stores the square anywhere: each chunk is looked at.
+        let stride = if self.alias.is_some() { 1 } else { 4 };
+        let steps = || (-radius..radius).step_by(stride).chain([radius]);
+        self.own.is_none()
+            || steps().any(|dx| {
+                steps().any(|dz| {
+                    let (x, z) = self.stored(x.saturating_add(dx), z.saturating_add(dz));
+                    self.tenure(x, z).is_some()
+                })
+            })
+    }
     fn tenure(&self, x: i32, z: i32) -> Option<Tenure> {
         match &self.own {
             Some(own) => own(x, z),
@@ -2960,6 +2976,10 @@ impl Streaming {
     }
     pub fn is_meshing(&self, section: (i32, i32, i32)) -> bool {
         self.meshing.contains_key(&section)
+    }
+    /// The columns of the sections being meshed, one for each section.
+    pub fn meshing_columns(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.meshing.keys().map(|&(x, _, z)| (x, z))
     }
     pub fn pending(&self) -> usize {
         self.shared.queue.lock().unwrap().len()
@@ -10005,6 +10025,28 @@ mod reload_tests {
             }
         })));
         streaming
+    }
+
+    /// On a 5-chunk X repeat the square out to 3 round the origin is stored at X 0..=4, and X 4 only as raw
+    /// X -1: between two chunks 4 apart.
+    #[test]
+    fn an_aliased_square_holds_ground_stored_between_every_fourth_chunk() {
+        let mut streaming = streamer_of(&Arc::new(SharedLevel::new(None, None, false)));
+        streaming.set_alias(LevelAlias::new(Some(Arc::new(
+            horizon_core::chunk_alias::RepeatX(5),
+        ))));
+        let owns = |column| -> Own {
+            Arc::new(move |x, _| {
+                (x == column).then_some(Tenure {
+                    since: 1,
+                    open: true,
+                })
+            })
+        };
+        streaming.set_own(Some(owns(4)));
+        assert!(streaming.holds_any((0, 0), 3));
+        streaming.set_own(Some(owns(7)));
+        assert!(!streaming.holds_any((0, 0), 3));
     }
 
     /// Streams a level of `saved` with `hold` on chunk (1, 0) until `until`, then hands the chunk over: the
