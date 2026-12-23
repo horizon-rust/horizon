@@ -7290,7 +7290,10 @@ fn a_save_folder_is_not_settled_while_a_replacement_is_registered_but_not_submit
             name: "".into(),
             tag: Tag::compound([
                 ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
-                ("Entities", Tag::List(vec![Tag::compound([("n", Tag::Int(n))])])),
+                (
+                    "Entities",
+                    Tag::List(vec![Tag::compound([("n", Tag::Int(n))])]),
+                ),
             ]),
         };
         let record = Record::Tag(Arc::new(root));
