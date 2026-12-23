@@ -359,17 +359,16 @@ impl Launcher {
             .as_ref()
             .and_then(|n| n.origin.as_ref())
             .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
-        let project = row.entry.as_ref().and_then(|entry| {
-            (!entry.page.trim().is_empty()).then(|| installed_project(entry))
+        let project = row
+            .entry
+            .as_ref()
+            .and_then(|entry| (!entry.page.trim().is_empty()).then(|| installed_project(entry)));
+        let destination = project.map(|project| ModDestination::Project(Box::new(project))).or_else(|| {
+            row.native
+                .as_ref()
+                .and_then(|n| n.origin.as_ref())
+                .map(|origin| ModDestination::External(origin.source_url()))
         });
-        let destination = project
-            .map(ModDestination::Project)
-            .or_else(|| {
-                row.native
-                    .as_ref()
-                    .and_then(|n| n.origin.as_ref())
-                    .map(|origin| ModDestination::External(origin.source_url()))
-            });
         let menu = self.mod_menu(&row, busy, cx);
         let switch_row = row.clone();
         // A missing file has nothing to switch: its one action is Remove.
@@ -470,7 +469,7 @@ impl Launcher {
                             }
                             match &destination {
                                 ModDestination::Project(project) => {
-                                    this.mods_open_from_home(project.clone());
+                                    this.mods_open_from_home(project.as_ref().clone());
                                 }
                                 ModDestination::External(url) => cx.open_url(url),
                             }
@@ -743,11 +742,13 @@ impl Launcher {
                         trf("{source} page", &[("source", &source)]),
                         false,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.mods_open_from_home(project.clone());
-                        this.mods.route_open = None;
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.mods_open_from_home(project.clone());
+                            this.mods.route_open = None;
+                            cx.notify();
+                        },
+                    )),
                 );
                 let page = page.clone();
                 menu = menu.child(
@@ -979,7 +980,7 @@ fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(),
 
 #[derive(Clone)]
 enum ModDestination {
-    Project(Project),
+    Project(Box<Project>),
     External(String),
 }
 

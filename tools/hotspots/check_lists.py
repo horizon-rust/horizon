@@ -33,6 +33,7 @@ LONG_LISTS = {
     "payload_codec.rs": (13, "no planned PR removes it"),
     "phase.rs": (15, "no planned PR removes it"),
     "registry_keys.rs": (15, "rename list"),
+    "render_pipeline.rs": (20, "existing long export list"),
     "structure_type.rs": (14, "no planned PR removes it"),
 }
 
