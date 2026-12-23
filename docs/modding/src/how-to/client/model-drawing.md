@@ -287,7 +287,7 @@ Each mob and player in view gets the render hook pair once a frame, NeoForge's
 
 1. `render_player_pre(player, who, draw, hidden, canceled)`, for a player only (`who` is its
    profile name and whether it is this window's own);
-2. `render_living_pre(entity, draw, hidden, canceled)`, before the entity's model;
+2. `render_living_pre(entity, draw, hidden, tint, canceled)`, before the entity's model;
 3. `render_worn_equipment(entity, equipment)`, when neither pre hook canceled
    ([below](#a-living-entitys-armour-and-held-items));
 4. the model and its vanilla layers, or in their place the renderer a mod registered for its type
@@ -398,6 +398,29 @@ Typed humanoid parts have separate storage, so all twelve fit alongside the eigh
   armour, held items and other layers keep every part, and the cape, a layer of its own, stays.
 - In `render_player_pre`, `hidden.hide_named("cape")` leaves out the player's cape instead (vanilla's
   `showCape`): what a mod's armour over the back needs, as Mekanism's MekaSuit hides it.
+
+## Tinting a mob's or player's own model
+
+`render_living_pre` can also colour the model vanilla draws, or make it see-through, without
+replacing it: `event.tint` starts white (`0xFFFFFFFF`, ARGB) and multiplies the model's own tint
+(`LivingEntityRenderer.getModelTint`: a tropical fish's base colour, a wet or angry wolf's), as
+vanilla's `ARGB.multiply` does. An alpha below 255 draws the model translucent, as vanilla draws an
+invisible teammate's; on an invisible body the game already draws see-through it multiplies that
+body's alpha.
+
+```rust,ignore
+fn render_living_pre(&self, _: &dyn ClientHost, event: &mut RenderLivingPreEvent<'_>) {
+    if event.entity.custom_name == Some("ghost") {
+        event.tint = 0x80FF_FFFF; // half see-through
+    }
+}
+```
+
+Only the entity's own model takes the tint, with its emissive overlay and the parts a `.jem`
+textures itself. Its armour, held items and other layers, and the mods' layers, keep their colours:
+colour those with `render_worn_equipment` ([below](#a-living-entitys-armour-and-held-items)). A
+canceled entity draws nothing, so its tint is not used, and a type drawn by a mod's registered
+renderer draws its own colours.
 
 ## A player's skin for your own model
 

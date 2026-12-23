@@ -952,7 +952,8 @@ impl Game<'_> {
             first_person.map_or_else(Default::default, |body| body.hidden),
             out,
         );
-        let Some(hidden) = pre else {
+        // `_tint`: the model's tint from `render_living_pre`, while this player draws.
+        let Some((hidden, _tint)) = pre else {
             return;
         };
         // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn: its

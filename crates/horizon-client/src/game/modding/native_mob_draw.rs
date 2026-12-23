@@ -239,7 +239,8 @@ impl Game<'_> {
     /// turned with the body, whose geometry is kept. None when one canceled: the entity draws
     /// nothing more this frame and its post hooks aren't asked, but for a player whose living pre
     /// alone canceled, whose `render_player_post` is asked here. Else the parts of the vanilla
-    /// model the hooks hid. `hooks` is the frame's [`Game::mob_render_listened`].
+    /// model the hooks hid, and a scope that tints its own model while it is held when
+    /// `render_living_pre` changed the tint. `hooks` is the frame's [`Game::mob_render_listened`].
     pub(super) fn mod_render_pre(
         &self,
         mob: &Mob,
@@ -250,12 +251,13 @@ impl Game<'_> {
         light: u32,
         mut hidden: HiddenParts,
         out: &mut Vec<Vertex>,
-    ) -> Option<HiddenParts> {
+    ) -> Option<(HiddenParts, Option<render::ModelTintScope>)> {
         if !hooks.any_pre() {
-            return Some(hidden);
+            return Some((hidden, None));
         }
         let local = who.as_ref().is_some_and(|who| who.local);
         let mut canceled = false;
+        let mut tint = u32::MAX;
         if hooks.player_pre
             && let Some(who) = &who
         {
@@ -265,7 +267,7 @@ impl Game<'_> {
         }
         if !canceled && hooks.living_pre {
             self.mod_entity_draw(mob, local, partial, camera, light, out, |render, draw| {
-                self.native_render_living_pre(render, draw, &mut hidden, &mut canceled);
+                self.native_render_living_pre(render, draw, &mut hidden, &mut tint, &mut canceled);
             });
             if canceled
                 && hooks.player_post
@@ -277,7 +279,8 @@ impl Game<'_> {
             }
         }
         if !canceled {
-            return Some(hidden);
+            let tint = (tint != u32::MAX).then(|| render::ModelTintScope::enter(tint));
+            return Some((hidden, tint));
         }
         let id = render_id(mob.id, local, self.own_entity_id());
         self.cancel_render(id);

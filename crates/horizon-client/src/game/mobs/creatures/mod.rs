@@ -9819,7 +9819,8 @@ impl Game<'_> {
                 Default::default(),
                 out,
             );
-            let Some(hidden) = pre else {
+            // `_tint`: the model's tint from `render_living_pre`, until the next entity.
+            let Some((hidden, _tint)) = pre else {
                 // What the mods drew in its place is culled as the entity's own would be.
                 if culling.rays_only() {
                     self.ray_only(out, entity_start);

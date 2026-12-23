@@ -8,6 +8,8 @@ impl RenderLivingHooks {
         assert!(event.hidden.contains_named("nose"));
         event.hidden.hide_named("hat_rim").unwrap();
         event.hidden.hide(mod_api::HumanoidPart::Head);
+        assert_eq!(event.tint, 0xFFFF_FFFF);
+        event.tint = 0x80FF_4040;
         mod_api::Flow::Continue
     }
     pub(super) fn render_living_post(

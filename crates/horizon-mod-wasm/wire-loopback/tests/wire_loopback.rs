@@ -2141,10 +2141,12 @@ fn wire_loopback_render_living_pre_hidden_parts_write_back() {
         entity: &mob,
         draw: &mut draw,
         hidden: &mut hidden,
+        tint: 0xFFFF_FFFF,
         cancelled: false,
     };
     module.render_living_pre(&Client, &mut event);
     assert!(!event.cancelled);
+    assert_eq!(event.tint, 0x80FF_4040, "the tint crosses back");
     assert!(hidden.contains_named("nose"));
     assert!(hidden.contains_named("hat_rim"));
     assert!(hidden.contains(mod_api::HumanoidPart::Head));
