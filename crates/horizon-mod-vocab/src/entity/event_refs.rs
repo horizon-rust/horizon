@@ -65,18 +65,6 @@ impl crate::ItemCraftedEvent<'_> {
         host.player(self.player)
     }
 }
-impl crate::PrepareItemCraftResultEvent<'_> {
-    /// The player `player` names, whose crafting grid it is, or `None` once they are gone.
-    pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
-        host.player(self.player)
-    }
-}
-impl crate::PrepareSmithingResultEvent<'_> {
-    /// The player `player` names, whose smithing table it is, or `None` once they are gone.
-    pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {
-        host.player(self.player)
-    }
-}
 impl crate::ContainerOpenedEvent<'_> {
     /// The player `player` names, who opened the container, or `None` once they are gone.
     pub fn player_ref(&self, host: &dyn Host) -> Option<PlayerRef> {

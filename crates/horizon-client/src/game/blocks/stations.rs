@@ -715,7 +715,9 @@ impl Game<'_> {
         let (player, name) = (self.own_uuid(), self.own_profile_name());
         let mut result = s.result.clone();
         self.native_prepare_smithing(player, &name, s.pos, &mut result);
-        self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        if let Some(player) = self.player_named(player, self.own_entity_id() as u32) {
+            self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        }
         s.result = result;
     }
     /// `slotsChanged` / `createResult` for the open station.

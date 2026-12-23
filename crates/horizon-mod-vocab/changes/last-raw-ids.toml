@@ -1,0 +1,10 @@
+ids = [
+    "handle:PackBinding::validate_syntax",
+    "hook:prepare_item_craft_result",
+    "hook:prepare_smithing_result",
+    "hook:set_player_pose",
+    "type:PackBindingError",
+]
+why = "None of these is in a published SDK. The three hooks carry a PlayerRef instead of a raw UUID, and PackBinding::validate_syntax says what is wrong with PackBindingError instead of a sentence."
+migrate = "Code for a build of main since the last SDK: event.player is a PlayerRef in prepare_item_craft_result and prepare_smithing_result, and set_player_pose has event.player_ref instead of event.player_uuid; .uuid() gives the UUID."
+refuses_wasm = "No published SDK or Nightly had the hooks, so only mods built from main since the last SDK are refused."
