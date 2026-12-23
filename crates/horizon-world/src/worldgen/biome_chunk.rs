@@ -336,6 +336,15 @@ impl<T: Clone + PartialEq> BlockBiomeChunk<T> {
             _ => None,
         }
     }
+    /// The distinct biomes of section `index` and the index of each block's biome, in
+    /// [`Self::section`]'s order and 1, 2, 4 or 8 bits wide, the first in the lowest bits of a
+    /// byte. None for a section of one biome or of more than 256.
+    pub fn packed_section(&self, index: usize) -> Option<(&[T], &[u8])> {
+        match self.sections.get(index)? {
+            BlockBiomeSection::Paletted(palette, indices) => Some((palette, indices)),
+            _ => None,
+        }
+    }
     pub fn biome(&self, block: [i32; 3]) -> &T {
         let y = block[1].clamp(self.min_y, self.min_y + self.height - 1);
         let section = ((y - self.min_y) >> 4) as usize;
@@ -833,6 +842,42 @@ mod tests {
             }
         }
         assert_eq!(baked.uniform_section(1), None);
+    }
+
+    /// A baked section handed over packed is the container its unpacked biomes make, also when
+    /// two biomes become one value.
+    #[test]
+    fn packed_sections_make_the_container_of_the_unpacked_biomes() {
+        use horizon_core::paletted::{PalettedContainer, Strategy};
+        let strategy = Strategy::block_biomes(16);
+        let mut packed = [0; 9];
+        for seed in 0..24i32 {
+            let kinds = 1 + seed % 12;
+            let quart_biome = |q: [i32; 3]| (q[0] / 2 + q[1] / 3 + q[2]).rem_euclid(kinds) as u32;
+            let pos = ChunkPos::new(seed * 7 - 60, 31 - seed * 5);
+            let baked = bake_block_biomes(pos, -64, 64, i64::from(seed) << 33, quart_biome);
+            let baked = baked.unwrap();
+            for merged in [false, true] {
+                let value = |&id: &u32| if merged { 9 - id / 2 } else { 700 - id };
+                for index in 0..4 {
+                    let values: Vec<u32> = baked.section(index).unwrap().map(value).collect();
+                    let Some((biomes, indices)) = baked.packed_section(index) else {
+                        assert!(baked.uniform_section(index).is_some());
+                        continue;
+                    };
+                    let palette: Vec<u32> = biomes.iter().map(value).collect();
+                    let got = PalettedContainer::from_packed_indices(strategy, indices, &palette);
+                    let expected = PalettedContainer::from_values(strategy, &values);
+                    assert_eq!(
+                        got.to_wire(),
+                        expected.to_wire(),
+                        "{pos:?}, section {index}"
+                    );
+                    packed[usize::from(got.bits())] += 1;
+                }
+            }
+        }
+        assert!(packed[1..=4].iter().all(|&count| count > 0), "{packed:?}");
     }
 
     #[test]

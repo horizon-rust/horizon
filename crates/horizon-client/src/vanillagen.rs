@@ -760,6 +760,21 @@ impl VanillaTerrain {
                         PalettedContainer::new(BLOCK_BIOME_STRATEGY, mapped);
                     continue;
                 }
+                if let Some((biomes, indices)) = chunk.baked_biomes().packed_section(baked_si) {
+                    let palette: Vec<u32> = biomes
+                        .iter()
+                        .map(|id| {
+                            u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0))
+                        })
+                        .collect();
+                    Arc::make_mut(&mut out.sections[si as usize]).biomes =
+                        PalettedContainer::from_packed_indices(
+                            BLOCK_BIOME_STRATEGY,
+                            indices,
+                            &palette,
+                        );
+                    continue;
+                }
                 if let Some(baked_section) = chunk.baked_biomes().section(baked_si) {
                     for (value, id) in values.iter_mut().zip(baked_section) {
                         *value = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));

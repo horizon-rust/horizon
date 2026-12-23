@@ -17,6 +17,7 @@ use std::sync::{
     atomic::{AtomicUsize, Ordering},
 };
 
+mod packed;
 mod warm;
 pub use warm::{WarmStats, stats as warm_stats};
 
