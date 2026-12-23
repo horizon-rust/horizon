@@ -808,8 +808,8 @@ displaying an item and its components. Tab entries expose `display_name`,
 `display_items`, and the full `icon` stack. `ItemsClientHost::creative_search_items()`
 reads the client's unfiltered Search stacks in order.
 
-Unknown component types in block and item declarations and in creative tab stacks fail content loading unless a
-code mod registers them.
+Unknown component types in block and item declarations fail content loading unless a code mod registers them.
+A creative tab stack with one is left out with a warning in the log, and an icon is shown without its components.
 Item-id-specific behaviour does not follow a template: a copy of the trident does not throw.
 
 A mod effect is declared in `data/<id>/horizon/mob_effect/<name>.json` with what vanilla's `MobEffect` takes: its

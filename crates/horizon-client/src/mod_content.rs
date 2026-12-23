@@ -86,32 +86,6 @@ pub fn drop_dangling_remainders(mods: &mut Vec<ContentMod>) -> Vec<String> {
     dropped
 }
 
-/// Leaves out a mod with a creative tab stack that patches an item with `shrink_after_ticks`,
-/// which takes no patch in its own file either: another use component would give it two finish
-/// paths. For when every mod's items are known, those declared in code included. Returns what was
-/// left out.
-pub fn drop_timed_tab_patches(mods: &mut Vec<ContentMod>) -> Vec<String> {
-    let timed: BTreeSet<String> = (mods.iter().flat_map(|m| &m.content.items))
-        .filter(|i| i.shrink_after_ticks.is_some())
-        .map(|i| i.id.clone())
-        .collect();
-    let mut dropped = Vec::new();
-    mods.retain(|m| {
-        let patched = (m.content.creative_tabs.iter())
-            .flat_map(|tab| tab_patches(tab).map(move |(at, id, _)| (&tab.id, at, id)))
-            .find(|(_, _, id)| timed.contains(*id));
-        if let Some((tab, at, id)) = &patched {
-            dropped.push(format!(
-                "mod {} content not loaded: {tab}: {at}: {id} has shrink_after_ticks, which \
-                 requires no component patch",
-                m.id
-            ));
-        }
-        patched.is_none()
-    });
-    dropped
-}
-
 /// The mods' mob effects in registry order: by id, as items are. Their
 /// network ids follow vanilla's in this order.
 pub fn mob_effects(mods: &[ContentMod]) -> Vec<&MobEffect> {
@@ -1129,7 +1103,7 @@ struct Plan<'a> {
     menu_types: Vec<&'a MenuType>,
     /// The mods' entity-context shapes for vanilla states (`vanilla_block_shapes`).
     vanilla_contexts: VanillaContexts,
-    /// The mods' vanilla block shapes left out, one line each.
+    /// The mods' vanilla block shapes and creative tab stacks left out, one line each.
     warnings: Vec<String>,
     /// Vanilla's state count (the tables' length before).
     states: usize,
@@ -1137,8 +1111,8 @@ struct Plan<'a> {
     defaults: BTreeMap<String, u32>,
     /// The gameplay rows' sound objects, by block, for `sounds` overrides.
     sounds: BTreeMap<String, J>,
-    /// The mods' creative tabs, in display order.
-    tabs: Vec<&'a CreativeTab>,
+    /// The mods' creative tabs, in display order, without the stacks that cannot be shown.
+    tabs: Vec<CreativeTab>,
     /// The mods' English names of their items and blocks (`item.<ns>.<path>`,
     /// `block.<ns>.<path>`), for the search tab.
     names: BTreeMap<String, String>,
@@ -1337,40 +1311,44 @@ fn validate_components(
         patch_components(&mut J::Obj(Vec::new()), &patch, known)
             .map_err(|e| format!("{id}: {e}"))?;
     }
-    // A stack may carry any type the game has, more than an item's own entry (`custom_data`).
-    for tab in &content.creative_tabs {
-        for (at, _, components) in tab_patches(tab) {
-            for (key, value) in components {
-                let key = key.to_string_lossy();
-                let kind = key.strip_prefix('!').unwrap_or(&key);
-                let custom = horizon_protocol::item::custom::id(kind).is_some();
-                if !custom && !horizon_client_core::DATA_COMPONENT_TYPES.contains(&kind) {
-                    return Err(
-                        format!("{}: {at}: {kind} is not a known component type", tab.id).into(),
-                    );
-                }
-                if custom && kind == key {
-                    horizon_core::nbt::validate_component_value(value)
-                        .map_err(|e| format!("{}: {at}: component {key}: {e}", tab.id))?;
-                }
-            }
-        }
-    }
     Ok(())
 }
 
-/// A creative tab's stacks that have a component patch: where each is in the file, its item id
-/// and the patch.
-fn tab_patches(tab: &CreativeTab) -> impl Iterator<Item = (String, &str, &nbt::Compound)> {
-    std::iter::once(("icon".to_owned(), &tab.icon, &tab.icon_components))
-        .chain(
-            (tab.items.iter().enumerate())
-                .map(|(i, item)| (format!("items[{i}]"), &item.id, &item.components)),
-        )
-        .filter_map(|(at, id, components)| match components {
-            Some(Tag::Compound(components)) => Some((at, id.as_str(), components)),
-            _ => None,
-        })
+/// The components `Item.use` starts another use for, which an item with `shrink_after_ticks`
+/// cannot also have.
+const USE_COMPONENTS: [&str; 4] = [
+    "minecraft:consumable",
+    "minecraft:equippable",
+    "minecraft:blocks_attacks",
+    "minecraft:kinetic_weapon",
+];
+
+/// Why a creative tab cannot show a stack with `components`; `timed` when its item has
+/// `shrink_after_ticks`. A stack may carry any type the game has, more than an item's own entry.
+fn tab_stack_error(components: Option<&Tag>, timed: bool) -> Option<String> {
+    let Some(Tag::Compound(components)) = components else {
+        return None;
+    };
+    components.iter().find_map(|(key, value)| {
+        let key = key.to_string_lossy();
+        let kind = key.strip_prefix('!').unwrap_or(&key);
+        let custom = horizon_protocol::item::custom::id(kind).is_some();
+        if !custom && !horizon_client_core::DATA_COMPONENT_TYPES.contains(&kind) {
+            return Some(format!("{kind} is not a known component type"));
+        }
+        if kind != key {
+            return None;
+        }
+        if custom {
+            return horizon_core::nbt::validate_component_value(value)
+                .err()
+                .map(|e| format!("component {key}: {e}"));
+        }
+        let worn_only =
+            kind == "minecraft:equippable" && value.get("swappable") == Some(&Tag::Byte(0));
+        (timed && USE_COMPONENTS.contains(&kind) && !worn_only)
+            .then(|| format!("{kind} is a second use beside the item's shrink_after_ticks"))
+    })
 }
 
 /// An item's component patch on its entry; `known` holds every type a vanilla item has, so typos fail.
@@ -1951,6 +1929,37 @@ impl<'a> Plan<'a> {
             .flat_map(|m| &m.content.creative_tabs)
             .collect();
         sort_creative_tabs(&mut tabs)?;
+        let mut tabs: Vec<CreativeTab> = tabs.into_iter().cloned().collect();
+        let mut tab_warnings = Vec::new();
+        for tab in &mut tabs {
+            let owner = (sorted.iter())
+                .find(|m| m.content.creative_tabs.iter().any(|t| t.id == tab.id))
+                .map_or("", |m| m.id.as_str());
+            let error = |id: &str, components: &Option<Tag>| {
+                let timed =
+                    (items.iter()).any(|i| i.rename.to == id && i.shrink_after_ticks.is_some());
+                tab_stack_error(components.as_ref(), timed)
+            };
+            if let Some(e) = error(&tab.icon, &tab.icon_components) {
+                tab_warnings.push(format!(
+                    "mod {owner}: creative tab {}: icon {} shown without its components: {e}",
+                    tab.id, tab.icon
+                ));
+                tab.icon_components = None;
+            }
+            let mut index = 0;
+            tab.items.retain(|item| {
+                let e = error(&item.id, &item.components);
+                if let Some(e) = &e {
+                    tab_warnings.push(format!(
+                        "mod {owner}: creative tab {}: items[{index}] {} left out: {e}",
+                        tab.id, item.id
+                    ));
+                }
+                index += 1;
+                e.is_none()
+            });
+        }
         let effects = mob_effects(mods);
         let mut stew_effects = BTreeMap::new();
         if blocks
@@ -1992,7 +2001,8 @@ impl<'a> Plan<'a> {
             }
         }
         let lang = lang_names::for_mods(&sorted);
-        let (vanilla_contexts, warnings) = vanilla_contexts(base, &sorted, &facts, &range)?;
+        let (vanilla_contexts, mut warnings) = vanilla_contexts(base, &sorted, &facts, &range)?;
+        warnings.extend(tab_warnings);
         Ok(Plan {
             blocks,
             items,
@@ -4316,6 +4326,10 @@ fn stamp(
         types
             .into_iter()
             .map(|(id, ..)| format!("density type {id}")),
+    );
+    // As which creative tab stacks are shown does on the mods' component types.
+    parts.extend(
+        horizon_protocol::item::custom::entries().map(|(_, name)| format!("component {name}")),
     );
     let base = std::path::absolute(base)?;
     parts.push(

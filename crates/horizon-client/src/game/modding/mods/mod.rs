@@ -1034,9 +1034,6 @@ pub(super) fn content_overlay(
             log::warn!("Horizon: {e}");
         }
     }
-    for e in mod_content::drop_timed_tab_patches(&mut mods) {
-        log::warn!("Horizon: {e}");
-    }
     if !vanilla_shapes.is_empty() {
         let errors = mod_content::accept_vanilla_shapes(&mut mods, vanilla_shapes);
         if !errors.is_empty() {
