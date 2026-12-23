@@ -2279,8 +2279,8 @@ pub struct Renderer {
     entity_skin: Option<entity_skin::EntitySkin>,
     /// This frame's particle quads as records (`stage_particle_quads`), and where they go.
     particle_quads: ParticleQuads,
-    /// Writes the records' vertices on the GPU; `None` without `HORIZON_PARTICLES_GPU` or
-    /// compute shaders (`EntityBatch` writes them then).
+    /// Writes the records' vertices on the GPU; `None` with `HORIZON_PARTICLES_GPU=0` or
+    /// without compute shaders (`EntityBatch` writes them then).
     particle_expand: Option<particle_expand::ParticleExpand>,
     /// The entity buffer's per-quad `[[entity_materials]]` ids, for an entity stage that reads them.
     entity_quads: native_entity::EntityQuads,
@@ -8380,7 +8380,7 @@ impl Renderer {
     }
 
     /// Whether this frame's particle quads may come as records (`stage_particle_quads`) instead
-    /// of vertices in `Frame::entities`: `HORIZON_PARTICLES_GPU=1`, and nothing reads the stream
+    /// of vertices in `Frame::entities`: unless `HORIZON_PARTICLES_GPU=0`, where nothing reads the stream
     /// they then stay out of. A shader pack's `gbuffers_particles` and `gbuffers_textured` draw
     /// its PARTICLES runs (and Horizon's own packs their entity stages), frame generation follows
     /// its motion, the ray scene's entity layer is built from its vertices, and a mod may read
