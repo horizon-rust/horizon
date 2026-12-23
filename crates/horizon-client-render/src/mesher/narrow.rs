@@ -20,6 +20,7 @@
 //! word, layer) go down from it, material `m` three words at `3 * (m + 1)` below. A range
 //! starts on a multiple of `arena::GRAIN` slots, so the rounding stays inside it.
 use super::packed::{BOX, FULL, RECT};
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Whether meshes sorted from now on get the narrow form: set by the renderer.
@@ -51,12 +52,18 @@ struct Palette<const N: usize> {
 }
 
 impl<const N: usize> Palette<N> {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             entries: Vec::new(),
             table: [0; N],
             last: 0,
         }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.table.fill(0);
+        self.last = 0;
     }
 
     /// `entry`'s index, adding it while there are fewer than `N / 2`.
@@ -66,7 +73,7 @@ impl<const N: usize> Palette<N> {
         if self.entries.get(self.last) == Some(&entry) {
             return Some(self.last);
         }
-        let hash = (entry[0].wrapping_mul(0x9E37_79B9)
+        let hash = (entry[0]
             ^ entry[1].wrapping_mul(0x85EB_CA6B)
             ^ entry[2].wrapping_mul(0xC2B2_AE35))
         .wrapping_mul(0x9E37_79B9);
@@ -92,6 +99,29 @@ impl<const N: usize> Palette<N> {
     }
 }
 
+/// A mesh worker's buffers for `narrow`, kept between meshes.
+struct Scratch {
+    materials: Palette<{ 2 * MATERIALS }>,
+    grays: Palette<{ 2 * GRAYS }>,
+    /// Each quad's material index over its grey index, or `INDIRECT_PICK`.
+    picks: Vec<u32>,
+    /// The indirect quads' 24-byte records, in mesh order.
+    wide: Vec<[u32; 6]>,
+}
+
+const INDIRECT_PICK: u32 = u32::MAX;
+
+thread_local! {
+    static SCRATCH: RefCell<Scratch> = const {
+        RefCell::new(Scratch {
+            materials: Palette::new(),
+            grays: Palette::new(),
+            picks: Vec::new(),
+            wide: Vec::new(),
+        })
+    };
+}
+
 /// Whether a 24-byte record is a cube face a narrow one holds: no alpha codes.
 #[inline]
 fn is_cube(w: &[u32; 6]) -> bool {
@@ -99,26 +129,37 @@ fn is_cube(w: &[u32; 6]) -> bool {
 }
 
 /// Rewrites `layout`, the 24-byte compact layout of `quads` quads (`packed::layout`), as the
-/// narrow one. Leaves it and replies `false` where that would be no smaller.
+/// narrow one, in place. Leaves it and replies `false` where that would be no smaller.
 pub fn narrow(layout: &mut Vec<[u32; 6]>, quads: usize) -> bool {
     if quads == 0 || layout.len() < quads {
         return false;
     }
-    let mut materials = Palette::<{ 2 * MATERIALS }>::new();
-    let mut grays = Palette::<{ 2 * GRAYS }>::new();
-    // Each quad's palette entries, `None` for an indirect one.
-    let mut picks = Vec::with_capacity(quads);
-    let mut indirect = 0usize;
+    SCRATCH.with_borrow_mut(|scratch| narrow_with(layout, quads, scratch))
+}
+
+fn narrow_with(layout: &mut Vec<[u32; 6]>, quads: usize, scratch: &mut Scratch) -> bool {
+    let Scratch {
+        materials,
+        grays,
+        picks,
+        wide: indirect,
+    } = scratch;
+    materials.clear();
+    grays.clear();
+    picks.clear();
+    indirect.clear();
     for w in &layout[..quads] {
         let pick = is_cube(w)
             .then(|| {
                 let m = materials.index([w[0], w[2], w[3] & 0xFFFF])?;
                 let g = grays.index([w[1], 0, 0])?;
-                Some((m as u32, g as u32))
+                Some((m << 16 | g) as u32)
             })
             .flatten();
-        indirect += usize::from(pick.is_none());
-        picks.push(pick);
+        if pick.is_none() {
+            indirect.push(*w);
+        }
+        picks.push(pick.unwrap_or(INDIRECT_PICK));
     }
     // Where the wide layout's vertices and box slots start, after its records' padding.
     let tail = quads.next_multiple_of(4).min(layout.len());
@@ -127,49 +168,54 @@ pub fn narrow(layout: &mut Vec<[u32; 6]>, quads: usize) -> bool {
         .div_ceil(6)
         .next_multiple_of(4);
     let wide = (base + grays.entries.len().div_ceil(6)).next_multiple_of(4);
-    let moved = (wide + indirect).next_multiple_of(4);
+    let moved = (wide + indirect.len()).next_multiple_of(4);
     let len = moved + (layout.len() - tail);
     if len >= layout.len() || base / 4 >= DISTANCES {
         return false;
     }
-    let mut out = vec![[0u32; 6]; len];
-    out[moved..].copy_from_slice(&layout[tail..]);
+    // Indirect records first, their distances counted from where they go.
+    let mut next = 0;
+    for (i, _) in picks.iter().enumerate().filter(|p| *p.1 == INDIRECT_PICK) {
+        let w = &mut indirect[next];
+        if w[5] & FULL != 0 {
+            // Its distance to its vertices or second slot.
+            let boxed = w[5] & BOX != 0;
+            let distance = if boxed { w[5] & 0xFFFF } else { w[0] };
+            let to = moved + (i + distance as usize - tail) - (wide + next);
+            if boxed {
+                if to > 0xFFFF {
+                    return false;
+                }
+                w[5] = w[5] & !0xFFFF | to as u32;
+            } else {
+                w[0] = to as u32;
+            }
+        }
+        next += 1;
+    }
+    // Forwards: record `i` is written at or before where it was read.
+    let words: &mut [u32] = bytemuck::cast_slice_mut(layout);
     let mut next = wide;
-    for (i, (w, pick)) in layout[..quads].iter().zip(&picks).enumerate() {
+    for (i, &pick) in picks.iter().enumerate() {
         let slot = i / 2;
-        let record = match *pick {
-            Some((m, g)) => [
-                (w[3] >> 16 & 0xFFF) | (w[4] & 0xFFF) << 12 | m << 24,
-                (w[4] >> 12 & 0xFFF) | (w[5] & 0xFFF) << 12 | (g & 255) << 24,
-                (w[5] >> 12 & 0x3_FFFF)
+        let record = if pick == INDIRECT_PICK {
+            next += 1;
+            [(next - 1 - slot) as u32, 0, INDIRECT]
+        } else {
+            let (m, g) = (pick >> 16, pick & 0xFFFF);
+            let [w3, w4, w5] = [words[6 * i + 3], words[6 * i + 4], words[6 * i + 5]];
+            [
+                (w3 >> 16 & 0xFFF) | (w4 & 0xFFF) << 12 | m << 24,
+                (w4 >> 12 & 0xFFF) | (w5 & 0xFFF) << 12 | (g & 255) << 24,
+                (w5 >> 12 & 0x3_FFFF)
                     | (g >> 8) << 18
                     | (((base - (slot & !3)) / 4) as u32) << 21,
-            ],
-            None => {
-                let mut wide_record = *w;
-                if w[5] & FULL != 0 {
-                    // Its distance to its vertices or second slot, from where it goes.
-                    let boxed = w[5] & BOX != 0;
-                    let distance = if boxed { w[5] & 0xFFFF } else { w[0] };
-                    let to = moved + (i + distance as usize - tail) - next;
-                    if boxed {
-                        if to > 0xFFFF {
-                            return false;
-                        }
-                        wide_record[5] = w[5] & !0xFFFF | to as u32;
-                    } else {
-                        wide_record[0] = to as u32;
-                    }
-                }
-                out[next] = wide_record;
-                next += 1;
-                [(next - 1 - slot) as u32, 0, INDIRECT]
-            }
+            ]
         };
-        let words: &mut [u32] = bytemuck::cast_slice_mut(&mut out);
         words[3 * i..3 * i + 3].copy_from_slice(&record);
     }
-    let words: &mut [u32] = bytemuck::cast_slice_mut(&mut out);
+    // Everything written from here ends before `moved`, short of `tail`.
+    words[3 * quads..6 * moved].fill(0);
     for (m, entry) in materials.entries.iter().enumerate() {
         let at = 6 * base - 3 * (m + 1);
         words[at..at + 3].copy_from_slice(entry);
@@ -177,8 +223,9 @@ pub fn narrow(layout: &mut Vec<[u32; 6]>, quads: usize) -> bool {
     for (g, entry) in grays.entries.iter().enumerate() {
         words[6 * base + g] = entry[0];
     }
-    layout.clear();
-    layout.extend_from_slice(&out);
+    layout[wide..wide + indirect.len()].copy_from_slice(indirect);
+    layout.copy_within(tail.., moved);
+    layout.truncate(len);
     true
 }
 
