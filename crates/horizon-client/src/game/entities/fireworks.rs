@@ -413,7 +413,7 @@ impl Game<'_> {
             let mut ridden = Vec::new();
             if !r.left_owner {
                 let owner = self.rocket_owner(&r);
-                let (who, _, boxes) = self.thrown_ridden(owner, &targets);
+                let (who, boxes) = self.thrown_ridden(owner, &targets);
                 r.left_owner =
                     super::potions::thrown_left_owner(&boxes, r.position, r.velocity);
                 ridden = who;

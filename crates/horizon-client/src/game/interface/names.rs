@@ -6,7 +6,7 @@
 //! objective displayed below names. Other players' names (on a LAN host
 //! or a server) show whenever `LivingEntityRenderer.shouldShowName` allows,
 //! and the player's own in third person with the `ownNameTag` extra.
-use super::{Game, view_vector};
+use super::Game;
 use horizon_client::{
     block_entity_render::vertex_light,
     hud::{HudAtlas, HudBatch, HudVertex},
@@ -304,7 +304,9 @@ impl Game<'_> {
                 local_entity_id,
             );
             for (m, name, player) in named.chain(players) {
-                if !m.alive() {
+                // `LevelRenderer.extractVisibleEntities` leaves out the camera entity while the
+                // view is attached to it, and its name tag with it.
+                if !m.alive() || self.hides_as_camera(m.id) {
                     continue;
                 }
                 // EntityAttachment.NAME_TAG: 0.5 above the box of the current pose.
@@ -468,6 +470,11 @@ impl Game<'_> {
         // is a hologram (its model is skipped, its name tag is not).
         if has_stand_candidates {
             for a in &self.armor_stands {
+                // The camera entity draws nothing, its name included, until the view detaches
+                // (F5): a server that films from an armor stand names it with what to show then.
+                if self.hides_as_camera(a.id) {
+                    continue;
+                }
                 if !hooks {
                     let Some(_) = &a.custom_name else {
                         continue;
@@ -579,6 +586,9 @@ impl Game<'_> {
             };
             for index in frames {
                 let frame = &self.item_frames[index];
+                if self.hides_as_camera(frame.id) {
+                    continue;
+                }
                 let name = frame.item.as_ref().and_then(|item| item.custom_name());
                 if !hooks && name.is_none() {
                     continue;
@@ -794,7 +804,17 @@ impl Game<'_> {
             }
             None => (self.yaw, self.pitch),
         };
-        let forward = glam::DVec3::from_array(view_vector(view_yaw, view_pitch));
+        // Not `view_vector`: its sine table has an exact zero cosine at pitch ±90,
+        // which would collapse these axes. Vanilla turns text by the camera's quaternion.
+        let (yaw, pitch) = (
+            f64::from(view_yaw).to_radians(),
+            f64::from(view_pitch).to_radians(),
+        );
+        let forward = glam::DVec3::new(
+            -yaw.sin() * pitch.cos(),
+            -pitch.sin(),
+            yaw.cos() * pitch.cos(),
+        );
         let right = forward.cross(glam::DVec3::Y).normalize_or_zero();
         let up = right.cross(forward).normalize_or_zero();
         // A mod's roll (`native_camera_roll`) turns the camera's right and up about its forward,

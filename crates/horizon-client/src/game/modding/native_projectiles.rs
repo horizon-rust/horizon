@@ -464,7 +464,7 @@ impl Game<'_> {
             if p.left_owner {
                 horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &[], &[])
             } else {
-                let (who, _, boxes) = self.thrown_ridden(p.collision_owner(), &targets);
+                let (who, boxes) = self.thrown_ridden(p.collision_owner(), &targets);
                 horizon_client::arrows::tick_through_tree(&mut p, &scene, &targets, &who, &boxes)
             }
         } else {

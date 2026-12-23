@@ -1344,9 +1344,15 @@ impl Game<'_> {
             EffectAction::Heal(mut amount) => {
                 if let Some(player) = self.player.as_ref() {
                     let mut cancel = false;
+                    let view = horizon_client::health::LiveEntityView::player(
+                        player,
+                        // The effect tick holds the list while it heals: the status has it.
+                        Some(self.potions.effects.list.as_slice()).filter(|l| !l.is_empty()),
+                    );
                     horizon_client::hunger::native_living_heal(
                         &self.loop_context,
                         player.entity_id as u32,
+                        &view,
                         &mut amount,
                         &mut cancel,
                     );
@@ -1798,7 +1804,7 @@ impl Game<'_> {
     /// `MobEffectInstance.tickServer` for a content mod's effect: its
     /// `shouldApplyEffectTickThisTick`, then its `applyEffectTick`, which
     /// may end it. Whether it stays.
-    fn mod_effect_tick(
+    pub(in crate::game) fn mod_effect_tick(
         &self,
         effect: mod_api::EffectKey,
         entity: Option<i32>,
@@ -1976,120 +1982,80 @@ impl Game<'_> {
         targets.extend(self.lan_projectile_targets());
         targets
     }
-    /// The thrower's vehicle tree as `Projectile` sees it
-    /// (`owner.getRootVehicle().getSelfAndPassengers()`): the owner, everyone
-    /// sharing their root vehicle (`Entity.isPassengerOfSameVehicle`: the
-    /// fellow passengers, the vehicle itself, anyone riding any of them), and
-    /// the boxes of all of them, the vehicle chain's included. Until the
-    /// potion has left it, none can be hit (`canHitEntity`) and any one near
-    /// keeps it from leaving (`isOutsideOwnerCollisionRange`).
+    /// The owner's vehicle tree as `Projectile` sees it
+    /// (`owner.getRootVehicle().getSelfAndPassengers()`): the root vehicle,
+    /// everyone riding it directly or further up, and the boxes of all of
+    /// them. Until the projectile has left it, none can be hit
+    /// (`canHitEntity`: `isPartOfSameEntityGraph`) and any one near keeps it
+    /// from leaving (`isOutsideOwnerCollisionRange`).
     pub(super) fn thrown_ridden(
         &self,
         owner: Option<Who>,
-        players: &[(Who, Aabb)],
-    ) -> (Vec<Who>, Option<u32>, Vec<Aabb>) {
+        targets: &[(Who, Aabb)],
+    ) -> (Vec<Who>, Vec<Aabb>) {
         let Some(owner) = owner else {
-            return (Vec::new(), None, Vec::new());
+            return (Vec::new(), Vec::new());
         };
-        // One pass over the mobs: each mob's mount, so resolving a mob's
-        // root below is a hash lookup, not a rescan of the list.
-        let mount_of: std::collections::HashMap<u32, Option<u32>> =
-            self.mobs.iter().map(|m| (m.id, m.extra.mount)).collect();
-        let vehicle_of = |who: Who| match who {
+        let guest = |id: u32| {
+            let host = self.lan.as_ref()?;
+            host.hub.guests.find_entity(id as i32, |_| true)
+        };
+        // `Entity.getRootVehicle`; a broken loop of links stops where it repeats.
+        let mut root = owner;
+        let mut climbed = Vec::new();
+        while let Some(vehicle) = match root {
             Who::Player => self.riding,
-            Who::Mob(id) => match self
-                .lan
-                .as_ref()
-                .and_then(|h| h.hub.guests.find_entity(id as i32, |_| true))
-            {
+            Who::Mob(id) => match guest(id) {
                 Some(g) => g.vehicle,
-                // A mob's mount is its own; a non-living vehicle among the
-                // links (a boat a mob rides, itself ridden) keeps its
-                // riders in the passenger graph instead, so the slots are
-                // followed for those.
-                None => mount_of
-                    .get(&id)
-                    .copied()
-                    .unwrap_or_else(|| self.passenger_vehicle(id)),
+                None => self.passenger_object_vehicle(id),
             },
-        };
-        // `Entity.getRootVehicle`: follow the stack up until it stops or
-        // repeats (a broken loop stops where it repeats).
-        let root_of = |who: Who| {
-            let mut root = who;
-            let mut seen = std::collections::HashSet::new();
-            while let Some(v) = vehicle_of(root) {
-                if !seen.insert(v) {
-                    break;
-                }
-                root = Who::Mob(v);
-            }
-            root
-        };
-        let owner_root = root_of(owner);
-        let vehicle = vehicle_of(owner);
-        let mut who = vec![owner];
-        let mut boxes = Vec::new();
-        let mut boxed: Vec<Who> = Vec::new();
-        for (w, b) in players {
-            if root_of(*w) == owner_root {
-                if !who.contains(w) {
-                    who.push(*w);
-                }
-                boxes.push(*b);
-                boxed.push(*w);
-            }
+        } && !climbed.contains(&vehicle)
+        {
+            climbed.push(vehicle);
+            root = Who::Mob(vehicle);
         }
-        // The vehicles between the owner and the root (a boat or cart among
-        // them is no target, so its box comes from the entity lists), then
-        // any mob in the tree the targets did not carry (a mount the potion
-        // targets never list).
-        let mut on_chain = vehicle;
-        let mut seen_chain = std::collections::HashSet::new();
-        while let Some(v) = on_chain {
-            if !seen_chain.insert(v) {
-                break;
-            }
-            let member = Who::Mob(v);
-            if !who.contains(&member) {
-                who.push(member);
-            }
-            let chain_box = players
-                .iter()
-                .find(|(w, _)| *w == member)
-                .map(|(_, b)| *b)
-                .or_else(|| self.mobs.iter().find(|m| m.id == v).map(|m| m.bounds()))
-                .or_else(|| self.boats.iter().find(|b| b.id == v).map(|b| b.bounds()))
-                .or_else(|| self.carts.iter().find(|c| c.id == v).map(|c| c.bounds()));
-            if let Some(b) = chain_box
-                && !boxed.contains(&member)
-            {
-                boxes.push(b);
-                boxed.push(member);
-            }
-            on_chain = vehicle_of(member);
-        }
-        for m in self.mobs.iter().filter(|m| m.alive()) {
-            let member = Who::Mob(m.id);
-            if root_of(member) == owner_root {
-                if !who.contains(&member) {
-                    who.push(member);
-                }
-                // The owner is seeded in `who` above, so its own box is
-                // pushed here whenever the targets did not carry it.
-                if !boxed.contains(&member) {
-                    boxed.push(member);
-                    boxes.push(m.bounds());
+        let mut tree = vec![root];
+        let mut next = 0;
+        while let Some(&member) = tree.get(next) {
+            next += 1;
+            // Nobody rides a player.
+            let Who::Mob(vehicle) = member else { continue };
+            for (_, id, player) in self.seated_passengers(vehicle) {
+                let rider = if player && id == self.lan_acting_entity.unwrap_or(0) {
+                    Who::Player
+                } else {
+                    Who::Mob(id)
+                };
+                if !tree.contains(&rider) {
+                    tree.push(rider);
                 }
             }
         }
-        (who, vehicle, boxes)
+        // The owner itself, should the links not lead back to it.
+        if !tree.contains(&owner) {
+            tree.push(owner);
+        }
+        let boxes = tree
+            .iter()
+            .filter_map(|member| {
+                let listed = targets.iter().find(|(who, _)| who == member);
+                listed.map(|(_, b)| *b).or_else(|| match *member {
+                    Who::Player => self.player_view().map(|p| p.bounds),
+                    // A boat or a cart, or a mob out of the targets' reach.
+                    Who::Mob(id) => match guest(id) {
+                        Some(g) => Some(g.bounds()),
+                        None => self.selector_target_bounds(self.level_entity(id as i32)?),
+                    },
+                })
+            })
+            .collect();
+        (tree, boxes)
     }
     /// `ThrowableProjectile.tick` for the potions in flight: the motion, then
     /// the first block, mob or player the step meets
     /// (`ProjectileUtil.getHitResultOnMoveVector`), where the potion splashes
     /// (`Projectile.onHit`). Its thrower is not met until it has left them
-    /// (`Projectile.leftOwner`, rechecked after the move by `Projectile.tick`),
+    /// (`Projectile.leftOwner`, checked before the move like `Projectile.tick`),
     /// nor anything else in their vehicle tree.
     fn tick_thrown_potions(&mut self) {
         let mut thrown = std::mem::take(&mut self.potions.thrown);
@@ -2108,22 +2074,19 @@ impl Game<'_> {
                 return true;
             }
             t.age += 1;
-            // `ThrowableProjectile.tick` hit-searches with the `leftOwner`
-            // the previous tick's `Projectile.tick` left behind, then checks
-            // departure again after the move (below). The tree is only
-            // gathered while the potion has not left it yet.
+            if t.age == 1 {
+                self.thrown_first_tick_bubble_column(t);
+            }
+            // Projectile.tick: whether it has left its thrower's vehicle tree,
+            // before it moves.
             let owner = self.shooter_who(t.thrower, t.guest);
-            let (ridden, _vehicle, boxes) = if t.left_owner {
-                (Vec::new(), None, Vec::new())
-            } else {
-                self.thrown_ridden(owner, &players)
-            };
+            let (ridden, boxes) = self.thrown_ridden(owner, &players);
+            if !t.left_owner {
+                t.left_owner = thrown_left_owner(&boxes, t.position, t.velocity);
+            }
             let skip: &[Who] = if t.left_owner { &[] } else { &ridden };
             t.previous = t.position;
             self.thrown_potion_motion(t);
-            // The forward, drag-scaled motion before any deflection below
-            // reverses it: the departure check at a breeze hit judges it.
-            let forward = t.velocity;
             let next = Vec3::new(
                 t.position.x + t.velocity.x,
                 t.position.y + t.velocity.y,
@@ -2211,20 +2174,9 @@ impl Game<'_> {
                 return false;
             }
             if deflect_stop {
-                // `Projectile.tick`'s `checkLeftOwner` runs before
-                // `hitTargetOrDeflectSelf` deflects, so departure at the hit
-                // position is judged with the forward motion.
-                if !t.left_owner {
-                    t.left_owner = thrown_left_owner(&boxes, t.position, forward);
-                }
                 return t.age < 1200 && t.position.y >= self.world.below_world_y();
             }
             t.position = next;
-            // `Projectile.tick` after the move: departure from the end box
-            // grown by the motion (the anchor vanilla checks).
-            if !t.left_owner {
-                t.left_owner = thrown_left_owner(&boxes, t.position, t.velocity);
-            }
             let bounds = Aabb::new(
                 next.add_vector(Vec3::new(-0.125, 0.0, -0.125)),
                 next.add_vector(Vec3::new(0.125, 0.25, 0.125)),
@@ -2371,8 +2323,10 @@ impl Game<'_> {
         first_mob: Option<JoinSeq>,
     ) -> bool {
         // `Entity.baseTick`: an `AreaEffectCloud` is fire-immune, so a positive
-        // loaded `Fire` is cleared on its first tick (a load keeps it as given).
+        // loaded `Fire` is cleared on its first tick (a load keeps it as given),
+        // and the loaded `PortalCooldown` counts down.
         if let Some(raw) = self.persist.raw.get_mut(&c.id) {
+            horizon_client::entity_nbt::count_down_portal_cooldown(raw);
             horizon_client::entity_nbt::clear_positive_fire(raw);
         }
         self.tick_potion_cloud_fluids(c);
@@ -2672,6 +2626,43 @@ impl Game<'_> {
             }
         }
     }
+    /// `ThrowableProjectile.handleFirstTickBubbleColumn`: a potion that
+    /// spawns inside a bubble column is pushed by every column block in its
+    /// box (0.25 wide, 0.25 high) on its first tick, before gravity and
+    /// inertia and before the tick's left-owner check. A projectile's pushes
+    /// are not clamped (`Projectile.onInsideBubbleColumn` /
+    /// `onAboveBubbleColumn`).
+    fn thrown_first_tick_bubble_column(&mut self, t: &mut ThrownPotion) {
+        let at = t.position;
+        let mut surfaces = Vec::new();
+        for x in (at.x - 0.125).floor() as i32..=(at.x + 0.125).floor() as i32 {
+            for y in at.y.floor() as i32..=(at.y + 0.25).floor() as i32 {
+                for z in (at.z - 0.125).floor() as i32..=(at.z + 0.125).floor() as i32 {
+                    if let Some(column) = horizon_client::motion::bubble_column_at(
+                        &self.world,
+                        self.pack.assets.registry,
+                        self.res.facts(),
+                        self.collision,
+                        horizon_core::position::BlockPos::new(x, y, z),
+                    ) {
+                        if column.surface {
+                            // `Projectile.onAboveBubbleColumn` also sends
+                            // the column's splash/bubble particles.
+                            surfaces.push(horizon_core::position::BlockPos::new(x, y, z));
+                        }
+                        t.velocity.y += match (column.drag, column.surface) {
+                            (true, _) => -0.03,
+                            (false, true) => 0.1,
+                            (false, false) => 0.06,
+                        };
+                    }
+                }
+            }
+        }
+        for pos in surfaces {
+            self.bubble_column_particles(pos);
+        }
+    }
     /// `ThrowableProjectile.tick`'s `applyGravity` and `applyInertia`, which
     /// come before the move: gravity 0.05 (0.07 for an experience bottle),
     /// then drag 0.99 (0.8 in water).
@@ -2707,6 +2698,9 @@ impl Game<'_> {
         for t in &mut thrown {
             t.previous = t.position;
             t.age += 1;
+            if t.age == 1 {
+                self.thrown_first_tick_bubble_column(t);
+            }
             self.thrown_potion_motion(t);
             let next = Vec3::new(
                 t.position.x + t.velocity.x,
@@ -3468,6 +3462,51 @@ mod tests {
         });
     }
 
+    /// `ThrowableProjectile.handleFirstTickBubbleColumn` on the bespoke
+    /// thrown-potion tick: a potion spawned inside an up column (more column
+    /// above it, so not the surface) gains its 0.06 before the first
+    /// gravity step, and rises where an unpushed potion would fall.
+    #[test]
+    #[ignore = "daily"]
+    fn a_thrown_potion_first_tick_is_pushed_by_its_bubble_column() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let registry = game.pack.assets.registry;
+            let mut lift = registry
+                .state(registry.default_state("minecraft:bubble_column").unwrap())
+                .unwrap()
+                .clone();
+            lift.properties.insert("drag".into(), "false".into());
+            let lift = registry.resolve(&lift).unwrap();
+            for y in 64..=66 {
+                game.world.set(1, y, 1, lift).unwrap();
+            }
+            let at = Vec3::new(1.5, 64.5, 1.5);
+            game.potions
+                .add_remote_thrown(77, "minecraft:splash_potion", at, Vec3::ZERO);
+            game.tick_thrown_potions();
+            let thrown = game.potions.thrown_entities();
+            assert_eq!(thrown.len(), 1, "still flying: {thrown:?}");
+            let risen = thrown[0].1.y - at.y;
+            assert!(
+                (0.005..0.02).contains(&risen),
+                "the column's first-tick push lifts it {risen}, gravity alone would sink it"
+            );
+            // The push is first-tick only. Take the column away so the
+            // next tick falls under gravity alone, without pinning the
+            // after-move column sweep this path does not run.
+            let air = registry.default_state("minecraft:air").unwrap();
+            for y in 64..=66 {
+                game.world.set(1, y, 1, air).unwrap();
+            }
+            game.tick_thrown_potions();
+            let fallen = game.potions.thrown_entities()[0].1.y;
+            assert!(fallen < thrown[0].1.y, "no second push: {fallen}");
+        });
+    }
+
     /// A loaded cloud keeps `Fire` as given until its first tick, which clears
     /// a positive value only (`Entity.baseTick` of a fire-immune entity).
     #[test]
@@ -3972,20 +4011,6 @@ mod tests {
         let beside_mount = Vec3::new(1.9, 0.0, 0.0);
         assert!(thrown_left_owner(&[body(0.0)], beside_mount, up));
         assert!(!thrown_left_owner(&[body(0.0), mount], beside_mount, up));
-        // At a breeze hit the check still uses the forward motion: thrown -x
-        // at a point just clear of the tree box ahead (+x), the forward sweep
-        // has left it, the reversed sweep back toward it has not.
-        let hit_point = Vec3::new(0.0, 1.0, 0.0);
-        assert!(thrown_left_owner(
-            &[body(1.5)],
-            hit_point,
-            Vec3::new(-0.6, 0.0, 0.0)
-        ));
-        assert!(!thrown_left_owner(
-            &[body(1.5)],
-            hit_point,
-            Vec3::new(0.3, 0.0, 0.0)
-        ));
         // No thrower (a dispenser's potion): it has left them already.
         assert!(thrown_left_owner(&[], eye, up));
     }
@@ -4971,12 +4996,11 @@ mod mob_health_boost_tests {
             for (_, n, h, _) in cases {
                 assert_eq!(health(game, n), h, "UUID {n}: no heal on the add");
             }
-            for (name, n, _, _) in cases {
+            for (name, ..) in cases {
                 let level = if name == "heal" { 0 } else { 1 };
                 assert!(game.run_command(&format!(
                     "effect give @e[tag=h205_{name},limit=1] minecraft:instant_health 1 {level}"
                 )));
-                let _ = n;
             }
             game.tick_world(true).unwrap();
             // The one tick: the boosts counted down once.
@@ -5481,7 +5505,7 @@ mod arrow_contents {
             .default_state("minecraft:stone")
             .unwrap();
         game.world.set(0, 64, 0, stone).unwrap();
-        assert_eq!(rows.len(), 5, "all five arrow cases must execute");
+        assert_eq!(rows.len(), 7, "all seven arrow cases must execute");
         let mut results = Vec::new();
         for (index, row) in rows.iter().enumerate() {
             let id = row["id"].clone();

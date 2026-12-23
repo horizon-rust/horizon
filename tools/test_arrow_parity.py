@@ -28,7 +28,10 @@ Owner tree: a shooter riding a vehicle with fellow and nested passengers —
 the arrow passes the whole same-root tree unhit until its swept box clears
 it, hits unrelated and other-tree entities on the way, and hits the tree
 again after leaving and turning back (`leftOwner` is recorded per tick).
-No rain.
+Firing weapons: a plain bow or crossbow the arrow was shot from, sticking
+in stone (the hit-block event names the weapon). Enchanted firing weapons
+are Rust-only coverage: this fake level's registry access has no
+minecraft:enchantment registry to look one up in. No rain.
 """
 import json
 import math
@@ -57,9 +60,10 @@ def corpus():
         return [op('block', name='minecraft:' + name, position=list(p), **({'properties': properties} if properties else {})) for p in positions]
     def restore(positions):
         return [op('block', name='minecraft:air', position=list(p)) for p in positions]
-    def arrow(position, velocity, ops, crit=False, no_physics=False, intangible=False):
+    def arrow(position, velocity, ops, crit=False, no_physics=False, intangible=False, weapon=None):
         return dict(seed=str(rng.randrange(-1 << 63, 1 << 63)), position=vec(position), velocity=vec(velocity),
-                    crit=crit, no_physics=no_physics, intangible=intangible, ops=[op('level_seed', str(rng.randrange(1 << 48)))] + ops)
+                    crit=crit, no_physics=no_physics, intangible=intangible, weapon=weapon,
+                    ops=[op('level_seed', str(rng.randrange(1 << 48)))] + ops)
     ticks = lambda n: [op('tick') for _ in range(n)]
     def aim(speed, yaw, pitch):
         import math
@@ -252,6 +256,16 @@ def corpus():
     # tree (the fellow just passed) still holds the sweep.
     yield arrow((20.5, 5, 25.5), (1.5, .25, 0),
                 [tree([(30, *lane(24.5, None)), (31, *lane(24.5, 30)), (32, *lane(26.5, 30)), (36, *lane(29.5, None)), (35, *lane(28.5, 36))], 31)] + ticks(9))
+    # Firing weapon supplied (`getWeaponItem`): the arrow sticks in stone
+    # carrying its bow or crossbow; the hit-block event names the weapon
+    # before the hit sound. (No enchanted weapon here: the oracle's fake
+    # level has no minecraft:enchantment registry to look one up in.)
+    for weapon in ['minecraft:bow', 'minecraft:crossbow']:
+        for _ in range(3):
+            target = [(25, 9, 25)]
+            v = rng.choice([(0, -1.2, 0), (.9, .1, 0), (0, .1, -.9)])
+            start = (25.5 - v[0] * 3, 9.5 - v[1] * 3, 25.5 - v[2] * 3)
+            yield arrow(start, v, place('stone', target) + ticks(20) + restore(target), weapon=weapon)
     # Despawning 1200 ticks after sticking in the floor.
     for _ in range(2):
         yield arrow((rng.uniform(18, 30), 6, rng.uniform(4, 30)), (0, -1, 0), ticks(1215))

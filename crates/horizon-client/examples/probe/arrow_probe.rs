@@ -93,6 +93,20 @@ pub fn main() -> Result<()> {
             &ItemStack::new("minecraft:arrow", 1),
             f["intangible"].as_bool().unwrap(),
         ));
+        // The weapon it was shot from (`AbstractArrow.firedFromWeapon`), as
+        // `item[;enchantment:level...]`, for the hit-block event.
+        if let Some(spec) = f["weapon"].as_str() {
+            let mut parts = spec.split(';');
+            let mut weapon = ItemStack::new(parts.next().unwrap(), 1);
+            for part in parts {
+                let (name, level) = part.rsplit_once(':').unwrap();
+                weapon
+                    .data_mut()
+                    .enchantments
+                    .push((name.into(), level.parse().unwrap()));
+            }
+            arrow.arrow.as_mut().unwrap().fired_from_weapon = Some(weapon);
+        }
         // The entities in the way: their boxes, whether they take the damage,
         // and (for the owner-tree cases) who rides whom. The legacy `target`
         // op is the single member 2 with no mount and no owner.
@@ -277,6 +291,10 @@ pub fn main() -> Result<()> {
                                     ));
                                 }
                             },
+                            ArrowEvent::HitBlock { pos, weapon, .. } => events.push(format!(
+                                "hit-block {} {} {} {}",
+                                pos.x, pos.y, pos.z, weapon.item
+                            )),
                             ArrowEvent::SplashEvent => events.push("splash-event".into()),
                             ArrowEvent::ShootEvent => events.push("shoot-event".into()),
                             ArrowEvent::Drop => events.push(format!(

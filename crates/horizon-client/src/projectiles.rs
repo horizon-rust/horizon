@@ -841,8 +841,8 @@ impl Projectile {
     /// Projectile.checkLeftOwner: the owner is left once this projectile's box at the given
     /// position, widened along its motion and inflated by one block, meets no box of its owner
     /// (here the target box of the owner or of its vehicle). Vanilla runs it in Projectile.tick
-    /// after the move, so it governs the next tick's search; the shulker bullet's runs before its
-    /// search, and the call below keeps Horizon's later tick for it.
+    /// after the move, so it governs the next tick's search; a shulker bullet's and a llama's spit's
+    /// runs before theirs.
     fn refresh_left_owner(&mut self, w: &impl ProjectileWorld, at: Vec3) {
         if self.left_owner {
             return;
@@ -1823,33 +1823,17 @@ impl Projectile {
     /// `ShulkerBullet.tick`.
     fn tick_bullet(&mut self, w: &impl ProjectileWorld, impact: bool) -> (bool, Hit) {
         let target = self.target_box(w);
-        let ProjectileKind::ShulkerBullet { delta, .. } = &self.kind else {
+        // `ShulkerBullet.tick` runs `Projectile.tick` first: before it steers,
+        // and the hit search below already uses the answer.
+        self.refresh_left_owner(w, self.position);
+        let ProjectileKind::ShulkerBullet { delta, .. } = &mut self.kind else {
             return (false, Hit::None);
         };
-        let mut delta = *delta;
-        // `ShulkerBullet.tick` runs `Projectile.tick` first: departure is
-        // judged from the tick-start box swept by the tick-start motion,
-        // before steering, and the hit search below already uses it.
-        if !self.left_owner {
-            let swept = self
-                .bounds()
-                .expand_towards(self.velocity)
-                .inflate(Vec3::new(1.0, 1.0, 1.0));
-            let owner_box = w
-                .targets()
-                .iter()
-                .find(|(who, _)| Some(*who) == self.collision_owner())
-                .map(|(_, b)| *b);
-            self.left_owner = owner_box.is_none_or(|b| !swept.intersects(b));
-        }
         if target.is_some() {
             for d in delta.iter_mut() {
                 *d = (*d * 1.025).clamp(-1.0, 1.0);
             }
-            let dl = delta;
-            if let ProjectileKind::ShulkerBullet { delta: stored, .. } = &mut self.kind {
-                *stored = dl;
-            }
+            let dl = *delta;
             let v = self.velocity;
             self.velocity = Vec3::new(
                 v.x + (dl[0] - v.x) * 0.2,
@@ -2285,20 +2269,10 @@ impl Projectile {
         if self.turns_with_update_rotation() {
             self.turn_towards_movement();
         }
-        // `LlamaSpit.tick` runs `Projectile.tick` before its hit search:
-        // departure is judged from the tick-start box swept by the motion,
-        // and this tick's search already uses the result.
-        if self.kind == ProjectileKind::LlamaSpit && !self.left_owner {
-            let swept = self
-                .bounds()
-                .expand_towards(self.velocity)
-                .inflate(Vec3::new(1.0, 1.0, 1.0));
-            let owner_box = w
-                .targets()
-                .iter()
-                .find(|(who, _)| Some(*who) == self.collision_owner())
-                .map(|(_, b)| *b);
-            self.left_owner = owner_box.is_none_or(|b| !swept.intersects(b));
+        // `LlamaSpit.tick` runs `Projectile.tick` before its hit search, which
+        // already uses the answer.
+        if self.kind == ProjectileKind::LlamaSpit {
+            self.refresh_left_owner(w, self.position);
         }
         let from = self.position;
         let to = Vec3::new(
@@ -2524,6 +2498,16 @@ impl Projectile {
         }
     }
 }
+
+#[cfg(test)]
+const UNTARGETED_BULLET: ProjectileKind = ProjectileKind::ShulkerBullet {
+    target: None,
+    dir: None,
+    steps: 0,
+    delta: [0.0; 3],
+    seed: 0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -3122,17 +3106,7 @@ mod tests {
     /// reports `isOnFire` false, fire or not.
     #[test]
     fn a_burning_shulker_bullet_burns_up_on_the_on_fire_tick() {
-        let mut p = Projectile::new(
-            ProjectileKind::ShulkerBullet {
-                target: None,
-                dir: None,
-                steps: 0,
-                delta: [0.0; 3],
-                seed: 0,
-            },
-            Vec3::new(0.5, 120.0, 0.5),
-            None,
-        );
+        let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
         p.fire_ticks = 300;
         assert!(!p.on_fire(), "ShulkerBullet.isOnFire is always false");
         let (keep, hit) = p.tick(&Empty(vec![]));
@@ -3147,17 +3121,7 @@ mod tests {
     /// `isOnFire`, and no block ignited it), so the next tick's flag is off.
     #[test]
     fn a_shulker_bullet_off_the_damage_ticks_loses_its_fire() {
-        let mut p = Projectile::new(
-            ProjectileKind::ShulkerBullet {
-                target: None,
-                dir: None,
-                steps: 0,
-                delta: [0.0; 3],
-                seed: 0,
-            },
-            Vec3::new(0.5, 120.0, 0.5),
-            None,
-        );
+        let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
         p.fire_ticks = 99;
         let w = Empty(vec![]);
         let (keep, _) = p.tick(&w);
@@ -3175,19 +3139,7 @@ mod tests {
     /// before its hit lands; in water it is simply extinguished.
     #[test]
     fn a_shulker_bullet_in_fire_or_lava_burns_up_but_water_puts_it_out() {
-        let bullet = |at: Vec3| {
-            Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                at,
-                None,
-            )
-        };
+        let bullet = |at: Vec3| Projectile::new(UNTARGETED_BULLET, at, None);
         let mut in_fire = bullet(Vec3::new(0.5, 99.5, 0.5));
         let (keep, hit) = in_fire.tick(&Fire {
             targets: vec![],
@@ -3231,17 +3183,7 @@ mod tests {
     #[test]
     fn a_shulker_bullet_in_lava_on_its_first_tick_burns_up_before_moving() {
         let bullet = |age: u32| {
-            let mut p = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(0.5, 120.0, 0.5),
-                None,
-            );
+            let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
             p.velocity = Vec3::new(0.3, 0.0, 0.0);
             p.fire_ticks = 300;
             p.age = age;
@@ -3792,19 +3734,7 @@ mod tests {
     /// NoGravity), then the move, no drag. 20 ticks from y 110 fall 8.4.
     #[test]
     fn a_shulker_bullet_without_a_target_falls_unless_no_gravity() {
-        let bullet = || {
-            Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(0.5, 110.0, 0.5),
-                None,
-            )
-        };
+        let bullet = || Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 110.0, 0.5), None);
         let w = Empty(vec![]);
         let mut falling = bullet();
         let mut held = bullet();
@@ -4362,13 +4292,7 @@ mod render_light_tests {
     /// by the base class, and an ordinary arrow keeps the level's light.
     #[test]
     fn only_the_full_bright_projectiles_override_the_block_light() {
-        let bullet = shot(ProjectileKind::ShulkerBullet {
-            target: None,
-            dir: None,
-            steps: 0,
-            delta: [0.0; 3],
-            seed: 0,
-        });
+        let bullet = shot(UNTARGETED_BULLET);
         assert_eq!(bullet.block_light_override(), Some(15));
         assert_eq!(
             shot(ProjectileKind::SmallFireball).block_light_override(),
