@@ -1004,15 +1004,23 @@ fn mods_replace_and_cancel_received_chat() {
             let chat = &game.remote.as_ref().unwrap().chat;
             chat.iter().map(|(line, _)| line.clone()).collect()
         };
-        let system = |content: &str| {
+        let system = |content: &str, overlay| {
             C::SystemChat(play::SystemChat {
                 content: Tag::String(content.into()),
-                overlay: false,
+                overlay,
             })
         };
-        game.handle_packet(system("hello")).unwrap();
-        game.handle_packet(system("drop me")).unwrap();
+        horizon_narrator::set_status(horizon_narrator::Status::All);
+        game.handle_packet(system("hello", false)).unwrap();
+        game.handle_packet(system("drop me", false)).unwrap();
         assert_eq!(lines(game), ["[server] hello"]);
+        game.handle_packet(system("bar hello", true)).unwrap();
+        let bar = game.titles.overlay.as_ref().unwrap().plain();
+        assert_eq!(bar, "[server] bar hello");
+        // The narrator says what the server sent, not what the mod shows, and nothing it dropped.
+        let mut said = horizon_narrator::recent();
+        said.retain(|line| line.contains("hello") || line.contains("drop me"));
+        assert_eq!(said, ["hello", "bar hello"]);
 
         game.settings.chat_delay = 1.0;
         let disguised = |message: &str| {

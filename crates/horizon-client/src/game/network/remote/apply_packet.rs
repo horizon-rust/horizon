@@ -2003,16 +2003,18 @@ impl Game<'_> {
                 if !p.overlay && self.hides_matched_name(&text) {
                     return Ok(());
                 }
+                // As for a player's message, the narrator says the line the server sent, whatever
+                // a mod shows instead.
+                let narration = text.clone();
                 if !self.chat_received(true, p.overlay, 0, None, None, &mut text) {
                     return Ok(());
                 }
                 if p.overlay {
-                    self.say_system_queued(&text);
+                    self.say_system_queued(&narration);
                     self.titles.set_overlay(text, false);
-                } else if self.add_chat_line(text.clone(), horizon_client::chat::ChatSource::Server)
-                {
+                } else if self.add_chat_line(text, horizon_client::chat::ChatSource::Server) {
                     // handleSystemMessage: said once the chat takes it.
-                    self.say_system_chat_queued(&text);
+                    self.say_system_chat_queued(&narration);
                 }
             }
             C::PlayerChat(p) => {
