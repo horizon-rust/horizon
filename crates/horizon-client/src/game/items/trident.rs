@@ -568,7 +568,7 @@ impl Game<'_> {
             });
         }
         if let Some(host) = self.lan.as_ref() {
-            for g in host.hub.guests.iter().filter(|g| host.hub.here(g)) {
+            for g in host.hub.guests.iter().filter(|g| host.hub.here(g) && !g.won_game) {
                 let [x, y, z] = g.position;
                 out.push(Catcher {
                     guest: Some(g.conn),
@@ -694,7 +694,8 @@ impl Game<'_> {
         }
     }
     /// The trident's owner while another region or another level holds them: `Projectile.getOwner` finds a
-    /// player anywhere on the server (`getEntityInAnyDimension`). At most a tick old.
+    /// player anywhere on the server (`getEntityInAnyDimension`), but not one who watches the End credits
+    /// (`showEndCredits` removes them). At most a tick old.
     fn trident_owner_elsewhere(&self, uuid: [i32; 4]) -> Option<Catcher> {
         let hub = &self.lan.as_ref()?.hub;
         let id = horizon_client::lan::playerdata::ints_uuid(uuid);
@@ -708,6 +709,9 @@ impl Game<'_> {
             uuid: Some(uuid),
         };
         if let Some(g) = hub.guests.iter().find(|g| g.uuid == id) {
+            if g.won_game {
+                return None;
+            }
             let touches = !g.dead && !g.spectator();
             return Some(owner(
                 g.conn,
@@ -719,7 +723,7 @@ impl Game<'_> {
             ));
         }
         let far = hub.far_player(id)?;
-        let place = far.place?;
+        let place = far.place.filter(|place| !place.won_game)?;
         Some(owner(
             far.conn,
             far.entity_id as i32,
