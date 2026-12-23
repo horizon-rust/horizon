@@ -234,7 +234,7 @@ pub(super) fn check(
         }
         // Thousands of files: read and parsed on the helpers, then taken here in the listing's
         // order.
-        let lanes = horizon_client::parallel::worker_lanes().min(8);
+        let lanes = horizon_client::parallel::helper_lanes().min(8);
         let parsed = horizon_client::parallel::par_map_on(&files, 64, lanes, |part, out| {
             out.extend(part.iter().map(|(_, path)| {
                 pack.source()
