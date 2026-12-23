@@ -1,0 +1,140 @@
+//! Vibration for a pad without an output of its own (docs/controllers.md "Rumble"): gilrs' force
+//! feedback, or on Linux the pad's event device itself where gilrs offers none.
+use super::{PadId, describe};
+use horizon_client::gamepad::Pulse;
+use std::time::{Duration, Instant};
+
+/// How a pad vibrates, found at its first vibration.
+enum Path {
+    Gilrs,
+    #[cfg(target_os = "linux")]
+    Evdev(horizon_dualsense::evdev::Link),
+    /// Nothing reaches it; the log has said why.
+    None,
+}
+
+#[derive(Default)]
+pub(super) struct Grips {
+    paths: Vec<(PadId, Path)>,
+    /// Gilrs' vibrations playing (an effect stops when dropped) and when they end.
+    playing: Vec<(gilrs::ff::Effect, Instant)>,
+}
+
+impl Grips {
+    /// Play `pulse` on pad `id`. The first one logs how the pad vibrates, or why it doesn't.
+    pub(super) fn play(&mut self, gilrs: &mut gilrs::Gilrs, id: PadId, pulse: Pulse) {
+        let index = match self.paths.iter().position(|(pad, _)| *pad == id) {
+            Some(index) => index,
+            None => {
+                let Some(pad) = gilrs.connected_gamepad(id) else {
+                    return;
+                };
+                self.paths.push((id, find_path(&pad)));
+                self.paths.len() - 1
+            }
+        };
+        match &self.paths[index].1 {
+            Path::Gilrs => match play_pulse(gilrs, id, pulse) {
+                Ok(playing) => self.playing.push(playing),
+                Err(e) => {
+                    log::warn!("Controller vibration: gilrs refused it: {e}");
+                    self.paths[index].1 = Path::None;
+                }
+            },
+            #[cfg(target_os = "linux")]
+            Path::Evdev(link) => link.play(horizon_dualsense::evdev::Pulse {
+                strong: magnitude(pulse.strong),
+                weak: magnitude(pulse.weak),
+                length: Duration::from_millis(u64::from(pulse.millis)),
+            }),
+            Path::None => {}
+        }
+    }
+
+    /// Let gilrs' finished vibrations go.
+    pub(super) fn retain_playing(&mut self, now: Instant) {
+        self.playing.retain(|(_, end)| *end > now);
+    }
+
+    /// Pad `id` went away: its id and its event device may name another one next.
+    pub(super) fn gone(&mut self, id: PadId) {
+        self.paths.retain(|(pad, _)| *pad != id);
+    }
+
+    /// Stop everything and let every pad go.
+    pub(super) fn clear(&mut self) {
+        self.paths.clear();
+        self.playing.clear();
+    }
+}
+
+fn find_path(pad: &gilrs::Gamepad) -> Path {
+    if pad.is_ff_supported() {
+        log::info!("Controller vibration: {}: gilrs", describe(pad));
+        return Path::Gilrs;
+    }
+    #[cfg(target_os = "linux")]
+    let refused = {
+        use gilrs::LinuxGamepadExt as _;
+        let device = pad.devpath();
+        if horizon_dualsense::output_allowed() {
+            match horizon_dualsense::evdev::Link::open(device) {
+                Ok(link) => {
+                    log::info!(
+                        "Controller vibration: {}: FF_RUMBLE on {}",
+                        describe(pad),
+                        device.display()
+                    );
+                    return Path::Evdev(link);
+                }
+                Err(e) => format!("{}: {e}", device.display()),
+            }
+        } else {
+            format!("{}=0", horizon_dualsense::OUTPUT_SWITCH)
+        }
+    };
+    #[cfg(not(target_os = "linux"))]
+    let refused = "gilrs offers no force feedback";
+    log::info!(
+        "Controller vibration: {}: no force feedback ({refused})",
+        describe(pad)
+    );
+    Path::None
+}
+
+fn magnitude(level: f32) -> u16 {
+    (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16
+}
+
+/// A vibration on pad `id` through gilrs' force feedback, kept alive until its end.
+fn play_pulse(
+    gilrs: &mut gilrs::Gilrs,
+    id: PadId,
+    pulse: Pulse,
+) -> Result<(gilrs::ff::Effect, Instant), gilrs::ff::Error> {
+    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
+    let length = Ticks::from_ms(pulse.millis);
+    let motor = |kind| BaseEffect {
+        kind,
+        scheduling: Replay {
+            play_for: length,
+            ..Default::default()
+        },
+        envelope: Default::default(),
+    };
+    let effect = EffectBuilder::new()
+        .add_effect(motor(BaseEffectType::Strong {
+            magnitude: magnitude(pulse.strong),
+        }))
+        .add_effect(motor(BaseEffectType::Weak {
+            magnitude: magnitude(pulse.weak),
+        }))
+        .repeat(Repeat::For(length))
+        .gamepads(&[id])
+        .finish(gilrs)?;
+    effect.play()?;
+    Ok((
+        effect,
+        Instant::now() + Duration::from_millis(u64::from(pulse.millis) + 50),
+    ))
+}
