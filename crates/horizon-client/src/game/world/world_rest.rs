@@ -344,6 +344,7 @@ pub(super) fn load_world_rest(
             conditions,
             registry,
             recipes_use_class_tags,
+            mods_shape_recipes: super::world_entry::mods_shape_recipe_tables(),
         },
         stations: Arc::new(stations),
         items: Arc::new(items),

@@ -255,7 +255,7 @@ fn same_enchantment_damage_tags(
 /// Whether an installed mod can make the world's recipe, station or profession tables differ
 /// from the ones built at resource load: it decodes recipes, answers their ingredients, adds
 /// recipe property sets or declares villager professions.
-fn mods_shape_recipe_tables() -> bool {
+pub(super) fn mods_shape_recipe_tables() -> bool {
     use mod_api::HookId;
     !mod_api::__private::parts_installation::recipe_serializers().is_empty()
         || [
@@ -796,6 +796,7 @@ impl Game<'_> {
         let (recipes, stations, reload_sources) = if let Some(rest) = shared
             && bindings_match
             && !mods_shape_recipes
+            && !rest.table_inputs.mods_shape_recipes
             && !rest.table_inputs.recipes_use_class_tags
         {
             (rest.recipes.clone(), rest.stations.clone(), None)
