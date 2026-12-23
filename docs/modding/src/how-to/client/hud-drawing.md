@@ -412,3 +412,9 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `set_title_times` keeps the current time for that part, and
 `set_title_times(10, 70, 20)` restores the defaults. Read what is showing with
 `client_titles()`.
+
+## Slot highlight
+
+`slot_highlight_draw(menu, slot, bounds, front, draw, canceled)` runs for the hovered slot of a container screen,
+once for the part behind the item and once for the part over it. Draw your own with `draw` and return
+`Flow::Cancel` to hide vanilla's sprite for that part.
