@@ -5507,14 +5507,13 @@ impl Game<'_> {
     /// `handleRemoveEntities`, or a crystal removed: the healing beam
     /// keeps pointing at the same crystal.
     pub(super) fn remove_remote_dragon(&mut self, id: i32) {
-        if let Some((dragon, _)) = self
+        if let Some(dragon_id) = self
             .dragon
             .iter()
-            .enumerate()
-            .find(|(_, d)| d.id as i32 == id)
+            .find(|d| d.id as i32 == id)
+            .map(|d| d.id)
         {
-            let id = dragon.id;
-            self.remove_resident_dragon(id);
+            self.remove_resident_dragon(dragon_id);
             return;
         }
         let Some(index) = self.crystals.iter().position(|c| c.id as i32 == id) else {

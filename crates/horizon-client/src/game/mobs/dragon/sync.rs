@@ -5,7 +5,7 @@ use horizon_protocol::entity_data::{Value, serializer};
 impl Dragon {
     /// `EnderDragon.getAddEntityPacket` synched data that differs from the
     /// defaults (`DATA_SILENT`, `DATA_HEALTH_ID`, `DATA_MOB_FLAGS_ID`, `DATA_PHASE`).
-    pub(super) fn lan_meta(&self, silent: bool) -> Vec<(u8, i32, Value)> {
+    pub(in crate::game) fn lan_meta(&self, silent: bool) -> Vec<(u8, i32, Value)> {
         let mut meta = Vec::new();
         let health = self.health.max(0.0);
         if health != 1.0 {

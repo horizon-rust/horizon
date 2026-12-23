@@ -53,7 +53,7 @@ jobs:
         shell: bash
         run: |
           set +e
-          python3 tools/pr_ready.py --base upstream/main 2>&1 | tee pr-ready-report.md
+          GITHUB_REPOSITORY=horizon-rust/horizon python3 tools/pr_ready.py --base upstream/main 2>&1 | tee pr-ready-report.md
           status=${PIPESTATUS[0]}
           echo "status=$status" >> "$GITHUB_OUTPUT"
           exit "$status"
