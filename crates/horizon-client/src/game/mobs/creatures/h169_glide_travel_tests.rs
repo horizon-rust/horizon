@@ -272,5 +272,8 @@ fn mobs_past_the_simulation_distance_are_still_checked_for_despawning() {
     let (kept, _) = distant_zombie_kept(5, 24, 4, false, false).unwrap();
     assert!(kept, "a zombie within 128 blocks stays");
     let (kept, _) = distant_zombie_kept(5, 24, 4, false, true).unwrap();
-    assert!(!kept, "peaceful removes it past the simulation distance too");
+    assert!(
+        !kept,
+        "peaceful removes it past the simulation distance too"
+    );
 }

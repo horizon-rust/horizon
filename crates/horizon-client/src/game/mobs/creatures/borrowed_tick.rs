@@ -617,8 +617,12 @@ impl Game<'_> {
                         cached_difficulty = None;
                         let peaceful = self.world.health_rules.difficulty
                             == horizon_world::food::Difficulty::Peaceful;
-                        if horizon_client::mobs::ai::despawn_check(m, &base, nearest_player, peaceful)
-                        {
+                        if horizon_client::mobs::ai::despawn_check(
+                            m,
+                            &base,
+                            nearest_player,
+                            peaceful,
+                        ) {
                             keep[slot] = true;
                         } else {
                             keep[slot] = false;
