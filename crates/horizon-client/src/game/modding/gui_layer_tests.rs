@@ -68,6 +68,16 @@ impl Hooks for Compass {
                 "compass:bar",
             ),
             (
+                "compass:hotbar_child",
+                Below("minecraft:crosshair".into()),
+                "minecraft:hotbar",
+            ),
+            (
+                "compass:effects_child",
+                Below("minecraft:hotbar".into()),
+                "minecraft:effects",
+            ),
+            (
                 "compass:orphan_badge",
                 Above("minecraft:hotbar".into()),
                 "minecraft:vehicle_health",
@@ -110,7 +120,10 @@ struct Hider;
 #[mod_api::__subscriptions]
 impl Hooks for Hider {
     fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
-        if event.layer == "compass:bar" || event.layer == "compass:root" {
+        if event.layer == "compass:bar"
+            || event.layer == "compass:root"
+            || event.layer == "minecraft:effects"
+        {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -149,14 +162,15 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
         mods::register_gui_layers(ExecutionRole::Client);
         let mut batch = HudBatch::new([320, 240], game.settings.gui_scale_inputs());
 
-        // A frame where the crosshair is not drawn (third person): the layer under it still
-        // draws, before the hotbar. The bar is hidden by the other mod, so it is not drawn,
-        // but its `post` still fires, as a vanilla layer's does. Elements inherit that cancel:
-        // `early`, placed before its parent `bar`, and `badge` and `badge_child` all skip pre,
-        // draw and post by inheritance, while `orphan_badge` still draws because its
-        // absent parent `minecraft:vehicle_health` was not canceled. The `leaf` before `mid`
-        // before the canceled `root` chain also skips pre: ancestors resolve first, so `mid`
-        // never fires pre before `root` cancel is known, and only `root` posts.
+        // One visibility rule: an element draws only when every ancestor drew and was not
+        // canceled. The crosshair is not drawn, so `compass:under_crosshair` still draws, and
+        // it draws before the hotbar. `compass:hotbar_child` is placed before vanilla
+        // `minecraft:hotbar` and is only asked after the hotbar resolves visible. `bar` posts
+        // pre at its own place after the hotbar and is canceled there, so `early`, `badge` and
+        // `badge_child` are never asked. `minecraft:effects` is canceled, so `effects_child`
+        // placed before it is never asked and there is no vanilla effects line.
+        // `orphan_badge` is never asked because `minecraft:vehicle_health` never drew. `root` is
+        // canceled, so `leaf` and `mid` are never asked.
         game.begin_hud_layers(true, &mut batch);
         vanilla(game, &mut batch, "minecraft:hotbar");
         vanilla(game, &mut batch, "minecraft:effects");
@@ -165,20 +179,18 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
         assert_eq!(
             take(),
             [
-                "pre compass:bar",
-                "pre compass:root",
                 "pre compass:under_crosshair",
                 "draw compass:under_crosshair",
                 "post compass:under_crosshair",
                 "pre minecraft:hotbar",
                 "vanilla minecraft:hotbar",
                 "post minecraft:hotbar",
-                "pre compass:orphan_badge",
-                "draw compass:orphan_badge",
-                "post compass:orphan_badge",
+                "pre compass:hotbar_child",
+                "draw compass:hotbar_child",
+                "post compass:hotbar_child",
+                "pre compass:bar",
                 "post compass:bar",
                 "pre minecraft:effects",
-                "vanilla minecraft:effects",
                 "post minecraft:effects",
                 "pre minecraft:chat",
                 "vanilla minecraft:chat",
@@ -186,6 +198,7 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
                 "pre compass:top",
                 "draw compass:top",
                 "post compass:top",
+                "pre compass:root",
                 "post compass:root",
             ]
         );

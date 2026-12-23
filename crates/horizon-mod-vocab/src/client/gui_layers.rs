@@ -12,15 +12,18 @@ pub struct GuiLayer {
 }
 
 /// A HUD element a native mod registers once at start (Fabric's `HudElement`): a layer
-/// like a `GuiLayer`, plus the layer or element it inherits its visibility from. When
-/// the parent is canceled in `gui_layer_pre` for a frame, this element skips pre, draw
-/// and post that frame. A child placed before a mod layer or element parent still skips
-/// when that parent is canceled; a child placed before a vanilla parent keeps drawing in
-/// order, and vanilla cancel applies to children placed after it. Inheritance follows
-/// cancel only: a parent that simply does not
-/// draw this frame, such as vehicle health off a mount, leaves the element drawing.
-/// Placement keeps its existing meaning and changes only where the element sits in the
-/// layer order, never whether it draws.
+/// like a `GuiLayer`, plus the layer or element it is visible under. One rule for vanilla
+/// layers, mod layers and elements, wherever the element is placed: an element is visible
+/// in a frame only when every ancestor was drawn as a layer that frame and was not canceled
+/// in `gui_layer_pre`. A parent that simply does not draw that frame (vehicle health off a
+/// mount, crosshair in third person, selected item name for a spectator, chat while the
+/// chat screen is open, anything while the HUD is hidden) hides the element, exactly as a
+/// cancel does. `gui_layer_pre` always fires at the layer's own place in the order, never
+/// early. An element placed before an ancestor is asked (pre, draw, post) only after that
+/// ancestor resolves visible, and its drawing lands at its own place in the order; when an
+/// ancestor is hidden or absent the element is not asked at all that frame. Canceling the
+/// element itself leaves the parent and siblings untouched. Placement changes only where
+/// the element sits, never whether it draws.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: a mod builds it with a literal, an id, a placement and a parent
 #[derive(horizon_mod_api_macros::Wire)]
@@ -29,9 +32,9 @@ pub struct HudElement {
     pub id: String,
     /// Where it goes in the layer order.
     pub placement: GuiLayerPlacement,
-    /// The layer or element id whose cancel hides this element: a vanilla layer, a
-    /// registered `GuiLayer`, or another `HudElement`. An unknown parent, the element
-    /// itself, or a parent cycle is logged and the element is left out.
+    /// The layer or element id this element is visible under: a vanilla layer, a
+    /// registered `GuiLayer`, or another `HudElement`. An unknown, self or cycle parent is
+    /// refused and logged and the element is left out.
     pub parent: String,
 }
 

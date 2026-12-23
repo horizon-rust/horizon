@@ -34,7 +34,7 @@ pub struct GuiLayers {
     /// Every layer, bottom first: a vanilla id from [`VANILLA`] or a mod's id.
     layers: Vec<String>,
     /// Each element's parent: `(element id, parent id)` for the elements in `layers`
-    /// that inherit a parent's cancel (`register_hud_elements`).
+    /// that inherit ancestor visibility (drawn and not canceled) (`register_hud_elements`).
     parents: Vec<(String, String)>,
     /// Whether any mod layer is in `layers`.
     mods: bool,
@@ -81,7 +81,7 @@ impl GuiLayers {
 
     /// [`GuiLayers::place`] for the layers and HUD elements a mod registered. Elements merge
     /// after the layers, in declaration order across passes so they can be placed against
-    /// layers and elements declared after them, and inherit a parent's cancel when their
+    /// layers and elements declared after them, and inherit ancestor visibility (drawn and not canceled) when their
     /// parent is valid and not part of a cycle.
     pub fn place_with_elements(registered: Vec<GuiLayer>, elements: Vec<HudElement>) -> Self {
         let mut layers: Vec<String> = VANILLA.iter().map(|&id| id.to_owned()).collect();
@@ -243,7 +243,8 @@ impl GuiLayers {
         self.layers.iter().map(String::as_str)
     }
 
-    /// The parent element `id` inherits its cancel from; `None` when it has no parent.
+    /// The parent element `id` inherits ancestor visibility (drawn and not canceled) from; `None`
+    /// when it has no parent.
     pub fn parent(&self, id: &str) -> Option<&str> {
         self.parents
             .iter()
@@ -251,25 +252,39 @@ impl GuiLayers {
             .map(|(_, parent)| parent.as_str())
     }
 
-    /// Whether any element inherits a parent's cancel.
+    /// Whether any element inherits ancestor visibility (drawn and not canceled).
     pub fn has_parents(&self) -> bool {
         !self.parents.is_empty()
     }
 
-    /// Whether any ancestor of `id` is in `canceled`: the element itself being canceled does
-    /// not count.
-    pub fn ancestor_canceled(&self, id: &str, canceled: &[String]) -> bool {
+    /// The parent chain of `id`, nearest first, ending at the vanilla or plain layer; empty when
+    /// `id` has no parent.
+    pub fn ancestors<'a>(&'a self, id: &str) -> Vec<&'a str> {
+        let mut chain = Vec::new();
         let mut next = self.parent(id);
         for _ in 0..self.parents.len() {
             let Some(parent) = next else {
-                return false;
+                break;
             };
-            if canceled.iter().any(|other| other == parent) {
-                return true;
-            }
+            chain.push(parent);
             next = self.parent(parent);
         }
-        false
+        chain
+    }
+
+    /// `Some(false)` when any ancestor of `id` is resolved hidden, `None` when any ancestor is
+    /// unresolved and none hidden, and `Some(true)` when `id` has no parent or every ancestor is
+    /// resolved visible: the element itself in `resolved` does not count.
+    pub fn ancestor_visibility(&self, id: &str, resolved: &[(String, bool)]) -> Option<bool> {
+        let mut unresolved = false;
+        for ancestor in self.ancestors(id) {
+            match resolved.iter().find(|(other, _)| other == ancestor) {
+                Some((_, false)) => return Some(false),
+                Some((_, true)) => {}
+                None => unresolved = true,
+            }
+        }
+        if unresolved { None } else { Some(true) }
     }
 }
 
@@ -574,7 +589,7 @@ mod tests {
     }
 
     #[test]
-    fn ancestor_canceled_follows_parents_only_for_canceled_ancestors() {
+    fn ancestor_visibility_follows_ancestors_drawn_and_not_canceled() {
         use GuiLayerPlacement::*;
         let order = GuiLayers::place_with_elements(
             vec![layer("compass:root", AboveAll)],
@@ -585,17 +600,56 @@ mod tests {
                 element("compass:sibling_leaf", AboveAll, "compass:other"),
             ],
         );
-        let root = vec!["compass:root".to_owned()];
-        assert!(order.ancestor_canceled("compass:leaf", &root));
-        assert!(order.ancestor_canceled("compass:mid", &root));
-        assert!(!order.ancestor_canceled("compass:root", &root));
-        let mid = vec!["compass:mid".to_owned()];
-        assert!(order.ancestor_canceled("compass:leaf", &mid));
-        assert!(!order.ancestor_canceled("compass:other", &mid));
-        assert!(!order.ancestor_canceled("compass:leaf", &[]));
-        let sibling = vec!["compass:other".to_owned()];
-        assert!(!order.ancestor_canceled("compass:leaf", &sibling));
-        assert!(order.ancestor_canceled("compass:sibling_leaf", &sibling));
+        let hidden_root = vec![("compass:root".to_owned(), false)];
+        assert_eq!(
+            order.ancestor_visibility("compass:leaf", &hidden_root),
+            Some(false)
+        );
+        assert_eq!(
+            order.ancestor_visibility("compass:mid", &hidden_root),
+            Some(false)
+        );
+        assert_eq!(
+            order.ancestor_visibility("compass:root", &hidden_root),
+            Some(true)
+        );
+        let unresolved: Vec<(String, bool)> = Vec::new();
+        assert_eq!(order.ancestor_visibility("compass:leaf", &unresolved), None);
+        let visible_root = vec![("compass:root".to_owned(), true)];
+        assert_eq!(
+            order.ancestor_visibility("compass:leaf", &visible_root),
+            None
+        );
+        let visible_root_hidden_mid = vec![
+            ("compass:root".to_owned(), true),
+            ("compass:mid".to_owned(), false),
+        ];
+        assert_eq!(
+            order.ancestor_visibility("compass:leaf", &visible_root_hidden_mid),
+            Some(false)
+        );
+        assert_eq!(
+            order.ancestor_visibility("compass:other", &visible_root_hidden_mid),
+            Some(true)
+        );
+        assert_eq!(
+            order.ancestor_visibility("compass:sibling_leaf", &visible_root_hidden_mid),
+            Some(true)
+        );
+        let visible_root_and_mid = vec![
+            ("compass:root".to_owned(), true),
+            ("compass:mid".to_owned(), true),
+        ];
+        assert_eq!(
+            order.ancestor_visibility("compass:leaf", &visible_root_and_mid),
+            Some(true)
+        );
+        assert_eq!(order.ancestor_visibility("compass:root", &[]), Some(true));
+        assert_eq!(
+            order.ancestors("compass:leaf"),
+            vec!["compass:mid", "compass:root"]
+        );
+        assert!(order.ancestors("compass:root").is_empty());
     }
 
     #[test]

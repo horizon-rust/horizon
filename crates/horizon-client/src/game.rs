@@ -1485,10 +1485,10 @@ struct Game<'a> {
     debug_hitboxes: Vec<mod_api::DebugEntityHitbox>,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
-    /// Layers canceled in `gui_layer_pre` this HUD pass, plus elements skipped by inheritance.
-    hud_layers_canceled: Vec<String>,
-    /// Layers whose `gui_layer_pre` already fired this HUD pass during cancel resolution.
-    hud_layers_pre_fired: Vec<String>,
+    /// This HUD pass's answers for layers and elements (`id`, visible), first answer kept.
+    hud_layers_resolved: Vec<(String, bool)>,
+    /// Mod elements waiting for an ancestor this HUD pass: `(element id, vertex index at its place)`.
+    hud_layers_pending: Vec<(String, usize)>,
     /// Where each HUD layer drew this frame and the last (`hud_layer_bounds`).
     hud_layers_drawn: horizon_client::gui_layers::LayerBounds,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
@@ -11972,8 +11972,8 @@ impl<'a> Game<'a> {
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
             hud_layer_next: None,
-            hud_layers_canceled: Vec::new(),
-            hud_layers_pre_fired: Vec::new(),
+            hud_layers_resolved: Vec::new(),
+            hud_layers_pending: Vec::new(),
             hud_layers_drawn: Default::default(),
             mod_view_distances: Default::default(),
             item_level_cache: Default::default(),

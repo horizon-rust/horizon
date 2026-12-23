@@ -2686,6 +2686,87 @@ impl HudBatch {
         self.pictures.append(&mut other.pictures);
         self.inline_profiles.append(&mut other.inline_profiles);
     }
+    /// An empty batch with this batch's view size, glint settings, game time and dynamic store.
+    pub fn empty_like(&self) -> Self {
+        Self {
+            pictures: Vec::new(),
+            vertices: Vec::new(),
+            scale: self.scale,
+            width: self.width,
+            height: self.height,
+            patches: Vec::new(),
+            blends: Vec::new(),
+            next_scene_pass: 0,
+            end_portal: EndPortalFill::default(),
+            glint_alpha: self.glint_alpha,
+            glint_colour: self.glint_colour,
+            game_time: self.game_time,
+            text_blocks: Vec::new(),
+            blur_at: 0,
+            inline_profiles: Vec::new(),
+            stock_hotbar_origin: None,
+            dynamic_commands: Vec::new(),
+            dynamic_store: self.dynamic_store.clone(),
+        }
+    }
+    /// Splices `other`'s geometry into this batch at vertex index `at`, returning the
+    /// inserted vertex count. Blends and depth passes follow the vertices, and `other` is emptied.
+    pub fn insert_at(&mut self, at: usize, other: &mut Self) -> usize {
+        let at = at.min(self.vertices.len());
+        let inserted = other.vertices.len();
+        let base = at as u32;
+        let inserted_u32 = inserted as u32;
+        let mut existing = Vec::with_capacity(self.blends.len() + other.blends.len());
+        for (range, blend) in self.blends.drain(..) {
+            if range.start < base && base < range.end {
+                existing.push((range.start..base, blend));
+                existing.push((base + inserted_u32..range.end + inserted_u32, blend));
+            } else if range.start >= base {
+                existing.push((range.start + inserted_u32..range.end + inserted_u32, blend));
+            } else {
+                existing.push((range, blend));
+            }
+        }
+        let pass = self.next_scene_pass;
+        let mut passes = other.next_scene_pass;
+        for (range, blend) in other.blends.drain(..) {
+            let range = range.start + base..range.end + base;
+            let blend = match blend {
+                Blend::DepthScene {
+                    clip,
+                    pass: at_pass,
+                    overlay,
+                } => {
+                    passes = passes.max(at_pass + 1);
+                    Blend::DepthScene {
+                        clip,
+                        pass: at_pass + pass,
+                        overlay,
+                    }
+                }
+                blend => blend,
+            };
+            existing.push((range, blend));
+        }
+        self.next_scene_pass = pass + passes;
+        existing.sort_by_key(|(range, _)| range.start);
+        self.blends = existing;
+        self.vertices.splice(at..at, other.vertices.drain(..));
+        self.patches.append(&mut other.patches);
+        self.pictures.append(&mut other.pictures);
+        self.inline_profiles.append(&mut other.inline_profiles);
+        self.text_blocks.append(&mut other.text_blocks);
+        self.dynamic_commands.append(&mut other.dynamic_commands);
+        if other.end_portal.sprites.iter().flatten().any(|v| *v != 0.0)
+            && self.end_portal.sprites.iter().flatten().all(|v| *v == 0.0)
+        {
+            self.end_portal = other.end_portal;
+        }
+        if self.blur_at as usize > at {
+            self.blur_at += inserted_u32;
+        }
+        inserted
+    }
     /// Draw the vertices added since `start` with the inverting blend.
     pub fn invert_since(&mut self, start: usize) {
         self.blend_since(start, Blend::Invert);
@@ -5001,6 +5082,60 @@ mod tests {
         assert_eq!(passes, [0, 1, 2]);
         // The counter moves on, so a scene drawn after the merge is distinct too.
         assert_eq!(hud.next_scene_pass, 3);
+    }
+    fn hud_vertex(x: f32) -> HudVertex {
+        HudVertex {
+            pos: [x, 0.0],
+            uv: [0.0; 2],
+            color: 0,
+            depth: 0.0,
+            glint_uv: [0.0; 2],
+            cit_tint: u32::MAX,
+            text: 0,
+        }
+    }
+    #[test]
+    fn insert_at_splices_vertices_and_blends() {
+        let mut main = HudBatch::scratch([64, 64]);
+        for x in 0..5 {
+            main.vertices.push(hud_vertex(x as f32));
+        }
+        main.blends.push((3..5, Blend::Invert));
+        main.blends.push((1..4, Blend::Additive));
+        let mut other = HudBatch::scratch([64, 64]);
+        other.vertices.extend([hud_vertex(10.0), hud_vertex(11.0)]);
+        other.blends.push((0..2, Blend::Invert));
+        let inserted = main.insert_at(2, &mut other);
+        assert_eq!(inserted, 2);
+        let xs: Vec<f32> = main.vertices.iter().map(|v| v.pos[0]).collect();
+        assert_eq!(xs, [0.0, 1.0, 10.0, 11.0, 2.0, 3.0, 4.0]);
+        assert_eq!(
+            main.blends,
+            vec![
+                (1u32..2, Blend::Additive),
+                (2..4, Blend::Invert),
+                (4..6, Blend::Additive),
+                (5..7, Blend::Invert),
+            ]
+        );
+    }
+    #[test]
+    fn empty_like_copies_view_and_glint_settings() {
+        let mut batch = HudBatch::scratch([320, 240]);
+        batch.scale = 3.0;
+        batch.width = 400.0;
+        batch.height = 300.0;
+        batch.glint_colour = 0x1234_5678;
+        batch.vertices.push(hud_vertex(1.0));
+        batch.blends.push((0..1, Blend::Invert));
+        let empty = batch.empty_like();
+        assert_eq!(
+            [empty.width, empty.height, empty.scale],
+            [400.0, 300.0, 3.0]
+        );
+        assert_eq!(empty.glint_colour, 0x1234_5678);
+        assert!(empty.vertices.is_empty());
+        assert!(empty.blends.is_empty());
     }
     #[test]
     fn scratch_batch_ignores_view_settings() {

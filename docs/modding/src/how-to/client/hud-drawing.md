@@ -264,20 +264,22 @@ fn level_loading_style(
 }
 ```
 
-## HUD elements and parent cancel inheritance
+## HUD elements and parent inheritance
 
 `register_hud_elements` registers an element with a parent: push a `HudElement` per element once at
-client startup, with its `id` (`<mod id>:<path>`), its `placement` and its `parent`. The parent is
-the layer or element whose cancel hides this element that frame; canceling the child leaves the
-parent untouched. Inheritance follows cancel only, not absence: a parent that simply does not draw,
-such as `minecraft:vehicle_health` off a mount, leaves the child drawing. An unknown parent, the
-element itself or a parent cycle is logged and the element is left out, and its siblings stay.
-`placement` only sets where the element sits in the layer order, never whether it draws. A child
-placed before a mod layer or element parent still skips when that parent is canceled, and
-grandchildren inherit through the chain. A child placed before a vanilla parent keeps drawing in
-order: vanilla parents are not fired early, and a cancel applies to children placed after them.
-Each element draws each frame like a mod layer, through `gui_layer_pre`, `gui_layer_draw` and
-`gui_layer_post`.
+client startup, with its `id` (`<mod id>:<path>`), its `placement` and its `parent`. One rule for
+vanilla layers, mod layers and elements, wherever the element is placed: it is visible in a frame
+only when every ancestor was drawn as a layer that frame and was not canceled in `gui_layer_pre`.
+A parent that simply does not draw that frame, such as `minecraft:vehicle_health` off a mount, the
+crosshair in third person, the selected item name for a spectator, chat while the chat screen is
+open, or anything while the HUD is hidden, hides the element exactly as a cancel does. `gui_layer_pre`
+always fires at the layer's own place in the order, never early. An element placed before an ancestor
+is asked (pre, draw, post) only after that ancestor resolves visible, and its drawing lands at its
+own place in the order; when an ancestor is hidden or absent the element is not asked at all that
+frame. Canceling the element itself leaves the parent and siblings untouched, and grandchildren
+inherit through the chain. An unknown, self or cycle parent is refused and logged and the element is
+left out, and its siblings stay. Registration order does not matter, and `placement` changes only
+where the element sits, never whether it draws.
 
 ## Drawing over the crosshair
 
