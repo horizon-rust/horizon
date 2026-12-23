@@ -412,3 +412,8 @@ the timer. Fade times default to 10, 70 and 20 ticks; a negative value in
 `set_title_times` keeps the current time for that part, and
 `set_title_times(10, 70, 20)` restores the defaults. Read what is showing with
 `client_titles()`.
+
+## Who the Tab list shows
+
+`tab_list_players(entries)` runs while the player list is held up, with every listed player in vanilla's order. Reorder
+`entries` or remove some, and the rows, faces and narration follow. The list still stops at 80 rows.
