@@ -1279,10 +1279,7 @@ impl Game<'_> {
         };
         let (x, z) = (p.x, p.z);
         // The column the server sends again replaces what a client mod changed in it.
-        if let Some(r) = self.remote.as_mut() {
-            r.ghost_blocks
-                .retain(|pos, _| (pos[0] >> 4, pos[2] >> 4) != (x, z));
-        }
+        self.restore_ghost_blocks(Some(&[(x, z)].into_iter().collect()));
         // The column takes its ring slot, new or sent again. A replay also plays columns the
         // recording client ignored as outside its view: those are tracked and evict nothing.
         let evicted = match self.remote.as_mut() {

@@ -258,7 +258,8 @@ impl Game<'_> {
         let mut written = Vec::with_capacity(changes.len());
         for &(p, state) in changes {
             let pos = [p.x, p.y, p.z];
-            let before = self.world.block(p.x, p.y, p.z);
+            // A ghost block stands over the server's state: that is what a refusal brings back.
+            let before = self.server_block_state(pos);
             let here = self.player_position();
             if let Some(r) = self.remote.as_mut() {
                 r.predictions

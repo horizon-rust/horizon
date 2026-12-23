@@ -199,6 +199,43 @@ impl Game<'_> {
         true
     }
 
+    /// The state the server last gave `pos`: what a client mod's ghost block stands over, else
+    /// what the client's world holds.
+    pub(in crate::game) fn server_block_state(&self, pos: [i32; 3]) -> BlockStateId {
+        self.remote
+            .as_ref()
+            .and_then(|r| r.ghost_blocks.get(&pos).copied())
+            .unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]))
+    }
+
+    /// Puts the server's states back at every ghost block, in `columns` or everywhere, and
+    /// forgets them. For the moments the world's blocks are read as the server's or move on
+    /// (a level change, a column leaving or being sent again).
+    pub(in crate::game) fn restore_ghost_blocks(
+        &mut self,
+        columns: Option<&horizon_client::fast_hash::FxHashSet<(i32, i32)>>,
+    ) {
+        let Some(r) = self.remote.as_mut() else {
+            return;
+        };
+        if r.ghost_blocks.is_empty() {
+            return;
+        }
+        let mut restore = Vec::new();
+        r.ghost_blocks.retain(|&pos, &mut original| {
+            let leaves = columns.is_none_or(|c| c.contains(&(pos[0] >> 4, pos[2] >> 4)));
+            if leaves {
+                restore.push((pos, original));
+            }
+            !leaves
+        });
+        for ([x, y, z], original) in restore {
+            if self.world.is_loaded_at(x, y, z) {
+                let _ = self.world.set_with_notification(x, y, z, original, false);
+            }
+        }
+    }
+
     /// `ClientHost::client_reset_block`: the server's state back at a ghost block.
     pub(in crate::game) fn client_reset_block(&mut self, pos: [i32; 3]) -> bool {
         let Some(original) = self
@@ -232,15 +269,17 @@ impl Game<'_> {
         pos: [i32; 3],
         state: i32,
     ) -> Option<(BlockStateId, BlockStateId)> {
-        // Whoever writes here, the server or the player's prediction, ends a client mod's ghost block.
-        if let Some(r) = self.remote.as_mut() {
-            r.ghost_blocks.remove(&pos);
-        }
+        // Whoever writes here, the server or the player's prediction, ends a client mod's ghost
+        // block; what changes is the server's state it stood over.
+        let ghost = self
+            .remote
+            .as_mut()
+            .and_then(|r| r.ghost_blocks.remove(&pos));
         // A state we don't have (a server with mods we lack) reads as air, as in its chunks.
         let state = state.max(0) as u32;
         let known = horizon_client::chunk::known_block_state(state);
         let state = BlockStateId(if known { state } else { 0 });
-        let previous = self.world.block(pos[0], pos[1], pos[2]);
+        let previous = ghost.unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]));
         let wrote = self.world.loaded(pos[0], pos[2])
             && self.world.set(pos[0], pos[1], pos[2], state).is_ok();
         if wrote {

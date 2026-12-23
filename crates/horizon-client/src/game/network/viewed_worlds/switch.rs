@@ -37,6 +37,8 @@ impl Game<'_> {
         // ClientPacketListener.handleRespawn: `if (oldPlayer.hasContainerOpen())
         // oldPlayer.closeContainer()` before building the replacement player.
         self.remote_close_open_container();
+        // The world may move into the viewed-world cache below: only the server's blocks go with it.
+        self.restore_ghost_blocks(None);
         let Some(travel) = self.take_travel(p) else {
             if let Some(r) = self.remote.as_mut() {
                 r.viewed.clear();

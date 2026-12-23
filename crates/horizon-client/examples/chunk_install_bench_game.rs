@@ -89,6 +89,11 @@ impl Game<'_> {
     ) -> Vec<(i32, i32)> {
         Vec::new()
     }
+    fn restore_ghost_blocks(
+        &mut self,
+        _columns: Option<&horizon_client::fast_hash::FxHashSet<(i32, i32)>>,
+    ) {
+    }
     fn sync_block_entity(
         &mut self,
         _pos: (i32, i32, i32),

@@ -1,1 +1,2 @@
 horizon-client game::remote::tests::client_only_blocks_yield_to_the_server_and_leave_with_their_column lib daily resources
+horizon-client game::remote::tests::ghost_blocks_keep_the_servers_state_for_predictions_resends_and_level_changes lib daily resources

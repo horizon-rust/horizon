@@ -130,6 +130,8 @@ impl Game<'_> {
         keep_world: bool,
         reason: horizon_client::level_loading::Reason,
     ) {
+        // Ghost blocks are not carried into a new level, nor into the chunks this one keeps.
+        self.restore_ghost_blocks(None);
         // Every level has the sea level its server says (`CommonPlayerSpawnInfo.seaLevel`): the
         // table may still hold a local world's (a superflat Overworld's).
         if let Ok(key) = horizon_core::LevelKey::parse(&spawn.dimension) {
@@ -391,6 +393,9 @@ impl Game<'_> {
         if gone.is_empty() {
             return Vec::new();
         }
+        // A client mod's ghost blocks go back to the server's states before the columns are
+        // handed to the unload hooks and the far-terrain snapshot.
+        self.restore_ghost_blocks(Some(&*gone));
         // The client chunk seam: one unload per column still resident, with
         // its data still there, before `take_remote_columns` frees it.
         let freed_at: Vec<(i32, i32)> = gone
@@ -420,10 +425,6 @@ impl Game<'_> {
         }
         horizon_client::chunk::free_columns(freed, gone.len());
         let gone_chunks: Vec<(i32, i32)> = gone.iter().copied().collect();
-        if let Some(r) = self.remote.as_mut() {
-            r.ghost_blocks
-                .retain(|pos, _| !gone.contains(&(pos[0] >> 4, pos[2] >> 4)));
-        }
         self.world.block_entities.unload_chunks(&gone_chunks);
         if let Some(r) = self.remote.as_mut() {
             let view_distance = r.view_distance;

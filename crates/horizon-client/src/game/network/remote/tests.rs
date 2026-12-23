@@ -8358,3 +8358,53 @@ fn client_only_blocks_yield_to_the_server_and_leave_with_their_column() {
         assert_eq!(ghosts(game), 0);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn ghost_blocks_keep_the_servers_state_for_predictions_resends_and_level_changes() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_core::position::BlockPos;
+
+    with_client_game(|game| {
+        let (_reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
+        let registry = &game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let dirt = registry.default_state("minecraft:dirt").unwrap();
+        for x in [0, 16] {
+            game.world.chunks.insert(
+                (x >> 4, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(x >> 4, 0)),
+            );
+        }
+        let air = game.world.block(1, 64, 1);
+        let (a, b) = ([1, 64, 1], [17, 64, 1]);
+        let ghosts = |game: &crate::game::Game<'_>| game.remote.as_ref().unwrap().ghost_blocks.len();
+
+        // A refused prediction over a ghost brings back the server's state, not the ghost.
+        assert!(game.client_set_block(a, stone));
+        game.predict_blocks_body(&vec![(BlockPos::new(1, 64, 1), dirt)], 5);
+        assert_eq!(game.world.block(1, 64, 1), dirt);
+        game.end_predictions(5);
+        assert_eq!(game.world.block(1, 64, 1), air);
+        assert_eq!(ghosts(game), 0);
+
+        // The server's state is what the block's lifecycle sees, and a write over a ghost
+        // reports it as the previous state even when the server resends that very state.
+        assert!(game.client_set_block(a, stone));
+        assert_eq!(game.server_block_state(a), air);
+        assert_eq!(game.apply_block_write(a, air.0 as i32), Some((air, air)));
+        assert_eq!(game.world.block(1, 64, 1), air);
+
+        // Level changes and unloads restore the server's blocks first: all, or by column.
+        assert!(game.client_set_block(a, stone));
+        assert!(game.client_set_block(b, stone));
+        game.restore_ghost_blocks(Some(&[(1, 0)].into_iter().collect()));
+        assert_eq!(game.world.block(17, 64, 1), air);
+        assert_eq!(game.world.block(1, 64, 1), stone);
+        assert_eq!(ghosts(game), 1);
+        game.restore_ghost_blocks(None);
+        assert_eq!(game.world.block(1, 64, 1), air);
+        assert_eq!(ghosts(game), 0);
+    });
+}
