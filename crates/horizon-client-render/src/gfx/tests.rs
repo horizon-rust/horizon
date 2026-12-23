@@ -8,7 +8,6 @@ mod frame_state;
 /// writes it for FXC (shader model 5.1), entry point by entry point, and
 /// every shader the OpenGL backend runs also translates to GLSL.
 #[test]
-#[ignore = "daily"]
 fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
     fn wgsl_files(dir: &std::path::Path, out: &mut Vec<std::path::PathBuf>) {
         for entry in std::fs::read_dir(dir).unwrap() {
@@ -35,19 +34,32 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
             // The shared maths: it needs the file it is appended to. GPU culling's
             // occlusion test is appended to gpu_culling.wgsl, on Vulkan alone.
             continue;
-        } else if name == "rt_unpack.wgsl" || name == "terrain_mesh.wgsl" {
+        } else if name == "rt_unpack.wgsl"
+            || name == "terrain_mesh.wgsl"
+            || name == "terrain_vis_mesh.wgsl"
+        {
             // Appended to terrain.wgsl (`rt::scene`'s `Unpacker` and `mesh_shader`), on
             // ray tracing or mesh-shader devices.
             continue;
-        } else if name == "terrain.wgsl"
-            || name == "entity.wgsl"
-            || name == "stars.wgsl"
-            || name == "custom_sky.wgsl"
-            || name == "border.wgsl"
-            || name == "world_primitives.wgsl"
+        } else if name == "terrain.wgsl" {
+            sources.push((path, super::terrain_shader()));
+        } else if name == "entity.wgsl" {
+            sources.push((path, super::entity_shader()));
+        } else if name == "border.wgsl" {
+            sources.push((path, super::border_shader()));
+        } else if name == "world_primitives.wgsl" {
+            sources.push((path, super::world_primitives::shader()));
+        } else if name == "stars.wgsl" || name == "custom_sky.wgsl" || name == "mod_celestial.wgsl"
         {
-            let base = super::wgsl_prefix::HDR_LIGHT.to_owned() + &text;
-            sources.push((path, crate::overlay::wgsl_constants() + &base));
+            sources.push((path, super::wgsl_prefix::HDR_LIGHT.to_owned() + &text));
+        } else if name == "world_post.wgsl"
+            || path.ends_with("frame_gen/interpolation.wgsl")
+            || path.ends_with("frame_gen/motion.wgsl")
+        {
+            sources.push((path, super::world_warp::with_warp(&text)));
+        } else if name == "terrain_mesh_cull.wgsl" {
+            let shader = super::surface_setup::mesh_shader::cull_shader_with(Default::default());
+            sources.push((path, shader));
         } else if name == "hdr.wgsl" {
             sources.push((path, super::hdr::shader()));
         } else if name == "hdr_stats.wgsl" {
@@ -105,9 +117,7 @@ fn shaders_translate_to_hlsl_for_directx_12_and_glsl_for_opengl() {
     let mut glsl_failed = Vec::new();
     let mut translated = std::collections::HashSet::new();
     for (path, text) in sources {
-        // entity.wgsl comes after the overlay's constants (entity_shader).
         let module = naga::front::wgsl::parse_str(&text)
-            .or_else(|_| naga::front::wgsl::parse_str(&(crate::overlay::wgsl_constants() + &text)))
             .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
         let info = naga::valid::Validator::new(
             naga::valid::ValidationFlags::all(),

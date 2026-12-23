@@ -82,6 +82,11 @@ struct Out {
 fn out_overlay(in: Out) -> u32 { return in.flat_data.x & 0xffffu; }
 fn out_cull(in: Out) -> u32 { return (in.flat_data.x >> 16u) & 1u; }
 fn out_tier(in: Out) -> u32 { return (in.flat_data.x >> 17u) & 0xffu; }
+// pack2x16unorm by hand: OpenGL 3.3's GLSL (3.30) has no packUnorm2x16.
+fn pack_unorms(v: vec2<f32>) -> u32 {
+    let n = vec2<u32>(floor(clamp(v, vec2(0.0), vec2(1.0)) * 65535.0 + 0.5));
+    return n.x | (n.y << 16u);
+}
 fn out_wrap(in: Out) -> vec2<f32> { return unpack2x16unorm(in.flat_data.y); }
 fn out_weather_rect(in: Out) -> vec4<f32> {
     return vec4(unpack2x16unorm(in.flat_data.z), unpack2x16unorm(in.flat_data.w));
@@ -177,7 +182,7 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
     if overlay == 4u { fog_x = length(position); }
     out.back_fog_x = vec4(back.rgb, fog_x);
     out.light_fog_y = vec4(light_rgb, fog_y);
-    out.flat_data = vec4((overlay & 0xffffu) | (cull << 16u), pack2x16unorm(wrap), 0u, 0u);
+    out.flat_data = vec4((overlay & 0xffffu) | (cull << 16u), pack_unorms(wrap), 0u, 0u);
     return out;
 }
 @vertex fn vs_entity(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
@@ -690,8 +695,8 @@ struct WeatherTime { values: vec4<f32> }
     @location(6) light: vec4<u32>, @location(7) snow: u32) -> Out {
     let phase = weather_phase(animation, bases, snow, weather_time.values);
     var out = entity_vertex(position, uv + phase, 0u, color, light, vec4(0.0));
-    out.flat_data.z = pack2x16unorm(rect.xy);
-    out.flat_data.w = pack2x16unorm(rect.zw);
+    out.flat_data.z = pack_unorms(rect.xy);
+    out.flat_data.w = pack_unorms(rect.zw);
     return out;
 }
 @fragment fn fs_weather(in: Out) -> @location(0) vec4<f32> {
