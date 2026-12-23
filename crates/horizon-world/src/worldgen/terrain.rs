@@ -705,6 +705,57 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             y = end + 1;
         }
     }
+    /// The states of a column's blocks from `y` up, as `block` reads them, also
+    /// after `set_block_raw` on others of them. `false`, with `states`
+    /// unspecified, when the column leaves the chunk, or when it holds an air
+    /// other than the default one, which `block` reads as the default one while
+    /// the section has no other block, and such writes could bring that about
+    /// or end it.
+    pub(crate) fn read_column(
+        &self,
+        [x, mut y, z]: [i32; 3],
+        mut states: &mut [BlockStateId],
+    ) -> bool {
+        let blocks = &self.blocks;
+        let other_air = |state: BlockStateId| {
+            state != blocks.air && blocks.properties.heightmap_state(state).is_air()
+        };
+        while !states.is_empty() {
+            let Some(section) = blocks.section_index(y) else {
+                return false;
+            };
+            // To this section's top, or the end of `states`.
+            let run = (16 - (y & 15) as usize).min(states.len());
+            let (part, rest) = std::mem::take(&mut states).split_at_mut(run);
+            let storage = &blocks.sections[section];
+            if let Some(state) = storage.uniform_state() {
+                if other_air(state) {
+                    return false;
+                }
+                part.fill(state);
+            } else if blocks.non_air[section] == 0 {
+                return false;
+            } else {
+                let can_empty = usize::from(blocks.non_air[section]) <= run;
+                let mut index = local_index(x, y, z);
+                let mut last = blocks.air;
+                for slot in part {
+                    let state = storage.state(index);
+                    if can_empty && state != last {
+                        if other_air(state) {
+                            return false;
+                        }
+                        last = state;
+                    }
+                    *slot = state;
+                    index += 1 << 8;
+                }
+            }
+            states = rest;
+            y += run as i32;
+        }
+        true
+    }
     pub fn section(&self, index: usize) -> Option<&BlockSection<'r>> {
         self.blocks.sections.get(index)
     }

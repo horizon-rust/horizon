@@ -66,6 +66,17 @@ pub trait PlacementContext {
         }
         self.block_state(position).map(Some)
     }
+    /// `section_block` for the blocks of one column from `low` up, all inside
+    /// the build height, read faster than one by one. `false`, with `states`
+    /// unspecified, when the world can't, or when a `set_section_block` in the
+    /// column could change how another of its blocks reads.
+    fn section_column(
+        &mut self,
+        _low: [i32; 3],
+        _states: &mut [crate::registry::BlockStateId],
+    ) -> Result<bool, PlacementQueryError> {
+        Ok(false)
+    }
     /// Raw LevelChunkSection write: no heightmap, light, POI or neighbor effects.
     fn set_section_block(
         &mut self,

@@ -1614,6 +1614,14 @@ impl PlacementContext for World<'_> {
         self.raise_floor_bound(position);
         Ok(())
     }
+    fn section_column(
+        &mut self,
+        [x, y, z]: [i32; 3],
+        states: &mut [BlockStateId],
+    ) -> Result<bool, PlacementQueryError> {
+        let chunk = self.region.chunk(x >> 4, z >> 4)?;
+        Ok(chunk.read_column([x, y, z], states))
+    }
     /// BulkSectionAccess write: section storage only, no heightmap updates.
     fn set_section_block(
         &mut self,

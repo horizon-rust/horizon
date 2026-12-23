@@ -337,6 +337,7 @@ impl OreFeature {
         .ok_or(FeatureExecutionError::InvalidState)?;
         let mut placed = 0;
         let mut matches = TargetMemo::default();
+        let mut column = [BlockStateId(0); MAX_COLUMN];
         for x_off in overall[0]..=overall[1] {
             let x = x_start.wrapping_add(x_off);
             for z_off in overall[2]..=overall[3] {
@@ -353,6 +354,15 @@ impl OreFeature {
                         || world
                             .ensure_can_write([x, hi, z])
                             .map_err(FeatureExecutionError::Query)?);
+                // The writes below never change what a column read this way
+                // holds further up.
+                let states = match column.get_mut(..=(hi - lo) as usize) {
+                    Some(states) if can_write => world
+                        .section_column([x, lo, z], states)
+                        .map_err(FeatureExecutionError::Query)?
+                        .then_some(&*states),
+                    _ => None,
+                };
                 for y in lo..=hi {
                     let p = [x, y, z];
                     if !can_write
@@ -362,11 +372,15 @@ impl OreFeature {
                     {
                         continue;
                     }
-                    let Some(state) = world
-                        .section_block(p)
-                        .map_err(FeatureExecutionError::Query)?
-                    else {
-                        continue;
+                    let state = match states {
+                        Some(states) => states[(y - lo) as usize],
+                        None => match world
+                            .section_block(p)
+                            .map_err(FeatureExecutionError::Query)?
+                        {
+                            Some(state) => state,
+                            None => continue,
+                        },
                     };
                     let matched = match &self.heights {
                         Some(heights) => {
@@ -427,6 +441,10 @@ impl OreFeature {
         Ok(placed > 0)
     }
 }
+/// Columns up to this height are read at once (`section_column`). A blob of
+/// the greatest size, 64, is lower: its ends lie at most two blocks apart in Y
+/// and its spheres' radii stay below five.
+const MAX_COLUMN: usize = 16;
 /// The Y interval of a column no sphere reaches.
 const NO_CELLS: (i32, i32) = (i32::MAX, i32::MIN);
 /// Widens each column's Y interval in `tested` (X-major, `size_xz` a side from
@@ -696,5 +714,258 @@ mod tests {
             }
         }
         assert!(checked > 100_000, "only {checked} cells");
+    }
+}
+
+#[cfg(test)]
+mod section_column_tests {
+    use super::super::{
+        anchor::WorldGenerationContext,
+        feature_region::{RegionError, TerrainRegion},
+        placement::PlacementQueryError,
+        terrain::{TerrainBlockStates, TerrainChunk},
+    };
+    use super::*;
+    use crate::{heightmap::HeightmapState, registry::BlockRegistry};
+    use horizon_core::{nbt::Tag, position::ChunkPos, random::LegacyRandom};
+    use std::collections::BTreeSet;
+
+    const NAMES: [&str; 6] = [
+        "minecraft:air",
+        "minecraft:cave_air",
+        "minecraft:void_air",
+        "minecraft:stone",
+        "minecraft:dirt",
+        "minecraft:iron_ore",
+    ];
+    const CAVE_AIR: BlockStateId = BlockStateId(1);
+    const STONE: BlockStateId = BlockStateId(3);
+    const DIRT: BlockStateId = BlockStateId(4);
+
+    #[derive(Clone, Copy)]
+    struct State(u32);
+    impl HeightmapState for State {
+        fn is_air(self) -> bool {
+            self.0 < STONE.0
+        }
+        fn is_air_block(self) -> bool {
+            self.0 == 0
+        }
+        fn has_fluid(self) -> bool {
+            false
+        }
+        fn blocks_motion_in_heightmap(self) -> bool {
+            !self.is_air()
+        }
+        fn blocks_motion_in_heightmap_no_leaves(self) -> bool {
+            !self.is_air()
+        }
+    }
+    struct States;
+    impl TerrainBlockStates for States {
+        type State = State;
+        fn heightmap_state(&self, id: BlockStateId) -> State {
+            State(id.0)
+        }
+    }
+    fn registry() -> BlockRegistry {
+        let states = NAMES.map(|name| Tag::compound([("id", Tag::String(name.into()))]));
+        let defaults = NAMES
+            .iter()
+            .enumerate()
+            .map(|(id, name)| ((*name).into(), Tag::Int(id as i32)))
+            .collect();
+        BlockRegistry::from_nbt(&Tag::compound([
+            ("DataVersion", Tag::Int(crate::DATA_VERSION)),
+            ("states", Tag::List(states.to_vec())),
+            ("defaults", Tag::Compound(defaults)),
+        ]))
+        .unwrap()
+    }
+
+    /// Two by two chunks of two sections, whose columns `section_column` reads
+    /// or leaves to `section_block`.
+    struct World<'r> {
+        region: TerrainRegion<'r, States>,
+        reads_columns: bool,
+        columns: [usize; 2],
+    }
+    impl<'r> World<'r> {
+        fn new(registry: &'r BlockRegistry, seed: i64, reads_columns: bool) -> Self {
+            let mut random = LegacyRandom::new(seed);
+            let mut chunks = Vec::new();
+            for (cx, cz) in [(0, 0), (0, 1), (1, 0), (1, 1)] {
+                let mut chunk =
+                    TerrainChunk::new(ChunkPos::new(cx, cz), 0, 32, registry, States).unwrap();
+                for section in 0..2 {
+                    let kind = random.next_int_bound(6).unwrap();
+                    for index in 0..4096 {
+                        let state = match kind {
+                            0 => BlockStateId(0),
+                            1 => CAVE_AIR,
+                            // Two kinds of air and nothing else.
+                            2 => BlockStateId(random.next_int_bound(2).unwrap() as u32),
+                            3 => STONE,
+                            // Few enough blocks for an ore to take the last one.
+                            4 if random.next_int_bound(1500).unwrap() != 0 => CAVE_AIR,
+                            4 => STONE,
+                            _ => [BlockStateId(0), CAVE_AIR, STONE, STONE, DIRT]
+                                [random.next_int_bound(5).unwrap() as usize],
+                        };
+                        let y = section * 16 + (index >> 8);
+                        chunk
+                            .set_block_raw(
+                                cx * 16 + (index & 15),
+                                y,
+                                cz * 16 + (index >> 4 & 15),
+                                state,
+                            )
+                            .unwrap();
+                    }
+                }
+                chunks.push(chunk);
+            }
+            Self {
+                region: TerrainRegion::new(chunks, WorldGenerationContext::new(0, 32, 0)).unwrap(),
+                reads_columns,
+                columns: [0; 2],
+            }
+        }
+    }
+    impl FeatureWorld for World<'_> {
+        type Error = RegionError;
+        fn block(&mut self, position: [i32; 3]) -> Result<BlockStateId, RegionError> {
+            self.region.block(position)
+        }
+        fn set_block(&mut self, _: [i32; 3], _: BlockStateId, _: i32) -> Result<bool, RegionError> {
+            unreachable!("ores write sections")
+        }
+    }
+    impl PlacementContext for World<'_> {
+        fn generation(&self) -> WorldGenerationContext {
+            WorldGenerationContext::new(0, 32, 0)
+        }
+        fn min_y(&mut self) -> Result<i32, PlacementQueryError> {
+            Ok(0)
+        }
+        fn max_y(&mut self) -> Result<i32, PlacementQueryError> {
+            Ok(31)
+        }
+        fn height(&mut self, _: HeightmapType, _: i32, _: i32) -> Result<i32, PlacementQueryError> {
+            Ok(32)
+        }
+        fn block_state(&mut self, position: [i32; 3]) -> Result<BlockStateId, PlacementQueryError> {
+            Ok(self.region.block(position)?)
+        }
+        fn section_column(
+            &mut self,
+            [x, y, z]: [i32; 3],
+            states: &mut [BlockStateId],
+        ) -> Result<bool, PlacementQueryError> {
+            let read = self.reads_columns
+                && self
+                    .region
+                    .chunk(x >> 4, z >> 4)?
+                    .read_column([x, y, z], states);
+            self.columns[usize::from(read)] += 1;
+            Ok(read)
+        }
+        fn set_section_block(
+            &mut self,
+            [x, y, z]: [i32; 3],
+            state: BlockStateId,
+        ) -> Result<(), PlacementQueryError> {
+            self.region
+                .chunk_mut(x >> 4, z >> 4)?
+                .set_block_raw(x, y, z, state)
+                .map_err(RegionError::from)?;
+            Ok(())
+        }
+    }
+
+    /// Reading a column at once places the same blocks, with the same draws, as
+    /// reading it block by block, also where ores fill sections that held only
+    /// air and empty sections of their last block.
+    #[test]
+    fn whole_columns_place_the_blocks_single_reads_place() {
+        let registry = registry();
+        let bindings = FeatureBlockBindings::new(&registry, BTreeSet::new()).unwrap();
+        let block = |name: &str| {
+            format!(r#"{{"predicate_type":"minecraft:block_match","block":"minecraft:{name}"}}"#)
+        };
+        let target = |rule: &str, state: &str| {
+            format!(r#"{{"target":{rule},"state":{{"id":"minecraft:{state}"}}}}"#)
+        };
+        let stone = target(&block("stone"), "iron_ore");
+        let airs = [
+            target(&block("cave_air"), "iron_ore"),
+            target(&block("air"), "dirt"),
+            target(&block("stone"), "cave_air"),
+        ]
+        .join(",");
+        let random = target(
+            r#"{"predicate_type":"minecraft:random_block_match","block":"minecraft:stone","probability":0.4}"#,
+            "dirt",
+        );
+        let heights = target(
+            &format!(
+                r#"{{"predicate_type":"minecraft:all_of","rules":[{{"predicate_type":"minecraft:height_match","min_inclusive":5,"max_inclusive":17}},{}]}}"#,
+                block("stone")
+            ),
+            "iron_ore",
+        );
+        let ores = [
+            (33, 0.0, stone.clone()),
+            (64, 0.5, stone.clone()),
+            (9, 1.0, stone),
+            (64, 0.0, airs.clone()),
+            (20, 0.25, airs),
+            (40, 0.5, format!("{random},{heights}")),
+            (64, 0.0, heights),
+            (17, 0.0, target(&block("stone"), "cave_air")),
+        ]
+        .map(|(size, discard, targets)| {
+            let json = format!(
+                r#"{{"type":"minecraft:ore","size":{size},"discard_chance_on_air_exposure":{discard:?},"targets":[{targets}]}}"#
+            );
+            OreFeature::from_json(&json, &bindings).unwrap()
+        });
+
+        let mut columns = [0; 2];
+        let mut placed = 0;
+        for seed in 0..60 {
+            let mut whole = World::new(&registry, seed, true);
+            let mut single = World::new(&registry, seed, false);
+            let mut whole_random = LegacyRandom::new(seed);
+            let mut single_random = LegacyRandom::new(seed);
+            for attempt in 0..24 {
+                let ore = &ores[(seed as usize + attempt) % ores.len()];
+                let origin = [
+                    14 + (attempt as i32 & 3),
+                    (attempt as i32 * 7 + seed as i32) % 34,
+                    17 - (attempt as i32 >> 2 & 3),
+                ];
+                let result = ore.place(&mut whole, &mut whole_random, origin).unwrap();
+                assert_eq!(
+                    result,
+                    ore.place(&mut single, &mut single_random, origin).unwrap()
+                );
+                assert_eq!(whole_random.next_long(), single_random.next_long());
+                placed += usize::from(result);
+            }
+            for (a, b) in whole.region.chunks().zip(single.region.chunks()) {
+                for section in 0..2 {
+                    assert_eq!(
+                        a.section(section).unwrap().to_nbt().unwrap(),
+                        b.section(section).unwrap().to_nbt().unwrap(),
+                        "seed {seed} {:?} section {section}",
+                        a.position()
+                    );
+                }
+            }
+            columns = [0, 1].map(|read| columns[read] + whole.columns[read]);
+        }
+        assert!(placed > 100, "only {placed} blobs");
+        assert!(columns.iter().all(|&n| n > 1_000), "{columns:?} columns");
     }
 }
