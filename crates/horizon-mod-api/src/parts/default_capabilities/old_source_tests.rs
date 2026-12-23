@@ -4,7 +4,8 @@ use crate::parts::capabilities::tests::{Marked, ordered_world};
 use crate::parts::*;
 use crate::parts::tests::here;
 use crate::{
-    BlockProperties, DimensionSettings, ENERGY, ITEMS, ModContainer, ModEnergyBuffer, ModEntry, RegistrationContext, Screen,
+    BlockProperties, DimensionSettings, ENERGY, ITEMS, ModContainer, ModEnergyBuffer, ModEntry,
+    RegistrationContext, Screen,
 };
 
 /// Every field, with no `..Default::default()`.
