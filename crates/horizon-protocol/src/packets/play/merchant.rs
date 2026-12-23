@@ -258,7 +258,7 @@ mod tests {
     /// no 1.21.11 counterpart falls back to barrier (502 there).
     #[test]
     fn trade_costs_and_results_are_renumbered_for_an_older_client() {
-        let pinned_without_1_21_11_id = 12;
+        let pinned_without_1_21_11_id = 52; // cinnabar: no stand-in
         let offers = vec![
             NetOffer {
                 cost_a: NetCost {

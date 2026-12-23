@@ -43,6 +43,7 @@ use super::{
     ids::{self, Ids, Way, down_or_substitute},
     layout_26_2,
     pinned_ids::entity_type::EXPERIENCE_ORB,
+    stand_in,
     translate::{packet_ids_entity::FALLING_BLOCK, swing_id},
 };
 use crate::{
@@ -537,6 +538,9 @@ impl ClientSession {
             (State::Play, sb::SET_CREATIVE_MODE_SLOT | sb::CONTAINER_CLICK) => {
                 let p = {
                     let _up = ids::renumbering(ids, Way::Up);
+                    // A creative client hands stacks back whole: its stand-ins become the real items.
+                    let _restoring =
+                        (pinned == sb::SET_CREATIVE_MODE_SLOT).then(stand_in::Restoring::start);
                     play::Serverbound::decode(pinned, &payload)?
                 };
                 strip_id(p.encode())
@@ -1808,7 +1812,10 @@ fn down(
         | cb::MERCHANT_OFFERS
         | cb::RECIPE_BOOK_ADD
         | cb::PLACE_GHOST_RECIPE
-        | cb::OPEN_SCREEN => {}
+        | cb::OPEN_SCREEN
+        | cb::SYSTEM_CHAT
+        | cb::DISGUISED_CHAT
+        | cb::PLAYER_COMBAT_KILL => {}
         _ => return Ok(Sent::AsIs),
     }
     let mut p = play::Clientbound::decode(id, payload)?;
@@ -1833,6 +1840,18 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
         }
     };
     match p {
+        play::Clientbound::SystemChat(m) => {
+            stand_in::text_fallbacks(&mut m.content);
+            Some(())
+        }
+        play::Clientbound::DisguisedChat(m) => {
+            stand_in::text_fallbacks(&mut m.message);
+            Some(())
+        }
+        play::Clientbound::PlayerCombatKill(m) => {
+            stand_in::text_fallbacks(&mut m.message);
+            Some(())
+        }
         play::Clientbound::AddEntity(e) => {
             if e.kind == FALLING_BLOCK {
                 e.data = state_down(ids, e.data);

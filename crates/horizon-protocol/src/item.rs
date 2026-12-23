@@ -1,6 +1,7 @@
 //! Item stacks on the wire (ItemStack.OPTIONAL_STREAM_CODEC): a count, the
 //! item's registry id and a data component patch, plus the hashed form the
 //! client sends back in container clicks (HashedStack).
+use crate::adapter::stand_in;
 use crate::{
     Result,
     adapter::ids,
@@ -1723,15 +1724,15 @@ impl Codec<Option<Stack>> for Slot {
 }
 fn write_slot(v: Option<&Stack>, w: &mut Writer) {
     if v1_20_3::writing() {
-        v1_20_3::write_stack(v, w);
+        v1_20_3::write_stack(v.map(stand_in::mark).as_deref(), w);
         return;
     }
     if v1_21_1::writing() {
-        v1_21_1::write_stack(v, w);
+        v1_21_1::write_stack(v.map(stand_in::mark).as_deref(), w);
         return;
     }
     if v1_21_4::writing() {
-        v1_21_4::write_stack(v, w);
+        v1_21_4::write_stack(v.map(stand_in::mark).as_deref(), w);
         return;
     }
     // An item an older client has no stand-in for reaches it as nothing.
@@ -1742,7 +1743,7 @@ fn write_slot(v: Option<&Stack>, w: &mut Writer) {
     };
     w.varint(s.count);
     w.varint(item);
-    write_patch(s, w);
+    write_patch(&stand_in::mark(s), w);
 }
 
 /// A component value as the version being written for reads it. Values kept as their pinned bytes that hold
@@ -2068,6 +2069,14 @@ fn write_patch(s: &Stack, w: &mut Writer) {
 /// has a length in front (DataComponentPatch.DELIMITED_STREAM_CODEC). The
 /// patch is also kept, in the delimited form, for [`Stack::wire`].
 fn read_stack(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
+    let mut stack = read_stack_as_sent(r, delimited)?;
+    if let Some(stack) = &mut stack {
+        stand_in::restore(stack);
+    }
+    Ok(stack)
+}
+
+fn read_stack_as_sent(r: &mut Reader, delimited: bool) -> Result<Option<Stack>> {
     if v1_20_3::reading() {
         return v1_20_3::read_stack(r);
     }
@@ -2160,15 +2169,15 @@ impl Codec<Option<Stack>> for DelimitedSlot {
     }
     fn write(v: &Option<Stack>, w: &mut Writer) {
         if v1_20_3::writing() {
-            v1_20_3::write_stack(v.as_ref(), w);
+            v1_20_3::write_stack(v.as_ref().map(stand_in::mark).as_deref(), w);
             return;
         }
         if v1_21_1::writing() {
-            v1_21_1::write_stack(v.as_ref(), w);
+            v1_21_1::write_stack(v.as_ref().map(stand_in::mark).as_deref(), w);
             return;
         }
         if v1_21_4::writing() {
-            v1_21_4::write_stack(v.as_ref(), w);
+            v1_21_4::write_stack(v.as_ref().map(stand_in::mark).as_deref(), w);
             return;
         }
         // What the other side lacks (-1) is left out, as `write_slot` does: an item as an empty slot,
@@ -2180,6 +2189,7 @@ impl Codec<Option<Stack>> for DelimitedSlot {
         };
         w.varint(s.count);
         w.varint(item);
+        let s = &*stand_in::mark(s);
         // The patch as read holds the pinned version's component ids: written again from the values when
         // they are being renumbered.
         if let Some(patch) = &s.wire.0
@@ -2225,13 +2235,15 @@ impl Codec<Stack> for Template {
             }
         }
         let removed = read_removed(r, negative)?;
-        Ok(Stack {
+        let mut stack = Stack {
             item,
             count,
             added,
             removed,
             wire: WirePatch::default(),
-        })
+        };
+        stand_in::restore(&mut stack);
+        Ok(stack)
     }
     fn write(s: &Stack, w: &mut Writer) {
         if matches!(ids::active(),Some((ids,ids::Way::Down)) if ids.quirks.count_first_templates) {
@@ -2240,7 +2252,7 @@ impl Codec<Stack> for Template {
         }
         w.varint(ids::item(s.item));
         w.varint(s.count);
-        write_patch(s, w);
+        write_patch(&stand_in::mark(s), w);
     }
 }
 
@@ -2586,12 +2598,9 @@ mod tests {
         use crate::adapter::{ServerVersion, ids::Way};
         let old = ServerVersion::V1_21_5.ids().unwrap();
         // An item whose id moved since 1.21.5.
-        let moved = {
-            let _down = ids::renumbering(old, Way::Down);
-            (1..2000)
-                .find(|&id| ids::item(id) >= 0 && ids::item(id) != id)
-                .unwrap()
-        };
+        let moved = (1..2000)
+            .find(|&id| old.item.down(id).is_some_and(|there| there != id))
+            .unwrap();
         let hashed = Some(Hashed {
             item: moved,
             count: 3,
