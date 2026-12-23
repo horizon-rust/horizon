@@ -323,10 +323,7 @@ impl DragonSet {
         self.register(last.join, last.id);
     }
     pub(in crate::game) fn as_ref(&self) -> Option<&crate::game::dragon::Dragon> {
-        self.list
-            .iter()
-            .nth(self.active.get())
-            .or_else(|| self.list.first())
+        self.list.get(self.active.get()).or_else(|| self.list.first())
     }
     pub(in crate::game) fn as_mut(&mut self) -> Option<&mut crate::game::dragon::Dragon> {
         let index = self.active.get();

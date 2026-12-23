@@ -227,7 +227,7 @@ macro_rules! define_resident_access {
                 }
                 Kind::DragonPart => {
                     let horizon_client::join_seq::residency::Source::DragonPart(offset) = at.source else { return None; };
-                    let Some(dragon) = $this.dragon.get_join(at.join) else { return None; };
+                    let dragon = $this.dragon.get_join(at.join)?;
                     if dragon.id == 0 { return None; }
                     dragon.parts.get(usize::from(offset))?;
                     let id = dragon.id.checked_add(u32::from(offset) + 1)?;

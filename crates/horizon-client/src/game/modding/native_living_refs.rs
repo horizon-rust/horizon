@@ -804,8 +804,7 @@ impl Game<'_> {
             Target::Dragon(id) => self
                 .dragon
                 .get(id)
-                .map(|d| d.equipment.get(slot as usize).cloned())
-                .flatten(),
+                .and_then(|d| d.equipment.get(slot as usize).cloned()),
             _ => None,
         }
     }

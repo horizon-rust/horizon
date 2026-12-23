@@ -38,14 +38,10 @@ jobs:
       - name: Install Linux dependencies
         run: sudo apt-get update && sudo apt-get install -y --no-install-recommends libasound2-dev libudev-dev
 
-      - id: rust
-        name: Read the repository Rust version
-        run: echo "version=$(cat tools/ci/rust-version)" >> "$GITHUB_OUTPUT"
-
-      - name: Set up Rust
+      - name: Set up CI stable Rust
         uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:
-          toolchain: ${{ steps.rust.outputs.version }}
+          toolchain: stable
           components: clippy, rustfmt
 
       - name: Run pr_ready
