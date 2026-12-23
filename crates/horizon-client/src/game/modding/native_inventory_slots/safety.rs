@@ -108,3 +108,102 @@ fn swapping_a_look_alike_container_closes_another_players_backed_menu() {
         assert!(game.menu(viewer_uuid, window).is_none());
     });
 }
+
+/// A guest who negotiated shift-clicks, with `edit` applied, once the slots were shown to them.
+fn quick_move_guest(
+    game: &mut Game<'_>,
+    edit: impl FnOnce(&mut horizon_client::lan::guest::Guest),
+) {
+    DYNAMIC_OPEN.set(true);
+    open_to_lan(game);
+    let (mut p, _rx) = lan_guest_rev(1, 3);
+    edit(&mut p);
+    game.lan.as_mut().unwrap().hub.guests.push(p);
+    game.sync_guest_inventory_extra_slots(1, true);
+}
+
+fn count_of(slot: &Option<ItemStack>) -> u32 {
+    slot.as_ref().map_or(0, |s| s.count)
+}
+
+/// Only what finds room leaves the slot: nothing is dropped or lost when the inventory is full.
+#[test]
+#[ignore = "daily"]
+fn shift_click_out_of_a_slot_with_a_full_inventory_drops_nothing() {
+    with_inv_mod(|game| {
+        quick_move_guest(game, |p| {
+            p.inventory.fill(Some(ItemStack::new("minecraft:dirt", 64)));
+            p.inventory[0] = Some(ItemStack::new("minecraft:stone", 64));
+            p.inventory[9] = Some(ItemStack::new("minecraft:stone", 60));
+            p.inventory[20] = Some(ItemStack::new("minecraft:stone", 10));
+        });
+        let dropped = game.dropped.len();
+        for _ in 0..3 {
+            send_extra(
+                game,
+                1,
+                menu_extra_inventory::encode_quick_move(&menu_extra_inventory::QuickMove {
+                    generation: 0,
+                    id: "inv_slot_fixture:dynamic".into(),
+                })
+                .unwrap(),
+            );
+            let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+            assert_eq!([0, 9, 20].map(|i| count_of(&g.inventory[i])), [64, 64, 6]);
+        }
+        assert_eq!(game.dropped.len(), dropped);
+    });
+}
+
+/// A slot that holds one takes one of a stack; a slot whose provider sends the rest elsewhere
+/// keeps only what landed in it.
+#[test]
+#[ignore = "daily"]
+fn shift_click_moves_only_what_the_registered_slot_holds() {
+    for (id, slot) in [("minecraft:dirt", 20), ("minecraft:stone", 21)] {
+        with_inv_mod(|game| {
+            quick_move_guest(game, |p| {
+                p.inventory[9] = Some(ItemStack::new(id, 5));
+            });
+            if slot == 21 {
+                DYNAMIC_OPEN.set(false);
+            }
+            send_inventory_quick_move(game, 1, 9);
+            let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+            let total: u32 = g.inventory.iter().map(count_of).sum();
+            assert_eq!(
+                (
+                    count_of(&g.inventory[9]),
+                    count_of(&g.inventory[slot]),
+                    total
+                ),
+                (4, 1, 5),
+                "{id}"
+            );
+        });
+    }
+}
+
+/// Vanilla's own rules come first: worn armour leaves as its slot allows (a curse of binding
+/// keeps it on), and a shield goes to the empty off hand.
+#[test]
+#[ignore = "daily"]
+fn shift_click_leaves_worn_armour_and_offhand_items_to_vanilla() {
+    with_inv_mod(|game| {
+        quick_move_guest(game, |p| {
+            let mut helmet = ItemStack::new("minecraft:iron_helmet", 1);
+            helmet.enchant("minecraft:binding_curse", 1);
+            p.armor[0] = Some(helmet);
+            p.inventory[9] = Some(ItemStack::new("minecraft:shield", 1));
+        });
+        send_inventory_quick_move(game, 1, 5);
+        send_inventory_quick_move(game, 1, 9);
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(count_of(&g.armor[0]), 1, "the cursed helmet stays on");
+        assert_eq!(
+            g.offhand.as_ref().map(|s| &*s.item),
+            Some("minecraft:shield")
+        );
+        assert!(g.inventory.iter().all(Option::is_none));
+    });
+}

@@ -479,7 +479,7 @@ impl Game<'_> {
             return true;
         }
         if input(p.input) == Input::QuickMove
-            && self.inventory_extra_from_inventory_quick_move(conn, p)
+            && self.quick_move_into_inventory_extra(conn, p.slot)
         {
             return true;
         }

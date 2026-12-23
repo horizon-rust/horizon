@@ -143,12 +143,7 @@ impl Game<'_> {
             {
                 if *input == Input::Pickup && matches!(*button, 0 | 1) {
                     self.send_inventory_extra_pickup(&slot_id, *button == 1);
-                } else if *input == Input::QuickMove
-                    && self
-                        .remote
-                        .as_ref()
-                        .is_some_and(|r| r.registries.menu_extra_revision >= 3)
-                {
+                } else if *input == Input::QuickMove {
                     self.send_inventory_extra_quick_move(&slot_id);
                 }
                 return true;
