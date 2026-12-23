@@ -522,6 +522,7 @@ fn failure_message(error: String, built: &[String]) -> (String, Vec<String>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_launcher::browser::installed::{Entry, Installed};
 
     /// RD-0137: a build refused for a mod that can't be read said so on no card, so Build did
     /// nothing. Every way into a build names the mod on the selected instance, and it can be
@@ -574,9 +575,80 @@ mod tests {
                 assert!(this.native_error.as_ref().unwrap().contains("broken"));
                 assert!(this.pending_consent.is_none() && this.play_after_build.is_none());
             }
+            // Replaced since the card was drawn: nothing is deleted.
+            Launcher::build_native(this);
+            write_mod(&broken, "fixed");
             this.remove_unreadable(&broken);
-            assert!(!broken.exists() && this.native_error.is_none());
+            assert!(broken.exists() && this.native_error.is_none());
+
+            // A file nothing installed goes to the trash.
+            std::fs::write(&broken, "not a zip").unwrap();
+            this.remove_unreadable(&broken);
+            let trash = std::env::var_os("HORIZON_LAUNCHER_TRASH").unwrap();
+            assert!(!broken.exists() && std::path::Path::new(&trash).join("broken.hmod").is_file());
+
+            // Only the broken file's entry goes, not another whose slug is its project id.
+            let home = this.mods.home();
+            let (good, twin) = (folder.join("good.hmod"), folder.join("twin.hmod"));
+            write_mod(&good, "good");
+            std::fs::write(&twin, "not a zip").unwrap();
+            let installed = Installed {
+                entries: vec![entry("a", "twin", "good"), entry("twin", "b", "twin")],
+            };
+            std::fs::write(
+                home.join("mod-browser.json"),
+                serde_json::to_vec(&installed).unwrap(),
+            )
+            .unwrap();
+            this.remove_unreadable(&twin);
+            assert!(good.exists() && !twin.exists());
+            assert_eq!(Installed::load(&home).unwrap().entries[0].project, "a");
         });
+    }
+
+    /// A readable native mod `id` at `path`.
+    fn write_mod(path: &std::path::Path, id: &str) {
+        use std::io::Write;
+        let pin = "a".repeat(40);
+        let manifest = format!(
+            "id = '{id}'\nname = 'Tick'\nversion = '1.0'\napi = '0.2'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{pin}'\nmixins = '{pin}'\n"
+        );
+        let mut zip = zip::ZipWriter::new(std::fs::File::create(path).unwrap());
+        for (name, text) in [
+            ("horizon-mod.toml", manifest.as_str()),
+            (
+                "Cargo.toml",
+                "[package]\nname = 'tick'\nversion = '1.0.0'\n",
+            ),
+            ("src/lib.rs", "pub fn hooks() {}\n"),
+        ] {
+            zip.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            zip.write_all(text.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    /// The browser's entry for `horizon-native-mods/<file>.hmod`.
+    fn entry(project: &str, slug: &str, file: &str) -> Entry {
+        Entry {
+            source: horizon_launcher::browser::SourceId::Horizon,
+            project: project.into(),
+            slug: slug.into(),
+            title: project.into(),
+            kind: horizon_launcher::browser::Kind::Mod,
+            version: "1".into(),
+            number: "1".into(),
+            file: format!("{}/{file}.hmod", native_mods::INSTALLED),
+            checksum: String::new(),
+            page: String::new(),
+            dependency: false,
+            verdict: None,
+            skipped: Vec::new(),
+            namespaces: Vec::new(),
+            required_deps: Vec::new(),
+            pinned_deps: Default::default(),
+        }
     }
 
     #[test]
