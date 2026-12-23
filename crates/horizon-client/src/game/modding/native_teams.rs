@@ -273,6 +273,15 @@ impl Game<'_> {
         let (own, other) = (side(a)?, side(b)?);
         Some(a == b || self.considers_ally(own, other) || self.considers_ally(other, own))
     }
+    /// `Entity.isAlliedTo` between two loaded mobs.
+    pub(super) fn mobs_are_allied(&self, a: u32, b: u32) -> bool {
+        let side = |id| AllySide {
+            target: Target::Mob(id),
+            team: self.mob_team(id),
+        };
+        let (own, other) = (side(a), side(b));
+        a == b || self.considers_ally(own, other) || self.considers_ally(other, own)
+    }
     /// The loaded entity with this UUID as one side of an ally check.
     fn ally_side_of(&self, uuid: [i32; 4]) -> Option<AllySide<'_>> {
         let target = self.target_by_uuid(ints_uuid(uuid))?;
