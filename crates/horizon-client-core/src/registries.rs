@@ -543,5 +543,13 @@ mod tests {
             reg.ids("minecraft:damage_type"),
             ["minecraft:fall", "minecraft:magic"]
         );
+        // A world's first open lists its types before the export is read.
+        let mut first = Registries {
+            damage_types: reg.damage_types.clone(),
+            ..Registries::default()
+        };
+        first.sync_damage_type_ids();
+        first.fill_from_exported(&export);
+        assert_eq!(first.tags("minecraft:damage_type"), ["minecraft:is_fall"]);
     }
 }
