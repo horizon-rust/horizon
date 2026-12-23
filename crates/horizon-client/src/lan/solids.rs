@@ -143,6 +143,8 @@ impl Solids {
     /// The level `dimension`'s solid entities are at `boxes` (`ids`' entities, in order) in server
     /// tick `now`.
     pub(super) fn note(&mut self, dimension: &str, boxes: &[Aabb], now: u64) {
+        // A level no longer noted was unloaded.
+        self.levels.retain(|_, level| level.noted + KEPT >= now);
         if !self.levels.contains_key(dimension) {
             if self.ids.is_empty() {
                 return;
@@ -250,6 +252,16 @@ mod tests {
             (20, Some(boat(0.0, 62.5))),
         ]);
         assert!(certain(&back, boat(0.0, 62.5)).is_empty());
+    }
+
+    #[test]
+    fn a_level_no_longer_noted_is_forgotten() {
+        let mut s = solids(&[(1, Some(boat(0.0, 62.5))), (2, Some(boat(0.5, 62.5)))]);
+        s.ids = vec![8];
+        s.note("b", &[boat(0.0, 62.5)], 2 + KEPT);
+        assert!(s.levels.contains_key("a") && s.levels.contains_key("b"));
+        s.note("b", &[boat(0.0, 62.5)], 3 + KEPT);
+        assert!(!s.levels.contains_key("a") && s.levels.contains_key("b"));
     }
 
     #[test]
