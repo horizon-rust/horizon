@@ -1469,6 +1469,8 @@ struct Game<'a> {
     kept_block_entities: std::cell::RefCell<native_block_entity_draw::KeptGeometry>,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     live_scenes: std::cell::RefCell<native_scene_live::LiveScenes>,
+    /// Cached vanilla block-entity world for the most recently drawn scene.
+    scene_world_cache: std::cell::RefCell<native_scene::SceneWorldCache>,
     /// Glyphs from `native_draw_text` (`&self`): uploaded to the font atlas with the frame.
     text_patches: std::cell::RefCell<Vec<horizon_client::font::Patch>>,
     /// Prepared block-entity copies for this frame, in entity-stream order.
@@ -1485,6 +1487,8 @@ struct Game<'a> {
     debug_hitboxes: Vec<mod_api::DebugEntityHitbox>,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
+    /// What drew in this HUD pass, for the elements that show with a parent.
+    hud_pass: horizon_client::gui_layers::HudPass,
     /// Where each HUD layer drew this frame and the last (`hud_layer_bounds`).
     hud_layers_drawn: horizon_client::gui_layers::LayerBounds,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
@@ -2295,6 +2299,8 @@ struct Game<'a> {
     rendered_mobs: std::cell::Cell<usize>,
     /// Whether a native mod requested background blur for this frame (`apply_screen_blur`).
     screen_blur_requested: std::cell::Cell<bool>,
+    /// This frame's `DrawContext::blur_region` calls, which are capped.
+    blur_regions: native_hooks::BlurRegions,
     /// `ServerChunkCache.lastSpawnState` of each level: its spawnable chunks
     /// and each `MobCategory`'s count.
     spawn_counts: HashMap<Dim, (i32, [i32; 8])>,
@@ -4424,8 +4430,10 @@ impl Game<'_> {
                     state,
                     hurt_per_distance,
                 } => {
+                    let data = self.res.behaviours().data(state);
                     let mut damage = horizon_client::falling_block::Damage::falling(
-                        &self.res.facts().get(state).name,
+                        data.is(horizon_world::level::classes::Class::Anvil),
+                        data.is(horizon_world::level::classes::Class::Brushable),
                     );
                     if let Some(per_distance) = hurt_per_distance {
                         damage.hurt_entities = true;
@@ -4687,9 +4695,14 @@ impl Game<'_> {
             None => {}
             Some(storage::ContainerRefusal::CarrierFence) => return,
             Some(storage::ContainerRefusal::Locked) => {
-                if let Some(stat) =
-                    storage::open_stat(&name).or_else(|| stations::station_open_stat(&name))
-                {
+                if let Some(stat) = storage::open_stat(&name).or_else(|| {
+                    stations::station_open_stat(
+                        &name,
+                        self.res
+                            .behaviours()
+                            .is_anvil(self.world.block(key.0, key.1, key.2)),
+                    )
+                }) {
                     self.award_custom_stat(stat, 1);
                 }
                 if self.guarded_by_piglins(&name) {
@@ -7299,9 +7312,17 @@ impl Game<'_> {
         old: BlockStateId,
         particle: &str,
     ) {
-        let old = self.pack.assets.registry.state(old).cloned();
+        let id = old;
+        let old = self.pack.assets.registry.state(id).cloned();
         let Some(old) = old else { return };
-        if !old.name.ends_with("copper_chest") {
+        // `BlockTransformer.transformBlock`'s `COPPER_CHEST` extra only reaches
+        // a `CopperChestBlock`; ask the class, not an id ending in `copper_chest`.
+        if !self
+            .res
+            .behaviours()
+            .data(id)
+            .is(horizon_world::level::classes::Class::CopperChest)
+        {
             return;
         }
         let kind = old
@@ -7533,7 +7554,9 @@ impl Game<'_> {
             let registry = self.pack.assets.registry;
             let old = registry.state(clicked);
             if let Some(state) = self.honeycomb_waxed(clicked) {
-                let other = old.and_then(|old| storage::chest_connected_pos(old, hit.pos));
+                let other = old.and_then(|old| {
+                    storage::chest_connected_pos(self.res.behaviours(), old, clicked, hit.pos)
+                });
                 // HoneycombItem.useOn: ITEM_USED_ON_BLOCK before the swap.
                 self.trigger_block("minecraft:item_used_on_block", hit.pos, stack);
                 self.level_set(hit.pos, state)?;
@@ -8754,6 +8777,7 @@ impl Game<'_> {
         else {
             return Ok(false);
         };
+        self.blur_regions.begin_frame();
         // A pack reload covers the frame with its progress (`LoadingOverlay`)
         // until its fade-out finishes, unless a mod hides it in
         // `reload_overlay`: then the frame below draws the world or screen as
@@ -11963,6 +11987,7 @@ impl<'a> Game<'a> {
             glint_frame: Default::default(),
             kept_block_entities: Default::default(),
             live_scenes: Default::default(),
+            scene_world_cache: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
             particle_quads: Default::default(),
@@ -11972,6 +11997,7 @@ impl<'a> Game<'a> {
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
             hud_layer_next: None,
+            hud_pass: Default::default(),
             hud_layers_drawn: Default::default(),
             mod_view_distances: Default::default(),
             item_level_cache: Default::default(),
@@ -12386,6 +12412,7 @@ impl<'a> Game<'a> {
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),
             screen_blur_requested: Default::default(),
+            blur_regions: Default::default(),
             spawn_counts: HashMap::new(),
             spawn_policies: HashMap::new(),
             passages: Default::default(),

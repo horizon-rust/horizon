@@ -1043,9 +1043,22 @@ impl OpenNativeScreen {
             None => self.block_origin.map(|(x, y, z)| [x, y, z]),
         }
     }
+    /// `ContainerSetData`'s short for data slot `id` of window `window`'s
+    /// menu: it leaves a value that already has this short, the whole value
+    /// `horizon:menu_data` sent before it, and sets any other.
+    fn set_short(&mut self, window: i32, id: i16, short: i16) -> bool {
+        let whole = usize::try_from(id)
+            .ok()
+            .and_then(|i| self.data.get(i))
+            .is_some_and(|&value| value as i16 == short);
+        if window == self.window && whole {
+            return true;
+        }
+        self.set_data(window, id, i32::from(short))
+    }
     /// Data slot `id` of window `window`'s menu: false for another window's
     /// (an old or replaced one), which this screen leaves alone.
-    fn set_data(&mut self, window: i32, id: i16, value: i16) -> bool {
+    fn set_data(&mut self, window: i32, id: i16, value: i32) -> bool {
         if window != self.window {
             return false;
         }
@@ -1054,7 +1067,7 @@ impl OpenNativeScreen {
             if self.data.len() <= i {
                 self.data.resize(i + 1, 0);
             }
-            self.data[i] = i32::from(value);
+            self.data[i] = value;
         }
         true
     }
@@ -2940,6 +2953,25 @@ impl Game<'_> {
             self.clear_client_particles();
         }
     }
+    /// Starts the HUD pass for the mods' layers and elements; none draw while the HUD is hidden.
+    pub(super) fn begin_hud_layers(&mut self, show_hud: bool) {
+        self.hud_layer_next = show_hud.then_some(0);
+        self.hud_pass.begin();
+    }
+    /// Draws the mod layers above the last vanilla layer drawn.
+    pub(super) fn end_hud_layers(&mut self, batch: &mut HudBatch) {
+        self.draw_mod_gui_layers(None, batch);
+        self.hud_layer_next = None;
+    }
+    /// Takes back what the elements drew whose parent drew nothing this frame
+    /// (`register_hud_elements`), once the open screen drew: the chat screen draws the chat layer.
+    pub(super) fn settle_hud_elements(&mut self, batch: &mut HudBatch) {
+        let order = horizon_client::gui_layers::order();
+        for (element, vertices) in self.hud_pass.hidden(order) {
+            batch.remove(vertices);
+            self.hud_layers_drawn.forget(element);
+        }
+    }
     /// Draws one vanilla HUD layer between the mods' hooks: first the mods' layers
     /// placed below it (`draw_mod_gui_layers`), then `native_gui_layer_pre` (which
     /// may hide it), the layer, then `native_gui_layer_post`. `None` when a mod hid
@@ -2957,11 +2989,18 @@ impl Game<'_> {
         let drawn = (!canceled).then(|| draw(self, batch));
         let vertices = batch.vertices.get(start..).unwrap_or_default();
         self.hud_layers_drawn.record(layer, vertices);
+        let order = horizon_client::gui_layers::order();
+        if order.has_elements()
+            && !vertices.is_empty()
+            && let Some(at) = order.position(layer)
+        {
+            self.hud_pass.drew(at);
+        }
         self.native_gui_layer_post(layer, batch);
         drawn
     }
-    /// `GuiLayerManager.renderInner` for the mods' layers (`native_register_gui_layers`) not
-    /// drawn yet this frame and placed below vanilla layer `until`, or for all that are left
+    /// `GuiLayerManager.renderInner` for the mods' layers (`native_register_gui_layers`,
+    /// `native_register_hud_elements`) not drawn yet this frame and placed below vanilla layer `until`, or for all that are left
     /// with `None`, at the HUD's end. Each fires `native_gui_layer_pre` (which may hide it),
     /// `native_gui_layer_draw`, then `native_gui_layer_post`, as a vanilla layer does. So a
     /// vanilla layer that is not drawn this frame keeps its place: the mods' layers around it
@@ -2983,6 +3022,7 @@ impl Game<'_> {
             let Some(layer) = order.mod_layer(at) else {
                 continue;
             };
+            let first = batch.vertices.len();
             let mut canceled = false;
             self.native_gui_layer_pre(layer, batch, &mut canceled);
             if !canceled {
@@ -2990,8 +3030,12 @@ impl Game<'_> {
                 self.native_gui_layer_draw(layer, batch);
                 let vertices = batch.vertices.get(start..).unwrap_or_default();
                 self.hud_layers_drawn.record(layer, vertices);
+                if !vertices.is_empty() {
+                    self.hud_pass.drew(at);
+                }
             }
             self.native_gui_layer_post(layer, batch);
+            self.hud_pass.added(order, at, first..batch.vertices.len());
         }
         // Past `until` itself: it is drawn next, by `gui_layer`.
         self.hud_layer_next = Some(next.max(end + usize::from(until.is_some())));
@@ -4055,7 +4099,27 @@ impl Game<'_> {
         }
         self.mod_screen
             .as_mut()
-            .is_some_and(|s| s.set_data(window, id, value))
+            .is_some_and(|s| s.set_short(window, id, value))
+    }
+    /// `horizon:menu_data`, before its menu's `ContainerSetData` shorts: the
+    /// open mod screen's changed data slots whole, all set here at once, sent
+    /// when more than one changed or one is, or was, outside a short.
+    pub(super) fn receive_menu_data(&mut self, data: &[u8]) {
+        let Ok(values) = horizon_protocol::menu_data::decode(data) else {
+            log::debug!("Horizon: a bad menu data payload");
+            return;
+        };
+        if self.shown_native_screen().is_none() {
+            return;
+        }
+        let Some(screen) = self.mod_screen.as_mut() else {
+            return;
+        };
+        for (id, value) in values.slots {
+            if !screen.set_data(values.window, id as i16, value) {
+                return;
+            }
+        }
     }
     /// Where the open mod screen puts container slot `slot`.
     pub(super) fn native_screen_slot(&self, slot: usize) -> Option<(f32, f32)> {
@@ -6223,6 +6287,37 @@ mod tests {
         assert!(s.set_data(4, 1, 7));
         assert!(!s.set_data(3, 1, 99));
         assert_eq!(s.data, [0, 7]);
+    }
+    /// A data slot keeps the i32 `horizon:menu_data` sent, outside a short,
+    /// when that value's `ContainerSetData` short follows; a short that is
+    /// another value's replaces it.
+    #[test]
+    fn mod_screen_data_keeps_a_value_outside_the_short() {
+        let mut s = super::OpenNativeScreen {
+            layout_revision: 0,
+            key: (0, 0, 0),
+            window: 4,
+            block_origin: None,
+            block: Some("gtmod:machine".into()),
+            screen: mod_api::Screen::default(),
+            equipment: None,
+            slot_icons: Vec::new(),
+            data: Vec::new(),
+            extra: None,
+        };
+        assert!(s.set_data(4, 0, 100_000));
+        assert!(s.set_data(4, 2, i32::MIN));
+        assert!(s.set_short(4, 0, 100_000_i32 as i16));
+        assert!(s.set_short(4, 2, 0));
+        assert_eq!(
+            s.data,
+            [100_000, 0, i32::MIN],
+            "each short is its whole value's"
+        );
+        assert!(s.set_short(4, 0, 7));
+        assert!(s.set_short(4, 1, -5));
+        assert!(!s.set_short(3, 2, 9), "another window's");
+        assert_eq!(s.data, [7, -5, i32::MIN]);
     }
 
     #[test]
