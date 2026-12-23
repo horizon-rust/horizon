@@ -3924,8 +3924,11 @@ mod tests {
                     .filter(|(_, s)| s.over.ticks > 0)
                     .map(|(i, _)| i)
                     .collect();
+                // In water what is up or down has a slack of its own (`WATER_SLACK`), so only
+                // the part across counts: it passes the tolerance a tick later.
+                let latest = if water { 17 } else { 16 };
                 assert!(
-                    counted.first().is_some_and(|&i| (14..=16).contains(&i)),
+                    counted.first().is_some_and(|&i| (14..=latest).contains(&i)),
                     "{name}, water {water}: {counted:?}"
                 );
                 assert!(
