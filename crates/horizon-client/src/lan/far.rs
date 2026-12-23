@@ -395,10 +395,10 @@ impl Far {
     /// already running ends by itself.
     pub fn release(&mut self) {
         for level in 0..self.levels.len() {
-            self.here = Some(level);
-            self.forget_level();
-            self.pool.abandon(&self.levels[level].source);
+            let level = &self.levels[level];
+            self.pool.release(level.id, self.id, &level.source);
         }
+        self.count(0, self.bytes);
         self.here = None;
         self.levels.clear();
         self.order.clear();
@@ -591,6 +591,27 @@ mod tests {
         for x in from..from + count {
             let _ = far.saved(x, 0);
         }
+    }
+
+    /// A level let go before its terrain is removed: what is being read of it is not kept, and what is only
+    /// listed is not read.
+    #[test]
+    fn nothing_read_of_a_released_level_is_kept() {
+        let gate = Arc::new(Mutex::new(()));
+        let held_reads = gate.lock().unwrap();
+        let (mut far, reads) = held(&gate);
+        let threads = far.pool.threads;
+        far.serve(1);
+        far.window(64);
+        ask(&mut far, 0, threads as i32 + 5);
+        while reads.lock().unwrap().len() < threads {
+            std::thread::yield_now();
+        }
+        far.release();
+        drop(held_reads);
+        far.finish_reads();
+        assert_eq!(reads.lock().unwrap().len(), threads);
+        assert_eq!(far.pool.kept(), (0, 0));
     }
 
     /// The readers take the players in turn, closest column first, and no count of reads stops

@@ -3821,6 +3821,9 @@ pub struct SaveDir {
     /// chunk in this set. A successful entity read refreshes what a chunk
     /// holds, and a save of entities adds its chunk.
     entity_records: Arc<Mutex<HashSet<(i32, i32)>>>,
+    /// Gone once this folder is closed ([`Self::closed`]). Last: fields drop in order, after `Drop` has
+    /// waited for the writer.
+    open: Arc<()>,
 }
 pub(crate) fn intern_saved_fluids(root: &NamedTag) {
     if let Some(Tag::List(entities)) = root.tag.get("block_entities") {
@@ -4069,7 +4072,13 @@ impl SaveDir {
             block_entities: Arc::default(),
             failed_entity_reads: Default::default(),
             entity_records: Default::default(),
+            open: Default::default(),
         }
+    }
+    /// Counts no owner any more only once this folder is closed: its queued writes done and its files let go.
+    /// A `Weak` of the `SaveDir` itself counts none from before the writer is waited for.
+    pub fn closed(&self) -> std::sync::Weak<()> {
+        Arc::downgrade(&self.open)
     }
     /// Mark this as a server-owned world save, not a remote cache.
     pub fn enable_trusted_fluid_load(&mut self) {

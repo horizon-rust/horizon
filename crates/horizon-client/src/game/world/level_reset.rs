@@ -218,14 +218,16 @@ impl Game<'_> {
     }
 
     /// Drop the parked level `dim` without saving it: the mods hear its chunks and the level unload, as
-    /// `close_parked_level` tells them, but what it held is not written, because its files are about to go.
+    /// `close_parked_level` tells them, but what it held is not written, because its files are about to go. What
+    /// was queued before is written first: a far read may hold the save open, and its writer with it. Returns
+    /// [`SaveDir::closed`](horizon_client::save::SaveDir::closed) of its save.
     fn discard_parked_level(
         &mut self,
         dim: Dim,
-    ) -> horizon_client::Result<std::sync::Weak<horizon_client::save::SaveDir>> {
+    ) -> horizon_client::Result<std::sync::Weak<()>> {
         let back = self.dim;
         self.enter_level(dim)?;
-        let save = std::sync::Arc::downgrade(&self.save);
+        let save = std::sync::Arc::clone(&self.save);
         // Discarded without a save and reopened from a new seed: its failed
         // entity reads go with the level.
         self.save.clear_failed_entity_reads();
@@ -239,7 +241,10 @@ impl Game<'_> {
         self.enter_level(back)?;
         self.levels.parked.remove(&dim);
         self.native_level_closed(dim);
-        Ok(save)
+        if let Err(why) = save.flush() {
+            log::warn!("the discarded {} had writes that failed: {why}", dim.id());
+        }
+        Ok(save.closed())
     }
 }
 
