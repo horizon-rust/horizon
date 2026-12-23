@@ -139,7 +139,11 @@ MANA.set(host, event.player, 15)?;
 The value is saved with `owner_sync: 1b`, so a loaded value stays private before its mod reads
 it. `MANA.key()` is the same key as a plain `AttachmentType`, for queries and the original player.
 If a mod saved a key with `sync: true` before, the old value still goes to everyone until the
-new type first reads or writes it.
+new type first reads or writes it. Reading a value never makes it public; only a write through a
+type with `sync: true` does.
+
+This hides the value from other players' clients, not from the server's operators, who can read it
+with `/data get entity`, nor in the save file. Don't keep secrets such as passwords in it.
 
 Values travel on `horizon:attachment_sync`, an engine declaration in the negotiated
 payload table (play, to the client, version 1, optional): only a client whose connection

@@ -1137,7 +1137,6 @@ impl Attachments {
         }
     }
     fn store(&mut self, namespace: &str, name: &str, mut value: Decoded, write: AttachmentWrite) {
-        let sync = value.policy.sync;
         // UTF-8 byte length is an upper bound on UTF-16 units. Reserve once
         // instead of repeatedly growing the short key buffers during encoding.
         let [owned_namespace, owned_name] = [namespace, name].map(|text| {
@@ -1150,10 +1149,13 @@ impl Attachments {
             JavaString(units)
         });
         let key = (owned_namespace, owned_name);
-        // An owner-only value stays the owner's however it is written, unless a type that
-        // syncs to everyone claims the key.
-        value.owner_sync = !sync && self.entries.get(&key).is_some_and(|e| e.is_owner_synced());
-        let owner_sync = value.owner_sync;
+        // An owner-only value stays the owner's, unless a type that syncs to everyone writes
+        // it. Reading it through such a type changes nothing.
+        let owned = self.entries.get(&key).is_some_and(|e| e.is_owner_synced());
+        value.policy.sync &= !(owned && write == AttachmentWrite::Decoded);
+        let sync = value.policy.sync;
+        let owner_sync = owned && !sync;
+        value.owner_sync = owner_sync;
         self.write_entry(
             &key,
             Some(Arc::new(AttachmentEntry {

@@ -10,6 +10,10 @@ use super::{
 /// The owner's client is sent the value when it changes and, with the player's other data, on
 /// joining, respawning and changing dimension. The mark is saved with the value, so a loaded
 /// value stays private before its mod reads it.
+///
+/// It is private from other players' clients only: operators read it with `/data get entity`, and
+/// it is plain in the save file. Other mods on the server can read it too, and a mod that writes
+/// the key through an [`AttachmentType`] with `sync: true` sends it to everyone again.
 // no wire: host-local key with callback pointers; attachment calls cross by namespace/name and codec.
 pub struct OwnerAttachmentType<T: 'static> {
     key: AttachmentType<T>,

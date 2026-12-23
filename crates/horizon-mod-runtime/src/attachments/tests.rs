@@ -973,16 +973,18 @@ fn a_value_saved_as_a_plain_type_becomes_the_owners_when_read() {
     assert!(loaded.take_sync_changes().is_empty());
 }
 
+/// The same key as `OWNED`, as an older version of the mod declared it.
+static PUBLIC: AttachmentType<i32> = AttachmentType {
+    namespace: "test",
+    name: "owned",
+    default: || 0,
+    codec: Some(AttachmentCodec { encode, decode }),
+    copy_on_death: false,
+    sync: true,
+};
+
 #[test]
 fn a_value_synced_to_everyone_is_taken_back_once_it_is_the_owners() {
-    static PUBLIC: AttachmentType<i32> = AttachmentType {
-        namespace: "test",
-        name: "owned",
-        default: || 0,
-        codec: Some(AttachmentCodec { encode, decode }),
-        copy_on_death: false,
-        sync: true,
-    };
     type Use = fn(&mut Attachments);
     let uses: [(Use, Option<i32>); 3] = [
         (|map| assert_eq!(OWNED.get(map, 1), Ok(5)), Some(5)),
@@ -1002,4 +1004,22 @@ fn a_value_synced_to_everyone_is_taken_back_once_it_is_the_owners() {
             assert!(map.synced().is_empty());
         }
     }
+}
+
+#[test]
+fn only_a_write_through_a_type_synced_to_everyone_widens_an_owners_value() {
+    let me = Holder::Player(1);
+    let mut saved = Attachments::default();
+    OWNED.set(&mut saved, 1, 5).unwrap();
+    let mut map = Attachments::from_nbt(saved.to_nbt());
+    assert_eq!(PUBLIC.get(&mut map, me), Ok(5));
+    assert!(map.take_sync_changes().is_empty());
+    // Decoded, and saved again after the read.
+    for map in [&map, &Attachments::from_nbt(map.to_nbt())] {
+        assert!(map.synced().is_empty());
+        assert_eq!(map.owner_synced(), [change("owned", Some(5))]);
+    }
+    PUBLIC.set(&mut map, me, 6).unwrap();
+    assert_eq!(map.synced(), [change("owned", Some(6))]);
+    assert!(map.owner_synced().is_empty());
 }
