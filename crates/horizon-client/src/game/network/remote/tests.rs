@@ -5593,6 +5593,9 @@ fn a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes() {
     r.reconfiguring = Some(ticks);
     game.player = None;
     assert_eq!(game.situational_music().0, Some(Music::menu()));
+    // The silent output stands in for a loaded one: an engine that is not loaded starts nothing,
+    // and the manager keeps no track that did not start.
+    game.audio.engine.loaded = true;
     // A new manager waits its first 100 ticks, then starts the menu track.
     let menu = (0..=100).any(|_| {
         game.tick_music();
