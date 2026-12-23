@@ -298,7 +298,7 @@ macro_rules! checks {
             $(pub $field: $Config,)*
             /// `[anticheat.recorder]`: windows of play around each flag, written to files.
             pub recorder: RecorderConfig,
-            /// `[anticheat.export]`: versioned JSONL export with chained SHA-256 integrity hashes.
+            /// `[anticheat.export]`: versioned hash-chained JSONL export (unkeyed, not signed).
             pub export: ExportConfig,
         }
 

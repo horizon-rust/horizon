@@ -270,6 +270,9 @@ pub struct FlagReport<'a> {
     pub vl: f32,
     pub confidence: f32,
     pub severity: Severity,
+    /// Whether this flag may be sent to chat at all: its check reached the alert threshold and
+    /// alerts are on. The flag is recorded in its case either way.
+    pub alert: bool,
     pub ping_ms: u16,
     pub jitter_ms: u16,
     pub server_tick_ms: f32,
@@ -434,7 +437,9 @@ impl CaseStore {
         }
 
         // Alert aggregation: suppress low-confidence chat noise; batch repeated alerts over 20s.
-        let decision = if report.confidence < self.alert_min_confidence {
+        // A flag that sends nothing leaves the window and its cooldown alone, or it would hide
+        // the first alert behind it.
+        let decision = if !report.alert || report.confidence < self.alert_min_confidence {
             AlertDecision::Suppressed
         } else {
             let agg = self.alert_agg.entry((report.player_id, ci)).or_default();
@@ -565,6 +570,7 @@ mod tests {
             vl: 3.0,
             confidence: 0.65,
             severity: Severity::Medium,
+            alert: true,
             ping_ms: 40,
             jitter_ms: 5,
             server_tick_ms: 10.0,
@@ -590,6 +596,7 @@ mod tests {
             vl: 5.0,
             confidence: 0.90,
             severity: Severity::High,
+            alert: true,
             ping_ms: 40,
             jitter_ms: 5,
             server_tick_ms: 10.0,
@@ -620,5 +627,50 @@ mod tests {
             LabelDecision::Legit
         );
         assert_eq!(store.profile_by_name("Steve").unwrap().legit_labels, 1);
+    }
+
+    #[test]
+    fn a_flag_below_the_alert_threshold_does_not_start_the_chat_cooldown() {
+        let mut store = CaseStore::default();
+        let mut flag = |now_ms: f64, vl: f32, alert: bool| {
+            store.record_flag(FlagReport {
+                player_id: 42,
+                player_name: "Steve",
+                check: Check::Combat,
+                now_ms,
+                vl,
+                confidence: 0.65,
+                severity: Severity::Medium,
+                alert,
+                ping_ms: 40,
+                jitter_ms: 5,
+                server_tick_ms: 10.0,
+                why: "no swing",
+                ruled_out: RuledOutFactors::default(),
+                data_reliability: "ok",
+                flag_pos: [1.0, 64.0, 2.0],
+                dimension: "minecraft:overworld",
+                evidence: CheckEvidence::Generic {
+                    observed: 1.0,
+                    expected: 0.0,
+                },
+                samples: Vec::new(),
+            })
+        };
+        let (case, below) = flag(10_000.0, 1.0, false);
+        assert_eq!(below, AlertDecision::Suppressed);
+        // A second later the burst crosses the threshold, then ends.
+        assert_eq!(flag(11_000.0, 3.0, true), (case, AlertDecision::First));
+        // The cooldown runs from the alert that was sent.
+        assert_eq!(flag(12_000.0, 3.5, true).1, AlertDecision::Suppressed);
+        assert_eq!(flag(15_500.0, 1.0, false).1, AlertDecision::Suppressed);
+        assert_eq!(
+            flag(16_000.0, 4.0, true).1,
+            AlertDecision::Summary {
+                count: 3,
+                peak_vl: 4.0
+            }
+        );
+        assert_eq!(store.get_case(case).unwrap().flag_count, 5);
     }
 }

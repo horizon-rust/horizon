@@ -2012,6 +2012,7 @@ impl Hub {
                 vl: v.vl,
                 confidence: v.confidence,
                 severity: v.severity,
+                alert: v.alert && ac.config.alerts,
                 ping_ms,
                 jitter_ms,
                 server_tick_ms: ac.last_tick_ms,

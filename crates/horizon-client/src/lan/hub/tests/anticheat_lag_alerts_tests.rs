@@ -106,6 +106,34 @@ fn restrictions_suppressed_during_high_mspt_while_alerts_continue() {
 }
 
 #[test]
+fn a_flag_below_the_alert_threshold_does_not_hide_the_alert_behind_it() {
+    let (mut hub, _cheater_rx) = hub_with_a_guest();
+    let op_rx = add_broadcast_test_guest(&mut hub, 2);
+    hub.guests.update(1, |g| g.permission = 2);
+    let mut config = lag_test_config();
+    config.combat.alert = 3.0;
+    hub.set_anticheat(config);
+    let at = |hub: &mut Hub, now_ms| {
+        let anticheat = hub.anticheat.as_mut().unwrap();
+        anticheat.set_test_clock_ms(now_ms);
+    };
+
+    let mut events = Vec::new();
+    at(&mut hub, 60_000.0);
+    hub.flag(0, Check::Combat, 2.0, "below the threshold", &mut events);
+    assert!(decode_alert_hovers(&op_rx).is_empty());
+    at(&mut hub, 61_000.0);
+    hub.flag(0, Check::Combat, 2.0, "over the threshold", &mut events);
+    let alerts = decode_alert_hovers(&op_rx);
+    assert_eq!(alerts.len(), 1, "the burst's first alert is sent");
+    assert!(alerts[0].contains("over the threshold"));
+    // The alert sent starts the cooldown.
+    at(&mut hub, 62_000.0);
+    hub.flag(0, Check::Combat, 2.0, "within the cooldown", &mut events);
+    assert!(decode_alert_hovers(&op_rx).is_empty());
+}
+
+#[test]
 fn restrictions_suppressed_during_post_stall_grace_and_resume_after_recovery() {
     let (mut hub, _rx) = hub_with_a_guest();
     hub.set_anticheat(lag_test_config());
