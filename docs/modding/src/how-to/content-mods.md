@@ -1091,7 +1091,8 @@ A mod block's container opens it when its
 its slots, then the player's 36. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 container's faces and `inputs`, so leave result slots out of `inputs`. The data slots are the block entity's `data`
-(16-bit on the network, as vanilla's), all sent when it opens, then each change. A Horizon client shows it through the
+(`i32` each: vanilla's 16-bit short on the network, and a Horizon client gets values outside it, and slots that
+change together, whole on `horizon:menu_data`), all sent when it opens, then each change. A Horizon client shows it through the
 mod's own screen (`screen`); without one it closes again. Clients join a server only with the same mods' menu
 types, as with its blocks, and a client that isn't Horizon's is never sent one: the block opens nothing for it. Its
 clicks run on the server's vanilla menu engine (`menu::Kind::Mod`), shift-clicks routed as `ChestMenu`'s, and a native
@@ -1369,8 +1370,8 @@ smallest group above its largest, a spawn cost that is not finite, a climate num
 Declared modifiers apply when the world loads, through the same content loader as file modifiers, to both the
 generator and the game's biome table, including when no data pack is enabled.
 
-`Registrar::declare_biome_modifier_selecting(path, selector, operation)` takes a `BiomeSelector { include, exclude, all }`
-instead of a `biomes` list. A biome matches when it is in `include` or `all` is set, and it is not in `exclude`; exclusion by id or tag wins over every inclusion, including `all`. The
+`Registrar::declare_biome_modifier_selecting(path, selector, operation)` takes a `BiomeSelector` instead of a
+`biomes` list: `BiomeSelector::including([..])` or `BiomeSelector::everywhere()`, then `.excluding([..])`. A biome matches when it is in `include` or `all` is set, and it is not in `exclude`; exclusion by id or tag wins over every inclusion, including `all`. The
 selector resolves against the world's final biomes and merged tags when the tables build, so biomes other mods
 and packs add are matched without being listed. An included biome or tag the world lacks is skipped with a log
 line, an excluded one the world lacks is inert, and a selector matching nothing logs that it resolved empty. A defined
