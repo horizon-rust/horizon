@@ -1236,7 +1236,8 @@ mod tests {
         };
         let mut mesh = Mesh::default();
         assert!(mesh.prepare(&input).0);
-        let quads = mesh.vertices().len() / 4;
+        let vertices = mesh.vertices();
+        let quads = vertices.len() / 4;
         assert!(quads > 0);
         assert_eq!(mesh.tile_indices.len(), quads * 6);
         let mut seen = vec![false; quads];
@@ -1254,7 +1255,7 @@ mod tests {
                 let q = (b / 4) as usize;
                 assert!(!seen[q], "quad {q} emitted twice");
                 seen[q] = true;
-                for v in &mesh.vertices()[q * 4..q * 4 + 4] {
+                for v in &vertices[q * 4..q * 4 + 4] {
                     assert!(v.pos[0] >= tile.min_x && v.pos[0] <= tile.max_x);
                     assert!(v.pos[2] >= tile.min_z && v.pos[2] <= tile.max_z);
                 }
