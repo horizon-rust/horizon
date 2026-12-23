@@ -305,3 +305,30 @@ fn a_world_pack_filter_hides_a_content_mods_terrain() {
     assert!(o.hides("densities", "litho:flat"));
     assert!(!o.hides("densities", "litho:kept"));
 }
+
+/// A level that a mod registers in code keeps its generator and type when the mod also carries
+/// files for it: worlds were saved with the code's terrain.
+#[test]
+fn a_mods_code_wins_over_its_file_for_the_same_level() {
+    let level = overrides::ModDimension {
+        id: "litho:deep".into(),
+        stem: "code".into(),
+        dimension_type: "code".into(),
+        sea_level: None,
+    };
+    let file = |bundle, id: &str| (bundle, id.to_owned(), "file".to_owned());
+    let content = [
+        file(overrides::DIMENSIONS, "litho:deep"),
+        file(overrides::DIMENSION_TYPES, "litho:deep"),
+        file(overrides::DIMENSIONS, "litho:other"),
+    ];
+    let (o, _) = layered_worldgen(&[level], &content, &[], |_| true);
+    assert_eq!(
+        o.entries(overrides::DIMENSIONS).collect::<Vec<_>>(),
+        [("litho:deep", "code"), ("litho:other", "file")]
+    );
+    assert_eq!(
+        o.entries(overrides::DIMENSION_TYPES).collect::<Vec<_>>(),
+        [("litho:deep", "code")]
+    );
+}

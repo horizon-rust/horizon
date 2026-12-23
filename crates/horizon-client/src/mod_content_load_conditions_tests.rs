@@ -574,6 +574,37 @@ fn a_malformed_density_function_is_replaced_only_by_its_own_mod() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
 }
 
+/// A broken mod's noise doesn't stand in for the density function of the same id that two mods
+/// need of each other.
+#[test]
+fn a_noise_is_no_density_function_of_the_same_id() {
+    let entry = |bundle, id: &str, text: &str| (bundle, id.to_owned(), text.to_owned());
+    let scratch = tempfile::tempdir().unwrap();
+    fs::create_dir_all(scratch.path().join("worldgen")).unwrap();
+    for name in [NOISES, DENSITIES] {
+        fs::write(scratch.path().join(name), "{}").unwrap();
+    }
+    let alpha = vec![
+        entry(DENSITIES, "alpha:a", r#""library:b""#),
+        entry(DENSITIES, "library:d", "0.0"),
+    ];
+    let beta = vec![
+        entry(DENSITIES, "beta:c", r#""library:d""#),
+        entry(DENSITIES, "library:b", "1.0"),
+    ];
+    let broken = vec![
+        entry(NOISES, "library:b", "{}"),
+        entry(NOISES, "library:d", "{}"),
+    ];
+    let mods = [("alpha", alpha), ("beta", beta), ("broken", broken)]
+        .map(|(id, entries)| (id.to_owned(), entries));
+    let mut warnings = Vec::new();
+    let taken = decodable_densities(scratch.path(), mods.into(), &mut warnings).unwrap();
+    let ids: Vec<&str> = taken.iter().map(|(_, id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["alpha:a", "library:d", "beta:c", "library:b"]);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+}
+
 /// A string the decoder ignores is no reference to the broken mod it names.
 #[test]
 fn a_mod_that_only_mentions_a_broken_ones_file_stays() {

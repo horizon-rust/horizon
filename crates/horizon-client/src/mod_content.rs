@@ -3118,9 +3118,16 @@ fn decodable_densities(
                     return (with, None);
                 };
                 let mut grew = false;
-                if let Some((_, missing)) = error.rsplit_once(" reference: ") {
+                if let Some((kind, missing)) = error.rsplit_once(" reference: ") {
+                    // A noise and a density function may share an id.
+                    let wanted = if kind.ends_with("noise") {
+                        NOISES
+                    } else {
+                        DENSITIES
+                    };
                     for (with, (_, entries)) in with.iter_mut().zip(&mods) {
-                        if !*with && entries.iter().any(|(_, id, _)| id == missing) {
+                        let has = |(b, id, _): &(&str, String, String)| *b == wanted && id == missing;
+                        if !*with && entries.iter().any(has) {
                             (*with, grew) = (true, true);
                         }
                     }

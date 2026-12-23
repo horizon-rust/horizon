@@ -1413,7 +1413,8 @@ namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `dens
 mods, and the noise settings' `material_rule` must be the name of one of the game's rules, such as
 `minecraft:overworld`, not an inline object. A preset appears under
 "World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
-below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. Terrain under `minecraft` is not read from mods, since it would
+below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. A dimension the mod
+registers in code (`register_dimension`) wins over a file with the same id. Terrain under `minecraft` is not read from mods, since it would
 change ordinary worlds; ship that as a world data pack. Terrain in a mod's jar under another enabled mod's namespace
 is not read either. Each worldgen file left unread is listed in the content root's
 `horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,

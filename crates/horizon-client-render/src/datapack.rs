@@ -1860,8 +1860,8 @@ pub fn worldgen_overrides_over(
 }
 
 /// [`worldgen_overrides`] with what the content mods of the content root
-/// `resources` give that no prepared bundle holds (`mod_layer_file`): over the
-/// levels mods registered, below every pack. Their other worldgen files are
+/// `resources` give that no prepared bundle holds (`mod_layer_file`): below the
+/// levels mods registered in code and every pack. Their other worldgen files are
 /// already in the root's bundles.
 pub fn worldgen_overrides_in(
     resources: &Path,
@@ -1914,11 +1914,13 @@ fn layered_worldgen(
     biomes: impl Fn(&str) -> bool,
 ) -> (WorldgenOverrides, Vec<String>) {
     let mut out = WorldgenOverrides::default();
-    for dimension in mods {
-        out.add_mod_dimension(dimension);
-    }
     for (bundle, id, json) in content {
         out.set(bundle, id, json.clone());
+    }
+    // A level that a mod registers in code keeps its generator when the mod also carries a file
+    // for it: the file was never read before, and worlds were saved with the code's terrain.
+    for dimension in mods {
+        out.add_mod_dimension(dimension);
     }
     let (files, filters) = layered_pack_files(packs, &overrides::PACK_KINDS);
     // The mods' entries sit below every pack, so any pack's filter can hide them.
