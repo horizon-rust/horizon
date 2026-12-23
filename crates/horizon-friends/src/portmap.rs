@@ -6,6 +6,7 @@
 use std::{
     io::{self, Read, Write},
     net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, TcpStream, ToSocketAddrs, UdpSocket},
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -33,7 +34,10 @@ impl Method {
 #[derive(Clone, Debug)]
 enum Handle {
     Pmp {
-        gateway: SocketAddr,
+        /// The socket the mapping was asked for on, kept for its renewals and its removal: a
+        /// FRITZ!Box answers every request for a mapping to the port the first one came from,
+        /// and ignores a removal that comes from another.
+        socket: Arc<UdpSocket>,
         client: Ipv4Addr,
         nonce: [u8; 12],
     },
@@ -101,8 +105,12 @@ pub fn map(
     for &gw in &targets.pmp {
         let mut nonce = [0u8; 12];
         let _ = crate::fill_random(&mut nonce);
-        match pcp_map(gw, client, internal, internal, lease, &nonce) {
-            Ok((external, life)) => {
+        let pcp = gateway_socket(gw).and_then(|socket| {
+            let granted = pcp_map(&socket, client, internal, internal, lease, &nonce)?;
+            Ok((socket, granted))
+        });
+        match pcp {
+            Ok((socket, (external, life))) => {
                 return Ok(Mapping {
                     method: Method::Pcp,
                     internal,
@@ -110,7 +118,7 @@ pub fn map(
                     lifetime: life,
                     renewed: Instant::now(),
                     handle: Handle::Pmp {
-                        gateway: gw,
+                        socket: Arc::new(socket),
                         client,
                         nonce,
                     },
@@ -235,12 +243,12 @@ impl Mapping {
         let lease = LEASE;
         match &self.handle {
             Handle::Pmp {
-                gateway,
+                socket,
                 client,
                 nonce,
             } => {
                 let (external, life) = pcp_map(
-                    *gateway,
+                    socket,
                     *client,
                     internal,
                     self.external.port(),
@@ -275,11 +283,11 @@ impl Mapping {
     pub fn remove(&self) {
         match &self.handle {
             Handle::Pmp {
-                gateway,
+                socket,
                 client,
                 nonce,
             } => {
-                let _ = pcp_map(*gateway, *client, self.internal, 0, Duration::ZERO, nonce);
+                let _ = pcp_map(socket, *client, self.internal, 0, Duration::ZERO, nonce);
             }
             Handle::NatPmp { gateway } => {
                 let _ = natpmp_map(*gateway, self.internal, 0, Duration::ZERO);
@@ -293,13 +301,26 @@ impl Mapping {
 
 // ----- PCP and NAT-PMP --------------------------------------------------------------------------
 
-/// Send `req` and wait for a datagram from the gateway, with RFC 6886's
-/// retransmissions (250 ms, doubling), three tries.
-fn exchange(gateway: SocketAddr, req: &[u8]) -> io::Result<Vec<u8>> {
+/// A socket that talks to `gateway` only.
+fn gateway_socket(gateway: SocketAddr) -> io::Result<UdpSocket> {
     let socket = UdpSocket::bind("0.0.0.0:0")?;
     socket.connect(gateway)?;
+    Ok(socket)
+}
+
+/// Send `req` and wait for a datagram from the gateway, with RFC 6886's
+/// retransmissions (250 ms, doubling), three tries.
+fn exchange(socket: &UdpSocket, req: &[u8]) -> io::Result<Vec<u8>> {
     let mut wait = Duration::from_millis(250);
     let mut buf = [0u8; 1100];
+    // A kept socket may still hold late answers to an earlier request, or its error.
+    socket.set_nonblocking(true)?;
+    for _ in 0..64 {
+        if matches!(socket.recv(&mut buf), Err(e) if e.kind() == io::ErrorKind::WouldBlock) {
+            break;
+        }
+    }
+    socket.set_nonblocking(false)?;
     for _ in 0..3 {
         socket.send(req)?;
         socket.set_read_timeout(Some(wait))?;
@@ -318,8 +339,8 @@ fn mapped_v6(ip: Ipv4Addr) -> [u8; 16] {
 
 /// PCP MAP for TCP: the external address and the granted lifetime. A
 /// zero lifetime deletes.
-pub fn pcp_map(
-    gateway: SocketAddr,
+fn pcp_map(
+    socket: &UdpSocket,
     client: Ipv4Addr,
     internal: u16,
     external: u16,
@@ -336,7 +357,7 @@ pub fn pcp_map(
     req[40..42].copy_from_slice(&internal.to_be_bytes());
     req[42..44].copy_from_slice(&external.to_be_bytes());
     req[44..60].copy_from_slice(&mapped_v6(Ipv4Addr::UNSPECIFIED));
-    let r = exchange(gateway, &req)?;
+    let r = exchange(socket, &req)?;
     if r.len() < 2 || r[0] != 2 {
         return Err(io::Error::other("not a PCP router"));
     }
@@ -357,7 +378,7 @@ pub fn pcp_map(
 
 /// NAT-PMP's external address request.
 pub fn natpmp_external(gateway: SocketAddr) -> io::Result<Ipv4Addr> {
-    let r = exchange(gateway, &[0, 0])?;
+    let r = exchange(&gateway_socket(gateway)?, &[0, 0])?;
     if r.len() < 12 || r[0] != 0 || r[1] != 128 {
         return Err(io::Error::other("bad answer"));
     }
@@ -382,7 +403,7 @@ pub fn natpmp_map(
     req[4..6].copy_from_slice(&internal.to_be_bytes());
     req[6..8].copy_from_slice(&external.to_be_bytes());
     req[8..12].copy_from_slice(&(lease.as_secs() as u32).to_be_bytes());
-    let r = exchange(gateway, &req)?;
+    let r = exchange(&gateway_socket(gateway)?, &req)?;
     if r.len() < 16 || r[0] != 0 || r[1] != 130 {
         return Err(io::Error::other("not a NAT-PMP router"));
     }
@@ -949,6 +970,42 @@ mod tests {
         m.renew().unwrap();
         m.remove();
         assert!(table.lock().unwrap().is_empty());
+    }
+
+    /// What a FRITZ!Box 7590 AX does: every answer for a mapping goes to the port its first request
+    /// came from, and a removal from another port is ignored.
+    #[test]
+    fn a_pcp_mapping_is_renewed_and_removed_from_the_port_it_was_asked_from() {
+        let s = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let gw = s.local_addr().unwrap();
+        let held: Arc<Mutex<Option<SocketAddr>>> = Arc::default();
+        let h = held.clone();
+        std::thread::spawn(move || {
+            let mut buf = [0u8; 1100];
+            while let Ok((n, from)) = s.recv_from(&mut buf) {
+                let mut out = buf[..n].to_vec();
+                let mut held = h.lock().unwrap();
+                let first = *held.get_or_insert(from);
+                if out[4..8] == [0; 4] && from == first {
+                    *held = None;
+                }
+                drop(held);
+                out[1] = 0x81;
+                // Twice: the second answer is still waiting when the next request is sent.
+                let _ = s.send_to(&out, first);
+                let _ = s.send_to(&out, first);
+            }
+        });
+        let targets = Targets {
+            pmp: vec![gw],
+            upnp: vec![],
+        };
+        let mut m = map(&targets, Ipv4Addr::new(192, 168, 1, 20), 25580, LEASE).unwrap();
+        assert_eq!(m.method, Method::Pcp);
+        m.renew().unwrap();
+        m.clone().renew().unwrap();
+        m.remove();
+        assert_eq!(*held.lock().unwrap(), None, "the router still holds it");
     }
 
     #[test]
