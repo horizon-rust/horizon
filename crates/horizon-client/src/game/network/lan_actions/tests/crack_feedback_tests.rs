@@ -951,3 +951,79 @@ fn a_guest_turning_creative_mid_dig_keeps_started_dig_until_stop() {
         },
     );
 }
+
+/// The live STOP path for `world_interaction`: the packets go to the hub's arrival record and to
+/// `guest_stop_digging`, which judges a STOP before it knows whether the block breaks.
+#[test]
+#[ignore = "daily"]
+fn an_early_stop_is_flagged_and_an_honest_dig_is_not() {
+    with_dig_game(
+        "fast-break",
+        &[([0.5, 101.0, 0.5], "minecraft:overworld")],
+        |game, _, pos, stone| {
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.set_anticheat(horizon_anticheat::Config {
+                log: String::new(),
+                ..Default::default()
+            });
+            // Stone with a wooden pickaxe: 2 / 1.5 / 30 a tick, 23 ticks.
+            hub.guests.update(0, |g| {
+                g.inventory[0] = Some(ItemStack::new("minecraft:wooden_pickaxe", 1));
+            });
+            let mut now = 100;
+            // Digs for `server` ticks with `client` tick ends heard, and gives the level the dig
+            // added and whether the server took the STOP as a break.
+            let mut dig = |game: &mut Game<'_>, server: u64, client: u64, lands: bool| {
+                now += 100;
+                game.world.set(pos[0], pos[1], pos[2], stone).unwrap();
+                let level = |game: &Game<'_>| {
+                    let hub = &game.lan.as_ref().unwrap().hub;
+                    let ac = hub.anticheat.as_deref().unwrap();
+                    let check = horizon_anticheat::Check::WorldInteraction;
+                    let at = ac.now_ms(hub.ticks);
+                    hub.guests[0].anticheat.vl_at(&ac.config, check, at)
+                };
+                let send = |game: &mut Game<'_>, tick, action| {
+                    let hub = &mut game.lan.as_mut().unwrap().hub;
+                    hub.ticks = tick;
+                    hub.anticheat_dig_packet(0, action, pos);
+                    set_game_ticks(game, tick);
+                    game.lan_guest_packet(
+                        1,
+                        S::PlayerAction(play::PlayerAction {
+                            action,
+                            pos,
+                            direction: 1,
+                            sequence: 1,
+                        }),
+                    );
+                };
+                let ground = |game: &mut Game<'_>, on_ground| {
+                    let hub = &mut game.lan.as_mut().unwrap().hub;
+                    hub.guests.update(0, |g| g.on_ground = on_ground);
+                };
+                ground(game, true);
+                send(game, now, 0);
+                let before = level(game);
+                game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
+                    for _ in 0..client {
+                        g.anticheat.digs.tick_end();
+                    }
+                });
+                ground(game, lands);
+                send(game, now + server, 3);
+                let broke = game.world.block(pos[0], pos[1], pos[2]) != stone;
+                game.lan.as_mut().unwrap().play.get_mut(&1).unwrap().delayed = None;
+                (level(game) > before, broke)
+            };
+            assert_eq!(
+                dig(game, 1, 1, true),
+                (true, false),
+                "early, left to finish"
+            );
+            assert_eq!(dig(game, 23, 23, true), (false, true), "an honest break");
+            assert_eq!(dig(game, 16, 16, true), (false, true), "accepted at 70 %");
+            assert_eq!(dig(game, 0, 23, true), (false, false), "one burst");
+        },
+    );
+}
