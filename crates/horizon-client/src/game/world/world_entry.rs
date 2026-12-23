@@ -190,9 +190,14 @@ impl BoundWorld {
         let Some((json, names, _)) = self.level_type(key.id(), &facts.id) else {
             return;
         };
-        let clock = json["default_clock"]
-            .as_str()
-            .and_then(horizon_client_core::identifier::parse_identifier);
+        // A held time's clock is already settled: the type's JSON may name none, or a
+        // shared one that must not be held.
+        let clock = match facts.fixed_time {
+            Some(_) => facts.default_clock.clone(),
+            None => json["default_clock"]
+                .as_str()
+                .and_then(horizon_client_core::identifier::parse_identifier),
+        };
         if facts.timelines != *names || facts.default_clock != clock {
             let mut resolved = facts.clone();
             resolved.timelines.clone_from(names);
@@ -361,6 +366,11 @@ impl Game<'_> {
         );
         if std::mem::take(&mut self.pending_pack_reload) {
             self.reload_packs();
+        }
+        // Before the entry takes the title, and the answer on it, away.
+        self.answer_graphics_api();
+        if self.graphics_api_shown() {
+            return Ok(());
         }
         match self.pending_entry.take() {
             Some(PendingWorldEntry::Local {
@@ -608,6 +618,18 @@ impl Game<'_> {
         self.world_entity_tags()
             .unwrap_or(&self.res.mob_data().entity_tags)
     }
+    /// `EntityType.is(TagKey)` by type name: the tag this world plays with.
+    /// A remote client answers from the tags its server sent (installed in
+    /// `server_items`), as `is_redirectable_type`; otherwise the world's
+    /// data packs' tags over the game's own.
+    pub(in crate::game) fn entity_type_is(&self, tag: &str, type_name: &str) -> bool {
+        if let Some(items) = &self.server_items {
+            return items.entity_type_in_tag(tag, type_name);
+        }
+        self.entity_type_tags()
+            .get(tag)
+            .is_some_and(|members| members.contains(type_name))
+    }
     /// `LivingEntity.canBreatheUnderwater` for a player (`Player` doesn't override it):
     /// `minecraft:player` in the world's `#can_breathe_under_water`. Vanilla's tag doesn't
     /// list it; a data pack can add it.
@@ -786,7 +808,7 @@ impl Game<'_> {
                     (&sources, &recipes),
                 )
             });
-            self.prepare_professions(&items, &mut stations)?;
+            self.prepare_professions(&items, &mut stations, root, &overlay)?;
             (
                 Arc::new(recipes),
                 Arc::new(stations),

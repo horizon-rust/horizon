@@ -44,6 +44,8 @@ mod glass_mods;
 pub(super) enum Event {
     /// A search's answer, for the search it was (stale answers are dropped) at that offset.
     Found(u64, usize, Result<browser::SearchPage, String>),
+    /// The game's description arrived after that search went without it: the page is asked again.
+    Described(u64, usize),
     Progress(String, f32),
     Done(Result<String, String>, bool),
     ConfirmPack {
@@ -108,6 +110,54 @@ fn confirm_pack(tx: &Sender<Event>, title: String, reason: &str, action: &'stati
     })
     .is_ok()
         && answer.recv().unwrap_or(false)
+}
+
+/// Whether to put the older version `number` in place of `old`, all in the title: Linux's dialog
+/// cuts a long detail off.
+fn go_back_question(old: &installed::Entry, number: &str) -> String {
+    trf(
+        "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
+        &[
+            ("mod", old.title.as_str()),
+            ("installed", old.number.as_str()),
+            ("version", number),
+        ],
+    )
+}
+
+/// Installs with `put`, which stops where a mod would go back to an older version: `ask`
+/// decides about each, and only what the player agreed to is
+/// replaced. `offered` is the step back that was asked for, known before anything is downloaded.
+fn install_asking(
+    offered: Option<(&installed::Entry, &str)>,
+    ask: &dyn Fn(&installed::Entry, &str) -> bool,
+    put: &dyn Fn(horizon::Refusal<'_>) -> Result<Vec<installed::Entry>, String>,
+) -> Result<Vec<installed::Entry>, String> {
+    let mut agreed: Vec<(String, String)> = Vec::new();
+    let mut next = offered.map(|(old, to)| (old.clone(), to.to_owned()));
+    loop {
+        if let Some((old, to)) = next.take() {
+            if !ask(&old, &to) {
+                return Err(tr("Installation canceled.").into());
+            }
+            agreed.push((old.project, to));
+        }
+        let stopped = std::cell::RefCell::new(None);
+        let done = put(&|old, to| {
+            if agreed
+                .iter()
+                .any(|(id, number)| *id == old.project && number == to)
+            {
+                return None;
+            }
+            *stopped.borrow_mut() = Some((old.clone(), to.to_owned()));
+            Some(horizon::only_older(old, to))
+        });
+        next = stopped.into_inner();
+        if next.is_none() {
+            return done;
+        }
+    }
 }
 
 /// The save folder distinguishes worlds with the same in-game name.
@@ -234,7 +284,7 @@ pub(super) struct Mods {
     reload_gen: u64,
     /// A reload was asked for while the home lock was busy: the next tick
     /// runs it in the background instead of blocking the draw on it.
-    reload_pending: bool,
+    pub(super) reload_pending: bool,
     confirm_remove: Option<String>,
     /// The project the glass look's detail card shows; the first result when none is.
     pub(super) picked: Option<String>,
@@ -510,7 +560,12 @@ impl Mods {
         }
     }
 
+    /// Asks page `offset`, whatever asks: a check still running for an earlier request, this page's
+    /// or another's, may have judged without the game's description.
     fn begin_page(&mut self, offset: usize) -> Option<Query> {
+        self.submitted.as_ref()?;
+        self.forget_offers();
+        self.results_list.reset();
         let query = self.submitted.as_mut()?;
         query.offset = offset;
         self.asked = true;
@@ -529,9 +584,22 @@ impl Mods {
                 .is_some_and(|query| query.text.is_empty() && !query.everything)
     }
 
-    fn start_search(&mut self, keep: bool) {
+    /// Drops what the running check found and whatever it still sends.
+    fn forget_offers(&mut self) {
         self.discovery = Arc::default();
         self.about.clear();
+    }
+
+    /// One project's answer from the check started as `search`; a replaced check's is dropped.
+    fn found_about(&mut self, search: &Weak<()>, id: String, about: Option<horizon::fit::About>) {
+        if search.upgrade().is_some() {
+            self.about.insert(id, about);
+            self.results_list.reset();
+        }
+    }
+
+    fn start_search(&mut self, keep: bool) {
+        self.forget_offers();
         let query = self.new_query();
         self.page = 0;
         self.auto_scan = true;
@@ -593,9 +661,8 @@ impl Mods {
     }
 
     fn reset_search(&mut self) {
-        self.discovery = Arc::default();
+        self.forget_offers();
         self.asked = false;
-        self.about.clear();
         self.browse.open = None;
         self.world_picker_open = false;
         self.picked = None;
@@ -773,7 +840,12 @@ impl Mods {
         let metadata = p.support();
         if p.kind == PackKind::Mod && p.source == SourceId::Horizon && metadata.installable() {
             return match self.about(p) {
-                Some(about) if about.offer.is_some() => Support::Works,
+                Some(about) if about.offer.is_some() => match about.verdict {
+                    horizon::fit::Verdict::Untested => Support::Partial(
+                        tr("The next build tries it, and switches it off if that fails.").into(),
+                    ),
+                    _ => Support::Works,
+                },
                 Some(about) if about.verdict == horizon::fit::Verdict::Incompatible => {
                     Support::No(trf("{mod} doesn't fit this game.", &[("mod", &p.title)]))
                 }
@@ -1013,6 +1085,7 @@ impl Launcher {
     ) -> bool {
         let mut changed = false;
         let mut next_page = None;
+        let mut described = None;
         let mut to_check = Vec::new();
         let mut loaded = Vec::new();
         let mut done = false;
@@ -1061,6 +1134,11 @@ impl Launcher {
                     }
                 }
                 Event::Found(..) => {}
+                Event::Described(search, offset) => {
+                    if search == m.search && !m.searching {
+                        described = Some(offset);
+                    }
+                }
                 Event::Progress(line, f) => {
                     if let Some(busy) = &mut m.busy {
                         busy.1 = line;
@@ -1146,12 +1224,7 @@ impl Launcher {
                     m.results_list.reset();
                 }
                 Event::Loaded(l) => loaded.push(l),
-                Event::About(search, id, about) => {
-                    if search.upgrade().is_some() {
-                        m.about.insert(id, about);
-                        m.results_list.reset();
-                    }
-                }
+                Event::About(search, id, about) => m.found_about(&search, id, about),
                 Event::AutoUpdated(lines) => {
                     if !lines.is_empty() {
                         m.report = Some(lines.join("\n"));
@@ -1190,7 +1263,7 @@ impl Launcher {
                 }
             }
         }
-        if let Some(offset) = next_page {
+        if let Some(offset) = next_page.or(described) {
             self.fetch_mods_page(offset);
         }
         self.mods_check(to_check);
@@ -1245,7 +1318,7 @@ impl Launcher {
         };
         let (tx, search) = (m.tx.clone(), m.search);
         let discovery = Arc::downgrade(&m.discovery);
-        let retained = (offset == 0 && source == SourceId::Horizon)
+        let retained = (source == SourceId::Horizon)
             .then(|| m.shown.as_ref().map(|p| p.id.clone()))
             .flatten();
         std::thread::spawn(move || {
@@ -1259,6 +1332,9 @@ impl Launcher {
             if let Some(i) = &instance {
                 query.for_instance(source, i);
             }
+            let undescribed = (source == SourceId::Horizon)
+                .then(horizon::wasm::undescribed)
+                .flatten();
             let result = browser::source(source)
                 .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
                 .and_then(|s| s.search_page(&query));
@@ -1273,10 +1349,17 @@ impl Launcher {
                 }
                 _ => Vec::new(),
             };
-            if tx.send(Event::Found(search, offset, result)).is_err()
-                || ids.is_empty()
-                || discovery.strong_count() == 0
-            {
+            let sent = tx.send(Event::Found(search, offset, result)).is_ok();
+            if let Some(version) = undescribed.filter(|_| sent) {
+                // Beside the page, which neither waits for it nor fails with it.
+                let tx = tx.clone();
+                std::thread::spawn(move || {
+                    if horizon::wasm::describe(&version) {
+                        let _ = tx.send(Event::Described(search, offset));
+                    }
+                });
+            }
+            if !sent || ids.is_empty() || discovery.strong_count() == 0 {
                 return;
             }
             let browser = horizon::fit::Browser::new(
@@ -1308,6 +1391,35 @@ impl Launcher {
                 if tx.send(Event::About(discovery.clone(), id, about)).is_err() {
                     break;
                 }
+            }
+        });
+    }
+
+    /// Checks the registry mod `project`, opened from another one's page, as its search would
+    /// have: without an answer its page offers nothing.
+    pub(super) fn check_opened(&self, project: &Project) {
+        let m = &self.mods;
+        let check = project.source == SourceId::Horizon && project.kind == PackKind::Mod;
+        if !check || m.about.contains_key(&project.id) {
+            return;
+        }
+        let (tx, id) = (m.tx.clone(), project.id.clone());
+        let discovery = Arc::downgrade(&m.discovery);
+        let instance = self.selected_instance().cloned();
+        std::thread::spawn(move || {
+            let instance = instance.unwrap_or_else(horizon_launcher::instances::selected);
+            let _game = horizon_launcher::game_shader_api::for_home(&instance.home);
+            let browser = horizon::fit::Browser::new(Some(&instance)).ok();
+            let about = browser.as_ref().and_then(|b| b.about(&id, false));
+            let gap = about.as_ref().is_some_and(|a| a.checking);
+            let _ = tx.send(Event::About(discovery.clone(), id.clone(), about));
+            if let Some(browser) = browser.filter(|_| gap && discovery.strong_count() > 0) {
+                browser.prepare();
+                let _ = tx.send(Event::About(
+                    discovery,
+                    id.clone(),
+                    browser.about(&id, true),
+                ));
             }
         });
     }
@@ -1928,27 +2040,23 @@ impl Launcher {
                                 &*source, review, &home, &progress,
                             )
                         }
-                        (None, Some(offer)) => horizon::fit::install(&offer, &home, &progress),
                         (None, None) if update && back.is_none() => {
                             installed::update(&*source, &p, &home, &progress)
                         }
-                        (None, None) => {
-                            if let Some((entry, number)) = &back {
-                                let args = [
-                                    ("mod", entry.title.as_str()),
-                                    ("installed", entry.number.as_str()),
-                                    ("version", number.as_str()),
-                                ];
-                                // All in the title: Linux's dialog cuts a long detail off.
-                                let title = trf(
-                                    "Go back from {mod} {installed} to {version}? This can lose what {installed} added to your worlds, such as its blocks and items.",
-                                    &args,
-                                );
-                                if !confirm_pack(&tx, title, "", tr("Go back")) {
-                                    return Err(tr("Installation canceled.").into());
+                        (None, offer) => {
+                            let ask = |old: &installed::Entry, to: &str| {
+                                confirm_pack(&tx, go_back_question(old, to), "", tr("Go back"))
+                            };
+                            let put = |refusal: horizon::Refusal<'_>| match &offer {
+                                Some(offer) => {
+                                    horizon::fit::install(offer, &home, refusal, &progress)
                                 }
-                            }
-                            let done = installed::install(&*source, &p, everything, &home, &progress)?;
+                                None => installed::install_forward(
+                                    &*source, &p, everything, &home, refusal, &progress,
+                                ),
+                            };
+                            let offered = back.as_ref().map(|(old, to)| (old, to.as_str()));
+                            let done = install_asking(offered, &ask, &put)?;
                             if back.is_some() {
                                 let _ = tx.send(Event::UpdateApplied(home.clone(), key));
                             }
@@ -3371,26 +3479,49 @@ mod tests {
     }
 
     #[test]
-    fn update_all_leaves_out_a_step_back() {
-        let mod_at = |version: &str| -> installed::Entry {
-            serde_json::from_value(serde_json::json!({
-                "source": "horizon", "kind": "mod", "project": "app", "slug": "app",
-                "title": "App", "version": version, "number": version,
-                "file": "horizon-mods/app.hmod", "checksum": "", "page": ""
-            }))
-            .unwrap()
+    fn a_mod_only_goes_back_to_the_version_the_player_agreed_to() {
+        let app = horizon_entry("app", "2.0.0");
+        let run = |yes: bool| {
+            let asked = std::cell::RefCell::new(Vec::new());
+            let ask = |old: &installed::Entry, to: &str| {
+                asked.borrow_mut().push(go_back_question(old, to));
+                yes
+            };
+            let done = install_asking(None, &ask, &|refusal| match refusal(&app, "1.4.0") {
+                Some(why) => Err(why),
+                None => Ok(vec![horizon_entry("app", "1.4.0")]),
+            });
+            let asked = asked.into_inner();
+            assert_eq!(asked.len(), 1);
+            assert!(asked[0].contains("2.0.0") && asked[0].contains("1.4.0"));
+            done
         };
+        assert!(run(false).is_err());
+        assert_eq!(run(true).unwrap()[0].version, "1.4.0");
+    }
+
+    #[test]
+    fn update_all_leaves_out_a_step_back() {
         let offered = named_version("1.0.0");
         for (installed, label, all) in [
             ("2.0.0", "Install 1.0.0 for this Horizon version", false),
             ("0.9.0", "Update to 1.0.0", true),
         ] {
-            let entry = mod_at(installed);
+            let entry = horizon_entry("app", installed);
             let offer = installed::Offer::new(&entry, &offered);
             assert_eq!(offer.label(), label);
             let updates = HashMap::from([((SourceId::Horizon, "app".to_owned()), offer)]);
             assert_eq!(goes_forward(&updates, &entry), all, "{installed}");
         }
+    }
+
+    fn horizon_entry(id: &str, version: &str) -> installed::Entry {
+        serde_json::from_value(serde_json::json!({
+            "source": "horizon", "kind": "mod", "project": id, "slug": id,
+            "title": "App", "version": version, "number": version,
+            "file": format!("horizon-mods/{id}.hmod"), "checksum": "", "page": ""
+        }))
+        .unwrap()
     }
 
     fn named_version(number: &str) -> browser::Version {
@@ -3587,6 +3718,35 @@ mod tests {
             mods.set_target(Some("other".into()), None, None);
             assert!(old.upgrade().is_none());
             assert!(mods.checking(&p));
+        });
+    }
+
+    #[gpui::test]
+    fn a_check_of_an_earlier_page_request_cannot_replace_the_new_offers(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut mods = Mods::new(cx);
+            let p = project(PackKind::Mod, SourceId::Horizon);
+            mods.results.push(p.clone());
+            mods.submitted = Some(mods.new_query());
+            mods.begin_page(0).unwrap();
+            let slow = Arc::downgrade(&mods.discovery);
+            mods.found_about(&slow, p.id.clone(), None);
+            assert!(!mods.checking(&p));
+
+            // The same page again, as when the game's description arrives, and over another page.
+            for pages in [&[0][..], &[PAGE, 0]] {
+                for offset in pages {
+                    mods.begin_page(*offset).unwrap();
+                    assert!(mods.checking(&p), "the old answer is gone");
+                }
+                mods.found_about(&slow, p.id.clone(), None);
+                assert!(mods.checking(&p), "and the old check can't bring it back");
+                let new = Arc::downgrade(&mods.discovery);
+                mods.found_about(&new, p.id.clone(), None);
+                assert!(!mods.checking(&p));
+            }
         });
     }
 

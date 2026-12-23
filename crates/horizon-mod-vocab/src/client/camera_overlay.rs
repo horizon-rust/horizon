@@ -3,7 +3,7 @@
 ///
 /// [`BlockScreenEffect`]: crate::BlockScreenEffect
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-// exhaustive: a closed set the game matches without a wildcard
+#[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub enum CameraOverlay {
     /// The darkening towards the screen's edges, red near the world border.

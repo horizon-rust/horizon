@@ -4,14 +4,18 @@
 mod append;
 mod borrowed;
 mod calls;
+mod codecs;
 mod host;
 mod names;
+mod older_events;
+pub use names::no_wider_than;
 mod prepared;
 #[cfg(test)]
 mod prepared_tests;
 pub use host::{generate_coverage, generate_host};
 mod trait_roles;
 mod ty;
+mod wrappers;
 
 use crate::capability_providers::key_shapes;
 use crate::index::{Found, Index};
@@ -283,15 +287,7 @@ pub(super) fn mod_receiver(owner: &str) -> Option<&'static str> {
         .map(|(_, r)| *r)
 }
 
-/// The exported traits that list the hooks they subscribe to, and the method listing them.
-pub(super) const SUBSCRIBED: &[(&str, &str)] = &[
-    ("Hooks", "subscribed"),
-    ("BlockPart", "block_subscribed"),
-    ("BlockEntityPart", "block_entity_subscribed"),
-    ("ItemPart", "item_subscribed"),
-    ("MenuPart", "menu_subscribed"),
-    ("FluidPart", "fluid_subscribed"),
-];
+pub(super) use mod_surface::boundary::SUBSCRIBED;
 
 /// One trait method as it crosses.
 #[derive(Debug)]
@@ -301,6 +297,8 @@ pub(super) struct Method {
     /// The area trait that declares it, when it is a part of `owner` (`host::items::ItemsHost`).
     pub(super) via: Option<String>,
     pub(super) name: String,
+    /// The hook name a published SDK had it under, where that is another.
+    pub(super) wire: Option<String>,
     pub(super) access: Option<String>,
     /// `Some(mutable)` for a `self` receiver.
     pub(super) receiver: Option<bool>,
@@ -320,7 +318,7 @@ pub(super) struct Surface<'a> {
     /// The methods that mention a type that does not cross: the traits still need them, and
     /// each answers that it is not available.
     pub(super) dropped: Vec<Method>,
-    /// The variants of the generated `HookId`, each with its hook's name.
+    /// The variants of the generated `HookId`, each with its hook's name on the wire.
     pub(super) hooks: Vec<(String, String)>,
     pub(super) types: Types<'a>,
     pub(super) methods: Vec<Method>,
@@ -330,6 +328,18 @@ pub(super) struct Surface<'a> {
     /// Each imported trait with the area traits that are parts of it.
     pub(super) parts: Vec<(&'static str, String)>,
 }
+
+/// The calls that cross with a type as a published SDK had it, though the API's own has another
+/// shape: the type, and the call itself is served by `mod_api::wire::published::<owner>_<method>`.
+/// The type names its published form as its `#[wire(via)]`, so both sides hash the call as that
+/// SDK did.
+pub(super) const PUBLISHED_FORMS: &[(&str, &str, &str)] = &[
+    ("CapabilityProviders", "block_container", "ModContainer"),
+    ("CapabilityProviders", "block_energy", "ModEnergyBuffer"),
+    ("Registrar", "block_container", "ModContainer"),
+    ("Registrar", "block_energy", "ModEnergyBuffer"),
+    ("Registrar", "menu_recipe_book", "Screen"),
+];
 
 /// The calls a wasm mod is denied, with the reply the host gives a binary that still imports
 /// one. Their trait methods are `#[cfg(not(target_arch = "wasm32"))]`, so the wasm guest has no
@@ -399,7 +409,11 @@ pub(super) fn surface_with_index<'a>(
     let mut unbound = Vec::new();
     let mut excused = Vec::new();
     let mut parts = Vec::new();
-    let hooks = hook_ids(&mut types)?;
+    let mut hooks = hook_ids(&mut types)?;
+    let renamed: std::collections::HashMap<String, String> = (crate::Catalog::load(root)?.hooks)
+        .into_iter()
+        .filter_map(|hook| Some((hook.name, hook.wire?)))
+        .collect();
     for owner in imports().iter().chain(exports()) {
         let (path, args) = owner_parts(owner)?;
         let id = match (types.index.resolve_path(api, &path), missing.as_deref_mut()) {
@@ -472,6 +486,9 @@ pub(super) fn surface_with_index<'a>(
             match method(&mut types, *module, owner, function, &subst) {
                 Ok(mut method) => {
                     method.via = via.clone();
+                    if exports().contains(owner) {
+                        method.wire = renamed.get(&method.name).cloned();
+                    }
                     methods.push(method);
                 }
                 Err(why) => unbound.push(Unbound { owner, name, why }),
@@ -494,6 +511,11 @@ pub(super) fn surface_with_index<'a>(
         excused.iter().any(|(o, n)| *o == m.owner && *n == m.name)
             || (m.owner == "LevelHost" && m.name == "tags" && frame_accessor(m))
     });
+    for (_, name) in &mut hooks {
+        if let Some(wire) = renamed.get(name) {
+            name.clone_from(wire);
+        }
+    }
     let target = root.join("target");
     std::fs::create_dir_all(&target).map_err(|e| format!("creating wire report directory: {e}"))?;
     // Track the source of checked codecs as a build-script dependency. Module
@@ -652,6 +674,7 @@ fn method(
         owner,
         via: None,
         name: sig.ident.to_string(),
+        wire: None,
         access: function
             .attrs
             .iter()
@@ -719,7 +742,7 @@ pub(super) fn generate_with_index<'a>(
         .collect::<Vec<_>>();
     guest.push_str(&calls::dispatch(&surface.types, &surface.methods, &prepared).0);
     let abis = prepared::describe(&surface.methods, &prepared)?;
-    let (codecs, codec_sources) = codecs(root)?;
+    let codecs = codecs::Codecs::read(root, &surface.types.index)?;
     // The transport's own payloads, by the aliases both sides use: no call's signature names
     // them. `HOST_RELEASE` takes one `Id`; `HOST_LOG`'s text and a refusal's reason are a
     // `String`, `HOST_LOG` leading with its level byte.
@@ -736,7 +759,7 @@ pub(super) fn generate_with_index<'a>(
     let _ = writeln!(
         wire,
         "/// What every mod of a group and the game must agree on exactly; each call is checked on\n/// its own (`call_layouts`).\n#[doc(hidden)]\npub fn wire_core_layout() -> u64 {{ wire_core_layout_with(crate::wire::PROTOCOL) }}\n/// [`wire_core_layout`] with `protocol` for the transport's values.\n#[doc(hidden)]\npub fn wire_core_layout_with(protocol: &[(&str, u64)]) -> u64 {{ let mut hash = {:#x}; {control} for &(name, value) in protocol {{ hash = crate::wire::layout_mix(crate::wire::layout_mix(hash, crate::wire::layout_name(name)), value); }} hash }}\nconst _: () = assert!(crate::wire::PREPARE == {:#x} && crate::wire::RELEASE_PREPARED == {:#x}, \"the generator's prepared ids are the transport's\");",
-        core(codecs, FILE_ROOTS),
+        core(codecs.shared(&core_owned(&abis).join(" ")), FILE_ROOTS),
         prepared::PREPARE,
         prepared::RELEASE,
     );
@@ -744,6 +767,7 @@ pub(super) fn generate_with_index<'a>(
         &surface.types,
         &surface.methods,
         &surface.dropped,
+        &codecs,
     ));
     writeln!(
         wire,
@@ -758,7 +782,7 @@ pub(super) fn generate_with_index<'a>(
     };
     writeln!(wire, "#[doc(hidden)] pub static WIRE_LAYOUT: ::std::sync::LazyLock<u64> = ::std::sync::LazyLock::new(|| {{ {complete} }});").unwrap();
     let mut sources = surface.types.index.read.take();
-    sources.extend(codec_sources);
+    sources.extend(codecs.sources);
     Ok(Generated {
         wire,
         guest,
@@ -796,9 +820,9 @@ fn core_owned(abis: &[prepared::Abi]) -> Vec<String> {
 }
 
 /// What a wasm mod and the game check each other by when it loads (`mod_surface::boundary`):
-/// every call's key, signature hash and the owned types it reaches, as `call_layouts` mixes them,
-/// a fingerprint of the core hash's inputs that the source holds (the hand-written codecs and
-/// the transport values `codecs` reads, and the prepared hooks' ABI) and the owned types the
+/// every call's key, signature hash and the owned types and codecs it reaches, as `call_layouts`
+/// mixes them, a fingerprint of the core hash's inputs that the source holds (the shared codecs and
+/// the transport values, and the prepared hooks' ABI) and the owned types the
 /// core reaches: the control payloads' and the prepared hooks' entries' (`prepared_abi_layout`
 /// mixes in each entry type's layout). The owned types' shapes are left for the surface export
 /// to fill in.
@@ -812,44 +836,95 @@ pub(crate) fn boundary(
         .filter_map(|hook| hook.prepared.map(|field| (hook.name, field)))
         .collect::<Vec<_>>();
     let abis = prepared::describe(&surface.methods, &prepared)?;
-    let (codecs, _) = codecs(root)?;
+    let codecs = codecs::Codecs::read(root, &surface.types.index)?;
     let core = names::fnv(&format!(
         "{:#x};{:#x};{:#x};{}",
-        core(codecs, FILE_ROOTS),
+        core(codecs.shared(&core_owned(&abis).join(" ")), FILE_ROOTS),
         prepared::PREPARE,
         prepared::RELEASE,
         prepared::layout_code(&abis)
     ));
-    let calls = names::calls(&surface.types, &surface.methods, &surface.dropped)
+    let calls = names::calls(&surface.types, &surface.methods, &surface.dropped, &codecs)
         .into_iter()
-        .map(
-            |(key, signature, found, export)| mod_surface::boundary::Call {
-                key,
-                signature: format!("{signature:016x}"),
-                export,
-                owned: found
-                    .iter()
-                    .map(|def| mod_surface::boundary::Owned {
-                        path: surface.types.defs[*def].rust.clone(),
-                        shape: None,
-                    })
-                    .collect(),
-            },
-        )
+        .map(|call| mod_surface::boundary::Call {
+            key: call.key,
+            signature: format!("{:016x}", call.signature),
+            narrower: (call.narrower.iter())
+                .map(|was| format!("{was:016x}"))
+                .collect(),
+            codecs: (call.codecs != 0).then(|| format!("{:016x}", call.codecs)),
+            export: call.export,
+            owned: call
+                .owned
+                .iter()
+                .map(|def| mod_surface::boundary::Owned {
+                    path: surface.types.defs[*def].rust.clone(),
+                    shape: None,
+                    older: vec![],
+                })
+                .collect(),
+        })
         .collect();
     Ok(mod_surface::boundary::Boundary {
         schema: mod_surface::boundary::SCHEMA,
         core: format!("{core:016x}"),
         core_owned: core_owned(&abis)
             .into_iter()
-            .map(|path| mod_surface::boundary::Owned { path, shape: None })
+            .map(|path| mod_surface::boundary::Owned {
+                path,
+                shape: None,
+                older: vec![],
+            })
             .collect(),
         calls,
+        wrappers: (wrappers::read(root, &surface.methods)?.into_iter())
+            .map(|(item, calls)| (item, calls.into_iter().collect()))
+            .collect(),
+        loads: Some(mod_surface::boundary::Loads::here()),
+        revision: revision(root)?,
+    })
+}
+
+/// `mod_api::wire::REVISION` in the API at `root`; `None` before it had one.
+fn revision(root: &Path) -> Result<Option<u32>, String> {
+    let path = root.join("crates/horizon-mod-vocab/src/wire/mod.rs");
+    match std::fs::read_to_string(&path) {
+        Ok(source) => read_revision(&source).map_err(|e| format!("{}: {e}", path.display())),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(format!("{}: {e}", path.display())),
+    }
+}
+
+/// The wire revision a source declares. One that is there in a form this cannot read is an error:
+/// taken as absent, a type could grow without a new revision.
+fn read_revision(source: &str) -> Result<Option<u32>, String> {
+    let file = syn::parse_file(source).map_err(|e| e.to_string())?;
+    let mut found = file.items.iter().filter_map(|item| match item {
+        Item::Const(item) if item.ident == "REVISION" => Some(&*item.expr),
+        _ => None,
+    });
+    match (found.next(), found.next()) {
+        (Some(syn::Expr::Lit(value)), None) => match &value.lit {
+            syn::Lit::Int(number) => number.base10_parse().map(Some).map_err(|e| e.to_string()),
+            _ => Err("REVISION is no whole number".to_string()),
+        },
+        (None, _) if !names_revision(source.parse().map_err(|e| format!("{e}"))?) => Ok(None),
+        _ => Err("REVISION has to be one constant with a plain number".to_string()),
+    }
+}
+
+/// Whether `REVISION` occurs in the code, which leaves comments out.
+fn names_revision(code: proc_macro2::TokenStream) -> bool {
+    code.into_iter().any(|token| match token {
+        proc_macro2::TokenTree::Ident(name) => name == "REVISION",
+        proc_macro2::TokenTree::Group(group) => names_revision(group.stream()),
+        _ => false,
     })
 }
 
 /// The seed of the core hash: the transport's rules no call's signature carries, and the
-/// hand-written codecs (`codecs`), whose bytes no declared layout describes. The calls
+/// hand-written codecs every call shares (`codecs`), whose bytes no declared layout describes.
+/// The calls
 /// themselves are checked one by one (`names`), so an added call leaves it as it was.
 fn core(codecs: u64, file_roots: &[(u8, &str, &str)]) -> u64 {
     let mut hash = 0xcbf2_9ce4_8422_2325u64;
@@ -876,297 +951,6 @@ fn core(codecs: u64, file_roots: &[(u8, &str, &str)]) -> u64 {
     feed(&format!("hand-written codecs {codecs:#x}"));
     hash
 }
-
-/// A hash of every hand-written `Wire` codec of the API (`impl Wire for …` and the macros that
-/// write one), doc comments aside, and the files read for it. Their bytes are what the code
-/// says, which no declared layout describes, so a change to one refuses every mod built before.
-fn codecs(root: &Path) -> Result<(u64, Vec<std::path::PathBuf>), String> {
-    fn strip_docs(tokens: proc_macro2::TokenStream) -> proc_macro2::TokenStream {
-        use proc_macro2::TokenTree;
-        let mut out = Vec::new();
-        let mut trees = tokens.into_iter().peekable();
-        while let Some(tree) = trees.next() {
-            if let TokenTree::Punct(punct) = &tree
-                && punct.as_char() == '#'
-                && let Some(TokenTree::Group(group)) = trees.peek()
-                && group.delimiter() == proc_macro2::Delimiter::Bracket
-                && group
-                    .stream()
-                    .into_iter()
-                    .next()
-                    .is_some_and(|first| first.to_string() == "doc")
-            {
-                trees.next();
-                continue;
-            }
-            out.push(match tree {
-                TokenTree::Group(group) => {
-                    let mut inner =
-                        proc_macro2::Group::new(group.delimiter(), strip_docs(group.stream()));
-                    inner.set_span(group.span());
-                    TokenTree::Group(inner)
-                }
-                tree => tree,
-            });
-        }
-        out.into_iter().collect()
-    }
-    // Only exclude an unconditional test gate. In particular cfg(not(test)) and
-    // cfg(any(test, feature = "...")) may be present in a production build.
-    fn test_only(attrs: &[syn::Attribute]) -> bool {
-        attrs.iter().any(|attr| {
-            attr.path().is_ident("cfg")
-                && attr
-                    .parse_args::<syn::Path>()
-                    .is_ok_and(|path| path.is_ident("test"))
-        })
-    }
-
-    /// Keep a conditional attribute whenever it could be applied. The generator runs
-    /// on the host and doesn't know the guest's complete set of target features.
-    fn has_attr(attrs: &[syn::Attribute], matches: fn(&syn::Meta) -> bool) -> bool {
-        fn includes(meta: &syn::Meta, matches: fn(&syn::Meta) -> bool) -> bool {
-            if let syn::Meta::List(list) = meta
-                && list.path.is_ident("cfg_attr")
-            {
-                use syn::{Meta, Token, punctuated::Punctuated};
-                return list
-                    .parse_args_with(Punctuated::<Meta, Token![,]>::parse_terminated)
-                    .map_or(true, |args| {
-                        args.iter().skip(1).any(|arg| includes(arg, matches))
-                    });
-            }
-            matches(meta)
-        }
-        attrs.iter().any(|a| includes(&a.meta, matches))
-    }
-    fn attrs(item: &Item) -> &[syn::Attribute] {
-        match item {
-            Item::Const(item) => &item.attrs,
-            Item::Enum(item) => &item.attrs,
-            Item::Fn(item) => &item.attrs,
-            Item::Impl(item) => &item.attrs,
-            Item::Macro(item) => &item.attrs,
-            Item::Mod(item) => &item.attrs,
-            Item::Static(item) => &item.attrs,
-            Item::Struct(item) => &item.attrs,
-            Item::Trait(item) => &item.attrs,
-            Item::Type(item) => &item.attrs,
-            Item::Use(item) => &item.attrs,
-            _ => &[],
-        }
-    }
-    /// Every item of a codec module (`horizon-mod-vocab/src/wire`): the helpers its `Wire`
-    /// impls delegate to (`tag_tree`, `json_tree`) encode as much as the impls do.
-    fn whole(list: &[Item], texts: &mut Vec<String>) {
-        for item in list.iter().filter(|item| !test_only(attrs(item))) {
-            match item {
-                Item::Mod(module) => {
-                    if let Some((_, content)) = &module.content {
-                        whole(content, texts);
-                    }
-                }
-                item => texts.push(strip_docs(quote::ToTokens::to_token_stream(item)).to_string()),
-            }
-        }
-    }
-    /// Match the same attribute syntax as the Wire derive. Comments, examples and
-    /// string literals cannot turn unrelated serde records into transport inputs.
-    fn via_string(item: &Item) -> bool {
-        if test_only(attrs(item)) {
-            return false;
-        }
-        match item {
-            Item::Mod(module) => {
-                return module
-                    .content
-                    .as_ref()
-                    .is_some_and(|(_, nested)| nested.iter().any(via_string));
-            }
-            Item::Struct(_) | Item::Enum(_) => {}
-            _ => return false,
-        }
-        has_attr(attrs(item), |meta| {
-            let syn::Meta::List(list) = meta else {
-                return false;
-            };
-            if !list.path.is_ident("wire") {
-                return false;
-            }
-            let mut found = false;
-            let parsed = list.parse_nested_meta(|meta| {
-                if meta.path.is_ident("via") {
-                    let ty: syn::Type = meta.value()?.parse()?;
-                    if let syn::Type::Path(p) = ty {
-                        found = p.path.segments.last().is_some_and(|s| s.ident == "String");
-                    }
-                } else if meta.path.is_ident("crate") {
-                    meta.value()?.parse::<syn::Path>()?;
-                }
-                Ok(())
-            });
-            parsed.is_err() || found
-        })
-    }
-    /// The `serde` shape of every item in a file holding a `#[wire(via = String)]` type: its
-    /// wire bytes are JSON written by `serde` (`MeshDefinition`), which no layout describes.
-    fn json(list: &[Item], texts: &mut Vec<String>) {
-        for item in list.iter().filter(|item| !test_only(attrs(item))) {
-            if let Item::Mod(module) = item
-                && let Some((_, nested)) = &module.content
-            {
-                json(nested, texts);
-            }
-            let serde = has_attr(attrs(item), |attr| {
-                attr.path().is_ident("derive")
-                    && ["Serialize", "Deserialize"].iter().any(|derive| {
-                        quote::ToTokens::to_token_stream(attr)
-                            .to_string()
-                            .contains(derive)
-                    })
-                    || attr.path().is_ident("serde")
-            });
-            if serde {
-                texts.push(strip_docs(quote::ToTokens::to_token_stream(item)).to_string());
-            }
-        }
-    }
-    fn items(list: &[Item], texts: &mut Vec<String>) {
-        for item in list {
-            match item {
-                Item::Impl(block)
-                    if !test_only(&block.attrs)
-                        && block.trait_.as_ref().is_some_and(|(_, path, _)| {
-                            path.segments.last().is_some_and(|s| s.ident == "Wire")
-                        }) =>
-                {
-                    texts.push(strip_docs(quote::ToTokens::to_token_stream(block)).to_string());
-                }
-                Item::Macro(mac)
-                    if mac.mac.path.is_ident("macro_rules")
-                        && mac.mac.tokens.to_string().contains("Wire for") =>
-                {
-                    texts.push(strip_docs(mac.mac.tokens.clone()).to_string());
-                }
-                Item::Mod(module) if !test_only(&module.attrs) => {
-                    if let Some((_, content)) = &module.content {
-                        items(content, texts);
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-    fn walk(dir: &Path, files: &mut Vec<std::path::PathBuf>) -> Result<(), String> {
-        let entries = std::fs::read_dir(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
-        for entry in entries {
-            let path = entry.map_err(|e| e.to_string())?.path();
-            if path.is_dir() {
-                walk(&path, files)?;
-            } else if path.extension().is_some_and(|e| e == "rs") {
-                files.push(path);
-            }
-        }
-        Ok(())
-    }
-    let dirs = [
-        root.join("crates/horizon-mod-vocab/src"),
-        root.join("crates/horizon-mod-api/src"),
-    ];
-    let mut files = Vec::new();
-    for dir in &dirs {
-        walk(dir, &mut files)?;
-    }
-    // Every `.rs` file the scan reads, individually: a directory entry would
-    // fingerprint the whole `src` trees recursively, docs and fixtures
-    // included. A new codec file arrives with an edit to its tracked `mod`
-    // parent.
-    let mut sources = files.clone();
-    let mut keyed: Vec<(String, std::path::PathBuf)> = files
-        .into_iter()
-        .map(|path| {
-            let key = path
-                .strip_prefix(root)
-                .unwrap_or(&path)
-                .to_string_lossy()
-                .replace('\\', "/");
-            (key, path)
-        })
-        .filter(|(key, _)| !key.contains("tests") && !key.contains("golden"))
-        .collect();
-    keyed.sort();
-    let mut hash = 0xcbf2_9ce4_8422_2325u64;
-    for (key, path) in &keyed {
-        // Line ends as Git stores them: a literal spanning lines must hash the same in a
-        // Windows checkout as in the SDK's.
-        let text = std::fs::read_to_string(path)
-            .map_err(|e| format!("{key}: {e}"))?
-            .replace("\r\n", "\n");
-        let codec_module = key.starts_with("crates/horizon-mod-vocab/src/wire/");
-        // Cheap prefilter only. Rust attributes may contain whitespace and comments.
-        let via_json = text.contains("wire") && text.contains("via") && text.contains("String");
-        if !codec_module && !via_json && !text.contains("Wire for") {
-            continue;
-        }
-        let file = syn::parse_file(&text).map_err(|e| format!("{key}: {e}"))?;
-        let mut texts = Vec::new();
-        if codec_module {
-            whole(&file.items, &mut texts);
-        } else {
-            items(&file.items, &mut texts);
-        }
-        if via_json && file.items.iter().any(via_string) {
-            json(&file.items, &mut texts);
-        }
-        for text in &texts {
-            for byte in text.bytes().chain([0]) {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-    }
-    // The network NBT that `AttachmentBatch` embeds as bytes: its tag ids and the limits both
-    // sides read and write it with. The rest of the codec is vanilla's format.
-    let nbt = root.join(NBT);
-    let text = std::fs::read_to_string(&nbt)
-        .map_err(|e| format!("{NBT}: {e}"))?
-        .replace("\r\n", "\n");
-    let file = syn::parse_file(&text).map_err(|e| format!("{NBT}: {e}"))?;
-    let mut found = 0;
-    for item in &file.items {
-        let Item::Impl(block) = item else { continue };
-        let target = quote::ToTokens::to_token_stream(&block.self_ty).to_string();
-        let texts: Vec<String> = match &block.trait_ {
-            Some((_, path, _)) if target == "Limits" && path.is_ident("Default") => {
-                vec![quote::ToTokens::to_token_stream(block).to_string()]
-            }
-            None if target == "Tag" => block
-                .items
-                .iter()
-                .filter_map(|item| match item {
-                    syn::ImplItem::Fn(method) if method.sig.ident == "id" => {
-                        Some(strip_docs(quote::ToTokens::to_token_stream(method)).to_string())
-                    }
-                    _ => None,
-                })
-                .collect(),
-            _ => continue,
-        };
-        for text in texts {
-            found += 1;
-            for byte in text.bytes().chain([0]) {
-                hash = (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
-            }
-        }
-    }
-    if found != 2 {
-        return Err(format!("{NBT}: no `Tag::id` or `Limits::default` to hash"));
-    }
-    sources.push(nbt);
-    Ok((hash, sources))
-}
-
-/// Where the network NBT codec lives (`codecs`).
-const NBT: &str = "crates/horizon-core/src/nbt.rs";
 
 #[cfg(test)]
 mod tests;

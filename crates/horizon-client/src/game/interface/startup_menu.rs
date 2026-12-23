@@ -210,6 +210,8 @@ impl StartupMenu {
             game.options_from_title = true;
             game.dragging = self.dragging;
         }
+        // After the Options the menu had open are back, so it isn't asked behind them.
+        game.show_graphics_api_notice();
         if let Some(focus) = self.key_focus.take() {
             game.key_focus_adopt(focus, self.key_slider_edit);
         }
@@ -650,7 +652,15 @@ impl Loading {
                 horizon_client::options_file::V::Bool(title.skip_multiplayer_warning),
             );
         }
-        self.settings.save(&Game::options_path());
+        let options = Game::options_path();
+        self.settings.save(&options);
+        if let Some(dir) = options.parent() {
+            horizon_client::gfx::api_trial::picked(
+                dir,
+                self.settings.horizon.api,
+                self.settings.startup_api,
+            );
+        }
     }
 
     fn open_menu_options(&mut self, page: Page) {
@@ -837,16 +847,6 @@ impl Loading {
                 | Event::ListMusicTracks
                 | Event::PlayMusicTrack(..)
                 | Event::Volume(..) => {}
-                Event::OpenStudioFolder => {
-                    let dir = std::path::PathBuf::from("recordings");
-                    let _ = std::fs::create_dir_all(&dir);
-                    packs::open_folder(&dir);
-                }
-                Event::OpenStudioReplay(path) => {
-                    self.menu.options_open = false;
-                    self.menu.dragging = false;
-                    self.menu.pending = Some(PendingWorldEntry::StudioReplay(path));
-                }
             }
         }
     }

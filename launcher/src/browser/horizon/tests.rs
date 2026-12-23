@@ -761,6 +761,12 @@ fn executable_content_is_refused_without_installing_or_skipping_code() {
 
 #[test]
 fn installs_a_shader_pack_into_shaderpacks() {
+    // Said here: otherwise the folder goes by whichever game other tests, or an earlier run, left
+    // installed in the tests' shared home, and one that says no shader API gets no shader pack.
+    with_game(&["0.2"], installs_and_removes_a_shader_pack);
+}
+
+fn installs_and_removes_a_shader_pack() {
     let index = sample();
     let home = scratch("shader");
     let p = project_of(&index, index.project("glow").unwrap()).unwrap();
@@ -2942,6 +2948,7 @@ fn works_with_my_build_hides_incompatible_wasm_mods_and_unfiltered_blocks_instal
     v_denied.game = "26.3".into();
     v_denied.wasm = Some(index::Wasm {
         denied_calls: vec!["ClientHost::clipboard_text".into()],
+        unused_denied_calls: Vec::new(),
         legacy_transport: false,
         sdk: None,
     });
@@ -2950,6 +2957,7 @@ fn works_with_my_build_hides_incompatible_wasm_mods_and_unfiltered_blocks_instal
     v_legacy.game = "26.3".into();
     v_legacy.wasm = Some(index::Wasm {
         denied_calls: Vec::new(),
+        unused_denied_calls: Vec::new(),
         legacy_transport: true,
         sdk: None,
     });
@@ -3012,6 +3020,7 @@ fn version_picker_skips_incompatible_wasm_and_install_checks_legacy_index_downlo
     v_bad.version = "2.0.0".into();
     v_bad.wasm = Some(index::Wasm {
         denied_calls: vec!["ClientHost::set_clipboard_text".into()],
+        unused_denied_calls: Vec::new(),
         legacy_transport: false,
         sdk: None,
     });

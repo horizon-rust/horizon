@@ -144,15 +144,12 @@ impl GameLevel<'_> {
 
     /// An authoritative server is about to deliver `neighborChanged`.
     /// State and block IDs are valid in this level's registries for this call.
-    /// The host is the mutable level with its ticks (`&mut dyn LevelWriteHost`), as
-    /// vanilla's `neighborChanged` gets the level: a part may read its inputs
-    /// (`signal`, `has_neighbor_signal`), schedule its tick, or write blocks
-    /// immediately (`set_block`, `remove_block`, `set_block_property`). Follow-up
-    /// neighbour updates queue on the active `NeighborUpdater` and stay bounded by
-    /// `maxChainedNeighborUpdates`.
+    /// The host is the level with its ticks, as vanilla's `neighborChanged` gets the
+    /// level: a part may read its inputs (`signal`, `has_neighbor_signal`) and
+    /// schedule its tick here, as a diode does (`DiodeBlock.checkTickOnNeighbor`).
     #[inline(always)]
     pub(in crate::game) fn native_neighbor_changed(
-        &mut self,
+        &self,
         ticks: &mut Ticks,
         dimension: LevelDimension,
         pos: BlockPos,
@@ -4057,17 +4054,23 @@ impl Game<'_> {
     /// a level closing with nobody in it included. Not for the entities still
     /// loaded when the server stops, as in vanilla. `entity` is its ID and
     /// `kind` its type (`minecraft:item`); it is no longer in the level's lists.
-    /// It only hears. 53 told item entities, experience orbs and mobs; it now
-    /// tells every kind `native_entity_join_level` does (`kind` is the type), each
-    /// once, when the game next notices it gone (the tick or action that removed
-    /// it). Check `kind`. Server-side.
+    /// `reason` is why it left (vanilla's `Entity.RemovalReason`): `Killed` or
+    /// `Discarded` for a removal that ends it, `UnloadedToChunk` when its chunk
+    /// unloaded and it was saved, `UnloadedWithPlayer` for one that went with a
+    /// leaving player, and `ChangedDimension` for one that moved to another
+    /// level. `stack` is the stack an item entity was carrying, when it was
+    /// not empty. It only hears. It tells every kind `native_entity_join_level`
+    /// does (`kind` is the type), each once, when the game next notices it gone
+    /// (the tick or action that removed it). Check `kind`. Server-side.
     pub(in crate::game) fn native_entity_leave_level(
         &mut self,
         dimension: &str,
         entity: u32,
         kind: &str,
+        reason: mod_api::LeaveReason,
+        stack: Option<&ItemStack>,
     ) {
-        self.fire_entity_leave_level(dimension, entity, kind);
+        self.fire_entity_leave_level(dimension, entity, kind, reason, stack);
     }
     /// An entity joins the server level `dimension` (NeoForge's
     /// `EntityJoinLevelEvent`): vanilla's `PersistentEntitySectionManager.addEntity`.
