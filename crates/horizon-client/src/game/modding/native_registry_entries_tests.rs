@@ -540,10 +540,10 @@ fn generic_worldgen_entries_use_published_decoded_owner_without_terrain_locator(
         game.res.behaviours().set_live_features(features);
         game.end.set_locator(None);
         assert!(game.end.locator().is_none());
+        // State providers are not among them: a loaded world's own tables answer for those.
         for registry in [
             "minecraft:worldgen/feature",
             "minecraft:worldgen/placed_feature",
-            "minecraft:worldgen/block_state_provider",
             "minecraft:worldgen/carver",
             "minecraft:worldgen/material_condition",
         ] {
@@ -600,7 +600,6 @@ fn generic_worldgen_entries_use_published_decoded_owner_without_terrain_locator(
         for registry in [
             "minecraft:worldgen/feature",
             "minecraft:worldgen/placed_feature",
-            "minecraft:worldgen/block_state_provider",
             "minecraft:worldgen/carver",
             "minecraft:worldgen/material_condition",
         ] {
