@@ -170,15 +170,19 @@ fn ff_bits(file: &File) -> io::Result<FfBits> {
     Ok(bits)
 }
 
+/// Which step failed, for the log, and why.
+type Written = Result<(), (&'static str, io::Error)>;
+
 /// What the thread drives: the event device, or a test's record of it.
 trait Motors {
-    fn play(&mut self, pulse: Pulse) -> io::Result<()>;
-    fn stop(&mut self) -> io::Result<()>;
+    fn play(&mut self, pulse: Pulse) -> Written;
+    fn stop(&mut self) -> Written;
 }
 
-/// Play what arrives until the link is let go of or the pad is gone. The first failure is logged.
+/// Play what arrives until the link is let go of or the pad is gone. Each step's
+/// first failure is logged.
 fn run(motors: &mut impl Motors, shared: &Shared) {
-    let mut failed = false;
+    let mut failed = Vec::new();
     let mut end = None;
     while let Some(next) = next(shared, end) {
         let result = match next {
@@ -192,9 +196,10 @@ fn run(motors: &mut impl Motors, shared: &Shared) {
                 motors.stop()
             }
         };
-        if let Err(e) = result {
-            if !std::mem::replace(&mut failed, true) {
-                log::warn!("Controller vibration: the event device refused it: {e}");
+        if let Err((step, e)) = result {
+            if !failed.contains(&step) {
+                failed.push(step);
+                log::warn!("Controller vibration: the event device refused to {step}: {e}");
             }
             if e.raw_os_error() == Some(libc::ENODEV) {
                 return;
@@ -285,23 +290,23 @@ impl Device {
 }
 
 impl Motors for Device {
-    fn play(&mut self, pulse: Pulse) -> io::Result<()> {
+    fn play(&mut self, pulse: Pulse) -> Written {
         if let Err(e) = self.upload(pulse) {
             // The kernel no longer knows the effect: upload it as a new one, as SDL does.
             if self.effect < 0 || e.raw_os_error() != Some(libc::EINVAL) {
-                return Err(e);
+                return Err(("take the effect", e));
             }
             self.effect = -1;
-            self.upload(pulse)?;
+            self.upload(pulse).map_err(|e| ("take the effect", e))?;
         }
-        self.run_effect(1)
+        self.run_effect(1).map_err(|e| ("play it", e))
     }
 
-    fn stop(&mut self) -> io::Result<()> {
+    fn stop(&mut self) -> Written {
         if self.effect < 0 {
             return Ok(());
         }
-        self.run_effect(0)
+        self.run_effect(0).map_err(|e| ("stop it", e))
     }
 }
 
@@ -318,7 +323,7 @@ mod tests {
     }
 
     impl Pad {
-        fn write(&self, what: Option<u16>) -> io::Result<()> {
+        fn write(&self, what: Option<u16>) -> Written {
             let _ = self.written.send(what);
             if let Some(answers) = &self.answers {
                 let _ = answers.recv();
@@ -328,10 +333,10 @@ mod tests {
     }
 
     impl Motors for Pad {
-        fn play(&mut self, pulse: Pulse) -> io::Result<()> {
+        fn play(&mut self, pulse: Pulse) -> Written {
             self.write(Some(pulse.strong))
         }
-        fn stop(&mut self) -> io::Result<()> {
+        fn stop(&mut self) -> Written {
             self.write(None)
         }
     }
