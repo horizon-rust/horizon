@@ -18,6 +18,7 @@ struct NotedProto {
 
 #[derive(Default)]
 struct NotingGenerator {
+    beside_final: bool,
     failing: Option<Key>,
     decorations: Mutex<Vec<Key>>,
     saved: Mutex<HashMap<Key, NotedProto>>,
@@ -60,6 +61,16 @@ impl ChunkGenerator for NotingGenerator {
             proto.writes.push(center);
             proto.decorated |= proto.key == center;
         }
+    }
+    fn decorates_beside_final(&self) -> bool {
+        self.beside_final
+    }
+    fn proto_beside_final(&self, _: &mut (), snapshot: &Chunk) -> Option<Proto> {
+        Some(Box::new(NotedProto {
+            key: (snapshot.x, snapshot.z),
+            decorated: true,
+            writes: Vec::new(),
+        }))
     }
     fn finish(&self, proto: Proto) -> Chunk {
         let proto = proto.downcast::<NotedProto>().unwrap();
@@ -183,11 +194,18 @@ fn area_writes(generator: &NotingGenerator) -> Vec<(Key, Vec<Key>)> {
 fn a_band_decorates_in_rank_order_with_any_number_of_workers() {
     horizon_threads::jobs::configure(3);
     let mut expected = None;
-    for workers in [1, 3, 11] {
-        let generator = Arc::new(NotingGenerator::default());
+    for (workers, beside_final) in [(1, true), (3, false), (3, true), (11, true)] {
+        let generator = Arc::new(NotingGenerator {
+            beside_final,
+            ..Default::default()
+        });
         let mut streaming = streamer(&generator, workers);
         let mut world = World::new(BlockStateId(0), 0);
-        sweep(&mut streaming, &mut world, |_, _, _| {});
+        let mut narrowed = 0;
+        sweep(&mut streaming, &mut world, |streaming, _, _| {
+            narrowed += usize::from(streaming.ready.columns().is_some());
+        });
+        assert!(narrowed > 0, "every update looked at every proto chunk");
         assert_decorated_by_rank(&streaming, &generator);
         let writes = area_writes(&generator);
         assert_eq!(expected.get_or_insert_with(|| writes.clone()), &writes);
@@ -206,6 +224,7 @@ fn a_band_keeps_its_decoration_order_beside_other_areas() {
     let expected = area_writes(&plain);
 
     let generator = Arc::new(NotingGenerator {
+        beside_final: true,
         failing: Some((81, 80)),
         ..Default::default()
     });

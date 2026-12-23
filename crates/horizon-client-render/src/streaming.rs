@@ -1371,6 +1371,7 @@ pub struct Streaming {
     /// What the last `decorated` cleanup in `complete_commit` saw, and whether a mark was added or a
     /// keeper left since.
     decorated_scan: DecoratedScan,
+    ready: ReadyColumns,
     decorating: usize,
     /// The final chunks a running decoration writes into: another one that
     /// reaches them waits, as vanilla's features run one after the other and
@@ -2198,6 +2199,7 @@ pub use deferred::NEAR_CHUNKS;
 mod job_order;
 mod light_backlog;
 mod mesh_job;
+mod ready_columns;
 mod regenerate;
 mod relight_now;
 mod viewed_meshing;
@@ -2208,6 +2210,7 @@ use forced_cover::ForcedCover;
 pub use immediate_mesh::IMMEDIATE_MESH_LIMIT;
 use job_order::{AFTER_PLAYERS, queued_priority};
 use mesh_job::{Faces, mesh_section};
+use ready_columns::{ReadyColumns, present_protos};
 pub use viewed_meshing::{
     MAX_VIEWED_SECTIONS, MeshSource, VIEWED_LINGER, VIEWED_MESH_WORKERS, VIEWED_UPLOADS_PER_FRAME,
     ViewedLevel, ViewedMeshing,
@@ -2327,6 +2330,7 @@ impl Streaming {
             light_views: Default::default(),
             decorated: Default::default(),
             decorated_scan: DecoratedScan::default(),
+            ready: ReadyColumns::default(),
             dropped_new: Default::default(),
             decorating: 0,
             decorating_finals: HashSet::new(),
@@ -2506,6 +2510,7 @@ impl Streaming {
     /// follows them, so none is lit, decorated or finished a second time.
     pub fn adopt_columns<'a>(&mut self, chunks: impl IntoIterator<Item = &'a Arc<Chunk>>) {
         self.generation_scan.exhausted = false;
+        self.ready.reset();
         for c in chunks {
             let key = (c.x, c.z);
             self.foreign.remove(&key);
@@ -2535,6 +2540,7 @@ impl Streaming {
         keys: impl IntoIterator<Item = (i32, i32)>,
     ) -> Vec<(i32, i32)> {
         self.generation_scan.exhausted = false;
+        self.ready.reset();
         let mut unfinished = Vec::new();
         for key in keys {
             self.lit.remove(&key);
@@ -2773,6 +2779,7 @@ impl Streaming {
             return;
         }
         self.decorated_scan.dirty = true;
+        self.ready.reset();
         if !self.generating.contains(&key) && !self.failed.contains(&key) {
             self.generation_scan.invalidate();
         }
@@ -2815,7 +2822,9 @@ impl Streaming {
             self.protos.insert(key, Some(proto));
             self.written.insert(key);
         }
+        self.ready.touch((x, z), ready_columns::DECORATED);
         for key in &failed {
+            self.ready.touch(*key, ready_columns::LOST);
             self.light_views.remove(key);
             self.written.remove(key);
             if !world.chunks.contains_key(key) {
@@ -2853,6 +2862,7 @@ impl Streaming {
                 continue;
             }
             self.protos.insert(key, Some(proto));
+            self.ready.touch(key, ready_columns::RETURNED);
         }
     }
     /// A read-only view of checked-out protos independent of the streaming borrow.
@@ -2877,6 +2887,7 @@ impl Streaming {
                 .is_some_and(|proto| !self.generated(proto));
             if failed {
                 self.decorated_scan.dirty = true;
+                self.ready.reset();
                 self.protos.remove(&pos);
                 self.light_views.remove(&pos);
                 self.written.remove(&pos);
@@ -3065,6 +3076,7 @@ impl Streaming {
             return;
         }
         self.protos.insert((x, z), Some(proto));
+        self.ready.touch((x, z), ready_columns::RETURNED);
         if let Some(view) = view {
             self.light_views.insert((x, z), Arc::new(view));
         }
@@ -3383,12 +3395,14 @@ impl Streaming {
                         // mark it is asked for again.
                         self.light_views.remove(&(x, z));
                         self.failed.insert((x, z));
+                        self.ready.touch((x, z), ready_columns::LOST);
                     } else if self.in_range(x, z, 4) || self.near_finished(x, z, 2) {
                         self.light_views.remove(&(x, z));
                         self.protos.insert((x, z), Some(proto));
                         if decorated || !self.decorates {
                             self.decorated.insert((x, z));
                         }
+                        self.ready.touch((x, z), ready_columns::DECORATED);
                     }
                     self.column_settled((x, z), world);
                 }
@@ -3577,6 +3591,7 @@ impl Streaming {
                 if !far.is_empty() {
                     self.generation_scan.invalidate();
                     self.decorated_scan.dirty = true;
+                    self.ready.reset();
                     // Those decoration wrote to are saved first (see
                     // `ChunkGenerator::save_protos`), and dropped once back.
                     let written = drop_unsaved_protos(
@@ -3654,32 +3669,21 @@ impl Streaming {
                 );
             }
         }
+        self.follow_ready_columns(world);
+        debug_assert!(
+            self.finds_every_finishable(world),
+            "a chunk that can be finished was not looked at"
+        );
         // Finalize chunks whose neighbourhood is decorated.
         if !self.protos.is_empty() {
             let mut finalize = std::mem::take(&mut self.finalize_scratch);
             finalize.clear();
             {
                 let ranges = self.ranges();
-                for (&(x, z), proto) in &self.protos {
-                    if proto.is_none()
-                        || !ranges.in_range(x, z, 1)
-                        || world.chunks.contains_key(&(x, z))
-                        || self.finishing.contains(&(x, z))
-                        || !self.owns(x, z)
-                    {
-                        continue;
-                    }
-                    let ready = (-1..=1).all(|dz| {
-                        (-1..=1).all(|dx| {
-                            self.decorated
-                                .contains(&world.chunks.canonical((x + dx, z + dz)))
-                                || world.chunks.contains_key(&(x + dx, z + dz))
-                        })
-                    });
-                    if ready {
-                        finalize.push((x, z));
-                    }
-                }
+                finalize.extend(
+                    present_protos(&self.protos, self.ready.columns())
+                        .filter(|&key| self.finishable(&ranges, world, key)),
+                );
             }
             for (x, z) in finalize.drain(..) {
                 let proto = self
@@ -3772,19 +3776,16 @@ impl Streaming {
                 };
                 decoration_queue(
                     &mut order,
-                    self.protos
-                        .iter()
-                        .filter(|&(&(x, z), proto)| {
-                            proto.is_some()
-                                && !self.decorated.contains(&(x, z))
-                                && !world.chunks.contains_key(&(x, z))
-                                && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
-                        })
-                        .map(|(&k, _)| k),
+                    present_protos(&self.protos, self.ready.columns()).filter(|&(x, z)| {
+                        !self.decorated.contains(&(x, z))
+                            && !world.chunks.contains_key(&(x, z))
+                            && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
+                    }),
                     |x, z| ranges.priority(x, z),
                 )
             };
             self.decoration_order = order;
+            self.ready.looked_at();
             if !wanted.is_empty() {
                 // Most wanted chunks are blocked, and the same neighbours are
                 // asked about for each of them: what `waits_for` says is kept for
@@ -3794,6 +3795,10 @@ impl Streaming {
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
                     if self.decorating >= workers * 2 * scale {
+                        self.ready.keep((x, z));
+                        for std::cmp::Reverse((_, x, z)) in wanted.drain() {
+                            self.ready.keep((x, z));
+                        }
                         break;
                     }
                     let alias = self.alias.clone();
@@ -3829,6 +3834,7 @@ impl Streaming {
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
                     if has_final && !self.saves_beside_final {
                         self.decorated.insert((x, z));
+                        self.ready.touch((x, z), ready_columns::DECORATED);
                         waiting.borrow_mut().insert((x, z), false);
                         continue;
                     }
@@ -3860,6 +3866,10 @@ impl Streaming {
                 }
             }
         }
+        debug_assert!(
+            self.leaves_no_decoration_behind(world),
+            "a chunk that can be decorated was not looked at"
+        );
         hz_laps.lap("st_decorate");
         self.schedule_generation(world, workers * 3 * scale);
         hz_laps.lap("st_generate");
@@ -4286,6 +4296,7 @@ impl Streaming {
         self.decorating_finals.clear();
         self.finishing.clear();
         self.decorated_scan.dirty = true;
+        self.ready.reset();
         self.viewing.clear();
         self.waiting.clear();
         self.edge_since = None;
@@ -4469,6 +4480,7 @@ impl Streaming {
             if !protos.is_empty() {
                 let refs: Vec<&Proto> = protos.iter().map(|p| &p.proto).collect();
                 self.saves.save_protos(&refs);
+                self.ready.reset();
                 for proto in protos {
                     self.protos.insert(proto.pos, Some(proto.proto));
                 }
