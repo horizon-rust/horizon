@@ -195,7 +195,7 @@ impl Launcher {
         self.servers.text(Field::Token).set(String::new());
         self.internet.asking_token = false;
         self.internet.message = match account::keychain().set(tailscale::TOKEN_KEY, &token) {
-            Ok(()) if account::keychain().persistent() => None,
+            Ok(()) if account::keychain().keeps(tailscale::TOKEN_KEY) => None,
             Ok(()) => Some(Ok(
                 "No keychain here: the token is kept until the launcher closes.".into(),
             )),

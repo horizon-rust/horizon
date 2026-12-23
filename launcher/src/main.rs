@@ -556,6 +556,8 @@ struct Launcher {
     /// When page switches last checked every account's sign-in.
     auth_checked: Option<Instant>,
     sign_in_target: Option<account::Account>,
+    /// Why the restart the failed sign-in needs didn't happen.
+    sign_in_restart_failed: Option<String>,
     auth_busy: HashMap<String, u64>,
     auth_next: u64,
     /// An ownership recheck Play asked for while another account job for its account was

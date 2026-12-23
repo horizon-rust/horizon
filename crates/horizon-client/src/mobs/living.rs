@@ -840,7 +840,7 @@ impl Mob {
                 && s.bounds.intersects(area)
                 && !self.passenger_of_same_vehicle(s.id, s.vehicle)
         };
-        match w.others_solid {
+        let mut boxes: Vec<Aabb> = match w.others_solid {
             Some(slots) => slots
                 .iter()
                 .map(|&i| &w.others[i as usize])
@@ -848,7 +848,16 @@ impl Mob {
                 .map(|s| s.bounds)
                 .collect(),
             None => w.others.iter().filter(blocks).map(|s| s.bounds).collect(),
+        };
+        for &(id, vehicle, bounds) in w.solid_entities {
+            if id != self.id
+                && bounds.intersects(area)
+                && !self.passenger_of_same_vehicle(id, vehicle)
+            {
+                boxes.push(bounds);
+            }
         }
+        boxes
     }
     /// `Entity.isPassengerOfSameVehicle` toward the entity `id` riding
     /// `vehicle`: one rides the other, or both ride the same one.
@@ -4284,3 +4293,82 @@ mod name_tag_nbt_tests;
 #[cfg(test)]
 #[path = "splash_sound_tests.rs"]
 mod splash_sound_tests;
+
+#[cfg(test)]
+mod solid_entity_tests {
+    use super::*;
+    use std::sync::Arc;
+
+    #[test]
+    fn mob_collides_with_solid_general_entity_and_skips_own_nested_passenger() {
+        let mut ran = false;
+        let mut blocked_x = 0.0;
+        let mut free_x = 0.0;
+        let mut carrier_x = 0.0;
+        crate::mobs::world::with_built_test_world(
+            &[],
+            |world, registry| {
+                let stone = registry.default_state("minecraft:stone").unwrap();
+                for cx in -1..1 {
+                    for cz in -1..1 {
+                        world
+                            .chunks
+                            .insert((cx, cz), Arc::new(crate::chunk::Chunk::empty(cx, cz)));
+                    }
+                }
+                for x in -4..4 {
+                    for z in -4..4 {
+                        world.set(x, 1, z, stone).unwrap();
+                    }
+                }
+            },
+            |w, types| {
+                ran = true;
+                let kind = Arc::new(types.types["minecraft:pig"].clone());
+                let box_ahead =
+                    Aabb::new(Vec3::new(1.375, 2.0, 0.375), Vec3::new(1.625, 2.375, 0.625));
+                let solid = [(42u32, None, box_ahead)];
+                let mut blocked_world = w.clone();
+                blocked_world.solid_entities = &solid;
+
+                let mut mob = Mob::new(1, Arc::clone(&kind), Vec3::new(0.5, 2.0, 0.5), 0.0);
+                mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut events = Vec::new();
+                let mut test_level = crate::health::TestLevel::new(0);
+                let mut level = test_level.level();
+                let mut gate = MoveGate::default();
+                mob.do_move(&blocked_world, &mut level, &mut events, &mut gate);
+                blocked_x = mob.position.x;
+
+                let mut free_mob = Mob::new(2, Arc::clone(&kind), Vec3::new(0.5, 2.0, 0.5), 0.0);
+                free_mob.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut gate = MoveGate::default();
+                free_mob.do_move(w, &mut level, &mut events, &mut gate);
+                free_x = free_mob.position.x;
+
+                // A collidable general entity riding this mob (directly or via an
+                // intermediate passenger, so its root vehicle is this mob's id)
+                // must not stop its own vehicle.
+                let nested_passenger = [(43u32, Some(3u32), box_ahead)];
+                let mut carrier_world = w.clone();
+                carrier_world.solid_entities = &nested_passenger;
+                let mut carrier = Mob::new(3, kind, Vec3::new(0.5, 2.0, 0.5), 0.0);
+                carrier.velocity = Vec3::new(1.5, 0.0, 0.0);
+                let mut gate = MoveGate::default();
+                carrier.do_move(&carrier_world, &mut level, &mut events, &mut gate);
+                carrier_x = carrier.position.x;
+            },
+        );
+        if !ran {
+            return;
+        }
+        assert!(
+            blocked_x < free_x - 0.5,
+            "collidable general entity should stop a moving mob (blocked_x={blocked_x}, free_x={free_x})"
+        );
+        assert!(
+            (carrier_x - free_x).abs() < 1.0e-6,
+            "a mob must not collide with its own indirect collidable passenger (carrier_x={carrier_x}, free_x={free_x})"
+        );
+    }
+}

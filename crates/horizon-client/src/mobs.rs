@@ -4056,6 +4056,9 @@ pub struct MobWorld<'a> {
     /// The slots of `others` that may stop a moving mob
     /// ([`Seen::may_block_mobs`]), when the caller keeps them; None: any.
     pub others_solid: Option<&'a [u32]>,
+    /// Extra non-mob solid entities (`Entity.canBeCollidedWith`), such as
+    /// collidable mod-declared general entities, as `(id, mount, bounds)`.
+    pub solid_entities: &'a [(u32, Option<u32>, Aabb)],
     pub daylight: bool,
     /// The `gameplay/monsters_burn` attribute: the overworld day timeline's
     /// step track, false in every other dimension.
