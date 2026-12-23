@@ -673,7 +673,10 @@ impl Game<'_> {
             || matches!(rider, Target::Mob(id) if self.mobs.iter().all(|m| m.id != id || m.removed))
             || matches!(rider, Target::General(id)
                 if self.level_entity(id as i32) != Some(rider)
-                    || !matches!(vehicle, Target::Boat(_) | Target::Cart(_) | Target::Mob(_))
+                    || !matches!(
+                        vehicle,
+                        Target::Boat(_) | Target::Cart(_) | Target::Mob(_) | Target::General(_)
+                    )
                     || (!force && self.general_row(id)?.boarding_cooldown > 0))
             || !matches!(rider, Target::Player | Target::Mob(_) | Target::General(_))
             || rider == vehicle
@@ -787,7 +790,7 @@ impl Game<'_> {
     /// Attempts to board a vehicle through the shared server mount path.
     ///
     /// Players and mobs can ride a mob, boat, minecart or generic seat entity.
-    /// General entities can board a mob, boat or minecart. Returns false for
+    /// General entities can board a mob, boat, minecart or general entity. Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Normal mob capacity
     /// follows its species and is bypassed by force; minecarts store one passenger and boats store one
