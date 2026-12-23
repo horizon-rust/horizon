@@ -122,7 +122,8 @@ fn living_death(&self, host: &mut dyn ServerHost, event: &mut LivingDeathEvent<'
 }
 ```
 
-Both answer `None` once the player or entity is gone. For an event without them, use `host.player(uuid)` or
+Both answer `None` once the player or entity is gone. Ask inside the hook: an entity id can name another entity later, so
+a mod that needs it afterwards keeps the handle, not the event. For an event without them, use `host.player(uuid)` or
 `host.entity(id)`; a `LevelHost` has neither.
 
 ## Events and shared state
