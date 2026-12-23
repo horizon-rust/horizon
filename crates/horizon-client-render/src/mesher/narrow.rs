@@ -73,10 +73,9 @@ impl<const N: usize> Palette<N> {
         if self.entries.get(self.last) == Some(&entry) {
             return Some(self.last);
         }
-        let hash = (entry[0]
-            ^ entry[1].wrapping_mul(0x85EB_CA6B)
-            ^ entry[2].wrapping_mul(0xC2B2_AE35))
-        .wrapping_mul(0x9E37_79B9);
+        let hash =
+            (entry[0] ^ entry[1].wrapping_mul(0x85EB_CA6B) ^ entry[2].wrapping_mul(0xC2B2_AE35))
+                .wrapping_mul(0x9E37_79B9);
         let mut at = (hash >> (32 - N.trailing_zeros())) as usize;
         loop {
             match self.table[at] {
@@ -174,9 +173,8 @@ fn narrow_with(layout: &mut Vec<[u32; 6]>, quads: usize, scratch: &mut Scratch) 
         return false;
     }
     // Indirect records first, their distances counted from where they go.
-    let mut next = 0;
-    for (i, _) in picks.iter().enumerate().filter(|p| *p.1 == INDIRECT_PICK) {
-        let w = &mut indirect[next];
+    let quads_of = picks.iter().enumerate().filter(|p| *p.1 == INDIRECT_PICK);
+    for (next, ((i, _), w)) in quads_of.zip(indirect.iter_mut()).enumerate() {
         if w[5] & FULL != 0 {
             // Its distance to its vertices or second slot.
             let boxed = w[5] & BOX != 0;
@@ -191,7 +189,6 @@ fn narrow_with(layout: &mut Vec<[u32; 6]>, quads: usize, scratch: &mut Scratch) 
                 w[0] = to as u32;
             }
         }
-        next += 1;
     }
     // Forwards: record `i` is written at or before where it was read.
     let words: &mut [u32] = bytemuck::cast_slice_mut(layout);
@@ -207,9 +204,7 @@ fn narrow_with(layout: &mut Vec<[u32; 6]>, quads: usize, scratch: &mut Scratch) 
             [
                 (w3 >> 16 & 0xFFF) | (w4 & 0xFFF) << 12 | m << 24,
                 (w4 >> 12 & 0xFFF) | (w5 & 0xFFF) << 12 | (g & 255) << 24,
-                (w5 >> 12 & 0x3_FFFF)
-                    | (g >> 8) << 18
-                    | (((base - (slot & !3)) / 4) as u32) << 21,
+                (w5 >> 12 & 0x3_FFFF) | (g >> 8) << 18 | (((base - (slot & !3)) / 4) as u32) << 21,
             ]
         };
         words[3 * i..3 * i + 3].copy_from_slice(&record);
