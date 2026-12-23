@@ -8567,11 +8567,15 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         self.inner.idle(worker);
     }
     fn proto(&self, worker: &mut G::Worker, x: i32, z: i32) -> crate::streaming::Proto {
-        let mut proto = self.inner.proto(worker, x, z);
-        if let Some(saved) = self
+        let saved = self
             .save
-            .load_proto(x, z, self.registry.registry, &self.biomes)
-        {
+            .load_proto(x, z, self.registry.registry, &self.biomes);
+        // A saved proto chunk resumes where it was saved, as vanilla's does.
+        let mut proto = saved
+            .as_ref()
+            .and_then(|saved| self.inner.resume_proto(worker, saved))
+            .unwrap_or_else(|| self.inner.proto(worker, x, z));
+        if let Some(saved) = saved {
             self.inner.restore_proto(&mut proto, saved);
         }
         proto
