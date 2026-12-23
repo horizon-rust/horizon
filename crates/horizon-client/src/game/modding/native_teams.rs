@@ -26,29 +26,6 @@ fn saves_intact(text: &str) -> bool {
     encoded <= usize::from(u16::MAX)
 }
 
-/// The chat colour name `PlayerTeam.setColor` and the scoreboard keep.
-fn color_name(color: TeamColor) -> &'static str {
-    match color {
-        TeamColor::Black => "black",
-        TeamColor::DarkBlue => "dark_blue",
-        TeamColor::DarkGreen => "dark_green",
-        TeamColor::DarkAqua => "dark_aqua",
-        TeamColor::DarkRed => "dark_red",
-        TeamColor::DarkPurple => "dark_purple",
-        TeamColor::Gold => "gold",
-        TeamColor::Gray => "gray",
-        TeamColor::DarkGray => "dark_gray",
-        TeamColor::Blue => "blue",
-        TeamColor::Green => "green",
-        TeamColor::Aqua => "aqua",
-        TeamColor::Red => "red",
-        TeamColor::LightPurple => "light_purple",
-        TeamColor::Yellow => "yellow",
-        TeamColor::White => "white",
-        _ => "white",
-    }
-}
-
 impl Game<'_> {
     /// The name of a team handle that still names a team: of this open of the world and on a server.
     fn live_team(&mut self, team: &TeamRef) -> Option<String> {
@@ -109,7 +86,7 @@ impl Game<'_> {
         let Some(name) = self.live_team(&team) else {
             return false;
         };
-        let color = color.map(|color| color_name(color).to_owned());
+        let color = color.map(|color| color.name().to_owned());
         let Some(existing) = self.score.board.team(&name) else {
             return false;
         };

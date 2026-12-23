@@ -2179,6 +2179,7 @@ pub trait PlayersBackendMut {
     /// `Client`, `Stale`, `NoConnection`, `NoObjective` (no such slot, or nothing shown in it),
     /// `EmptyTarget` and `TooLarge` (a text the network cannot carry).
     #[access(WorldOnly)]
+    #[deprecated(note = "use `PlayerRef::set_score_text`, which takes a `DisplaySlot`")]
     fn player_set_display_score_text(
         &mut self,
         player: PlayerRef,

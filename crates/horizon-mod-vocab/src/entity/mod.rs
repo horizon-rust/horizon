@@ -6,6 +6,7 @@ pub(crate) mod attachment_query;
 pub(crate) mod chunk_areas;
 pub(crate) mod client_entity;
 pub(crate) mod death_loot;
+pub(crate) mod display_slot;
 pub(crate) mod entity_disguise;
 pub(crate) mod entity_reach;
 pub(crate) mod entity_type_dimensions;
