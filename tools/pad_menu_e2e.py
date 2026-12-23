@@ -2898,11 +2898,11 @@ def creative_destroy_slot(args, name):
         game.pad('down')
         # The survival inventory's tab: the one that shows the armour slots.
         for _ in range(16):
-            if any(w['id'] == 'slot-500' for w in game.widgets()):
+            if any(w['id'] == 'slot-560' for w in game.widgets()):
                 break
             game.pad('rb')
         slots = {w['id']: w['bounds'] for w in game.widgets() if w['kind'] == 'slot'}
-        check('slot-500' in slots, 'the bumpers never reached the inventory tab')
+        check('slot-560' in slots, 'the bumpers never reached the inventory tab')
         x, y, w, h = slots['slot-8']
         destroy = (x + DESTROY_SLOT_STEP, y, w, h)
         check(destroy in game.rects(), f'no target on Destroy Item at {destroy}')
