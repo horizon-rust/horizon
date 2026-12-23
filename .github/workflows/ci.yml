@@ -685,6 +685,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          GH_TOKEN: ${{ github.token }} # Reads which SDKs are published.
         run: |
           if [ "$HOSTED" = true ]; then
             python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added --snapshots "$CARGO_TARGET_DIR/mod-points-snapshots"
@@ -703,6 +704,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }} # Reads which SDKs are published.
         run: |
           cargo build --locked --quiet -p horizon-stage --bin horizon-stage
           HORIZON_STAGE_TOOL="${CARGO_TARGET_DIR:-$PWD/target}/debug/horizon-stage" \
