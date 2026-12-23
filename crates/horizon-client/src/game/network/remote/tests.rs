@@ -8311,15 +8311,27 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
     use mod_platform::testing::with_mods;
     use std::sync::{Arc, Mutex};
 
-    struct Observe(Arc<Mutex<Vec<(MenuRef, i32)>>>);
+    /// What the listener read through the host while the hook ran: the menu, its state id,
+    /// slot 3, slot 4 and the carried stack, as counts.
+    type Read = (MenuRef, Option<i32>, Option<u32>, Option<u32>, Option<u32>);
+    struct Observe(Arc<Mutex<Vec<Read>>>);
     #[mod_api::__subscriptions]
     impl Hooks for Observe {
         fn client_menu_contents_synced(
             &self,
-            _: &mut dyn ClientHost,
+            host: &mut dyn ClientHost,
             event: &mut ClientMenuContentsSyncedEvent,
         ) {
-            self.0.lock().unwrap().push((event.menu, event.state_id));
+            let host = &*host;
+            let count = |slot| event.menu.slot(host, slot)?.map(|stack| stack.count());
+            assert_eq!(event.menu.state_id(host), Some(event.state_id));
+            self.0.lock().unwrap().push((
+                event.menu,
+                event.menu.state_id(host),
+                count(3),
+                count(4),
+                event.menu.carried(host).flatten().map(|stack| stack.count()),
+            ));
         }
     }
 
@@ -8362,7 +8374,7 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
                     container: 7,
                     state: 11,
                     items,
-                    carried: None,
+                    carried: Some(Stack::new(stone, 7)),
                 }))
                 .unwrap();
                 game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
@@ -8389,7 +8401,15 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
                 }))
                 .unwrap();
 
-                assert_eq!(*seen.lock().unwrap(), [(open, 11), (open, 12)]);
+                // Each read inside the hook already sees the packet's own contents: the state id, the
+                // slots and the carried stack of the content sync, then the one changed slot.
+                assert_eq!(
+                    *seen.lock().unwrap(),
+                    [
+                        (open, Some(11), Some(2), None, Some(7)),
+                        (open, Some(12), Some(2), Some(5), Some(7)),
+                    ]
+                );
                 assert_eq!(open.state_id(game), Some(12));
             });
         },
