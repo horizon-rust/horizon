@@ -39,7 +39,8 @@ made them, undo them:
   `r.block_energy_facing(&block, "facing")` for its energy.
 - `Screen.slots` holds `Option<[f32; 2]>` again, and `ScreenSlot` is gone: `Some(ScreenSlot { position, .. })` is
   `Some(position)`. `Screen` has no `armor_x`, `armor_y`, `offhand_x` and `offhand_y`. Icons for empty slots and the
-  player's equipment slots go in `r.menu_screen_extras(menu, ScreenExtras::new()...)`.
+  player's equipment slots go in `r.menu_screen_extras(menu, ScreenExtras::new()...)`. An equipment
+  slot it gives no place is not shown.
 - A capability closure that ends in `offer` goes to `r.block_capability_offer` or `r.block_entity_capability_offer`
   (each also with `_before_game`). The names without `offer` take the 26.3 closure that returns the handler.
 - `BlockPart::neighbor_changed` with a `&mut dyn LevelWriteHost` is `neighbor_changed_v2` with a

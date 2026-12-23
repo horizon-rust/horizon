@@ -92,7 +92,7 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
             block_origin: None,
             block: None,
             screen: valid_screen,
-            equipment: None,
+            equipment: [None; 2],
             slot_icons,
             data: Vec::new(),
             extra: None,
@@ -144,6 +144,17 @@ fn empty_slot_icon_draws_at_16x16_only_when_slot_is_empty_and_refuses_unknown_sp
             !batch_has_sprite_quad(&hidden_batch, rect, 60.0, 54.0, 16.0, 16.0),
             "filled slot hidden by the drag must not draw icon"
         );
+
+        // Only the equipment slots the screen places are on it.
+        for (equipment, shown) in [
+            ([None, None], vec![300]),
+            ([None, Some([5.0, 6.0])], vec![300, 564]),
+            ([Some([1.0, 2.0]), None], vec![300, 560, 561, 562, 563]),
+        ] {
+            game.mod_screen.as_mut().unwrap().equipment = equipment;
+            assert_eq!(game.native_screen_slots(), Some(shown.clone()));
+            assert_eq!(game.native_screen_slot_count(), Some(shown.len()));
+        }
     });
 }
 
@@ -226,7 +237,7 @@ fn block_screen_draw_delivers_open_block_position_and_none_for_positionless_menu
                     height: 166.0,
                     ..Default::default()
                 },
-                equipment: None,
+                equipment: [None; 2],
                 slot_icons: Vec::new(),
                 data: Vec::new(),
                 extra: Some(horizon_protocol::menu_extra::Message {

@@ -9,7 +9,9 @@ use horizon_protocol::{
     menu_extra_inventory::{self, Snapshot},
     packets::{custom_payload::CustomPayload, play::Clientbound as C},
 };
-use mod_api::{HostTransaction, InventorySlot, ItemPlace, MenuRef, PlayerRef, ServerHost};
+use mod_api::{
+    HostTransaction, InventorySlot, ItemPlace, MenuRef, ModPlace, PlayerRef, ServerHost,
+};
 
 /// Internal slot index base for mod inventory slots (`2000..2064`, above `Creative::DISPLAY` and
 /// 255-slot mount chests at `710..965`, and never mapped as window-0 slots).
@@ -134,7 +136,7 @@ impl Game<'_> {
         let mut resolved = Vec::with_capacity(defs.len());
         let mut bindings = Vec::with_capacity(defs.len());
         for (id, def) in defs {
-            let Some((provider, key)) = def.behavior.place(self, player) else {
+            let Some(ModPlace { provider, key, .. }) = def.behavior.place(self, player) else {
                 continue;
             };
             bindings.push((
@@ -296,7 +298,7 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         };
-        let Some((provider, key)) = def.behavior.place(self, player) else {
+        let Some(ModPlace { provider, key, .. }) = def.behavior.place(self, player) else {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         };

@@ -220,10 +220,11 @@ pub fn answered_screen<R>(ask: impl FnOnce() -> R) -> (R, Option<crate::ScreenEx
 impl Screen {
     /// The parts today's API has it in.
     fn split(self) -> (crate::Screen, crate::ScreenExtras) {
-        let mut extras = crate::ScreenExtras::new().equipment(
-            [self.armor_x, self.armor_y],
-            [self.offhand_x, self.offhand_y],
-        );
+        // That SDK had no way to leave a slot out: a mod that set nothing sends the origin.
+        let placed = |x: f32, y: f32| (x != 0.0 || y != 0.0).then_some([x, y]);
+        let mut extras = crate::ScreenExtras::new();
+        extras.armor = placed(self.armor_x, self.armor_y);
+        extras.offhand = placed(self.offhand_x, self.offhand_y);
         let mut slots = Vec::with_capacity(self.slots.len());
         for (index, slot) in self.slots.into_iter().enumerate() {
             slots.push(slot.map(|ScreenSlotOrPosition(slot)| {
@@ -254,6 +255,8 @@ impl From<&crate::Screen> for Screen {
     fn from(now: &crate::Screen) -> Self {
         let now = now.clone();
         let extras = ANSWERED.with_borrow(Clone::clone);
+        let [armor_x, armor_y] = extras.armor.unwrap_or_default();
+        let [offhand_x, offhand_y] = extras.offhand.unwrap_or_default();
         let mut icons = extras.slot_icons.into_iter();
         let slots = now.slots.into_iter().map(|slot| {
             let no_item_icon = icons.next().flatten();
@@ -270,10 +273,10 @@ impl From<&crate::Screen> for Screen {
             slots: slots.collect(),
             inventory_y: now.inventory_y,
             inventory_x: now.inventory_x,
-            armor_x: extras.armor[0],
-            armor_y: extras.armor[1],
-            offhand_x: extras.offhand[0],
-            offhand_y: extras.offhand[1],
+            armor_x,
+            armor_y,
+            offhand_x,
+            offhand_y,
             own_labels: now.own_labels,
             own_background: now.own_background,
             recipe_book: now.recipe_book,
