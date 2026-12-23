@@ -5554,7 +5554,12 @@ mod tests {
         play.send(terrain(2));
         assert_eq!(next(&mut play), terrain(2));
 
-        configured(&mut play, Some(5));
+        // Back, once the closed store's writer has written the chunk.
+        let deadline = std::time::Instant::now() + WAIT;
+        while configured(&mut play, Some(5)) != Some(vec![77]) {
+            assert!(std::time::Instant::now() < deadline, "never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
         play.send(reference);
         assert_eq!(next(&mut play), terrain(1));
         assert!(play.shut().is_err());
