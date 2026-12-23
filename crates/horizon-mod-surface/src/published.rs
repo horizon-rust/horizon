@@ -35,11 +35,7 @@ pub fn broken_shapes(published: &Surface, new: &Surface) -> Vec<(String, &'stati
                 found.push((was.id.clone(), "can no longer be written as a literal"));
             } else if found.is_empty()
                 && was.fields_hash != now.fields_hash
-                && was
-                    .fields
-                    .iter()
-                    .map(|f| &f.hash)
-                    .eq(now.fields.iter().map(|f| &f.hash))
+                && visible(was) == visible(now)
             {
                 found.push((was.id.clone(), "gained or lost a `#[doc(hidden)]` field"));
             }
@@ -50,10 +46,21 @@ pub fn broken_shapes(published: &Surface, new: &Surface) -> Vec<(String, &'stati
     broken
 }
 
+/// The names of its fields and variants. `#[doc(hidden)]` ones have no record; an exhaustive enum's
+/// contract lists its hidden variants too (`Name`, `Name(A)`, `Name { a: A }`).
 fn members(ty: &Type) -> BTreeSet<&str> {
-    let fields = ty.fields.iter().map(|f| leaf(&f.id));
-    fields
+    let listed =
+        (ty.contract.members.iter()).map(|m| m.split(['(', '{']).next().unwrap_or(m).trim_end());
+    (ty.fields.iter().map(|f| leaf(&f.id)))
         .chain(ty.variants.iter().map(|v| leaf(&v.id)))
+        .chain(listed)
+        .collect()
+}
+
+/// Its recorded fields and their types, in any order.
+fn visible(ty: &Type) -> BTreeSet<(&str, &str)> {
+    (ty.fields.iter())
+        .map(|f| (f.id.as_str(), f.hash.as_str()))
         .collect()
 }
 
@@ -102,7 +109,7 @@ mod tests {
                             member(f),
                             "",
                             FieldContract {
-                                ty: "u32".into(),
+                                ty: (*f).into(),
                                 refs: vec![],
                             },
                         )
@@ -167,6 +174,7 @@ mod tests {
             shape("HealEvent", Struct, true, &["a"], ""),
             shape("Hides", Struct, true, &["a"], "1"),
             shape("Kind", Enum, true, &["A"], ""),
+            shape("Moves", Struct, true, &["a", "b"], "1"),
             shape("Renames", Struct, true, &["a", "b"], ""),
             shape("Same", Struct, true, &["a"], ""),
         ]);
@@ -178,6 +186,7 @@ mod tests {
             shape("HealEvent", Struct, true, &["a", "b"], ""),
             shape("Hides", Struct, true, &["a"], "2"),
             shape("Kind", Enum, true, &["A", "B"], ""),
+            shape("Moves", Struct, true, &["b", "a"], "2"),
             shape("NewType", Struct, true, &["a"], ""),
             shape("Renames", Struct, true, &["a", "c"], ""),
             shape("Same", Struct, true, &["a"], ""),
@@ -194,10 +203,22 @@ mod tests {
                 ("type:Gains.b", "is new"),
                 ("type:Hides", "gained or lost a `#[doc(hidden)]` field"),
                 ("type:Kind.B", "is new"),
+                ("type:Moves", "gained or lost a `#[doc(hidden)]` field"),
                 ("type:Renames.b", "is gone"),
                 ("type:Renames.c", "is new"),
             ]
         );
         assert!(broken_shapes(&published, &published).is_empty());
+
+        // The exporter gives a hidden variant no record, only its place in the contract.
+        let mut hidden = published.clone();
+        let kind = (hidden.types.iter_mut())
+            .find(|t| t.id == "type:Kind")
+            .unwrap();
+        kind.contract.members = vec!["A".into(), "Hidden(u32)".into()];
+        assert_eq!(
+            broken_shapes(&published, &hidden),
+            [("type:Kind.Hidden".to_owned(), "is new")]
+        );
     }
 }

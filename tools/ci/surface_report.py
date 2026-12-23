@@ -30,6 +30,7 @@ published SDK as the base. As in the PR check, a base that predates the example 
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -45,8 +46,9 @@ LAYOUTS_EXAMPLE = "crates/horizon-mod-api/examples/wire_layouts.rs"
 LAYOUTS_SCHEMA = 1
 # What a line of a `#[wire(since = N)]` mark, of its handwritten form (`=> since N`) or of the wire revision holds.
 GROWN = "since *=|=> *since |REVISION: u32"
-# Where the types mods name are written.
-API_CODE = ("crates/horizon-mod-api/src", "crates/horizon-mod-vocab/src")
+# Where the types mods name are written: the exporter's own list of the crates it reads (`CRATES`).
+API_CODE = ("crates/horizon-mod-api/src", *re.findall(
+    r'^    \("\w+", "(crates/[\w-]+/src)"\),$', (ROOT / "crates/horizon-mod-api-gen/src/index.rs").read_text(), re.M))
 # Stored compiled layouts kept in the build folder, newest first; one is about 200 KB.
 LAYOUTS_KEPT = 300
 # GitHub refuses a step summary over 1 MiB; the full report stays in the step log.

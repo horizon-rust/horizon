@@ -491,6 +491,10 @@ class MainTests(unittest.TestCase):
             report=lambda *a: (seen.append(a[-1]), (0, "Surface: additive\n"))[1])
         self.assertEqual((code, seen), (0, [("s", "c")]))
 
+    def test_the_api_code_is_every_crate_the_exporter_reads(self):
+        self.assertLessEqual({"crates/horizon-mod-api/src", "crates/horizon-mod-vocab/src", "crates/horizon-core/src",
+                              "crates/horizon-mod-package/src"}, set(surface_report.API_CODE))
+
     def test_an_allowed_shape_needs_a_reason(self):
         with tempfile.TemporaryDirectory() as directory:
             config = Path(directory) / "surface.toml"

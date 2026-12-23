@@ -291,6 +291,7 @@ fn literal(fields: &[&str]) -> Surface {
 }
 
 #[test]
+#[ignore = "daily"]
 fn a_field_added_to_a_published_literal_fails_the_gate_unless_allowed() {
     let dir = tempfile::tempdir().unwrap();
     for (file, fields) in [
