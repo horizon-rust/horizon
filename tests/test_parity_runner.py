@@ -142,6 +142,9 @@ class ParityRunnerTests(unittest.TestCase):
                 self.assertEqual(game, {" ".join(fast_bins.command("horizon-client", "horizon-ctl"))
                                         .removeprefix("cargo build --locked ")})
             self.assertEqual(commands(["known1", "new"], records), only_own, "a short run builds only what is recorded")
+            # One that builds only tests keeps its selection when it failed after that build.
+            tested = {**early, "tests": [["-p", "horizon-world", "--lib"]]}
+            self.assertEqual(commands(["known3"], {"known3": tested}), {"--no-run -p horizon-world --lib"})
             # A harness killed here takes the list another worktree traced for it.
             probe = ["example", "traced_probe", "dev", ["-p", "horizon-items"], True]
             traced = {**records["known3"], "artifacts": [probe]}

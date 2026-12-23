@@ -921,7 +921,7 @@ def recorded_builds(selected, records):
         record = records.get(name) or {}
         # Else it never ran here, was killed before its trace was written, or failed before its first build.
         traced = bool(record.get("dependencies")) and "artifacts" in record and bool(
-            record["artifacts"] or record.get("status", "pass") == "pass")
+            record["artifacts"] or record.get("tests") or record.get("status", "pass") == "pass")
         if not traced or "tests" not in record:
             # A record from before `tests` was recorded takes another worktree's test selections meanwhile.
             template = SHARED / "dependencies" / f"{name}.json"
