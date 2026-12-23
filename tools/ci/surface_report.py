@@ -66,9 +66,18 @@ def gate(config: Path) -> bool:
 
 def allowed_shapes(config: Path) -> list[str]:
     """The ids of the published types' members that may change (`[allowed_shapes]`: id = reason)."""
-    allowed = tomllib.loads(config.read_text()).get("allowed_shapes", {})
+    return allowed_with_reason(config, "allowed_shapes")
+
+
+def allowed_new(config: Path) -> list[str]:
+    """The ids of new items that may break the rules for new API (`[allowed_new]`: id = reason)."""
+    return allowed_with_reason(config, "allowed_new")
+
+
+def allowed_with_reason(config: Path, table: str) -> list[str]:
+    allowed = tomllib.loads(config.read_text()).get(table, {})
     if not all(isinstance(why, str) and why.strip() for why in allowed.values()):
-        raise SystemExit(f"{config}: each of allowed_shapes needs a reason")
+        raise SystemExit(f"{config}: each of {table} needs a reason")
     return list(allowed)
 
 
@@ -295,6 +304,39 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else "no message"
 
 
+def surface_items(surface) -> dict:
+    """Every item of an exported surface by its id."""
+    items = {}
+    if isinstance(surface, dict):
+        if isinstance(surface.get("id"), str):
+            items[surface["id"]] = surface
+        surface = surface.values()
+    elif not isinstance(surface, list):
+        return items
+    for value in surface:
+        items.update(surface_items(value))
+    return items
+
+
+def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
+    """What the head adds against the rules for new API (docs/design/mod-api/direction.md, "What new API looks like").
+    An event's struct is left out, as the generator writes it, and so are the wire's own forms."""
+    published, problems = surface_items(base), []
+    for name, item in sorted(surface_items(head).items()):
+        if name in published or name in allowed:
+            continue
+        if item.get("kind") == "struct" and item.get("constructible") \
+                and not name.endswith("Event") and not name.startswith("type:wire::"):
+            problems.append(f"{name}: a new struct is #[non_exhaustive] with a constructor")
+        for argument in item.get("arguments", []) if name.startswith("hook:") else []:
+            kind = argument["type"].removeprefix("Option<").removesuffix(">")
+            if kind == "u128" or kind in ("i32", "u32") and re.search("entity|player", argument["name"]):
+                problems.append(f"{name}: `{argument['name']}` is a raw id; carry EntityRef, LivingRef or PlayerRef")
+        if re.search(r"-> Result<.*, String>$", str(item.get("signature", ""))):
+            problems.append(f"{name}: a new call refuses with an error type of its own, not a String")
+    return problems
+
+
 def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path, work: Path, gate_on: bool,
            layouts=None, historical: tuple[Path, Path] | None = None) -> tuple[int, str]:
     """Exports both trees at once, diffs them; (exit code, report text). `layouts()` writes both builds' compiled
@@ -333,7 +375,10 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
     if diff.returncode == 2 and base_schema in diff.stderr:
         return unchecked(gate_on, f"the head's horizon-stage cannot read the base surface ({last_line(diff.stderr)})")
     text = said + diff.stdout + diff.stderr
-    return (0 if diff.returncode == 0 else 1), text
+    problems = new_api_problems(json.loads((work / "base.json").read_text()), json.loads((work / "head.json").read_text()),
+                                allowed_new(ROOT / "tools/ci/surface.toml"))
+    text += "".join(f"New API: {problem} (docs/design/mod-api/direction.md)\n" for problem in problems)
+    return (0 if diff.returncode == 0 and not (gate_on and problems) else 1), text
 
 
 def unchecked(gate_on: bool, why: str) -> tuple[int, str]:
