@@ -29,7 +29,10 @@ and its vocabulary crate that forms the mod-authoring surface is exactly one of 
    `#[non_exhaustive]`. A mod reads its fields but can't build it or match it without `..`. The game builds it
    through its crate's private built mirror and `From`.
 
-A `#[non_exhaustive]` type that mods build has a constructor; one without is a type they only receive.
+A `#[non_exhaustive]` type that mods build has a constructor; one without is a type they only receive. A snapshot
+or event value that a mod's own code decides on (`ClientDisconnect`, `ClientLivingSnapshot`, `EntityTransform`) has one
+too, so the mod's tests can build it: `new` takes the fields the type has in its first SDK and stays as it is; a later
+field starts at a neutral value there and is set by assignment.
 
 ## The checks
 
