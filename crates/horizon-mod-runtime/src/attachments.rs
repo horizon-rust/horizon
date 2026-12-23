@@ -559,12 +559,6 @@ pub struct AttachmentType<T: 'static> {
 }
 
 impl<T> AttachmentType<T> {
-    fn policy(&self) -> AttachmentPolicy {
-        AttachmentPolicy {
-            copy_on_death: self.copy_on_death,
-            sync: self.sync,
-        }
-    }
     fn decode(&self, saved: &Compound) -> Result<T, AttachmentError> {
         (self.codec.as_ref().ok_or(AttachmentError::Decode)?.decode)(saved)
     }
@@ -781,21 +775,6 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
             AttachmentSyncAudience::NotSynced => {}
         }
         Ok(())
-    }
-    fn keep<S: AttachmentStore + ?Sized>(
-        &self,
-        store: &mut S,
-        holder: Holder,
-        value: T,
-        write: AttachmentWrite,
-    ) -> Result<(), AttachmentError> {
-        self.keep_audience(
-            store,
-            holder,
-            value,
-            write,
-            AttachmentSyncAudience::from_sync(self.sync),
-        )
     }
     fn keep_audience<S: AttachmentStore + ?Sized>(
         &self,
