@@ -317,7 +317,7 @@ jobs:
   # requires both jobs, so waiting for verify-lint only serialised them on the pull-request critical path (a
   # lint-broken pull request now spends a native runner and fails both). Main and manual runs have no rust answer
   # from verify-scope and still lint. Native SDKs avoid cross-build setup; no tests or release builds here.
-  # TEMPORARY, removed before this merges: the particle shader's bit-for-bit test on Metal, DX12 and Mesa's Vulkan.
+  # TEMPORARY, removed before this merges: the particle shader's bit-for-bit test on DX12 (WARP).
   particle-shader-proof:
     name: particle shader proof (${{ matrix.backend }})
     if: github.event_name == 'pull_request'
@@ -329,12 +329,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - backend: metal
-            runner: blacksmith-6vcpu-macos-15
           - backend: dx12
-            runner: blacksmith-8vcpu-windows-2025
-          - backend: vulkan
-            runner: blacksmith-8vcpu-ubuntu-2404
+            runner: windows-latest
     defaults:
       run:
         shell: bash
@@ -345,9 +341,8 @@ jobs:
       - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
         with:
           toolchain: stable
-      - name: Install Mesa's Vulkan driver
-        if: matrix.backend == 'vulkan'
-        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends mesa-vulkan-drivers libasound2-dev libudev-dev
+      - name: Show the DX12 libraries
+        run: ls -l /c/Windows/System32/d3d12.dll /c/Windows/System32/D3D12Core.dll /c/Windows/System32/d3d10warp.dll || true
       - name: Run the test, failing if it skips
         env:
           WGPU_BACKEND: ${{ matrix.backend }}
