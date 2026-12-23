@@ -1811,7 +1811,9 @@ mod tests {
                     assert!(!storage || bytes <= limits.max_storage_buffer_binding_size);
                     assert_eq!(bytes > PAGE_BYTES, split && !flat && large, "{case}");
                     if let Some(t) = translucent {
-                        assert_eq!(t.page_vertices() * 24 > PAGE_BYTES, large, "{case}");
+                        // Flat draws bind them as storage.
+                        let binds = !flat || limits.max_storage_buffer_binding_size > PAGE_BYTES;
+                        assert_eq!(t.page_vertices() * 24 > PAGE_BYTES, large && binds, "{case}");
                     }
                 }
             }

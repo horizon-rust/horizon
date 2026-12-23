@@ -509,6 +509,8 @@ pub(super) fn section(
         packed: false,
         sides: crate::mesher::Sides::unsorted(solid),
         translucent,
+        translucent_slots: u64::from(translucent) * 4,
+        translucent_packed: false,
         has_opaque_translucent: translucent > 0,
         sort: super::translucency::SortState::new(Vec::new()),
         sorted_indices: None,

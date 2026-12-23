@@ -7255,24 +7255,11 @@ impl Renderer {
         self.section_uploads.finish(&encoder);
         Some(encoder.finish())
     }
-    /// Draws `count` section draws from `first` with the arenas and section
-    /// origins bound: one indirect multi-draw, or a loop without it.
-    /// Consecutive draws in one arena page share a vertex buffer binding,
-    /// keeping the list's order (translucent sections go back to front).
-    /// `indirect` holds the list's draws from `base`. Leaves the quad
-    /// indices bound, as the draws after it expect.
-    fn draw_sections(
-        &self,
-        pass: &mut wgpu::RenderPass<'_>,
-        indirect: &wgpu::Buffer,
-        base: u32,
-        first: u32,
-        count: u32,
-    ) {
-        self.draw_sections_from(pass, indirect, base, first, count, false);
-    }
-    /// `draw_sections` through the solid pipelines that read the arena page themselves
-    /// (`vs_section`): each page's group is bound as their group 1.
+    /// Draws `count` section draws from `first` with the arenas and section origins bound
+    /// (`draw_sections_from`), through the solid pipelines that read the arena page
+    /// themselves (`vs_section`): each page's group is bound as their group 1. `indirect`
+    /// holds the list's draws from `base`. Leaves the quad indices bound, as the draws
+    /// after it expect.
     fn draw_solid_sections(
         &self,
         pass: &mut wgpu::RenderPass<'_>,
