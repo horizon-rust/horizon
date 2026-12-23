@@ -1963,9 +1963,18 @@ fn credential_manager_says(code: u32) -> Option<&'static str> {
     (code == ERROR_NOT_ENOUGH_MEMORY).then_some(CREDENTIAL_MANAGER_FULL)
 }
 
-/// A running executable removed by an older macOS updater cannot create Keychain credentials.
-#[cfg(any(target_os = "macos", test))]
-pub const MACOS_LAUNCHER_RESTART: &str = "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.";
+/// A launcher whose files were replaced or removed while it runs can't create Keychain
+/// credentials. The window shows a restart button beside it ([`needs_launcher_restart`]).
+pub fn macos_launcher_restart() -> &'static str {
+    crate::i18n::tr(
+        "The launcher was updated while it was running. Restart the launcher, then sign in with Microsoft again.",
+    )
+}
+
+/// Whether a failed sign-in works again only once the launcher is restarted.
+pub fn needs_launcher_restart(error: &str) -> bool {
+    error == macos_launcher_restart()
+}
 
 /// The saved sign-in is another build's: macOS knows an app without a Developer ID by its exact
 /// build, so each update asks, and a dismissed or wrong password refuses the read (#26207).
@@ -1978,9 +1987,12 @@ pub fn macos_keychain_refused() -> &'static str {
 #[cfg(any(target_os = "macos", test))]
 fn macos_keychain_says(code: i32) -> Option<&'static str> {
     match code {
-        // CSSM's Unix ENOENT, and errSecCSStaticCodeNotFound from the item API: Keychain cannot
-        // identify an executable removed by an older updater.
-        100002 | -67068 => Some(MACOS_LAUNCHER_RESTART),
+        // The running code is no longer the code on disk. CSSM's Unix ENOENT and
+        // errSecCSStaticCodeNotFound: the executable is gone. errSecCSStaticCodeChanged: another
+        // one is in its place. errSecCSInfoPlistFailed: the new app's Info.plist against the old
+        // executable's signature (#27130). Not errSecCSSignatureFailed or errSecCSGuestInvalid,
+        // which a damaged app gives too.
+        100002 | -67068 | -67034 | -67030 => Some(macos_launcher_restart()),
         // errSecAuthFailed, whose own text blames a user name or passphrase nobody entered.
         -25293 => Some(macos_keychain_refused()),
         _ => None,
@@ -3035,6 +3047,10 @@ impl SignIn {
         std::thread::spawn(move || {
             let set = |s| *thread_state.lock().unwrap_or_else(|e| e.into_inner()) = s;
             let result = (|| {
+                // Before Microsoft's page, not after: the sign-in couldn't be saved.
+                if crate::backend::replaced_while_running() {
+                    return Err(macos_launcher_restart().into());
+                }
                 let ep = Endpoints::live();
                 let client_id = client_id().ok_or(NOT_CONFIGURED)?;
                 let code = device_code(&ep, &client_id)?;

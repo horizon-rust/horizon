@@ -1,7 +1,7 @@
 //! `/forceload`, `/fillbiome`, `/worldborder` and `/loot`.
 use super::{Arg, Context, Game, R, Target, err, items::Owner};
 use horizon_client::{
-    command::CommandError,
+    command::{CommandError, args::slot_range_ids},
     items::ItemStack,
     scoreboard_cmd::{Holder, Tracker},
     text::Text,
@@ -680,7 +680,14 @@ impl Game<'_> {
                             &[&p[0], &p[1], &p[2]],
                         ));
                     }
-                    return Err(err("commands.item.target.no_such_slot", &[&slot_name]));
+                    // LootCommand.blockReplace reports the numeric SlotArgument index.
+                    let slot_id = slot_range_ids(&slot_name)
+                        .and_then(|ids| ids.into_iter().next())
+                        .map(|id| id.to_string());
+                    return Err(err(
+                        "commands.item.target.no_such_slot",
+                        &[&slot_id.as_deref().unwrap_or(&slot_name)],
+                    ));
                 }
                 for i in 0..count {
                     let slot = match &prefix {
