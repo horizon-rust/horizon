@@ -2,13 +2,13 @@
 use super::*;
 
 impl PlayConn {
-    pub(super) fn payload_tick(&mut self, now: Instant) -> Option<Vec<u8>> {
-        if self
-            .payload_transport
-            .connection
-            .as_ref()
-            .is_some_and(|connection| connection.payloads_pending())
-        {
+    /// Hand over what waits for its receiving turn, as far as it may go now. Returns whether
+    /// something still waits: what the player sends next has to go behind it.
+    pub(super) fn resume_payloads(&mut self) -> bool {
+        let Some(connection) = self.payload_transport.connection.as_ref() else {
+            return false;
+        };
+        if connection.payloads_pending() {
             let endpoint = crate::raw_payloads::Endpoint::server(self.payload_sender.clone());
             crate::raw_payloads::dispatch_pending(
                 &endpoint,
@@ -18,7 +18,17 @@ impl PlayConn {
                     conn: Some(self.conn),
                 },
             );
+            if connection.payloads_pending() {
+                return true;
+            }
         }
+        for fence in self.fences.drain(..) {
+            self.payload_sender.send(fence);
+        }
+        false
+    }
+    pub(super) fn payload_tick(&mut self, now: Instant) -> Option<Vec<u8>> {
+        self.resume_payloads();
         // ServerCommonPacketListenerImpl.keepConnectionAlive: `!isSingleplayerOwner()` comes
         // first, so the integrated server's own player is never sent a keep-alive.
         if self.payload_transport.closed()

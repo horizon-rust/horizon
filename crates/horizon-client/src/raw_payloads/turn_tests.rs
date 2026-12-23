@@ -7,7 +7,10 @@ use crate::{
 use mod_api::{
     HandlerThread, Hooks, IPayloadContext, IPayloadHandler, ModEntry, PayloadBytes, Registrar,
 };
-use std::sync::Mutex;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 const MAIN: &str = "turn_probe:main";
 const NETWORK: &str = "turn_probe:network";
@@ -17,14 +20,23 @@ const BYTES: usize = 256 << 10;
 
 /// The network handler's calls: what it was sent.
 #[derive(Default)]
-struct Probe(Mutex<Vec<u8>>);
+struct Probe {
+    calls: Mutex<Vec<u8>>,
+    busy: AtomicBool,
+}
 impl IPayloadHandler for Probe {
     fn handle(
         &self,
         bytes: PayloadBytes,
         _: &mut dyn IPayloadContext,
     ) -> Result<(), mod_api::PayloadHandleError> {
-        self.0.lock().unwrap().push(bytes.0[0]);
+        if self.busy.load(Ordering::Relaxed) {
+            return Err(mod_api::PayloadHandleError::Busy {
+                payload: bytes,
+                holder: mod_api::PayloadBusy::new("m".into(), "e".into(), "t".into(), 1),
+            });
+        }
+        self.calls.lock().unwrap().push(bytes.0[0]);
         Ok(())
     }
 }
@@ -96,7 +108,7 @@ impl Peer {
         dispatch_pending(&self.endpoint, &self.queue());
     }
     fn network(&self) -> Vec<u8> {
-        self.network.0.lock().unwrap().clone()
+        self.network.calls.lock().unwrap().clone()
     }
 }
 fn bytes(reached: &[(u8, NetEvent)]) -> Vec<u8> {
@@ -139,35 +151,46 @@ fn main_messages_do_not_wait_for_the_tick_to_finish_the_one_before() {
     });
 }
 
+/// As in NeoForge: it runs when it is received, whether or not the tick got to the main messages.
 #[test]
-fn a_network_handler_waits_for_every_main_message_before_it() {
+fn a_network_handler_does_not_wait_for_the_tick() {
     with_peer(|peer| {
         for (channel, byte) in [(MAIN, 1), (MAIN, 2), (NETWORK, 3), (MAIN, 4), (NETWORK, 5)] {
             peer.receive(channel, byte);
         }
-        let mut first = peer.reached();
-        assert_eq!(bytes(&first), [1, 2], "4 waits behind 3");
-        assert_eq!(peer.network(), [0; 0]);
-        drop(first.remove(0));
-        peer.sweep();
-        assert_eq!((peer.network(), peer.reached().len()), (vec![], 0));
-        drop(first);
-        peer.sweep();
-        assert_eq!(peer.network(), [3]);
-        let second = peer.reached();
-        assert_eq!(bytes(&second), [4]);
-        assert_eq!(peer.network(), [3], "5 waits for 4");
-        drop(second);
-        peer.sweep();
         assert_eq!(peer.network(), [3, 5]);
-        assert!(
-            !peer
-                .transport
-                .connection
-                .as_ref()
-                .unwrap()
-                .payloads_pending()
-        );
+        assert_eq!(bytes(&peer.reached()), [1, 2, 4]);
+    });
+}
+
+/// What the player does after a message to a busy network handler keeps its place behind it.
+#[test]
+fn a_packet_waits_behind_a_busy_network_handler() {
+    with_peer(|peer| {
+        let connection = peer.transport.connection.as_ref().unwrap();
+        let punch = || {
+            NetEvent::Packet(
+                1,
+                Box::new(horizon_protocol::packets::play::Serverbound::Punch(
+                    horizon_protocol::packets::Empty,
+                )),
+                0,
+            )
+        };
+        assert!(connection.queue_packet(punch()).is_some(), "nothing waits");
+        peer.network.busy.store(true, Ordering::Relaxed);
+        peer.receive(NETWORK, 1);
+        peer.receive(MAIN, 2);
+        assert!(connection.queue_packet(punch()).is_none());
+        peer.sweep();
+        assert!(peer.main.try_recv_owned().is_err(), "all wait behind 1");
+        peer.network.busy.store(false, Ordering::Relaxed);
+        peer.sweep();
+        assert_eq!(peer.network(), [1]);
+        let next = || peer.main.try_recv_owned().unwrap().into_parts().0;
+        assert!(matches!(next(), NetEvent::RawPayload(_)));
+        assert!(matches!(next(), NetEvent::Packet(1, ..)));
+        assert!(!connection.payloads_pending());
     });
 }
 

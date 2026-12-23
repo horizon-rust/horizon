@@ -1,12 +1,13 @@
 //! One physical connection's ordered receiving turns, including the main roots in flight.
 //!
-//! A handler on the network thread runs alone: after everything received before it, before
-//! anything received after it. Main roots follow each other into the main queue without waiting,
-//! since that queue keeps their order: when each waited for the one before it, a connection got
-//! about one a tick through, and a mod that sends one each tick piled them up until the ingress
-//! budget refused the next and closed the connection.
+//! Everything starts in the order received. Main roots follow each other into the main queue
+//! without waiting, since that queue keeps their order: when each waited for the one before it, a
+//! connection got about one a tick through, and a mod that sends one each tick piled them up until
+//! the ingress budget refused the next and closed the connection. A handler on the network thread
+//! runs once everything before it has been handed over, not run, as NeoForge's does. While
+//! something waits here, the player's own packets wait behind it.
 use super::Connection;
-use crate::raw_payloads::Incoming;
+use crate::{lan::NetEvent, raw_payloads::Incoming};
 use std::sync::atomic::Ordering;
 use std::{
     collections::VecDeque,
@@ -14,27 +15,38 @@ use std::{
     time::Duration,
 };
 
+/// What waits for its receiving turn.
+pub(in crate::raw_payloads) enum Waiting {
+    Payload(Incoming),
+    /// A packet of the player's received behind a waiting payload.
+    Packet(NetEvent),
+}
+
 #[derive(Default)]
 pub(super) struct PayloadQueue {
-    pending: VecDeque<Incoming>,
+    pending: VecDeque<Waiting>,
     /// A network handler has the turn.
     network: bool,
-    /// The main roots handed over and not finished: the bytes each owns, and their sum. None is
-    /// under way while a network handler is, and the other way round.
-    main: VecDeque<usize>,
+    /// The main roots handed over and not finished, and the bytes they own.
+    main: usize,
     main_bytes: usize,
     busy: Option<mod_api::PayloadBusy>,
 }
 
 /// The main roots one connection may have handed over at once, and the bytes they may own (a
 /// single one may own more). The rest wait here, in order, on their own ingress credit: one player
-/// cannot fill the main queue all of them share.
+/// cannot fill the main queue all of them share. The hub takes from that queue once a tick, so
+/// this is also the most of one player's payloads a tick runs.
 const MAIN_ROOTS: usize = 64;
 const MAIN_BYTES: usize = 256 << 10;
 
 /// Finishing or cancelling a root releases the next receiving turn, never invokes it.
 pub(in crate::raw_payloads) struct PayloadTurn {
     connection: Weak<Connection>,
+    /// A main root's, which owns `bytes`, or a network handler's.
+    main: bool,
+    /// Within the connection's 16 MiB; `Incoming` stays small.
+    bytes: u32,
     deferred: bool,
 }
 impl PayloadTurn {
@@ -48,11 +60,11 @@ impl Drop for PayloadTurn {
     fn drop(&mut self) {
         if let Some(connection) = self.connection.upgrade() {
             let mut queue = connection.payloads.lock().unwrap();
-            if queue.network {
+            if self.main {
+                queue.main -= 1;
+                queue.main_bytes -= self.bytes as usize;
+            } else {
                 queue.network = false;
-            } else if let Some(bytes) = queue.main.pop_front() {
-                // They finish in the order they started; cancelled ones all go.
-                queue.main_bytes -= bytes;
             }
             if !self.deferred {
                 queue.busy = None;
@@ -75,7 +87,7 @@ impl Connection {
     ) -> Option<Incoming> {
         let mut queue = self.payloads.lock().unwrap();
         if !queue.pending.is_empty() || !queue.starts(&incoming) {
-            queue.pending.push_back(incoming);
+            queue.pending.push_back(Waiting::Payload(incoming));
             self.payload_pending.store(true, Ordering::Release);
             return None;
         }
@@ -84,16 +96,37 @@ impl Connection {
         Some(incoming)
     }
 
-    pub(in crate::raw_payloads) fn next_payload(self: &Arc<Self>) -> Option<Incoming> {
+    /// Keep a play packet behind the payloads received before it; given back when none waits.
+    pub(crate) fn queue_packet(&self, event: NetEvent) -> Option<NetEvent> {
         let mut queue = self.payloads.lock().unwrap();
-        if !queue.starts(queue.pending.front()?) {
+        if queue.pending.is_empty() {
+            return Some(event);
+        }
+        queue.pending.push_back(Waiting::Packet(event));
+        None
+    }
+
+    /// A packet the main queue had no room for, back at the head.
+    pub(in crate::raw_payloads) fn defer_packet(&self, event: NetEvent) {
+        let mut queue = self.payloads.lock().unwrap();
+        queue.pending.push_front(Waiting::Packet(event));
+        self.payload_pending.store(true, Ordering::Release);
+    }
+
+    pub(in crate::raw_payloads) fn next_waiting(self: &Arc<Self>) -> Option<Waiting> {
+        let mut queue = self.payloads.lock().unwrap();
+        if let Waiting::Payload(incoming) = queue.pending.front()?
+            && !queue.starts(incoming)
+        {
             return None;
         }
-        let mut incoming = queue.pending.pop_front()?;
+        let mut next = queue.pending.pop_front()?;
         self.payload_pending
             .store(!queue.pending.is_empty(), Ordering::Release);
-        queue.start(self, &mut incoming);
-        Some(incoming)
+        if let Waiting::Payload(incoming) = &mut next {
+            queue.start(self, incoming);
+        }
+        Some(next)
     }
 
     pub(in crate::raw_payloads) fn defer_payload(&self, mut incoming: Incoming) {
@@ -102,7 +135,7 @@ impl Connection {
             turn.deferred = true;
         }
         let mut queue = self.payloads.lock().unwrap();
-        queue.pending.push_front(incoming);
+        queue.pending.push_front(Waiting::Payload(incoming));
         self.payload_pending.store(true, Ordering::Release);
         drop(queue);
         drop(turn);
@@ -110,7 +143,7 @@ impl Connection {
 
     pub(in crate::raw_payloads) fn wait_payloads(&self) -> bool {
         let queue = self.payloads.lock().unwrap();
-        if queue.pending.is_empty() && !queue.network && queue.main.is_empty() {
+        if queue.pending.is_empty() && !queue.network && queue.main == 0 {
             return false;
         }
         // Busy guest calls do not notify a connection on exit. This bounded
@@ -140,24 +173,27 @@ impl Connection {
 }
 
 impl PayloadQueue {
-    /// Whether a root may start now, everything received before it having started: a main one
-    /// behind main ones, a network one only once they have finished.
+    /// Whether a root may start now, everything received before it having started.
     fn starts(&self, incoming: &Incoming) -> bool {
         !self.network
-            && (self.main.is_empty()
-                || (incoming.runs_on_main()
-                    && self.main.len() < MAIN_ROOTS
+            && (self.main == 0
+                || !incoming.runs_on_main()
+                || (self.main < MAIN_ROOTS
                     && self.main_bytes + incoming.lease.owned_bytes <= MAIN_BYTES))
     }
     fn start(&mut self, connection: &Arc<Connection>, incoming: &mut Incoming) {
-        if incoming.runs_on_main() {
-            self.main.push_back(incoming.lease.owned_bytes);
-            self.main_bytes += incoming.lease.owned_bytes;
+        let main = incoming.runs_on_main();
+        let bytes = u32::try_from(incoming.lease.owned_bytes).expect("within the ingress budget");
+        if main {
+            self.main += 1;
+            self.main_bytes += bytes as usize;
         } else {
             self.network = true;
         }
         incoming.turn = Some(PayloadTurn {
             connection: Arc::downgrade(connection),
+            main,
+            bytes,
             deferred: false,
         });
     }

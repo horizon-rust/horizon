@@ -1,8 +1,10 @@
 //! NETWORK callbacks have no World borrow. Their replies and main work publish on success.
 use super::{
     Body, Endpoint, Incoming, MainQueue, Prepared, Side,
+    connection::Waiting,
     main_queue::{FailedMain, PreparedMain},
 };
+use crate::net::ingress::Refusal;
 use mod_api::{
     IPayloadContext, PayloadAccepted, PayloadBytes, PayloadContextError, PayloadDirection,
     PayloadId, PayloadProtocol, PayloadSendError, PayloadWork, PayloadWorkStatus, PlayerRef, Text,
@@ -51,7 +53,19 @@ pub(super) fn dispatch_pending_at(endpoint: &Endpoint, main: &MainQueue, now: st
     if !connection.payloads_pending() {
         return;
     }
-    while let Some(incoming) = connection.next_payload() {
+    while let Some(next) = connection.next_waiting() {
+        let incoming = match next {
+            Waiting::Payload(incoming) => incoming,
+            Waiting::Packet(event) => {
+                let Err(refused) = main.send_packet(event) else {
+                    continue;
+                };
+                if refused.reason == Refusal::Pressure {
+                    connection.defer_packet(refused.value);
+                }
+                break;
+            }
+        };
         if let Some(incoming) = execute(incoming, endpoint, main, now) {
             connection.defer_payload(incoming);
             break;

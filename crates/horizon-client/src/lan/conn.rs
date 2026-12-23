@@ -7,6 +7,8 @@
 //! thread, frame, compress and encrypt what the game queues, and keep the
 //! keep-alive schedule on their own so a long tick never times a client out.
 mod cauldron_wire;
+#[cfg(test)]
+mod payload_order_tests;
 mod payloads;
 use super::config_payloads::{
     ConfigIo, LockedConfigSink, negotiation_disconnect, payload_disconnect, receive_configuration,
@@ -3372,6 +3374,7 @@ fn play(
         undrained,
         packet_counts,
         deferred: None,
+        fences: Vec::new(),
         far,
     };
     // The ServerPlayer is made with the configuration's client information (updateOptions).
@@ -3453,6 +3456,8 @@ struct PlayConn {
     packet_counts: Arc<super::packet_counts::PacketCounts>,
     /// Already-decoded play event awaiting ingress budget after `Refusal::Pressure`.
     deferred: Option<NetEvent>,
+    /// Export fences not echoed yet: packets received before them wait behind a mod's payload.
+    fences: Vec<Vec<u8>>,
     /// Its far terrain requests are answered on this thread, not by the tick.
     far: Option<Arc<crate::lod_net::Seat>>,
 }
@@ -3531,7 +3536,8 @@ impl io_pool::Session for PlayConn {
             let mut body = horizon_protocol::buf::Writer::new();
             body.varint(id);
             body.bytes(&payload);
-            self.payload_sender.send(body.data);
+            self.fences.push(body.data);
+            self.resume_payloads();
             return Verdict::Go;
         }
         // Only the ids the protocol has: a client sending others (up to 2^31 of them) must not grow the
@@ -3677,7 +3683,18 @@ impl io_pool::Session for PlayConn {
                 if !self.undrained.handed(payload.len()) {
                     return kick(undrained_exceeded(&self.shared, &self.name));
                 }
-                let event = NetEvent::Packet(self.conn, Box::new(p), payload.len());
+                let mut event = NetEvent::Packet(self.conn, Box::new(p), payload.len());
+                // Behind a mod's payload that waits, so it doesn't run before it. One the game's
+                // queue could never take is refused below.
+                if self.resume_payloads()
+                    && self.shared.events.fits(&event)
+                    && let Some(connection) = self.payload_transport.connection.as_ref()
+                {
+                    match connection.queue_packet(event) {
+                        Some(back) => event = back,
+                        None => return Verdict::Go,
+                    }
+                }
                 match self.shared.events.send(event) {
                     Ok(()) => Verdict::Go,
                     Err(err) => self.refused(err),
@@ -4184,6 +4201,7 @@ fn test_play_conn(lan: &crate::lan::Lan, conn: u32, uuid: u128, pending: Option<
         undrained: Arc::default(),
         packet_counts: Arc::default(),
         deferred: None,
+        fences: Vec::new(),
         far: None,
     }
 }
