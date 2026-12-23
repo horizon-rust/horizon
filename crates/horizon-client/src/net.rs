@@ -5498,7 +5498,13 @@ mod tests {
                 play.configuration_reply(),
                 cfg::Serverbound::FinishConfiguration(Empty)
             );
-            held
+            // Taken as the game takes them: the queue holds one `Reconfiguring` at a time.
+            loop {
+                let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+                if matches!(event, Event::Reconfigured(..)) {
+                    return held;
+                }
+            }
         }
         let terrain = |byte: u8| {
             play::Clientbound::LevelChunkWithLight(play::LevelChunkWithLight {
