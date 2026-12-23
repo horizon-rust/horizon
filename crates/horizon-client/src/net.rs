@@ -2831,10 +2831,10 @@ fn configure(
                 .map_err(|error| Reason::plain(error.to_string()))?,
         }))
     };
-    // A failed negotiation names both builds when they differ.
+    // A failed negotiation names the missing mod, or both builds when they differ.
     let refused = |error: horizon_protocol::payload_negotiation::Error,
                    server_build: &Option<String>| {
-        negotiation_refused(initial, server_build.as_deref(), &error.to_string())
+        negotiation_refused(initial, server_build.as_deref(), &error)
     };
     // Wait for the server to initiate negotiation (either via a Query on horizon:payloads
     // or by identifying itself as Horizon via minecraft:brand) so vanilla servers receive
@@ -3085,21 +3085,30 @@ fn horizon_server_brand(brand: &str) -> bool {
     matches!(brand, "horizon" | "horizon (Velocity)")
 }
 
-/// A failed `horizon:payloads` negotiation. In the first configuration it names the server's
-/// build (`None`: one from before builds were named, so older) and this one, unless they are the
-/// same; a reconfiguration keeps the negotiation's own error.
-fn negotiation_refused(initial: bool, server_build: Option<&str>, error: &str) -> Reason {
-    let this = crate::build_mismatch::this_build();
-    match initial
-        .then(|| crate::build_mismatch::refusal(server_build, Some(&this), error))
-        .flatten()
-    {
+/// A failed `horizon:payloads` negotiation. A mod one end lacks is named. Else, in the first
+/// configuration it names the server's build (`None`: one from before builds were named, so
+/// older) and this one, unless they are the same; a reconfiguration keeps the negotiation's own
+/// error.
+fn negotiation_refused(
+    initial: bool,
+    server_build: Option<&str>,
+    error: &horizon_protocol::payload_negotiation::Error,
+) -> Reason {
+    let detail = error.to_string();
+    let mods = mod_api::__private::loaded_mods();
+    let text = crate::build_mismatch::missing_mod(error, false, mods.iter()).or_else(|| {
+        let this = crate::build_mismatch::this_build();
+        initial
+            .then(|| crate::build_mismatch::refusal(server_build, Some(&this), &detail))
+            .flatten()
+    });
+    match text {
         Some(text) => Reason {
             text: text.plain(),
             key: Some(crate::build_mismatch::KEY.to_owned()),
             exception: None,
         },
-        None => Reason::plain(error),
+        None => Reason::plain(detail),
     }
 }
 
@@ -3990,6 +3999,44 @@ mod tests {
                 false
             ));
         }
+    }
+
+    /// #27627: a server without a mod's payload says nothing about its build.
+    #[test]
+    fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
+        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        let mut builder = Manifest::builder();
+        builder
+            .register(
+                RegistrationPhase::Play,
+                "smart_inventory:action",
+                Flow::ToServer,
+                "1",
+                false,
+            )
+            .unwrap();
+        let local = crate::raw_payloads::Local::for_manifest(builder.finish().unwrap());
+        let payloads =
+            crate::raw_payloads::Transport::new(local, crate::raw_payloads::Side::Client);
+        let (result, ..) =
+            configure_announced("missing-mod", &payloads, true, None, &[] as &[Vec<u8>]);
+        let error = result.err().unwrap();
+        assert_eq!(
+            error.text.lines().next(),
+            Some(
+                "This server doesn't have the mod smart_inventory, which needs it. Turn the mod off to join."
+            )
+        );
+        assert!(
+            error
+                .text
+                .contains("incompatible payload smart_inventory:action")
+        );
+        assert!(!crate::reconnect::allowed(
+            &error.text,
+            error.key.as_deref(),
+            false
+        ));
     }
 
     #[test]

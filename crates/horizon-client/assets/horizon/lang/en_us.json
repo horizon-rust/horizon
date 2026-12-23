@@ -503,6 +503,8 @@
   "horizon.multiplayer.build_mismatch.update_game": "Update your game to join.",
   "horizon.multiplayer.build_mismatch.update_server": "The server needs updating to match your game.",
   "horizon.multiplayer.build_mismatch.same_build": "Join with the build the server runs.",
+  "horizon.multiplayer.build_mismatch.server_lacks_mod": "This server doesn't have the mod %s, which needs it. Turn the mod off to join.",
+  "horizon.multiplayer.build_mismatch.client_lacks_mod": "This server needs the mod %s. Install it or turn it on to join.",
   "horizon.multiplayer.connected_friend_direct": "Connected straight to your friend...",
   "horizon.multiplayer.connected_friend_relay": "Connected to your friend through the relay...",
   "General": "General",
