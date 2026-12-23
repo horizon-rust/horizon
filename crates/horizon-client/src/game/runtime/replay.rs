@@ -182,9 +182,11 @@ impl Game<'_> {
             }
             KeyCode::KeyP => {
                 self.pause_focus = None;
-                self.screen = Screen::Paused;
-                self.pause_menu = true;
-                self.capture(false);
+                self.set_screen(Screen::Paused);
+                if self.screen == Screen::Paused {
+                    self.pause_menu = true;
+                    self.capture(false);
+                }
             }
             _ => {}
         }
@@ -1109,7 +1111,7 @@ impl Game<'_> {
         self.replay.driver = Some(Box::new(driver));
         self.camera_type = horizon_client::camera::CameraType::FirstPerson;
         self.title = None;
-        self.screen = Screen::Playing;
+        self.set_screen(Screen::Playing);
         self.audio.resume();
         self.capture(false);
         self.dragging = false;
