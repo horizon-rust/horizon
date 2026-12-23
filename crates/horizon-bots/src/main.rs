@@ -2565,6 +2565,10 @@ mod tests {
                 "batch start must not send an ACK"
             );
             assert_eq!(Reader::new(&body).i32().unwrap(), nonce as i32);
+            if as_game {
+                // A wait the game would not count: vanilla's clock would ask for 2.8, not 5.25.
+                thread::sleep(Duration::from_millis(3));
+            }
             server
                 .send(&raw(ids::play::clientbound::CHUNK_BATCH_FINISHED, |w| {
                     w.varint(size)
