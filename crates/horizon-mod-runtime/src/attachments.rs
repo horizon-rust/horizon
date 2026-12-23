@@ -507,31 +507,22 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<Option<T>, AttachmentError> {
-        Ok(self.read_existing(store, holder)?.map(|(value, _)| value))
-    }
-    /// `get_existing`, and whether this read decoded the saved value and kept it.
-    fn read_existing<S: AttachmentStore + ?Sized>(
-        &self,
-        store: &mut S,
-        holder: Holder,
-    ) -> Result<Option<(T, bool)>, AttachmentError> {
         self.validate_policy()?;
         if let Some(value) = store.decoded(holder, self.namespace, self.name)? {
             return value
                 .downcast_ref::<T>()
                 .cloned()
-                .map(|value| Some((value, false)))
+                .map(Some)
                 .ok_or(AttachmentError::TypeMismatch);
         }
         let Some(saved) = store.saved(holder, self.namespace, self.name)? else {
             return Ok(None);
         };
         let value = self.decode(&saved)?;
-        let kept = !matches!(holder, Holder::OriginalPlayer(_)) && !store.read_only(holder);
-        if kept {
+        if !matches!(holder, Holder::OriginalPlayer(_)) && !store.read_only(holder) {
             self.keep(store, holder, value.clone(), AttachmentWrite::Decoded)?;
         }
-        Ok(Some((value, kept)))
+        Ok(Some(value))
     }
     /// Read the decoded value through `read` without cloning it: what a read of one part of a
     /// large value costs. A saved value that has not decoded yet is not decoded, so `read` sees
@@ -1199,18 +1190,30 @@ impl Attachments {
         }
     }
     fn queue_sync(&mut self, namespace: &str, name: &str) {
-        self.pending.insert((namespace.into(), name.into()));
+        let key = (namespace.into(), name.into());
+        if self.entries.get(&key).is_some_and(|e| e.is_owner_synced()) {
+            self.owner_pending.insert(key);
+        } else {
+            self.pending.insert(key);
+        }
     }
     fn sync_to_owner(&mut self, namespace: &str, name: &str, resend: bool) {
-        let key: (JavaString, JavaString) = (namespace.into(), name.into());
-        let marked = match self.entries.get(&key) {
-            Some(entry) if !entry.is_owner_synced() => Some(Arc::new(entry.owner_synced())),
-            _ => None,
-        };
-        if marked.is_some() {
-            self.write_entry(&key, marked);
-        } else if !resend {
+        // Every owner-only read asks: look the key up without building it.
+        let marked = self
+            .entries
+            .get(&(namespace, name) as &dyn AttachmentKeyView)
+            .filter(|entry| !entry.is_owner_synced())
+            .map(|entry| (entry.is_synced(), Arc::new(entry.owner_synced())));
+        if marked.is_none() && !resend {
             return;
+        }
+        let key: (JavaString, JavaString) = (namespace.into(), name.into());
+        if let Some((was_synced, entry)) = marked {
+            if was_synced {
+                // The others drop the value they were sent.
+                self.pending.insert(key.clone());
+            }
+            self.write_entry(&key, Some(entry));
         }
         self.owner_pending.insert(key);
     }

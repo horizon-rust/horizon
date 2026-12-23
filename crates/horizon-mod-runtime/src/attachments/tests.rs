@@ -942,8 +942,9 @@ fn an_owner_only_value_is_never_among_everyones_changes() {
     OWNED.set(&mut map, 1, 8).unwrap();
     // A plain read or write under the key, or a queued sync to all, does not widen it.
     OWNED.key().set(&mut map, me, 9).unwrap();
+    assert_eq!(map.take_owner_sync_changes(), [change("owned", Some(9))]);
     AttachmentStore::queue_sync(&mut map, me, "test", "owned").unwrap();
-    assert_eq!(map.take_sync_changes(), [change("owned", None)]);
+    assert!(map.take_sync_changes().is_empty());
     assert_eq!(map.take_owner_sync_changes(), [change("owned", Some(9))]);
     assert!(map.synced().is_empty());
 
@@ -970,4 +971,35 @@ fn a_value_saved_as_a_plain_type_becomes_the_owners_when_read() {
     assert_eq!(OWNED.get(&mut loaded, 1), Ok(5));
     assert_eq!(loaded.take_owner_sync_changes(), [change("owned", Some(5))]);
     assert!(loaded.take_sync_changes().is_empty());
+}
+
+#[test]
+fn a_value_synced_to_everyone_is_taken_back_once_it_is_the_owners() {
+    static PUBLIC: AttachmentType<i32> = AttachmentType {
+        namespace: "test",
+        name: "owned",
+        default: || 0,
+        codec: Some(AttachmentCodec { encode, decode }),
+        copy_on_death: false,
+        sync: true,
+    };
+    type Use = fn(&mut Attachments);
+    let uses: [(Use, Option<i32>); 3] = [
+        (|map| assert_eq!(OWNED.get(map, 1), Ok(5)), Some(5)),
+        (|map| OWNED.set(map, 1, 6).unwrap(), Some(6)),
+        (|map| assert_eq!(OWNED.remove(map, 1), Ok(Some(5))), None),
+    ];
+    for (owner_use, owned) in uses {
+        let mut live = Attachments::default();
+        PUBLIC.set(&mut live, Holder::Player(1), 5).unwrap();
+        live.take_sync_changes();
+        // Still in memory, and loaded from a save.
+        let loaded = Attachments::from_nbt(live.to_nbt());
+        for mut map in [live, loaded] {
+            owner_use(&mut map);
+            assert_eq!(map.take_sync_changes(), [change("owned", None)]);
+            assert_eq!(map.take_owner_sync_changes(), [change("owned", owned)]);
+            assert!(map.synced().is_empty());
+        }
+    }
 }

@@ -80,14 +80,8 @@ impl<T: Clone + Send + Sync + 'static> OwnerAttachmentType<T> {
         store: &mut S,
         player: u128,
     ) -> Result<Option<T>, AttachmentError> {
-        let Some((value, decoded)) = self.key.read_existing(store, Holder::Player(player))? else {
-            return Ok(None);
-        };
-        // An older version of the mod may have saved it as a plain type.
-        if decoded {
-            self.mark(store, player, false)?;
-        }
-        Ok(Some(value))
+        self.claim(store, player)?;
+        self.key.get_existing(store, Holder::Player(player))
     }
     /// Replace `player`'s value.
     pub fn set<S: AttachmentStore + ?Sized>(
@@ -96,6 +90,7 @@ impl<T: Clone + Send + Sync + 'static> OwnerAttachmentType<T> {
         player: u128,
         value: T,
     ) -> Result<(), AttachmentError> {
+        self.claim(store, player)?;
         self.key.set(store, Holder::Player(player), value)?;
         self.mark(store, player, true)
     }
@@ -105,6 +100,7 @@ impl<T: Clone + Send + Sync + 'static> OwnerAttachmentType<T> {
         store: &mut S,
         player: u128,
     ) -> Result<Option<T>, AttachmentError> {
+        self.claim(store, player)?;
         self.key.remove(store, Holder::Player(player))
     }
     /// Send `player`'s current value to their client again.
@@ -114,6 +110,18 @@ impl<T: Clone + Send + Sync + 'static> OwnerAttachmentType<T> {
         player: u128,
     ) -> Result<(), AttachmentError> {
         self.mark(store, player, true)
+    }
+    /// Makes a value the owner's that a plain type kept under this key, such as one saved by an
+    /// older version of the mod. A read-only player's value stays as it is.
+    fn claim<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        player: u128,
+    ) -> Result<(), AttachmentError> {
+        match self.mark(store, player, false) {
+            Err(AttachmentError::ReadOnlyHolder) => Ok(()),
+            done => done,
+        }
     }
     fn mark<S: AttachmentStore + ?Sized>(
         &self,
