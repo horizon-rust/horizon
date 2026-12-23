@@ -286,7 +286,7 @@ pub(crate) mod tests {
         }]));
         assert_eq!(
             join("vanilla", &[], &[]).kept,
-            Err(crate::content_identity::MISMATCH.into())
+            Err(crate::content_identity::NEEDS_HORIZON.into())
         );
     }
 

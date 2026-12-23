@@ -2679,7 +2679,7 @@ fn configure(
         let text = if shared.config.horizon_clients_only {
             super::HORIZON_CLIENTS_ONLY_REASON
         } else {
-            crate::content_identity::MISMATCH
+            crate::content_identity::NEEDS_HORIZON
         };
         let reason = horizon_core::nbt::Tag::String(horizon_core::nbt::JavaString::from(text));
         let _ = send(c, cfg::Clientbound::Disconnect(cfg::Disconnect { reason }));

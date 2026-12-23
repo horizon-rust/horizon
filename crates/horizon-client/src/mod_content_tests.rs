@@ -2750,7 +2750,7 @@ fn a_vanilla_client_joins_only_worlds_whose_mods_register_nothing() {
         .unwrap();
         let joined = crate::lan::viewed_levels::capability::tests::vanilla_join(sync);
         let expected = match registry {
-            Some(_) => Err(crate::content_identity::MISMATCH.to_owned()),
+            Some(_) => Err(crate::content_identity::NEEDS_HORIZON.to_owned()),
             None => Ok(()),
         };
         assert_eq!(joined, expected, "{name}");
