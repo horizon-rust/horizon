@@ -208,6 +208,10 @@ def plan(names, groups, count, seconds=None):
     return planned
 
 
+# The reasons that leave a harness out of every automatic run; any other is hosted runners' own (their data, mostly).
+NOT_AUTOMATIC = ("named only: ", "deep tier: ", "known failing: ")
+
+
 def hosted_left_out(names, config, known_failing=False):
     """{name: reason} for the selected harnesses hosted runners don't run: those the "hosted" entry of
     tools/parity_hosts.json excludes (data their runners lack), left out as playhorizon's excludes are there, the
@@ -218,6 +222,10 @@ def hosted_left_out(names, config, known_failing=False):
                   {name: f"known failing: {why}" for name, why in parity.known_failing(config).items()}),
                **{name: f"local only: {why}" for name, why in config.get("local_only", {}).items()},
                **parity.platform_skips(config, "hosted")}
+    if known_failing:
+        # One hosted runners can't run anyway is known failing first: no runner's pass waits for it.
+        reasons.update({name: f"known failing: {why}" for name, why in parity.known_failing(config).items()
+                        if name in reasons and not reasons[name].startswith("named only: ")})
     return {name: reasons.get(name) or reasons[parity.base_name(name)] for name in names
             if name in reasons or parity.base_name(name) in reasons}
 
@@ -309,7 +317,9 @@ def main(argv=None):
         return 1
     shards = plan(names, groups, count, seconds) if names else []
     Path(args.plan).write_text(json.dumps({"shards": [{"group": group, "harnesses": harnesses}
-                                                      for group, harnesses in shards], "left_out": left_out},
+                                                      for group, harnesses in shards], "left_out": left_out,
+                                          "elsewhere": [name for name, why in left_out.items()
+                                                        if not why.startswith(NOT_AUTOMATIC)]},
                                           indent=1) + "\n", encoding="utf-8")
     for index, (group, harnesses) in enumerate(shards, 1):
         print(f"shard {index}/{len(shards)} {group}: {len(harnesses)}: {' '.join(harnesses)}")

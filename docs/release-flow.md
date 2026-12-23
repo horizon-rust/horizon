@@ -43,8 +43,8 @@ any change that moves the picture on purpose. Like `full-parity`, it is read whe
 Horizon never downloads the game, so pull-request harnesses run only on a registered `horizon-game` runner with
 the maintainer's own copy. No current repository runner advertises that label, so automatic pull-request parity
 (a harness change with no label) is skipped while `SELF_HOSTED_PARITY` is unset instead of queueing for a day
-(#21695); a `run-parity` or `frame-identity` label still queues the job on purpose. Main's batch runs use the dedicated
-`horizon-parity-main` runner, and hosted parity remains the advisory route on Blacksmith.
+(#21695); a `run-parity` or `frame-identity` label still queues the job on purpose. Main's harnesses run on Blacksmith
+(hosted parity) and on the dedicated `horizon-parity-main` runner ([Parity on main](#parity-on-main)).
 
 The job tests the pull request's head merged into main's current tip, which is what merging it would land: harness
 and game fixes that reached main after the branch was made apply to it too, and an old branch runs main's runner
@@ -78,8 +78,8 @@ at most every 3 hours, and a maintainer can run harnesses there too:
 `gh workflow run parity-hosted.yml --ref <branch> -f harnesses="..."`, or `-f base=<commit>` for what the branch's
 changes reach. The data comes encrypted from the maintainers' private `horizon-rust/vanilla-data`. The only thing
 that leaves the runner is the harness logs: the first-attempt and failure logs, holding compared values, log tails and
-names, as this job's public logs already do ([ci-runners.md](ci-runners.md#hosted-parity)). Its result is advisory;
-this job is still the check.
+names, as this job's public logs already do ([ci-runners.md](ci-runners.md#hosted-parity)). For a pull request
+its result is advisory; this job is still the check.
 
 **Platform-specific harnesses.** A harness listed under `linux_only` in `tools/parity_hosts.json` gives
 different results on macOS for a reason that is not a Horizon bug (the reason is printed). `parity.py` skips it on
@@ -180,12 +180,18 @@ fork's pull request: the Team member decides whether to run it, and a skipped ru
 
 ## Parity on main
 
-Most pull requests merge on `verify` alone and leave the vanilla harnesses to `.github/workflows/parity-main.yml`,
-which runs them on main a batch of merges at a time, on the dedicated z2-mini Linux runner:
+Most pull requests merge on `verify` alone and leave the vanilla harnesses to main, where two workflows run them:
 
-- It starts on every push to main, one run at a time (`concurrency: parity-main`). A run that started always
-  finishes; merges that land while it goes on wait in one pending run: GitHub keeps only the newest and cancels the
-  others, so the next run takes them all. The many `cancelled` runs in the list are those pending ones.
+- **Hosted parity** (`.github/workflows/parity-hosted.yml`, [ci-runners.md](ci-runners.md#hosted-parity)) runs every
+  harness at one commit of main, at most every 3 hours after a push, or when started by hand, in about an hour. This is
+  what Nightlies and the SDK wait for ([the gate](ci-runners.md#the-nightlys-gate)).
+- **parity-main** (`.github/workflows/parity-main.yml`) runs them once a night on the dedicated z2-mini Linux runner, for
+  the merges since its last green run, in 4 to 6 hours. It is a second look on another machine: a red night means a
+  harness to look into, but holds nothing.
+
+About parity-main:
+
+- It starts at 01:17 UTC, one run at a time (`concurrency: parity-main`), and by hand on main.
 - `tools/parity_main.py base` gives the newest commit main contains whose parity-main passed (else the last
   merge's parent), and the run is `tools/parity.py --changed <that commit>`: the union of the harnesses every merge
   since then can affect, once, with every earlier pass reused.
@@ -217,15 +223,15 @@ which runs them on main a batch of merges at a time, on the dedicated z2-mini Li
   all) and `prebuild-calls.txt`, each run's `cargo N/M` line with the change in the machine's sccache hits and
   misses since the reading before it. Only parity-main
   collects them (`HORIZON_PARITY_PREBUILD_TIMINGS=1` on its harness step).
-- Nightlies build only on a commit both `checks` and `parity-main` passed on (`tools/release_train.py`,
+- Nightlies build only on a commit both `checks` and hosted parity's full run passed on (`tools/release_train.py`,
   `tools/ci/nightly.py`, see below), so a broken merge holds them instead of reaching players. They take the
-  newest such commit even when a later batch failed: that failure is in merges the green commit doesn't contain, so
-  a broken or flaky harness holds only what landed after the last green run, never the whole Nightly (before
-  2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). `release.yml`
-  also starts when a parity-main run finishes. A forced run (`force=true`) doesn't wait for parity-main.
+  newest such commit even when a later run failed: that failure is in merges the green commit doesn't contain, so
+  a broken harness holds only what landed after the last green run, never the whole Nightly (before
+  2026-11-03, any later failure held every Nightly until a run passed again: 30 h without one). A forced run
+  (`force=true`) doesn't wait for the harnesses.
 - A harness that keeps failing on main while its issue is open gets a known-failing entry in
   `tools/differences/` ([parity-workflow.md](parity-workflow.md)): it still runs and reports, but no longer
-  fails parity-main, so main's last green commit moves on and later merges are checked and bisected on their own.
+  fails either workflow, so main's last green commit moves on and later merges are checked and bisected on their own.
   From 2026-11-15 to 11-17 one batch of regressions kept every run red and no Nightly could ship. Harnesses whose
   difference harms players (crashes, saves, multiplayer) stay off the registry: they hold the Nightly until fixed.
 
@@ -239,8 +245,7 @@ A pull request still runs its own parity job when it changes a harness script, a
 
 `.github/workflows/release.yml` is the batch train: it decides when a new Nightly goes out and starts
 `nightly build` (`.github/workflows/nightly-build.yml`, [Nightly channel](#nightly-channel)) on the commit it
-decided, which builds, signs and publishes it. It starts after every green `checks` or `parity-main` run of a push to
-main, every 10 minutes (so a batch waiting for merges to settle goes out without another merge), and by hand.
+decided, which builds, signs and publishes it. It has started only by hand since 2026-11-15.
 
 The Nightly is built and published by `nightly build` alone, with the mod SDK of its commit ([Mod SDK](#mod-sdk)).
 
@@ -249,7 +254,7 @@ flowchart LR
     pr(["pull request"]) --> checks{"verify<br/>parity"}
     checks -- green --> merge["merge queue<br/>(squash)"]
     merge --> main(["main"])
-    main --> mainchecks{"checks and<br/>parity-main"}
+    main --> mainchecks{"checks and<br/>hosted parity"}
     mainchecks -- green --> decide{"decide<br/>tools/release_train.py"}
     cron(["every 10 minutes"]) --> decide
     decide -- "5 player-facing PRs settled 5 min,<br/>the oldest waited 6 h, or release-now" --> nightly["nightly build:<br/>that commit + the reviewers' picks"]
@@ -278,8 +283,8 @@ The mod SDK of a Nightly is built inside `nightly build`, for the exact main com
    staging built (`target/prebuilt/tools`).
 2. After the game build (including its smoke test), `sdk-publish.yml` gathers identical build data and surfaces,
    builds the generated API source, writes `sdk.json`, and checks every slice's commit, host, side, compiler,
-   checksums and exact carried registry patches. Publication requires successful `checks` and `parity-main` push
-   runs on that exact main SHA, no open `release-blocker`, and `RELEASES_PAUSED` unset.
+   checksums and exact carried registry patches. Publication requires a successful `checks` push run and a
+   green [hosted parity full run](ci-runners.md#the-nightlys-gate) on that exact main SHA, no open `release-blocker`, and `RELEASES_PAUSED` unset.
 3. Only the signing job uses the existing protected, main-only `release` environment. It checks out only the
    signing script from the caller's trusted workflow revision, checks main ancestry again, and hashes the assets
    without running them. The SDK signature names `sdk-<sha>`, not a game tag. No unsigned SDK is accepted.
@@ -368,7 +373,7 @@ There is no daily run: `daily.yml` and the workflows it called (`ignored-tests.y
 | `mod-registry.yml` | Pull requests and pushes to main that change `crates/horizon-mod-package/`, `crates/horizon-mod-registry/` or the workflow itself | On Linux: `horizon-mod-registry`'s tests |
 | `telemetry-server.yml` | Pull requests and pushes to main that change `crates/horizon-telemetry/`, `crates/horizon-telemetry-server/` or the workflow itself | On Linux: `horizon-telemetry-server`'s tests |
 | `parity.yml`, from `ci.yml` (`parity`) and `run-parity.yml` | A pull request from this repository that changes a harness, an oracle, a probe or the runner (automatic only with `SELF_HOSTED_PARITY=true`), or carries the `run-parity` or `frame-identity` label; the `run-parity` label being added | On a registered self-hosted `horizon-game` runner: the harnesses the change can affect (`tools/parity.py --changed`); no current repository runner advertises this label |
-| `parity-main.yml` | Pushes to main; manual dispatch on `main` | On z2-mini's self-hosted Linux `horizon-parity-main` runner: the harnesses the push can affect |
+| `parity-main.yml` | Every night (01:17 UTC); manual dispatch on `main` | On z2-mini's self-hosted Linux `horizon-parity-main` runner: the harnesses the merges since its last green run can affect |
 | `nightly.yml` (`audit`) | Manual dispatch only (no schedule since the Mac mini left in 2026-12) | On a self-hosted macOS `horizon-game` runner, which no machine provides now: every harness (`tools/parity.py --all`) |
 
 An `#[ignore]`d test also runs when something else starts it:
@@ -418,8 +423,8 @@ commits) since the commit the published Nightly was built on:
   `(off main)` for a dry run's base off main. At most 12
   builds a UTC day (the reviewers' `/nightly` builds count): past that the train waits for the next day, except for
   `release-now` and `force=true`.
-- A scheduled run takes main's newest commit where `checks` and `parity-main` passed (a later failed
-  parity-main batch doesn't change it); after a run of either, the commit it passed on, once both passed there.
+- A run takes main's newest commit where `checks` and hosted parity's full run passed (a later failed run doesn't
+  change it).
 
 ### Nightly only
 
@@ -448,7 +453,7 @@ keep a working build until they update themselves. `.github/release-line.txt` st
 | Label | Effect |
 | --- | --- |
 | `feature` | Listed under **New** in the Nightly's and the launcher's notes |
-| `release-now` | A Nightly as soon as main's checks and parity-main pass, past the batch rule and the day's cap |
+| `release-now` | A Nightly as soon as main's checks and hosted parity pass, past the batch rule and the day's cap |
 | `skip-release` | Doesn't trigger a Nightly or a launcher release and isn't listed in the notes |
 | `run-parity` | Runs the parity job once on a fork's pull request |
 | `full-parity` | Requests every affected harness on the `horizon-game` route; no current repository runner advertises this label |
@@ -602,7 +607,7 @@ open `release-blocker`. The reviewers' `/nightly` and the 20:17 UTC build still 
 
 To stop the next Nightlies while a problem is fixed, label an issue about it `release-blocker`. The way out is
 forward: revert the pull request (or `/nightly remove` a pick), label the revert `release-now`, and a fixed Nightly
-is out as soon as main's checks and parity-main pass. Meanwhile a player can pick an earlier build on the launcher's
+is out as soon as main's checks and hosted parity pass. Meanwhile a player can pick an earlier build on the launcher's
 Versions page (the last week's `nightly-<date>`, or a `vX.Y.Z`), and `horizon-server update --version <tag>` does
 the same for a server.
 
@@ -820,9 +825,9 @@ launcher and the website read: both then look the newest launcher tags up one by
 `.github/workflows/nightly-build.yml` builds and publishes the Nightly, the only build players get since
 2026-10-28: when the batch train decides ([Game releases](#game-releases), with the commit as `base`), once a night
 (20:17 UTC) and when a trusted reviewer asks (#2681). It builds main's newest commit where
-`checks` and `parity-main` passed, as a release does (or the `base` input), plus the pull requests the trusted
+`checks` and hosted parity's full run passed, as a release does (or the `base` input), plus the pull requests the trusted
 reviewers picked, merged in their order; with none picked, that commit alone (`tools/ci/nightly.py pick`). No green
-commit (main's newest `checks` or `parity-main` run failed) builds nothing. A night with nothing new publishes nothing. A pull request goes in without a review: a trusted
+commit builds nothing. A night with nothing new publishes nothing. A pull request goes in without a review: a trusted
 reviewer or Ludovic can pick any open pull request to main, reviewed or not (Ludovic, 2026-10-30, at the Team's
 request, because they were often blocked on the launcher; from 2026-10-28 it needed an approving review at the
 head that is built). The guards stay: the pull request must be open and target main, it must leave the

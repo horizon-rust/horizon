@@ -1,8 +1,11 @@
 name: parity-hosted
 # The vanilla harnesses on Blacksmith's runners instead of the Mac mini (docs/ci-runners.md#hosted-parity): the vanilla
 # data comes encrypted from the maintainers' private repository horizon-rust/vanilla-data; Horizon's code still never
-# downloads the game. Advisory for now: nothing waits for it, and its result is not the Mac's `parity / parity`. Runs
-# start from caches that only runs of main write; what is made from the data is sealed in them (see the run job).
+# downloads the game. Runs start from caches that only runs of main write; what is made from the data is sealed in them
+# (see the run job).
+# A full run of main is what a Nightly and an SDK wait for (tools/parity_gate.py, docs/release-flow.md#parity-on-main):
+# it runs again, once, what failed, and adds the few harnesses hosted runners can't run, on parity-main's runner (the
+# detroit job). Every other run is advisory; its result is not the Mac's `parity / parity`.
 # A push to main runs every harness hosted runners can run, for that commit alone, at most every 3 hours (the spacing
 # job) and one run at a time (below).
 # Started by hand: gh workflow run parity-hosted.yml --ref <branch> -f harnesses="food light" (or -f base=<commit>,
@@ -150,11 +153,12 @@ jobs:
       java: ${{ steps.keys.outputs.java }}
       prepare: ${{ steps.keys.outputs.prepare }}
       saves: ${{ steps.gate.outputs.saves }}
+      detroit: ${{ steps.plan.outputs.detroit }}
       trusted: ${{ steps.trusted.outputs.sha }}
       sealed: ${{ steps.trusted.outputs.sealed }}
     steps:
       # First, so nothing else can fail before it: a run without the data's secrets (a fork's, Dependabot's) runs
-      # nothing, and `hosted parity (advisory)` fails saying so. Only whether they are set reaches this job.
+      # nothing, and `hosted parity verdict` fails saying so. Only whether they are set reaches this job.
       - name: Access to the vanilla data
         id: access
         env:
@@ -228,8 +232,8 @@ jobs:
       # As parity.yml: the head merged into main's current tip, what merging it would land; selection then compares
       # with that main, and the run jobs merge the same main commit. Only a head that conflicts with main is tested
       # alone, and only then does the base input count: it is what the head's changes are compared with. A push to
-      # main is tested alone too: it is main, and a run that waited for the one before it would otherwise test a newer
-      # main than the commit its verdict and cache entries name.
+      # main and a full run started by hand there are tested alone too: that is main, and a run that waited for the one
+      # before it would otherwise test a newer main than the commit its verdict and cache entries name.
       - name: The head merged into main (what merging it would land)
         id: merge
         if: steps.access.outputs.data == 'true'
@@ -237,12 +241,14 @@ jobs:
           BASE_SHA: ${{ inputs.base }}
           HEAD_SHA: ${{ steps.head.outputs.sha }}
           EVENT: ${{ github.event_name }}
+          FULL: ${{ inputs.full }}
+          SAVES: ${{ steps.gate.outputs.saves }}
         run: |
           set -euo pipefail
           main=$(git rev-parse origin/main)
-          if [ "$EVENT" = push ]; then
+          if [ "$EVENT" = push ] || [ "$FULL-$SAVES" = true-true ]; then
             { echo "base="; echo "main="; } >> "$GITHUB_OUTPUT"
-            echo "Tested: main ${HEAD_SHA:0:9} as pushed" | tee -a "$GITHUB_STEP_SUMMARY"
+            echo "Tested: main ${HEAD_SHA:0:9} alone" | tee -a "$GITHUB_STEP_SUMMARY"
           elif git -c user.name=parity -c user.email=parity@localhost merge -q --no-edit --no-ff "$main" >/dev/null 2>&1; then
             { echo "base=$main"; echo "main=$main"; } >> "$GITHUB_OUTPUT"
             echo "Tested: head ${HEAD_SHA:0:9} merged into main ${main:0:9}" | tee -a "$GITHUB_STEP_SUMMARY"
@@ -280,6 +286,7 @@ jobs:
           HARNESSES: ${{ inputs.harnesses }}
           FULL: ${{ inputs.full }}
           EVENT: ${{ github.event_name }}
+          SAVES: ${{ steps.gate.outputs.saves }}
           PARITY_SHARED: ${{ runner.temp }}/parity-shared
         run: |
           set -euo pipefail
@@ -298,13 +305,13 @@ jobs:
           echo "full=$([ "${selection[0]}" = --all ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           python3 tools/parity_plan.py --hosted "${known[@]}" --plan "$RUNNER_TEMP/plan.json" -- "${selection[@]}" |
             tee -a "$GITHUB_STEP_SUMMARY"
-          python3 - <<'EOF'
-          import json, os
+          python3 - "${selection[0]}" <<'EOF'
+          import json, os, sys
+          full = sys.argv[1] == "--all"
           plan = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "plan.json")))
           # For the verdict, which has no checkout: each known failing entry (a harness's or one shard's) with every
           # harness or shard it covers, those left out of this plan included: it can come off only when all of them
           # passed here.
-          import sys
           sys.path.insert(0, "tools")
           import parity
           found = list(parity.harnesses())
@@ -318,7 +325,13 @@ jobs:
           include = [{"shard": index, "of": len(shards), "group": shard["group"], "harnesses": " ".join(shard["harnesses"]),
                       "saves_build": first[shard["group"]] == index}
                      for index, shard in enumerate(shards, 1)]
+          # A full run of main has parity-main's runner run what hosted runners can't (the detroit job): planned then,
+          # not left out. That runner takes main's code only, so any other run leaves them out.
+          detroit = plan["elsewhere"] if os.environ["SAVES"] == "true" and full else []
+          for name in detroit:
+              del plan["left_out"][name]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+              output.write(f"detroit={' '.join(detroit)}\n")
               output.write(f"matrix={json.dumps({'include': include})}\n")
               output.write(f"shards={len(shards)}\n")
               output.write(f"left_out={json.dumps(plan['left_out'])}\n")
@@ -341,7 +354,8 @@ jobs:
     needs: plan
     if: needs.plan.outputs.data == 'true' && needs.plan.outputs.shards != '0'
     runs-on: blacksmith-16vcpu-ubuntu-2404
-    timeout-minutes: 90
+    # 30-45 min; a cold build 25-40 of it. The rerun of a full run's failures adds a few, its own limit at most.
+    timeout-minutes: 135
     strategy:
       fail-fast: false
       matrix: ${{ fromJSON(needs.plan.outputs.matrix) }}
@@ -357,6 +371,9 @@ jobs:
       PARITY_HOSTS: ''
       # A harness retried after a first failure keeps that run's log (tools/parity.py): uploaded below.
       PARITY_KEEP_FIRST_LOGS: "1"
+      # This attempt's identity, as parity-main's: the rerun judges only the list of failures this run wrote, and
+      # tools/parity_results.py reads only this run's report. The oracle shim keys no PARITY_ variable.
+      PARITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
       # This fresh runner has one parity run, which owns the oracle cache alone: tools/parity.py may remove a damaged
       # hash database before the shims start (elsewhere another run in the checkout may have it open).
       PARITY_REPAIR_ORACLE_HASHES: "1"
@@ -685,18 +702,43 @@ jobs:
           EOF
       - name: The shard's harnesses
         id: harnesses
+        # A full run judges a failure by the rerun below; any other run ends here.
+        continue-on-error: ${{ needs.plan.outputs.full == 'true' }}
         env:
           HARNESSES: ${{ matrix.harnesses }}
         run: |
           # The restored parity state holds main's earlier results: only records finished after this file are this
-          # run's (the step below). A file, not a variable: the harnesses must see nothing that differs per run.
+          # run's (tools/parity_results.py). A file, not a variable: the harnesses must see nothing that differs per run.
           touch "$RUNNER_TEMP/harnesses-started"
           read -ra names <<< "$HARNESSES"
           python3 tools/parity.py --timeout 2400 "${names[@]}"
-      # The first run's log of each retried harness, and the last log of each that did not pass (compared values, log
-      # tails and names, as parity.yml's), kept 3 days. Nothing else of .local/ or the data leaves the runner, but
-      # results-<shard>.json: each harness this run finished, whether it passed and whether it was retried, from its
-      # saved record. A harness with no record finished in this run is left out of it: the verdict says it did not
+      # parity-main's own rule (tools/parity_main.py verdict): the run passes when every failed harness passes when run
+      # again, once, at the same commit. Each one that needed it is named in the verdict. The base it is given only has
+      # to be an earlier commit: nothing is searched. The batch's logs first, or the rerun's would replace them.
+      - name: The failed harnesses again, the shard's verdict
+        id: again
+        if: ${{ needs.plan.outputs.full == 'true' && steps.harnesses.outcome == 'failure' }}
+        timeout-minutes: 45
+        run: |
+          rm -rf .local/parity-runner/batch-logs
+          if [ -d .local/parity-runner/logs ]; then cp -R .local/parity-runner/logs .local/parity-runner/batch-logs; fi
+          python3 tools/parity_main.py verdict "$(git rev-parse HEAD^1)"
+      # parity-main's unit tests, on one runner of a full run, after its harnesses: their probes share its builds
+      # (tools/parity.py's profile settings).
+      - name: Unit tests that need the vanilla data
+        if: ${{ !cancelled() && needs.plan.outputs.full == 'true' && matrix.shard == 1 && steps.harnesses.outcome != 'skipped' }}
+        timeout-minutes: 30
+        env:
+          CARGO_PROFILE_RELEASE_LTO: "false"
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_INCREMENTAL: "true"
+          CARGO_PROFILE_DEV_OPT_LEVEL: "3"
+        run: |
+          CARGO_TARGET_DIR="$PWD/.local/parity-target" \
+            bash tools/ci/vanilla-unit-tests.sh "-p horizon-client" "-p horizon-client-lib"
+      # The logs of what failed or was retried (compared values, log tails and names, as parity.yml's) and
+      # results-<shard>.json, kept 3 days (tools/parity_results.py). Nothing else of .local/ or the data leaves the
+      # runner. A harness with no record finished in this run is left out of the results: the verdict says it did not
       # finish, never that it passed. A first log is moved aside before its retry starts, so a shard stopped mid-retry
       # leaves one with no outcome: never read as passed.
       - name: The logs to keep
@@ -705,35 +747,9 @@ jobs:
           HARNESSES: ${{ matrix.harnesses }}
           SHARD: ${{ matrix.shard }}
         run: |
-          python3 - <<'EOF'
-          import json, os, shutil, time
-          from pathlib import Path
-          logs, kept = Path(".local/parity-runner/logs"), Path(os.environ["RUNNER_TEMP"]) / "parity-hosted-logs"
-          kept.mkdir(parents=True, exist_ok=True)
-          try:
-              records = json.loads(Path(".local/parity-runner/state.json").read_text())["harnesses"]
-          except (OSError, ValueError, KeyError):
-              records = {}
-          try:
-              # tools/parity.py's own format and clock for a record's `finished`.
-              started = time.strftime("%Y-%m-%dT%H:%M:%S", time.localtime(
-                  Path(os.environ["RUNNER_TEMP"], "harnesses-started").stat().st_mtime))
-          except OSError:
-              started = None  # the harnesses never started: nothing here is this run's
-          names = os.environ["HARNESSES"].split()
-          ours = {name: records[name] for name in names if started and isinstance(records.get(name), dict)
-                  and str(records[name].get("finished", "")) >= started}
-          for name in names:
-              chosen = [logs / f"{name}.first-run.log"]
-              if ours.get(name, {}).get("status") != "pass":
-                  chosen.append(logs / f"{name}.log")
-              for log in chosen:
-                  if log.exists():
-                      shutil.copy(log, kept)
-          results = {name: {"status": "pass" if record.get("status") == "pass" else "fail",
-                            "retried": bool(record.get("retried"))} for name, record in ours.items()}
-          (kept / f"results-{os.environ['SHARD']}.json").write_text(json.dumps(results))
-          EOF
+          read -ra names <<< "$HARNESSES"
+          python3 tools/parity_results.py "$SHARD" "$RUNNER_TEMP/parity-hosted-logs" "$RUNNER_TEMP/harnesses-started" \
+            "${names[@]}"
       - name: Upload the logs to keep
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -848,14 +864,82 @@ jobs:
           path: ${{ env.SEALED }}/build
           key: ${{ steps.entries.outputs.build }}
 
+  # What hosted runners can't run (their data leaves it out: tools/parity_hosts.json "hosted"), on parity-main's runner
+  # as parity-main.yml runs it, and only in a full run of main. Its data stays there: a results file and the logs of
+  # what failed are all that leaves. That runner takes one job at a time and none but main's (its own hook refuses
+  # the rest), so this job may wait for parity-main's nightly run.
+  detroit:
+    name: hosted parity on Detroit
+    needs: plan
+    if: needs.plan.outputs.detroit != ''
+    runs-on: [self-hosted, linux, horizon-parity-main]
+    timeout-minutes: 300
+    env:
+      PARITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+      PARITY_KEEP_FIRST_LOGS: "1"
+      PARITY_HOSTS: ''
+      # As parity-main.yml, where these are explained.
+      HORIZON_SHARED_SOURCE: /srv/horizon-parity-main/source
+      HORIZON_PREPARED_CACHE: /srv/horizon-parity-main/cache
+      HORIZON_PERSISTENT_CACHE: 'true'
+      PARITY_SHARED: /srv/horizon-parity-main/cache/parity-shared
+      HORIZON_COMPILE_LOCK_ROLE: main
+      HARNESSES: ${{ needs.plan.outputs.detroit }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.plan.outputs.head }}
+          fetch-depth: 0
+          persist-credentials: false
+          clean: false
+      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
+        with:
+          toolchain: stable
+      - name: Tools from the runner
+        run: bash tools/ci/runner-env.sh
+      - name: Vanilla data, and resources prepared by this preparer
+        run: bash tools/ci/vanilla-data.sh
+      - name: The harnesses hosted runners can't run
+        id: harnesses
+        continue-on-error: true
+        # exec: a cancelled job's signals reach tools/parity.py, which stops its builds' process groups.
+        run: |
+          rm -rf "$RUNNER_TEMP/parity-hosted-logs"
+          touch "$RUNNER_TEMP/harnesses-started"
+          read -ra names <<< "$HARNESSES"
+          exec python3 tools/parity.py --timeout 2400 "${names[@]}"
+      - name: The failed harnesses again, this runner's verdict
+        if: steps.harnesses.outcome == 'failure'
+        timeout-minutes: 50
+        env:
+          HORIZON_COMPILE_LOCK_ROLE: 'off'
+        run: |
+          rm -rf .local/parity-runner/batch-logs
+          if [ -d .local/parity-runner/logs ]; then cp -R .local/parity-runner/logs .local/parity-runner/batch-logs; fi
+          python3 tools/parity_main.py verdict "$(git rev-parse HEAD^1)"
+      - name: The logs to keep
+        if: always()
+        run: |
+          read -ra names <<< "$HARNESSES"
+          python3 tools/parity_results.py detroit "$RUNNER_TEMP/parity-hosted-logs" "$RUNNER_TEMP/harnesses-started" \
+            "${names[@]}"
+      - name: Upload the logs to keep
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: parity-hosted-logs-detroit
+          path: ${{ runner.temp }}/parity-hosted-logs/
+          if-no-files-found: ignore
+          retention-days: 3
+
   # The job to read: it fails when hosted parity failed or did not run at all. Its summary is the verdict: the tested
-  # commit, how many harnesses were planned and passed, which failed, passed only on retry or did not finish, which
-  # known failing ones passed, and what was left out and why. The same as JSON in the parity-hosted-verdict artifact
+  # commit, how many harnesses were planned and passed, which failed, passed only when run again or did not finish,
+  # which known failing ones passed, and what was left out and why. tools/parity_gate.py reads it with the run's jobs. The same as JSON in the parity-hosted-verdict artifact
   # and on one `parity-hosted-verdict {...}` line of this job's log. Main's verdict is a run whose event is push. A
   # push run the spacing job skipped passes with its one line, and leaves no verdict: the newest verdict is a real one.
   result:
-    name: hosted parity (advisory)
-    needs: [spacing, plan, run]
+    name: hosted parity verdict
+    needs: [spacing, plan, run, detroit]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -877,6 +961,8 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           DATA: ${{ needs.plan.outputs.data }}
           RUN: ${{ needs.run.result }}
+          DETROIT: ${{ needs.detroit.result }}
+          DETROIT_HARNESSES: ${{ needs.plan.outputs.detroit }}
           SHARDS: ${{ needs.plan.outputs.shards }}
           LEFT_OUT: ${{ needs.plan.outputs.left_out }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
@@ -916,6 +1002,8 @@ jobs:
               return re.sub(r"([\\`*_{}\[\]()<>#+!|~&-])", r"\\\1", json.dumps(text)[1:-1])
           planned = [name for shard in parsed(env["MATRIX"], {}).get("include", []) if isinstance(shard, dict)
                      for name in str(shard.get("harnesses", "")).split()]
+          detroit = env["DETROIT_HARNESSES"].split()
+          planned += detroit
           # {entry: every harness or shard it covers}, from the plan job.
           known = {str(entry): [str(name) for name in names]
                    for entry, names in parsed(env["KNOWN_FAILING"], {}).items() if isinstance(names, list)}
@@ -937,6 +1025,7 @@ jobs:
           blocking = [name for name in failed if entry(name) is None]
           again = [name for name in failed if entry(name) is not None]
           retried = [name for name in passed if results[name].get("retried")]
+          reran = [name for name in passed if results[name].get("rerun")]
           # An entry can come off only when every harness or shard it covers passed here, those the plan left out
           # included; one that passed wherever it ran, but not everywhere, is said so.
           passing = set(passed)
@@ -956,6 +1045,8 @@ jobs:
               verdict, ok = "Hosted parity: nothing to run.", True
           elif run != "success":
               verdict, ok = f"FAILED: hosted parity's shards ended {run}: see their jobs", False
+          elif detroit and env["DETROIT"] != "success":
+              verdict, ok = f"FAILED: hosted parity on Detroit ended {env['DETROIT']}: see its job", False
           elif not lists:
               verdict, ok = "FAILED: incomplete: the shards' results could not be downloaded", False
           elif unfinished:
@@ -963,15 +1054,19 @@ jobs:
           elif blocking:
               verdict, ok = f"FAILED: {len(blocking)} harnesses failed", False
           else:
-              verdict, ok = f"Hosted parity passed: {shards} shards.", True
+              verdict, ok = f"Hosted parity passed: {shards} shards{' and Detroit' if detroit else ''}.", True
+          if reran:
+              # Said wherever the verdict is read: a real fault that shows now and then must not hide behind a rerun.
+              verdict += f" Passed only when run again: {listed(reran)}."
           head = env["HEAD_SHA"] if SHA.fullmatch(env["HEAD_SHA"]) else None
           main = env["MAIN_SHA"] if SHA.fullmatch(env["MAIN_SHA"]) else None
           selection = "full" if env["FULL"] == "true" else "subset"
-          record = {"run": env.get("GITHUB_RUN_ID"), "event": env["EVENT"], "ref": env["REF"], "commit": head,
+          record = {"run": env.get("GITHUB_RUN_ID"), "attempt": env.get("GITHUB_RUN_ATTEMPT"), "event": env["EVENT"], "ref": env["REF"], "commit": head,
                     "merged_into_main": main, "selection": selection, "passed": ok, "verdict": verdict,
-                    "planned": len(planned), "harnesses_passed": len(passed) if lists else None,
+                    "planned": len(planned), "harnesses": planned, "detroit": detroit, "harnesses_passed": len(passed) if lists else None,
                     **{key: value if lists else None for key, value in (
-                        ("failed", blocking), ("passed_on_retry", retried), ("known_failing_failed", again),
+                        ("failed", blocking), ("passed_on_retry", retried), ("passed_on_rerun", reran),
+                        ("known_failing_failed", again),
                         ("known_failing_passed", off), ("known_failing_passed_where_run", partly),
                         ("did_not_finish", unfinished))},
                     "left_out": left}
@@ -982,7 +1077,8 @@ jobs:
               print(f"{len(planned)} harnesses planned: {len(passed)} passed, {len(blocking)} failed, {len(again)} "
                     f"known failing failed again, {len(unfinished)} did not finish; {len(left)} left out.\n")
               print(f"- failed: {listed(blocking)}")
-              print(f"- passed only on retry: {listed(retried)}")
+              print(f"- **passed only when run again at this commit: {listed(reran)}**")
+              print(f"- passed on a retry within its run: {listed(retried)}")
               print(f"- known failing, failed again: {listed(again)}")
               print(f"- known failing, passed in every shard (can come off the differences registry in "
                     f"tools/differences/ once parity-main agrees): {listed(off)}")

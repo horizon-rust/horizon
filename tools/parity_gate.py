@@ -1,0 +1,236 @@
+#!/usr/bin/env python3
+"""Whether the vanilla harnesses passed on a commit of main: what a Nightly and an SDK may be published from.
+
+    python3 tools/parity_gate.py SHA     # exit 0 when they did, else 1, and why
+
+A commit is green when hosted parity's full run (.github/workflows/parity-hosted.yml) at exactly that commit is. A commit
+from before that rule (2026-12) is also green when parity-main's run of its push is. parity-main's nightly runs are a
+second look at main, never proof here.
+
+Hosted parity's run counts only when all of this holds; anything missing, unreadable or unexpected is not green:
+- the runs API names it as that workflow file's, a push or hand start on main, in this repository and not a fork, at
+  that commit, finished with success. The newest full run at the commit decides; a push run the spacing job ended is
+  green with no verdict, and is never one;
+- its jobs: the plan, each shard 1 to N once, Detroit's part (whenever the plan has one) and the verdict all succeeded;
+- its verdict (the artifact asked for by that run's id, so only its own jobs wrote it): this run and attempt, this
+  commit, not merged with another, the full selection, nothing failed, nothing unfinished;
+- every harness the commit's tree holds was planned, or is left out for a reason that leaves it out of parity-main too
+  (NOT_GATING).
+
+A harness that failed and passed when run again at the same commit counts as passed (parity-main's rule), and is named
+wherever a commit is taken as green, so a real fault that shows only now and then is not lost.
+
+Nothing is read by an artifact's, a cache's or a status's name alone: a pull request can make those. The one listing by
+name (candidates) only proposes commits, and each goes through the checks above.
+"""
+import io
+import json
+import os
+import re
+import subprocess
+import sys
+import zipfile
+
+try:
+    from . import release_train as train
+except ImportError:
+    import release_train as train
+
+WORKFLOW = ".github/workflows/parity-hosted.yml"
+VERDICT = "parity-hosted-verdict"
+BRANCH = "main"
+EVENTS = {"push", "workflow_dispatch"}
+SHARD = re.compile(r"hosted parity (\d+)/(\d+) \([a-z+]+\)")
+JOBS = ("hosted parity plan", "hosted parity verdict")
+DETROIT = "hosted parity on Detroit"
+# Why tools/parity_plan.py left a harness out, where parity-main doesn't run it or wait for it either.
+NOT_GATING = ("named only: ", "deep tier: ", "known failing: ")
+MAX_VERDICT = 1 << 20
+
+
+class NotGreen(Exception):
+    pass
+
+
+def require(condition, why):
+    if not condition:
+        raise NotGreen(why)
+
+
+def api(path):
+    return train.gh_json("api", f"repos/{train.REPO}/{path}".rstrip("/"))
+
+
+def download(artifact):
+    return subprocess.run(["gh", "api", f"repos/{train.REPO}/actions/artifacts/{int(artifact)}/zip"],
+                          capture_output=True, check=True).stdout
+
+
+def tree_harnesses(sha):
+    """The names tools/parity.py runs at a commit, from its own files (harnesses() there)."""
+    listed = train.run("git", "ls-tree", "--name-only", sha, "tools/").splitlines()
+    names = [match[1] for path in listed if (match := re.fullmatch(r"tools/test_(\w+)_parity\.py", path))]
+    grep = subprocess.run(["git", "grep", "-E", "^PARITY_(MANUAL|SHARDS) *=", sha, "--", "tools/test_*_parity.py"],
+                          cwd=train.ROOT, capture_output=True, text=True)
+    require(grep.returncode in (0, 1), "the commit's harnesses could not be read")
+    settings = {}
+    for line in grep.stdout.splitlines():
+        match = re.match(rf"{sha}:tools/test_(\w+)_parity\.py:(PARITY_\w+) *= *(.*)", line)
+        require(match, "the commit's harnesses could not be read")
+        settings.setdefault(match[1], {})[match[2]] = match[3]
+    found = set()
+    for name in names:
+        chosen = settings.get(name, {})
+        if "PARITY_MANUAL" in chosen:
+            continue
+        count = int(re.match(r"\d+", chosen.get("PARITY_SHARDS", "1"))[0])
+        found |= {f"{name}#{index}" for index in range(1, count + 1)} if count > 1 else {name}
+    return found
+
+
+def ours(run, sha, repository):
+    return (run.get("path") == WORKFLOW and run.get("event") in EVENTS and run.get("head_branch") == BRANCH
+            and run.get("head_sha") == sha and (run.get("repository") or {}).get("id") == repository
+            and (run.get("head_repository") or {}).get("id") == repository)
+
+
+def verdict(run):
+    """The verdict this run itself uploaded in its last attempt, or None."""
+    listed = api(f"actions/runs/{run['id']}/artifacts?name={VERDICT}&per_page=100")["artifacts"]
+    listed = [entry for entry in listed if entry["name"] == VERDICT and not entry["expired"]
+              and (entry.get("workflow_run") or {}).get("id") == run["id"]]
+    if not listed:
+        return None
+    with zipfile.ZipFile(io.BytesIO(download(max(listed, key=lambda entry: entry["id"])["id"]))) as archive:
+        require(archive.namelist() == ["verdict.json"] and archive.infolist()[0].file_size <= MAX_VERDICT,
+                "its verdict isn't one")
+        record = json.loads(archive.read("verdict.json"))
+    require(isinstance(record, dict), "its verdict isn't one")
+    return record
+
+
+def check_jobs(run, detroit):
+    listed = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")
+    require(listed["total_count"] == len(listed["jobs"]), "not all its jobs could be read")
+    ended = {}
+    for job in listed["jobs"]:
+        require(job["name"] not in ended, f"two jobs are called {job['name']}")
+        ended[job["name"]] = job["conclusion"]
+    shards = {name: match for name in ended if (match := SHARD.fullmatch(name))}
+    counts = {int(match[2]) for match in shards.values()}
+    require(len(counts) == 1 and sorted(int(match[1]) for match in shards.values()) == list(range(1, max(counts) + 1)),
+            "a shard is missing")
+    for name in (*JOBS, *shards, *([DETROIT] if detroit else [])):
+        require(ended.get(name) == "success", f"its job {name} ended {ended.get(name) or 'missing'}")
+
+
+def check_verdict(run, record, sha):
+    for key, wanted in (("run", str(run["id"])), ("attempt", str(run["run_attempt"])), ("commit", sha),
+                        ("event", run["event"]), ("ref", f"refs/heads/{BRANCH}"), ("merged_into_main", None),
+                        ("selection", "full"), ("passed", True), ("failed", []), ("did_not_finish", [])):
+        require(key in record and record[key] == wanted and type(record[key]) is type(wanted),
+                f"its verdict's {key} is {str(record.get(key, 'missing'))[:200]}")
+    harnesses, left_out = record.get("harnesses"), record.get("left_out")
+    require(isinstance(harnesses, list) and isinstance(left_out, dict) and isinstance(record.get("detroit"), list),
+            "its verdict lists no harnesses")
+    require(len(harnesses) == len(set(harnesses)) == record.get("planned") and harnesses, "its verdict's counts differ")
+    require(len(record.get("known_failing_failed", [])) + record.get("harnesses_passed", 0) == len(harnesses),
+            "not every planned harness has a result")
+    skipped = sorted(name for name, why in left_out.items() if not str(why).startswith(NOT_GATING))
+    require(not skipped, f"not run: {', '.join(skipped)[:300]}")
+    missing = sorted(tree_harnesses(sha) - set(harnesses) - set(left_out))
+    require(not missing, f"never planned: {', '.join(missing)[:300]}")
+
+
+def hosted(sha):
+    """(None, the verdict) when hosted parity's full run at exactly this commit is green, else (why it isn't, None)."""
+    try:
+        require(re.fullmatch(r"[0-9a-f]{40}", sha), "not a full commit SHA")
+        repository = api("")["id"]
+        require(isinstance(repository, int), "the repository could not be read")
+        found = api(f"actions/workflows/parity-hosted.yml/runs?branch={BRANCH}&head_sha={sha}&per_page=100")
+        runs = sorted((run for run in found["workflow_runs"] if ours(run, sha, repository)),
+                      key=lambda run: run["id"], reverse=True)
+        for run in runs:
+            if run["status"] != "completed":
+                continue
+            record = verdict(run)
+            if record is None and run["conclusion"] == "success":
+                continue  # the spacing job ended it, or its verdict is gone: either way no proof
+            if record and record.get("selection") == "subset":
+                continue  # a few harnesses by name: says nothing about the rest
+            require(run["conclusion"] == "success", f"run {run['id']} ended {run['conclusion']}")
+            check_verdict(run, record, sha)
+            check_jobs(run, record["detroit"])
+            return None, record
+        return "no finished full run of hosted parity on main at this commit", None
+    except NotGreen as problem:
+        return str(problem), None
+    # An API or git call that failed, or an answer of another shape: unknown is not green.
+    except (SystemExit, subprocess.CalledProcessError, OSError, ValueError, LookupError, TypeError, AttributeError,
+            zipfile.BadZipFile) as error:
+        return f"hosted parity's run could not be read ({type(error).__name__})", None
+
+
+def report(sha, record):
+    """Name the harnesses that passed only when run again, on stderr and in the job's summary."""
+    names = [name for name in record.get("passed_on_rerun") or [] if re.fullmatch(r"[\w.#-]+", str(name))]
+    if not names:
+        return
+    line = f"Vanilla harnesses that passed only when run again at {sha[:9]}: {', '.join(names)}"
+    print(f"::warning::{line}" if os.environ.get("GITHUB_ACTIONS") else line, file=sys.stderr)
+    if os.environ.get("GITHUB_STEP_SUMMARY"):
+        with open(os.environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+            summary.write(f"**{line}**\n")
+
+
+def passed(sha):
+    problem, record = hosted(sha)
+    if problem is None:
+        report(sha, record)
+        return True
+    print(f"hosted parity at {sha[:9]}: {problem}", file=sys.stderr)
+    return train.passed_on("parity-main", sha)
+
+
+def hosted_candidates(limit=20):
+    """Commits hosted parity's verdicts name, newest first: proposals, each still to be checked."""
+    found = api(f"actions/artifacts?name={VERDICT}&per_page=100")["artifacts"]
+    heads = [(entry["id"], (entry.get("workflow_run") or {})) for entry in found if not entry["expired"]]
+    return list(dict.fromkeys(run["head_sha"] for _, run in sorted(heads, key=lambda pair: -pair[0])
+                              if run.get("head_branch") == BRANCH))[:limit]
+
+
+def newest_green(also=lambda sha: True):
+    """The newest commit of main the harnesses passed on, and that `also` accepts, or None."""
+    here = record = None
+    for sha in hosted_candidates():
+        if also(sha):
+            problem, record = hosted(sha)
+            if problem is None:
+                here = sha
+                break
+    runs = train.gh_json("run", "list", "--repo", train.REPO, "--workflow", "parity-main", "--branch", BRANCH,
+                         "--event", "push", "--status", "success", "--limit", "20", "--json",
+                         "headSha,status,conclusion")
+    before = next((run["headSha"] for run in runs if run["status"] == "completed" and run["conclusion"] == "success"
+                   and also(run["headSha"])), None)
+    # Of two, the later one on main: it contains the other.
+    if here and before and subprocess.run(["git", "merge-base", "--is-ancestor", before, here],
+                                          cwd=train.ROOT).returncode:
+        return before
+    if here:
+        report(here, record)
+    return here or before
+
+
+def main():
+    if len(sys.argv) != 2:
+        sys.exit("usage: tools/parity_gate.py SHA")
+    green = passed(sys.argv[1])
+    print("green" if green else "not green")
+    return 0 if green else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

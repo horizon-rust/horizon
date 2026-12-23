@@ -35,7 +35,8 @@ EFFECTS = [
                        "requests can't merge.",
      "An organisation owner sets `SELF_HOSTED_CI` to `off` (or `light`), then the authors push again or a Team "
      "member re-runs the checks. Forks' pull requests see no repository variable: they wait for the runners."),
-    ("horizon-parity-main", "parity-main doesn't run, so no newer commit of main is green for the Nightly: Nightlies "
+    ("horizon-parity-main", "Hosted parity's full runs of main wait for their part on it (and the nightly parity-main "
+                            "doesn't run), so no newer commit of main is green for the Nightly: Nightlies "
                             "keep shipping the last green commit or nothing.",
      "Nothing to do on GitHub: the harnesses need the maintainer's Minecraft. Merge on `verify` as usual; label "
      "risky pull requests `needs-proof`."),

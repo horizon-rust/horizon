@@ -6,7 +6,7 @@ name: checks
 # pull requests skip it. Disposable hosted runners keep forks away from the Mac mini's release and parity data.
 # parity: the vanilla harnesses a pull request's changes can affect, on the Mac mini's runner, which holds the
 # maintainer's own Minecraft files (Horizon never downloads the game); .github/workflows/parity.yml. Only for a pull
-# request that changes a harness, oracle, probe or the runner: the rest are checked on main by parity-main. Automatic
+# request that changes a harness, oracle, probe or the runner: the rest are checked on main by hosted parity and parity-main. Automatic
 # parity queues only with SELF_HOSTED_PARITY=true (no horizon-game runner is registered now, so an automatic job
 # would wait a day for nobody, #21695); a run-parity or frame-identity label still runs it on purpose. A fork's pull
 # request runs it only when a maintainer adds the run-parity label (.github/workflows/run-parity.yml), so labels
@@ -1038,8 +1038,8 @@ jobs:
           export HORIZON_LAUNCHER_TRASH="$scratch/trash" HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
           export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
           cargo +stable test --release --locked
-  # Most pull requests leave the harnesses to parity-main, which runs them on main a batch of merges at a time
-  # (.github/workflows/parity-main.yml; releases wait for it). A pull request still runs them itself when it changes
+  # Most pull requests leave the harnesses to main, where hosted parity runs them (releases wait for it) and
+  # parity-main does once a night (docs/release-flow.md#parity-on-main). A pull request still runs them itself when it changes
   # a harness, an oracle, a probe or the runner, or carries the run-parity label (run-parity.yml, when it is added).
   parity-scope:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -1081,7 +1081,7 @@ jobs:
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "explicit=false" >> "$GITHUB_OUTPUT"
-            echo "No harness, oracle, probe or runner change: parity-main checks this on main"
+            echo "No harness, oracle, probe or runner change: hosted parity checks this on main"
           fi
   parity:
     needs: parity-scope
