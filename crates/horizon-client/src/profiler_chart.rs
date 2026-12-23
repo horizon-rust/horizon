@@ -113,6 +113,14 @@ impl FrameProfile {
         self.nodes[parent].children.push(at);
         at
     }
+    /// Adds `nanos` to the section at `path` below `root` (`root` itself for
+    /// an empty path), making the sections on the way with no time of their
+    /// own: a profiler's entries (`ActiveProfiler.PathEntry`), as the parity
+    /// probe feeds them.
+    pub fn add(&mut self, path: &[&'static str], nanos: u64) {
+        let at = path.iter().fold(0, |at, name| self.child(at, name));
+        self.nodes[at].nanos += nanos;
+    }
     /// Adds one frame of `frame` wall time and the spans recorded in it
     /// (each after the spans inside it, one level deeper: [`spans::take_raw`]).
     /// A span whose enclosing span did not end in the frame sits under `root`.
@@ -161,13 +169,8 @@ impl FrameProfile {
         let measured = total as f32;
         total = total.max(own);
         global = global.max(total);
-        let share = |nanos: f64, of: u64| {
-            if of == 0 {
-                0.0
-            } else {
-                nanos * 100.0 / of as f64
-            }
-        };
+        // As Java divides: a section with no time at all shows NaN.
+        let share = |nanos: f64, of: u64| nanos * 100.0 / of as f64;
         let mut list: Vec<ResultField> = children
             .iter()
             .map(|&c| {
@@ -187,11 +190,16 @@ impl FrameProfile {
                 global_percentage: share(rest, global),
             });
         }
-        // `ResultField.compareTo`: the biggest share first; ties by name, backwards.
+        // `ResultField.compareTo`: the biggest share first; ties (and NaN, which a
+        // whole list shares) by name, backwards.
         list.sort_by(|a, b| {
-            b.percentage
-                .total_cmp(&a.percentage)
-                .then_with(|| b.name.cmp(&a.name))
+            if b.percentage < a.percentage {
+                std::cmp::Ordering::Less
+            } else if b.percentage > a.percentage {
+                std::cmp::Ordering::Greater
+            } else {
+                b.name.cmp(&a.name)
+            }
         });
         let mut name = String::from(ROOT);
         for segment in path {
@@ -219,12 +227,25 @@ pub struct ProfilerChart {
     profile: FrameProfile,
     /// Whether the last frame collected: this frame's spans were recorded.
     collecting: bool,
-    /// The render thread records its spans because of the chart.
-    recording: bool,
     /// `profilerTreePath` below `root`.
     path: Vec<&'static str>,
 }
 impl ProfilerChart {
+    /// A chart showing `profile` (`setPieChartResults`), as the parity probe
+    /// drives it.
+    pub fn showing(profile: FrameProfile) -> Self {
+        Self {
+            shown: true,
+            profile,
+            collecting: true,
+            path: Vec::new(),
+        }
+    }
+    /// The lines it shows now (`getTimes` of the open section), `None` while
+    /// hidden or before its first frame.
+    pub fn lines(&self) -> Option<Vec<ResultField>> {
+        self.results()
+    }
     /// `toggleProfilerChart`; `overlay` is the debug overlay's visibility.
     pub fn toggle(&mut self, overlay: &mut bool) {
         self.shown = !*overlay || !self.shown;
@@ -239,36 +260,33 @@ impl ProfilerChart {
     /// The end of a frame on the render thread (`Minecraft.constructProfiler`
     /// and `finishProfilers`): while the chart shows, the frame's wall time and
     /// its spans add to the profile; otherwise the profile is dropped. The
-    /// render thread records its spans only while the chart collects (unless
-    /// something else has them on), so a closed chart costs nothing; the first
-    /// frame after it opens recorded no spans and is left out.
+    /// chart asks the render thread for its spans only while it collects
+    /// ([`spans::record_for_chart`], apart from any capture's request), so a
+    /// closed chart costs nothing; the first frame after it opens may have
+    /// recorded no spans and is left out.
     pub fn frame(&mut self, overlay: bool, frame: Duration, spans: &[Span]) {
         if !self.collects(overlay) {
-            if std::mem::take(&mut self.recording) {
-                spans::record_here(false);
-            }
             if std::mem::take(&mut self.collecting) {
+                spans::record_for_chart(false);
                 self.profile = FrameProfile::default();
             }
             return;
         }
-        let recorded = self.collecting && spans::recording_here();
-        if !spans::recording_here() {
-            spans::record_here(true);
-            self.recording = true;
-        }
-        self.collecting = true;
-        if recorded {
+        if std::mem::replace(&mut self.collecting, true) {
             self.profile.add_frame(frame, spans);
+        } else {
+            spans::record_for_chart(true);
         }
     }
     /// The open section's path below `root` (`profilerTreePath`).
     pub fn path(&self) -> &[&'static str] {
         &self.path
     }
-    /// The lines the chart shows now, `None` before its first frame.
+    /// The lines the chart shows now, `None` while it is hidden or before its
+    /// first frame.
     fn results(&self) -> Option<Vec<ResultField>> {
-        (self.collecting && !self.profile.is_empty()).then(|| self.profile.times(&self.path))
+        (self.shown && self.collecting && !self.profile.is_empty())
+            .then(|| self.profile.times(&self.path))
     }
     /// `profilerPieChartKeyPress`: a number key opens that section (not
     /// `unspecified`), 0 goes back up (never above `root`).
@@ -349,8 +367,8 @@ impl ProfilerChart {
     }
 }
 
-/// `DecimalFormat("##0.00")`.
-fn percent(value: f64) -> String {
+/// `PERCENTAGE_FORMAT`, `DecimalFormat("##0.00")` in the root locale.
+pub fn percent(value: f64) -> String {
     format!("{value:.2}")
 }
 
@@ -586,7 +604,6 @@ mod tests {
 
     /// A chart that collects without spans recorded by anything else.
     fn open_chart() -> ProfilerChart {
-        spans::record_here(false);
         let mut chart = ProfilerChart::default();
         let mut overlay = false;
         chart.toggle(&mut overlay);
@@ -648,15 +665,20 @@ mod tests {
             chart.frame(false, Duration::from_millis(20), &[]);
             assert!(!spans::recording_here());
             assert!(chart.results().is_none());
-            // Spans something else turned on stay on when the chart closes.
-            spans::record_here(true);
+            // A capture that asks for spans while the chart is open keeps them when it closes.
             chart.frame(true, Duration::from_millis(20), &profile_spans());
+            spans::record_here(true);
             chart.frame(true, Duration::from_millis(20), &profile_spans());
             chart.toggle(&mut true);
             assert!(!chart.shown);
+            assert!(
+                chart.results().is_none(),
+                "hidden at once, before the frame ends"
+            );
             chart.frame(true, Duration::from_millis(20), &[]);
             assert!(spans::recording_here());
             spans::record_here(false);
+            assert!(!spans::recording_here());
         })
         .join()
         .unwrap();

@@ -1846,7 +1846,7 @@ mod tests {
         game.debug_key(KeyCode::Digit2, KeyAction::Release);
         game.debug_key(KeyCode::F3, KeyAction::Release);
         assert!(game.debug_charts.profiler.path().is_empty());
-        horizon_client::spans::record_here(false);
+        horizon_client::spans::record_for_chart(false);
     }
 
     #[test]
