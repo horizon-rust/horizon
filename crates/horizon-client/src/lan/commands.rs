@@ -168,6 +168,12 @@ impl CommandTree {
         })
     }
 
+    /// The tree of a test's own report.
+    #[cfg(test)]
+    pub(crate) fn from_report(report: Value) -> Self {
+        Self::parse(report.to_string()).unwrap_or_else(|| unreachable!("a Value writes JSON"))
+    }
+
     /// Whether vanilla has a command of this name.
     pub fn has(&self, name: &str) -> bool {
         self.roots.contains(name)
@@ -663,13 +669,9 @@ fn properties(parser: &str, p: &Value) -> Vec<u8> {
 mod tests {
     use super::*;
 
-    fn tree_of(report: Value) -> CommandTree {
-        CommandTree::parse(report.to_string()).unwrap()
-    }
-
     #[test]
     fn pregen_completion_keeps_permissions_and_radius_bounds() {
-        let tree = tree_of(crate::pregen::command_tree());
+        let tree = CommandTree::from_report(crate::pregen::command_tree());
         let builtin = Builtin::default();
         assert_eq!(tree.packet(0, false, &builtin).nodes.len(), 1);
         let packet = tree.packet(2, false, &builtin);
@@ -733,7 +735,7 @@ mod tests {
                 "stop":{"type":"literal","children":{"now":{"type":"literal","executable":true}}}}}"#,
         )
         .unwrap();
-        let tree = tree_of(report);
+        let tree = CommandTree::from_report(report);
         let builtin = Builtin::default();
         // Dedicated server: `time` merges `season` after vanilla's `set`, `add`, `query`.
         let packet = tree.packet_with(4, true, &builtin, &mods);
@@ -773,7 +775,7 @@ mod tests {
                 "stop":{"type":"literal","replace_vanilla":true,"children":{"now":{"type":"literal","executable":true}}}}}"#,
         )
         .unwrap();
-        let tree = tree_of(report);
+        let tree = CommandTree::from_report(report);
         let builtin = Builtin::default();
         let packet = tree.packet_with(4, true, &builtin, &mods);
         let stops: Vec<_> = packet.nodes.iter().filter(|n| n.name == "stop").collect();
@@ -809,7 +811,7 @@ mod tests {
                 "teleport":{"type":"literal","replace_vanilla":true,"children":{"far":{"type":"literal","executable":true}}}}}"#,
         )
         .unwrap();
-        let tree = tree_of(report);
+        let tree = CommandTree::from_report(report);
         let packet = tree.packet_with(4, true, &Builtin::default(), &mods);
         let names: Vec<_> = packet.nodes.iter().map(|n| n.name.as_str()).collect();
         assert!(!names.contains(&"tp"), "{names:?}");
@@ -830,7 +832,7 @@ mod tests {
                 "tell":{"type":"literal","redirect":["me"]}}}"#,
         )
         .unwrap();
-        let tree = tree_of(report);
+        let tree = CommandTree::from_report(report);
         let builtin = Builtin::default();
         let guest = tree.packet(0, false, &builtin);
         let names: Vec<_> = guest.nodes.iter().map(|n| n.name.as_str()).collect();
@@ -853,7 +855,7 @@ mod tests {
             "foo": {"type": "literal", "executable": true, "execution_level": 4,
                 "children": {"bar": {"type": "literal", "executable": true, "execution_level": 0}}}
         }});
-        let tree = tree_of(Value::Null);
+        let tree = CommandTree::from_report(Value::Null);
         for level in 0..=4 {
             let packet = tree.packet_with(level, true, &Builtin::default(), &mods);
             let foo = packet.nodes.iter().find(|n| n.name == "foo").unwrap();
@@ -904,7 +906,7 @@ mod tests {
                 }}
             }}
         }});
-        let tree = tree_of(Value::Null);
+        let tree = CommandTree::from_report(Value::Null);
         let packet = tree.packet_with(0, true, &builtin, &mods);
         let mode_node = packet.nodes.iter().find(|n| n.name == "mode").unwrap();
         assert_eq!(mode_node.suggestions, Some(NodeSuggestions::ask_server()));
@@ -986,7 +988,7 @@ mod tests {
                     "children": {"bar": {"type": "literal", "executable": true, "execution_level": 0}}}
             }}
         }});
-        let tree = tree_of(Value::Null);
+        let tree = CommandTree::from_report(Value::Null);
         for level in 0..=4 {
             let packet = tree.packet_with(level, true, &builtin, &mods);
             let dispatcher =
@@ -1022,7 +1024,7 @@ mod tests {
                 "height":{"type":"argument","parser":"brigadier:integer","properties":{"min":1,"max":64},"executable":true}}}}}"#,
         )
         .unwrap();
-        let tree = tree_of(report);
+        let tree = CommandTree::from_report(report);
         let packet = tree.packet_with(0, true, &Builtin::default(), &mods);
         let names: Vec<_> = packet.nodes.iter().map(|n| n.name.as_str()).collect();
         assert_eq!(names, ["", "me", "beacon", "action", "height"]);

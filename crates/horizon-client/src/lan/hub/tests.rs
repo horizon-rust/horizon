@@ -749,9 +749,9 @@ fn spawn_info_carries_the_previous_game_mode() {
 fn modprofile_guest_tree_survives_refresh_with_permissions() {
     for level in 0..=4 {
         let mut sync = SyncData::empty();
-        sync.commands = Some(crate::lan::commands::CommandTree {
-            root: serde_json::json!({"type":"root","children":{}}),
-        });
+        sync.commands = Some(crate::lan::commands::CommandTree::from_report(
+            serde_json::json!({"type":"root","children":{}}),
+        ));
         let (mut hub, rx) = hub_with_sync(sync);
         hub.guests.update(0, |guest| guest.permission = level);
         for refresh in [false, true] {
@@ -809,9 +809,9 @@ fn modprofile_guest_tree_survives_refresh_with_permissions() {
 #[test]
 fn registered_bool_rule_reaches_guest_commands() {
     let mut sync = SyncData::empty();
-    sync.commands = Some(crate::lan::commands::CommandTree {
-        root: serde_json::json!({"type":"root","children":{"gamerule":{"type":"literal","permissions":{"permission":{"level":"gamemasters"}}}}}),
-    });
+    sync.commands = Some(crate::lan::commands::CommandTree::from_report(
+        serde_json::json!({"type":"root","children":{"gamerule":{"type":"literal","permissions":{"permission":{"level":"gamemasters"}}}}}),
+    ));
     sync.builtin.registries.insert(
         "minecraft:command_argument_type".into(),
         horizon_protocol::registry::Ids::from_names(
@@ -869,12 +869,12 @@ fn registered_bool_rule_reaches_guest_commands() {
 #[test]
 fn guest_rule_tree_comes_from_session_registry() {
     let mut sync = SyncData::empty();
-    sync.commands = Some(crate::lan::commands::CommandTree {
-        root: serde_json::json!({"type":"root", "children": {
+    sync.commands = Some(crate::lan::commands::CommandTree::from_report(
+        serde_json::json!({"type":"root", "children": {
             "gamerule": {"type":"literal", "permissions":{"permission":{"level":"gamemasters"}},
                 "children":{"stale_rule":{"type":"literal"}}}
         }}),
-    });
+    ));
     sync.builtin.registries.insert(
         "minecraft:command_argument_type".into(),
         horizon_protocol::registry::Ids::from_names(
