@@ -618,6 +618,8 @@
   "Importing…": "Importing…",
   "In use": "In use",
   "In use by {names}. Pick another version for it first.": "In use by {names}. Pick another version for it first.",
+  "The GitHub repository and commit": "The GitHub repository and commit",
+  "The mod's listing in your browser": "The mod's listing in your browser",
   "Initial URL must use HTTPS": "Initial URL must use HTTPS",
   "Install": "Install",
   "Install Horizon first.": "Install Horizon first.",

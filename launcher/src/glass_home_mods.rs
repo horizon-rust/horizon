@@ -7,6 +7,7 @@ use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use build_mode::ModKind;
 use glass_home_lists::Listener;
+use horizon_launcher::browser::{installed, Project};
 use horizon_launcher::github_mods;
 use horizon_theme::glass::{ink, radius};
 use instance_mods::ModRow;
@@ -358,6 +359,17 @@ impl Launcher {
             .as_ref()
             .and_then(|n| n.origin.as_ref())
             .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
+        let project = row.entry.as_ref().and_then(|entry| {
+            (!entry.page.trim().is_empty()).then(|| installed_project(entry))
+        });
+        let destination = project
+            .map(ModDestination::Project)
+            .or_else(|| {
+                row.native
+                    .as_ref()
+                    .and_then(|n| n.origin.as_ref())
+                    .map(|origin| ModDestination::External(origin.source_url()))
+            });
         let menu = self.mod_menu(&row, busy, cx);
         let switch_row = row.clone();
         // A missing file has nothing to switch: its one action is Remove.
@@ -420,22 +432,76 @@ impl Launcher {
             false => crate::keyboard(select.cursor_pointer(), &t).on_click(cx.listener(
                 move |this, _: &ClickEvent, _, cx| {
                     this.instance_mods.toggle_select(&select_file);
+                    cx.stop_propagation();
                     cx.notify();
                 },
             )),
         };
-        ui::list_row(key, hovered, hover, &t)
+        let title = if let Some(destination) = destination {
+            let name = row.name.clone();
+            let row_file = row.file.clone();
+            crate::a11y::control(
+                SharedString::from(format!("mod-open-{row_file}")),
+                crate::keyboard(
+                    div()
+                        .id(SharedString::from(format!("mod-open-{row_file}")))
+                        .flex()
+                        .flex_1()
+                        .min_w_0()
+                        .items_center()
+                        .gap(px(8.))
+                        .rounded(px(radius::SMALL))
+                        .px(px(4.))
+                        .py(px(2.))
+                        .cursor_pointer()
+                        .hover(|s| s.bg(white(0.06)))
+                        .child(div().flex_none().opacity(dim).child(icon))
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .opacity(dim)
+                                .child(ui::list_text(name, note)),
+                        )
+                        .child(ui::icon("arrow-right-01", 15., white(ink::QUIET)).relative())
+                        .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                            if this.closed_by_this_press(event) {
+                                return;
+                            }
+                            match &destination {
+                                ModDestination::Project(project) => {
+                                    this.mods_open_from_home(project.clone());
+                                }
+                                ModDestination::External(url) => cx.open_url(url),
+                            }
+                            cx.stop_propagation();
+                            cx.notify();
+                        })),
+                    &t,
+                ),
+                gpui::Role::Link,
+                trf("Open {page}", &[("page", &row.name)]),
+            )
+        } else {
+            div()
+                .flex()
+                .flex_1()
+                .min_w_0()
+                .items_center()
+                .gap(px(8.))
+                .child(div().flex_none().opacity(dim).child(icon))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .opacity(dim)
+                        .child(ui::list_text(row.name.clone(), note)),
+                )
+        };
+        ui::list_row_static(key, hovered, hover)
             .a11y_name(row.name.clone())
             .child(select)
-            .child(div().flex_none().opacity(dim).child(icon))
-            .child(
-                div()
-                    .flex()
-                    .flex_1()
-                    .min_w_0()
-                    .opacity(dim)
-                    .child(ui::list_text(row.name.clone(), note)),
-            )
+            .child(title)
             .children(row.kind.as_ref().map(|(kind, _)| {
                 self.with_reason(
                     kind_pill(*kind).id(SharedString::from(format!("kind-{}", row.file))),
@@ -662,20 +728,70 @@ impl Launcher {
             .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
                 this.mods.route_open = None;
                 cx.notify();
-            }))
-            .child(
+            }));
+        if let Some(entry) = row.entry.as_ref() {
+            let project = installed_project(entry);
+            let page = project.page.clone();
+            if !page.is_empty() {
+                let source = project.source.label().to_owned();
+                menu = menu.child(
+                    item(
+                        "page",
+                        tr("Open mod page").into(),
+                        trf("{source} page", &[("source", &source)]),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.mods_open_from_home(project.clone());
+                        this.mods.route_open = None;
+                        cx.notify();
+                    })),
+                );
+                let page = page.clone();
+                menu = menu.child(
+                    item(
+                        "external",
+                        tr("Open link").into(),
+                        tr("The mod's listing in your browser").to_string(),
+                        false,
+                    )
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.mods.route_open = None;
+                        cx.open_url(&page);
+                        cx.notify();
+                    })),
+                );
+            }
+        }
+        if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
+            let url = origin.source_url();
+            menu = menu.child(
                 item(
-                    "folder",
-                    tr("Open folder").into(),
-                    tr("Where the file is").to_string(),
+                    "source",
+                    tr("Source").into(),
+                    tr("The GitHub repository and commit").to_string(),
                     false,
                 )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    cx.open_url(&url);
+                    cx.notify();
+                })),
+            );
+        }
+        menu = menu.child(
+            item(
+                "folder",
+                tr("Open folder").into(),
+                tr("Where the file is").to_string(),
+                false,
+            )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.mods.route_open = None;
                     cx.open_with_system(&folder);
                     cx.notify();
                 })),
-            );
+        );
         if row.native_id().is_some() {
             menu = menu.child(
                 item(
@@ -854,6 +970,32 @@ fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(),
             &[("mods", name)],
         )),
         Err(error) => Err(error),
+    }
+}
+
+#[derive(Clone)]
+enum ModDestination {
+    Project(Project),
+    External(String),
+}
+
+fn installed_project(entry: &installed::Entry) -> Project {
+    Project {
+        source: entry.source,
+        id: entry.project.clone(),
+        slug: entry.slug.clone(),
+        title: entry.title.clone(),
+        summary: String::new(),
+        author: String::new(),
+        downloads: 0,
+        page: entry.page.clone(),
+        icon: None,
+        license: String::new(),
+        kind: entry.kind,
+        game_versions: Vec::new(),
+        loaders: Vec::new(),
+        built_for: None,
+        blocked: None,
     }
 }
 

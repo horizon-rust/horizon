@@ -1166,6 +1166,25 @@ pub fn list_row(
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
     t: &Theme,
 ) -> Stateful<Div> {
+    list_row_inner(id, held, on_hover, Some(t))
+}
+
+/// A list row whose container is not itself keyboard-focusable. Use this when its child controls
+/// own all actions, or when only one child block is interactive.
+pub fn list_row_static(
+    id: impl Into<SharedString>,
+    held: bool,
+    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    list_row_inner(id, held, on_hover, None)
+}
+
+fn list_row_inner(
+    id: impl Into<SharedString>,
+    held: bool,
+    on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
+    t: Option<&Theme>,
+) -> Stateful<Div> {
     let id = id.into();
     let key = id.clone();
     let a11y_id = id.clone();
@@ -1191,7 +1210,11 @@ pub fn list_row(
             note_hover(&key, *hovered, window);
             on_hover(hovered, window, cx);
         });
-    crate::a11y::role(a11y_id, keyboard(d, t), gpui::Role::ListItem)
+    let d = match t {
+        Some(t) => keyboard(d, t),
+        None => d,
+    };
+    crate::a11y::role(a11y_id, d, gpui::Role::ListItem)
 }
 
 /// A list row's two lines: the name (14 px medium) and a note (13 px, white at 55 %).

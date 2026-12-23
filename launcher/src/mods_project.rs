@@ -313,6 +313,7 @@ impl Launcher {
 
     /// Opens a project's page and asks its source for the rest of it.
     pub(super) fn mods_open(&mut self, project: Project) {
+        self.mods_back_home = false;
         let key = (project.source, project.id.clone());
         let tx = self.mods.tx.clone();
         let p = project.clone();
@@ -922,14 +923,19 @@ impl Launcher {
             Support::Partial(_) => t.warn,
             Support::No(_) => t.muted,
         };
+        let back_home = self.mods_back_to_home();
         let back = button(
             "mods-back",
-            format!("← {}", tr("Back to results")),
+            if back_home {
+                format!("← {}", tr("Installed mods"))
+            } else {
+                format!("← {}", tr("Back to results"))
+            },
             Kind::Secondary,
             &t,
         )
         .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-            this.mods.browse.open = None;
+            this.mods_close_project();
             cx.notify();
         }));
         let details = o.details.clone();
@@ -1093,7 +1099,7 @@ impl Launcher {
                     &t,
                 )
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods_open(project.clone());
+                    this.mods_reopen(project.clone());
                     cx.notify();
                 })),
             );
