@@ -441,10 +441,7 @@ fn create_banded(
                     if let Some(index) = queue.submit([])
                         && let Some(earlier) = previous.replace(index)
                     {
-                        let _ = device.poll(wgpu::PollType::Wait {
-                            submission_index: Some(earlier),
-                            timeout: None,
-                        });
+                        let _ = super::gpu_wait::wait(device, Some(earlier), None);
                     }
                     staged = 0;
                 }

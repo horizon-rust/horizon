@@ -14,9 +14,7 @@ impl Reader {
         buffer.map_async(wgpu::MapMode::Read, .., move |r| {
             let _ = sender.send(r);
         });
-        self.device
-            .poll(wgpu::PollType::wait_indefinitely())
-            .map_err(|e| e.to_string())?;
+        super::gpu_wait::wait(&self.device, None, None).map_err(|e| e.to_string())?;
         receiver
             .recv()
             .map_err(|e| e.to_string())?
