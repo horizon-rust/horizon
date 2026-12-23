@@ -748,3 +748,7 @@ horizon_client_lib::lan::hub::Hub::sync_hidden  kind=method  #25381
 horizon_client_lib::lan::hub::Hub::sync_hidden_far  kind=method  #25381
 horizon_client_lib::lan::hub::Hub::tab_hidden_scratch  kind=field  #25381
 horizon_client::game::native_hooks::OpenNativeScreen::player_equipment  kind=field  #27003
+
+# A capture's memory snapshots wait over later frames, in `profile_capture::snapshot`.
+horizon_client::game::profile_capture::Game<'_>::poll_memory_snapshot  kind=method  #27096
+horizon_client::game::profile_capture::Game<'_>::take_memory_snapshot  kind=method  #27096
