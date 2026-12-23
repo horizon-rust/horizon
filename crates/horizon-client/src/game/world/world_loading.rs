@@ -216,6 +216,24 @@ impl WorldRequest {
         let rand_sequences = super::trading::read_random_sequences(&save_root);
         let existing = Level::read_with_registry(&save_root, rule_registry.clone());
         let created = existing.is_none();
+        // Before anything below changes the world's files: a level whose range would cut its saved
+        // chunks refuses the whole world.
+        let saved_settings = horizon_client::save::world_gen_settings(&save_root);
+        let mut saved_shapes = None;
+        if let Some(level) = &existing {
+            let shapes = level_shapes(
+                &save_root,
+                &options.resources,
+                res.biomes(),
+                &level.enabled_features,
+                &pack.additional_data,
+                saved_settings.as_ref(),
+            );
+            horizon_client::save::check_saved_ranges(&save_root, &shapes)
+                .map_err(|why| format!("Failed to load world \"{folder}\": {why}"))?;
+            // Without saved settings the level gets new ones below, which its shapes read.
+            saved_shapes = saved_settings.is_some().then_some(shapes);
+        }
         let fallback_seed = || {
             seed.unwrap_or_else(|| {
                 let t = std::time::SystemTime::now()
@@ -372,14 +390,16 @@ impl WorldRequest {
                 &pack.additional_data,
             ),
         );
-        let shapes = level_shapes(
-            &save_root,
-            &options.resources,
-            res.biomes(),
-            &level.enabled_features,
-            &pack.additional_data,
-            level.world_gen_settings.as_ref(),
-        );
+        let shapes = saved_shapes.unwrap_or_else(|| {
+            level_shapes(
+                &save_root,
+                &options.resources,
+                res.biomes(),
+                &level.enabled_features,
+                &pack.additional_data,
+                level.world_gen_settings.as_ref(),
+            )
+        });
         Dim::set_extra(shapes.extra.iter().map(|level| level.id));
         // The bounded registry-loader leaf slice: fail world preparation before streaming,
         // rather than letting the flat-generator fallback swallow a selected pack's codec error.

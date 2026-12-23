@@ -3,9 +3,24 @@ use super::*;
 use std::time::SystemTime;
 
 /// How many of the last saved chunks are read.
-const CHUNKS: usize = 32;
+const CHUNKS: usize = 16;
 /// How many of the last written region files those chunks are looked for in.
 const REGIONS: usize = 4;
+
+/// [`check`] for every level of `world`, for a world about to open: before anything in it changes.
+pub fn check_saved_ranges(world: &Path, shapes: &crate::chunk::LevelShapes) -> Result<()> {
+    if is_native_world(world) {
+        return Ok(());
+    }
+    [
+        "minecraft:overworld",
+        "minecraft:the_nether",
+        "minecraft:the_end",
+    ]
+    .into_iter()
+    .chain(shapes.extra.iter().map(|level| level.id))
+    .try_for_each(|level| check(&dimension_dir(world, level), level, shapes.get(level)))
+}
 
 /// Refuses the level in the dimension folder `root` when its last saved chunks hold blocks outside
 /// `shape`: a chunk that is saved again loses them. Whatever gave the level another range, a mod, a
@@ -64,16 +79,22 @@ fn blocks_outside(root: &Path, shape: LevelShape) -> Option<(i32, i32)> {
             }
         }
     }
-    let outside = low <= high && !(shape.has_section(low) && shape.has_section(high));
-    outside.then_some((low * 16, high * 16 + 15))
+    if low > high || (shape.has_section(low) && shape.has_section(high)) {
+        return None;
+    }
+    Some((low * 16, high * 16 + 15))
 }
 
+/// Whether any block of the section is not air. A palette can list blocks that are gone, so the
+/// blocks themselves are read.
 fn has_blocks(section: &Tag) -> bool {
-    let Some(Tag::List(palette)) = section.get("block_states").and_then(|s| s.get("palette"))
-    else {
+    let Some(states) = section.get("block_states") else {
         return false;
     };
-    palette.iter().any(|state| {
+    let Some(Tag::List(palette)) = states.get("palette") else {
+        return false;
+    };
+    let is_block = |state: &Tag| {
         // 26.4 saves a state's block as `id`, earlier versions as `Name`.
         let name = text(
             state
@@ -87,7 +108,17 @@ fn has_blocks(section: &Tag) -> bool {
                 "air" | "cave_air" | "void_air"
             )
         })
-    })
+    };
+    let palette: Vec<u32> = palette.iter().map(|s| u32::from(is_block(s))).collect();
+    if !palette.contains(&1) {
+        return false;
+    }
+    let data = match states.get("data") {
+        Some(Tag::LongArray(data)) => Some(data.iter().map(|&w| w as u64).collect::<Vec<_>>()),
+        _ => None,
+    };
+    PalettedContainer::from_packed(block_strategy(), palette, data.as_deref())
+        .is_ok_and(|blocks| blocks.has(|block| block == 1))
 }
 
 #[cfg(test)]
@@ -127,5 +158,62 @@ mod tests {
             assert!(open(shape(min_y, height)).is_ok(), "{min_y} {height}");
         }
         assert!(open(shape(-64, 80)).is_err());
+    }
+
+    /// A level whose last saved chunks hold no block, and one with no chunk, open with any range.
+    #[test]
+    fn a_level_without_saved_blocks_opens_with_any_range() {
+        let world = tempfile::tempdir().unwrap();
+        let nether = "minecraft:the_nether";
+        let open = |shape| SaveDir::for_world(world.path(), nether, shape);
+        fs::create_dir_all(dimension_dir(world.path(), nether).join("region")).unwrap();
+        assert!(open(LevelShape::NETHER).is_ok());
+        open(LevelShape::OVERWORLD)
+            .unwrap()
+            .save(&[Arc::new(Chunk::empty(3, -2))], registry(), biomes())
+            .unwrap();
+        assert!(open(LevelShape::NETHER).is_ok());
+    }
+
+    /// A section keeps a removed block in its palette until it is packed again.
+    #[test]
+    fn a_block_only_the_palette_names_is_no_block() {
+        let section = |first: i64| {
+            let state = |id: &str| Tag::compound([("id", string(id))]);
+            let mut data = vec![0; 256];
+            data[0] = first;
+            Tag::compound([(
+                "block_states",
+                Tag::compound([
+                    (
+                        "palette",
+                        Tag::List(vec![state("minecraft:air"), state("minecraft:stone")]),
+                    ),
+                    ("data", Tag::LongArray(data)),
+                ]),
+            )])
+        };
+        assert!(!has_blocks(&section(0)));
+        assert!(has_blocks(&section(1)));
+    }
+
+    /// The check of a whole world, which runs before its owner's files change, names the level.
+    #[test]
+    fn a_world_is_refused_for_any_of_its_levels() {
+        let world = tempfile::tempdir().unwrap();
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(1, 300, 2, 1);
+        SaveDir::for_world(world.path(), "minecraft:the_end", LevelShape::OVERWORLD)
+            .unwrap()
+            .save(&[Arc::new(chunk)], registry(), biomes())
+            .unwrap();
+        let mut shapes = crate::chunk::LevelShapes::VANILLA;
+        let refused = check_saved_ranges(world.path(), &shapes).unwrap_err();
+        assert!(
+            refused.to_string().contains("minecraft:the_end"),
+            "{refused}"
+        );
+        shapes.end = LevelShape::OVERWORLD;
+        assert!(check_saved_ranges(world.path(), &shapes).is_ok());
     }
 }
