@@ -12,7 +12,8 @@
 //! every repeat and must match the warmup repeat; a mismatch (or a missing
 //! resource/backend state) exits non-zero. This hash is the byte-identity
 //! oracle for A/B comparisons: base and branch binaries must print it
-//! unchanged at the same `--seed`.
+//! unchanged at the same `--seed`, unless the branch changes the packed layout:
+//! the hash covers its bytes.
 //!
 //! `cargo run --profile fast -p horizon-client-render --example meshing_bench --
 //!   [--resources DIR] [--repeats N] [--seed N] [--json] [--small] [--only NAME]`
