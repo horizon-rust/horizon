@@ -20,6 +20,8 @@ pub(super) struct Deferral {
     pub(super) center: (i32, i32),
     /// Since when cave culling has been off.
     culling_off: Option<Instant>,
+    /// It has been off for `OFF_FOR`.
+    gone: bool,
     /// Sections that were given a full mesh job or woken: never deferred again,
     /// as the renderer may hold their geometry.
     pub(super) built: FxHashMap<(i32, i32), SectionMask>,
@@ -45,9 +47,9 @@ impl Deferral {
     fn culling_gone(&mut self, culling: bool, now: Instant) -> bool {
         if culling {
             self.culling_off = None;
-            return false;
         }
-        now.duration_since(*self.culling_off.get_or_insert(now)) >= OFF_FOR
+        self.gone = !culling && now.duration_since(*self.culling_off.get_or_insert(now)) >= OFF_FOR;
+        self.gone
     }
     pub(super) fn keep(&mut self, x: i32, sy: i32, z: i32) {
         self.built.entry((x, z)).or_default().insert(sy as usize);
@@ -55,9 +57,10 @@ impl Deferral {
 }
 
 impl Streaming {
-    /// Whether far sections' geometry may wait for cave culling, from now on.
+    /// Whether far sections' geometry may wait for cave culling, from now on:
+    /// not once it has been off for a while.
     pub fn defer_hidden(&mut self, on: bool) {
-        self.deferral.on = on;
+        self.deferral.on = on && !self.deferral.gone;
         self.deferral.center = self.center;
     }
     /// Whether cave culling, on or off this frame, has been off long enough that

@@ -8905,7 +8905,7 @@ impl Game<'_> {
                 renderer.start_occlusion(camera, (self.streaming.radius * 16) as f32)
             });
         }
-        self.defer_hidden_meshes(camera, cave_culling && self.title.is_none());
+        self.wake_hidden_meshes(camera, cave_culling);
         pr.lap("pr_occlusion");
         let biome = self
             .world

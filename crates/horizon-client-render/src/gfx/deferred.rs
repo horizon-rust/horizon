@@ -137,10 +137,6 @@ impl Renderer {
             || self.capture_copies.is_some()
             || self.frame_export.is_some()
     }
-    /// Whether there is a cave culling graph to defer sections by.
-    pub fn has_occlusion_graph(&self) -> bool {
-        self.occlusion.reach().is_some()
-    }
     /// The deferred sections to mesh in full now: those cave culling reaches,
     /// or neighbours one it reaches, or near `camera`; with `all`, every one.
     /// The rest count as meshed for far terrain, having nothing to draw.
