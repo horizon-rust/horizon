@@ -1152,43 +1152,43 @@ mod tests {
             PackBinding::new()
                 .programs(vec!["../escape".into()])
                 .validate_syntax(),
-                Err(PackBindingError::ProgramName("../escape".into()))
+            Err(PackBindingError::ProgramName("../escape".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .define("gl_Reserved", "1")
                 .validate_syntax(),
-                Err(PackBindingError::DefineName("gl_Reserved".into()))
+            Err(PackBindingError::DefineName("gl_Reserved".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .define("OK", "1\n#define BAD")
                 .validate_syntax(),
-                Err(PackBindingError::DefineValue("OK".into()))
+            Err(PackBindingError::DefineValue("OK".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .define("OK", "1 // comment")
                 .validate_syntax(),
-                Err(PackBindingError::DefineValue("OK".into()))
+            Err(PackBindingError::DefineValue("OK".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .depth_target(PackDepthTarget::new("bad id", "okSampler", true))
                 .validate_syntax(),
-                Err(PackBindingError::DepthTargetId("bad id".into()))
+            Err(PackBindingError::DepthTargetId("bad id".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .uniform(PackUniformDecl::new("u", PackUniformType::Float).with_previous("u"))
                 .validate_syntax(),
-                Err(PackBindingError::PreviousName("u".into()))
+            Err(PackBindingError::PreviousName("u".into()))
         );
         assert_eq!(
             PackBinding::new()
                 .glsl_input(PackGlslInput::new("#version 450\n", ""))
                 .validate_syntax(),
-                Err(PackBindingError::GlslVersion("declarations"))
+            Err(PackBindingError::GlslVersion("declarations"))
         );
         assert_eq!(
             PackUniformValue::Vec3([1.0, 2.0, 3.0]).ty(),
