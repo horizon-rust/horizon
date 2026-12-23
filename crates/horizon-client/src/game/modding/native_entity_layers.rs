@@ -575,12 +575,13 @@ impl Game<'_> {
     ) {
         with_stock_layer_redraw_scope(layer, context.first_person, || {
             let is_player = &*mob.kind.id == PLAYER;
+            let avatar = horizon_client::mobs::render::avatar(mob);
             match layer {
                 StockLayer::Armor(_, _) => {
                     let atlas = &self.gui.atlas;
                     let lookup =
                         |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
-                    if is_player {
+                    if avatar {
                         let armor = if context.local_player {
                             self.player_armor_layers()
                         } else {
@@ -724,6 +725,8 @@ mod tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,

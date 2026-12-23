@@ -515,15 +515,17 @@ pub(super) fn register_map_decoration_types() {
     Game::native_map_decoration_types(&RegistrationContext::new(), &mut types);
     horizon_client::map_decoration_types::register(types, Game::is_vanilla_decoration_sprite);
 }
-/// The native mods' HUD layers (`native_register_gui_layers`), placed among vanilla's once at
-/// start.
+/// The native mods' HUD layers (`native_register_gui_layers`) and elements
+/// (`native_register_hud_elements`), placed among vanilla's once at start.
 pub(super) fn register_gui_layers(role: ExecutionRole) {
     if !role.is_client() {
         return;
     }
     let mut layers = Vec::new();
     Game::native_register_gui_layers(&RegistrationContext::new(), &mut layers);
-    horizon_client::gui_layers::register(layers);
+    let mut elements = Vec::new();
+    Game::native_register_hud_elements(&RegistrationContext::new(), &mut elements);
+    horizon_client::gui_layers::register(layers, elements);
 }
 /// The native mods' debug renderers now (`native_register_debug_renderers`), asked at each
 /// refresh of the list (`Game::refresh_debug_renderers`).
@@ -1276,8 +1278,14 @@ pub(in crate::game) fn register_iterated_registries(
     let path = Builtin::find(root).ok_or("registries.json not found")?;
     let builtin = Builtin::load(&path)?;
     if let Some(ids) = builtin.get("minecraft:entity_type") {
-        mod_api::__private::resolve_entity_types(ids.names.iter().map(String::as_str))
-            .map_err(|errors| errors.join("\n"))?;
+        let general_ids = mod_api::__private::general_entity_type_declarations()
+            .iter()
+            .map(|decl| decl.id.as_str())
+            .filter(|id| !ids.names.iter().any(|existing| existing == id));
+        mod_api::__private::resolve_entity_types(
+            ids.names.iter().map(String::as_str).chain(general_ids),
+        )
+        .map_err(|errors| errors.join("\n"))?;
     }
     if let Some(ids) = builtin.get("minecraft:game_event") {
         mod_api::__private::resolve_game_events(ids.names.iter().map(String::as_str))

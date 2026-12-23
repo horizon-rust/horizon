@@ -263,7 +263,7 @@ impl Game<'_> {
         for c in self.crystals.iter().filter(|c| c.id != 0) {
             offer(c.id, self.client_crystal_bounds(c));
         }
-        if let Some(d) = self.dragon.as_ref().filter(|d| d.alive() && d.id != 0) {
+        for d in self.dragon.iter().filter(|d| d.alive() && d.id != 0) {
             for i in 0..8 {
                 offer(d.id + 1 + i as u32, d.part_geometry(i).1);
             }
@@ -375,6 +375,11 @@ impl Game<'_> {
         if let Some((falling, distance)) = self.falling_block_hit(self.entity_interaction_range()) {
             let p = falling.position;
             hits.push((falling.id as i32, distance, [p.x, p.y, p.z]));
+        }
+        if let Some((id, distance, origin)) =
+            self.general_entity_hit(self.entity_interaction_range())
+        {
+            hits.push((id, distance, origin));
         }
         // Interaction.isPickable: an invisible box the server clicks through
         // to its scripts, for both uses and attacks.
@@ -845,10 +850,7 @@ impl Game<'_> {
                         && !m.no_ai
                         && m.extra.rider == Some(rider)
                         && self.mobs.iter().find(|r| r.id == rider).is_some_and(|r| {
-                            !self
-                                .res
-                                .mob_data()
-                                .entity_has("minecraft:non_controlling_rider", &r.kind.id)
+                            !self.entity_type_is("minecraft:non_controlling_rider", &r.kind.id)
                         })
                 };
             } else if self.boats.iter().any(|b| b.id == id) {

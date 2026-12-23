@@ -136,6 +136,7 @@ impl Game<'_> {
                     age: 0,
                     dimensions_override: None,
                     render_bounds_override: None,
+                    pickable_override: None,
                     fall_distance: 0.0,
                     payload_version: 0,
                     payload_bytes: Vec::new(),
@@ -165,7 +166,7 @@ impl Game<'_> {
         // tick_remote_dragon eases to the server's moves through `lerps`. Its
         // copy in the mob list draws nothing: given the move, it kept the
         // dragon where it spawned (arismoko/horizon#2083).
-        let dragon = self.dragon.as_ref().is_some_and(|d| d.id as i32 == id);
+        let dragon = self.dragon.get(id as u32).is_some();
         // Its own list, when the tracked kind names one of the four below:
         // their moves then skip every other kind's list (and their own scan
         // is indexed), instead of walking projectiles, tridents and rockets

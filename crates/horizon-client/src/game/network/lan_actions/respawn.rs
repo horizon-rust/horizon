@@ -574,9 +574,12 @@ impl Game<'_> {
                     return;
                 };
                 let hidden = host.hub.hidden.contains_key(&uuid);
-                host.hub.system_line_about(uuid, Some(horizon_client::lan::SystemLine::Death), message.clone(), |other| {
-                    horizon_client::scoreboard::death_message_reaches(board, &name, other)
-                });
+                host.hub.system_line_about(
+                    uuid,
+                    Some(horizon_client::lan::SystemLine::Death),
+                    message.clone(),
+                    |other| horizon_client::scoreboard::death_message_reaches(board, &name, other),
+                );
                 if self.is_dedicated_server() {
                     crate::game::dedicated::events::record(
                         "death",
@@ -794,7 +797,7 @@ impl Game<'_> {
             kind: "minecraft:player".into(),
             position: at,
             sneaking: g.sneaking,
-            input_sneak: g.input & 32 != 0,
+            input: horizon_client::advancements::InputView::from_flags(g.input),
             gamemode: Some(
                 match g.game_mode {
                     1 => "creative",
@@ -825,7 +828,7 @@ impl Game<'_> {
                         kind: "minecraft:player".into(),
                         position: g.position,
                         sneaking: g.sneaking,
-                        input_sneak: g.input & 32 != 0,
+                        input: horizon_client::advancements::InputView::from_flags(g.input),
                         ..Default::default()
                     })
                     .or_else(|| {
@@ -944,8 +947,7 @@ impl Game<'_> {
             return Some(kind.clone());
         }
         self.dragon
-            .as_ref()
-            .filter(|d| d.id == id)
+            .get(id)
             .map(|_| "minecraft:ender_dragon".into())
     }
 
@@ -994,7 +996,7 @@ impl Game<'_> {
                 kind: "minecraft:player".into(),
                 position: g.position,
                 sneaking: g.sneaking,
-                input_sneak: g.input & 32 != 0,
+                input: horizon_client::advancements::InputView::from_flags(g.input),
                 ..Default::default()
             })
             .or_else(|| {

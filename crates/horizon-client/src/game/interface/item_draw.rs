@@ -262,26 +262,25 @@ impl ItemEnv for Env<'_, '_> {
             .grass_color(temperature, downfall)
     }
     fn bundle_fullness(&self, _stack: &StackView, components: &Components) -> f32 {
-        // `BundleContents.weight`: count / max stack size, summed.
+        // `BundleItem.getFullnessDisplay`: the contents weight (`BundleContents`),
+        // capped at a full bundle. The typed contents carry the weights a flat
+        // count/max sum misses: a beehive with bees weighs 1, a nested bundle
+        // its contents plus 1/16.
         let Some(items) = components
             .get("minecraft:bundle_contents")
             .and_then(Value::as_array)
         else {
             return 0.0;
         };
-        let prototypes = &self.game.pack.item_renderer.models.prototypes;
-        let mut total = 0.0f64;
-        for item in items {
-            let id = item["id"].as_str().unwrap_or("");
-            let count = item["count"].as_i64().unwrap_or(1) as f64;
-            let max = prototypes
-                .get(id)
-                .and_then(|c| c.get("minecraft:max_stack_size"))
-                .and_then(Value::as_i64)
-                .unwrap_or(1) as f64;
-            total += count / max;
-        }
-        total as f32
+        let inside: Vec<ItemStack> = items
+            .iter()
+            .filter_map(horizon_client::item_data::stack_from_hover)
+            .collect();
+        // Overweight (vanilla-invalid) contents are refused by the checked
+        // weight arithmetic; the display saturates them to a full bundle. A valid overfull
+        // bundle keeps its real weight (vanilla's property is unclamped).
+        horizon_client::bundle::Contents::from_items(self.game.items(), inside)
+            .map_or(1.0, |contents| contents.weight_fraction())
     }
     fn has_shift_down(&self) -> bool {
         self.game.has_shift_down()
@@ -573,16 +572,18 @@ impl Game<'_> {
     ) -> ItemRenderState {
         self.resolve_item_in_hand(stack, display, owner, seed, CitHand::Main)
     }
-    /// `ItemStack.hasFoil`, with the item's default glint.
-    fn has_foil(&self, stack: &ItemStack) -> bool {
-        let item_glint = self
-            .res
+    /// The item's own `enchantment_glint_override`.
+    fn item_glint(&self, stack: &ItemStack) -> Option<bool> {
+        self.res
             .items()
             .enchantments
             .props
             .get(&*stack.item)
-            .and_then(|p| p.glint);
-        stack.has_foil(item_glint)
+            .and_then(|p| p.glint)
+    }
+    /// `ItemStack.hasFoil`, with the item's default glint.
+    fn has_foil(&self, stack: &ItemStack) -> bool {
+        stack.has_foil(self.item_glint(stack))
     }
     /// [`Self::resolve_item`] of a stack held in `hand`, which OptiFine CIT rules can test
     /// (GUI items count as the main hand).
@@ -678,7 +679,7 @@ impl Game<'_> {
         // `GuiGraphicsExtractor.item`'s catch details, in force while this
         // draws: a panic's report (read by the crash hook at panic time)
         // names the item being rendered.
-        let _crash = ItemCrashGuard::new(stack, self.has_foil(stack));
+        let _crash = horizon_client::crash::DrawnItem::enter(stack, self.item_glint(stack));
         let renderer = &self.pack.item_renderer;
         if let Some(cached) = renderer.resolve_static_stack(stack, DisplayContext::Gui) {
             item_render::gui::draw(
@@ -797,6 +798,7 @@ impl Game<'_> {
             lights: (hdr_light == 0).then_some(lights),
             glint: self.glint(),
             tier: hdr_tier,
+            core: self.gui.atlas.core_models(),
         };
         state.submit(
             &self.pack.item_renderer,
@@ -820,6 +822,7 @@ impl Game<'_> {
             lights: None,
             glint: self.glint(),
             tier: state.hdr_tier,
+            core: self.gui.atlas.core_models(),
         };
         state.submit(
             &self.pack.item_renderer,
@@ -855,6 +858,10 @@ impl Game<'_> {
         light: u32,
         lights: (glam::Vec3, glam::Vec3),
     ) -> Option<((usize, usize, u32), Option<(glam::Vec3, glam::Vec3)>)> {
+        // A pack's `core/item` draws only quads posed on the CPU (`WorldSink` tags them).
+        if self.gui.atlas.core_models().item {
+            return None;
+        }
         let mut models = self.skin_models.borrow_mut();
         let mut frame = self.skin_frame.borrow_mut();
         let mark = frame.mark();
@@ -1292,61 +1299,6 @@ fn item_hdr_light(state: &ItemRenderState, light: u32) -> u32 {
     item_hdr_light_level(state.hdr_light, light)
 }
 
-/// `GuiGraphicsExtractor.item`'s catch category ("Item being rendered"):
-/// the detail keys its `setDetail` calls use.
-const ITEM_CRASH_KEYS: [&str; 3] = ["Item Type", "Item Components", "Item Foil"];
-
-/// Those three details of `stack` (`ItemStack.getItem` / `getComponents` /
-/// `hasFoil`, with `foil` the game's answer for `hasFoil`).
-fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String); 3] {
-    [
-        ("Item Type", stack.item.to_string()),
-        // Vanilla's `DataComponentMap.toString`: `{}` when default.
-        (
-            "Item Components",
-            stack
-                .extra
-                .as_ref()
-                .map_or_else(|| "{}".to_string(), |extra| format!("{extra:?}")),
-        ),
-        ("Item Foil", foil.to_string()),
-    ]
-}
-
-/// [`item_crash_details`] as crash details for one item draw: set on entry
-/// (the report is built at panic time, before any unwind), the values they
-/// replace restored on exit, unwind included.
-struct ItemCrashGuard {
-    previous: [Option<String>; 3],
-}
-
-impl ItemCrashGuard {
-    fn new(stack: &ItemStack, foil: bool) -> Self {
-        let current = mod_api::content::crash::details();
-        let previous = ITEM_CRASH_KEYS.map(|key| {
-            current
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, value)| value.clone())
-        });
-        for (key, value) in item_crash_details(stack, foil) {
-            mod_api::content::crash::set_detail(key, value);
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for ItemCrashGuard {
-    fn drop(&mut self) {
-        for (key, previous) in ITEM_CRASH_KEYS.iter().zip(self.previous.iter()) {
-            match previous {
-                Some(value) => mod_api::content::crash::set_detail(key, value.clone()),
-                None => mod_api::content::crash::clear_detail(key),
-            }
-        }
-    }
-}
-
 fn item_hdr_light_level(hdr_light: u8, light: u32) -> u32 {
     let block = ((light >> 8) & 0xff).max(u32::from(hdr_light) * 16);
     (light & !0xff00) | block << 8
@@ -1551,6 +1503,60 @@ mod tests {
                 let one = StackView::new("minecraft:stick", 1);
                 assert_eq!(env.item_model_select_property("example:mode", &one), None);
             });
+        });
+    }
+
+    /// `BundleItem.getFullnessDisplay` over `BundleContents.weight`: a beehive
+    /// with bees is full (1), a nested bundle weighs its contents plus 1/16,
+    /// an empty nested bundle still weighs 1/16, and an overfull bundle keeps
+    /// its weight (2 for two bee-filled beehives) -- none of which a flat count/max sum sees.
+    #[test]
+    #[ignore = "daily"]
+    fn bundle_fullness_weighs_bees_nested_bundles_and_overfull() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let env = Env { game };
+            let stack = StackView::new("minecraft:bundle", 1);
+            let fullness = |contents: Value| {
+                let mut components = Components::new();
+                components.insert("minecraft:bundle_contents".into(), contents);
+                env.bundle_fullness(&stack, &components)
+            };
+            let beehive = json!({
+                "id": "minecraft:beehive",
+                "count": 1,
+                "components": {
+                    "minecraft:bees": [{
+                        "entity_data": {"id": "minecraft:bee"},
+                        "ticks_in_hive": 0,
+                        "min_ticks_in_hive": 600
+                    }]
+                }
+            });
+            assert_eq!(fullness(json!([])), 0.0);
+            assert_eq!(
+                fullness(json!([{"id": "minecraft:stone", "count": 16}])),
+                0.25
+            );
+            assert_eq!(fullness(json!([beehive.clone()])), 1.0);
+            assert_eq!(
+                fullness(json!([{
+                    "id": "minecraft:bundle",
+                    "count": 1,
+                    "components": {
+                        "minecraft:bundle_contents": [{"id": "minecraft:stone", "count": 32}]
+                    }
+                }])),
+                0.5 + 1.0 / 16.0
+            );
+            assert_eq!(
+                fullness(json!([{"id": "minecraft:bundle", "count": 1}])),
+                1.0 / 16.0
+            );
+            assert_eq!(
+                fullness(json!([beehive, beehive])),
+                2.0,
+                "overfull stays unclamped"
+            );
         });
     }
 
@@ -1848,51 +1854,28 @@ mod tests {
     /// item draws (so a panic's report names it), restored after, a panic
     /// included.
     #[test]
-    fn item_crash_guard_names_the_item_while_it_draws_and_restores_after() {
-        // `mod_api` here is the vocab alias: its crash writes go nowhere
-        // until the platform backend is installed, which entering a mod
-        // call through the platform does (once, process-wide).
-        let _call =
-            mod_platform::content::crash::enter_native_mod(mod_platform::content::crash::ModCall {
-                id: "example:item-draw",
-                hook: "test",
-                part: None,
-            });
+    fn a_crash_report_names_the_item_only_while_it_draws() {
+        use horizon_client::crash::{DrawnItem, drawn_item_details};
         let stack = ItemStack::new("minecraft:diamond", 5);
-        assert_eq!(
-            item_crash_details(&stack, true),
-            [
-                ("Item Type", "minecraft:diamond".to_string()),
-                ("Item Components", "{}".to_string()),
-                ("Item Foil", "true".to_string()),
-            ]
-        );
+        let expected = [
+            ("Item Type", "minecraft:diamond"),
+            ("Item Components", "{}"),
+            ("Item Foil", "true"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = ItemCrashGuard::new(&stack, true);
-            let mut present: Vec<_> = mod_api::content::crash::details()
-                .into_iter()
-                .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
-                .collect();
-            present.sort();
-            let mut expected = item_crash_details(&stack, true).to_vec();
-            expected.sort();
-            assert_eq!(present, expected);
+            let _outer = DrawnItem::enter(&stack, Some(true));
+            {
+                let _inner = DrawnItem::enter(&ItemStack::new("minecraft:stick", 1), None);
+                assert_eq!(drawn_item_details()[0].1, "minecraft:stick");
+            }
+            assert_eq!(drawn_item_details(), expected);
+            let report = horizon_client::crash::system_details("client");
+            assert!(expected.iter().all(|detail| report.contains(detail)));
             panic!("item draw panic");
         }));
-        // The presence assertion above must not be what panicked: only the
-        // deliberate panic counts (without a crash backend the details are
-        // empty and the assertion is the one that would fire).
         let payload = panicked.expect_err("the draw panicked");
-        let message = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("");
-        assert_eq!(message, "item draw panic");
-        let left: Vec<_> = mod_api::content::crash::details()
-            .into_iter()
-            .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
-            .collect();
-        assert!(left.is_empty(), "restored after the draw: {left:?}");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"item draw panic"));
+        assert!(drawn_item_details().is_empty(), "restored after the draw");
     }
 }

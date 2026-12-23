@@ -645,6 +645,8 @@ mod tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,
@@ -1272,8 +1274,8 @@ mod tests {
         server.extra.using_item = 32;
         let (meta, defaults) = meta_of(&server);
         assert!(
-            meta.iter().all(|(index, _, value)| *index != 8
-                || *value == Value::Byte(0)),
+            meta.iter()
+                .all(|(index, _, value)| *index != 8 || *value == Value::Byte(0)),
             "no living item use for a drinking witch: {meta:?}"
         );
         assert!(
@@ -1307,7 +1309,10 @@ mod tests {
             .collect();
         assert_eq!(clear, vec![(17, s::BOOLEAN, Value::Bool(false))]);
         let _ = super::apply(&mut client, &clear, &Builtin::default(), 99);
-        assert!(!witch::is_drinking(&client), "the drink ended on the client");
+        assert!(
+            !witch::is_drinking(&client),
+            "the drink ended on the client"
+        );
         assert_eq!(client.extra.using_item, 0);
     }
 
