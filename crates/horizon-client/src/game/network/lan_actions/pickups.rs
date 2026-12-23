@@ -64,8 +64,8 @@ impl Game<'_> {
         let mut taken = Vec::new();
         for item_id in near.into_iter().rev() {
             let (_, take_before) = self.guest_touch_item_inner(conn, uuid, item_id, listens);
-            if let Some(count) = take_before {
-                taken.push((item_id, count));
+            if let Some(before) = take_before {
+                taken.push((item_id, before));
             }
         }
         // Entity.take: the clients play the pickup sound themselves
@@ -90,18 +90,17 @@ impl Game<'_> {
     ) -> u32 {
         let listens = mod_api::__private::listened(mod_api::HookId::ItemPickedUp);
         let (count, take_before) = self.guest_touch_item_inner(conn, uuid, item_id, listens);
-        if let Some(taken) = take_before
+        if let Some(before) = take_before
             && let Some(host) = self.lan.as_ref()
         {
             host.hub
-                .take_item(item_id as i32, entity_id, taken as i32, position);
+                .take_item(item_id as i32, entity_id, before as i32, position);
         }
         count
     }
 
     /// One resident item entity pickup for guest `conn`: returns `(count_taken, take_before)`
-    /// where `take_before` is `Some(taken)`, the count taken, when the caller should send
-    /// `TakeItemEntity`.
+    /// where `take_before` is `Some(before)` when the caller should send `TakeItemEntity`.
     fn guest_touch_item_inner(
         &mut self,
         conn: u32,
@@ -215,9 +214,7 @@ impl Game<'_> {
                 None,
             );
         }
-        // `TakeItemEntity` carries the count taken, not the stack's count before (vanilla's
-        // `orgCount`): a client shrinks the drop by it, so a partial pickup leaves the rest.
-        (count, after.is_some().then_some(count))
+        (count, after.is_some().then_some(before))
     }
 
     /// `Player.aiStep` touching arrows in the guest's box grown by (1, 0.5, 1):

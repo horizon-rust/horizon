@@ -245,11 +245,11 @@ fn a_client_pickup_sound_takes_the_listeners_random() {
     });
 }
 
-/// `ClientPacketListener.handleTakeItemEntity` shrinks a dropped item by the amount taken and
-/// removes it only when it is empty: a partial pickup leaves the rest on the ground.
+/// `ClientPacketListener.handleTakeItemEntity` shrinks a dropped item by the packet's amount and
+/// removes it only when it is empty.
 #[test]
 #[ignore = "daily"]
-fn a_client_partial_pickup_keeps_the_rest_of_the_drop() {
+fn a_client_shrinks_the_drop_by_the_amount_taken() {
     with_remote_game(|game| {
         game.dropped.push(ItemEntity::new(
             9,
@@ -266,7 +266,7 @@ fn a_client_partial_pickup_keeps_the_rest_of_the_drop() {
             })
         };
         game.handle_packet(take(2)).unwrap();
-        assert_eq!(game.dropped.len(), 1, "a partial pickup removed the drop");
+        assert_eq!(game.dropped.len(), 1, "a smaller amount removed the drop");
         assert_eq!(game.dropped[0].stack.count, 3);
         game.handle_packet(take(3)).unwrap();
         assert!(game.dropped.is_empty(), "the last of the stack stays");

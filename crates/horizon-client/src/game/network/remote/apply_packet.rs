@@ -1274,8 +1274,8 @@ impl Game<'_> {
                         collector,
                     );
                 }
-                // `handleTakeItemEntity` shrinks an item by the amount taken and removes it when
-                // empty: a partial pickup leaves the rest, whose count `SetEntityData` brings.
+                // `handleTakeItemEntity` shrinks an item by the packet's amount and removes it
+                // only when empty. A vanilla server sends the count from before the pickup.
                 let rest = self
                     .dropped
                     .iter_mut()
