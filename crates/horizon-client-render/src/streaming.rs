@@ -2186,6 +2186,8 @@ pub struct WorkerContext {
 }
 mod alias_lod;
 mod band_ranks;
+#[cfg(test)]
+mod band_tests;
 mod bounded;
 mod distant_detail;
 mod dynamic_emission;
