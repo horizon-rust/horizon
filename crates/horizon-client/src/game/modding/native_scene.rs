@@ -792,9 +792,7 @@ impl Game<'_> {
             }
         };
         let skull = |pos: [i32; 3]| {
-            let Some(world) = scene_world else {
-                return None;
-            };
+            let world = scene_world?;
             let Some(BlockEntity::Skull(skull)) =
                 world.block_entities.get(&(pos[0], pos[1], pos[2]))
             else {
