@@ -400,20 +400,6 @@ fn translucent_batchable(info: &wgpu::AdapterInfo, multi_draw: bool) -> bool {
     multi_draw && info.backend != wgpu::Backend::Gl
 }
 
-/// Whether the per-section translucent draws read their vertices from the arena page
-/// (`vs_section`), as the solid ones do: on OpenGL without indirect multi-draws, where the
-/// device has flat page groups. There each section is a draw of its own with its
-/// `first_instance`, which wgpu emulates by binding the origins again at an offset, and AMD's
-/// last driver for the Radeon HD 5000 series (15.200) drew water and glass with the vertex
-/// buffer's attributes other than the position read from the wrong place, in every section
-/// but the nearest, instance 0 (#18478; the driver's defect itself is not confirmed). The
-/// solid draws, which read the page, were right. Translucent Batching is never offered there
-/// (`translucent_batchable`), so the quads are in the section arena, whose pages the groups
-/// bind.
-fn translucent_pulled(info: &wgpu::AdapterInfo, multi_draw: bool, flat_page_groups: bool) -> bool {
-    info.backend == wgpu::Backend::Gl && !multi_draw && flat_page_groups
-}
-
 /// The parts of a mesh's solid quads that its draws hold, each with its group: group 0's draws
 /// come first (`[..opaque_end]`), then group 1's (`[cutout_start..]`). Without `split`, one
 /// group of every quad. Metal's two solid passes (`tiled_solid_gpu`) put a fading mesh's quads
@@ -557,12 +543,13 @@ impl<'a> SectionLists<'a> {
                 let translucent = self.translucent_arena.is_some() && index_page.is_some();
                 pass.set_bind_group(looks::GROUP, looks.page(page, translucent), &[]);
             }
-            // The page's group, for draws whose quads are in the section arena: the solid
-            // ones, and the translucent ones without an arena of their own.
-            if pulled
-                && (index_page.is_none() || self.translucent_arena.is_none())
-                && let Some(group) = self.flat.and_then(|f| f.page_group(page))
-            {
+            // The page's group, of the arena the draw's quads are in.
+            let key = if index_page.is_some() && self.translucent_arena.is_some() {
+                page + flat::TRANSLUCENT_KEYS
+            } else {
+                page
+            };
+            if pulled && let Some(group) = self.flat.and_then(|f| f.page_group(key)) {
                 pass.set_bind_group(1, group, &[]);
             }
             paged(pass, page);
@@ -1199,6 +1186,10 @@ struct SectionGpu {
     /// Where the solid quads' buckets by facing side end (`mesher::Sides`).
     sides: Sides,
     translucent: u32,
+    /// Arena slots of its translucent range: its vertices, or their records
+    /// (`translucent_packed`).
+    translucent_slots: u64,
+    translucent_packed: bool,
     /// Whether any translucent quad in this section uses a sprite with alpha > 252
     /// (`> 0.99`, OIT's `OIT_FULLY_OPAQUE_ALPHA` threshold).
     has_opaque_translucent: bool,
@@ -1263,14 +1254,25 @@ impl SectionGpu {
     /// is one): (page, first vertex, vertices) of each.
     fn vertex_ranges(&self, split: bool) -> (Option<(u32, u64, u64)>, Option<(u32, u64, u64)>) {
         if !split {
-            let vertices = self.solid_slots + u64::from(self.translucent) * 4;
+            let vertices = self.solid_slots + self.translucent_slots;
             return (Some((self.page, self.start, vertices)), None);
         }
         let (page, start) = self.translucent_at;
         (
             (self.solid > 0).then_some((self.page, self.start, self.solid_slots)),
-            (self.translucent > 0).then(|| (page, start, u64::from(self.translucent) * 4)),
+            (self.translucent > 0).then_some((page, start, self.translucent_slots)),
         )
+    }
+    /// The base vertex of its translucent draws: index `4 * q + corner` on from it is a
+    /// corner of quad `q` (the quad indices, sorted or not), in vertices or in records
+    /// (`fluid_records::RECORD_BASE`, three a slot).
+    fn translucent_base(&self) -> u32 {
+        let start = self.translucent_at.1 as u32;
+        if self.translucent_packed {
+            crate::mesher::fluid_records::RECORD_BASE + 12 * start
+        } else {
+            start
+        }
     }
     /// Whether GPU culling keeps a record of it at `key` while it is on (`gpu_id`):
     /// it has solid quads, in one of the level's `sections`, which the pass's
@@ -2080,6 +2082,8 @@ pub struct Renderer {
     /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
     /// data of them.
     narrow_quads: bool,
+    /// Translucent quads upload as records (`mesher::fluid_records`).
+    water_records: bool,
     /// The running 0.2 pack's terrain pipelines take the quads' looks (`looks::wanted`):
     /// sections upload them (`follow_terrain_looks`).
     terrain_looks: bool,
@@ -5473,27 +5477,36 @@ impl Renderer {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             && indirect_execution;
         let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
-        let translucent = match &flat {
-            Some(f) if translucent_pulled(&adapter.get_info(), multi_draw, true) => {
+        // Where flat page groups exist, translucent draws read their vertices or records
+        // from the arena page, as the solid ones do (`vs_section`; also #18478, a GL driver
+        // that read their vertex buffers wrong).
+        let (translucent, translucent_flipped) = match &flat {
+            Some(f) => {
                 let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon terrain layout (pulled)"),
                     bind_group_layouts: &[Some(&bindings), Some(&f.draw_layout)],
                     ..Default::default()
                 });
-                pipeline_in(
-                    &layout,
-                    "Terrain translucent (pulled)",
-                    "vs_section",
-                    "fs_translucent",
-                    &[None, terrain_buffers[1].clone()],
-                    tri,
-                    Some(wgpu::Face::Back),
-                    true,
-                    true,
-                    Some(alpha_blend),
+                let pulled = |label, cull| {
+                    pipeline_in(
+                        &layout,
+                        label,
+                        "vs_section",
+                        "fs_translucent",
+                        &[None, terrain_buffers[1].clone()],
+                        tri,
+                        Some(cull),
+                        true,
+                        true,
+                        Some(alpha_blend),
+                    )
+                };
+                (
+                    pulled("Terrain translucent (pulled)", wgpu::Face::Back),
+                    pulled("Terrain translucent flipped (pulled)", wgpu::Face::Front),
                 )
             }
-            _ => translucent,
+            None => (translucent, translucent_flipped),
         };
         let batchable = translucent_batchable(&adapter.get_info(), multi_draw);
         crate::graphics::offer_translucent_batching(batchable);
@@ -5707,6 +5720,7 @@ impl Renderer {
             flat_on: flat.is_some(),
             packed_quads,
             narrow_quads,
+            water_records: false,
             terrain_looks: false,
             ray_looks: false,
             look_groups: None,
@@ -7002,11 +7016,17 @@ impl Renderer {
         } else {
             mesh.solid.len() as u64
         };
+        let translucent_packed = self.water_records && !mesh.translucent_packed.is_empty();
+        let translucent_slots = if translucent_packed {
+            mesh.translucent_packed.len() as u64
+        } else {
+            mesh.translucent.len() as u64
+        };
         let split = self.translucent_arena.is_some();
         let main = if split {
             solid_slots
         } else {
-            solid_slots + mesh.translucent.len() as u64
+            solid_slots + translucent_slots
         };
         let (page, start) = if main > 0 {
             self.arena.alloc(&self.device, encoder, main)?
@@ -7018,10 +7038,9 @@ impl Renderer {
                 arena.release(page, start, main);
             }
         };
-        let translucent_vertices = mesh.translucent.len() as u64;
         let translucent_at = match &mut self.translucent_arena {
             Some(arena) if translucent > 0 => {
-                match arena.alloc(&self.device, encoder, translucent_vertices) {
+                match arena.alloc(&self.device, encoder, translucent_slots) {
                     Some(at) => at,
                     None => {
                         release_main(&mut self.arena);
@@ -7040,7 +7059,7 @@ impl Renderer {
             if indices.is_none() {
                 release_main(&mut self.arena);
                 if let Some(arena) = &mut self.translucent_arena {
-                    arena.release(translucent_at.0, translucent_at.1, translucent_vertices);
+                    arena.release(translucent_at.0, translucent_at.1, translucent_slots);
                 }
                 return None;
             }
@@ -7055,7 +7074,7 @@ impl Renderer {
         let flat_id = self.flat.as_mut().and_then(|f| {
             let ranges = [(main > 0).then_some((page, start, main))]
                 .into_iter()
-                .chain([translucent_key.map(|(key, first)| (key, first, translucent_vertices))]);
+                .chain([translucent_key.map(|(key, first)| (key, first, translucent_slots))]);
             let mut id = None;
             for (key, first, vertices) in ranges.flatten() {
                 let uploads = &mut self.section_uploads;
@@ -7119,7 +7138,13 @@ impl Renderer {
                 solid_sources,
             );
         }
-        if attributes.is_none() && translucent_vertices > 0 {
+        if attributes.is_none() && translucent_slots > 0 {
+            // Nothing reads records' sources or looks, as narrow ones'.
+            let sources: &[_] = if translucent_packed {
+                &[]
+            } else {
+                &mesh.translucent_sources
+            };
             self.translucent_arena
                 .as_mut()
                 .unwrap_or(&mut self.arena)
@@ -7129,8 +7154,8 @@ impl Renderer {
                     &mut self.section_uploads,
                     translucent_at.0,
                     translucent_at.1,
-                    translucent_vertices,
-                    &mesh.translucent_sources,
+                    translucent_slots,
+                    sources,
                 );
         }
         if self.terrain_looks {
@@ -7138,14 +7163,14 @@ impl Renderer {
             let uploads = &mut self.section_uploads;
             let looks = slots(&mesh.solid_looks, packed, solid_slots);
             (self.arena).write_looks(encoder, uploads, page, start, solid_slots, &looks);
-            let looks = slots(&mesh.translucent_looks, false, translucent_vertices);
+            let looks = slots(&mesh.translucent_looks, false, translucent_slots);
             let (at_page, at) = translucent_at;
             (self.translucent_arena.as_ref().unwrap_or(&self.arena)).write_looks(
                 encoder,
                 uploads,
                 at_page,
                 at,
-                translucent_vertices,
+                translucent_slots,
                 &looks,
             );
         }
@@ -7155,10 +7180,15 @@ impl Renderer {
         } else {
             bytemuck::cast_slice(&mesh.solid)
         };
+        let translucent_bytes: &[u8] = if translucent_packed {
+            bytemuck::cast_slice(&mesh.translucent_packed)
+        } else {
+            bytemuck::cast_slice(&mesh.translucent)
+        };
         for (bytes, arena, (part_page, first)) in [
             (solid_bytes, &self.arena, (page, start)),
             (
-                bytemuck::cast_slice(&mesh.translucent),
+                translucent_bytes,
                 translucent_arena,
                 translucent_at,
             ),
@@ -7192,6 +7222,8 @@ impl Renderer {
             page,
             start,
             translucent_at,
+            translucent_slots,
+            translucent_packed,
             solid,
             solid_slots,
             packed,
@@ -7251,10 +7283,10 @@ impl Renderer {
     ) {
         self.draw_sections_from(pass, indirect, base, first, count, self.flat.is_some());
     }
-    /// Whether `translucent` reads the arena page itself (`translucent_pulled`): its draws
-    /// then bind each page's group, as `draw_solid_sections` does.
+    /// Whether `translucent` reads the arena page itself (`vs_section`): its draws then
+    /// bind each page's group, as `draw_solid_sections` does.
     fn translucent_pulled(&self) -> bool {
-        translucent_pulled(&self.info, self.multi_draw, self.flat.is_some())
+        self.flat.is_some()
     }
     fn draw_sections_from(
         &self,
@@ -7966,12 +7998,30 @@ impl Renderer {
             self.clear_sections(self.layout);
         }
     }
+    /// Uploads translucent quads as records (`mesher::fluid_records`) while solid ones go
+    /// narrow and nothing else reads their vertices: the ray scene and a material's
+    /// pipelines do. Leaving it drops the sections that hold records.
+    fn follow_water_records(&mut self) {
+        if self.world_held {
+            return;
+        }
+        let material = self.external.as_deref().and_then(|e| e.terrain_layers());
+        let want = self.narrow_quads && self.ray_scene.is_none() && material.is_none();
+        if want != self.water_records {
+            self.water_records = want;
+            if !want && self.sections.values().any(|s| s.translucent_packed) {
+                self.sections_dropped = true;
+                self.clear_sections(self.layout);
+            }
+        }
+    }
     /// Allows the compact layout of solid quads or not, for A/B checks: every section and far
     /// tile is meshed again in the layout that follows. Replies whether sections now use it.
     pub fn set_packed_layout(&mut self, on: bool) -> bool {
         if on != self.packed_on {
             self.packed_on = on;
             self.follow_packed_layout();
+            self.follow_water_records();
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -10270,6 +10320,7 @@ impl Renderer {
             self.follow_terrain_looks();
             self.follow_translucent_layout();
             self.follow_packed_layout();
+            self.follow_water_records();
         }
         let released = self.arena.trim();
         self.graveyard.add(released);
@@ -11804,7 +11855,7 @@ impl Renderer {
                 continue;
             }
             any_opaque_translucent |= s.has_opaque_translucent;
-            let (page, first) = s.translucent_at;
+            let (page, first) = (s.translucent_at.0, s.translucent_base());
             if (s.sorted_indices.is_none() || oit_unsorted) && s.translucent <= self.index_quads {
                 if oit_unsorted && s.sorted_indices.is_some() {
                     // The cached order goes stale while sorting is skipped:
@@ -11879,7 +11930,7 @@ impl Renderer {
                 continue;
             }
             any_opaque_translucent |= s.has_opaque_translucent;
-            let (page, first) = s.translucent_at;
+            let (page, first) = (s.translucent_at.0, s.translucent_base());
             if (s.sorted_indices.is_none() || oit_unsorted) && s.translucent <= self.index_quads {
                 if oit_unsorted && s.sorted_indices.is_some() {
                     // As for sections above: the cached order goes stale
@@ -12006,7 +12057,7 @@ impl Renderer {
                         .push_in(group, distance, s.page, before, len, [0; 3]);
                 }
                 if s.translucent > 0 {
-                    let (page, start) = s.translucent_at;
+                    let (page, start) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
                         Some((p, off)) => (p, off as u32),
                         None if s.translucent <= self.index_quads => {
@@ -13461,7 +13512,12 @@ impl Renderer {
         }
         if let Some(flat) = &mut self.flat {
             let arena = &self.arena;
-            flat.bind_pages(&self.device, |page| {
+            let translucent = self.translucent_arena.as_ref();
+            flat.bind_pages(&self.device, |key| {
+                let (arena, page) = match key.checked_sub(flat::TRANSLUCENT_KEYS) {
+                    Some(page) => (translucent?, page),
+                    None => (arena, key),
+                };
                 arena.has_page(page).then(|| arena.buffer(page))
             });
             flat.bind_looks(self.look_groups.as_ref());
@@ -15522,12 +15578,13 @@ impl Renderer {
                                     wgpu::IndexFormat::Uint32,
                                 );
                                 pass.set_vertex_buffer(1, self.instances.slice(..));
-                                self.draw_sections(
+                                self.draw_sections_from(
                                     pass,
                                     &self.indirect,
                                     0,
                                     solid_draws,
                                     translucent_draws,
+                                    self.translucent_pulled(),
                                 );
                             },
                             &extras,

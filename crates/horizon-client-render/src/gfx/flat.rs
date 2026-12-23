@@ -613,8 +613,8 @@ impl Flat {
         let back = Some(wgpu::Face::Back);
         Some(Self {
             looks: Vec::new(),
-            // The solid draws read either layout of the solid quads (`mesher::packed`) from
-            // the page; translucent ones keep their vertex buffer.
+            // The draws read either layout of the quads (`mesher::packed`, `fluid_records`)
+            // from the page.
             solid: solid(
                 &layout,
                 "Terrain solid (flat)",
@@ -649,11 +649,11 @@ impl Flat {
             translucent: pipeline(
                 &layout,
                 "Terrain translucent (flat)",
-                "vs_terrain_flat",
+                "vs_section_flat",
                 "fs_translucent",
                 Some(wgpu::BlendState::ALPHA_BLENDING),
                 back,
-                false,
+                true,
             ),
             flipped: super::world_views::Flipped {
                 solid: solid(
@@ -666,11 +666,11 @@ impl Flat {
                 translucent: pipeline(
                     &layout,
                     "Terrain translucent flipped (flat)",
-                    "vs_terrain_flat",
+                    "vs_section_flat",
                     "fs_translucent",
                     Some(wgpu::BlendState::ALPHA_BLENDING),
                     Some(wgpu::Face::Front),
-                    false,
+                    true,
                 ),
             },
             flatten,
@@ -1233,7 +1233,7 @@ impl Flat {
         true
     }
     /// Gives every page table its bind group (`bind_page`): its blocks, the origins and, for
-    /// a page of the section arena, that page (`arena`, by page) for the solid draws to read.
+    /// a page of an arena, that page (`arena`, by page key) for the draws to read.
     /// Before each frame's draws, flat or not: the per-section solid draws bind the groups too
     /// (`page_group`), and a page that grew is another buffer.
     pub fn bind_pages<'a>(
@@ -1245,9 +1245,7 @@ impl Flat {
             let Some(table) = slot else {
                 continue;
             };
-            let page = (key < TRANSLUCENT_KEYS as usize)
-                .then(|| arena(key as u32))
-                .flatten();
+            let page = arena(key as u32);
             if table.group.is_some() && table.arena.as_ref() == page {
                 continue;
             }
@@ -1293,8 +1291,8 @@ impl Flat {
             }
         }
     }
-    /// The bind group of the section arena's page `page` (`bind_pages`), which the solid
-    /// draws read their vertices through.
+    /// The bind group of the page with key `page` (`bind_pages`), which the draws read
+    /// their vertices through.
     pub fn page_group(&self, page: u32) -> Option<&wgpu::BindGroup> {
         self.pages.get(page as usize)?.as_ref()?.group.as_ref()
     }

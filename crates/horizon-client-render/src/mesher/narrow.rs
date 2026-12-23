@@ -44,15 +44,15 @@ const GRAYS: usize = 1 << 11;
 const DISTANCES: usize = 1 << 10;
 
 /// An open-addressing set of palette entries, in the order first seen.
-struct Palette<const N: usize> {
-    entries: Vec<[u32; 3]>,
+pub(super) struct Palette<const W: usize, const N: usize> {
+    entries: Vec<[u32; W]>,
     /// Entry index plus one, or 0.
     table: [u16; N],
     last: usize,
 }
 
-impl<const N: usize> Palette<N> {
-    const fn new() -> Self {
+impl<const W: usize, const N: usize> Palette<W, N> {
+    pub(super) const fn new() -> Self {
         Self {
             entries: Vec::new(),
             table: [0; N],
@@ -60,7 +60,11 @@ impl<const N: usize> Palette<N> {
         }
     }
 
-    fn clear(&mut self) {
+    pub(super) fn entries(&self) -> &[[u32; W]] {
+        &self.entries
+    }
+
+    pub(super) fn clear(&mut self) {
         self.entries.clear();
         self.table.fill(0);
         self.last = 0;
@@ -68,14 +72,14 @@ impl<const N: usize> Palette<N> {
 
     /// `entry`'s index, adding it while there are fewer than `N / 2`.
     #[inline]
-    fn index(&mut self, entry: [u32; 3]) -> Option<usize> {
+    pub(super) fn index(&mut self, entry: [u32; W]) -> Option<usize> {
         // Neighbouring quads mostly repeat one.
         if self.entries.get(self.last) == Some(&entry) {
             return Some(self.last);
         }
-        let hash =
-            (entry[0] ^ entry[1].wrapping_mul(0x85EB_CA6B) ^ entry[2].wrapping_mul(0xC2B2_AE35))
-                .wrapping_mul(0x9E37_79B9);
+        let hash = entry.iter().fold(0u32, |hash, &word| {
+            (hash.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9)
+        });
         let mut at = (hash >> (32 - N.trailing_zeros())) as usize;
         loop {
             match self.table[at] {
@@ -100,8 +104,8 @@ impl<const N: usize> Palette<N> {
 
 /// A mesh worker's buffers for `narrow`, kept between meshes.
 struct Scratch {
-    materials: Palette<{ 2 * MATERIALS }>,
-    grays: Palette<{ 2 * GRAYS }>,
+    materials: Palette<3, { 2 * MATERIALS }>,
+    grays: Palette<1, { 2 * GRAYS }>,
     /// Each quad's material index over its grey index, or `INDIRECT_PICK`.
     picks: Vec<u32>,
     /// The indirect quads' 24-byte records, in mesh order.
@@ -151,7 +155,7 @@ fn narrow_with(layout: &mut Vec<[u32; 6]>, quads: usize, scratch: &mut Scratch) 
         let pick = is_cube(w)
             .then(|| {
                 let m = materials.index([w[0], w[2], w[3] & 0xFFFF])?;
-                let g = grays.index([w[1], 0, 0])?;
+                let g = grays.index([w[1]])?;
                 Some((m << 16 | g) as u32)
             })
             .flatten();
