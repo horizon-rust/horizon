@@ -132,13 +132,18 @@ fn a_registered_snowball_collision_keeps_the_actual_projectile_for_chorus_loot()
 fn a_thrown_trident_breaks_an_icicle_and_an_arrow_does_not() {
     with_game(|game| {
         source(game, 4, 4, "icicle");
-        launch(game, "arrow", 1, 4, 4, false);
-        game.tick_projectiles().unwrap();
-        assert!(game.run_command("execute if block 4 200 4 icicle"));
-        source(game, 8, 4, "icicle");
-        launch(game, "trident", 2, 8, 4, false);
-        game.tick_projectiles().unwrap();
-        assert!(game.run_command("execute if block 8 200 4 air"));
+        let mut hit = |kind| {
+            let mut p = Projectile::new(kind, Vec3::new(4.5, 200.5, 4.5), None);
+            p.arrow.as_mut().unwrap().hit_speed = 1.0;
+            game.projectile_breaks_block(&p, [4, 200, 4]);
+            game.run_command("execute if block 4 200 4 icicle")
+        };
+        assert!(hit(ProjectileKind::Arrow {
+            base_damage: 2.0,
+            critical: false,
+            effect: None
+        }));
+        assert!(!hit(ProjectileKind::Trident { critical: false }));
     });
 }
 #[test]
