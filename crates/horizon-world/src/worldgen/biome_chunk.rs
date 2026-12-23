@@ -490,25 +490,32 @@ pub fn bake_block_biomes<T: Clone + PartialEq>(
                         })
                     };
                     let (xs, ys, zs) = (squares(0), squares(1), squares(2));
+                    let xs: [[f64; 4]; 8] =
+                        std::array::from_fn(|corner| std::array::from_fn(|step| xs[step][corner]));
+                    let ids = corners.map(u64::from);
                     let step = |local: usize| (local + 2) & 3;
                     for ly in ly0..ly1 {
                         for lz in lz0..lz1 {
                             let (y, z) = (&ys[step(ly)], &zs[step(lz)]);
-                            let zy: [f64; 8] = std::array::from_fn(|corner| z[corner] + y[corner]);
+                            // The four steps along x side by side and without a branch:
+                            // which corner is nearest is as good as random.
+                            let mut best = [f64::INFINITY; 4];
+                            let mut nearest = [ids[0]; 4];
+                            for corner in 0..8 {
+                                let zy = z[corner] + y[corner];
+                                for step in 0..4 {
+                                    let distance = zy + xs[corner][step];
+                                    let nearer = best[step] > distance;
+                                    best[step] = if nearer { distance } else { best[step] };
+                                    nearest[step] =
+                                        if nearer { ids[corner] } else { nearest[step] };
+                                }
+                            }
                             let row = (ly << 8) | (lz << 4);
                             for lx in lx0..lx1 {
-                                let x = &xs[step(lx)];
-                                let mut selected = 0;
-                                let mut best = f64::INFINITY;
-                                for corner in 0..8 {
-                                    let distance = zy[corner] + x[corner];
-                                    if best > distance {
-                                        best = distance;
-                                        selected = corner;
-                                    }
-                                }
-                                blocks[row | lx] = corners[selected];
-                                held[usize::from(corners[selected])] = true;
+                                let id = nearest[step(lx)] as u8;
+                                blocks[row | lx] = id;
+                                held[usize::from(id)] = true;
                             }
                         }
                     }
