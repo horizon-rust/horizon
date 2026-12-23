@@ -4641,3 +4641,29 @@ fn a_store_read_ahead_opens_as_read_and_is_dropped_once_the_store_changes() {
     record(1);
     assert!(!ahead.matches(&binding(), config.instance));
 }
+
+#[cfg(unix)]
+#[test]
+fn nothing_behind_a_link_is_read_ahead() {
+    let scratch = Scratch::new();
+    let ledger = scratch.ledger();
+    ledger.flush(Flush::Shutdown);
+    drop(ledger);
+    let read = || {
+        crate::preload_from_server_toml(ENABLED, &scratch.world());
+        crate::wal::take_ahead(&scratch.storage()).is_some()
+    };
+    assert!(read());
+    let elsewhere = scratch.0.join("elsewhere");
+    for linked in [
+        scratch.storage().join("wal.log"),
+        scratch.storage().join("snapshot.bin"),
+        scratch.storage(),
+    ] {
+        fs::rename(&linked, &elsewhere).unwrap();
+        std::os::unix::fs::symlink(&elsewhere, &linked).unwrap();
+        assert!(!read(), "{}", linked.display());
+        fs::remove_file(&linked).unwrap();
+        fs::rename(&elsewhere, &linked).unwrap();
+    }
+}

@@ -833,6 +833,8 @@ impl Ledger {
 
     pub(crate) fn open(config: Config, world: &Path) -> io::Result<Self> {
         let dir = world.join("horizon-antidupe");
+        // Before anything below reads the store: what it reads can't change under it.
+        let lock = wal::lock(&dir)?;
         // Before the open writes anything: the files as the last shutdown left them, and the
         // crash state with whether the store still continues the save it was written with.
         let found = wal::binding(&dir);
@@ -849,7 +851,7 @@ impl Ledger {
                 .is_ok_and(|found| ahead.matches(found, config.instance))
         });
         let (mut state, allocator, writer, post_crash) =
-            wal::open_with_config(&dir, config.instance, &config, ahead)?;
+            wal::open_with_config(&dir, config.instance, &config, lock, ahead)?;
         let carried = carried_doubt(post_crash, found, sidecar);
         // A clean start that carries an earlier crash's doubt keeps it to the places it names.
         let carried_only = carried.is_some() && !post_crash;
