@@ -856,7 +856,7 @@ def check_combat(bins, scratch, out, seconds):
 
 
 def check_moderator_flow(bins, scratch, out, seconds):
-    """End-to-end moderator flow: flag -> case -> /anticheat cases/case/label -> signed JSONL export."""
+    """End-to-end moderator flow: flag -> case -> /anticheat cases/case/label -> hash-chained JSONL export."""
     folder = scratch / 'moderator-flow'
     cfg = '[anticheat]\n[anticheat.export]\nenabled = true\npath = "logs/anticheat-events.jsonl"\n'
     server, port = start(bins, folder, cfg, out, 'moderator-flow', gamemode='survival', difficulty='peaceful')
@@ -881,8 +881,8 @@ def check_moderator_flow(bins, scratch, out, seconds):
             raise Failed(f'moderator-flow: missing "{needle}" in server output:\n{console[-1500:]}')
     jsonl = folder / 'logs/anticheat-events.jsonl'
     if not jsonl.exists() or '"integrity_hash"' not in jsonl.read_text():
-        raise Failed('moderator-flow: signed JSONL export was not written')
-    print('moderator-flow: case created, /anticheat commands and signed JSONL export verified')
+        raise Failed('moderator-flow: hash-chained JSONL export was not written')
+    print('moderator-flow: case created, /anticheat commands and hash-chained JSONL export verified')
 
 
 def check_prediction_water(bins, scratch, out, seconds):

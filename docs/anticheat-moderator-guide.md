@@ -18,7 +18,7 @@ This guide explains how to triage `/anticheat` alerts and cases quickly without 
 - `/anticheat case <id>` — Full case breakdown (`Why`, `Ruled out`, `Data`, ping/jitter/MSPT, location, sample count).
 - `/anticheat history <player>` — Session/historical profile for a player (VL resets on disconnect, review history stays bounded).
 - `/anticheat spectate <id>` — Switches you to spectator mode and teleports to the flag location.
-- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and signed JSONL export.
+- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and hash-chained JSONL export.
 
 ## Per-Check Triage Guide
 - **`timer`:**
