@@ -1,5 +1,5 @@
 use super::*;
-use horizon_mod_runtime::attachments::{AttachmentSyncAudience, AttachmentType, Holder};
+use horizon_mod_runtime::attachments::{AttachmentType, Holder};
 
 static VALUE: AttachmentType<i32> = AttachmentType {
     namespace: "lease_test",
@@ -7,7 +7,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 const P: Pos = (1, 64, 1);

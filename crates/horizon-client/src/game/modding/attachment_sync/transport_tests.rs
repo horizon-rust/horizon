@@ -11,7 +11,7 @@ use horizon_protocol::{
     packets::{Empty, configuration as cfg, handshake, login, play},
     payload_negotiation::{self as negotiation, Control},
 };
-use mod_api::{AttachmentCodec, AttachmentStore, AttachmentSyncAudience, AttachmentType, Host};
+use mod_api::{AttachmentCodec, AttachmentStore, AttachmentType, Host};
 use std::time::{Duration, Instant};
 
 const NAME: &str =
@@ -29,7 +29,7 @@ pub(super) static VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::AllTracking,
+    sync: true,
 };
 /// A value past every network frame limit, and incompressible.
 static BLOB: AttachmentType<Vec<u8>> = AttachmentType {
@@ -44,7 +44,7 @@ static BLOB: AttachmentType<Vec<u8>> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::AllTracking,
+    sync: true,
 };
 
 /// A type whose spawn waits for the recipient's first attachment snapshot.

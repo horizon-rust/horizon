@@ -2,7 +2,7 @@ use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_core::nbt::Tag;
 use horizon_mod_runtime::attachments::{ATTACHMENTS_KEY, AttachmentCodec, AttachmentError};
-use mod_api::{AttachmentQueriesMut, AttachmentSyncAudience, AttachmentType};
+use mod_api::{AttachmentQueriesMut, AttachmentType};
 use std::collections::HashSet;
 
 static PROJECTILE_VALUE: AttachmentType<i32> = AttachmentType {
@@ -17,7 +17,7 @@ static PROJECTILE_VALUE: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 #[test]
@@ -103,7 +103,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 #[test]

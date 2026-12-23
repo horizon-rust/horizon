@@ -8,7 +8,7 @@ use horizon_core::geometry::Vec3;
 use horizon_core::nbt::{Compound, JavaString, Tag};
 use horizon_items::items::ItemStack;
 use mod_api::{
-    AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments, Flow, Hand, Holder, Hooks,
+    AttachmentCodec, AttachmentError, AttachmentType, Attachments, Flow, Hand, Holder, Hooks,
     HurtSource, LevelRandomHost, LivingDamagePostEvent, LivingDamagePreEvent,
     LivingIncomingDamageEvent, ModEntry, WorldEpoch,
 };
@@ -36,7 +36,7 @@ const MARKER: AttachmentType<i32> = AttachmentType {
         decode: decode_i32,
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::AllTracking,
+    sync: true,
 };
 
 const ABSENT: AttachmentType<i32> = AttachmentType {
@@ -45,7 +45,7 @@ const ABSENT: AttachmentType<i32> = AttachmentType {
     default: || 77,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 fn mob_type(id: &str, species: Species, max_health: f32) -> Arc<MobType> {

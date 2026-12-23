@@ -15,7 +15,7 @@ pub static COUNT: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// What modes 1 and 3 set once their checks passed, so the game sees they ran to the end.
@@ -31,7 +31,7 @@ pub static MARK: AttachmentType<i32> = AttachmentType {
         },
     }),
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// A type whose Wire form holds a resource handle: refused on every target.
@@ -42,7 +42,7 @@ static HELD: AttachmentType<Held> = AttachmentType {
     default: || None,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// Each tick does what its block entity's first data slot says:

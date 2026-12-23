@@ -171,9 +171,7 @@ impl<H: Copy + Eq + Hash, T> AttachmentRowRef<'_, H, T> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{
-        AttachmentCodec, AttachmentEntry, AttachmentPolicy, AttachmentSyncAudience, Decoded,
-    };
+    use crate::attachments::{AttachmentCodec, AttachmentEntry, AttachmentPolicy, Decoded};
     use horizon_core::nbt::{Compound, Tag};
     use std::sync::{
         Mutex,
@@ -228,7 +226,7 @@ mod tests {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     pub(super) fn key() -> super::super::index::AttachmentKey {
         ("query".into(), "value".into())
@@ -238,9 +236,10 @@ mod tests {
             state: super::super::Entry::Decoded(Decoded {
                 value: Arc::new(value),
                 encoded: None,
+                audience: crate::attachments::AttachmentSyncAudience::NotSynced,
                 policy: AttachmentPolicy {
                     copy_on_death: false,
-                    sync: AttachmentSyncAudience::NotSynced,
+                    sync: false,
                 },
             }),
         })
@@ -442,7 +441,7 @@ mod tests {
             default: || unreachable!(),
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let batch = AttachmentBatch::new(index.lock().unwrap().snapshot(&key()))
             .query::<Probe>(&probe_key)

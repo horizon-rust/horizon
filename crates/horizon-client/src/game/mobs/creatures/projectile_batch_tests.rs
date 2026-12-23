@@ -1,7 +1,7 @@
 use super::*;
 use horizon_client::{chunk::Chunk, join_seq::JoinSeq};
 use horizon_mod_runtime::attachments::{
-    AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+    AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
 };
 use mod_api::{Flow, HearsProjectileImpactsEvent, Hooks, ProjectileImpactEvent, ServerHost};
 use std::sync::{Arc, Mutex};
@@ -11,7 +11,7 @@ static VALUE: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 struct BoundProjectiles {

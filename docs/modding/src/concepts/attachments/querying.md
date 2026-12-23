@@ -23,7 +23,7 @@ static VALUE: AttachmentType<u32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 fn total(host: &dyn Host) -> Result<u32, AttachmentRowError> {

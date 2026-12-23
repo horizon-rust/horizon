@@ -185,13 +185,15 @@ pub type AttachmentValue = Arc<dyn Any + Send + Sync>;
 // no wire: runtime-owned policy; mod_api supplies its explicit field-wise Wire codec.
 pub struct AttachmentPolicy {
     pub copy_on_death: bool,
-    pub sync: AttachmentSyncAudience,
+    pub sync: bool,
 }
 
-/// Who receives a synced attachment value.
+/// Routing metadata for a synced attachment value: whether and how it reaches
+/// clients. Mods declare owner-only values with [`SelfOnlyAttachmentType`];
+/// existing types keep a `sync: bool` that maps to `AllTracking` or `NotSynced`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 #[non_exhaustive]
-// no wire: runtime-owned policy; mod_api supplies its explicit tagged Wire codec.
+// no wire: routing metadata only, never a cross-target payload.
 pub enum AttachmentSyncAudience {
     /// Never sent to clients.
     #[default]
@@ -205,6 +207,13 @@ pub enum AttachmentSyncAudience {
 }
 
 impl AttachmentSyncAudience {
+    fn from_sync(sync: bool) -> Self {
+        if sync {
+            Self::AllTracking
+        } else {
+            Self::NotSynced
+        }
+    }
     /// Whether values with this audience are sent to clients at all.
     pub fn syncs(self) -> bool {
         !matches!(self, Self::NotSynced)
@@ -277,13 +286,13 @@ pub trait AttachmentStore {
         value: AttachmentValue,
         form: AttachmentForm,
     ) -> Result<(), AttachmentError>;
-    /// Drop the value under `namespace:name`, saved or decoded; the clients in `sync` hear of it.
+    /// Drop the value under `namespace:name`, saved or decoded; clients hear of it if `sync`.
     fn discard(
         &mut self,
         holder: Holder,
         namespace: &str,
         name: &str,
-        sync: AttachmentSyncAudience,
+        sync: bool,
     ) -> Result<(), AttachmentError>;
     /// Send the value under `namespace:name` to the clients that see the holder again.
     fn queue_sync(
@@ -291,8 +300,43 @@ pub trait AttachmentStore {
         holder: Holder,
         namespace: &str,
         name: &str,
-        sync: AttachmentSyncAudience,
     ) -> Result<(), AttachmentError>;
+    /// Keep `value` like `store`, but synced only to the holder's own client
+    /// ([`SelfOnlyAttachmentType`]); a holder with no own client sends it nowhere.
+    /// The default stores it unsynced, so a store with no owner routing never
+    /// leaks it to tracking clients.
+    fn store_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+        value: AttachmentValue,
+        mut form: AttachmentForm,
+    ) -> Result<(), AttachmentError> {
+        form.policy.sync = false;
+        self.store(holder, namespace, name, value, form)
+    }
+    /// Drop a self-only value; only the holder's own client hears of it. The
+    /// default drops it silently, never notifying tracking clients.
+    fn discard_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+    ) -> Result<(), AttachmentError> {
+        self.discard(holder, namespace, name, false)
+    }
+    /// Send a self-only value to the holder's own client again. The default
+    /// queues nothing: queueing through `queue_sync` would leak it to trackers.
+    fn queue_sync_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+    ) -> Result<(), AttachmentError> {
+        let _ = (holder, namespace, name);
+        Ok(())
+    }
     /// Whether `holder` is lent read-only: reads succeed without caching decoded values, while
     /// writes refuse with [`AttachmentError::ReadOnlyHolder`].
     fn read_only(&mut self, holder: Holder) -> bool {
@@ -369,6 +413,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         if matches!(holder, Holder::OriginalPlayer(_)) {
             return Err(AttachmentError::MissingHolder);
         }
+        let audience = AttachmentSyncAudience::from_sync(policy.sync);
         Attachments::store(
             self.attachments(holder, AttachmentAccess::Store)?,
             namespace,
@@ -377,6 +422,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
                 value,
                 encoded,
                 policy,
+                audience,
             },
             write,
         );
@@ -387,7 +433,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         holder: Holder,
         namespace: &str,
         name: &str,
-        sync: AttachmentSyncAudience,
+        sync: bool,
     ) -> Result<(), AttachmentError> {
         if self.read_only_attachments(holder).is_some() {
             return Err(AttachmentError::ReadOnlyHolder);
@@ -399,7 +445,7 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             self.attachments(holder, AttachmentAccess::Existing)?,
             namespace,
             name,
-            sync,
+            AttachmentSyncAudience::from_sync(sync),
         );
         Ok(())
     }
@@ -408,7 +454,6 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
         holder: Holder,
         namespace: &str,
         name: &str,
-        sync: AttachmentSyncAudience,
     ) -> Result<(), AttachmentError> {
         if self.read_only_attachments(holder).is_some() {
             return Err(AttachmentError::ReadOnlyHolder);
@@ -417,7 +462,77 @@ impl<H: AttachmentHost + ?Sized> AttachmentStore for H {
             self.attachments(holder, AttachmentAccess::Existing)?,
             namespace,
             name,
-            sync,
+            AttachmentSyncAudience::AllTracking,
+        );
+        Ok(())
+    }
+    fn store_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+        value: AttachmentValue,
+        form: AttachmentForm,
+    ) -> Result<(), AttachmentError> {
+        if self.read_only_attachments(holder).is_some() {
+            return Err(AttachmentError::ReadOnlyHolder);
+        }
+        let AttachmentForm {
+            encoded,
+            policy,
+            write,
+        } = form;
+        if matches!(holder, Holder::OriginalPlayer(_)) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        Attachments::store(
+            self.attachments(holder, AttachmentAccess::Store)?,
+            namespace,
+            name,
+            Decoded {
+                value,
+                encoded,
+                policy,
+                audience: AttachmentSyncAudience::SelfOnly,
+            },
+            write,
+        );
+        Ok(())
+    }
+    fn discard_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+    ) -> Result<(), AttachmentError> {
+        if self.read_only_attachments(holder).is_some() {
+            return Err(AttachmentError::ReadOnlyHolder);
+        }
+        if matches!(holder, Holder::OriginalPlayer(_)) {
+            return Err(AttachmentError::MissingHolder);
+        }
+        Attachments::discard(
+            self.attachments(holder, AttachmentAccess::Existing)?,
+            namespace,
+            name,
+            AttachmentSyncAudience::SelfOnly,
+        );
+        Ok(())
+    }
+    fn queue_sync_self_only(
+        &mut self,
+        holder: Holder,
+        namespace: &str,
+        name: &str,
+    ) -> Result<(), AttachmentError> {
+        if self.read_only_attachments(holder).is_some() {
+            return Err(AttachmentError::ReadOnlyHolder);
+        }
+        Attachments::queue_sync(
+            self.attachments(holder, AttachmentAccess::Existing)?,
+            namespace,
+            name,
+            AttachmentSyncAudience::SelfOnly,
         );
         Ok(())
     }
@@ -438,9 +553,9 @@ pub struct AttachmentType<T: 'static> {
     pub default: fn() -> T,
     pub codec: Option<AttachmentCodec<T>>,
     pub copy_on_death: bool,
-    /// Who receives the value: nobody, every client that sees the holder, or
-    /// only the holder's own client. A syncing audience needs a codec.
-    pub sync: AttachmentSyncAudience,
+    /// Send the value to the clients that see the holder; needs a codec.
+    /// For owner-only sync declare [`SelfOnlyAttachmentType`] instead.
+    pub sync: bool,
 }
 
 impl<T> AttachmentType<T> {
@@ -457,7 +572,7 @@ impl<T> AttachmentType<T> {
         if self.copy_on_death && self.codec.is_none() {
             return Err(AttachmentError::InvalidCopyPolicy);
         }
-        if self.sync.syncs() && self.codec.is_none() {
+        if self.sync && self.codec.is_none() {
             return Err(AttachmentError::InvalidSyncPolicy);
         }
         Ok(())
@@ -483,7 +598,15 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<T, AttachmentError> {
-        if let Some(value) = self.get_existing(store, holder)? {
+        self.get_audience(store, holder, AttachmentSyncAudience::from_sync(self.sync))
+    }
+    fn get_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        audience: AttachmentSyncAudience,
+    ) -> Result<T, AttachmentError> {
+        if let Some(value) = self.get_existing_audience(store, holder, audience)? {
             return Ok(value);
         }
         if store.read_only(holder) {
@@ -491,7 +614,13 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         }
         let value = (self.default)();
         if !matches!(holder, Holder::OriginalPlayer(_)) {
-            self.keep(store, holder, value.clone(), AttachmentWrite::Default)?;
+            self.keep_audience(
+                store,
+                holder,
+                value.clone(),
+                AttachmentWrite::Default,
+                audience,
+            )?;
         }
         Ok(value)
     }
@@ -509,6 +638,14 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<Option<T>, AttachmentError> {
+        self.get_existing_audience(store, holder, AttachmentSyncAudience::from_sync(self.sync))
+    }
+    fn get_existing_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        audience: AttachmentSyncAudience,
+    ) -> Result<Option<T>, AttachmentError> {
         self.validate_policy()?;
         if let Some(value) = store.decoded(holder, self.namespace, self.name)? {
             return value
@@ -522,7 +659,13 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         };
         let value = self.decode(&saved)?;
         if !matches!(holder, Holder::OriginalPlayer(_)) && !store.read_only(holder) {
-            self.keep(store, holder, value.clone(), AttachmentWrite::Decoded)?;
+            self.keep_audience(
+                store,
+                holder,
+                value.clone(),
+                AttachmentWrite::Decoded,
+                audience,
+            )?;
         }
         Ok(Some(value))
     }
@@ -547,6 +690,20 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         holder: Holder,
         value: T,
     ) -> Result<(), AttachmentError> {
+        self.set_audience(
+            store,
+            holder,
+            value,
+            AttachmentSyncAudience::from_sync(self.sync),
+        )
+    }
+    fn set_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        value: T,
+        audience: AttachmentSyncAudience,
+    ) -> Result<(), AttachmentError> {
         if store.read_only(holder) {
             return Err(AttachmentError::ReadOnlyHolder);
         }
@@ -556,7 +713,7 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         {
             return Err(AttachmentError::TypeMismatch);
         }
-        self.keep(store, holder, value, AttachmentWrite::Set)
+        self.keep_audience(store, holder, value, AttachmentWrite::Set, audience)
     }
     /// Remove a value from an existing holder. A saved value that does not decode is removed
     /// too, and its error returned.
@@ -565,28 +722,63 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         store: &mut S,
         holder: Holder,
     ) -> Result<Option<T>, AttachmentError> {
+        self.remove_audience(store, holder, AttachmentSyncAudience::from_sync(self.sync))
+    }
+    fn remove_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        audience: AttachmentSyncAudience,
+    ) -> Result<Option<T>, AttachmentError> {
         if !self.has(store, holder)? {
             return Ok(None);
         }
         if store.read_only(holder) {
             return Err(AttachmentError::ReadOnlyHolder);
         }
-        let value = self.get_existing(store, holder);
-        store.discard(holder, self.namespace, self.name, self.sync)?;
+        let value = self.get_existing_audience(store, holder, audience);
+        match audience {
+            AttachmentSyncAudience::SelfOnly => {
+                store.discard_self_only(holder, self.namespace, self.name)?;
+            }
+            AttachmentSyncAudience::AllTracking => {
+                store.discard(holder, self.namespace, self.name, true)?;
+            }
+            AttachmentSyncAudience::NotSynced => {
+                store.discard(holder, self.namespace, self.name, false)?;
+            }
+        }
         value
     }
-    /// Send the current value to the clients its audience names.
+    /// Send the current value to the clients that see the holder.
     pub fn sync_data<S: AttachmentStore + ?Sized>(
         &self,
         store: &mut S,
         holder: Holder,
     ) -> Result<(), AttachmentError> {
+        self.sync_data_audience(store, holder, AttachmentSyncAudience::from_sync(self.sync))
+    }
+    fn sync_data_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        audience: AttachmentSyncAudience,
+    ) -> Result<(), AttachmentError> {
         self.validate_policy()?;
-        if self.sync.syncs() {
-            if store.read_only(holder) {
-                return Err(AttachmentError::ReadOnlyHolder);
+        match audience {
+            AttachmentSyncAudience::SelfOnly => {
+                if store.read_only(holder) {
+                    return Err(AttachmentError::ReadOnlyHolder);
+                }
+                store.queue_sync_self_only(holder, self.namespace, self.name)?;
             }
-            store.queue_sync(holder, self.namespace, self.name, self.sync)?;
+            AttachmentSyncAudience::AllTracking => {
+                if store.read_only(holder) {
+                    return Err(AttachmentError::ReadOnlyHolder);
+                }
+                store.queue_sync(holder, self.namespace, self.name)?;
+            }
+            AttachmentSyncAudience::NotSynced => {}
         }
         Ok(())
     }
@@ -597,6 +789,22 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         value: T,
         write: AttachmentWrite,
     ) -> Result<(), AttachmentError> {
+        self.keep_audience(
+            store,
+            holder,
+            value,
+            write,
+            AttachmentSyncAudience::from_sync(self.sync),
+        )
+    }
+    fn keep_audience<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        value: T,
+        write: AttachmentWrite,
+        audience: AttachmentSyncAudience,
+    ) -> Result<(), AttachmentError> {
         let encoded = self
             .codec
             .as_ref()
@@ -605,10 +813,116 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
         let value: AttachmentValue = Arc::new(value);
         let form = AttachmentForm {
             encoded,
-            policy: self.policy(),
+            policy: AttachmentPolicy {
+                copy_on_death: self.copy_on_death,
+                sync: audience.syncs(),
+            },
             write,
         };
-        store.store(holder, self.namespace, self.name, value, form)
+        match audience {
+            AttachmentSyncAudience::SelfOnly => {
+                store.store_self_only(holder, self.namespace, self.name, value, form)
+            }
+            _ => store.store(holder, self.namespace, self.name, value, form),
+        }
+    }
+}
+
+/// An attachment synced only to the holder's own client; it is sent nowhere for
+/// a holder with no own client rather than to the clients tracking that holder.
+/// It needs a codec; [`AttachmentType`] with `sync: true` remains the
+/// all-tracking form.
+// no wire: host-local key with callback pointers; attachment calls cross by namespace/name and codec.
+pub struct SelfOnlyAttachmentType<T: 'static> {
+    pub namespace: &'static str,
+    pub name: &'static str,
+    pub default: fn() -> T,
+    pub codec: Option<AttachmentCodec<T>>,
+    pub copy_on_death: bool,
+}
+
+impl<T: 'static> SelfOnlyAttachmentType<T> {
+    fn inner(&self) -> AttachmentType<T> {
+        AttachmentType {
+            namespace: self.namespace,
+            name: self.name,
+            default: self.default,
+            codec: self.codec.as_ref().map(|c| AttachmentCodec {
+                encode: c.encode,
+                decode: c.decode,
+            }),
+            copy_on_death: self.copy_on_death,
+            sync: true,
+        }
+    }
+}
+
+impl<T: Clone + Send + Sync + 'static> SelfOnlyAttachmentType<T> {
+    /// Read a value, inserting its default if absent except on an original-player snapshot;
+    /// see `get_existing`.
+    pub fn get<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+    ) -> Result<T, AttachmentError> {
+        self.inner()
+            .get_audience(store, holder, AttachmentSyncAudience::SelfOnly)
+    }
+    /// Whether a holder carries a value, like NeoForge's `hasData`; never inserts the default.
+    pub fn has<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+    ) -> Result<bool, AttachmentError> {
+        self.inner().has(store, holder)
+    }
+    /// Read a value only if present, like `getExistingData`; a saved value decodes once.
+    pub fn get_existing<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+    ) -> Result<Option<T>, AttachmentError> {
+        self.inner()
+            .get_existing_audience(store, holder, AttachmentSyncAudience::SelfOnly)
+    }
+    /// Read the decoded value through `read` without cloning it.
+    pub fn with_decoded<S: AttachmentStore + ?Sized, R>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        read: impl FnOnce(Option<&T>) -> R,
+    ) -> Result<R, AttachmentError> {
+        self.inner().with_decoded(store, holder, read)
+    }
+    /// Replace a value on an existing holder. A key already decoded as a different type is
+    /// rejected.
+    pub fn set<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+        value: T,
+    ) -> Result<(), AttachmentError> {
+        self.inner()
+            .set_audience(store, holder, value, AttachmentSyncAudience::SelfOnly)
+    }
+    /// Remove a value from an existing holder. A saved value that does not decode is removed
+    /// too, and its error returned.
+    pub fn remove<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+    ) -> Result<Option<T>, AttachmentError> {
+        self.inner()
+            .remove_audience(store, holder, AttachmentSyncAudience::SelfOnly)
+    }
+    /// Send the current value to the holder's own client.
+    pub fn sync_data<S: AttachmentStore + ?Sized>(
+        &self,
+        store: &mut S,
+        holder: Holder,
+    ) -> Result<(), AttachmentError> {
+        self.inner()
+            .sync_data_audience(store, holder, AttachmentSyncAudience::SelfOnly)
     }
 }
 
@@ -617,6 +931,7 @@ struct Decoded {
     value: AttachmentValue,
     encoded: Option<Compound>,
     policy: AttachmentPolicy,
+    audience: AttachmentSyncAudience,
 }
 
 /// The saved form of a decoded value: its encoding and the policies it was
@@ -634,7 +949,7 @@ fn envelope(value: &Decoded) -> Option<Compound> {
         // read the value and reclassify it, so rolling a world back is not
         // safe for private values. The audience is in the envelope so a
         // restored entry filters correctly before its type is redeclared.
-        match value.policy.sync {
+        match value.audience {
             AttachmentSyncAudience::NotSynced => {}
             AttachmentSyncAudience::AllTracking => {
                 envelope.insert("sync".into(), Tag::Byte(1));
@@ -754,7 +1069,7 @@ impl AttachmentEntry {
                 Some(Tag::Byte(2)) => AttachmentSyncAudience::SelfOnly,
                 _ => AttachmentSyncAudience::NotSynced,
             },
-            Entry::Decoded(value) => value.policy.sync,
+            Entry::Decoded(value) => value.audience,
         }
     }
 }
@@ -1121,7 +1436,7 @@ impl Attachments {
         }
     }
     fn store(&mut self, namespace: &str, name: &str, value: Decoded, write: AttachmentWrite) {
-        let sync = value.policy.sync;
+        let sync = value.audience;
         // UTF-8 byte length is an upper bound on UTF-16 units. Reserve once
         // instead of repeatedly growing the short key buffers during encoding.
         let [owned_namespace, owned_name] = [namespace, name].map(|text| {

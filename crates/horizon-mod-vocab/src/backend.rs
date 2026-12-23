@@ -289,11 +289,20 @@ macro_rules! host_attachment_store {
             fn store(&mut self, holder: Holder, namespace: &str, name: &str, value: AttachmentValue, form: AttachmentForm) -> AttachmentResult<()> {
                 self.attachments().store(holder, namespace, name, value, form)
             }
-            fn discard(&mut self, holder: Holder, namespace: &str, name: &str, sync: AttachmentSyncAudience) -> AttachmentResult<()> {
+            fn discard(&mut self, holder: Holder, namespace: &str, name: &str, sync: bool) -> AttachmentResult<()> {
                 self.attachments().discard(holder, namespace, name, sync)
             }
-            fn queue_sync(&mut self, holder: Holder, namespace: &str, name: &str, sync: AttachmentSyncAudience) -> AttachmentResult<()> {
-                self.attachments().queue_sync(holder, namespace, name, sync)
+            fn queue_sync(&mut self, holder: Holder, namespace: &str, name: &str) -> AttachmentResult<()> {
+                self.attachments().queue_sync(holder, namespace, name)
+            }
+            fn store_self_only(&mut self, holder: Holder, namespace: &str, name: &str, value: AttachmentValue, form: AttachmentForm) -> AttachmentResult<()> {
+                self.attachments().store_self_only(holder, namespace, name, value, form)
+            }
+            fn discard_self_only(&mut self, holder: Holder, namespace: &str, name: &str) -> AttachmentResult<()> {
+                self.attachments().discard_self_only(holder, namespace, name)
+            }
+            fn queue_sync_self_only(&mut self, holder: Holder, namespace: &str, name: &str) -> AttachmentResult<()> {
+                self.attachments().queue_sync_self_only(holder, namespace, name)
             }
             fn read_only(&mut self, holder: Holder) -> bool {
                 self.attachments().read_only(holder)

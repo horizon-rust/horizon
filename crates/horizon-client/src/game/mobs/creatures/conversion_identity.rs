@@ -98,7 +98,7 @@ mod tests {
     use horizon_client::mobs::{Mob, conversion::Params};
     use horizon_core::{geometry::Vec3, nbt::Tag};
     use horizon_mod_runtime::attachments::{AttachmentCodec, AttachmentError};
-    use mod_api::{AttachmentSyncAudience, AttachmentType, Holder};
+    use mod_api::{AttachmentType, Holder};
 
     static MARK: AttachmentType<i32> = AttachmentType {
         namespace: "conversion_test",
@@ -112,7 +112,7 @@ mod tests {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     static LOOSE: AttachmentType<i32> = AttachmentType {
         namespace: "conversion_test",
@@ -120,7 +120,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     /// A villager struck into a witch keeps the attachment that has a codec and leaves the

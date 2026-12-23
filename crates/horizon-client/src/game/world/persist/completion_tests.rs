@@ -422,7 +422,7 @@ fn a_saved_vehicle_already_in_the_world_without_its_attach_is_retried_not_discar
 #[ignore = "daily"]
 fn a_ridden_armor_stand_and_passenger_keep_their_attachments() {
     use horizon_mod_runtime::attachments::{
-        ATTACHMENTS_KEY, AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments, Holder,
+        ATTACHMENTS_KEY, AttachmentCodec, AttachmentError, AttachmentType, Attachments, Holder,
     };
     static MARK: AttachmentType<i32> = AttachmentType {
         namespace: "test",
@@ -436,7 +436,7 @@ fn a_ridden_armor_stand_and_passenger_keep_their_attachments() {
             },
         }),
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
     with_game(|g| {
         assert!(g.run_command(r#"summon armor_stand 4.5 200 4.5 {UUID:[I;161,26,3,720],NoGravity:1b,Passengers:[{id:"minecraft:armor_stand",UUID:[I;161,26,3,721],NoGravity:1b}]}"#));
@@ -723,7 +723,7 @@ fn mixed_transfer_pairs_runtime_state_with_exact_objects_not_uuid_or_mob_vec_ord
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let mut first = passenger_record("cow", 993, vec![]);
         let mut second = first.clone();

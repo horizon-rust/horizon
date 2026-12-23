@@ -106,7 +106,7 @@ mod tests {
     use super::*;
 
     use horizon_mod_runtime::attachments::{
-        AttachmentSyncAudience, AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
+        AttachmentType, Attachments, HasAttachmentLifetime, Holder, index::AttachmentIndex,
     };
     use std::sync::{Arc, Mutex};
 
@@ -116,7 +116,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     #[test]

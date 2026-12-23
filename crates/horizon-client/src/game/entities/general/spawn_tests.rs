@@ -8,7 +8,7 @@ use super::*;
 use crate::game::native_entity_refs::tests::with_game;
 use horizon_client::chunk::Chunk;
 use mod_api::{
-    AttachmentSyncAudience, AttachmentType, EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, Flow,
+    AttachmentType, EntityJoinLevelEvent, EntityPart, EntityRef, EntitySpawn, Flow,
     GeneralEntityCategory, GeneralEntityTickEvent, GeneralSavePolicy, Hooks, Holder, LevelRef,
     Registrar, ServerHost, SpawnBody, SpawnReason, WorldEpoch,
 };
@@ -25,7 +25,7 @@ static MASS: AttachmentType<i32> = AttachmentType {
     default: || 0,
     codec: None,
     copy_on_death: false,
-    sync: AttachmentSyncAudience::NotSynced,
+    sync: false,
 };
 
 /// A general spawn at rest.

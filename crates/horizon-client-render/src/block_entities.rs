@@ -2531,14 +2531,14 @@ mod tests {
     }
     #[test]
     fn attachments_follow_block_entity_lifetime() {
-        use horizon_mod_runtime::attachments::{AttachmentSyncAudience, AttachmentType, Holder};
+        use horizon_mod_runtime::attachments::{AttachmentType, Holder};
         let ty = AttachmentType {
             namespace: "test",
             name: "value",
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let p = (1, 64, 2);
         let mut entities = level();

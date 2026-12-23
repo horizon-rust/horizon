@@ -96,8 +96,7 @@ mod tests {
     use super::super::{BlockEntityIdentity, Ticking};
     use super::*;
     use horizon_mod_runtime::attachments::{
-        AttachmentSyncAudience, AttachmentType, Holder, index::AttachmentIndex,
-        observer::IndexedAttachmentObserver,
+        AttachmentType, Holder, index::AttachmentIndex, observer::IndexedAttachmentObserver,
     };
     use std::sync::{Arc, Mutex};
 
@@ -107,7 +106,7 @@ mod tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     /// On an aliased level a piston may push across the seam: the carried block entity is held

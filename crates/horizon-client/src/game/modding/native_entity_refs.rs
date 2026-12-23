@@ -4353,7 +4353,7 @@ pub(super) mod tests {
                 default: || 0i32,
                 codec: None,
                 copy_on_death: false,
-                sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+                sync: false,
             };
             let holder = horizon_mod_runtime::attachments::Holder::Player(2345);
             game.options.dedicated = Some(Vec::new());

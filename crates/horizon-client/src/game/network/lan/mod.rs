@@ -7483,7 +7483,7 @@ mod owner_attachment_save_tests {
     use super::*;
     use horizon_core::nbt::Tag;
     use horizon_mod_runtime::attachments::{
-        AttachmentCodec, AttachmentError, AttachmentSyncAudience, AttachmentType, Attachments,
+        AttachmentCodec, AttachmentError, AttachmentType, Attachments,
     };
 
     static PROGRESS: AttachmentType<i32> = AttachmentType {
@@ -7498,7 +7498,7 @@ mod owner_attachment_save_tests {
             },
         }),
         copy_on_death: true,
-        sync: AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     /// The live value as the named owner file would hold it.

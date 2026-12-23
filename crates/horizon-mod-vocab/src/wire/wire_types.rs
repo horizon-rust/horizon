@@ -1780,10 +1780,9 @@ impl crate::wire::Wire for crate::AttachmentForm {
 }
 #[allow(unreachable_patterns, unused_variables)]
 impl crate::wire::Wire for crate::AttachmentPolicy {
-    layout_fields!("copy_on_death" => bool, "sync" => crate::AttachmentSyncAudience);
+    layout_fields!("copy_on_death" => bool, "sync" => bool);
     const LAYOUT_SEED: u64 = crate::wire::layout_name("AttachmentPolicy");
-    const MIN: usize =
-        <bool as crate::wire::Wire>::MIN + <crate::AttachmentSyncAudience as crate::wire::Wire>::MIN;
+    const MIN: usize = <bool as crate::wire::Wire>::MIN + <bool as crate::wire::Wire>::MIN;
     fn put(&self, out: &mut crate::wire::Writer) {
         out.put(&self.copy_on_death);
         out.put(&self.sync);
@@ -1800,35 +1799,6 @@ impl crate::wire::Wire for crate::AttachmentPolicy {
                 copy_on_death: input.take()?,
                 sync: input.take()?,
             })
-        })
-    }
-}
-#[allow(unreachable_patterns, unused_variables)]
-impl crate::wire::Wire for crate::AttachmentSyncAudience {
-    layout_fields!("tag" => u32, "0:NotSynced" => (), "1:AllTracking" => (), "2:SelfOnly" => ());
-    const LAYOUT_SEED: u64 = crate::wire::layout_name("AttachmentSyncAudience");
-    const MIN: usize = 4;
-    fn put(&self, out: &mut crate::wire::Writer) {
-        out.put(&match self {
-            Self::NotSynced => 0u32,
-            Self::AllTracking => 1u32,
-            Self::SelfOnly => 2u32,
-            _ => {
-                out.fail(crate::wire::WireError::Invalid(
-                    "unknown AttachmentSyncAudience",
-                ));
-                return;
-            }
-        });
-    }
-    fn take(
-        input: &mut crate::wire::Reader<'_>,
-    ) -> ::std::result::Result<Self, crate::wire::WireError> {
-        Ok(match input.take::<u32>()? {
-            0 => Self::NotSynced,
-            1 => Self::AllTracking,
-            2 => Self::SelfOnly,
-            tag => return Err(crate::wire::WireError::Tag(tag)),
         })
     }
 }

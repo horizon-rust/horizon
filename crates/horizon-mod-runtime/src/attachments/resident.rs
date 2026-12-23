@@ -87,9 +87,7 @@ impl AttachmentHost for ResidentAttachments {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::attachments::{
-        AttachmentSyncAudience, AttachmentType, HasAttachmentLifetime, index::AttachmentIndex,
-    };
+    use crate::attachments::{AttachmentType, HasAttachmentLifetime, index::AttachmentIndex};
 
     #[test]
     fn real_wrapper_lifetime_owns_external_store_registration_through_moves_and_clones() {
@@ -99,7 +97,7 @@ mod tests {
             default: || 0,
             codec: None,
             copy_on_death: false,
-            sync: AttachmentSyncAudience::NotSynced,
+            sync: false,
         };
         let index = Arc::new(Mutex::new(AttachmentIndex::<u32>::default()));
         let mut map = Attachments::default();

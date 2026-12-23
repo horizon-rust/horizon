@@ -6515,7 +6515,7 @@ mod item_fall_on_tests {
         default: || 0,
         codec: None,
         copy_on_death: false,
-        sync: horizon_mod_runtime::attachments::AttachmentSyncAudience::NotSynced,
+        sync: false,
     };
 
     use horizon_core::random::RandomSource as _;
