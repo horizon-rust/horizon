@@ -3945,29 +3945,37 @@ fn a_passage_makes_the_hub_record_the_chunks_it_sends() {
     assert_eq!(got, expected);
 }
 
+/// #26733: a miss is answered once for each reference sent, with its hash.
+#[test]
+fn a_chunk_miss_is_taken_once_for_its_reference() {
+    let (mut hub, mut world) = hub_with_chunk_holds();
+    let sent = hub.guests[0].sent_chunks.clone();
+    // Sent in full: nothing to miss.
+    miss_chunk(&mut hub, 7);
+    assert_eq!(hub.guests[0].sent_chunks, sent);
+    hub.guests.update(0, |g| g.referenced.insert((0, 0), 7));
+    miss_chunk(&mut hub, 8);
+    assert_eq!(hub.guests[0].sent_chunks, sent, "another hash");
+    watches(&mut hub);
+    miss_chunk(&mut hub, 7);
+    assert_eq!(hub.guests[0].chunk_queue.first(), Some(&(0, 0)));
+    send_chunks(&mut hub, &mut world);
+    assert_eq!(hub.guests[0].sent_chunks, sent);
+    assert_eq!(watches(&mut hub).len(), 3, "unwatched, watched, sent");
+    miss_chunk(&mut hub, 7);
+    assert_eq!(hub.guests[0].sent_chunks, sent, "the same miss again");
+    assert!(hub.chunk_watches.is_empty());
+}
+
 /// #26733: a column whose reference the client missed, and which the player leaves before it is
 /// sent again, does not stay watched.
 #[test]
 fn a_missed_chunk_left_before_its_resend_is_unwatched() {
     use super::super::chunk_watch::ChunkWatchKind::{Unwatch, Watch};
-    use horizon_protocol::chunk_ref::{self, Chunk, Message};
-    let mut capability = crate::lan::chunk_ref::Capability::default();
-    capability.query(1);
-    capability.receive(&chunk_ref::answer(&[7])).unwrap();
-    let (mut hub, _rx) = hub_with_a_guest();
-    let mut world = floor_at(1);
-    hub.guests.update(0, |g| g.view_distance = 2);
-    hub.chunk_watches.record_for_passages();
-    send_chunks(&mut hub, &mut world);
+    let (mut hub, mut world) = hub_with_chunk_holds();
     assert_eq!(hub.guests[0].watched.len(), 4);
-    hub.guests
-        .update(0, |g| g.sender.chunk_holds = capability.holds());
-    let miss = Message::Miss(Chunk {
-        x: 0,
-        z: 0,
-        hash: 7,
-    });
-    hub.chunk_miss(0, &chunk_ref::encode(&miss));
+    hub.guests.update(0, |g| g.referenced.insert((0, 0), 7));
+    miss_chunk(&mut hub, 7);
     hub.guests.update(0, |g| g.position = [400.5, 64.0, 0.5]);
     send_chunks(&mut hub, &mut world);
     assert!(hub.guests[0].watched.is_empty());
@@ -3979,6 +3987,29 @@ fn a_missed_chunk_left_before_its_resend_is_unwatched() {
     let events = watches(&mut hub);
     assert_eq!(of(&events, Watch).len(), 4);
     assert_eq!(of(&events, Unwatch), of(&events, Watch));
+}
+
+/// A guest whose client keeps chunks, sent the four of its view, with their watches recorded.
+fn hub_with_chunk_holds() -> (Hub, World) {
+    use horizon_protocol::chunk_ref;
+    let mut capability = crate::lan::chunk_ref::Capability::default();
+    capability.query(1);
+    capability.receive(&chunk_ref::answer(&[7])).unwrap();
+    let (mut hub, _rx) = hub_with_a_guest();
+    let mut world = floor_at(1);
+    hub.guests.update(0, |g| g.view_distance = 2);
+    hub.chunk_watches.record_for_passages();
+    send_chunks(&mut hub, &mut world);
+    hub.guests
+        .update(0, |g| g.sender.chunk_holds = capability.holds());
+    (hub, world)
+}
+
+/// The client says it lost the entry `hash` of the column at the origin.
+fn miss_chunk(hub: &mut Hub, hash: u64) {
+    use horizon_protocol::chunk_ref::{self, Chunk, Message};
+    let miss = Message::Miss(Chunk { x: 0, z: 0, hash });
+    hub.chunk_miss(0, &chunk_ref::encode(&miss));
 }
 
 /// `ChunkWatchEvent`: each near chunk sent is watched then sent, once;

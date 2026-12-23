@@ -981,9 +981,11 @@ enum Column<'w> {
     Saved(Arc<[u8]>),
 }
 
-/// A body in a batch: a column of `Columns`, or one read from the save.
+/// A body in a batch: a column of `Columns`, a reference to one the client holds, by its hash, or
+/// one read from the save.
 enum Body {
     Level(usize),
+    Reference((i32, i32), u64, Vec<u8>),
     Saved(Arc<[u8]>),
 }
 
@@ -4301,7 +4303,7 @@ impl Hub {
                                 match holds.as_deref().and_then(|holds| {
                                     self.chunk_reference(chunk, world, &protos, holds)
                                 }) {
-                                    Some(body) => Body::Saved(body.into()),
+                                    Some((hash, body)) => Body::Reference(at, hash, body),
                                     None => {
                                         let j = columns.add(chunk);
                                         if let Some(holds) = &holds {
@@ -4423,6 +4425,17 @@ impl Hub {
             let protected = self.terrain_protected(g.conn, &g.dimension);
             let batch = self.tag_chunks(i, batch, chunks, &hashes, world, &protos);
             self.guests.update(i, |g| {
+                for (_, body) in &batch {
+                    match body {
+                        Body::Reference(at, hash, _) => {
+                            g.referenced.insert(*at, *hash);
+                        }
+                        Body::Level(j) => {
+                            g.referenced.remove(&(chunks[*j].x, chunks[*j].z));
+                        }
+                        Body::Saved(_) => {}
+                    }
+                }
                 let size = batch.len();
                 // The single-player window shares the sections it is sent (handoff.rs).
                 let memory = g.address == super::conn::MEMORY_ADDRESS;
@@ -4449,6 +4462,7 @@ impl Hub {
                                         super::Body::Run(run) => super::Body::Run(run.clone()),
                                     }
                                 }
+                                Body::Reference(_, _, body) => super::Body::Owned(body),
                                 Body::Saved(body) => super::Body::Shared(body),
                             }])
                         }));
@@ -4556,6 +4570,7 @@ impl Hub {
                 super::chunk_watch::unwatch(&mut self.chunk_watches, g, (x, z));
                 g.send(&C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] }));
             }
+            g.referenced.retain(|key, _| g.sent_chunks.contains(key));
             // Far columns have no attachment snapshots. Resend them as near chunks
             // after they enter the view, once the level has loaded them.
             g.far_sent_chunks.retain(|&(x, z)| {

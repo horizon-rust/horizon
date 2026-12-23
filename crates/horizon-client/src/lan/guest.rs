@@ -560,6 +560,9 @@ pub struct Guest {
     pub sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
     /// Sent as far-ring columns and needing a near snapshot on promotion.
     pub far_sent_chunks: crate::fast_hash::FxHashSet<(i32, i32)>,
+    /// The sent columns that went as a reference (`lan::chunk_ref`), with its hash: each may be
+    /// missed once.
+    pub referenced: crate::fast_hash::FxHashMap<(i32, i32), u64>,
     /// The near chunks the mods were told this player watches
     /// (`lan::chunk_watch`); empty while no mod listens.
     pub watched: crate::fast_hash::FxHashSet<(i32, i32)>,
@@ -1202,6 +1205,7 @@ impl Guest {
             center: None,
             sent_chunks: Default::default(),
             far_sent_chunks: Default::default(),
+            referenced: Default::default(),
             watched: Default::default(),
             chunk_queue: Vec::new(),
             far_queue: Vec::new(),

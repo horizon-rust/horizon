@@ -13,7 +13,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex, OnceLock,
+        Arc, LazyLock, Mutex, OnceLock,
         atomic::{AtomicU64, AtomicUsize, Ordering},
         mpsc,
     },
@@ -28,10 +28,10 @@ pub const CAP: u64 = 256 << 20;
 const MAX_FILES: usize = 1 << 15;
 /// What a file takes on disk is counted in blocks of this many bytes, one at least.
 const BLOCK: u64 = 4096;
-/// Jobs that may wait for the writer of one store.
+/// Jobs that may wait for the writer.
 const MAX_JOBS: usize = 4096;
-/// Payload bytes that may wait to be written, over every store of the process. Chunks that come
-/// faster than the disk takes them are not kept past this.
+/// Payload bytes that may wait to be written. Chunks that come faster than the disk takes them are
+/// not kept past this.
 const MAX_PENDING: usize = 64 << 20;
 static PENDING: AtomicUsize = AtomicUsize::new(0);
 /// Bytes written between two evictions.
@@ -64,18 +64,44 @@ pub fn digest(head: &[u8], tail: &[u8]) -> u64 {
 }
 
 enum Job {
-    Write(PathBuf, Arc<Entry>),
+    Write(Arc<Folder>, PathBuf, Arc<Entry>),
     Touch(PathBuf),
     /// Answer once the jobs before it are done.
     Flush(mpsc::Sender<()>),
 }
 
+/// A game version's folder and the bytes it may hold.
+struct Folder {
+    version: PathBuf,
+    cap: u64,
+}
+
+/// The process's one writer thread, whichever stores are open: a server can have its client open
+/// one after another.
+struct Writer {
+    /// Entries it has not written yet.
+    pending: Mutex<HashMap<PathBuf, Arc<Entry>>>,
+    jobs: mpsc::SyncSender<Job>,
+}
+
+static WRITER: LazyLock<Writer> = LazyLock::new(|| {
+    let (jobs, queue) = mpsc::sync_channel(MAX_JOBS);
+    let spawned = std::thread::Builder::new()
+        .name("chunk-cache".into())
+        .spawn(move || write_loop(&queue));
+    if let Err(e) = spawned {
+        log::warn!("[chunk-cache] no writer thread: {e}");
+    }
+    Writer {
+        pending: Mutex::default(),
+        jobs,
+    }
+});
+
 /// The chunks of one server's world.
 pub struct Store {
+    folder: Arc<Folder>,
     world: PathBuf,
-    /// Entries the writer has not written yet.
-    pending: Arc<Mutex<HashMap<PathBuf, Arc<Entry>>>>,
-    jobs: mpsc::SyncSender<Job>,
 }
 
 /// The game version's folder under `root`: a cache of another version is deleted.
@@ -88,19 +114,9 @@ impl Store {
     pub fn open(root: &Path, address: &str, world: u64, cap: u64) -> Self {
         let version = version_dir(root);
         let server = format!("{:016x}", xxh3_64(address.as_bytes()));
-        let pending: Arc<Mutex<HashMap<PathBuf, Arc<Entry>>>> = Arc::default();
-        let (jobs, queue) = mpsc::sync_channel(MAX_JOBS);
-        let writer = (version.clone(), pending.clone());
-        let spawned = std::thread::Builder::new()
-            .name("chunk-cache".into())
-            .spawn(move || write_loop(&writer.0, &writer.1, &queue, cap));
-        if let Err(e) = spawned {
-            log::warn!("[chunk-cache] no writer thread: {e}");
-        }
         Self {
             world: version.join(server).join(format!("{world:016x}")),
-            pending,
-            jobs,
+            folder: Arc::new(Folder { version, cap }),
         }
     }
 
@@ -132,14 +148,16 @@ impl Store {
         }
         let path = self.path(dimension, hash);
         let entry = Arc::new(entry);
-        self.pending
+        WRITER
+            .pending
             .lock()
             .unwrap()
             .insert(path.clone(), entry.clone());
-        if self.jobs.try_send(Job::Write(path.clone(), entry)).is_err() {
+        let job = Job::Write(self.folder.clone(), path.clone(), entry);
+        if WRITER.jobs.try_send(job).is_err() {
             // Too many jobs, or no writer thread: nothing would take the entry out again.
             PENDING.fetch_sub(len, Ordering::Relaxed);
-            self.pending.lock().unwrap().remove(&path);
+            WRITER.pending.lock().unwrap().remove(&path);
         }
     }
 
@@ -147,7 +165,7 @@ impl Store {
     /// what `digest` says.
     pub fn get(&self, dimension: &str, hash: u64, digest: u64) -> Option<Arc<Entry>> {
         let path = self.path(dimension, hash);
-        let pending = self.pending.lock().unwrap().get(&path).cloned();
+        let pending = WRITER.pending.lock().unwrap().get(&path).cloned();
         if let Some(entry) = pending {
             return (entry.digest() == Some(digest)).then_some(entry);
         }
@@ -157,14 +175,14 @@ impl Store {
             let _ = fs::remove_file(&path);
             return None;
         };
-        let _ = self.jobs.try_send(Job::Touch(path));
+        let _ = WRITER.jobs.try_send(Job::Touch(path));
         Some(Arc::new(entry))
     }
 
     /// Wait for what was put to be on disk.
     pub fn flush(&self) {
         let (done, wait) = mpsc::channel();
-        if self.jobs.send(Job::Flush(done)).is_ok() {
+        if WRITER.jobs.send(Job::Flush(done)).is_ok() {
             let _ = wait.recv();
         }
     }
@@ -209,29 +227,29 @@ fn parse(bytes: &[u8], hash: u64) -> Option<Entry> {
     (stripped.len() as u64 == len).then_some(Entry { tags_at, stripped })
 }
 
-fn write_loop(
-    version: &Path,
-    pending: &Mutex<HashMap<PathBuf, Arc<Entry>>>,
-    queue: &mpsc::Receiver<Job>,
-    cap: u64,
-) {
-    if let Some(root) = version.parent() {
-        drop_other_versions(root, version);
-    }
-    prune(version, cap);
-    let mut written = 0;
+fn write_loop(queue: &mpsc::Receiver<Job>) {
+    // What each version's folder took since its last eviction; the first write to one evicts.
+    let mut folders: HashMap<PathBuf, u64> = HashMap::new();
     for job in queue {
         match job {
-            Job::Write(path, entry) => {
+            Job::Write(folder, path, entry) => {
+                let Folder { version, cap } = &*folder;
+                let written = folders.entry(version.clone()).or_insert_with(|| {
+                    if let Some(root) = version.parent() {
+                        drop_other_versions(root, version);
+                    }
+                    prune(version, *cap);
+                    0
+                });
                 match write(&path, &entry) {
-                    Ok(bytes) => written += bytes,
+                    Ok(bytes) => *written += bytes,
                     Err(e) => log::warn!("[chunk-cache] {}: {e}", path.display()),
                 }
-                pending.lock().unwrap().remove(&path);
+                WRITER.pending.lock().unwrap().remove(&path);
                 PENDING.fetch_sub(entry.stripped.len(), Ordering::Relaxed);
-                if written >= PRUNE_EVERY.min(cap / 4).max(1) {
-                    written = 0;
-                    prune(version, cap);
+                if *written >= PRUNE_EVERY.min(cap / 4).max(1) {
+                    *written = 0;
+                    prune(version, *cap);
                 }
             }
             Job::Touch(path) => {
@@ -255,7 +273,7 @@ fn write(path: &Path, entry: &Entry) -> std::io::Result<u64> {
     let dir = path.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
     let bytes = file_bytes(hash, entry)?;
     fs::create_dir_all(dir)?;
-    // Unique per write: a reconnect's writer may still be draining beside the new one.
+    // Unique per write: another game may write in the same folder.
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let write = WRITES.fetch_add(1, Ordering::Relaxed);
     let partial = path.with_extension(format!("{}-{write}.part", std::process::id()));

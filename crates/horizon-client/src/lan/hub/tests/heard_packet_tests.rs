@@ -136,6 +136,7 @@ fn a_chunk_miss_from_a_frozen_player_queues_the_column_again() {
     hub.guests.update(0, |g| {
         g.sender.chunk_holds = capability.holds();
         g.sent_chunks.insert((3, -2));
+        g.referenced.insert((3, -2), 7);
     });
     hub.keep_acknowledgements(0, &mut Vec::new());
     assert!(!hub.guests[0].sent_chunks.contains(&(3, -2)));

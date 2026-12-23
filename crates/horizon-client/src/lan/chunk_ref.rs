@@ -25,6 +25,7 @@ use horizon_protocol::{
     chunk_ref::{self, Message},
     packets::{configuration::CustomPayload, play},
 };
+use sha2::{Digest, Sha256};
 use xxhash_rust::xxh3::Xxh3;
 
 use super::{chunk_cache::stats, chunks::ChunkEncoder};
@@ -161,27 +162,27 @@ struct Hashes {
     stored: usize,
 }
 
-/// The file in the world folder holding two random numbers: the public id that names the world to
-/// its clients, then the secret key of its chunk hashes, which is never sent. Neither has anything
-/// to do with the seed.
+/// The file in the world folder holding two random secrets, neither ever sent: the one the world's
+/// name for each player is made of ([`Server::world`]), then the key of its chunk hashes. Neither
+/// has anything to do with the seed.
 const ID_FILE: &str = "horizon_chunk_cache.id";
 
-/// The world's id and key, made on first use. A world whose file is missing or unreadable makes
+/// The world's secrets, made on first use. A world whose file is missing or unreadable makes
 /// new ones, which only costs its clients their cached chunks.
-fn identity(root: &Path) -> (u64, u64) {
+fn identity(root: &Path) -> ([u8; 16], u64) {
     let path = root.join(ID_FILE);
-    let stored: Option<[u8; 16]> = std::fs::read(&path).ok().and_then(|b| b.try_into().ok());
+    let stored: Option<[u8; 24]> = std::fs::read(&path).ok().and_then(|b| b.try_into().ok());
     let bytes = stored.unwrap_or_else(|| {
-        let mut bytes = [0; 16];
+        let mut bytes = [0; 24];
         getrandom::fill(&mut bytes).expect("OS random generator");
         if let Err(e) = std::fs::create_dir_all(root).and_then(|()| std::fs::write(&path, bytes)) {
             log::warn!("[chunk-cache] {}: {e}", path.display());
         }
         bytes
     });
-    let (id, key) = bytes.split_at(8);
+    let (name, key) = bytes.split_at(16);
     (
-        u64::from_le_bytes(id.try_into().unwrap()),
+        name.try_into().unwrap(),
         u64::from_le_bytes(key.try_into().unwrap()),
     )
 }
@@ -189,8 +190,8 @@ fn identity(root: &Path) -> (u64, u64) {
 /// The server's: shared by every hub and player.
 #[derive(Default)]
 pub struct Server {
-    /// [`identity`]: what names the world to clients, and the hashes' key.
-    world: OnceLock<(u64, u64)>,
+    /// [`identity`]: the secret of the world's names, and the hashes' key.
+    world: OnceLock<([u8; 16], u64)>,
     hashes: Mutex<Hashes>,
 }
 
@@ -200,9 +201,14 @@ impl Server {
         self.world.get_or_init(|| identity(root));
     }
 
-    /// What names the world in the query.
-    pub fn world(&self) -> Option<u64> {
-        self.world.get().map(|w| w.0)
+    /// What names the world in the query to `player`: another for each, so that a server which
+    /// learned its own name for the world cannot open the store a player has of it.
+    pub fn world(&self, player: u128) -> Option<u64> {
+        let digest = Sha256::new()
+            .chain_update(self.world.get()?.0)
+            .chain_update(player.to_le_bytes())
+            .finalize();
+        digest.first_chunk().map(|b| u64::from_le_bytes(*b))
     }
 
     /// What is known of the column as it is, if its hash is `wanted`: by its sections'
@@ -295,7 +301,7 @@ impl Server {
         Some((hash, tags))
     }
 
-    /// The reference to send for a column `holds` has, without encoding it: none when its hash is
+    /// The reference to send, and its hash, for a column `holds` has, without encoding it: none when its hash is
     /// not known or the client does not hold it.
     pub(super) fn reference(
         &self,
@@ -305,7 +311,7 @@ impl Server {
         world: &World,
         around: SectionMask,
         holds: &Holds,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(u64, Vec<u8>)> {
         let key = self.world.get()?.1;
         let Known {
             hash,
@@ -330,15 +336,12 @@ impl Server {
         List::<BlockEntityInfo>::write(&entities, &mut tags);
         (tags.data.len() <= chunk_ref::MAX_TAGS).then(|| {
             stats().references.fetch_add(1, Ordering::Relaxed);
-            payload(&Message::Reference(
-                chunk_ref::Chunk {
-                    x: chunk.x,
-                    z: chunk.z,
-                    hash,
-                },
-                digest,
-                tags.data,
-            ))
+            let at = chunk_ref::Chunk {
+                x: chunk.x,
+                z: chunk.z,
+                hash,
+            };
+            (hash, payload(&Message::Reference(at, digest, tags.data)))
         })
     }
 
@@ -470,7 +473,8 @@ mod tests {
         let name = |dir: &str| {
             let server = Server::default();
             server.open(&root.join(dir));
-            server.world().unwrap()
+            assert_ne!(server.world(1), server.world(2), "to two players");
+            server.world(1).unwrap()
         };
         let first = name("a");
         assert_eq!(name("a"), first, "after a restart");

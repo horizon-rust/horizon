@@ -2651,7 +2651,7 @@ fn configure(
         c.ask_viewed_levels().map_err(e)?;
         c.ask_menu_extra_rev().map_err(e)?;
         if !c.is_memory()
-            && let Some(world) = shared.chunk_refs.world()
+            && let Some(world) = shared.chunk_refs.world(uuid)
         {
             c.ask_chunk_ref(world).map_err(e)?;
         }

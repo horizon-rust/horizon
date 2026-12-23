@@ -5,7 +5,7 @@ use std::{ops::Range, sync::Arc};
 
 use horizon_protocol::{buf::varint_size, chunk_ref::Message, ids::play::clientbound as ids};
 
-use super::{Body, Hub};
+use super::{Body, Hub, requeue_ring, tracked};
 use crate::{chunk::Chunk, lan::chunk_ref::Holds, section_mask::SectionMask, world::World};
 
 type Protos<'a> = &'a dyn Fn(i32, i32) -> Option<SectionMask>;
@@ -21,14 +21,14 @@ impl Hub {
         (!ruled && self.terrain_rules(g.conn).is_none()).then(|| holds.clone())
     }
 
-    /// The reference in place of a column the client holds as it is now.
+    /// The reference in place of a column the client holds as it is now, and its hash.
     pub(super) fn chunk_reference(
         &self,
         chunk: &Chunk,
         world: &World,
         protos: Protos,
         holds: &Holds,
-    ) -> Option<Vec<u8>> {
+    ) -> Option<(u64, Vec<u8>)> {
         let around = self.encoder.around(chunk, world, protos);
         self.lan.shared.chunk_refs.reference(
             &self.config.dimension,
@@ -82,9 +82,10 @@ impl Hub {
                 };
                 let chunk = chunks[*j];
                 if crate::lan::chunk_ref::Server::holds(holds, hash.0)
-                    && let Some(reference) = self.chunk_reference(chunk, world, protos, holds)
+                    && let Some((hash, reference)) =
+                        self.chunk_reference(chunk, world, protos, holds)
                 {
-                    return (None, Body::Saved(reference.into()));
+                    return (None, Body::Reference((chunk.x, chunk.z), hash, reference));
                 }
                 let tag = self.lan.shared.chunk_refs.store(chunk, holds, hash);
                 (Some(tag), body)
@@ -92,7 +93,8 @@ impl Hub {
             .collect()
     }
 
-    /// The client could not use a reference: the column is sent again, first.
+    /// The client could not use a reference: the column is sent again, first. Once for each
+    /// reference it was sent, so that a client cannot have columns sent over and over.
     pub(super) fn chunk_miss(&mut self, i: usize, data: &[u8]) {
         let Ok(Message::Miss(miss)) = horizon_protocol::chunk_ref::decode(data) else {
             return;
@@ -100,15 +102,35 @@ impl Hub {
         let Some(holds) = self.guests[i].sender.chunk_holds.clone() else {
             return;
         };
-        crate::lan::chunk_ref::Server::lost(&holds, miss.hash);
         let key = (miss.x, miss.z);
+        let reach = self.reach(&self.guests[i]);
         self.guests.update(i, |g| {
-            // Only what was sent, so that a client cannot queue a column twice.
-            if g.sent_chunks.remove(&key) {
-                g.far_sent_chunks.remove(&key);
-                // A move before it is sent again forgets only sent columns: end the watch here.
-                crate::lan::chunk_watch::unwatch(&mut self.chunk_watches, g, key);
-                g.chunk_queue.insert(0, key);
+            if g.referenced.get(&key) != Some(&miss.hash) {
+                return;
+            }
+            g.referenced.remove(&key);
+            crate::lan::chunk_ref::Server::lost(&holds, miss.hash);
+            if !g.sent_chunks.remove(&key) {
+                return;
+            }
+            g.far_sent_chunks.remove(&key);
+            // A move before it is sent again forgets only sent columns: end the watch here.
+            crate::lan::chunk_watch::unwatch(&mut self.chunk_watches, g, key);
+            match g.center {
+                // The player moved on, and it is a column of the far ring now.
+                Some((cx, cz)) if !tracked(cx, cz, g.view_distance, key.0, key.1) => {
+                    requeue_ring(
+                        &mut g.far_queue,
+                        &g.sent_chunks,
+                        (cx, cz),
+                        g.view_distance,
+                        reach,
+                    );
+                    g.far_cursor = 0;
+                    g.far_retry = None;
+                    g.far_retry_deferred = false;
+                }
+                _ => g.chunk_queue.insert(0, key),
             }
         });
     }
