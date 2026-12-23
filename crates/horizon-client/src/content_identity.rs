@@ -33,6 +33,7 @@ pub const MISMATCH: &str =
 pub(crate) fn requires_horizon() -> bool {
     horizon_protocol::item::custom::entries().next().is_some()
         || !mod_api::__private::custom_stat_declarations().is_empty()
+        || !horizon_client_core::potions::mod_potions().is_empty()
 }
 
 #[derive(Debug)]
