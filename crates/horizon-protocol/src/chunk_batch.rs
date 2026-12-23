@@ -2,6 +2,7 @@
 //! server for, from how long its chunk batches take to arrive
 //! (`ClientPacketListener.handleChunkBatchStart` /
 //! `handleChunkBatchFinished`).
+//! The game and `horizon-bots` both pace with it.
 use std::time::{Duration, Instant};
 
 /// `ChunkBatchSizeCalculator`, timed by the monotonic clock vanilla reads
