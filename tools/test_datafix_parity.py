@@ -213,6 +213,8 @@ def main():
     p.add_argument('--band', type=int, metavar='TARGET', help='check the data fixes up to this DataVersion only (not the '
                    'file fixes), on the sample worlds saved before it, for developing the fixes of a range of versions')
     args = p.parse_args()
+    if args.band and not args.versions and os.environ.get('PARITY_SHARD'):
+        p.error('--band picks its worlds from all of them: run it without PARITY_SHARD')
     import datafix_worlds
     import file_lock
     WORLDS.parent.mkdir(parents=True, exist_ok=True)
@@ -229,9 +231,8 @@ def main():
                if (p / 'datafix-source.json').is_file()}
     band = args.band
     if band and not args.versions:  # worlds in the layout of before 1.16, saved before the target
-        versions = parity_shard.shard([
-            w for w in sorted(present)
-            if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band])
+        versions = [w for w in sorted(present)
+                    if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
     else:
         # The shard's part of the list, not of what is there: a shard that made only its own must check exactly those.
         # Worlds put there by hand are checked with the first ones.

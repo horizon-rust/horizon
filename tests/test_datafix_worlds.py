@@ -101,6 +101,15 @@ class Shards(unittest.TestCase):
                 checked += mine
         self.assertEqual(sorted(checked), sorted([*tool.VERSIONS, *tool.VARIANTS, '1.12.2-flat']))
 
+    def test_a_shard_of_a_band_is_refused_not_cut_short(self):
+        sys.path.insert(0, str(Path(datafix_worlds.__file__).parent))
+        import test_datafix_parity as harness
+        with mock.patch.object(sys, 'argv', ['datafix', '--band', '3000', '--vanilla-only']), \
+                mock.patch.dict(os.environ, {'PARITY_SHARD': '1/6'}), \
+                contextlib.redirect_stderr(io.StringIO()) as said, self.assertRaises(SystemExit):
+            harness.main()
+        self.assertIn('without PARITY_SHARD', said.getvalue())
+
 
 if __name__ == '__main__':
     unittest.main()
