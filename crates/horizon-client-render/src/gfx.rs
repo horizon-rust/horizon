@@ -3316,7 +3316,7 @@ impl Renderer {
     }
 
     /// The window whose surface was configured, including a replacement at startup.
-    pub fn window(&self) -> &Arc<Window> {
+    pub fn surface_window(&self) -> &Arc<Window> {
         &self.window
     }
 

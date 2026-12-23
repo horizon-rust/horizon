@@ -311,7 +311,7 @@ impl From<Arc<Window>> for RendererWindow<'_> {
 }
 
 impl<'a> RendererWindow<'a> {
-    /// The loading screen adopts `Renderer::window` once a device opens.
+    /// The loading screen adopts `Renderer::surface_window` once a device opens.
     #[cfg(windows)]
     pub fn startup(
         current: Arc<Window>,

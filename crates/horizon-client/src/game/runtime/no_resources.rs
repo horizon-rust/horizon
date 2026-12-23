@@ -127,7 +127,7 @@ impl ApplicationHandler for Missing {
                 false,
                 horizon_client::graphics::RayTracingMode::Auto,
             )?;
-            Ok((renderer.window().clone(), renderer))
+            Ok((renderer.surface_window().clone(), renderer))
         });
         match made {
             Ok((window, renderer)) => {

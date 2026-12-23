@@ -203,7 +203,7 @@ impl Loading {
         }
         match renderer {
             Ok(r) => {
-                self.window = Some(r.window().clone());
+                self.window = Some(r.surface_window().clone());
                 self.renderer = Some(r);
             }
             Err(e) => {
