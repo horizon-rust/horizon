@@ -110,8 +110,8 @@ fn pack_with(vertices: &[TerrainVertex], out: &mut Vec<[u32; 6]>, scratch: &mut 
         indirect += usize::from(held.is_none());
         records.push(held.unwrap_or([0, INDIRECT]));
     }
-    let base = (quads.len().div_ceil(3) + materials.entries().len().div_ceil(3))
-        .next_multiple_of(4);
+    let base =
+        (quads.len().div_ceil(3) + materials.entries().len().div_ceil(3)).next_multiple_of(4);
     let full = (base + (shapes.entries().len() * SHAPE).div_ceil(6)).next_multiple_of(4);
     let len = full + 4 * indirect;
     if len >= vertices.len() || base / 4 >= DISTANCES {
@@ -127,7 +127,10 @@ fn pack_with(vertices: &[TerrainVertex], out: &mut Vec<[u32; 6]>, scratch: &mut 
             next += 4;
             [(next - 4 - slot) as u32, INDIRECT]
         } else {
-            [record[0], record[1] | (((base - (slot & !3)) / 4) as u32) << 12]
+            [
+                record[0],
+                record[1] | (((base - (slot & !3)) / 4) as u32) << 12,
+            ]
         };
         words[2 * i..2 * i + 2].copy_from_slice(&record);
     }
@@ -196,7 +199,11 @@ mod tests {
         vertices[40..44].copy_from_slice(&shaded);
         let mut out = Vec::new();
         pack(&vertices, &mut out);
-        assert!(!out.is_empty() && out.len() < vertices.len() / 4, "{}", out.len());
+        assert!(
+            !out.is_empty() && out.len() < vertices.len() / 4,
+            "{}",
+            out.len()
+        );
         for (q, quad) in vertices.as_chunks::<4>().0.iter().enumerate() {
             for (corner, want) in quad.iter().enumerate() {
                 assert_eq!(

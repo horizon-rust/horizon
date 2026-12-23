@@ -7199,11 +7199,7 @@ impl Renderer {
         };
         for (bytes, arena, (part_page, first)) in [
             (solid_bytes, &self.arena, (page, start)),
-            (
-                translucent_bytes,
-                translucent_arena,
-                translucent_at,
-            ),
+            (translucent_bytes, translucent_arena, translucent_at),
         ] {
             if !bytes.is_empty() {
                 self.uploaded_bytes += bytes.len() as u64;
@@ -11871,7 +11867,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [s.translucent * 6, 1, 0, first as u32, i as u32],
+                    [s.translucent * 6, 1, 0, first, i as u32],
                     pages,
                 ));
                 continue;
@@ -11907,13 +11903,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [
-                        s.translucent * 6,
-                        1,
-                        index_start as u32,
-                        first as u32,
-                        i as u32,
-                    ],
+                    [s.translucent * 6, 1, index_start as u32, first, i as u32],
                     pages,
                 ));
             }
@@ -11945,7 +11935,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     instance,
-                    [s.translucent * 6, 1, 0, first as u32, instance as u32],
+                    [s.translucent * 6, 1, 0, first, instance as u32],
                     pages,
                 ));
                 continue;
@@ -11979,7 +11969,7 @@ impl Renderer {
                         s.translucent * 6,
                         1,
                         index_start as u32,
-                        first as u32,
+                        first,
                         instance as u32,
                     ],
                     pages,
@@ -12066,7 +12056,7 @@ impl Renderer {
                     };
                     shadow_translucent.push((
                         distance,
-                        [s.translucent * 6, 1, index_start, start as u32, instance],
+                        [s.translucent * 6, 1, index_start, start, instance],
                         (page, Some(index_page)),
                     ));
                 }

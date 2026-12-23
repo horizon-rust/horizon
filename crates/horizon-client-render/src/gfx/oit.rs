@@ -412,8 +412,9 @@ impl Oit {
                     buffers,
                 },
                 primitive: wgpu::PrimitiveState {
-                    cull_mode: (vertex.starts_with("vs_terrain") || vertex.starts_with("vs_section"))
-                        .then_some(wgpu::Face::Back),
+                    cull_mode: (vertex.starts_with("vs_terrain")
+                        || vertex.starts_with("vs_section"))
+                    .then_some(wgpu::Face::Back),
                     ..Default::default()
                 },
                 depth_stencil,
@@ -478,7 +479,12 @@ impl Oit {
                 "fs_oit_transmittance",
                 Stage::Transmittance,
             ),
-            terrain_pipeline("OIT accumulate", color, "fs_oit_accumulate", Stage::Accumulate),
+            terrain_pipeline(
+                "OIT accumulate",
+                color,
+                "fs_oit_accumulate",
+                Stage::Accumulate,
+            ),
         ];
         // The same fragments over `vs_section_flat` / `vs_section_flat_oit_alpha`:
         // no vertex buffers, and the draw table at group 1.

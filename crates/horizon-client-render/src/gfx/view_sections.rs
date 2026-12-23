@@ -126,7 +126,7 @@ impl Sections {
                         None => continue,
                     };
                     let i = instance + i as u32;
-                    draws.push([s.translucent * 6, 1, index_start, first as u32, i]);
+                    draws.push([s.translucent * 6, 1, index_start, first, i]);
                     pages.push((page, Some(index_page)));
                 }
             }

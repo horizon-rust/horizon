@@ -1813,7 +1813,11 @@ mod tests {
                     if let Some(t) = translucent {
                         // Flat draws bind them as storage.
                         let binds = !flat || limits.max_storage_buffer_binding_size > PAGE_BYTES;
-                        assert_eq!(t.page_vertices() * 24 > PAGE_BYTES, large && binds, "{case}");
+                        assert_eq!(
+                            t.page_vertices() * 24 > PAGE_BYTES,
+                            large && binds,
+                            "{case}"
+                        );
                     }
                 }
             }
