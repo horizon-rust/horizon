@@ -1202,6 +1202,60 @@ impl PalettedContainer {
         let (palette, ids) = palette_ids(values);
         Self::build(strategy, palette, &ids)
     }
+    /// [`Self::from_values`] of the values that the 4-bit indices in `words` pick from
+    /// `palette`, stored the same way to the last bit, without unpacking them. Slots may go
+    /// unused, and several may hold one value.
+    pub fn from_u4(strategy: Strategy, words: &[u64], palette: &[u32]) -> Self {
+        assert_eq!(words.len() * 16, strategy.entries());
+        assert!(palette.len() <= 16);
+        let all_slots = (1u32 << palette.len()) - 1;
+        let mut seen = 0u32;
+        let mut remap = [0u8; 16];
+        let mut values = [0u32; 16];
+        let mut distinct = 0;
+        let mut previous = None;
+        for &word in words {
+            if previous.replace(word) == Some(word) {
+                continue;
+            }
+            for entry in 0..16u32 {
+                let slot = (word >> (entry * 4) & 15) as usize;
+                if seen >> slot & 1 != 0 {
+                    continue;
+                }
+                seen |= 1 << slot;
+                let value = palette[slot];
+                let known = values[..distinct].iter().position(|&v| v == value);
+                remap[slot] = known.unwrap_or(distinct) as u8;
+                if known.is_none() {
+                    values[distinct] = value;
+                    distinct += 1;
+                }
+            }
+            if seen == all_slots {
+                break;
+            }
+        }
+        if distinct == 1 {
+            return Self::new(strategy, values[0]);
+        }
+        if strategy.config(ceil_log2(distinct)) != Config::List(4) {
+            let unpacked: Vec<u32> = words
+                .iter()
+                .flat_map(|&word| (0..16u32).map(move |entry| (word >> (entry * 4) & 15) as usize))
+                .map(|slot| palette[slot])
+                .collect();
+            return Self::from_values(strategy, &unpacked);
+        }
+        let mut remapped = vec![0u64; words.len()];
+        horizon_simd::pack::remap_u4_words(words, &remap, &mut remapped);
+        Self {
+            bits: 4,
+            palette: Palette::List(values[..distinct].to_vec()),
+            words: remapped,
+            ..Self::new(strategy, values[0])
+        }
+    }
     /// A container over a distinct-value `palette` and an id per entry.
     fn build(strategy: Strategy, palette: Vec<u32>, ids: &[u32]) -> Self {
         let config = strategy.config(ceil_log2(palette.len()));
