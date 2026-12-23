@@ -7260,6 +7260,28 @@ fn try_load_entities_distinguishes_missing_from_read_failure() {
 }
 
 #[test]
+fn a_save_folder_is_settled_again_once_a_failed_write_has_been_made_good() {
+    let tmp = tempfile::tempdir().unwrap();
+    let save = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    let cow = || vec![Tag::compound([("id", Tag::String("minecraft:cow".into()))])];
+    // A folder where the region file belongs.
+    let in_the_way = tmp.path().join("entities/r.0.0.mca");
+    std::fs::create_dir_all(&in_the_way).unwrap();
+    save.save_entities_later(vec![((0, 0), cow())]).unwrap();
+    save.flush().unwrap_err();
+    assert!(!save.settled());
+    std::fs::remove_dir(&in_the_way).unwrap();
+    save.save_entities_later(vec![((1, 0), cow())]).unwrap();
+    let _ = save.flush();
+    assert!(!save.settled(), "the first chunk is still not written");
+    save.save_entities_later(vec![((0, 0), cow())]).unwrap();
+    let _ = save.flush();
+    assert!(save.settled());
+    let opened = SaveDir::new(tmp.path().to_path_buf(), LevelShape::OVERWORLD);
+    assert_eq!(opened.try_load_entities(0, 0).unwrap(), cow());
+}
+
+#[test]
 fn write_dat_fenced_aborts_before_rename_and_cleans_staged_file() {
     let tmp = tempfile::tempdir().unwrap();
     let path = tmp.path().join("ender_dragon_fight.dat");

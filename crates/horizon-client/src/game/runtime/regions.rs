@@ -1065,6 +1065,11 @@ impl Slot {
         }
     }
 
+    /// Whether it split off regions the set has not taken in yet.
+    pub(super) fn has_born(&self) -> bool {
+        !self.born.is_empty() || !self.cell.lock().report.born.is_empty()
+    }
+
     /// What the region's ticks found, taken in.
     fn take_in(&mut self, report: Report) {
         let Report {

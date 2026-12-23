@@ -325,9 +325,8 @@ impl Game<'_> {
         } else {
             None
         };
-        if limbo_error.is_none() {
-            self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
-        }
+        // A chunk whose stored entities do not read holds up nobody who landed elsewhere.
+        self.arrivals_saved_here(arrivals, region_round.unwrap_or(0));
         startup::quiet_time("save.metadata", || self.save_game_metadata(wait))?;
         // A limbo-read failure fails this save below, after metadata and
         // players, so it must not fire the deferred "saved" notification.

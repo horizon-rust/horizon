@@ -302,11 +302,17 @@ impl ArrivalList {
         parcels
     }
 
-    /// What is queued for `from` is `to`'s now: the region merged into it, or is gone.
+    /// What is queued for `from` and what has landed in it is `to`'s now: the region merged into it, or is gone. What
+    /// it had not landed stays its own, for [`Self::take_over`].
     pub(super) fn merge(&self, from: RegionId, to: RegionId) {
         let mut state = self.lock();
         if let Some(mut parcels) = state.queues.remove(&from) {
             state.queues.entry(to).or_default().append(&mut parcels);
+        }
+        for entry in state.entries.values_mut() {
+            if entry.holder == Some(from) && matches!(entry.stage, Stage::Landed(_)) {
+                entry.holder = Some(to);
+            }
         }
     }
 
@@ -461,6 +467,17 @@ mod tests {
         }
         restarted.leave(0, Some(trip(5, &[6])), None);
         assert_eq!(restarted.to_save(), Some(vec![trip(5, &[6])]));
+
+        // It lands while a save runs, and its region merges into one that writes its part after that.
+        list.saved(list.begin_save());
+        let save = list.begin_save();
+        lands(&trip(7, &[]));
+        list.merge(7, 8);
+        list.written(8);
+        list.saved(save);
+        assert!(on_list().is_empty());
+        lands(&with_rider);
+        lands(&alone);
 
         // What a game could not save stays.
         list.keep_landed();

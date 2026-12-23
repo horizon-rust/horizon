@@ -2,7 +2,7 @@
 //! server died, or stopped, still has. The regions take their turns on the test's thread.
 use super::*;
 use crate::game::region_tasks::SERVER;
-use crate::game::regions::{ResidentSet, SetShared, Slot, tests as regions_tests};
+use crate::game::regions::{Born, ResidentSet, SetShared, Slot, tests as regions_tests};
 use horizon_client::chunk::Chunk;
 use horizon_client::mobs::Mob;
 use std::sync::Arc;
@@ -372,6 +372,136 @@ fn an_arrival_in_a_region_that_came_home_before_its_save_is_kept() {
         assert_eq!(on_the_disk(server, uuid), 1);
         assert_eq!(on_their_way(server, &[uuid]), [false]);
     });
+}
+
+/// The region splits while a save runs, and only the part without the arrival has written the save. The server's
+/// thread has not taken the other part in yet.
+#[test]
+#[ignore = "daily"]
+fn an_arrival_in_a_region_split_off_during_a_save_is_kept_until_that_one_has_saved() {
+    for reported in [false, true] {
+        with_region(move |server, mut split_off, shared| {
+            let uuid = cow_leaves(server, 930, server.dim);
+            server.route_portal_arrivals(Some(&shared));
+            split_off.run_region_tasks();
+            light_the_exit(&mut split_off);
+            split_off.land_portal_arrivals();
+            let mut parent = regions_tests::spare_game(server);
+            parent.dim = server.dim;
+            parent.save = Arc::clone(&server.save);
+            parent.world_root = server.world_root.clone();
+            parent.regions.tasks = Arc::clone(&server.regions.tasks);
+            parent.regions.worker = true;
+            resident(server, parent, shared);
+            server.save_game_with(false).unwrap();
+
+            let ask = server.save_ask();
+            let set = server.regions.resident.get_mut(&server.dim).unwrap();
+            let slot = &mut set.games[0];
+            let born = Born {
+                game: split_off,
+                id: REGION + 1,
+                conns: Vec::new(),
+            };
+            if reported {
+                slot.born.push(born);
+            } else {
+                slot.cell.lock().report.born.push(born);
+            }
+            let parent = slot.game.as_deref_mut().unwrap();
+            parent.take_save_ask(ask);
+            parent.save_region_if_due();
+            assert_eq!(slot.saved_round(), ask.0);
+            server.save.flush().unwrap();
+            assert!(!server.finish_arrivals_save(), "taken in: {reported}");
+            save(server);
+            assert_eq!(on_the_disk(server, uuid), 0);
+            assert_eq!(on_their_way(server, &[uuid]), [true]);
+
+            // It has a slot, and writes its part.
+            let set = server.regions.resident.get_mut(&server.dim).unwrap();
+            let slot = &mut set.games[0];
+            let mut born = std::mem::take(&mut slot.born);
+            born.append(&mut slot.cell.lock().report.born);
+            let born = born.pop().unwrap();
+            set.games.push(Slot::new(born.game, born.id));
+            assert!(!server.finish_arrivals_save(), "it has not saved");
+            server.save_game().unwrap();
+            assert_eq!(on_the_disk(server, uuid), 1);
+            assert_eq!(on_their_way(server, &[uuid]), [false]);
+        });
+    }
+}
+
+/// A cow in chunk (40, 40), which is not loaded.
+fn cow_in_the_unreadable_chunk(game: &mut Game<'_>) {
+    let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+    let there = Vec3::new(648.5, 64.0, 648.5);
+    game.mobs.push(Mob::new(940, cow, there, 0.0));
+    game.persist.uuids.insert(940, [25473, 0, 0, 940]);
+}
+
+/// The stored entities of a chunk do not read: they stay as they are, and hold up nobody who landed elsewhere.
+#[test]
+#[ignore = "daily"]
+fn an_unreadable_entity_record_keeps_no_arrival_from_another_chunk() {
+    let chunk = (40, 40);
+    for in_region in [false, true] {
+        with_region(move |server, mut region, shared| {
+            // A record at sector 2 whose zlib stream is none.
+            let mut unreadable = vec![0u8; 3 * 4096];
+            let entry = ((chunk.1 & 31) * 32 + (chunk.0 & 31)) as usize * 4;
+            unreadable[entry..entry + 4].copy_from_slice(&[0, 0, 2, 1]);
+            unreadable[2 * 4096..2 * 4096 + 20].fill(0xFF);
+            unreadable[2 * 4096..2 * 4096 + 5].copy_from_slice(&[0, 0, 0, 16, 2]);
+            let path = server.save.root.join("entities/r.1.1.mca");
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, &unreadable).unwrap();
+            server.save.try_load_entities(chunk.0, chunk.1).unwrap_err();
+
+            // One that is off the list after a save, one that lands before the stop. A third cow stands in the
+            // unreadable chunk as the server stops.
+            let (first, last) = ([25473, 0, 0, 930], [25473, 0, 0, 931]);
+            let lands = |server: &mut Game<'_>, region: &mut Game<'_>, id| {
+                cow_leaves(server, id, server.dim);
+                if in_region {
+                    server.route_portal_arrivals(Some(&shared));
+                    region.run_region_tasks();
+                    light_the_exit(region);
+                    region.land_portal_arrivals();
+                } else {
+                    light_the_exit(server);
+                    server.land_portal_arrivals();
+                }
+            };
+            lands(server, &mut region, 930);
+            if in_region {
+                resident(server, region, Arc::clone(&shared));
+                server.save_game().unwrap();
+                let mut set = server.regions.resident.remove(&server.dim).unwrap();
+                region = set.games[0].game.take().unwrap();
+            } else {
+                server.save_game().unwrap();
+            }
+            assert_eq!(on_their_way(server, &[first]), [false]);
+
+            lands(server, &mut region, 931);
+            if in_region {
+                cow_in_the_unreadable_chunk(&mut region);
+                resident(server, region, shared);
+                server.stop_regions();
+            } else {
+                cow_in_the_unreadable_chunk(server);
+            }
+            let stopped = server.save_game_for_shutdown_if_storage_healthy();
+            assert_eq!(stopped.is_err(), !in_region, "the server's own save tells");
+            for uuid in [first, last] {
+                assert_eq!(on_the_disk(server, uuid), 1, "region: {in_region}");
+            }
+            assert_eq!(on_their_way(server, &[first, last]), [false; 2]);
+            assert_eq!(std::fs::read(&path).unwrap(), unreadable);
+        });
+    }
 }
 
 /// An autosave only queues its records: the writer refuses one after the save has returned.
