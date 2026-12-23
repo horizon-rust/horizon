@@ -1279,7 +1279,14 @@ fn parse_meta(bytes: &[u8], sha1: &str, size: Option<u64>) -> Option<PartialMeta
 }
 async fn save_meta(path: &Path, meta: &PartialMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
-        let _ = fs::write(path, bytes).await;
+        // Renamed into place by one blocking task: a cancel drops this future mid-save, and the
+        // meta must stay whole.
+        let (path, next) = (path.to_owned(), path.with_extension("meta.next"));
+        let _ = tokio::task::spawn_blocking(move || {
+            std::fs::write(&next, bytes)?;
+            std::fs::rename(next, path)
+        })
+        .await;
     }
 }
 fn sweep_partials(parent: &Path) {
