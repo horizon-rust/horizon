@@ -1358,7 +1358,6 @@
   "{instance} is building: one build at a time.": "{instance} 正在构建：一次只能进行一个构建。",
   "{item} gained {fields}": "{item} 新增了 {fields}",
   "{item} can no longer be built with a literal": "{item} 不能再用字面量构建",
-  "{library} is a wasm mod; native mod {mod} depends on it: mixed native and wasm dependencies aren't supported yet": "{library} 是 wasm 模组；原生模组 {mod} 依赖它：暂不支持原生与 wasm 混合依赖",
   "{loader} mods": "{loader} 模组",
   "{mode} · stopped": "{mode} · 已停止",
   "{mods} don't fit {build}.": "{mods} 与 {build} 不兼容。",
