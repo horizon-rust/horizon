@@ -68,7 +68,7 @@ impl Game<'_> {
                 let mob = self.mobs.iter().find(|m| m.id == id && !m.removed)?;
                 snapshot.health = Some(mob.health);
                 snapshot.max_health = Some(mob.attrs.max_health);
-                snapshot.absorption = Some(mob.absorption);
+                // Absorption is never synced for tracked mobs (seeded 0.0, no update path), so it stays unknown.
                 snapshot.alive = Some(mob.health > 0.0);
                 snapshot.baby = if &*mob.kind.id == "minecraft:player" {
                     Some(false)
@@ -189,7 +189,7 @@ mod tests {
             assert_eq!(snapshot.kind.unwrap().id(game), "minecraft:wolf");
             assert_eq!(snapshot.health, Some(12.5));
             assert_eq!(snapshot.max_health, Some(24.0));
-            assert_eq!(snapshot.absorption, Some(2.0));
+            assert_eq!(snapshot.absorption, None); // absorption is never synced for tracked mobs
             assert_eq!(snapshot.alive, Some(true));
             assert_eq!(snapshot.baby, Some(true));
             assert_eq!(snapshot.tamed, Some(true));
