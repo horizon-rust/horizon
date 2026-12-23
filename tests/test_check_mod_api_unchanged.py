@@ -804,6 +804,56 @@ class CompareTests(unittest.TestCase):
                 f" let q = mod_api::__wire_record_{second}(&p); let answer = receiver.existing(&host, &q); }}\n"
                 "_ => return Err(crate::wire::WireError::Tag(id)) }\n}\n")
 
+    def compare_noted(self, base, head, ids):
+        """The gate's status with a new change note that names `ids`."""
+        snaps = Snapshots(self)
+        roots = [Path(snaps.tmp.name, name) for name in ("base-root", "head-root")]
+        for root in roots:
+            (root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        if ids:
+            (roots[1] / "crates/horizon-mod-vocab/changes/taken-back.toml").write_text(
+                f"ids = {json.dumps(ids)}\nwhy = 'x'\nmigrate = 'y'\n", encoding="utf-8")
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=roots[0], head_root=roots[1])
+
+    def test_a_host_call_a_new_note_names_may_change_or_go(self):
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        changed = [("Players::online#ee", 1091), *self.BASE_CALLS[1:]]
+        removed = [("Players::kick#bb", 1091), ("Chunk::forced#cc", 1099)]
+        for calls in (changed, removed):
+            head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(calls, (41, 42))}
+            with self.subTest(calls=calls):
+                status, text = self.compare_noted(base, head, ["method:Players::online"])
+                self.assertEqual(status, 0, text)
+                self.assertIn("removed or changed with a change note (accepted): Players::online", text)
+                for ids in ([], ["method:Players::kick"], ["type:Players"]):
+                    self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+
+    def test_a_noted_call_does_not_excuse_another(self):
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS[2:])}
+        self.assertEqual(self.compare_noted(base, head, ["call:Players::online"])[0], 1)
+        self.assertEqual(self.compare_noted(base, head, ["call:Players::online", "call:Players::kick"])[0], 0)
+
+    def test_a_hook_a_new_note_names_may_go(self):
+        def side(names):
+            arms = "".join(f"{number} => {{ let receiver = super::hooks(); let q = crate::__wire_record_{number}(1); "
+                           f"let answer = receiver.{name}(&host, &q); }}\n" for number, name in enumerate(names, 7))
+            table = "".join(f'crate::HookId::{name.title()} => "{name}",' for name in names)
+            return {"catalog.json": json.dumps({"hooks": [{"name": name} for name in names]}),
+                    "wire_guest_generated.rs":
+                        f"pub fn hook_name(id: crate::HookId) -> &'static str {{ match id {{ {table} }} }}\n"
+                        f"{gate.GUEST_DISPATCH} input) {{ match id {{\n{arms}_ => return Err(x),\n}}\n"}
+        # The arm after the removed one keeps its export id; only its record number moves.
+        base, head = side(["kept", "taken", "last"]), side(["kept", "last"])
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace("8 => {", "9 => {")
+        status, text = self.compare_noted(base, head, ["hook:taken"])
+        self.assertEqual(status, 0, text)
+        self.assertIn("removed or changed with a change note (accepted): taken", text)
+        for ids in ([], ["hook:last"]):
+            self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+
     BASE_CALLS = [("Players::online#aa", 1091), ("Players::kick#bb", 1092), ("Chunk::forced#cc", 1100)]
 
     def compare_call_addition(self, head_calls, records=(40, 41), allow_added=True):
