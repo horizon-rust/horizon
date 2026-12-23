@@ -48,6 +48,8 @@ pub(super) struct Palette<const W: usize, const N: usize> {
     entries: Vec<[u32; W]>,
     /// Entry index plus one, or 0.
     table: [u16; N],
+    /// The table's places in use: clearing them alone leaves the rest of the cache be.
+    used: Vec<u16>,
     last: usize,
 }
 
@@ -56,6 +58,7 @@ impl<const W: usize, const N: usize> Palette<W, N> {
         Self {
             entries: Vec::new(),
             table: [0; N],
+            used: Vec::new(),
             last: 0,
         }
     }
@@ -66,7 +69,9 @@ impl<const W: usize, const N: usize> Palette<W, N> {
 
     pub(super) fn clear(&mut self) {
         self.entries.clear();
-        self.table.fill(0);
+        for at in self.used.drain(..) {
+            self.table[usize::from(at)] = 0;
+        }
         self.last = 0;
     }
 
@@ -95,6 +100,7 @@ impl<const W: usize, const N: usize> Palette<W, N> {
                     }
                     self.entries.push(entry);
                     self.table[at] = self.entries.len() as u16;
+                    self.used.push(at as u16);
                     self.last = self.entries.len() - 1;
                     return Some(self.last);
                 }
