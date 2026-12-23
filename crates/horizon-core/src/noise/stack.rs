@@ -91,7 +91,7 @@ impl Noise for PerlinNoise {
         PerlinNoise::add_to_needed(self, buffer, volume, xz_scale, y_scale, amplitude, needed)
     }
     fn sample_points(&self, xs: &[f64], ys: &[f64], zs: &[f64], out: &mut [f32]) {
-        let isa = super::perlin::perlin_wisdom_isa();
+        let isa = super::perlin::perlin_point_isa();
         self.sample_points_with_isa(xs, ys, zs, out, isa);
     }
 }
@@ -257,7 +257,7 @@ impl Noise for NoiseStack {
                     // A normal noise has two layers per octave, and density graphs sample many
                     // single points: evaluate the layers side by side.
                     if layers.len() >= MIN_LAYER_BATCH {
-                        return sum_layers_y0(super::perlin::perlin_wisdom_isa(), layers, x, z);
+                        return sum_layers_y0(super::perlin::perlin_point_isa(), layers, x, z);
                     }
                     for layer in layers {
                         value += layer.amplitude
@@ -319,7 +319,7 @@ impl Noise for NoiseStack {
         match &self.fast {
             FastLayers::Perlin(layers) => {
                 out.fill(0.0);
-                let isa = super::perlin::perlin_wisdom_isa();
+                let isa = super::perlin::perlin_point_isa();
                 if self.y0_fast_path && ys.iter().all(|&y| y == 0.0) {
                     for layer in layers {
                         layer.noise.add_points_y0_with_isa(

@@ -4,6 +4,7 @@ use super::{
 };
 use crate::{geometry::floor_i32, jmath::floor_i32_in_range, random::RandomSource};
 use horizon_simd::{CpuWisdom, F32, Isa, Simd, Wisdom};
+use std::sync::Arc;
 
 /// Constant X-, Y-, and Z-components (`PERLIN_GRADIENTS[g][axis]`) for all 16 Perlin gradients,
 /// pre-packed as contiguous 64-byte tables so AVX-512 / AVX2 / NEON keep them hot in SIMD regs.
@@ -64,8 +65,9 @@ const Z_GRADS_16: [f32; 16] = [
     PERLIN_GRADIENTS[15][2],
 ];
 
-pub(super) fn perlin_wisdom_isa() -> Isa {
-    PERLIN_VOLUME_WISDOM.isa()
+/// The instruction set for the kernels that evaluate single points rather than volumes.
+pub(super) fn perlin_point_isa() -> Isa {
+    PERLIN_POINT_WISDOM.isa()
 }
 
 static PERLIN_VOLUME_WISDOM: Wisdom = Wisdom::new(calibrate_perlin_volume);
@@ -103,6 +105,34 @@ fn calibrate_perlin_volume() -> CpuWisdom {
             .expect("calibration volume fits buffer");
         noise.add_points_with_isa(&pt_xs, &pt_ys, &pt_zs, 0.25, 0.5, &mut pt_out, isa);
         std::hint::black_box((buf[0], pt_out[0]));
+    })
+}
+
+/// Apart from the volumes: the point kernels are vector code only where `HAS_FAST_LUT16` is
+/// set, so a narrower instruction set that wins the volumes would turn them scalar.
+static PERLIN_POINT_WISDOM: Wisdom = Wisdom::new(calibrate_perlin_points);
+
+fn calibrate_perlin_points() -> CpuWisdom {
+    let mut random = crate::random::LegacyRandom::new(0x5eed_4321);
+    // Four octaves of a normal noise, two layers each.
+    let layers: [TypedLayer<PerlinNoise>; 8] = std::array::from_fn(|i| TypedLayer {
+        noise: Arc::new(PerlinNoise::new(&mut random)),
+        frequency: [0.015_625, 0.031_25, 0.062_5, 0.125][i / 2],
+        amplitude: 0.5,
+    });
+    let xs: [f64; 64] = std::array::from_fn(|i| (i as f64 - 32.0) * 5.375);
+    let ys: [f64; 64] = std::array::from_fn(|i| (i as f64 - 16.0) * 0.25);
+    let zs: [f64; 64] = std::array::from_fn(|i| (32.0 - i as f64) * 3.375);
+    let mut out = [0.0_f32; 64];
+    horizon_simd::select_best_isa(|isa| {
+        let mut sum = 0.0_f32;
+        for (&x, &z) in xs.iter().zip(&zs) {
+            sum += sum_layers_y0(isa, &layers, x, z);
+        }
+        let noise = &layers[0].noise;
+        noise.add_points_y0_with_isa(&xs, &zs, 0.25, 0.5, &mut out, isa);
+        noise.add_points_with_isa(&xs, &ys, &zs, 0.25, 0.5, &mut out, isa);
+        std::hint::black_box((sum, out[0]));
     })
 }
 
