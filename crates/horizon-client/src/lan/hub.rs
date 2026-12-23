@@ -5746,10 +5746,10 @@ impl Hub {
                 g.sent_health = Some(health);
             }
             // Exhaustion is omitted from SetHealth. A Horizon client that negotiated
-            // the channel is sent it on change, in the same vitals pass, so a
-            // threshold crossing's drop arrives with the saturation change.
+            // the channel is sent it when it crosses a 0.05 step, in the same vitals
+            // pass, so a threshold crossing's drop arrives with the saturation change.
             if g.negotiated_exhaustion_sync() {
-                let exhaustion = g.exhaustion();
+                let exhaustion = exhaustion_sync::stepped(g.exhaustion());
                 if exhaustion_sync::changed(g.sent_exhaustion, exhaustion)
                     && let Ok(data) = exhaustion_sync::encode(exhaustion)
                 {
@@ -7401,7 +7401,7 @@ impl Hub {
         self.guests.update(i, |g| {
             // The client's new player starts from the defaults: health, experience and the rest follow.
             g.sent_health = None;
-            g.sent_exhaustion = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
@@ -8167,7 +8167,7 @@ impl Hub {
                 g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
                 g.sent_health = None;
-                g.sent_exhaustion = None;
+                g.reset_sent_exhaustion();
                 g.sent_effects.clear();
                 g.horizontal_collision = false;
                 g.vertical_collision = false;
@@ -8444,7 +8444,7 @@ impl Hub {
             // lastSentExp, lastSentHealth and lastSentFood; the client's new
             // player starts with the default air and no absorption.
             g.sent_health = None;
-            g.sent_exhaustion = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);

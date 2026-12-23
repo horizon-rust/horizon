@@ -1403,9 +1403,13 @@ impl Guest {
         )
     }
     /// Whether the guest's play epoch has exhaustion sync negotiated (a vanilla client
-    /// never offers it).
+    /// never offers it, and a Horizon client offers it only when a loaded mod asked).
     pub fn negotiated_exhaustion_sync(&self) -> bool {
         crate::raw_payloads::negotiated(self.sender.payload_transport(), exhaustion_sync::CHANNEL)
+    }
+    /// Clear the last-sent exhaustion so the next vitals pass sends it again.
+    pub fn reset_sent_exhaustion(&mut self) {
+        self.sent_exhaustion = None;
     }
     /// The body's exhaustion, or the loaded body's until the first body exists.
     pub fn exhaustion(&self) -> f32 {
@@ -4601,7 +4605,8 @@ mod tests {
     }
 
     /// Respawn, dimension change and reconnect clear the last-sent exhaustion so the
-    /// next vitals pass sends it again.
+    /// next vitals pass sends it again. Production reset paths call
+    /// [`Guest::reset_sent_exhaustion`].
     #[test]
     fn resetting_sent_exhaustion_asks_for_another_send() {
         let mut guest = guest_at([0.5, 64.0, 0.5]);
@@ -4611,8 +4616,7 @@ mod tests {
             guest.sent_exhaustion,
             1.25
         ));
-        guest.sent_health = None;
-        guest.sent_exhaustion = None;
+        guest.reset_sent_exhaustion();
         assert!(horizon_protocol::exhaustion_sync::changed(
             guest.sent_exhaustion,
             1.25
