@@ -787,3 +787,70 @@ fn waiting_packets_from_before_a_level_change_are_dropped() {
     assert!(packets(&drain(&mut hub)).is_empty());
     assert!(hub.guests[0].move_packet_queue.is_empty());
 }
+
+#[test]
+fn landing_hears_the_client_let_go_of_an_item() {
+    let mut hub = standing(
+        false,
+        vec![S::PlayerAction(play::PlayerAction {
+            action: 6,
+            pos: [0; 3],
+            direction: 0,
+            sequence: 0,
+        })],
+    );
+    hub.guests.update(0, |g| {
+        g.loaded = true;
+        g.load_timeout = 0;
+        g.landing = true;
+        g.heard_use = Some(true);
+    });
+    let events = drain(&mut hub);
+    assert!(events.iter().any(|event| matches!(event,
+        HostEvent::Packet(_, packet)
+            if matches!(&**packet, S::PlayerAction(p) if p.action == 6))));
+    assert_eq!(hub.guests[0].heard_use, None);
+}
+
+#[test]
+fn landing_tells_the_client_a_use_it_ignored_is_not_on() {
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| {
+        g.loaded = true;
+        g.load_timeout = 0;
+        g.landing = true;
+        g.inbox
+            .push_back(InboxItem::uncredited(S::UseItem(play::UseItem {
+                hand: 1,
+                sequence: 3,
+                yaw: 0.0,
+                pitch: 0.0,
+            })));
+    });
+    while rx.try_recv().is_ok() {}
+    drain(&mut hub);
+    let id = hub.guests[0].entity_id;
+    let told = rx.try_iter().any(|out| {
+        let crate::lan::Out::Packet(body) = out else {
+            return false;
+        };
+        let mut r = horizon_protocol::buf::Reader::new(&body);
+        let packet = r.varint().unwrap();
+        matches!(C::decode(packet, r.rest()), Ok(C::SetEntityData(p))
+            if p.id == id && p.values.contains(&(8, serializer::BYTE, Value::Byte(0))))
+    });
+    assert!(
+        told,
+        "LivingEntity.DATA_LIVING_ENTITY_FLAGS without the use bit"
+    );
+}
+
+#[test]
+fn a_respawned_player_holds_no_key() {
+    let mut hub = standing(false, vec![]);
+    hub.guests.update(0, |g| g.input = 1);
+    with_input_context(|ctx| {
+        hub.respawn_with(0, [0.5, 64.0, 0.5], None, ctx, false);
+    });
+    assert_eq!(hub.guests[0].input, 0);
+}
