@@ -318,6 +318,8 @@ jobs:
   # lint-broken pull request now spends a native runner and fails both). Main and manual runs have no rust answer
   # from verify-scope and still lint. Native SDKs avoid cross-build setup; no tests or release builds here.
   # verify-lint skips the merge queue, so this job does too; queued pull requests were already linted.
+  # Windows runs on Blacksmith's 4 vCPU Windows Server 2025 (in beta there): the same lint on the same restored cache
+  # took 168 s against 243 s on GitHub's windows-latest (one run each, 2026-12-23), and it skips GitHub's Windows queue.
   native-clippy:
     name: native clippy (${{ matrix.os }})
     needs: verify-scope
@@ -330,8 +332,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: windows-latest
-            runner: windows-latest
+          - os: windows-2025
+            runner: blacksmith-4vcpu-windows-2025
           - os: macos-15
             runner: blacksmith-6vcpu-macos-15
     defaults:

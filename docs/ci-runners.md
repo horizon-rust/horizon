@@ -56,13 +56,16 @@ maintainers' vanilla data.
   archive's contents, not only for producing the release bytes.
 
 - **Native Clippy**: `checks` lints `horizon-client --no-default-features`, `horizon-threads`, `horizon-perf-format`,
-  `horizon-perf-share` and `horizon-server` on `windows-latest` and Blacksmith's `blacksmith-6vcpu-macos-15`, with all
-  targets and warnings denied.
-  These two jobs start only after Linux `verify-lint` passes, skip documentation-only pull requests and run no tests or
+  `horizon-perf-share` and `horizon-server` on Blacksmith's `blacksmith-4vcpu-windows-2025` and
+  `blacksmith-6vcpu-macos-15`, with all targets and warnings denied.
+  These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
   release builds. Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
-  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read. Hosted
-  runners keep untrusted builds away from the Mac mini's game files and signing setup; their tokens are read-only.
+  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read, which
+  Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
+  Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips `verify-lint` and therefore its native jobs too; each queued pull request was already linted.
+  Windows moved off GitHub's `windows-latest` on 2026-12-23 (#27155): it finished last in most pull request runs.
+  Blacksmith's Windows runners are in public beta; going back is that one label.
 
 ## verify on Blacksmith
 

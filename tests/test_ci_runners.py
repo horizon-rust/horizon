@@ -34,7 +34,7 @@ VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "
 WINDOWS_WASM_JOB = "verify-windows-wasm-cache"
 # The Linux ARM64 cross-check runs on GitHub's hosted Ubuntu, as the Windows part does.
 LINUX_ARM64_JOB = "verify-linux-arm64"
-# native-clippy runs on hosted Windows/macOS, so verify judges it alongside the pooled parts above.
+# native-clippy runs on Blacksmith Windows/macOS, so verify judges it alongside the pooled parts above.
 VERIFY_NEEDS = (*VERIFY_PARTS, WINDOWS_WASM_JOB, LINUX_ARM64_JOB, "native-clippy")
 BASH = workflow_bash()
 
@@ -1336,7 +1336,7 @@ class LinuxArm64Tests(unittest.TestCase):
 
 
 class NativeClippyTests(unittest.TestCase):
-    """native-clippy lints the platform-specific crates on hosted Windows and Blacksmith macOS. It follows verify-scope's Rust
+    """native-clippy lints the platform-specific crates on Blacksmith Windows and macOS. It follows verify-scope's Rust
     answer directly, beside verify-lint rather than after it, and the required verify aggregate judges it like the other parts
     that may be left out."""
 
@@ -1358,7 +1358,7 @@ class NativeClippyTests(unittest.TestCase):
         self.assertIn("if: github.event_name != 'merge_group' && needs.verify-scope.outputs.rust != 'false'", native)
         self.assertEqual(parsed["runs-on"], "${{ matrix.runner }}")
         self.assertEqual(parsed["strategy"]["matrix"]["include"], [
-            {"os": "windows-latest", "runner": "windows-latest"},
+            {"os": "windows-2025", "runner": "blacksmith-4vcpu-windows-2025"},
             {"os": "macos-15", "runner": "blacksmith-6vcpu-macos-15"},
         ])
         self.assertIn("contents: read", native)
