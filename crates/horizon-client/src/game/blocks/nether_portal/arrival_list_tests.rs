@@ -428,7 +428,7 @@ fn an_item_that_lands_before_its_regions_part_of_a_save_is_in_that_save_only() {
     use horizon_client::items::ItemStack;
     with_region(|server, mut region, shared| {
         light_the_exit(&mut region);
-        let mut arrives = |server: &mut Game<'_>, region: &mut Game<'_>, count| {
+        let arrives = |server: &mut Game<'_>, region: &mut Game<'_>, count| {
             let stack = ItemStack::new("minecraft:stick", count);
             server.spawn_item_own(stack, [40.5, 64.0, -24.5], 0);
             let id = server.dropped.last().unwrap().id;
