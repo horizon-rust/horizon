@@ -1,6 +1,10 @@
 //! Fixed-clock offscreen export sessions shared by the control socket and client mods.
 
 use super::{EventLoopCtl, Game, KeyCode, MouseButton, Screen, Vec3, native_export};
+use crate::game::integrated::Integrated;
+
+#[path = "export/live.rs"]
+mod live;
 use horizon_client::{
     Result,
     export::{
@@ -10,6 +14,8 @@ use horizon_client::{
     gfx::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT, pack_uniforms::FrameTiming},
     packet_source::PacketSource as _,
 };
+pub(super) use live::ExportIngress;
+use live::LiveExport;
 use mod_api::{ExportState, ExportStatus};
 use serde_json::{Value, json};
 use std::{
@@ -174,11 +180,13 @@ fn allowed_while_running(words: &[&str]) -> bool {
                 | "record-status"
                 | "record-list",
             ..
-        ] | ["container", _, _, _]
+        ] | ["audio", "status"]
+            | ["audio", "record", "status"]
+            | ["container", _, _, _]
             | ["studio", "replay" | "record", "status"]
             | ["profile", "status"]
             | ["profile", "client" | "server", "status"]
-            | ["lan" | "friends" | "pad", "status"]
+            | ["lan" | "friends" | "pad" | "camera", "status"]
             | ["profile", "status", "--side", "client" | "server"]
             | ["book" | "emote" | "gpu-passes" | "trace"]
             | ["render-capture" | "parallel-tick" | "gpu-culling"]
@@ -186,6 +194,17 @@ fn allowed_while_running(words: &[&str]) -> bool {
             | ["stats"]
             | ["stats", "raw"]
     )
+}
+
+#[cfg(test)]
+#[test]
+fn running_export_allows_audio_queries_but_not_writes() {
+    assert!(allowed_while_running(&["audio", "status"]));
+    assert!(allowed_while_running(&["audio", "record", "status"]));
+    assert!(!allowed_while_running(&["audio", "record", "stop"]));
+    assert!(!allowed_while_running(&[
+        "audio", "record", "start", "take.wav"
+    ]));
 }
 
 pub(super) struct Session {
@@ -207,7 +226,8 @@ pub(super) struct Session {
     gpu: String,
     previous_hide_gui: bool,
     pub(super) released_mappings: HashSet<std::result::Result<KeyCode, MouseButton>>,
-    server_clock: bool,
+    pub(super) server_clock: bool,
+    live: Option<LiveExport>,
     writer: Option<JoinHandle<std::io::Result<u64>>>,
     cancel_encoder: Option<Box<dyn FnOnce() + Send>>,
     progress: Arc<Progress>,
@@ -396,7 +416,13 @@ impl Session {
         }
     }
 
+    fn release_server_clock(&mut self) {
+        self.server_clock = false;
+        self.live = None;
+    }
+
     fn begin_drain(&mut self, state: &'static str, renderer: Option<&mut super::Renderer>) {
+        self.release_server_clock();
         if self.draining.is_none() {
             self.draining = Some(Drain::new(state));
             self.pending = None;
@@ -443,7 +469,10 @@ impl Session {
     }
 
     fn can_begin_frame(&self) -> bool {
-        !self.requests.held() && self.draining.is_none() && self.pending.is_none()
+        !self.requests.held()
+            && self.draining.is_none()
+            && self.pending.is_none()
+            && self.live.as_ref().is_none_or(LiveExport::ready_for_frame)
     }
 
     fn begin_capture(&mut self) {
@@ -607,11 +636,29 @@ impl Session {
 }
 
 impl Game<'_> {
+    /// Shared by the socket and redraw paths. A last credited tick may
+    /// still be running after a timeout or an explicit stop released its lease.
+    pub(super) fn export_server_calls_blocked(&self) -> bool {
+        self.live_export_waiting()
+            || self.integrated.as_ref().is_some_and(|server| {
+                server.running_export_tick()
+                    || self.export.as_ref().is_some_and(|session| {
+                        session.replay.is_none() && session.draining.is_some()
+                    })
+            })
+    }
+
     pub(super) fn export_gate(&mut self, words: &[&str]) -> Result<()> {
         if words.first() == Some(&"quit") {
             self.cancel_export_on_quit();
         }
+        check_export_server_command(self.export_server_calls_blocked(), words)?;
         match &self.export {
+            Some(session)
+                if session.server_clock && matches!(words, ["server-hold", "on" | "off"]) =>
+            {
+                Ok(())
+            }
             Some(session) if session.draining.is_some() && !allowed_while_running(words) => {
                 Err("export output is draining".into())
             }
@@ -672,6 +719,7 @@ impl Game<'_> {
         {
             return Err("export needs a world in play with --offscreen".into());
         }
+        self.export_server()?;
         let renderer = self.renderer.as_ref().ok_or("no renderer")?;
         if renderer.screenshot.is_some() {
             return Err("a screenshot is already pending".into());
@@ -685,8 +733,9 @@ impl Game<'_> {
             Format::Encoder => Some(EncoderConfig::load(&game_dir, true)?),
         };
         let clock = ExportClock::new(start.spec.fps)?;
-        let folder = Arc::new(ExportFolder::create(&game_dir, &start.spec.name)?);
-        self.start_export_session(start, folder, clock, Output::Control(encoder))
+        let (live, folder) =
+            admit_control_output(|| self.acquire_live_export(), &game_dir, &start.spec.name)?;
+        self.start_admitted_export_session(start, folder, clock, Output::Control(encoder), live)
     }
 
     fn start_queued_export(&mut self, pending: native_export::PendingExport) {
@@ -717,6 +766,17 @@ impl Game<'_> {
         clock: ExportClock,
         output: Output,
     ) -> Result<Value> {
+        self.start_admitted_export_session(start, folder, clock, output, None)
+    }
+
+    fn start_admitted_export_session(
+        &mut self,
+        start: Start,
+        folder: Arc<ExportFolder>,
+        clock: ExportClock,
+        output: Output,
+        live: Option<LiveExport>,
+    ) -> Result<Value> {
         let gpu = self
             .renderer
             .as_ref()
@@ -728,12 +788,6 @@ impl Game<'_> {
             initial_tick_phase: true,
             partial: (self.replay.virtual_tick_ms / 50.0).clamp(0.0, 1.0),
         });
-        let server_clock = output.ready()
-            && replay.is_none()
-            && self
-                .integrated
-                .as_ref()
-                .is_some_and(|s| s.published().is_none());
         let mut session = Session {
             spec: start.spec,
             mod_request: output.mod_request(),
@@ -756,7 +810,8 @@ impl Game<'_> {
             gpu,
             previous_hide_gui: self.ui.hide_gui,
             released_mappings: HashSet::new(),
-            server_clock,
+            server_clock: live.is_some(),
+            live,
             writer: None,
             cancel_encoder: None,
             progress: Arc::default(),
@@ -806,6 +861,10 @@ impl Game<'_> {
                     result.and(finished)
                 },
             )?);
+            if session.is_mod_export() {
+                session.live = self.acquire_live_export()?;
+                session.server_clock = session.live.is_some();
+            }
             Ok(())
         })();
         let response = session.status("running");
@@ -816,14 +875,6 @@ impl Game<'_> {
         if let Err(error) = setup {
             self.abort_export(Some(error.to_string()));
             return Err(error);
-        }
-        if server_clock && let Some(server) = &self.integrated {
-            server.export_clock(true);
-            if server.call(|_| ()).is_none() {
-                let error = "could not acquire the integrated server's export clock";
-                self.abort_export(Some(error.into()));
-                return Err(error.into());
-            }
         }
         self.notify_window_resize();
         Ok(response)
@@ -852,6 +903,7 @@ impl Game<'_> {
         let Some(session) = &mut self.export else {
             return;
         };
+        session.release_server_clock();
         if session.is_mod_export()
             && session
                 .draining
@@ -900,11 +952,6 @@ impl Game<'_> {
         self.native_export.ending = session.is_mod_export();
         self.ui.hide_gui = session.previous_hide_gui;
         self.reconcile_export_releases(&session.released_mappings);
-        if session.server_clock
-            && let Some(server) = &self.integrated
-        {
-            server.export_clock(false);
-        }
         self.visual_offset = session.visual_millis() - self.base_visual_millis();
         self.resume_flight_clock();
         self.replay.last_tick = Some(Instant::now());
@@ -933,9 +980,16 @@ impl Game<'_> {
             .is_some_and(|s| s.requests.held() || s.draining.is_some())
     }
 
+    pub(super) fn pending_mod_export(&self) -> bool {
+        self.export.as_ref().is_some_and(Session::is_mod_export)
+    }
+
     pub(super) fn poll_export(&mut self) {
         if let Some(pending) = self.native_export.pending.take() {
             self.start_queued_export(pending);
+        }
+        if let Err(error) = self.poll_live_export() {
+            self.abort_export(Some(error.to_string()));
         }
         if self
             .export
@@ -993,6 +1047,9 @@ impl Game<'_> {
         // The player's section can become ready without a client tick while
         // the export waits for uploads and the loading screen's close delay.
         self.tick_client_load();
+        // An export draws without cave culling: what waits for it is dirty from here, so
+        // the terrain isn't ready before it is meshed and uploaded.
+        self.wake_hidden_meshes(glam::DVec3::ZERO, true);
         let ready = terrain_ready(
             self.player.as_ref().map(|p| p.position),
             self.streaming.center,
@@ -1095,22 +1152,56 @@ impl Game<'_> {
         event_loop: &dyn EventLoopCtl,
     ) -> Result<()> {
         let steps = self.clock.advance_set(step.sim, step.ticks, step.partial);
-        let Some(replay) = self.export.as_ref().and_then(|s| s.replay.as_ref()) else {
-            if self.export.as_ref().is_some_and(|s| s.server_clock) {
-                for _ in 0..steps {
-                    self.integrated
-                        .as_ref()
-                        .ok_or("the integrated server stopped")?
-                        .export_tick()?;
-                    self.poll_remote()?;
-                    self.client_tick_steps(1, Some(event_loop))?;
-                }
-            } else {
-                self.client_tick_steps(steps, Some(event_loop))?;
-            }
-            return Ok(());
-        };
-        self.apply_export_replay_step(step, replay.cursor_ns, Some(event_loop))
+        if let Some(cursor) = self
+            .export
+            .as_ref()
+            .and_then(|s| s.replay.as_ref())
+            .map(|r| r.cursor_ns)
+        {
+            return self.apply_export_replay_step(step, cursor, Some(event_loop));
+        }
+        if let Some(live) = self.export.as_mut().and_then(|s| s.live.as_mut()) {
+            live.begin_frame(steps);
+        }
+        Ok(())
+    }
+
+    pub(super) fn export_progress_frame(&mut self, event_loop: &dyn EventLoopCtl) -> Result<bool> {
+        if self.export.as_ref().is_some_and(|s| s.server_clock) {
+            return self.advance_live_export(event_loop);
+        }
+        Ok(true)
+    }
+
+    fn acquire_live_export(&self) -> Result<Option<LiveExport>> {
+        self.export_server()?
+            .map(|server| {
+                let conn = self
+                    .remote
+                    .as_ref()
+                    .ok_or("no local connection")?
+                    .session
+                    .serial();
+                LiveExport::new(server, conn)
+            })
+            .transpose()
+    }
+
+    /// The same source admission check for the control socket and mod API.
+    pub(super) fn export_server(&self) -> std::result::Result<Option<&Integrated>, &'static str> {
+        let integrated = self.integrated.as_ref().filter(|server| {
+            !server.stopped()
+                && self
+                    .remote
+                    .as_ref()
+                    .is_some_and(|r| r.session.address == "local")
+        });
+        export_source(
+            self.replay.export_driver().is_some(),
+            self.is_published(),
+            self.options.paced_by_split || self.options.split_guest || self.has_split_players(),
+            integrated,
+        )
     }
 
     fn apply_export_replay_step(
@@ -1273,6 +1364,58 @@ impl Drop for Game<'_> {
     }
 }
 
+fn check_export_server_command(blocked: bool, words: &[&str]) -> Result<()> {
+    if !blocked {
+        return Ok(());
+    }
+    // A held take normally accepts commands that can reach the server through
+    // the console, UI or a helper. While waiting, admit only local or queued work.
+    let local_query = allowed_while_running(words)
+        && !matches!(
+            words,
+            [
+                "simulation" | "mobs" | "memory" | "getblock" | "container",
+                ..
+            ] | ["lan", "status"]
+        );
+    if local_query
+        || matches!(
+            words,
+            ["look" | "turn" | "tp" | "fly" | "camera" | "disconnect", ..]
+                | ["server-hold", "on" | "off"]
+        )
+    {
+        Ok(())
+    } else {
+        Err("the integrated server is completing an export turn".into())
+    }
+}
+
+fn admit_control_output(
+    admit: impl FnOnce() -> Result<Option<LiveExport>>,
+    game_dir: &std::path::Path,
+    name: &str,
+) -> Result<(Option<LiveExport>, Arc<ExportFolder>)> {
+    let live = admit()?;
+    let folder = Arc::new(ExportFolder::create(game_dir, name)?);
+    Ok((live, folder))
+}
+
+fn export_source<T>(
+    replay: bool,
+    lan: bool,
+    split: bool,
+    integrated: Option<T>,
+) -> std::result::Result<Option<T>, &'static str> {
+    match (replay, lan, split, integrated) {
+        (true, _, _, _) => Ok(None),
+        (_, true, _, _) => Err("live export is unavailable while the world is open to LAN"),
+        (_, _, true, _) => Err("live export is unavailable in splitscreen"),
+        (_, _, _, None) => Err("live export needs a local single-player world"),
+        (_, _, _, server) => Ok(server),
+    }
+}
+
 fn terrain_ready(player: Option<Vec3>, center: (i32, i32), loading: bool) -> bool {
     // Simulation or a flight can move after update_world tracked the view.
     !loading && player.is_some_and(|at| super::player_chunk(at) == center)
@@ -1332,940 +1475,5 @@ fn idle() -> Value {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use horizon_client::{
-        packet_source::{PacketSource, TimestampedPacket},
-        studio::{McprWriter, Metadata, ReplayDriver},
-    };
-    use horizon_protocol::{buf::Reader, packets::play};
-
-    #[test]
-    fn held_export_accepts_exactly_the_requested_frames_and_automatic_export_gates_commands() {
-        let parsed = parse_start(&[
-            "take",
-            "--size",
-            "1080x1920",
-            "--fps",
-            "30000/1001",
-            "--seconds",
-            "2",
-            "--hold",
-            "--no-settle",
-        ])
-        .unwrap();
-        assert_eq!(parsed.spec.frames, 60);
-        assert!(parsed.hold && !parsed.settle);
-        let mut requests = Requests {
-            hold: parsed.hold,
-            remaining: 0,
-        };
-        assert!(requests.held());
-        assert_eq!(requests.add(2).unwrap(), 2);
-        assert!(requests.check_command(&["look", "30", "0"]).is_err());
-        assert!(requests.check_command(&["export", "stop"]).is_ok());
-        assert!(requests.check_command(&["quit"]).is_ok());
-        assert!(requests.check_command(&["state"]).is_ok());
-        requests.captured();
-        assert!(!requests.held());
-        assert!(requests.check_command(&["tp", "0", "64", "0"]).is_err());
-        requests.captured();
-        assert!(requests.held());
-        assert!(requests.add(0).is_err());
-        assert!(Requests::default().add(2).is_err());
-
-        for words in [
-            &["tp", "0", "64", "0"][..],
-            &["look", "0", "0"],
-            &["stats", "reset"],
-            &["studio", "replay", "seek", "0"],
-        ] {
-            assert!(!allowed_while_running(words));
-        }
-        for words in [
-            &["export", "status"][..],
-            &["export", "stop"],
-            &["events"],
-            &["looking-at"],
-            &["find-block", "stone"],
-            &["wait-for", "event", "export"],
-            &["quit"],
-        ] {
-            assert!(allowed_while_running(words));
-        }
-        assert_eq!(idle()["active"], false);
-
-        assert!(requests.check_command(&["look", "30", "0"]).is_ok());
-        assert!(requests.check_command(&["pause"]).is_err());
-    }
-
-    #[test]
-    fn automatic_exports_accept_queries_without_enabling_their_mutating_variants() {
-        let running = Requests::default();
-        for query in [
-            &["options-get", "renderDistance"][..],
-            &["servers"],
-            &["effects"],
-            &["book"],
-            &["emote"],
-            &["lan", "status"],
-            &["friends", "status"],
-            &["pad", "status"],
-            &["profile", "server", "status"],
-            &["profile", "status", "--side", "client"],
-            &["trace"],
-            &["gpu-passes"],
-            &["render-capture"],
-            &["parallel-tick"],
-            &["gpu-culling"],
-            &["section-draws"],
-            &["section-cull"],
-            &["section-sides"],
-            &["sculk"],
-        ] {
-            assert!(running.check_command(query).is_ok(), "{query:?}");
-        }
-        for mutation in [
-            &["options-set", "renderDistance", "8"][..],
-            &["connect", "server"],
-            &["effect", "clear"],
-            &["book", "next"],
-            &["emote", "stop"],
-            &["lan", "close"],
-            &["friends", "stop"],
-            &["pad", "release"],
-            &["profile", "server", "start"],
-            &["trace", "out.hzperf"],
-            &["gpu-passes", "on"],
-            &["render-capture", "on"],
-            &["render-capture", "start"],
-            &["parallel-tick", "on"],
-            &["gpu-culling", "off"],
-            &["section-draws", "flat"],
-            &["section-cull", "off"],
-            &["section-sides", "on"],
-            &["sculk", "warn", "4"],
-            &["hurtlog"],
-        ] {
-            assert!(running.check_command(mutation).is_err(), "{mutation:?}");
-        }
-    }
-
-    #[test]
-    fn replay_settling_reaches_load_start_and_chunk_packets_after_respawn() {
-        use horizon_client::level_loading::{LevelLoadTracker, PlayerCheck, Reason};
-
-        // These packets arrive in three separate 30 fps steps. Respawn
-        // arrives after the first frame's last tick, as at a portal.
-        let mut packets = [20, 60, 85].into_iter().enumerate().peekable();
-        let mut clock = ExportClock::new((30, 1)).unwrap();
-        let mut load = LevelLoadTracker::new(100);
-        let mut ticks = Vec::new();
-        let mut has_player_column = false;
-        let mut advance = |start, load: &mut LevelLoadTracker, has_player_column: &mut bool| {
-            let step = clock.step(1_000_000, 50_000_000).unwrap();
-            drive_replay_frame(&step, start, 1_000_000_000, |time| {
-                let cursor = match time {
-                    ReplayFrameTime::Tick(ns) | ReplayFrameTime::End(ns) => ns,
-                };
-                while let Some((packet, _)) = packets.next_if(|&(_, ms)| ms * NS_PER_MS <= cursor) {
-                    match packet {
-                        0 => load.start_client_load(1_000, Reason::NetherPortal),
-                        1 => load.loading_packets_received(),
-                        2 => *has_player_column = true,
-                        _ => unreachable!(),
-                    }
-                }
-                if let ReplayFrameTime::Tick(ns) = time {
-                    ticks.push(ns);
-                }
-                Ok(())
-            })
-            .unwrap()
-        };
-
-        let mut cursor = advance(0, &mut load, &mut has_player_column);
-        assert_eq!(cursor, 33_333_333);
-        assert!(load.is_active());
-        assert!(load.needs_load_packets(true));
-        while load.needs_load_packets(has_player_column) {
-            cursor = advance(cursor, &mut load, &mut has_player_column);
-            assert!(cursor <= 100_000_000);
-        }
-        assert_eq!(cursor, 100_000_000);
-        assert_eq!(ticks, [50_000_000, 100_000_000]);
-        assert!(has_player_column);
-        assert!(load.is_active());
-
-        let player = PlayerCheck {
-            outside_build_height: false,
-            spectator: false,
-            alive: true,
-        };
-        assert!(!load.poll_client_load(1_010, false, player));
-        assert!(!load.poll_client_load(1_020, true, player));
-        assert!(!load.needs_load_packets(false));
-        assert!(load.poll_client_load(1_120, true, player));
-        assert!(!load.is_active());
-    }
-
-    #[test]
-    fn the_tick_target_is_sampled_only_after_settle_and_slot_reservation() {
-        let mut state = (ExportClock::new((24, 1)).unwrap(), 0);
-        for (ready, slot, expected_calls) in [
-            (false, false, 0),
-            (false, true, 0),
-            (true, false, 0),
-            (true, true, 1),
-            (true, false, 1),
-            (true, true, 2),
-        ] {
-            let step = capture_when_ready(
-                ready,
-                &mut state,
-                |_| {
-                    assert!(ready, "reserving a slot before settling");
-                    Ok(slot)
-                },
-                |(clock, samples)| {
-                    *samples += 1;
-                    Ok(clock.step(1_000_000, 50_000_000)?)
-                },
-            )
-            .unwrap();
-            assert_eq!(state.1, expected_calls);
-            if ready && slot {
-                assert_eq!(step.unwrap().index, expected_calls - 1);
-            } else {
-                assert!(step.is_none());
-            }
-        }
-    }
-
-    fn test_session(root: &std::path::Path) -> Session {
-        let folder = Arc::new(ExportFolder::create(root, "take").unwrap());
-        let spec = parse_start(&["take", "--size", "16x16", "--fps", "30"])
-            .unwrap()
-            .spec;
-        Session {
-            clock: ExportClock::new(spec.fps).unwrap(),
-            mod_request: None,
-            stop_requested: false,
-            spec,
-            requests: Requests::default(),
-            settle: true,
-            stall_since: None,
-            real: Duration::ZERO,
-            visual_origin: 0,
-            frame_elapsed: Duration::ZERO,
-            replay: None,
-            pending: None,
-            draining: None,
-            submitted: 0,
-            folder,
-            gpu: "fixture".into(),
-            previous_hide_gui: false,
-            released_mappings: HashSet::new(),
-            server_clock: false,
-            writer: None,
-            cancel_encoder: None,
-            progress: Arc::default(),
-        }
-    }
-
-    #[test]
-    fn mod_status_tracks_the_current_capture_until_it_is_submitted() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        let mut api = native_export::NativeExport::default();
-        assert!(session.mod_status().is_none());
-        assert_eq!(
-            api.request_stop(None),
-            Err(mod_api::ExportError::NotRunning)
-        );
-        assert_eq!(
-            api.request_stop(Some(&mut session)),
-            Err(mod_api::ExportError::NotRunning)
-        );
-        session.mod_request = Some(31);
-        for frame in 0..3 {
-            session.begin_capture();
-            let status = session.mod_status().unwrap();
-            assert_eq!(
-                (status.request, status.state, status.frame),
-                (31, ExportState::Running, frame)
-            );
-            assert!(!session.can_begin_frame());
-            if frame == 2 {
-                api.request_stop(Some(&mut session)).unwrap();
-                assert!(!session.stop_between_frames());
-            }
-            session.capture_submitted();
-        }
-        assert!(session.stop_between_frames());
-        assert_eq!(session.mod_status().unwrap().frame, 3);
-    }
-
-    #[test]
-    fn mod_completion_follows_drained_output_and_the_manifest_rename() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        session.mod_request = Some(8);
-        session.draining = Some(Drain::new("stopped"));
-        let writer = Writer::png(Arc::clone(&session.folder), 1).unwrap();
-        session.progress = writer.progress();
-        for index in 0..2 {
-            writer.write(index, [16, 16], vec![0; 16 * 16 * 3]).unwrap();
-        }
-        session.writer = Some(thread::spawn(move || writer.finish()));
-        let writer = session.writer.take().unwrap();
-        let completed_bytes = writer.join().unwrap().unwrap();
-        let now = Instant::now();
-        session.poll_writer_finish(now, STALL).unwrap();
-        let job = session
-            .draining
-            .as_mut()
-            .unwrap()
-            .manifest
-            .as_mut()
-            .unwrap();
-        let worker = std::mem::replace(
-            &mut job.worker,
-            Err(std::io::Error::other("joined by test")),
-        );
-        worker.unwrap().join().unwrap().unwrap();
-        let event = session.poll_manifest_finish(now, STALL).unwrap();
-        let status = session.mod_completion(&event).unwrap();
-        assert_eq!(
-            (status.request, status.state, status.frame, status.bytes),
-            (8, ExportState::Finished, 2, completed_bytes)
-        );
-        let manifest: Value = serde_json::from_slice(
-            &std::fs::read(session.folder.path().join("export.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(manifest["state"], "stopped");
-        assert_eq!(manifest["frames_written"], 2);
-        assert!(session.folder.path().join("frame_000001.png").is_file());
-        assert!(session.poll_manifest_finish(now, STALL).is_none());
-        session.mod_request = None;
-        assert!(session.mod_completion(&event).is_none());
-    }
-
-    #[test]
-    fn a_failed_mod_export_settles_with_a_failed_manifest() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        session.mod_request = Some(9);
-        let mut job = session.begin_manifest("failed", Some("test readback failure".into()));
-        let worker = std::mem::replace(
-            &mut job.worker,
-            Err(std::io::Error::other("joined by test")),
-        );
-        worker.unwrap().join().unwrap().unwrap();
-        session.draining = Some(Drain {
-            manifest: Some(job),
-            ..Drain::new("failed")
-        });
-        let event = session.poll_manifest_finish(Instant::now(), STALL).unwrap();
-        let status = session.mod_completion(&event).unwrap();
-        assert_eq!(
-            (status.request, status.state, status.frame),
-            (9, ExportState::Failed, 0)
-        );
-        let manifest: Value = serde_json::from_slice(
-            &std::fs::read(session.folder.path().join("export.json")).unwrap(),
-        )
-        .unwrap();
-        assert_eq!(manifest["state"], "failed");
-    }
-
-    #[test]
-    fn world_exit_and_disconnection_report_failed_mod_completions() {
-        for (request, reason) in [
-            (Some(10), "export interrupted because the world closed"),
-            (
-                Some(11),
-                "export interrupted because the client disconnected",
-            ),
-            (None, "export interrupted because the world closed"),
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let mut session = test_session(root.path());
-            session.mod_request = request;
-            let writer = Writer::png(Arc::clone(&session.folder), 1).unwrap();
-            session.progress = writer.progress();
-            writer
-                .write(0, session.spec.size, vec![0; 16 * 16 * 3])
-                .unwrap();
-            writer.finish().unwrap();
-
-            session.draining = Some(Drain::new("stopped"));
-            session.note_world_exit(reason);
-            session.note_world_exit("another close path reached the same session");
-            session.poll_writer_finish(Instant::now(), STALL).unwrap();
-            let mut job = session.take_manifest().unwrap();
-            let worker = std::mem::replace(
-                &mut job.worker,
-                Err(std::io::Error::other("joined by test")),
-            );
-            worker.unwrap().join().unwrap().unwrap();
-            session.draining.as_mut().unwrap().manifest = Some(job);
-            let event = session.poll_manifest_finish(Instant::now(), STALL).unwrap();
-            let manifest: Value = serde_json::from_slice(
-                &std::fs::read(session.folder.path().join("export.json")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(event["frames_written"], 1);
-            assert_eq!(event["state"], manifest["state"]);
-            if let Some(id) = request {
-                assert_eq!(event["error"], reason);
-                let status = session.mod_completion(&event).unwrap();
-                assert_eq!(
-                    (status.request, status.state, status.frame),
-                    (id, ExportState::Failed, 1)
-                );
-                assert_eq!(status.bytes, event["bytes_written"].as_u64().unwrap());
-            } else {
-                assert_eq!(event["state"], "stopped");
-                assert!(session.mod_completion(&event).is_none());
-            }
-            assert!(
-                session
-                    .poll_manifest_finish(Instant::now(), STALL)
-                    .is_none()
-            );
-        }
-    }
-
-    #[test]
-    fn replacing_a_replay_drains_its_capture_to_a_failed_manifest() {
-        use crate::game::{native_replay_tests::write_recording, replay::Replay};
-        use horizon_client::studio::ReplayDriver;
-
-        let root = tempfile::tempdir().unwrap();
-        let path = root.path().join("outgoing.mcpr");
-        write_recording(&path, 1000, &[]);
-        let mut replay = Replay::default();
-        replay.driver = Some(Box::new(ReplayDriver::open(&path).unwrap()));
-        replay.recording = "outgoing".into();
-        let mut session = test_session(root.path());
-        assert_eq!(
-            replay
-                .take_replaced_recording(Some(&mut session), None)
-                .as_deref(),
-            Some("outgoing")
-        );
-        assert!(
-            session.draining.is_none(),
-            "a live capture is independent of the replay"
-        );
-
-        replay.driver = Some(Box::new(ReplayDriver::open(&path).unwrap()));
-        replay.recording = "outgoing".into();
-        session.mod_request = Some(1);
-        session.replay = Some(ReplayTime {
-            generation: replay.generation,
-            cursor_ns: 0,
-            pre_roll: false,
-            initial_tick_phase: false,
-            partial: 0.0,
-        });
-
-        assert_eq!(
-            replay
-                .take_replaced_recording(Some(&mut session), None)
-                .as_deref(),
-            Some("outgoing")
-        );
-        assert!(replay.driver.is_none());
-        session.poll_writer_finish(Instant::now(), STALL).unwrap();
-        let job = session.take_manifest().unwrap();
-        job.worker.unwrap().join().unwrap().unwrap();
-        let status = session.mod_completion(&job.event).unwrap();
-        assert_eq!((status.request, status.state), (1, ExportState::Failed));
-        assert_eq!(
-            job.event["error"],
-            "export interrupted because the replay closed"
-        );
-        let bytes = std::fs::read(session.folder.path().join("export.json")).unwrap();
-        let manifest: Value = serde_json::from_slice(&bytes).unwrap();
-        assert_eq!(manifest["state"], "failed");
-    }
-
-    #[test]
-    fn flight_across_a_chunk_boundary_waits_to_capture_the_same_frame() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        let settled = (0, 0);
-        assert!(terrain_ready(
-            Some(Vec3::new(15.5, 64.0, 0.0)),
-            settled,
-            false
-        ));
-        session.begin_capture();
-        let elapsed = session.elapsed();
-        let moved = Some(Vec3::new(16.5, 64.0, 0.0));
-
-        assert!(!terrain_ready(moved, settled, false));
-        assert!(!session.can_begin_frame());
-        assert_eq!(session.pending, Some(0));
-        assert!(!terrain_ready(moved, (1, 0), true));
-
-        assert!(terrain_ready(moved, (1, 0), false));
-        assert_eq!(session.elapsed(), elapsed);
-        assert_eq!(session.pending, Some(0));
-    }
-
-    #[test]
-    fn cancelling_a_drain_does_not_wait_for_a_blocked_writer() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        session.draining = Some(Drain::new("stopped"));
-        let (release, hold) = sync_channel(0);
-        session.writer = Some(thread::spawn(move || {
-            hold.recv().unwrap();
-            Ok(0)
-        }));
-        let (cancel, cancelled) = sync_channel(1);
-        session.cancel_encoder = Some(Box::new(move || cancel.send(()).unwrap()));
-
-        let (reply, result) = sync_channel(1);
-        let control = thread::spawn(move || {
-            assert!(!session.writer_finished());
-            session.cancel_output();
-            let manifest = session.begin_manifest("failed", Some("export cancelled".into()));
-            reply.send(manifest.finish("export aborted")).unwrap();
-        });
-        let value = result.recv_timeout(Duration::from_secs(2));
-        release.send(()).unwrap();
-        control.join().unwrap();
-
-        assert_eq!(value.unwrap()["state"], "failed");
-        cancelled.try_recv().unwrap();
-    }
-
-    #[test]
-    fn a_stalled_writer_fails_at_the_finish_deadline() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        session.draining = Some(Drain::new("stopped"));
-        let (release, hold) = sync_channel(1);
-        session.writer = Some(thread::spawn(move || {
-            hold.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(0)
-        }));
-
-        let start = Instant::now();
-        let budget = Duration::from_millis(50);
-        session.poll_writer_finish(start, budget).unwrap();
-        session
-            .poll_writer_finish(start + budget - Duration::from_millis(1), budget)
-            .unwrap();
-        assert!(session.take_manifest().is_none());
-        let err = session
-            .poll_writer_finish(start + budget, budget)
-            .unwrap_err();
-        assert_eq!(
-            err.downcast_ref::<std::io::Error>().unwrap().kind(),
-            std::io::ErrorKind::TimedOut
-        );
-        session.cancel_output();
-        let manifest = session.begin_manifest("failed", Some(err.to_string()));
-        assert_eq!(manifest.finish("export aborted")["state"], "failed");
-        release.send(()).unwrap();
-    }
-
-    #[test]
-    fn a_stalled_manifest_fails_at_the_publication_deadline() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        let (release, hold) = sync_channel(1);
-        let manifest = ManifestJob::spawn(session.status("finished"), move |_| {
-            hold.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(())
-        });
-        let started = manifest.started;
-        let publication = Arc::clone(&manifest.publication);
-        session.draining = Some(Drain {
-            manifest: Some(manifest),
-            ..Drain::new("finished")
-        });
-
-        let budget = Duration::from_millis(50);
-        assert!(session.poll_manifest_finish(started, budget).is_none());
-        assert!(
-            session
-                .poll_manifest_finish(started + budget - Duration::from_millis(1), budget)
-                .is_none()
-        );
-        let failed = session
-            .poll_manifest_finish(started + budget, budget)
-            .unwrap();
-        release.send(()).unwrap();
-        assert_eq!(failed["state"], "failed");
-        assert_eq!(failed["ok"], false);
-        assert_eq!(
-            failed["error"],
-            "export manifest stalled while publishing export.json"
-        );
-        assert_eq!(publication.state(), ManifestState::Cancelled);
-        assert!(session.take_manifest().is_none());
-    }
-
-    #[test]
-    fn a_mod_finishes_failed_at_the_deadline_even_inside_manifest_rename() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        session.mod_request = Some(13);
-        let (entered, publishing) = sync_channel(0);
-        let (release, stalled) = sync_channel(0);
-        let manifest = ManifestJob::spawn(session.status("finished"), move |publication| {
-            publication.publish(|| {
-                entered.send(()).unwrap();
-                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
-                Ok(())
-            })
-        });
-        publishing.recv_timeout(Duration::from_secs(2)).unwrap();
-        let start = manifest.started;
-        let publication = Arc::clone(&manifest.publication);
-        session.draining = Some(Drain {
-            manifest: Some(manifest),
-            ..Drain::new("finished")
-        });
-        let budget = Duration::from_millis(50);
-        assert!(
-            session
-                .poll_manifest_finish(start + budget / 2, budget)
-                .is_none()
-        );
-        let event = session.poll_manifest_finish(start + budget, budget);
-        assert_eq!(publication.state(), ManifestState::Publishing);
-        release.send(()).unwrap();
-
-        let event = event.expect("do not hold the export open for a stalled rename");
-        assert_eq!(event["active"], false);
-        assert!(
-            event["error"]
-                .as_str()
-                .unwrap()
-                .contains("publication unconfirmed")
-        );
-        let status = session.mod_completion(&event).unwrap();
-        assert_eq!(
-            (status.request, status.state, status.frame),
-            (13, ExportState::Failed, 0)
-        );
-        assert!(
-            session
-                .poll_manifest_finish(start + budget, budget)
-                .is_none()
-        );
-    }
-
-    #[test]
-    fn an_aborted_control_export_can_publish_its_failure_after_the_reply() {
-        let root = tempfile::tempdir().unwrap();
-        let session = test_session(root.path());
-        let (release, hold) = sync_channel(0);
-        let folder = Arc::clone(&session.folder);
-        let spec = session.spec.clone();
-        let (published, done) = sync_channel(0);
-        let mut event = session.status("failed");
-        ManifestJob::mark_failed(&mut event, "readback failed");
-        let job = ManifestJob::spawn(event, move |publication| {
-            hold.recv_timeout(Duration::from_secs(5)).unwrap();
-            let result = folder.write_manifest_tracked(
-                &ExportManifest {
-                    spec: &spec,
-                    state: "failed",
-                    frames_written: 0,
-                    build: "test",
-                    gpu: "fixture",
-                },
-                publication,
-            );
-            published.send(result).unwrap();
-            Ok(())
-        });
-
-        let event = job.finish("export aborted");
-        release.send(()).unwrap();
-        done.recv_timeout(Duration::from_secs(2)).unwrap().unwrap();
-        assert_eq!(event["error"], "readback failed");
-        assert!(session.folder.path().join("export.json").is_file());
-    }
-
-    #[test]
-    fn quitting_during_manifest_publication_reports_failure() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        let (release, hold) = sync_channel(1);
-        let (started, publishing) = sync_channel(1);
-        let manifest = ManifestJob::spawn(session.status("stopped"), move |_| {
-            started.send(()).unwrap();
-            hold.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(())
-        });
-        let publication = Arc::clone(&manifest.publication);
-        publishing.recv_timeout(Duration::from_secs(2)).unwrap();
-        session.draining = Some(Drain {
-            manifest: Some(manifest),
-            ..Drain::new("stopped")
-        });
-        let (reply, result) = sync_channel(1);
-        let control = thread::spawn(move || {
-            let job = session.take_manifest().unwrap();
-            assert!(!job.is_finished());
-            reply
-                .send(job.finish("export cancelled because the game is closing"))
-                .unwrap();
-        });
-        let quit = result.recv_timeout(Duration::from_secs(2));
-        release.send(()).unwrap();
-        control.join().unwrap();
-        let quit = quit.unwrap();
-        assert_eq!(quit["state"], "failed");
-        assert_eq!(quit["ok"], false);
-        assert_eq!(
-            quit["error"],
-            "export cancelled because the game is closing"
-        );
-        assert_eq!(publication.state(), ManifestState::Cancelled);
-    }
-
-    #[test]
-    fn quitting_after_manifest_rename_keeps_the_published_state() {
-        let root = tempfile::tempdir().unwrap();
-        let session = test_session(root.path());
-        let folder = Arc::clone(&session.folder);
-        let (renamed, published) = sync_channel(1);
-        let (release, cleanup) = sync_channel(1);
-        let spec = session.spec.clone();
-        let manifest = ManifestJob::spawn(session.status("stopped"), move |publication| {
-            folder.write_manifest_tracked(
-                &ExportManifest {
-                    spec: &spec,
-                    state: "stopped",
-                    frames_written: 0,
-                    build: "test",
-                    gpu: "fixture",
-                },
-                publication,
-            )?;
-            renamed.send(()).unwrap();
-            // Keep the worker busy after a real rename, as during slow staging cleanup.
-            cleanup.recv_timeout(Duration::from_secs(5)).unwrap();
-            Ok(())
-        });
-        published.recv_timeout(Duration::from_secs(2)).unwrap();
-        assert!(!manifest.worker_finished());
-
-        let (reply, result) = sync_channel(1);
-        let control = thread::spawn(move || {
-            reply
-                .send(manifest.finish("export cancelled because the game is closing"))
-                .unwrap();
-        });
-        let event = result.recv_timeout(Duration::from_secs(2));
-        release.send(()).unwrap();
-        control.join().unwrap();
-
-        let event = event.unwrap();
-        let file = std::fs::File::open(session.folder.path().join("export.json")).unwrap();
-        let manifest: Value = serde_json::from_reader(file).unwrap();
-        assert_eq!(event["ok"], true);
-        assert_eq!(event["state"], "stopped");
-        assert_eq!(event["state"], manifest["state"]);
-    }
-
-    #[test]
-    fn stopping_flushes_queued_frames_and_writes_the_final_status() {
-        let root = tempfile::tempdir().unwrap();
-        let mut session = test_session(root.path());
-        let writer = Writer::png(Arc::clone(&session.folder), 1).unwrap();
-        session.progress = writer.progress();
-        writer
-            .write(0, session.spec.size, vec![19; 16 * 16 * 3])
-            .unwrap();
-        session.submitted = 1;
-        session.draining = Some(Drain::new("stopped"));
-        session.writer = Some(thread::spawn(move || writer.finish()));
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !session.writer_finished() {
-            assert!(Instant::now() < deadline);
-            thread::yield_now();
-        }
-        assert_eq!(session.status("draining")["active"], true);
-        session
-            .poll_writer_finish(Instant::now(), Duration::from_secs(1))
-            .unwrap();
-        let manifest = session.take_manifest().unwrap();
-        while !manifest.is_finished() {
-            assert!(Instant::now() < deadline);
-            thread::yield_now();
-        }
-        let stopped = manifest.finish("export manifest is pending");
-        assert_eq!(stopped["active"], false);
-        assert_eq!(stopped["state"], "stopped");
-        assert_eq!(stopped["frames_written"], 1);
-        let dir = session.folder.path();
-        let manifest: Value =
-            serde_json::from_slice(&std::fs::read(dir.join("export.json")).unwrap()).unwrap();
-        assert_eq!(manifest["state"], "stopped");
-        assert_eq!(manifest["frames_written"], 1);
-        let file =
-            std::io::BufReader::new(std::fs::File::open(dir.join("frame_000000.png")).unwrap());
-        let mut reader = png::Decoder::new(file).read_info().unwrap();
-        let mut pixels = vec![0; 16 * 16 * 3];
-        reader.next_frame(&mut pixels).unwrap();
-        assert!(pixels.iter().all(|&p| p == 19));
-    }
-
-    /// A replay packet schedules a three-tick entity move. At a clock boundary
-    /// the packet must reach the entity before the corresponding client tick.
-    #[derive(Default)]
-    struct Entity {
-        x: f64,
-        target: f64,
-        ticks: u32,
-    }
-
-    impl Entity {
-        fn packets(&mut self, packets: Vec<TimestampedPacket>) {
-            for pkt in packets {
-                if let Ok(play::Clientbound::EntityPositionSync(sync)) =
-                    play::Clientbound::decode(pkt.id, &pkt.payload)
-                    && let play::PositionPath::Linear([x, ..]) = sync.path
-                {
-                    self.target = x;
-                    self.ticks = 3;
-                }
-            }
-        }
-
-        fn tick(&mut self) {
-            if self.ticks != 0 {
-                self.x += (self.target - self.x) / f64::from(self.ticks);
-                self.ticks -= 1;
-            }
-        }
-    }
-
-    #[test]
-    fn replay_frame_rates_and_pre_roll_deliver_moves_at_the_same_recording_ticks() {
-        let tmp = tempfile::tempdir().unwrap();
-        let path = tmp.path().join("moves.mcpr");
-        let mut writer = McprWriter::new(
-            path.clone(),
-            Metadata {
-                duration: 1500,
-                ..Default::default()
-            },
-        )
-        .unwrap();
-        let mut store = |ms, packet: play::Clientbound| {
-            let raw = packet.encode();
-            let mut input = Reader::new(&raw);
-            let id = input.varint().unwrap();
-            writer.write_packet(ms, id, input.rest()).unwrap();
-        };
-        store(
-            0,
-            play::Clientbound::Login(play::Login {
-                player_id: 1,
-                hardcore: false,
-                levels: vec!["minecraft:overworld".into()],
-                max_players: 1,
-                chunk_radius: 2,
-                simulation_distance: 2,
-                reduced_debug_info: false,
-                show_death_screen: true,
-                limited_crafting: false,
-                spawn: play::SpawnInfo {
-                    dimension_type: 0,
-                    dimension: "minecraft:overworld".into(),
-                    seed: 0,
-                    game_type: 0,
-                    previous_game_type: None,
-                    debug: false,
-                    flat: false,
-                    last_death: None,
-                    portal_cooldown: 0,
-                    sea_level: 63,
-                },
-                online_mode: false,
-                enforces_secure_chat: false,
-            }),
-        );
-        for (time, x) in [
-            (100, 6.0),
-            (200, 15.0),
-            (800, 18.0),
-            (950, 27.0),
-            (1000, 37.0),
-        ] {
-            store(
-                time,
-                play::Clientbound::EntityPositionSync(play::EntityPositionSync {
-                    id: 2,
-                    path: play::PositionPath::Linear([x, 64.0, 0.0]),
-                    yaw: 0.0,
-                    pitch: 0.0,
-                    on_ground: true,
-                }),
-            );
-        }
-        writer.finish(1500).unwrap();
-        let open = || ReplayDriver::open(&path).unwrap();
-        let mut driver = open();
-        let mut normal = Entity::default();
-        for _ in 0..20 {
-            normal.packets(driver.advance(Duration::from_millis(50)).unwrap());
-            normal.tick();
-        }
-        assert_eq!(driver.position_ms(), 1000);
-        // The move at 950 got one tick (18 -> 21) before the move at 1000 replaced it.
-        assert_eq!(normal.x, 21.0 + 16.0 / 3.0);
-
-        for (fps, speed) in [(24, 1), (30, 1), (60, 1), (24, 2), (30, 3), (60, 3)] {
-            let mut clock = ExportClock::new((fps, 1)).unwrap();
-            let mut driver = open();
-            let mut actual = Entity::default();
-            let mut cursor = 0;
-            while cursor < 1_000_000_000 {
-                let step = clock.step(speed * 1_000_000, 50_000_000).unwrap();
-                cursor = drive_replay_frame(&step, cursor, 1_000_000_000, |time| {
-                    let ns = match time {
-                        ReplayFrameTime::Tick(ns) | ReplayFrameTime::End(ns) => ns,
-                    };
-                    actual.packets(driver.advance_to(recording_ms(ns))?);
-                    if matches!(time, ReplayFrameTime::Tick(_)) {
-                        actual.tick();
-                    }
-                    Ok(())
-                })
-                .unwrap();
-            }
-            assert_eq!(driver.position_ms(), 1000);
-            assert_eq!(actual.x, normal.x, "{fps} fps at {speed}x");
-        }
-
-        // Reconstruct a standalone replay sought past the target. Pre-roll
-        // supplies all the entity ticks that a direct seek skipped.
-        driver.seek_and_collect(1200).unwrap();
-        let (start, ticks) = pre_roll_times(1000);
-        let mut rebuilt = Entity::default();
-        rebuilt.packets(driver.seek_and_collect(start).unwrap());
-        let mut pre_rolled = 0;
-        for time in ticks {
-            pre_rolled += 1;
-            rebuilt.packets(driver.advance_to(recording_ms(time)).unwrap());
-            rebuilt.tick();
-        }
-        assert_eq!(pre_rolled, 20);
-        assert_eq!(rebuilt.x, normal.x);
-        assert_eq!(rebuilt.ticks, normal.ticks);
-    }
-}
+#[path = "export/tests.rs"]
+mod tests;

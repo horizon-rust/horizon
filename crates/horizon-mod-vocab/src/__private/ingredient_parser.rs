@@ -1,4 +1,5 @@
 use crate::item::crafting::{IngredientRule, Shape};
+use horizon_core::identifier::parse_or_keep;
 use serde_json::Value;
 use std::collections::HashSet;
 /// Where `Ingredient::resolve` leaves the hook's answer inside the occurrence
@@ -117,20 +118,42 @@ impl WalkedIngredient {
         convert: IngredientData<'_>,
         resolve: &dyn Fn(&str) -> Option<String>,
     ) -> Option<Self> {
+        Self::walk_registry::<true>(v, tags, block_tags, custom, convert, resolve)
+    }
+
+    pub(crate) fn walk_registry<const ITEM: bool>(
+        v: &Value,
+        tags: &std::collections::HashMap<String, Vec<String>>,
+        block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
+        custom: CustomIds<'_>,
+        convert: IngredientData<'_>,
+        resolve: &dyn Fn(&str) -> Option<String>,
+    ) -> Option<Self> {
         let mut list: Vec<String> = Vec::new();
         let mut valid = true;
         let mut named = false;
         let mut add = |s: &str| {
             named = true;
+            // `TagKey.hashedCodec` reads the tag name via `Identifier.read`:
+            // a bare `#tag` names `minecraft`'s, matching the canonical keys
+            // the tag table holds.
             let more: Vec<String> = match s.strip_prefix('#') {
-                Some(tag) => match tags.get(tag) {
+                Some(tag) => match tags.get(&parse_or_keep(tag)) {
                     Some(items) => items.clone(),
                     None => {
                         valid = false;
                         return;
                     }
                 },
-                None => vec![s.to_owned()],
+                None => {
+                    // `Ingredient.NON_AIR_HOLDER_SET_CODEC` refuses directly named air;
+                    // a tag's members are taken as-is.
+                    if ITEM && matches!(s, "air" | "minecraft:air") {
+                        valid = false;
+                        return;
+                    }
+                    vec![s.to_owned()]
+                }
             };
             for i in more {
                 match resolve(&i) {
@@ -142,9 +165,14 @@ impl WalkedIngredient {
         };
         match v {
             Value::String(s) => add(s),
-            Value::Array(a) => a.iter().filter_map(Value::as_str).for_each(&mut add),
+            Value::Array(a) => {
+                for entry in a {
+                    let s = entry.as_str()?;
+                    add(s);
+                }
+            }
             Value::Object(o) => {
-                return Self::walk_object(o, tags, block_tags, custom, convert, resolve);
+                return Self::walk_object::<ITEM>(o, tags, block_tags, custom, convert, resolve);
             }
             _ => return None,
         }
@@ -175,7 +203,7 @@ impl WalkedIngredient {
     /// list it matches, with the children kept for matching a concrete
     /// stack. A kind outside these is the wrapper's `custom`; one of
     /// `minecraft:`'s the wrapper does not know still fails the file.
-    fn walk_object(
+    fn walk_object<const ITEM: bool>(
         o: &serde_json::Map<String, Value>,
         tags: &std::collections::HashMap<String, Vec<String>>,
         block_tags: &dyn Fn(&str) -> Option<Vec<String>>,
@@ -200,7 +228,9 @@ impl WalkedIngredient {
             "neoforge:compound" => {
                 let subs: Vec<Self> = children()?
                     .iter()
-                    .map(|s| Self::walk_resolved(s, tags, block_tags, custom, convert, resolve))
+                    .map(|s| {
+                        Self::walk_registry::<ITEM>(s, tags, block_tags, custom, convert, resolve)
+                    })
                     .collect::<Option<_>>()?;
                 let mut seen = Vec::new();
                 for sub in &subs {
@@ -218,7 +248,9 @@ impl WalkedIngredient {
             "neoforge:intersection" => {
                 let subs: Vec<Self> = children()?
                     .iter()
-                    .map(|s| Self::walk_resolved(s, tags, block_tags, custom, convert, resolve))
+                    .map(|s| {
+                        Self::walk_registry::<ITEM>(s, tags, block_tags, custom, convert, resolve)
+                    })
                     .collect::<Option<_>>()?;
                 nested = Some((Shape::Intersection, subs.clone()));
                 subs.first()?
@@ -230,7 +262,7 @@ impl WalkedIngredient {
             }
             // The base's ids without the subtracted's.
             "neoforge:difference" => {
-                let base = Self::walk_resolved(
+                let base = Self::walk_registry::<ITEM>(
                     o.get("base")?,
                     tags,
                     block_tags,
@@ -238,7 +270,7 @@ impl WalkedIngredient {
                     convert,
                     resolve,
                 )?;
-                let gone = Self::walk_resolved(
+                let gone = Self::walk_registry::<ITEM>(
                     o.get("subtracted")?,
                     tags,
                     block_tags,
@@ -258,7 +290,9 @@ impl WalkedIngredient {
                 if tag.contains('#') {
                     return None;
                 }
-                let mut list = block_tags(tag)?;
+                // `BlockTagIngredient` reads the tag via `TagKey.hashedCodec`
+                // (`Identifier.read`): a bare name is `minecraft`'s.
+                let mut list = block_tags(&parse_or_keep(tag))?;
                 dedup_keep_order(&mut list);
                 return Some(Self::flat(list));
             }
@@ -266,7 +300,7 @@ impl WalkedIngredient {
                 if !matches!(o.get("items")?, Value::String(_) | Value::Array(_)) {
                     return None;
                 }
-                let mut base = Self::walk_resolved(
+                let mut base = Self::walk_registry::<ITEM>(
                     o.get("items")?,
                     tags,
                     block_tags,
@@ -296,7 +330,7 @@ impl WalkedIngredient {
                 return Some(base);
             }
             "neoforge:custom_display" => {
-                let base = Self::walk_resolved(
+                let base = Self::walk_registry::<ITEM>(
                     o.get("base")?,
                     tags,
                     block_tags,
@@ -339,5 +373,75 @@ impl WalkedIngredient {
             rule: None,
             display: None,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashMap;
+
+    /// `TagKey.hashedCodec` reads the tag name via `Identifier.read`:
+    /// a bare `#planks` names `minecraft:planks`, matching the canonical
+    /// key the tag table holds.
+    #[test]
+    fn bare_tag_names_minecrafts() {
+        let mut tags = HashMap::new();
+        tags.insert(
+            "minecraft:planks".to_owned(),
+            vec!["minecraft:oak_planks".to_owned()],
+        );
+        let v: Value = serde_json::json!("#planks");
+        let walked =
+            WalkedIngredient::walk_resolved(&v, &tags, &|_| None, &|_| None, &|_| None, &|id| {
+                Some(id.to_owned())
+            });
+        assert!(
+            walked.is_some(),
+            "bare #planks should resolve to minecraft:planks"
+        );
+        assert_eq!(walked.unwrap().order, ["minecraft:oak_planks"]);
+    }
+
+    #[test]
+    fn non_string_list_entry_fails_the_walk() {
+        let tags = HashMap::new();
+        for bad in [
+            serde_json::json!(["minecraft:stone", 5]),
+            serde_json::json!(["minecraft:stone", {}]),
+            serde_json::json!(["minecraft:stone", null]),
+            serde_json::json!(["minecraft:stone", ["minecraft:dirt"]]),
+        ] {
+            assert!(
+                WalkedIngredient::walk(&bad, &tags, &|_| None, &|_| None, &|_| None).is_none(),
+                "expected {bad} to fail"
+            );
+        }
+        let good = serde_json::json!(["minecraft:stone", "minecraft:dirt"]);
+        let walked = WalkedIngredient::walk(&good, &tags, &|_| None, &|_| None, &|_| None).unwrap();
+        assert_eq!(walked.order, ["minecraft:stone", "minecraft:dirt"]);
+    }
+
+    #[test]
+    fn directly_named_air_fails_but_tag_holding_air_loads() {
+        let mut tags = HashMap::new();
+        tags.insert(
+            "test:with_air".to_owned(),
+            vec!["minecraft:air".to_owned(), "minecraft:stone".to_owned()],
+        );
+        for bad in [
+            serde_json::json!("minecraft:air"),
+            serde_json::json!("air"),
+            serde_json::json!(["minecraft:stone", "minecraft:air"]),
+            serde_json::json!(["minecraft:stone", "air"]),
+        ] {
+            assert!(
+                WalkedIngredient::walk(&bad, &tags, &|_| None, &|_| None, &|_| None).is_none(),
+                "expected {bad} to fail"
+            );
+        }
+        let tag = serde_json::json!("#test:with_air");
+        let walked = WalkedIngredient::walk(&tag, &tags, &|_| None, &|_| None, &|_| None).unwrap();
+        assert_eq!(walked.order, ["minecraft:air", "minecraft:stone"]);
     }
 }

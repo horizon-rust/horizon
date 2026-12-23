@@ -19,6 +19,8 @@ pub fn derive_payload_codec(input: TokenStream) -> TokenStream {
 ///
 /// `#[wire(crate = ::mod_vocab::wire)]` selects the contract module for
 /// lower-layer crates. The default is `::mod_api::wire`.
+///
+/// `#[wire(name = "Published")]` keeps the layout a type had under an earlier Rust name.
 #[proc_macro_derive(Wire, attributes(wire))]
 pub fn derive_wire(input: TokenStream) -> TokenStream {
     wire::expand(syn::parse_macro_input!(input as syn::DeriveInput))
@@ -308,16 +310,38 @@ pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
             .attrs
             .iter()
             .any(|attr| attr.path().is_ident("default_on_unavailable"));
+        let published = match method
+            .attrs
+            .iter()
+            .find(|attr| attr.path().is_ident("published"))
+        {
+            Some(attr) => match attr.parse_args::<syn::Ident>() {
+                Ok(func) => Some(func),
+                Err(error) => return error.to_compile_error().into(),
+            },
+            None => None,
+        };
         method.attrs.retain(|attr| {
             !attr.path().is_ident("static_call")
                 && !attr.path().is_ident("service")
                 && !attr.path().is_ident("game_method")
                 && !attr.path().is_ident("raw_text")
+                && !attr.path().is_ident("forward_api_inputs")
+                && !attr.path().is_ident("forward_api_output")
                 && !attr.path().is_ident("default_on_unavailable")
+                && !attr.path().is_ident("published")
         });
+        if method.default.is_some() {
+            continue;
+        }
         let operation = method.sig.ident.to_string();
         let label = format!("{union}::{operation}");
-        method.default = Some(if default_on_unavailable {
+        method.default = Some(if let Some(func) = published {
+            syn::parse_quote!({
+                crate::world::phase::check_access(#operation, crate::world::phase::LoadAccess::#level);
+                crate::__private::#func()
+            })
+        } else if default_on_unavailable {
             syn::parse_quote!({ Default::default() })
         } else {
             syn::parse_quote!({

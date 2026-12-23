@@ -31,9 +31,9 @@ use horizon_protocol::{crypto::offline_uuid, text::translatable};
 use std::{
     net::TcpListener,
     sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, Ordering},
-        mpsc::{Receiver, RecvTimeoutError, Sender, channel, sync_channel},
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicI32, AtomicU16, AtomicU32, AtomicU64, Ordering},
+        mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError, channel, sync_channel},
     },
     thread::JoinHandle,
     time::{Duration, Instant},
@@ -41,6 +41,10 @@ use std::{
 
 #[path = "integrated/capture.rs"]
 pub(super) mod capture;
+
+#[path = "integrated/export_clock.rs"]
+mod export_clock;
+pub(super) use export_clock::ExportLockstep;
 
 /// How long the window waits for the server thread to answer a `call`.
 const CALL_TIMEOUT: Duration = Duration::from_secs(10);
@@ -68,7 +72,7 @@ pub(super) fn take_server_core() -> Option<horizon_threads::server_core::ServerC
 /// The server thread's stack size: [`SERVER_THREAD_STACK`], or what `RUST_MIN_STACK` asks for
 /// when that is larger. std reads the variable only for a thread spawned without a size, and
 /// harnesses raise it for this thread (`tools/test_wind_burst_hook.py`, the parity tools).
-fn server_thread_stack() -> usize {
+pub(in crate::game) fn server_thread_stack() -> usize {
     static SIZE: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
     *SIZE.get_or_init(|| stack_for(std::env::var("RUST_MIN_STACK").ok().as_deref()))
 }
@@ -91,7 +95,9 @@ struct Flags {
     fail_tick: AtomicBool,
     /// `Minecraft.pause`: a single-player pause screen is open.
     paused: AtomicBool,
+    /// The manual clock exposed as a native internal. Game exports own `export_ticks`.
     export_clock: AtomicBool,
+    export_ticks: export_clock::Slot,
     stop: AtomicBool,
     finished: AtomicBool,
     failure: Mutex<Option<String>>,
@@ -106,8 +112,6 @@ struct Flags {
     /// `options.entityDistanceScaling` (an `f32`'s bits), which
     /// `IntegratedServer.getScaledTrackingDistance` reads on every call.
     entity_distance: AtomicU32,
-    /// The PvP page's legacy combat rules, which the server's hits follow from the next tick.
-    legacy_rules: AtomicBool,
     /// `MinecraftServer.isCurrentlySaving`: the server is autosaving.
     saving: AtomicBool,
     /// Splitscreen players joined through memory (offline uuids): let in although the world is
@@ -126,8 +130,18 @@ struct Flags {
     upgrade: Arc<horizon_world::datafix::progress::UpgradeProgress>,
     /// Where the window's debug entries want the server's lines for (its
     /// dimension and feet), and the lines of the last tick there.
-    debug_at: Mutex<Option<(Dim, [i32; 3])>>,
+    debug_at: Mutex<Option<(Dim, [i32; 3], bool)>>,
     debug: Mutex<super::debug_lines::ServerDebug>,
+    /// The world's station tables, its packs' stonecutter and smithing recipes
+    /// included: the window lists its station menus by them, as the server
+    /// takes the owner's buttons by them (`stonecutter_table`).
+    stations: Mutex<Option<Arc<horizon_client::stations::StationData>>>,
+    /// Epoch bumped by the server thread when the window must drop its far-terrain
+    /// `Lod` and pending `LodRequest` (e.g. before removing vanilla native stores during
+    /// `reset_vanilla`), plus the acknowledgement state the window signals once cleared.
+    lod_evict_epoch: AtomicU64,
+    lod_evict_ack: Mutex<u64>,
+    lod_evict_done: Condvar,
 }
 
 impl Flags {
@@ -141,7 +155,7 @@ impl Flags {
             ),
         };
         *self.failure.lock().unwrap() = Some(message.clone());
-        self.stop.store(true, Ordering::Release);
+        self.request_stop();
         Err(message)
     }
 
@@ -150,7 +164,7 @@ impl Flags {
             return true;
         }
         log::warn!("Horizon: saving the world before the crash");
-        self.stop.store(true, Ordering::Relaxed);
+        self.request_stop();
         let started = Instant::now();
         while !self.finished.load(Ordering::Acquire) {
             let Some(left) = timeout.checked_sub(started.elapsed()) else {
@@ -164,6 +178,57 @@ impl Flags {
         }
         true
     }
+
+    /// Ask the window thread to drop its far-terrain `Lod` and pending `LodRequest`,
+    /// waiting up to `timeout` (or until `stop` is requested) for it to acknowledge.
+    pub(super) fn evict_client_lod(&self, timeout: Duration) -> bool {
+        let target = self.lod_evict_epoch.fetch_add(1, Ordering::AcqRel) + 1;
+        let deadline = Instant::now() + timeout;
+        let mut ack = self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *ack < target && !self.stop.load(Ordering::Acquire) {
+            let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
+                return false;
+            };
+            let (guard, result) = self
+                .lod_evict_done
+                .wait_timeout(ack, remaining)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            ack = guard;
+            if result.timed_out() && *ack < target {
+                return false;
+            }
+        }
+        *ack >= target
+    }
+
+    /// Run `clear` on the window thread if the server thread bumped `lod_evict_epoch`
+    /// since the last acknowledgement, then wake the waiting server thread.
+    #[cfg(test)]
+    pub(super) fn service_lod_eviction(&self, clear: impl FnOnce()) {
+        let target = self.lod_evict_epoch.load(Ordering::Acquire);
+        if target == 0 {
+            return;
+        }
+        let already = *self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if already >= target {
+            return;
+        }
+        clear();
+        let mut ack = self
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ack < target {
+            *ack = target;
+        }
+        self.lod_evict_done.notify_all();
+    }
 }
 
 // Signal even if serve returns an error or unwinds; no game data is touched here.
@@ -171,11 +236,58 @@ struct Finished(Arc<Flags>);
 impl Drop for Finished {
     fn drop(&mut self) {
         self.0.finished.store(true, Ordering::Release);
+        self.0.export_ticks.interrupt();
     }
 }
 
 /// Work the window hands its server thread (`MinecraftServer.execute`).
 type Task = Box<dyn FnOnce(&mut Game<'_>) + Send>;
+
+type FarSource = Arc<dyn horizon_client::streaming::LodSource>;
+
+/// A single lookup for this visit to a level. A busy server may answer
+/// after CALL_TIMEOUT. Keep the receiver until it answers or we leave.
+pub(super) struct LodRequest {
+    pub(super) dim: Dim,
+    reply: Receiver<Option<FarSource>>,
+    retry_at: Instant,
+}
+
+impl LodRequest {
+    fn poll(
+        slot: &mut Option<Self>,
+        dim: Dim,
+        now: Instant,
+        ask: impl FnOnce(Sender<Option<FarSource>>),
+    ) -> Option<FarSource> {
+        if let Some(pending) = slot
+            && pending.dim == dim
+        {
+            match pending.reply.try_recv() {
+                Ok(Some(source)) => {
+                    *slot = None;
+                    return Some(source);
+                }
+                Err(TryRecvError::Empty) => return None,
+                // The level might not be installed yet. Limit retries only
+                // after a miss, never replace a request still in flight.
+                Ok(None) | Err(TryRecvError::Disconnected) => {
+                    if now < pending.retry_at {
+                        return None;
+                    }
+                }
+            }
+        }
+        let (tx, reply) = channel();
+        *slot = Some(Self {
+            dim,
+            reply,
+            retry_at: now + Duration::from_millis(250),
+        });
+        ask(tx);
+        None
+    }
+}
 
 /// The window's handle on its server thread.
 pub(super) struct Integrated {
@@ -189,6 +301,50 @@ pub(super) struct Integrated {
     pub rule_registry: Arc<horizon_client::gamerules::RuleRegistry>,
 }
 impl Integrated {
+    /// If the server thread bumped `lod_evict_epoch` since the last acknowledgement,
+    /// returns the target epoch for the window to clear and acknowledge.
+    pub(super) fn pending_lod_eviction(&self) -> Option<u64> {
+        let target = self.flags.lod_evict_epoch.load(Ordering::Acquire);
+        if target == 0 {
+            return None;
+        }
+        let already = *self
+            .flags
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        (already < target).then_some(target)
+    }
+
+    /// Acknowledge a far-terrain eviction epoch after `Game::clear_lod` has finished.
+    pub(super) fn ack_lod_eviction(&self, target: u64) {
+        let mut ack = self
+            .flags
+            .lod_evict_ack
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if *ack < target {
+            *ack = target;
+        }
+        self.flags.lod_evict_done.notify_all();
+    }
+
+    pub(super) fn poll_lod_source(
+        &self,
+        dim: Dim,
+        pending: &mut Option<LodRequest>,
+    ) -> Option<FarSource> {
+        if self.stopped() {
+            *pending = None;
+            return None;
+        }
+        LodRequest::poll(pending, dim, Instant::now(), |tx| {
+            self.post(move |game| {
+                let _ = tx.send(game.lod_source_in(dim));
+            });
+        })
+    }
+
     /// Queue every change, even if the currently published tree still has the requested state:
     /// an earlier update may be waiting for a busy server thread.
     fn queue_pregen_option(&self, enabled: bool) {
@@ -211,6 +367,11 @@ impl Integrated {
     ) -> Option<Arc<horizon_client::vanillagen::VanillaTerrain>> {
         self.flags.terrain.lock().ok()?.get(dimension).cloned()
     }
+    /// The world's station tables as the server installed them
+    /// ([`Game::publish_world_stations`]), once it has.
+    pub fn stations(&self) -> Option<Arc<horizon_client::stations::StationData>> {
+        self.flags.stations.lock().ok()?.clone()
+    }
     /// The server's load progress and chunk status map.
     pub fn load_view(&self) -> &Arc<horizon_client::level_loading::ServerLoadView> {
         &self.flags.load
@@ -222,10 +383,11 @@ impl Integrated {
     pub fn smoothed_tick_ms(&self) -> f32 {
         f32::from_bits(self.flags.smoothed_tick_ms.load(Ordering::Relaxed))
     }
-    /// Asks for the debug entries' server lines at `at`, or stops asking.
-    pub(super) fn request_debug(&self, at: Option<(Dim, [i32; 3])>) {
+    /// Asks for the debug entries' server lines at `at`, or stops asking; `load_map` for the
+    /// chunk statuses around it too.
+    pub(super) fn request_debug(&self, at: Option<(Dim, [i32; 3])>, load_map: bool) {
         if let Ok(mut want) = self.flags.debug_at.lock() {
-            *want = at;
+            *want = at.map(|(dim, feet)| (dim, feet, load_map));
         }
     }
     /// The debug entries' server lines of the last tick.
@@ -262,6 +424,7 @@ impl Integrated {
         self.call(move |g| {
             if let Some(host) = g.lan.as_mut() {
                 host.hub.ops.remove(&uuid);
+                host.hub.split_players.remove(&uuid);
             }
         });
     }
@@ -270,12 +433,14 @@ impl Integrated {
     pub fn join_split(&self, name: &str) -> Option<horizon_protocol::connection::Pipe> {
         let uuid = horizon_protocol::crypto::offline_uuid(name);
         self.flags.split_players.lock().unwrap().push(uuid);
+        self.flags.export_ticks.interrupt();
         let pipe = self
             .call(move |g| {
                 let host = g.lan.as_mut()?;
                 let owner = host.owner.as_ref()?.uuid;
                 let level = host.hub.ops.get(&owner).copied().unwrap_or(0);
                 host.hub.ops.insert(uuid, level);
+                host.hub.split_players.insert(uuid);
                 host.hub.lan.connect_local().ok()
             })
             .flatten();
@@ -295,10 +460,11 @@ impl Integrated {
             .entity_distance
             .store(entity.to_bits(), Ordering::Relaxed);
     }
-    /// The window's legacy combat rules option, for the server's hits.
-    pub fn set_legacy_rules(&self, on: bool) {
-        self.flags.legacy_rules.store(on, Ordering::Relaxed);
+    #[cfg(test)]
+    pub(super) fn set_test_published(&self, port: u16) {
+        self.flags.published.store(port, Ordering::Relaxed);
     }
+
     /// `IntegratedServer.getPort` while `isPublished`.
     pub fn published(&self) -> Option<u16> {
         Some(self.flags.published.load(Ordering::Relaxed)).filter(|&p| p != 0)
@@ -333,23 +499,27 @@ impl Integrated {
             Err(RecvTimeoutError::Disconnected) => None,
         }
     }
-    /// Keep transport and chunk work running while the offscreen client owns simulation time.
+    /// The original manual export clock remains available to declared native internals.
+    #[allow(dead_code, reason = "native mods can declare this internal")]
     pub(super) fn export_clock(&self, active: bool) {
-        self.flags.export_clock.store(active, Ordering::Release);
+        if !active || self.flags.export_ticks.active().is_none() {
+            self.flags.export_clock.store(active, Ordering::Release);
+        }
     }
 
-    /// Finish one server tick before the export client consumes this tick's packets.
+    /// Run a tick for a caller holding the original manual export clock.
+    #[allow(dead_code, reason = "native mods can declare this internal")]
     pub(super) fn export_tick(&self) -> Result<()> {
         let flags = Arc::clone(&self.flags);
         self.call(move |game| {
-            if !flags.export_clock.load(Ordering::Acquire) {
-                return Err("the server's export clock was released".to_owned());
+            if !flags.export_clock.load(Ordering::Acquire) || flags.export_ticks.active().is_some()
+            {
+                return Err("the manual export clock is unavailable".to_owned());
             }
-            flags.run_tick(|| {
-                game.server_tick_deadline = Some(Instant::now() + game.clock.tick_duration());
-                game.follow_distances(&flags);
-                game.tick_server_measured(false)
-            })
+            if game.agent.hold_server {
+                return Err("the integrated server is held".to_owned());
+            }
+            flags.run_tick(|| game.tick_for_export(&flags))
         })
         .ok_or("the server did not answer an export tick")??;
         Ok(())
@@ -366,7 +536,7 @@ impl Integrated {
     }
     /// Stop on the server thread; the window polls completion while drawing.
     pub fn request_stop(&self) {
-        self.flags.stop.store(true, Ordering::Relaxed);
+        self.flags.request_stop();
     }
     pub fn stopped(&self) -> bool {
         self.thread
@@ -427,6 +597,34 @@ impl Serving {
     pub(super) fn set_saving(&self, saving: bool) {
         self.flags.saving.store(saving, Ordering::Relaxed);
     }
+
+    /// Drop the generators published for `dimensions` (`Integrated::terrain`): each reads its level's save.
+    pub(in crate::game) fn forget_terrain(&self, dimensions: &[&str]) {
+        if let Ok(mut terrains) = self.flags.terrain.lock() {
+            terrains.retain(|dimension, _| !dimensions.contains(dimension));
+        }
+    }
+
+    /// Ask the integrated window to drop its far-terrain `Lod` and pending `LodRequest`
+    /// so shared `SaveDir` / native store handles are released before terrain erasure.
+    pub(in crate::game) fn evict_client_lod(&self, timeout: Duration) -> bool {
+        self.flags.evict_client_lod(timeout)
+    }
+}
+impl Game<'_> {
+    /// Hand the window the generator of the level in place (`Integrated::terrain`).
+    fn publish_terrain(&self, flags: &Flags) {
+        if let (Some(terrain), Ok(mut terrains)) = (self.end.locator(), flags.terrain.lock()) {
+            terrains.insert(self.dim.id(), terrain);
+        }
+    }
+
+    #[cfg(test)]
+    pub(super) fn publish_terrain_for_test(&self) {
+        if let Some(serving) = &self.serving {
+            self.publish_terrain(&serving.flags);
+        }
+    }
 }
 enum Publish {
     Open(TcpListener, LanSettings),
@@ -476,7 +674,7 @@ impl Game<'_> {
         let Some(server) = &self.integrated else {
             return;
         };
-        let enabled = self.options.pregen || self.settings.extras.pregen;
+        let enabled = self.options.pregen || horizon_hooks::engine::pregen_command();
         // Check on the server, after earlier updates have run, so a later toggle
         // wins. Do not block the window when an unrelated setting changes.
         server.queue_pregen_option(enabled);
@@ -518,8 +716,11 @@ impl Game<'_> {
         create: Option<&WorldOptions>,
     ) -> Result<()> {
         self.client_logging_out();
+        if let Ok(mut swaps) = horizon_client::lan::handoff::SWAPS.lock() {
+            swaps.clear();
+        }
         horizon_client::command::vanilla::set_horizon_commands(
-            self.options.pregen || self.settings.extras.pregen,
+            self.options.pregen || horizon_hooks::engine::pregen_command(),
         );
         let auth = horizon_client::auth::current();
         let player = auth
@@ -591,7 +792,12 @@ impl Game<'_> {
             &self.pack.additional_data,
         ));
         self.world_biomes_base = self.world_biomes.clone();
-        let (res, pack, settings) = (self.res.clone(), self.pack.clone(), self.settings.clone());
+        let (res, pack, settings, command_harness_scheduled_tick_range) = (
+            self.res.clone(),
+            self.pack.clone(),
+            self.settings.clone(),
+            self.command_harness_scheduled_tick_range,
+        );
         horizon_client::parallel::set_setting(settings.horizon.parallel_tick);
         let flags = Arc::new(Flags::default());
         flags
@@ -603,9 +809,9 @@ impl Game<'_> {
         flags
             .entity_distance
             .store(settings.entity_distance.to_bits(), Ordering::Relaxed);
-        flags
-            .legacy_rules
-            .store(self.pvp_legacy_rules(), Ordering::Relaxed);
+        // The server's rule, before it ticks: from here on this window keeps it current
+        // (game.rs, each frame).
+        self.apply_pvp_legacy_rules();
         let (ready_tx, ready) = channel();
         let (tasks, server_tasks) = channel();
         let server_flags = flags.clone();
@@ -621,6 +827,7 @@ impl Game<'_> {
                 options,
                 settings,
                 launch,
+                command_harness_scheduled_tick_range,
                 server_flags.clone(),
                 server_tasks,
                 &ready_tx,
@@ -712,6 +919,9 @@ impl Game<'_> {
         handle.world_name = world_name;
         self.server_packs_world_pack(&folder);
         self.connect_local(pipe, &player)?;
+        // `Minecraft.doWorldLoad`'s join end: the friends presence status
+        // posts at the next tick instead of the long fallback interval.
+        horizon_client::social::try_update_presence();
         if let Some(r) = self.remote.as_mut() {
             // `new LevelLoadTracker(newWorld ? 500L : 0L)`.
             r.level_load = horizon_client::level_loading::LevelLoadTracker::new(if new_world {
@@ -860,10 +1070,23 @@ impl Game<'_> {
     fn integrated_tick_loop(&mut self, flags: &Flags) -> Result<()> {
         let mut next = Instant::now();
         let mut was_paused = false;
+        let mut was_lockstep = false;
         while !flags.stop.load(Ordering::Acquire) {
             self.run_tasks(flags);
             if flags.stop.load(Ordering::Acquire) {
                 break;
+            }
+            if let Some(clock) = flags.export_ticks.active() {
+                was_lockstep = true;
+                if !self.run_export_turn(flags, &clock) {
+                    break;
+                }
+                continue;
+            }
+            if std::mem::take(&mut was_lockstep) {
+                // Time wall-clock scheduling from the release of the export clock.
+                next = Instant::now();
+                was_paused = false;
             }
             if self.agent.hold_server {
                 // Keep servicing control requests so the fixture can release the barrier.
@@ -886,12 +1109,16 @@ impl Game<'_> {
                     // everything (saveEverything, without flushing), as an
                     // autosave does.
                     log::info!("Saving and pausing game...");
-                    self.save_game_with(false)?;
+                    self.save_game_if_storage_healthy(false)?;
                 }
                 was_paused = paused;
                 if paused {
-                    // Only the connections run.
+                    // IntegratedServer.tickPaused: only the connections run,
+                    // then every player counts Time with World Open.
                     self.tick_server_measured(true)?;
+                    if !export_clock {
+                        self.award_paused_world_time();
+                    }
                 } else {
                     self.follow_distances(flags);
                     let cpu = horizon_client::spans::thread_cpu();
@@ -910,11 +1137,7 @@ impl Game<'_> {
                         self.debug_charts.smoothed_tick_ms.to_bits(),
                         Ordering::Relaxed,
                     );
-                    if let (Some(terrain), Ok(mut terrains)) =
-                        (self.end.locator(), flags.terrain.lock())
-                    {
-                        terrains.insert(self.dim.id(), terrain);
-                    }
+                    self.publish_terrain(flags);
                 }
                 Ok(())
             });
@@ -936,16 +1159,20 @@ impl Game<'_> {
                     super::dedicated::panic_message(payload.as_ref())
                 );
             }
+            self.tick_loop_crashed = true;
             let stopped = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 self.stop_after_crash(&error)
             }));
             match stopped {
                 Ok(Ok(())) => {}
                 Ok(Err(e)) => log::error!("Horizon: crash shutdown: {e}"),
-                Err(payload) => log::error!(
-                    "Horizon: crash shutdown panicked: {}",
-                    super::dedicated::panic_message(payload.as_ref())
-                ),
+                Err(payload) => {
+                    log::error!(
+                        "Horizon: crash shutdown panicked: {}",
+                        super::dedicated::panic_message(payload.as_ref())
+                    );
+                    self.settle_interrupted_players();
+                }
             }
             return Err(error.into());
         }
@@ -960,10 +1187,10 @@ impl Game<'_> {
             return;
         };
         let want = serving.flags.debug_at.lock().ok().and_then(|w| *w);
-        if let Some((at, feet)) = want
+        if let Some((at, feet, load_map)) = want
             && at == dim
         {
-            let lines = self.server_debug_lines(feet);
+            let lines = self.server_debug_lines(feet, load_map);
             if let Ok(mut debug) = serving.flags.debug.lock() {
                 *debug = lines;
             }
@@ -984,20 +1211,22 @@ impl Game<'_> {
         // The mods' server configs, read before the server starts.
         if let Ok(dir) = std::env::current_dir() {
             self.native_configs_server_start(&dir.join("saves").join(&launch.folder), false);
+            // Services.create(gameDirectory): the integrated server's and
+            // its LAN guests' nameToIdCache, which their joins fill.
+            super::dedicated::load_integrated_user_cache(&dir);
         }
         let prepared = self.prepare_early_game_rules(opening.world?)?;
         self.native_server_about_to_start(false);
+        // An integrated server has no server.properties: the built-in handler answers.
+        self.gather_permission_nodes("");
         self.native_server_starting(false);
         self.native_lifecycle_open_started();
         // `load_world`, with the world `serve` started preparing.
         startup::time("server.wait_rest", || self.join_world_rest())?;
         self.perf.world_opening();
         let open_step = startup::step("server.open_world");
-        self.finish_open_world(prepared)?;
+        self.finish_open_world_with_sync(prepared, opening.sync)?;
         drop(open_step);
-        if let Some(sync) = opening.sync {
-            startup::time("server.sync_adopt", || sync.adopt(&self.pack_files()));
-        }
         let saved = Box::new(self.level.clone());
         // IntegratedServer runs the server mods; the window the client mods.
         startup::time("server.start_mods", || self.start_mods());
@@ -1010,7 +1239,8 @@ impl Game<'_> {
             default_game_mode: self.level.mode(),
             // Only the owner until it is opened to the LAN.
             guest_commands: false,
-            force_game_mode: false,
+            // `IntegratedServer.forceGameMode` starts true.
+            force_game_mode: true,
             hardcore: self.level.hardcore,
             view_distance,
             simulation_distance: self.settings.simulation_distance.max(2),
@@ -1025,11 +1255,27 @@ impl Game<'_> {
         let owner = launch.owner;
         let published = flags.clone();
         let local_players = flags.clone();
+        let online = horizon_client::lan::OnlineMode::lan();
+        // Services.profileKeySignatureValidator: the integrated server checks its players'
+        // chat keys against the services' keys, so signed chat stays signed when the world
+        // is opened to the LAN. IntegratedServer keeps MinecraftServer.enforceSecureProfile's
+        // false: unsigned chat is still relayed. Offline, no login is the account's profile,
+        // so no chat key could validate and nothing is fetched.
+        let secure_chat = online.is_some().then(|| {
+            Arc::new(horizon_client::lan::SecureChat::new(false, || {
+                use horizon_server_files::profiles;
+                profiles::fetch_profile_key_keys(&profiles::discovery_url()).unwrap_or_else(|e| {
+                    log::error!("{e}");
+                    Vec::new()
+                })
+            }))
+        });
         let net = NetConfig {
             // No network until it is opened to the LAN; the memory connection
             // is not compressed (`Connection.isMemoryConnection`).
             listen: false,
-            online: horizon_client::lan::OnlineMode::lan(),
+            online,
+            secure_chat,
             // Registered local seats share this computer; the vanilla LAN capacity still
             // applies to other connections when the world is published.
             bypasses_limit: Some(Arc::new(move |uuid| {
@@ -1059,11 +1305,11 @@ impl Game<'_> {
         let settings = LanSettings {
             port: 0,
             guest_commands: false,
-            force_game_mode: false,
+            force_game_mode: true,
         };
         startup::time("server.lan_host", || self.lan_host(settings, net, config))?;
         let commands = self.allow_commands();
-        let pipe = {
+        {
             let host = self
                 .lan
                 .as_mut()
@@ -1076,8 +1322,7 @@ impl Game<'_> {
                 uuid: owner,
                 saved: Some(saved),
             });
-            host.hub.lan.connect_local()?
-        };
+        }
         self.serving = Some(Serving {
             flags: flags.clone(),
             tasks,
@@ -1085,44 +1330,54 @@ impl Game<'_> {
             pending: None,
             load: LoadPhase::default(),
         });
+        self.publish_world_stations();
+        // PlayerList.placeNewPlayer caches the owner's profile before any
+        // chunk loads, so a legacy owner name of theirs converts to their
+        // UUID (`convertMobOwnerIfNecessary` checks the cache first).
+        horizon_client::save::note_known_player(&launch.player, owner);
         // MinecraftServer.prepareLevels: the saved tickets' chunks load; the
         // player's chunks come after.
         let view = &flags.load;
         view.start(Stage::LoadInitialChunks, 0);
         startup::time("server.prepare_levels", || self.prepare_levels())?;
         view.finish(Stage::LoadInitialChunks);
+        // The local login timer starts with the connection. Don't start it while
+        // saved tickets are still loading and the client has no pipe to use.
+        let pipe = self
+            .lan
+            .as_ref()
+            .ok_or("the integrated server did not start")?
+            .hub
+            .lan
+            .connect_local()?;
         let _ = ready.send(Ok((pipe, self.level.name.clone())));
+        // `MinecraftServer.setInitialSpawn` on an uninitialized level (its
+        // spawn not yet saved): `PREPARE_GLOBAL_SPAWN` opens the search
+        // `settle_spawn` runs, and its start is logged as vanilla's is.
+        if self.level.spawn.is_none() {
+            view.start(Stage::PrepareGlobalSpawn, 0);
+        }
         startup::time("server.settle_spawn", || self.settle_spawn())
     }
 
     /// `MinecraftServer.stopServer`: the players are saved and sent away,
     /// then the world is saved.
     pub(super) fn stop_integrated(&mut self, crashed: bool) -> Result<()> {
+        self.land_residents();
+        // The integrated server's nameToIdCache goes with the server.
+        super::dedicated::clear_user_cache();
         // Abort background terrain generation/decoration on shutdown, matching vanilla behavior.
         self.streaming.abort_generation();
         // The close request: lifecycle observation stops.
         self.native_lifecycle.begin_close();
         self.native_configs_server_stop();
         self.native_players_leaving();
-        // IntegratedServer.stopServer: teardownPublishedState.
-        self.stop_serving();
-        // PlayerList.removeAll: the owner and every guest leave the game.
-        if !crashed {
-            self.award_leave_game_to_all();
-            self.save_leaving_guests();
-        }
-        if let Some(host) = self.lan.as_mut() {
-            let conns: Vec<u32> = host.hub.guests.iter().map(|g| g.conn).collect();
-            for conn in conns {
-                host.hub.kick(
-                    conn,
-                    translatable("multiplayer.disconnect.server_shutdown", &[]),
-                );
-            }
-            let has_remote_guests = host.hub.guests.iter().any(|g| g.conn != 0);
-            if has_remote_guests {
-                std::thread::sleep(Duration::from_millis(50));
-            }
+        // teardownPublishedState, PlayerList.removeAll (owner and guests, after a crash
+        // too) and the shutdown kick, shared with the dedicated stop; the players are
+        // saved before the world, and no player's file after it.
+        let has_remote_guests = self.remove_all_players(true);
+        if has_remote_guests {
+            std::thread::sleep(Duration::from_millis(50));
         }
         self.finish_server_save(crashed)
     }
@@ -1145,6 +1400,16 @@ pub(super) struct ServerOptions {
 
 /// The server thread's side.
 impl Game<'_> {
+    /// Hands the window this server's station tables, as the world's packs
+    /// made them: the window runs the server and lists its own recipes, but
+    /// it never loads the world's packs itself.
+    pub(in crate::game) fn publish_world_stations(&self) {
+        if let Some(serving) = &self.serving
+            && let Ok(mut stations) = serving.flags.stations.lock()
+        {
+            *stations = self.world_tables.as_ref().map(|t| t.stations.clone());
+        }
+    }
     /// IntegratedServer.teardownPublishedState, also reached when a shutdown
     /// callback unwinds before the normal stop path can retire the server.
     pub(in crate::game) fn stop_serving(&mut self) {
@@ -1178,7 +1443,7 @@ impl Game<'_> {
                     .guests
                     .iter()
                     .find(|g| Some(g.uuid) == owner)
-                    .map(|g| g.dimension.clone())
+                    .map(|g| g.dimension)
             });
             let Some(owner_dim) = owner_dim else {
                 return vec!["digest-sync: the owner is not in the world yet".to_owned()];
@@ -1206,21 +1471,22 @@ impl Game<'_> {
         if let Some(g) = host.hub.guests.iter().find(|g| g.uuid == owner && g.placed) {
             let conn = g.conn;
             // Commands.performCommand runs in the player's level.
-            let (back, theirs) = (self.dim, super::Dim::from_id(&g.dimension));
+            let (back, theirs) = (self.dim, super::Dim::from_name(g.dimension));
             let entered = theirs == back || self.enter_level(theirs).is_ok();
             if entered && let Some(swap) = self.enter_guest_in_dimension(conn, back) {
                 let command = command.strip_prefix('/').unwrap_or(command).to_owned();
-                let lines = self.as_console(|g| {
-                    g.chat_capture = Some(Vec::new());
-                    // A command a native mod registered goes to the mods
-                    // first, as the owner's own chat does (the console is
-                    // level 4, so every registered usage is allowed).
-                    if !g.perform_native_command(conn, 4, command.trim()) {
-                        g.run_command(&command);
-                    }
-                    g.chat_capture.take().unwrap_or_default()
+                let lines = self.in_entered_turn(swap, |game| {
+                    game.as_console(|g| {
+                        g.chat_capture = Some(Vec::new());
+                        // A command a native mod registered goes to the mods
+                        // first, as the owner's own chat does (the console is
+                        // level 4, so every registered usage is allowed).
+                        if !g.perform_native_command(conn, 4, command.trim()) {
+                            g.run_command(&command);
+                        }
+                        g.chat_capture.take().unwrap_or_default()
+                    })
                 });
-                self.leave_guest(swap);
                 if let Some(host) = self.lan.as_mut() {
                     host.hub.sync_all_effects();
                 }
@@ -1261,7 +1527,7 @@ impl Game<'_> {
         let owner = self.serving.as_ref().map(|s| s.owner);
         let dim = self.lan.as_ref().and_then(|h| {
             let g = h.hub.guests.iter().find(|g| Some(g.uuid) == owner)?;
-            Some(super::Dim::from_id(&g.dimension))
+            Some(super::Dim::from_name(g.dimension))
         });
         let back = dim.and_then(|d| self.enter_command_level(d));
         let out = f(self);
@@ -1278,12 +1544,19 @@ impl Game<'_> {
             None => return,
         };
         for task in tasks {
-            task(self);
-            if flags.stop.load(Ordering::Acquire) {
+            if !self.run_task(flags, task) {
                 break;
             }
-            self.apply_publish();
         }
+    }
+
+    fn run_task(&mut self, flags: &Flags, task: Task) -> bool {
+        task(self);
+        if flags.stop.load(Ordering::Acquire) {
+            return false;
+        }
+        self.apply_publish();
+        true
     }
     /// `IntegratedServer.getPort` while published.
     pub(super) fn published_port(&self) -> Option<u16> {
@@ -1309,6 +1582,7 @@ impl Game<'_> {
         let port = listener.local_addr().map_err(|e| e.to_string())?.port();
         log::info!("Published LAN server on port {port}");
         s.flags.published.store(port, Ordering::Relaxed);
+        s.flags.export_ticks.interrupt();
         s.pending = Some(Publish::Open(listener, LanSettings { port, ..settings }));
         self.apply_publish();
         Ok(port)
@@ -1332,7 +1606,6 @@ impl Game<'_> {
         // IntegratedServer.getScaledTrackingDistance reads the option each time.
         self.settings.entity_distance =
             f32::from_bits(flags.entity_distance.load(Ordering::Relaxed));
-        self.set_pvp_legacy_rules(flags.legacy_rules.load(Ordering::Relaxed));
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -1342,6 +1615,14 @@ impl Game<'_> {
             log::info!("Changing view distance to {view}, from {old}");
             host.hub.set_view_distance(view);
             self.settings.render_distance = view;
+            self.streaming.radius = view;
+            // The server's own view shrank: once it settles, give the peak's
+            // memory back as the window does (`update_world`, #19332).
+            if view < old {
+                self.release_when_settled = true;
+                // Armed afresh: only the unloads this shrink causes count (`update_world`).
+                self.release_last_unload = None;
+            }
         }
         let simulation = flags.simulation_distance.load(Ordering::Relaxed).max(2);
         let old = host.hub.config.simulation_distance;
@@ -1366,7 +1647,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        match pending {
+        let opened = match pending {
             Publish::Open(listener, settings) => {
                 if let Err(e) = host.hub.lan.listen_on(listener, true) {
                     log::error!("Horizon: Open to LAN: {e}");
@@ -1375,7 +1656,9 @@ impl Game<'_> {
                 host.hub.config.force_game_mode = settings.force_game_mode;
                 // IntegratedServer.setGuestCommandAccess, then updatePermissions.
                 host.hub.config.guest_commands = settings.guest_commands && allow_commands;
-                host.hub.resend_commands();
+                // The levels, the kept node answers and the node sight follow, as on any op change.
+                self.resend_commands_filtered();
+                true
             }
             Publish::Close => {
                 host.hub.lan.stop_listening();
@@ -1396,7 +1679,13 @@ impl Game<'_> {
                         translatable("multiplayer.disconnect.server_shutdown", &[]),
                     );
                 }
+                false
             }
+        };
+        if opened {
+            // `IntegratedServer.publishServer(scope, allowCommands, port)`:
+            // `setGuestCommandAccess` updates the permissions, then the modes.
+            self.update_game_mode_based_on_permission();
         }
     }
     /// The world options screen's state, read on the server.
@@ -1453,19 +1742,20 @@ impl Game<'_> {
             if published {
                 host.hub.config.guest_commands = allow && host.settings.guest_commands;
             }
-            host.hub.resend_commands();
+            // The levels, the kept node answers and the node sight follow, as on any op change.
+            self.resend_commands_filtered();
         }
     }
 }
 
 /// The server thread: a game of its own over the shared resources.
-#[allow(clippy::too_many_arguments)]
 fn serve(
     res: &Arc<Resources>,
     pack: PackResources,
     options: Options,
     settings: Settings,
     launch: Launch,
+    command_harness_scheduled_tick_range: bool,
     flags: Arc<Flags>,
     tasks: Receiver<Task>,
     ready: &Sender<Ready>,
@@ -1510,6 +1800,9 @@ fn serve(
             return Err(e);
         }
     };
+    // The command-parity radius is set on the window Game before integrated startup, but the
+    // server has its own Game on this thread. Carry the test-only scheduled-tick bound across.
+    server.command_harness_scheduled_tick_range = command_harness_scheduled_tick_range;
     server.run_integrated(launch, flags, tasks, ready, opening)
 }
 
@@ -1562,7 +1855,7 @@ impl Game<'_> {
     }
 }
 
-fn server_game(
+pub(super) fn server_game(
     res: &Arc<Resources>,
     pack: PackResources,
     options: Options,
@@ -1600,6 +1893,12 @@ impl Game<'_> {
         if self.options.split_guest || !horizon_client::crash::server_crashed() {
             return;
         }
+        if self.pending_mod_export() {
+            self.abort_export(Some("the integrated server crashed during export".into()));
+            if self.pending_mod_export() {
+                return;
+            }
+        }
         // A crash while the world is still loading leaves the server in `integrated_starting`.
         let starting = self
             .integrated_starting
@@ -1615,12 +1914,286 @@ impl Game<'_> {
 }
 
 #[cfg(test)]
+fn test_server(
+    tasks: Sender<Task>,
+    flags: Arc<Flags>,
+    thread: Option<JoinHandle<()>>,
+) -> Integrated {
+    Integrated {
+        flags,
+        thread,
+        emergency_save: None,
+        tasks,
+        world_name: String::new(),
+        save_folder: String::new(),
+        rule_registry: Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
+    }
+}
+
+/// A window's handle on a server that is `game` itself, with no thread: for a
+/// test of what the server publishes to its window.
+#[cfg(test)]
+pub(super) fn serve_in_place(game: &mut Game<'_>) -> Integrated {
+    let flags = Arc::new(Flags::default());
+    let (tasks, receiver) = channel::<Task>();
+    game.serving = Some(Serving {
+        flags: flags.clone(),
+        tasks: receiver,
+        owner: 0,
+        pending: None,
+        load: LoadPhase::default(),
+    });
+    test_server(tasks, flags, None)
+}
+
+#[cfg(test)]
+#[path = "integrated/default_gamemode_tests.rs"]
+mod default_gamemode_tests;
+
+#[cfg(test)]
+pub(super) fn with_export_clock(test: impl FnOnce(&Integrated)) {
+    export_clock::tests::with_clock(|server, _| test(server));
+}
+
+#[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use mod_api::prelude::*;
 
     #[test]
-    fn a_failed_export_tick_stops_the_server_before_the_clock_is_released() {
+    fn a_late_lod_source_is_used_without_queuing_another_lookup() {
+        struct Source;
+        impl horizon_client::streaming::LodSource for Source {
+            fn sampler(self: Arc<Self>) -> Box<dyn horizon_client::streaming::LodSampler> {
+                unreachable!()
+            }
+        }
+        let mut pending = None;
+        let now = Instant::now();
+        let later = now + CALL_TIMEOUT + Duration::from_secs(1);
+        let mut reply = None;
+        let dim = Dim::Overworld;
+        assert!(LodRequest::poll(&mut pending, dim, now, |tx| reply = Some(tx)).is_none());
+        assert!(
+            LodRequest::poll(&mut pending, dim, later, |_| panic!("duplicate lookup")).is_none()
+        );
+        let source: FarSource = Arc::new(Source);
+        reply.unwrap().send(Some(source.clone())).unwrap();
+        let received =
+            LodRequest::poll(&mut pending, dim, later, |_| panic!("lost reply")).unwrap();
+        assert!(Arc::ptr_eq(&received, &source));
+        assert!(pending.is_none());
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_split_guest_cannot_drain_edits_while_the_owner_waits_for_its_lod_source() {
+        use horizon_client::{chunk::Chunk, lan::handoff};
+        use horizon_core::LevelName;
+
+        super::super::native_entity_refs::tests::with_client_game(|guest| {
+            let _pipe = super::super::native_client_session::tests::logged_client(guest);
+            guest.options.split_guest = true;
+            let dim = Dim::Overworld;
+            let mut pending = None;
+            let mut reply = None;
+            let now = Instant::now();
+            assert!(LodRequest::poll(&mut pending, dim, now, |tx| reply = Some(tx)).is_none());
+            let edit = Arc::new(Chunk::empty(31, 19));
+            handoff::changed(LevelName::OVERWORLD, &edit);
+            guest.update_world();
+            assert!(guest.remote.is_some());
+            reply
+                .unwrap()
+                .send(Some(guest.streaming.lod_source()))
+                .unwrap();
+            assert!(LodRequest::poll(&mut pending, dim, now, |_| panic!("lost reply")).is_some());
+            let edits = handoff::take_changed(dim.id());
+            assert!(edits.iter().any(|chunk| Arc::ptr_eq(chunk, &edit)));
+        });
+    }
+
+    #[test]
+    fn a_missing_lod_level_is_retried_and_old_replies_are_retired() {
+        let mut pending = None;
+        let now = Instant::now();
+        let dim = Dim::Overworld;
+        assert!(LodRequest::poll(&mut pending, dim, now, |tx| tx.send(None).unwrap()).is_none());
+        assert!(LodRequest::poll(&mut pending, dim, now, |_| panic!("immediate retry")).is_none());
+        let later = now + Duration::from_secs(1);
+        let mut old = None;
+        assert!(LodRequest::poll(&mut pending, dim, later, |tx| old = Some(tx)).is_none());
+        let mut end = None;
+        assert!(LodRequest::poll(&mut pending, Dim::End, later, |tx| end = Some(tx)).is_none());
+        assert!(old.unwrap().send(None).is_err());
+        drop(pending);
+        assert!(end.unwrap().send(None).is_err());
+    }
+
+    fn jail() -> mod_api::PermissionNode {
+        mod_api::PermissionNode::new("test.jail", mod_api::PermissionValueType::Boolean)
+    }
+
+    /// `jail <who:word>` asks `test.jail`, granted from admins.
+    struct Gated;
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Gated {
+        fn permission_gather_nodes(&self, event: &mut mod_api::PermissionGatherNodesEvent<'_>) {
+            event
+                .nodes
+                .add(
+                    jail(),
+                    mod_api::NodeDefault::Level(mod_api::PermissionLevel::Admins),
+                )
+                .unwrap();
+        }
+
+        fn register_node_commands(
+            &self,
+            _: &mut dyn mod_api::ServerHost,
+            event: &mut mod_api::RegisterNodeCommandsEvent<'_>,
+        ) {
+            event
+                .commands
+                .push(mod_api::Command::new("jail <who:word>").with_node(&jail()));
+        }
+    }
+
+    /// Whether the last command tree `rx` was sent offers the literal `jail`; None if none was.
+    fn last_tree_offers_jail(
+        rx: &std::sync::mpsc::Receiver<horizon_client::lan::Out>,
+    ) -> Option<bool> {
+        let mut offers = None;
+        for sent in rx.try_iter() {
+            let bodies = match sent {
+                horizon_client::lan::Out::Packet(body) => vec![body.to_vec()],
+                horizon_client::lan::Out::Packets(bodies) => {
+                    bodies.iter().map(|b| b.to_vec()).collect()
+                }
+                horizon_client::lan::Out::Disconnect(_) => Vec::new(),
+            };
+            for body in bodies {
+                let mut r = horizon_protocol::buf::Reader::new(&body);
+                if r.varint().ok() == Some(horizon_protocol::ids::play::clientbound::COMMANDS) {
+                    offers = Some(body.windows(5).any(|w| w == b"\x04jail"));
+                }
+            }
+        }
+        offers
+    }
+
+    /// `setWorldAllowCommands` sends the owner a tree its new level decides: a path a node grants
+    /// from admins is offered once commands are allowed and left out again once they are not.
+    #[test]
+    #[ignore = "daily"]
+    fn allowing_commands_sends_the_owner_the_paths_its_new_level_grants() {
+        let mods = vec![mod_api::ModEntry::new("gated", Box::new(Gated))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.build_registries();
+                game.gather_permission_nodes("");
+                game.register_native_commands();
+                let (_tasks, receiver) = channel::<Task>();
+                game.serving = Some(Serving {
+                    flags: Arc::new(Flags::default()),
+                    tasks: receiver,
+                    owner: 13,
+                    pending: None,
+                    load: LoadPhase::default(),
+                });
+                let (tx, rx) = std::sync::mpsc::channel();
+                let host = game.lan.as_mut().unwrap();
+                let i = host.hub.guests.iter().position(|g| g.conn == 13).unwrap();
+                host.hub.guests.update(i, |g| {
+                    g.sender = horizon_client::lan::PlayerSender::new(tx, Arc::default())
+                });
+                game.owner_allow_commands(true);
+                assert_eq!(last_tree_offers_jail(&rx), Some(true), "commands allowed");
+                game.owner_allow_commands(false);
+                assert_eq!(last_tree_offers_jail(&rx), Some(false), "commands off");
+            })
+        });
+    }
+
+    /// RD-0037: lowering the window's view distance in an integrated server
+    /// shrinks the server's streaming radius at once, and the per-tick
+    /// streaming update keeps it there (raising it again restores it).
+    #[test]
+    #[ignore = "daily"]
+    fn integrated_server_streaming_radius_follows_the_windows_view_distance() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let flags = Flags::default();
+            for radius in [32, 8, 16] {
+                flags.render_distance.store(radius, Ordering::Relaxed);
+                game.follow_distances(&flags);
+                assert_eq!(game.streaming.radius, radius, "follow_distances {radius}");
+                game.update_dedicated_streaming();
+                assert_eq!(game.streaming.radius, radius, "tick update {radius}");
+                assert_eq!(game.settings.render_distance, radius);
+            }
+        });
+    }
+
+    fn see() -> mod_api::PermissionNode {
+        mod_api::PermissionNode::new("test.see", mod_api::PermissionValueType::Boolean)
+    }
+
+    /// Declares `test.see`, granted from admins.
+    struct Sight;
+
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Sight {
+        fn permission_gather_nodes(&self, event: &mut mod_api::PermissionGatherNodesEvent<'_>) {
+            event
+                .nodes
+                .add(
+                    see(),
+                    mod_api::NodeDefault::Level(mod_api::PermissionLevel::Admins),
+                )
+                .unwrap();
+        }
+    }
+
+    /// `setWorldAllowCommands` reaches node sight: the owner made an operator sees a player
+    /// hidden by an admins' node, and loses sight of them when commands are turned off again.
+    #[test]
+    #[ignore = "daily"]
+    fn allowing_commands_refreshes_who_sees_a_node_hidden_player() {
+        let mods = vec![mod_api::ModEntry::new("sight", Box::new(Sight))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_guest_turn_tests::with_guests(|game| {
+                game.gather_permission_nodes("");
+                let (_tasks, receiver) = channel::<Task>();
+                game.serving = Some(Serving {
+                    flags: Arc::new(Flags::default()),
+                    tasks: receiver,
+                    owner: 13,
+                    pending: None,
+                    load: LoadPhase::default(),
+                });
+                let hidden = game.player(12).unwrap();
+                assert!(game.player_hide_node(hidden, Some(&see())));
+                let sees = |game: &crate::game::Game<'_>| {
+                    game.lan
+                        .as_ref()
+                        .unwrap()
+                        .hub
+                        .guest(13)
+                        .unwrap()
+                        .tracker
+                        .sees_hidden(12)
+                };
+                game.owner_allow_commands(true);
+                assert!(sees(game), "granted with the owner's new level");
+                game.owner_allow_commands(false);
+                assert!(!sees(game), "revoked with it");
+            })
+        });
+    }
+
+    #[test]
+    fn failed_server_ticks_record_the_reason_and_request_shutdown() {
         let tick_cases: [(fn() -> Result<()>, &str); 2] = [
             (|| Err("export tick error".into()), "export tick error"),
             (
@@ -1630,9 +2203,7 @@ pub(super) mod tests {
         ];
         for (tick, expected) in tick_cases {
             let flags = Flags::default();
-            flags.export_clock.store(true, Ordering::Release);
             assert_eq!(flags.run_tick(tick).unwrap_err(), expected);
-            flags.export_clock.store(false, Ordering::Release);
             assert!(flags.stop.load(Ordering::Acquire));
             assert_eq!(flags.failure.lock().unwrap().as_deref(), Some(expected));
         }
@@ -1646,15 +2217,7 @@ pub(super) mod tests {
         let previous = std::panic::take_hook();
         horizon_client::crash::install(home.clone(), "client");
         let (tasks, receiver) = channel::<Task>();
-        let mut server = Integrated {
-            emergency_save: None,
-            flags: Arc::new(Flags::default()),
-            thread: None,
-            tasks,
-            world_name: String::new(),
-            save_folder: String::new(),
-            rule_registry: Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
-        };
+        let mut server = test_server(tasks, Arc::new(Flags::default()), None);
         assert!(server.post(|_| {
             let _guard = horizon_client::crash::enter_native_mod(horizon_client::crash::ModCall {
                 id: "example:posted",
@@ -1862,6 +2425,89 @@ pub(super) mod tests {
         });
     }
 
+    /// A server's run whose first integrated tick panics: the tick loop's own crash stop, then
+    /// the lifecycle's. Returns the run's result.
+    pub(in crate::game) fn run_a_failing_integrated_tick(
+        game: &mut crate::game::Game<'_>,
+    ) -> horizon_client::Result<()> {
+        let flags = Arc::new(Flags::default());
+        flags.fail_tick.store(true, Ordering::Relaxed);
+        let (_sender, tasks) = channel();
+        game.serving = Some(Serving {
+            flags: flags.clone(),
+            tasks,
+            owner: 1,
+            pending: None,
+            load: LoadPhase::default(),
+        });
+        game.run_server_lifecycle(false, |game, began| {
+            *began = true;
+            game.integrated_tick_loop(&flags)
+        })
+    }
+
+    /// A failed tick's own crash stop can unwind, here in a config listener: the stop the
+    /// lifecycle runs after it is a crash's too, which leaves the beds as they are.
+    #[test]
+    #[ignore = "daily"]
+    fn an_unwound_crash_stop_is_finished_as_a_crash() {
+        struct ConfigPanic;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for ConfigPanic {
+            fn register_configs(
+                &self,
+                _: mod_api::HostSide,
+                e: &mut mod_api::RegisterConfigsEvent<'_>,
+            ) {
+                e.configs.push(mod_api::Config::new(
+                    "crash",
+                    mod_api::ConfigKind::Server,
+                    "",
+                ));
+            }
+            fn config_unloading(
+                &self,
+                _: &mut dyn mod_api::ServerHost,
+                _: &mut mod_api::ConfigUnloadingEvent<'_>,
+            ) {
+                panic!("config unloading listener");
+            }
+        }
+        let mods = vec![mod_api::ModEntry::new("crash", Box::new(ConfigPanic))];
+        mod_platform::testing::with_mods(mods.into(), || {
+            crate::game::native_entity_refs::tests::with_game(|game| {
+                let root = tempfile::tempdir().unwrap();
+                game.world_root = root.path().to_path_buf();
+                game.save = Arc::new(horizon_client::save::SaveDir::new(
+                    root.path().to_path_buf(),
+                    horizon_client::save::LevelShape::OVERWORLD,
+                ));
+                game.session_lock =
+                    Some(horizon_client::save::SessionLock::acquire(root.path()).unwrap());
+                game.world_adopted = true;
+                game.native_configs_server_start(root.path(), false);
+                game.player_beds.push((Dim::Overworld, [0, 64, 0]));
+                let flags = Arc::new(Flags::default());
+                flags.fail_tick.store(true, Ordering::Relaxed);
+                let (_sender, tasks) = channel();
+                game.serving = Some(Serving {
+                    flags: flags.clone(),
+                    tasks,
+                    owner: 1,
+                    pending: None,
+                    load: LoadPhase::default(),
+                });
+                let result = game.run_server_lifecycle(false, |game, began| {
+                    *began = true;
+                    game.integrated_tick_loop(&flags)
+                });
+                assert!(result.is_err());
+                assert!(!game.world_adopted, "the stop finished");
+                assert_eq!(game.player_beds.len(), 1, "a crash's stop leaves the beds");
+            });
+        });
+    }
+
     #[test]
     fn emergency_save_waits_for_finished_and_times_out() {
         let flags = Arc::new(Flags::default());
@@ -1890,15 +2536,7 @@ pub(super) mod tests {
     #[test]
     fn pregen_toggle_back_is_queued_while_server_is_busy() {
         let (tasks, waiting_server) = channel();
-        let server = Integrated {
-            emergency_save: None,
-            flags: Arc::new(Flags::default()),
-            thread: None,
-            tasks,
-            world_name: String::new(),
-            save_folder: String::new(),
-            rule_registry: Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
-        };
+        let server = test_server(tasks, Arc::new(Flags::default()), None);
         // The receiver deliberately does not run either task between the updates. In particular,
         // the dispatcher can still show the old value when the owner toggles back.
         server.queue_pregen_option(true);
@@ -1942,15 +2580,11 @@ pub(super) mod tests {
         let flags = Arc::new(Flags::default());
         let (release, wait) = channel();
         let (tasks, _) = channel();
-        let server = Integrated {
-            emergency_save: None,
-            flags: flags.clone(),
-            thread: Some(std::thread::spawn(move || wait.recv().unwrap())),
+        let server = test_server(
             tasks,
-            world_name: String::new(),
-            save_folder: String::new(),
-            rule_registry: Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
-        };
+            flags.clone(),
+            Some(std::thread::spawn(move || wait.recv().unwrap())),
+        );
         server.request_stop();
         assert!(flags.stop.load(Ordering::Relaxed));
         assert!(!server.stopped());
@@ -1963,17 +2597,13 @@ pub(super) mod tests {
         let flags = Arc::new(Flags::default());
         let saving = flags.clone();
         let (tasks, _) = channel();
-        let server = Integrated {
-            emergency_save: None,
+        let server = test_server(
+            tasks,
             flags,
-            thread: Some(std::thread::spawn(move || {
+            Some(std::thread::spawn(move || {
                 *saving.failure.lock().unwrap() = Some("disk write failed".into());
             })),
-            tasks,
-            world_name: String::new(),
-            save_folder: String::new(),
-            rule_registry: Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
-        };
+        );
         assert_eq!(server.stop().unwrap_err().to_string(), "disk write failed");
     }
 }

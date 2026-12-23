@@ -48,6 +48,21 @@ impl Game<'_> {
         }
     }
 
+    /// `Entity.setSprinting` for a mob: sets its shared sprinting flag and
+    /// marks it for sync, so tracking players see it. False for players and
+    /// guests (their own client reports the sprint), armor stands, the dragon
+    /// and a stale handle.
+    pub(super) fn living_set_sprinting(&mut self, living: LivingRef, sprinting: bool) -> bool {
+        let Some(Target::Mob(id)) = self.native_living_target(living) else {
+            return false;
+        };
+        self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
+            m.extra.sprinting = sprinting;
+            m.needs_sync = true;
+            true
+        })
+    }
+
     /// `LivingEntity.swing(hand, DEFAULT, sendToSwingingEntity)`: starts the
     /// arm swing (shortened by haste, lengthened by mining fatigue) unless
     /// one is under way and past its first half, and tells the players
@@ -292,7 +307,7 @@ impl Game<'_> {
         living: LivingRef,
         style: &Identifier,
     ) -> bool {
-        self.native_edit_waypoint_icon(living, |icon| icon.style = style.to_string())
+        self.native_edit_waypoint_icon(living, |icon| icon.style = style.clone())
     }
     /// `Waypoint.Icon.color` of the waypoint a handle names: the RGB colour,
     /// or none to show a player in their team's colour. False for the dragon.
@@ -735,14 +750,14 @@ mod tests {
             // The bits above the colour are dropped.
             assert!(game.living_set_waypoint_color(zombie, Some(0xAB12_34CD)));
             let icon = game.waypoint_icon(Target::Mob(12));
-            assert_eq!(icon.style, "example:flag");
+            assert_eq!(icon.style, style);
             assert_eq!(icon.color, Some(0x12_34CD));
             // The other zombie keeps the default icon, and a colour of none
             // gives the colour back.
             assert_eq!(game.waypoint_icon(Target::Mob(13)), Icon::default());
             assert!(game.living_set_waypoint_color(zombie, None));
             let icon = game.waypoint_icon(Target::Mob(12));
-            assert_eq!((icon.style.as_str(), icon.color), ("example:flag", None));
+            assert_eq!((icon.style, icon.color), (style, None));
         });
     }
 
@@ -764,7 +779,7 @@ mod tests {
             for conn in [12, 13] {
                 host.hub.update_guest(conn, |g| g.ticks = 5).unwrap();
             }
-            let waypoints = |sent: &[C]| -> Vec<(i32, String, Option<i32>)> {
+            let waypoints = |sent: &[C]| -> Vec<(i32, Identifier, Option<i32>)> {
                 sent.iter()
                     .filter_map(|p| match p {
                         C::TrackedWaypoint(w) => Some((w.operation, w.style.clone(), w.color)),
@@ -776,7 +791,7 @@ mod tests {
             game.lan_update_waypoints();
             assert_eq!(
                 waypoints(&packets(&observer)),
-                [(waypoint_operation::TRACK, "minecraft:default".into(), None)]
+                [(waypoint_operation::TRACK, Icon::default().style, None)]
             );
             let style = Identifier::parse("example:flag").unwrap();
             assert!(game.living_set_waypoint_style(spinner, &style));
@@ -785,14 +800,10 @@ mod tests {
             assert_eq!(
                 waypoints(&packets(&observer)),
                 [
-                    (
-                        waypoint_operation::UNTRACK,
-                        "minecraft:default".into(),
-                        None
-                    ),
+                    (waypoint_operation::UNTRACK, Icon::default().style, None),
                     (
                         waypoint_operation::TRACK,
-                        "example:flag".into(),
+                        style,
                         // The packet carries the colour as ARGB, opaque.
                         Some(0xFF12_34AB_u32 as i32)
                     ),
@@ -831,6 +842,84 @@ mod tests {
                 assert_eq!(player.auto_spin_attack_dmg, 0.0);
             })
             .unwrap();
+        });
+    }
+
+    /// A mob transmitting waypoints (its type's `waypoint_transmit_range`
+    /// default over 0, as a datapack type declares it) is tracked like any
+    /// player transmitter (`ServerLevel` tracks every
+    /// `WaypointTransmitter`): the guest around it gets the track, and the
+    /// range returning to 0 untracks it again.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mobs_waypoint_reaches_the_guests_around_it() {
+        use horizon_protocol::packets::play::{
+            Clientbound as C, TrackedWaypoint, waypoint_operation,
+        };
+        with_game(|game| {
+            guest_server(game, false, true);
+            let (_, observer) = guest(game, 13);
+            floor_and_zombies(game);
+            // The fixture pushes its zombies bare; a spawned mob's uuid is
+            // remembered, and the waypoint manager names transmitters by it.
+            game.persist.uuids.insert(12, [7, 0, 0, 12]);
+            game.persist.uuids.insert(13, [7, 0, 0, 13]);
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| g.ticks = 5)
+                .unwrap();
+            for m in game.mobs.iter_mut() {
+                m.first_tick = false;
+            }
+            let tracked = |sent: &[C]| -> Vec<TrackedWaypoint> {
+                sent.iter()
+                    .filter_map(|p| match p {
+                        C::TrackedWaypoint(w) => Some(w.clone()),
+                        _ => None,
+                    })
+                    .collect()
+            };
+            {
+                let m = game.mobs.iter_mut().find(|m| m.id == 13).unwrap();
+                let ty = Arc::make_mut(&mut m.kind);
+                Arc::make_mut(&mut ty.attributes)
+                    .insert("minecraft:waypoint_transmit_range".to_string(), 100.0);
+            }
+            game.lan_update_waypoints();
+            let sent = tracked(&packets(&observer));
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            let id = sent[0].id.clone();
+            assert_eq!(sent[0].operation, waypoint_operation::TRACK);
+            let mob_uuid = |game: &crate::game::Game<'_>| {
+                game.mobs
+                    .iter()
+                    .filter_map(|m| game.persist.uuid_of(m.id))
+                    .map(|u| {
+                        u.iter()
+                            .fold(0u128, |acc, &i| acc << 32 | u128::from(i as u32))
+                    })
+                    .collect::<Vec<_>>()
+            };
+            assert!(
+                mob_uuid(game).contains(&match id {
+                    horizon_protocol::packets::play::WaypointId::Uuid(u) => u,
+                    other => panic!("a mob waypoint names its uuid, not {other:?}"),
+                }),
+                "the tracked waypoint is one of the zombies', not a player's"
+            );
+            {
+                let m = game.mobs.iter_mut().find(|m| m.id == 13).unwrap();
+                let ty = Arc::make_mut(&mut m.kind);
+                Arc::make_mut(&mut ty.attributes)
+                    .insert("minecraft:waypoint_transmit_range".to_string(), 0.0);
+            }
+            game.lan_update_waypoints();
+            let sent = tracked(&packets(&observer));
+            assert_eq!(sent.len(), 1, "{sent:?}");
+            assert_eq!(sent[0].operation, waypoint_operation::UNTRACK);
+            assert_eq!(sent[0].id, id);
         });
     }
 
@@ -1060,6 +1149,35 @@ mod tests {
                 }
             }
             assert_eq!(sent, [1, 0, 0]);
+        });
+    }
+}
+
+#[cfg(test)]
+mod sprint_tests {
+    use super::super::native_entity_refs::tests::with_game;
+    use horizon_client::mobs::Mob;
+    use horizon_core::geometry::Vec3;
+
+    #[test]
+    #[ignore = "daily"]
+    fn living_set_sprinting_writes_a_mob_and_marks_it_for_sync() {
+        with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
+            let kind = game
+                .res
+                .mob_types()
+                .get("minecraft:zombie")
+                .unwrap()
+                .clone();
+            game.mobs.push(Mob::new(42, kind, Vec3::ZERO, 0.0));
+            let living = game.living(game.entity(42).unwrap()).unwrap();
+            game.mobs[0].needs_sync = false;
+            assert!(game.living_set_sprinting(living, true));
+            assert!(game.mobs[0].extra.sprinting);
+            assert!(game.mobs[0].needs_sync);
+            assert!(game.living_set_sprinting(living, false));
+            assert!(!game.mobs[0].extra.sprinting);
         });
     }
 }

@@ -37,12 +37,29 @@ pub fn game_of(index: &Value) -> Result<(String, Option<Loader>), String> {
         let version = version
             .as_str()
             .ok_or_else(|| format!("The pack's {key} has no version."))?;
+        if !plausible_version(version) {
+            return Err(format!(
+                "The pack's {key} version isn't one Horizon can use."
+            ));
+        }
         loader = Some(Loader {
             kind,
             version: version.to_string(),
         });
     }
     Ok((minecraft.to_string(), loader))
+}
+
+/// Whether `version` looks like a loader release (`0.16.9`, `0.27.1-beta.1`, `47.3.0`,
+/// `21.1.77`, `1.12.2-14.23.5.2860`). The loader's version goes into a URL and a folder name, so
+/// a pack's must not carry a path or a query.
+fn plausible_version(version: &str) -> bool {
+    (1..=64).contains(&version.len())
+        && version
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'+' | b'-'))
+        && version != "."
+        && version != ".."
 }
 
 /// Makes a Java instance from the `.mrpack` `file`, named after the pack.
@@ -55,7 +72,7 @@ pub fn import(file: &Path, progress: &dyn Fn(&str, f32)) -> Result<Instance, Str
         let made = instances::create_java(name, &minecraft)?;
         *made_id.borrow_mut() = Some(made.id.clone());
         match &loader {
-            Some(loader) => instances::edit(&made.id, |m| {
+            Some(loader) => instances::edit_id(&made.id, |m| {
                 m.java.get_or_insert_with(Default::default).loader = Some(loader.clone())
             }),
             None => Ok(made),
@@ -63,7 +80,7 @@ pub fn import(file: &Path, progress: &dyn Fn(&str, f32)) -> Result<Instance, Str
     });
     // A pack that failed half way leaves no instance behind.
     if let (Err(_), Some(id)) = (&made, made_id.into_inner()) {
-        let _ = instances::delete(&id);
+        let _ = instances::delete_id_with_selection(&id);
     }
     made
 }

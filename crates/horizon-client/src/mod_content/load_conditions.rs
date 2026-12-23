@@ -39,6 +39,7 @@ pub(super) struct TagLayers<'a> {
 pub(super) fn merge_tag(
     text: Option<&str>,
     layers: &[TagLayers<'_>],
+    replaced: bool,
     what: &str,
     _conditions: &horizon_world::conditions::LoadConditions,
 ) -> Result<String> {
@@ -93,7 +94,9 @@ pub(super) fn merge_tag(
             values.push(removal);
         }
     }
-    doc.remove("remove");
+    if replaced {
+        doc.set("replace", J::Bool(true));
+    }
     Ok(serde_json::to_string_pretty(&doc)?)
 }
 
@@ -184,7 +187,7 @@ pub fn build_with_conditions(
     // The overlay links to the base: a relative base would leave them dangling.
     let base = &std::path::absolute(base)?;
     let loaded = load_layers(jar_store, mods)?;
-    let plan = Plan::new(base, mods)?;
+    let plan = Plan::of_mods(base, mods)?;
     // Publish the completed tables as one generation. Passive asset layers
     // retain their original sources instead of being written into this tree.
     let tables_root = out.with_file_name(format!(
@@ -197,12 +200,14 @@ pub fn build_with_conditions(
     tables(base, &plan, &overlay, &jobs)?;
     // Mod files, and every tag addition gathered per tag file.
     let mut tags: BTreeMap<String, TagMerge> = BTreeMap::new();
-    let mut warnings = Vec::new();
+    let mut warnings = plan.warnings.clone();
     let mut worldgen: BTreeMap<&str, Vec<(String, String)>> = BTreeMap::new();
     let mut additions: BTreeMap<&str, Vec<Addition>> = BTreeMap::new();
     // Carvers the root leaves out: the worldgen loader drops a biome's
     // reference to one only when no data pack supplies it.
     let mut left_out_carvers: BTreeSet<String> = BTreeSet::new();
+    let mut mod_layer: BTreeMap<&str, BTreeMap<String, String>> = BTreeMap::new();
+    let mut densities = Vec::new();
     let mut modifiers = Vec::new();
     let mut structure_modifiers = Vec::new();
     let mut namespaces: std::collections::BTreeSet<String> = mods
@@ -212,6 +217,7 @@ pub fn build_with_conditions(
     for group in &loaded {
         let m = group.source;
         let declarations = format!("data/{}/horizon/", m.id);
+        let mut mod_densities = Terrain::new();
         for layer in &group.layers {
             if let Some(jar) = layer.jar {
                 for name in layer.data.list("assets/").into_iter().filter(|name| {
@@ -232,12 +238,17 @@ pub fn build_with_conditions(
                     namespaces.insert(namespace.to_owned());
                 }
                 let is_tag = file.contains("/tags/") && file.ends_with(".json");
+                let own_layer = mod_layer_entry(&file);
                 if !is_tag
                     && (file.starts_with(&declarations)
                         || (!biomes::is_modifier(&file)
                             && !structures::is_modifier(&file)
-                            && worldgen_entry(&file).is_none()))
+                            && worldgen_entry(&file).is_none()
+                            && own_layer.is_none()))
                 {
+                    if let Some(why) = ignored_worldgen(&file) {
+                        warnings.push(format!("mod {}: {file}: not read: {why}", m.id));
+                    }
                     continue;
                 }
                 let bytes = layer.data.read(&file).ok_or_else(|| {
@@ -249,7 +260,26 @@ pub fn build_with_conditions(
                 // Dynamic registry entries use the same owning-load conditions as tags.
                 // Evaluate before parsing required modifier fields.
                 let carver = worldgen_entry(&file).filter(|(bundle, _)| *bundle == CARVERS);
-                if biomes::is_modifier(&file) || structures::is_modifier(&file) || carver.is_some()
+                let terrain = own_layer.is_some()
+                    || file
+                        .split('/')
+                        .nth(3)
+                        .is_some_and(|kind| TERRAIN_KINDS.contains(&kind));
+                if terrain && let Some(owner) = terrain_owner(mods, m, &file) {
+                    warnings.push(format!(
+                        "mod {}: {file}: not read: the namespace is mod {owner}'s",
+                        m.id
+                    ));
+                    continue;
+                }
+                // A terrain file that is not JSON is reported below.
+                let conditional = terrain
+                    && serde_json::from_slice::<J>(&bytes)
+                        .is_ok_and(|doc| doc.get("neoforge:conditions").is_some());
+                if biomes::is_modifier(&file)
+                    || structures::is_modifier(&file)
+                    || carver.is_some()
+                    || conditional
                 {
                     let doc: J = serde_json::from_slice(&bytes)
                         .map_err(|e| format!("mod {}: {file}: {e}", m.id))?;
@@ -289,8 +319,36 @@ pub fn build_with_conditions(
                             &text,
                             &mut warnings,
                         )?);
+                    } else if let Some((bundle, id)) = own_layer {
+                        match readable_terrain(bundle, bytes) {
+                            Err(e) => {
+                                warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                            }
+                            Ok(text) => {
+                                mod_layer.entry(bundle).or_default().insert(id, text);
+                            }
+                        }
                     } else if let Some((bundle, id)) = worldgen_entry(&file) {
-                        let text = String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?;
+                        let text = if terrain {
+                            match readable_terrain(bundle, bytes) {
+                                Ok(text) => text,
+                                Err(e) => {
+                                    warnings.push(format!("mod {}: {file}: left out: {e}", m.id));
+                                    // `decodable_densities` leaves out all of a mod's
+                                    // when one has no text.
+                                    if bundle == NOISES || bundle == DENSITIES {
+                                        mod_densities.push((bundle, id, String::new()));
+                                    }
+                                    continue;
+                                }
+                            }
+                        } else {
+                            String::from_utf8(bytes).map_err(|e| format!("{file}: {e}"))?
+                        };
+                        if bundle == NOISES || bundle == DENSITIES {
+                            mod_densities.push((bundle, id, text));
+                            continue;
+                        }
                         // The world decodes every carver at start, used or
                         // not: one it can't read is left out.
                         if bundle == CARVERS
@@ -310,6 +368,17 @@ pub fn build_with_conditions(
                 }
             }
         }
+        if !mod_densities.is_empty() {
+            densities.push((m.id.clone(), mod_densities));
+        }
+    }
+    if !densities.is_empty() {
+        for (bundle, id, text) in decodable_densities(base, densities, &mut warnings)? {
+            worldgen.entry(bundle).or_default().push((id, text));
+        }
+    }
+    for (bundle, entries) in &mod_layer {
+        overlay.write(&mod_layer_file(bundle), &serde_json::to_vec(entries)?)?;
     }
     // A tag naming an id nobody registers fails as a whole in vanilla, and
     // carried-over mods name blocks left out or other mods' ids: such
@@ -337,7 +406,14 @@ pub fn build_with_conditions(
             .filter(|_| !merge.replaced);
         overlay.write(
             file,
-            merge_tag(vanilla.as_deref(), &merge.layers(), file, conditions)?.as_bytes(),
+            merge_tag(
+                vanilla.as_deref(),
+                &merge.layers(),
+                merge.replaced,
+                file,
+                conditions,
+            )?
+            .as_bytes(),
         )?;
         // data/<ns>/tags/block/<path>.json is the block tag <ns>:<path>.
         let Some((ns, path)) = file
@@ -353,7 +429,13 @@ pub fn build_with_conditions(
                 Some(J::Str(t)) if !merge.replaced => Some(t.clone()),
                 _ => None,
             };
-            let merged = merge_tag(text.as_deref(), &merge.layers(), name, conditions)?;
+            let merged = merge_tag(
+                text.as_deref(),
+                &merge.layers(),
+                merge.replaced,
+                name,
+                conditions,
+            )?;
             doc.set(&id, J::Str(merged));
         }
     }
@@ -378,7 +460,13 @@ pub fn build_with_conditions(
                 Some(J::Str(t)) if !merge.replaced => Some(t.clone()),
                 _ => None,
             };
-            let merged = merge_tag(text.as_deref(), &merge.layers(), BIOME_TAGS, conditions)?;
+            let merged = merge_tag(
+                text.as_deref(),
+                &merge.layers(),
+                merge.replaced,
+                BIOME_TAGS,
+                conditions,
+            )?;
             doc.set(&id, J::Str(merged));
         }
         overlay.write(BIOME_TAGS, &serde_json::to_vec(&doc)?)?;
@@ -491,7 +579,16 @@ pub fn build_with_conditions(
             by_item(|i| i.crafting_remainder.as_deref()),
         ),
         (MOD_ITEM_TEMPLATES, by_item(|i| i.template.as_deref())),
-        (MOD_ITEM_BLOCKS, by_item(|i| i.block.as_deref())),
+        // A wall form can be earlier in the block registry than its primary form.
+        // The shared Block.asItem is not enough to choose the item's primary block.
+        (
+            MOD_ITEM_BLOCKS,
+            by_item(|i| {
+                i.block
+                    .as_deref()
+                    .or_else(|| i.wall_pair.as_ref().map(|_| i.rename.to.as_str()))
+            }),
+        ),
     ] {
         if !map.is_empty() {
             overlay.write(name, &serde_json::to_vec(&map)?)?;
@@ -508,15 +605,33 @@ pub fn build_with_conditions(
             &serde_json::to_vec(&arm_poses)?,
         )?;
     }
+    let timed_items: BTreeMap<&str, _> = plan
+        .items
+        .iter()
+        .filter_map(|i| Some((i.rename.to.as_str(), i.shrink_after_ticks?)))
+        .collect();
+    if !timed_items.is_empty() {
+        overlay.write(
+            horizon_items::items::MOD_ITEM_TIMED_SHRINK,
+            &serde_json::to_vec(&timed_items)?,
+        )?;
+    }
+    if !plan.stew_effects.is_empty() {
+        overlay.write(
+            horizon_items::flowers::MOD_BLOCK_STEW_EFFECTS,
+            &serde_json::to_vec(&plan.stew_effects)?,
+        )?;
+    }
     overlay.write(
         BLOCK_ENTITY_TYPES,
         &serde_json::to_vec(&plan.block_entity_factories)?,
     )?;
     // clients must agree on the block states and the items', mob effects',
-    // entity types', block entity types' and menu types' network ids.
+    // potions', entity types', block entity types' and menu types' network ids.
     if !plan.blocks.is_empty()
         || !plan.items.is_empty()
         || !plan.effects.is_empty()
+        || !plan.potions.is_empty()
         || !plan.fluids.is_empty()
         || !plan.entity_types.is_empty()
         || !plan.block_entity_types.is_empty()
@@ -553,23 +668,26 @@ pub fn resource_root_with_conditions(
             || !m.content.blocks.is_empty()
             || !m.content.items.is_empty()
             || !m.content.block_entity_types.is_empty()
+            || !m.content.vanilla_shapes.is_empty()
     });
     if inventory.is_empty() && !has_content {
         return Ok(base.to_owned());
     }
     let mut stamp = stamp(base, jar_store, mods, inventory)?;
     // Code-only roots never read the conditions, so they keep one root per stamp.
-    if has_content && conditions.has_registered() {
+    if has_content && (conditions.has_registered() || conditions.feature_flags().is_some()) {
         use std::hash::{Hash, Hasher};
         let mut hash = std::collections::hash_map::DefaultHasher::new();
         stamp.hash(&mut hash);
         conditions.hash(&mut hash);
-        // Handlers can read config that has no persistent fingerprint. Give each
-        // build a fresh root, leaving every previously usable root untouched.
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)?
-            .as_nanos()
-            .hash(&mut hash);
+        if conditions.has_registered() {
+            // Handlers can read config that has no persistent fingerprint. Give each
+            // build a fresh root, leaving every previously usable root untouched.
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)?
+                .as_nanos()
+                .hash(&mut hash);
+        }
         stamp = format!("{:016x}{stamp}", hash.finish());
     }
     let roots = cache.join("mod-content");

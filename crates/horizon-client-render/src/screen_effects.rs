@@ -47,6 +47,9 @@ pub struct ScreenQuad {
     pub blend: Blend,
     /// How the sprite is sampled: [`SAMPLE_BLUR`] and [`SAMPLE_CLAMP`].
     pub sampling: u32,
+    /// The underwater overlay (`ScreenEffectRenderer.renderWater`), which a resource pack's
+    /// `core/position_tex_color` draws in its place (`gfx::core_water`).
+    pub water: bool,
 }
 /// What `block_screen_effect_draw` draws with: quads in camera space (`+x` right, `+y` up, the
 /// camera at the origin looking down `-z`), under `GameRenderer.render3dHud`'s projection.
@@ -90,6 +93,7 @@ impl CameraQuads {
             }),
             blend: Blend::Alpha,
             sampling,
+            water: false,
         });
         true
     }
@@ -166,10 +170,14 @@ fn hand_scale(aspect: f32) -> [f32; 2] {
     [1.0 / (half * aspect), 1.0 / half]
 }
 impl ScreenEffects {
-    /// `Hud.updateVignetteBrightness` and `LocalPlayer.handlePortalTransitionEffect`.
-    pub fn tick(&mut self, eye_brightness: f32, inside_portal: bool) {
+    /// `Gui.tick` -> `Hud.updateVignetteBrightness`: eases every client tick, even while
+    /// `/tick freeze` pauses the level.
+    pub fn tick_vignette(&mut self, eye_brightness: f32) {
         let target = (1.0 - eye_brightness).clamp(0.0, 1.0);
         self.vignette_brightness += (target - self.vignette_brightness) * 0.01;
+    }
+    /// `LocalPlayer.handlePortalTransitionEffect`: runs only while the level ticks.
+    pub fn tick_portal(&mut self, inside_portal: bool) {
         self.o_portal = self.portal;
         let step = if inside_portal {
             0.0125
@@ -179,6 +187,11 @@ impl ScreenEffects {
             0.0
         };
         self.portal = (self.portal + step).clamp(0.0, 1.0);
+    }
+    /// `Hud.updateVignetteBrightness` and `LocalPlayer.handlePortalTransitionEffect`.
+    pub fn tick(&mut self, eye_brightness: f32, inside_portal: bool) {
+        self.tick_vignette(eye_brightness);
+        self.tick_portal(inside_portal);
     }
     /// `LocalPlayer.tickSpinningEffect` and Nausea's blend. `nausea` is `None`
     /// without the effect, else whether it is past its blend-out point
@@ -225,6 +238,7 @@ impl ScreenEffects {
             }),
             blend: Blend::Alpha,
             sampling,
+            water: false,
         };
         let full = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]];
         // ScreenEffectRenderer.submitBlockSprite: u1/v1 at (-1, -1), colour 0xFF191919.
@@ -247,13 +261,16 @@ impl ScreenEffects {
         {
             let (u, v) = (-yaw / 64.0, pitch / 64.0);
             let uv = [[u + 4.0, v + 4.0], [u, v + 4.0], [u, v], [u + 4.0, v]];
-            out.push(hand_quad(
-                full,
-                uv,
-                rect,
-                [brightness, brightness, brightness, 0.1],
-                texture_sampling("misc/underwater"),
-            ));
+            out.push(ScreenQuad {
+                water: true,
+                ..hand_quad(
+                    full,
+                    uv,
+                    rect,
+                    [brightness, brightness, brightness, 0.1],
+                    texture_sampling("misc/underwater"),
+                )
+            });
         }
         out.extend_from_slice(input.custom[2]);
         if input.on_fire
@@ -292,6 +309,7 @@ impl ScreenEffects {
             }),
             blend,
             sampling,
+            water: false,
         };
         for d in input.gui_overlays {
             match d {
@@ -325,7 +343,10 @@ impl ScreenEffects {
                     color,
                     ..
                 } => {
-                    if let Some(rect) = sprite(name) {
+                    // As in `hud_layout::paint`: a sprite the atlas lacks
+                    // draws as the missing sprite, not nothing.
+                    if let Some(rect) = sprite(name).or_else(|| sprite(crate::hud::MISSING_SPRITE))
+                    {
                         out.push(gui(rect, rgba(*color), Blend::Alpha, 0));
                     }
                 }
@@ -557,5 +578,18 @@ mod tests {
         assert_eq!(parse(r#"{"texture":{"blur":false}}"#), None);
         assert_eq!(parse(r#"{"animation":{}}"#), None);
         assert_eq!(parse("not json"), None);
+    }
+    #[test]
+    fn tick_vignette_eases_independently_of_portal_tick() {
+        let mut fx = ScreenEffects {
+            vignette_brightness: 1.0,
+            portal: 0.25,
+            o_portal: 0.2,
+            ..ScreenEffects::default()
+        };
+        fx.tick_vignette(1.0);
+        assert!((fx.vignette_brightness - 0.99).abs() < 1e-6);
+        assert_eq!(fx.portal, 0.25);
+        assert_eq!(fx.o_portal, 0.2);
     }
 }

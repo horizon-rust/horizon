@@ -11,7 +11,7 @@
 //! renderer's [`BlockAnim`]. Its tick methods take what the level answers
 //! (blocks, entities, game time) as closures, so the parity fixture can drive
 //! them with scripted inputs (`tools/test_block_entity_anim_parity.py`).
-use crate::block_entity_render::BlockAnim;
+use crate::block_entity_render::{AnimKind, BlockAnim};
 use crate::fast_hash::FxHashMap;
 use horizon_core::{
     geometry::trig::{self, Mth},
@@ -844,32 +844,43 @@ pub enum Ticker {
 }
 
 /// The [`Ticker`] of a block state, by block name and property lookup.
+///
+/// Vanilla picks a ticker for the block entity type (`BlockEntity.getTicker`):
+/// chests, trapped chests, copper chests and ender chests run the lid's,
+/// shulker boxes the box's, and so on. A content block answers with its
+/// template's entity type through [`crate::containers::block_entity_type`], so
+/// a content block on a chest, copper chest or shulker box template keeps its
+/// ticker and with it the opener count, `container_open` and hinge sound. The
+/// skull ticker is the block's own (`dragon` and `piglin` heads), not its
+/// entity type's, so it still asks the id.
 pub fn ticker(name: &str, prop: impl Fn(&str) -> Option<String>) -> Option<Ticker> {
-    let name = name.strip_prefix("minecraft:").unwrap_or(name);
-    let unwaxed = name.strip_prefix("waxed_").unwrap_or(name);
-    Some(match unwaxed {
-        "chest"
-        | "trapped_chest"
-        | "ender_chest"
-        | "copper_chest"
-        | "exposed_copper_chest"
-        | "weathered_copper_chest"
-        | "oxidized_copper_chest" => Ticker::Lid,
-        "enchanting_table" => Ticker::Book,
-        "bell" => Ticker::Bell,
-        "conduit" => Ticker::Conduit,
-        "decorated_pot" => Ticker::Pot,
-        "end_gateway" => Ticker::Gateway,
-        "dragon_head" | "dragon_wall_head" | "piglin_head" | "piglin_wall_head" => Ticker::Skull {
-            powered: prop("powered").as_deref() == Some("true"),
-        },
-        n if n.ends_with("shulker_box") => Ticker::Shulker {
+    use crate::containers::block_entity_type;
+    Some(match block_entity_type(name) {
+        Some("minecraft:chest" | "minecraft:trapped_chest" | "minecraft:ender_chest") => {
+            Ticker::Lid
+        }
+        Some("minecraft:enchanting_table") => Ticker::Book,
+        Some("minecraft:bell") => Ticker::Bell,
+        Some("minecraft:conduit") => Ticker::Conduit,
+        Some("minecraft:decorated_pot") => Ticker::Pot,
+        Some("minecraft:end_gateway") => Ticker::Gateway,
+        Some("minecraft:shulker_box") => Ticker::Shulker {
             facing: prop("facing")
                 .as_deref()
                 .and_then(direction_index)
                 .unwrap_or(1),
         },
-        _ => return None,
+        _ => {
+            let bare = name.strip_prefix("minecraft:").unwrap_or(name);
+            match bare {
+                "dragon_head" | "dragon_wall_head" | "piglin_head" | "piglin_wall_head" => {
+                    Ticker::Skull {
+                        powered: prop("powered").as_deref() == Some("true"),
+                    }
+                }
+                _ => return None,
+            }
+        }
     })
 }
 
@@ -1011,19 +1022,28 @@ impl BlockEntityAnims {
         let mut anim = BlockAnim {
             sherds,
             // Gateways not ticked yet render settled (no beam).
-            gateway: self
-                .gateways
-                .get(&pos)
-                .map_or((i64::MAX, 0), |g| (g.age, g.teleport_cooldown)),
+            gateway: if self.gateways.is_empty() {
+                (i64::MAX, 0)
+            } else {
+                self.gateways
+                    .get(&pos)
+                    .map_or((i64::MAX, 0), |g| (g.age, g.teleport_cooldown))
+            },
             ..BlockAnim::default()
         };
-        if let Some(b) = self.books.get(&pos) {
+        if !self.books.is_empty()
+            && let Some(b) = self.books.get(&pos)
+        {
             anim.book = *b;
         }
-        if let Some(s) = self.shulkers.get(&pos) {
+        if !self.shulkers.is_empty()
+            && let Some(s) = self.shulkers.get(&pos)
+        {
             anim.shulker = (s.progress, s.progress_old);
         }
-        if let Some(b) = self.bells.get(&pos) {
+        if !self.bells.is_empty()
+            && let Some(b) = self.bells.get(&pos)
+        {
             anim.bell_ticks = b.ticks;
             anim.bell_shake = b
                 .shaking
@@ -1031,20 +1051,322 @@ impl BlockEntityAnims {
                 .flatten()
                 .map(|d| DIRECTIONS[usize::from(d)]);
         }
-        if let Some(c) = self.conduits.get(&pos) {
+        if !self.conduits.is_empty()
+            && let Some(c) = self.conduits.get(&pos)
+        {
             anim.conduit = (c.tick_count, c.is_active, c.is_hunting, c.active_rotation);
         }
-        if let Some(s) = self.skulls.get(&pos) {
+        if !self.skulls.is_empty()
+            && let Some(s) = self.skulls.get(&pos)
+        {
             anim.skull = (s.animating, s.tick_count);
         }
-        if let Some(w) = self.pots.get(&pos)
+        if !self.pots.is_empty()
+            && let Some(w) = self.pots.get(&pos)
             && w.style.is_some()
         {
-            // extractRenderState never copies lastWobbleStyle into the render
-            // state, so DecoratedPotRenderer.submit always takes the
-            // non-POSITIVE branch (with the style's own duration).
-            anim.wobble = Some((false, w.progress(game_time, partial)));
+            // `DecoratedPotRenderer.extractRenderState` copies `lastWobbleStyle`
+            // into the render state (26.4+), so submit takes the style's branch.
+            anim.wobble = Some((
+                w.style == Some(WobbleStyle::Positive),
+                w.progress(game_time, partial),
+            ));
         }
         anim
+    }
+
+    /// Animation state for one known block-entity `kind`, probing only that
+    /// kind's map (and skipping hashing altogether when that map is empty).
+    pub fn block_anim_for(
+        &self,
+        pos: [i32; 3],
+        kind: AnimKind,
+        game_time: i64,
+        partial: f32,
+        sherds: [Option<String>; 4],
+    ) -> BlockAnim {
+        let mut anim = BlockAnim {
+            sherds,
+            gateway: (i64::MAX, 0),
+            ..BlockAnim::default()
+        };
+        match kind {
+            AnimKind::Shulker => {
+                if !self.shulkers.is_empty()
+                    && let Some(s) = self.shulkers.get(&pos)
+                {
+                    anim.shulker = (s.progress, s.progress_old);
+                }
+            }
+            AnimKind::Bell => {
+                if !self.bells.is_empty()
+                    && let Some(b) = self.bells.get(&pos)
+                {
+                    anim.bell_ticks = b.ticks;
+                    anim.bell_shake = b
+                        .shaking
+                        .then_some(b.click_direction)
+                        .flatten()
+                        .map(|d| DIRECTIONS[usize::from(d)]);
+                }
+            }
+            AnimKind::DecoratedPot => {
+                if !self.pots.is_empty()
+                    && let Some(w) = self.pots.get(&pos)
+                    && w.style.is_some()
+                {
+                    anim.wobble = Some((
+                        w.style == Some(WobbleStyle::Positive),
+                        w.progress(game_time, partial),
+                    ));
+                }
+            }
+            AnimKind::Skull => {
+                if !self.skulls.is_empty()
+                    && let Some(s) = self.skulls.get(&pos)
+                {
+                    anim.skull = (s.animating, s.tick_count);
+                }
+            }
+            AnimKind::Gateway => {
+                if !self.gateways.is_empty()
+                    && let Some(g) = self.gateways.get(&pos)
+                {
+                    anim.gateway = (g.age, g.teleport_cooldown);
+                }
+            }
+            AnimKind::Conduit => {
+                if !self.conduits.is_empty()
+                    && let Some(c) = self.conduits.get(&pos)
+                {
+                    anim.conduit = (c.tick_count, c.is_active, c.is_hunting, c.active_rotation);
+                }
+            }
+            AnimKind::Book => {
+                if !self.books.is_empty()
+                    && let Some(b) = self.books.get(&pos)
+                {
+                    anim.book = *b;
+                }
+            }
+        }
+        anim
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_anim_for_matches_block_anim_across_all_kinds() {
+        let mut anims = BlockEntityAnims::default();
+        let pos = [3, 65, -7];
+        let empty_sherds: [Option<String>; 4] = Default::default();
+
+        // Empty maps fast path.
+        let full_empty = anims.block_anim(pos, 100, 0.5, empty_sherds.clone());
+        for kind in [
+            AnimKind::Shulker,
+            AnimKind::Bell,
+            AnimKind::DecoratedPot,
+            AnimKind::Skull,
+            AnimKind::Gateway,
+            AnimKind::Conduit,
+            AnimKind::Book,
+        ] {
+            let targeted = anims.block_anim_for(pos, kind, 100, 0.5, empty_sherds.clone());
+            assert_eq!(targeted.shulker, full_empty.shulker);
+            assert_eq!(targeted.bell_ticks, full_empty.bell_ticks);
+            assert_eq!(targeted.bell_shake, full_empty.bell_shake);
+            assert_eq!(targeted.wobble, full_empty.wobble);
+            assert_eq!(targeted.skull, full_empty.skull);
+            assert_eq!(targeted.gateway, full_empty.gateway);
+            assert_eq!(targeted.conduit, full_empty.conduit);
+            assert_eq!(targeted.book, full_empty.book);
+        }
+
+        // Populated maps: every targeted query matches the corresponding slice of `block_anim`.
+        anims.shulkers.insert(
+            pos,
+            Shulker {
+                progress: 0.75,
+                progress_old: 0.5,
+                ..Default::default()
+            },
+        );
+        anims.bells.insert(
+            pos,
+            Bell {
+                ticks: 14,
+                shaking: true,
+                click_direction: Some(3),
+                ..Default::default()
+            },
+        );
+        anims.pots.insert(
+            pos,
+            PotWobble {
+                started_at: 96,
+                style: Some(WobbleStyle::Positive),
+            },
+        );
+        anims.skulls.insert(
+            pos,
+            Skull {
+                animating: true,
+                tick_count: 23,
+            },
+        );
+        anims.gateways.insert(
+            pos,
+            EndGateway {
+                age: 42,
+                teleport_cooldown: 11,
+            },
+        );
+        anims.conduits.insert(
+            pos,
+            Conduit {
+                tick_count: 88,
+                active_rotation: 12.5,
+                is_active: true,
+                is_hunting: true,
+                effect_blocks: Vec::new(),
+            },
+        );
+        anims.books.insert(
+            pos,
+            EnchantingBook {
+                time: 19,
+                open: 0.8,
+                o_open: 0.6,
+                ..Default::default()
+            },
+        );
+
+        let sherds = [
+            Some("minecraft:angler_pottery_sherd".to_owned()),
+            None,
+            Some("minecraft:blade_pottery_sherd".to_owned()),
+            None,
+        ];
+        let full = anims.block_anim(pos, 100, 0.25, sherds.clone());
+
+        assert_eq!(
+            anims
+                .block_anim_for(pos, AnimKind::Shulker, 100, 0.25, empty_sherds.clone())
+                .shulker,
+            full.shulker
+        );
+        let bell = anims.block_anim_for(pos, AnimKind::Bell, 100, 0.25, empty_sherds.clone());
+        assert_eq!(bell.bell_ticks, full.bell_ticks);
+        assert_eq!(bell.bell_shake, full.bell_shake);
+        let pot = anims.block_anim_for(pos, AnimKind::DecoratedPot, 100, 0.25, sherds);
+        assert_eq!(pot.wobble, full.wobble);
+        assert_eq!(pot.sherds, full.sherds);
+        assert_eq!(
+            anims
+                .block_anim_for(pos, AnimKind::Skull, 100, 0.25, empty_sherds.clone())
+                .skull,
+            full.skull
+        );
+        assert_eq!(
+            anims
+                .block_anim_for(pos, AnimKind::Gateway, 100, 0.25, empty_sherds.clone())
+                .gateway,
+            full.gateway
+        );
+        assert_eq!(
+            anims
+                .block_anim_for(pos, AnimKind::Conduit, 100, 0.25, empty_sherds.clone())
+                .conduit,
+            full.conduit
+        );
+        assert_eq!(
+            anims
+                .block_anim_for(pos, AnimKind::Book, 100, 0.25, empty_sherds)
+                .book,
+            full.book
+        );
+    }
+
+    /// `ShulkerBoxBlockEntity.tick` is a shulker box's own: the block entity
+    /// type is looked up by the block's full id, so a vanilla box keeps its
+    /// ticker and a chest gets the lid's, not the box's.
+    #[test]
+    fn a_vanilla_shulker_box_keeps_its_ticker() {
+        let facing = |key: &str| (key == "facing").then(|| "up".to_owned());
+        assert_eq!(
+            ticker("minecraft:red_shulker_box", facing),
+            Some(Ticker::Shulker { facing: 1 })
+        );
+        assert_eq!(
+            ticker("minecraft:shulker_box", facing),
+            Some(Ticker::Shulker { facing: 1 })
+        );
+        assert_eq!(
+            ticker("minecraft:waxed_copper_chest", facing),
+            Some(Ticker::Lid)
+        );
+    }
+
+    /// The installed table (`register_block_entity_types`) maps a content block
+    /// to the entity type of its vanilla template. The ticker asks that type,
+    /// so a content chest or copper chest keeps the lid's ticker, and with it
+    /// the opener count, `container_open` and hinge sound; an id that only
+    /// ends like a chest and has no such template stays none.
+    #[test]
+    fn a_content_chest_keeps_the_lids_ticker_by_its_template() {
+        use crate::block_entity_types::{BlockEntityTypes, install};
+        let mut types = BlockEntityTypes::new(
+            Default::default(),
+            vec![
+                "minecraft:chest".to_owned(),
+                "minecraft:shulker_box".to_owned(),
+            ],
+        );
+        for (block, template) in [
+            ("fieldtest:crate_of_stuff", "minecraft:chest"),
+            (
+                "fieldtest:copper_crate",
+                "minecraft:waxed_oxidized_copper_chest",
+            ),
+        ] {
+            types.template(
+                block.to_owned(),
+                template.to_owned(),
+                "minecraft:chest".to_owned(),
+            );
+            types.add_valid(block, "minecraft:chest").unwrap();
+        }
+        install(types).unwrap();
+        let facing = |key: &str| (key == "facing").then(|| "up".to_owned());
+        assert_eq!(
+            crate::containers::default_name_key("fieldtest:crate_of_stuff"),
+            Some("container.chest")
+        );
+        assert_eq!(
+            crate::containers::block_menu_type("fieldtest:copper_crate"),
+            Some("minecraft:generic_9x3")
+        );
+        assert_eq!(
+            ticker("fieldtest:crate_of_stuff", facing),
+            Some(Ticker::Lid)
+        );
+        assert_eq!(ticker("fieldtest:copper_crate", facing), Some(Ticker::Lid));
+        // A content id that only ends like a chest, with no template, is no chest.
+        assert_eq!(ticker("fieldtest:fake_chest", facing), None);
+        assert_eq!(
+            crate::containers::default_name_key("fieldtest:fake_chest"),
+            None
+        );
+        // Vanilla blocks still answer without a table entry of their own.
+        assert_eq!(ticker("minecraft:trapped_chest", facing), Some(Ticker::Lid));
+        assert_eq!(ticker("minecraft:ender_chest", facing), Some(Ticker::Lid));
+        assert_eq!(
+            ticker("minecraft:red_shulker_box", facing),
+            Some(Ticker::Shulker { facing: 1 })
+        );
     }
 }

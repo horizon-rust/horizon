@@ -26,6 +26,10 @@ use horizon_world::level::Ticks;
 pub(super) struct Bolt {
     /// The entity id a server's players know it by (0 until it has one).
     pub id: u32,
+    /// The UUID an NBT summon gave it (`Entity.load`'s `UUID`): while the
+    /// bolt lives another summon carrying it is refused as a duplicate.
+    /// None for a bolt no compound named (weather, trident, channelled).
+    pub(super) uuid: Option<[i32; 4]>,
     pub at: [f64; 3],
     life: i32,
     flashes: i32,
@@ -49,6 +53,12 @@ pub(super) struct Bolt {
     /// the host, `Some(Some(conn))` for a guest.
     pub cause: Option<Option<u32>>,
 }
+fn bolt_instance(b: &Bolt) -> horizon_client::gfx::lightning::Bolt {
+    horizon_client::gfx::lightning::Bolt {
+        at: b.at,
+        seed: b.seed,
+    }
+}
 /// The box `LightningBolt.tick` collects the `LightningStrikeTrigger` bystanders from: 15 blocks
 /// around the bolt, 15 down and `6 + 15` up.
 fn in_viewer_box(bolt: [f64; 3], p: [f64; 3]) -> bool {
@@ -65,12 +75,50 @@ fn thunder_strike_column(ticks: &mut Ticks, cx: i32, cz: i32) -> (i32, i32) {
     (r.x, r.z)
 }
 
+/// The block an entity's feet are in (`Entity.blockPosition`).
+fn block_position(p: Vec3) -> [i32; 3] {
+    [p.x.floor() as i32, p.y.floor() as i32, p.z.floor() as i32]
+}
+
+/// `findLightningTargetAround`'s search box:
+/// `AABB.encapsulatingFullBlocks(center, center.atY(level.getMaxY() + 1)).inflate(3)`,
+/// with `center` the column's motion-blocking top and `max_y` the level's
+/// highest block Y (`Level.getMaxY`). It spans `[x - 3, x + 4)`, `[top - 3,
+/// max_y + 5)` and `[z - 3, z + 4)`.
+fn lightning_search_box([x, top, z]: [i32; 3], max_y: i32) -> Aabb {
+    Aabb::new(
+        Vec3::new(f64::from(x - 3), f64::from(top - 3), f64::from(z - 3)),
+        Vec3::new(f64::from(x + 4), f64::from(max_y + 5), f64::from(z + 4)),
+    )
+}
+
+/// The players `findLightningTargetAround` may strike: each of `players` that
+/// is alive (`isAlive`: spectators too), whose box meets `search`, under open
+/// sky at its block position (`sees_sky`). `players` are the level's
+/// (`level_players_iter`): a server has none of its own.
+fn players_to_strike(
+    players: impl IntoIterator<Item = super::natural_spawning::LevelPlayer>,
+    search: Aabb,
+    sees_sky: impl Fn([i32; 3]) -> bool,
+) -> Vec<[i32; 3]> {
+    players
+        .into_iter()
+        .filter(|p| p.alive && search.intersects(p.bounds))
+        .map(|p| block_position(p.position))
+        .filter(|p| sees_sky(*p))
+        .collect()
+}
+
 #[cfg(test)]
 impl Bolt {
+    pub(in crate::game) fn life(&self) -> i32 {
+        self.life
+    }
     /// A spent bolt at `at`, for tests that call `thunder_hit` directly.
     pub(in crate::game) fn struck_at(id: u32, at: [f64; 3]) -> Self {
         Self {
             id,
+            uuid: None,
             at,
             life: 0,
             flashes: 0,
@@ -88,17 +136,24 @@ impl Bolt {
 }
 
 impl Game<'_> {
-    /// `ServerChunkCache.tickSpawningChunk`: one `tickThunder` roll per
-    /// spawning chunk (within 128 blocks of a player) that is in entity
-    /// ticking range.
-    pub(super) fn tick_thunder(&mut self) {
-        // isRaining (rain level > 0.2) and isThundering (> 0.9) both need
-        // Level.canHaveWeather: sky light, no ceiling and not the End.
+    /// `ServerLevel.isThundering` with `Level.canHaveWeather`: rain level
+    /// over 0.2 and thunder over 0.9, under open sky (sky light, no
+    /// ceiling, not the End), outside a debug world.
+    pub(super) fn thundering_now(&self) -> bool {
         let (rain, thunder) = self.world.weather.levels(1.0);
         let weather = self.world.shape.sky_light
             && !self.world.shape.has_ceiling
             && self.dim != super::Dim::End;
-        if rain <= 0.2 || thunder <= 0.9 || !weather || self.world_debug {
+        rain > 0.2 && thunder > 0.9 && weather && !self.world_debug
+    }
+    /// A region game's thunder rolls: its own spawning chunks (within 128
+    /// blocks of its players) in entity ticking range, as
+    /// [`Self::tick_thunder`] always did here. The server game's pass rolls
+    /// thunder inside its spawning pass ([`Self::thunder_pass`] there); a
+    /// region's chunks are not that pass's candidates, so the region still
+    /// rolls its own, over the same filtered candidates.
+    pub(super) fn tick_thunder(&mut self) {
+        if !self.thundering_now() {
             return;
         }
         let mut scratch = std::mem::take(&mut self.spawn_scratch);
@@ -107,57 +162,83 @@ impl Game<'_> {
         scratch
             .candidates
             .retain(|&(x, z)| levels.random_ticking(x, z));
-        for (cx, cz) in scratch.candidates.drain(..) {
+        let chunks = std::mem::take(&mut scratch.candidates);
+        self.spawn_scratch = scratch;
+        self.thunder_pass(&chunks);
+    }
+    /// `ServerChunkCache.tickSpawningChunk`'s thunder rolls over `chunks`
+    /// (already filtered to random-ticking chunks), drawing from the level
+    /// random in chunk order. Used when no serial spawn attempts interleave
+    /// with the rolls (`spawn_mobs` off, the parallel pass, or a region game).
+    pub(super) fn thunder_pass(&mut self, chunks: &[(i32, i32)]) {
+        let spawned_from = self.bolts.len();
+        for &(cx, cz) in chunks {
             if self.world.random.next_int_bound(100_000).unwrap_or(1) != 0 {
                 continue;
             }
-            // getBlockRandomPos(minX, 0, minZ, 15)
-            let (x, z) = thunder_strike_column(&mut self.block_ticks, cx, cz);
-            let Some(pos) = self.lightning_target(x, z) else {
-                continue;
-            };
-            let p = BlockPos::new(pos[0], pos[1], pos[2]);
-            if !self.with_level(|b, level, _| b.is_raining_at(level, p)) {
-                continue;
-            }
-            // Skeleton trap: the local effective difficulty / 100
-            // (`getCurrentDifficultyAt(pos)`).
-            let difficulty = f64::from(
-                self.local_difficulty([f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])])
-                    .effective,
-            );
-            let below = &self
-                .res
-                .facts()
-                .get(self.world.block(pos[0], pos[1] - 1, pos[2]))
-                .name;
-            let trap = self
-                .ui
-                .rules
-                .bool_at(horizon_client::gamerules::vanilla::SPAWN_MOBS)
-                && self.world.random.next_double() < difficulty * 0.01
-                && !below.ends_with("lightning_rod");
-            if !self.lightning_strike_allowed(None, pos, "weather") {
-                continue;
-            }
-            if trap {
-                let at = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
-                // ServerLevel.tickChunk: a trap horse waits for a player.
-                if let Some(id) = self.spawn_mob_raw("minecraft:skeleton_horse", at, false)
-                    && let Some(h) = self.mobs.iter_mut().find(|m| m.id == id)
-                {
-                    h.extra.trap = true;
-                    h.extra.age = 0;
-                }
-            }
-            let at = [
-                f64::from(pos[0]) + 0.5,
-                f64::from(pos[1]),
-                f64::from(pos[2]) + 0.5,
-            ];
-            self.spawn_bolt(at, trap);
+            self.thunder_strike_chunk(cx, cz);
         }
-        self.spawn_scratch = scratch;
+        self.tick_fresh_bolts(spawned_from);
+    }
+    /// The strike half of `ServerLevel.tickThunder` after the 1-in-100,000
+    /// roll for chunk `(cx, cz)` succeeds.
+    pub(super) fn thunder_strike_chunk(&mut self, cx: i32, cz: i32) {
+        // getBlockRandomPos(minX, 0, minZ, 15)
+        let (x, z) = thunder_strike_column(&mut self.block_ticks, cx, cz);
+        let Some(pos) = self.lightning_target(x, z) else {
+            return;
+        };
+        let p = BlockPos::new(pos[0], pos[1], pos[2]);
+        if !self.with_level(|b, level, _| b.is_raining_at(level, p)) {
+            return;
+        }
+        // Skeleton trap: the local effective difficulty / 100
+        // (`getCurrentDifficultyAt(pos)`).
+        let difficulty = f64::from(
+            self.local_difficulty([f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])])
+                .effective,
+        );
+        let below = &self
+            .res
+            .facts()
+            .get(self.world.block(pos[0], pos[1] - 1, pos[2]))
+            .name;
+        let trap = self
+            .ui
+            .rules
+            .bool_at(horizon_client::gamerules::vanilla::SPAWN_MOBS)
+            && self.world.random.next_double() < difficulty * 0.01
+            && !below.ends_with("lightning_rod");
+        if !self.lightning_strike_allowed(None, pos, "weather") {
+            return;
+        }
+        if trap {
+            let at = [f64::from(pos[0]), f64::from(pos[1]), f64::from(pos[2])];
+            // ServerLevel.tickChunk: a trap horse waits for a player.
+            if let Some(id) = self.spawn_mob_raw("minecraft:skeleton_horse", at, false)
+                && let Some(h) = self.mobs.iter_mut().find(|m| m.id == id)
+            {
+                h.extra.trap = true;
+                h.extra.age = 0;
+            }
+        }
+        let at = [
+            f64::from(pos[0]) + 0.5,
+            f64::from(pos[1]),
+            f64::from(pos[2]) + 0.5,
+        ];
+        self.spawn_bolt(at, trap);
+    }
+    /// A weather bolt joins before this tick's entity ticks, so its first
+    /// tick (sound, fire, rod) is this tick's, not the next: tick the bolts
+    /// spawned since `spawned_from`, under the same lease `tick_bolts` takes.
+    pub(super) fn tick_fresh_bolts(&mut self, spawned_from: usize) {
+        if self.bolts.len() > spawned_from {
+            let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
+            let mut fresh: Vec<Bolt> = self.bolts.drain(spawned_from..).collect();
+            fresh.retain_mut(|b| self.tick_one_bolt(b));
+            self.bolts.extend(fresh);
+        }
     }
     /// `ServerLevel.findLightningRod`: `PoiManager.findClosest` over the
     /// lightning rod points of interest within 128 blocks of `center` whose
@@ -228,38 +309,28 @@ impl Game<'_> {
             return Some(rod);
         }
         let sees_sky = |g: &Self, p: [i32; 3]| g.world.light(p[0], p[1], p[2]) >> 4 == 15;
+        let search = lightning_search_box([x, top.y, z], self.world.top_y() - 1);
         let mut candidates: Vec<[i32; 3]> = self
             .mobs
             .iter()
-            .filter(|m| m.alive())
-            .map(|m| {
-                [
-                    m.position.x.floor() as i32,
-                    m.position.y.floor() as i32,
-                    m.position.z.floor() as i32,
-                ]
-            })
-            .filter(|p| (p[0] - x).abs() <= 3 && (p[2] - z).abs() <= 3 && p[1] >= top.y - 3)
+            .filter(|m| m.alive() && search.intersects(m.bounds()))
+            .map(|m| block_position(m.position))
             .filter(|p| sees_sky(self, *p))
             .collect();
-        if let Some(p) = self
-            .player
-            .as_ref()
-            .filter(|p| !p.health.dead_or_dying())
-            .map(|p| {
-                [
-                    p.position.x.floor() as i32,
-                    p.position.y.floor() as i32,
-                    p.position.z.floor() as i32,
-                ]
-            })
-            && (p[0] - x).abs() <= 3
-            && (p[2] - z).abs() <= 3
-            && p[1] >= top.y - 3
-            && sees_sky(self, p)
-        {
-            candidates.push(p);
-        }
+        // The players are living entities too: every one in the level, as a
+        // server has no player of its own, only the ones it serves.
+        candidates.extend(players_to_strike(self.level_players_iter(), search, |p| {
+            sees_sky(self, p)
+        }));
+        // `ArmorStand extends LivingEntity`: `getEntitiesOfClass` includes a
+        // stand in the box like any other living entity.
+        candidates.extend(
+            self.armor_stands
+                .iter()
+                .filter(|s| s.health > 0.0 && search.intersects(s.bounds()))
+                .map(|s| block_position(s.position))
+                .filter(|p| sees_sky(self, *p)),
+        );
         if !candidates.is_empty() {
             let i = self
                 .world
@@ -271,10 +342,10 @@ impl Game<'_> {
         Some([x, top.y, z])
     }
     pub(super) fn spawn_bolt(&mut self, at: [f64; 3], visual_only: bool) {
-        if !visual_only {
-            let ctx = horizon_client::sculk::Context::default();
-            self.post_game_event("minecraft:lightning_strike", at, ctx);
-        }
+        // LightningBolt.tick: the LIGHTNING_STRIKE game event is posted for
+        // every server bolt; visualOnly only suppresses the fire it spawns.
+        let ctx = horizon_client::sculk::Context::default();
+        self.post_game_event("minecraft:lightning_strike", at, ctx);
         // The LightningBolt constructor: `seed`, then `flashes`.
         let mut random = EntityRandom::own(random_source::entity());
         let seed = random.next_long();
@@ -283,6 +354,7 @@ impl Game<'_> {
         let id = self.take_entity_id();
         self.bolts.push(Bolt {
             id,
+            uuid: None,
             at,
             life: 2,
             flashes,
@@ -318,6 +390,7 @@ impl Game<'_> {
         self.lightning_seen[0] += 1;
         self.bolts.push(Bolt {
             id,
+            uuid: None,
             at,
             life: 2,
             flashes,
@@ -381,73 +454,75 @@ impl Game<'_> {
     pub(super) fn tick_bolts(&mut self) {
         let _save_lease = horizon_client::join_seq::visibility::PassLease::enter();
         let mut bolts = std::mem::take(&mut self.bolts);
-        bolts.retain_mut(|b| {
-            if b.life == 2 {
-                // A client's bolt draws the pitches from its own random. Here one
-                // bolt stands for both copies, and both randoms are unseeded.
-                let pitch = 0.8 + b.random.next_float() * 0.2;
-                self.audio.play(
-                    "minecraft:entity.lightning_bolt.thunder",
-                    Some(b.at),
-                    10000.0,
-                    pitch,
-                );
-                let pitch = 0.5 + b.random.next_float() * 0.2;
-                self.audio.play(
-                    "minecraft:entity.lightning_bolt.impact",
-                    Some(b.at),
-                    2.0,
-                    pitch,
-                );
-                if !b.visual_only {
-                    // Only Normal and Hard start fires with the strike itself.
-                    if self.ui.difficulty >= 2 {
-                        let set = self.bolt_fire(b.at, 4, &mut b.random);
-                        b.fires += set;
-                    }
-                    self.strike_rod(b.at);
-                }
-                // LightningBolt.tick runs clearCopperOnLightningStrike for
-                // every server bolt, a skeleton trap's visual one included;
-                // a client's copy of a server bolt (spawn_remote_bolt) only
-                // flashes.
-                if self.remote.is_none() {
-                    self.bolt_clear_copper(b.at);
-                }
-            }
-            b.life -= 1;
-            if b.life < 0 {
-                if b.flashes == 0 {
-                    self.lightning_strike_triggers(b);
-                    return false;
-                }
-                if b.life < -b.random.next_int_bound(10).unwrap_or(0) {
-                    b.flashes -= 1;
-                    b.life = 1;
-                    b.seed = b.random.next_long();
-                    if !b.visual_only {
-                        let set = self.bolt_fire(b.at, 0, &mut b.random);
-                        b.fires += set;
-                    }
-                }
-            }
-            if b.life >= 0 {
-                if self.flash == 0 {
-                    self.lightning_seen[1] += 1;
-                }
-                self.flash = 2;
-                if !b.visual_only {
-                    let struck = self.thunder_hit(b);
-                    if let Some(cause) = b.cause {
-                        let who = cause.map_or(Target::Player, Target::Guest);
-                        self.for_player(who, |g| g.trigger_channeled_lightning(&struck));
-                    }
-                }
-            }
-            true
-        });
+        bolts.retain_mut(|b| self.tick_one_bolt(b));
         bolts.append(&mut self.bolts);
         self.bolts = bolts;
+    }
+    /// One bolt's tick (`LightningBolt.tick`); false once it is done.
+    fn tick_one_bolt(&mut self, b: &mut Bolt) -> bool {
+        if b.life == 2 {
+            // A client's bolt draws the pitches from its own random. Here one
+            // bolt stands for both copies, and both randoms are unseeded.
+            let pitch = 0.8 + b.random.next_float() * 0.2;
+            self.audio.play(
+                "minecraft:entity.lightning_bolt.thunder",
+                Some(b.at),
+                10000.0,
+                pitch,
+            );
+            let pitch = 0.5 + b.random.next_float() * 0.2;
+            self.audio.play(
+                "minecraft:entity.lightning_bolt.impact",
+                Some(b.at),
+                2.0,
+                pitch,
+            );
+            if !b.visual_only {
+                // Only Normal and Hard start fires with the strike itself.
+                if self.ui.difficulty >= 2 {
+                    let set = self.bolt_fire(b.at, 4, &mut b.random);
+                    b.fires += set;
+                }
+                self.strike_rod(b.at);
+            }
+            // LightningBolt.tick runs clearCopperOnLightningStrike for
+            // every server bolt, a skeleton trap's visual one included;
+            // a client's copy of a server bolt (spawn_remote_bolt) only
+            // flashes.
+            if self.remote.is_none() {
+                self.bolt_clear_copper(b.at);
+            }
+        }
+        b.life -= 1;
+        if b.life < 0 {
+            if b.flashes == 0 {
+                self.lightning_strike_triggers(b);
+                return false;
+            }
+            if b.life < -b.random.next_int_bound(10).unwrap_or(0) {
+                b.flashes -= 1;
+                b.life = 1;
+                b.seed = b.random.next_long();
+                if !b.visual_only {
+                    let set = self.bolt_fire(b.at, 0, &mut b.random);
+                    b.fires += set;
+                }
+            }
+        }
+        if b.life >= 0 {
+            if self.flash == 0 {
+                self.lightning_seen[1] += 1;
+            }
+            self.flash = 2;
+            if !b.visual_only {
+                let struck = self.thunder_hit(b);
+                if let Some(cause) = b.cause {
+                    let who = cause.map_or(Target::Player, Target::Guest);
+                    self.for_player(who, |g| g.trigger_channeled_lightning(&struck));
+                }
+            }
+        }
+        true
     }
     /// `LightningRodBlock.onLightningStrike`: powered for 8 ticks.
     fn strike_rod(&mut self, at: [f64; 3]) {
@@ -575,6 +650,114 @@ impl Game<'_> {
     /// `CHANNELED_LIGHTNING` counts them. Boats, minecarts and experience
     /// orbs are hit too (`VehicleEntity.hurtServer` adds 5 x 10 > 40 and
     /// destroys them; an orb has 5 health).
+    /// `Entity.thunderHit` for the living mob `id` as hit by bolt `bolt`
+    /// striking at `at`: None when the entity is not live before or after
+    /// `entity_struck_by_lightning`, Some(false) when that hook cancelled the
+    /// hit, Some(true) when the hit ran. `converted` and `powered` hold the
+    /// bolt's once-per-bolt conversions and charged creepers; with `burn`
+    /// false, fire ticks the base hit added are restored.
+    pub(in crate::game) fn thunder_hit_mob(
+        &mut self,
+        id: u32,
+        bolt: u32,
+        at: [f64; 3],
+        converted: &mut Vec<u32>,
+        powered: &mut Vec<u32>,
+        burn: bool,
+    ) -> Option<bool> {
+        self.mobs.iter().position(|m| m.id == id && m.alive())?;
+        if !self.lightning_may_strike(id, bolt) {
+            return Some(false);
+        }
+        let index = self.mobs.iter().position(|m| m.id == id && m.alive())?;
+        let peaceful = self.ui.difficulty == 0;
+        // LivingConversionEvent.Pre: a canceled conversion leaves the mob to
+        // the lightning's fire and damage, as `super.thunderHit`.
+        let outcome = match self.mobs[index].species() {
+            Species::Pig if !peaceful => Some("minecraft:zombified_piglin"),
+            Species::Villager if !peaceful => Some("minecraft:witch"),
+            _ => None,
+        };
+        if let Some(outcome) = outcome {
+            let old = self.mobs[index].clone();
+            let params = horizon_client::mobs::conversion::Params {
+                keep_equipment: false,
+                preserve_can_pick_up_loot: old.species() == Species::Pig,
+            };
+            if let Some(new_id) = self.convert_to(&old, outcome, params, false, |_, _| {}) {
+                if !burn && let Some(new) = self.mobs.iter_mut().find(|m| m.id == new_id) {
+                    new.fire_ticks = old.fire_ticks;
+                }
+                return Some(true);
+            }
+        }
+        let index = self.mobs.iter().position(|m| m.id == id && m.alive())?;
+        let damage = Damage {
+            kind: DamageKind::LightningBolt,
+            attacker: None,
+            from: Some(at),
+            attacker_species: None,
+            direct: false,
+            direct_on_fire: false,
+        };
+        let m = &mut self.mobs[index];
+        let mob_at = [m.position.x, m.position.y, m.position.z];
+        match m.species() {
+            Species::Mooshroom => {
+                if !converted.contains(&m.id) {
+                    converted.push(m.id);
+                    m.extra.variant = 1 - m.extra.variant.min(1);
+                    self.audio
+                        .play("minecraft:entity.mooshroom.convert", Some(mob_at), 2.0, 1.0);
+                }
+                return Some(true);
+            }
+            Species::Turtle => {
+                m.damage(
+                    crate::game::entity::damage_level_of!(self),
+                    f32::MAX,
+                    damage,
+                );
+                return Some(true);
+            }
+            Species::Creeper => {
+                m.extra.charged = true;
+                powered.push(m.id);
+            }
+            // CopperGolem.thunderHit (after Entity.thunderHit's fire and
+            // damage): once per bolt, an oxidized golem goes back one step
+            // and its weathering timer (or wax, -2) is reset to -1.
+            Species::CopperGolem if !converted.contains(&m.id) => {
+                converted.push(m.id);
+                if m.extra.variant > 0 {
+                    m.extra.vector[0] = -1.0;
+                    m.extra.variant =
+                        horizon_client::mobs::copper_golem::weather_previous(m.extra.variant);
+                    self.persist.force_meta(m.id, 16);
+                }
+            }
+            _ => {}
+        }
+        // Entity.thunderHit: burning (8 seconds) and 5 lightning damage.
+        let fire_ticks = m.fire_ticks;
+        m.fire_ticks += 1;
+        if m.fire_ticks == 0 {
+            m.ignite_for_ticks(160);
+        }
+        m.damage(crate::game::entity::damage_level_of!(self), 5.0, damage);
+        self.settle_creaking_hurt(id);
+        if !burn && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
+            m.fire_ticks = fire_ticks;
+        }
+        Some(true)
+    }
+
+    /// `thunderHit` for entities whose box meets the strike box, 3 blocks
+    /// around and up to 9 above (`getEntities(this, AABB)` tests boxes, not
+    /// positions). Returns the mobs in that box before the hit, as
+    /// `CHANNELED_LIGHTNING` counts them. Boats, minecarts and experience
+    /// orbs are hit too (`VehicleEntity.hurtServer` adds 5 x 10 > 40 and
+    /// destroys them; an orb has 5 health).
     pub(in crate::game) fn thunder_hit(&mut self, b: &mut Bolt) -> Vec<EntityView> {
         let at = b.at;
         let strike = Aabb::new(
@@ -589,16 +772,9 @@ impl Game<'_> {
                 Vec3::new(p[0] + w, p[1] + h, p[2] + w),
             ))
         };
-        let damage = Damage {
-            kind: DamageKind::Generic,
-            attacker: None,
-            from: Some(b.at),
-            attacker_species: None,
-        };
         let bolt = b.id;
         let mut struck = Vec::new();
         let mut powered = Vec::new();
-        let peaceful = self.ui.difficulty == 0;
         let mut left = self.thunder_count(strike, ThunderHit::Mob);
         for h in self.entity_handles() {
             if left == 0 {
@@ -609,76 +785,10 @@ impl Game<'_> {
                 continue;
             }
             left -= 1;
+            let id = self.mobs[i].id;
             struck.push(self.mob_entity(&self.mobs[i]));
-            // LivingConversionEvent.Pre: a canceled conversion leaves the
-            // mob to the lightning's fire and damage, as `super.thunderHit`.
-            let outcome = match self.mobs[i].species() {
-                Species::Pig if !peaceful => Some("minecraft:zombified_piglin"),
-                Species::Villager if !peaceful => Some("minecraft:witch"),
-                _ => None,
-            };
-            b.hit.push(self.mobs[i].id);
-            if !self.lightning_may_strike(self.mobs[i].id, bolt) {
-                continue;
-            }
-            if let Some(outcome) = outcome {
-                let old = self.mobs[i].clone();
-                let params = horizon_client::mobs::conversion::Params {
-                    keep_equipment: false,
-                    preserve_can_pick_up_loot: old.species() == Species::Pig,
-                };
-                if self
-                    .convert_to(&old, outcome, params, false, |_, _| {})
-                    .is_some()
-                {
-                    continue;
-                }
-            }
-            let m = &mut self.mobs[i];
-            let at = [m.position.x, m.position.y, m.position.z];
-            match m.species() {
-                Species::Mooshroom => {
-                    if !b.converted.contains(&m.id) {
-                        b.converted.push(m.id);
-                        m.extra.variant = 1 - m.extra.variant.min(1);
-                        self.audio
-                            .play("minecraft:entity.mooshroom.convert", Some(at), 2.0, 1.0);
-                    }
-                    continue;
-                }
-                Species::Turtle => {
-                    m.damage(
-                        crate::game::entity::damage_level_of!(self),
-                        f32::MAX,
-                        damage,
-                    );
-                    continue;
-                }
-                Species::Creeper => {
-                    m.extra.charged = true;
-                    powered.push(m.id);
-                }
-                // CopperGolem.thunderHit (after Entity.thunderHit's fire and
-                // damage): once per bolt, an oxidized golem goes back one step
-                // and its weathering timer (or wax, -2) is reset to -1.
-                Species::CopperGolem if !b.converted.contains(&m.id) => {
-                    b.converted.push(m.id);
-                    if m.extra.variant > 0 {
-                        m.extra.vector[0] = -1.0;
-                        m.extra.variant =
-                            horizon_client::mobs::copper_golem::weather_previous(m.extra.variant);
-                        self.persist.force_meta(m.id, 16);
-                    }
-                }
-                _ => {}
-            }
-            // Entity.thunderHit: burning (8 seconds) and 5 lightning damage.
-            m.fire_ticks += 1;
-            if m.fire_ticks == 0 {
-                m.ignite_for_ticks(160);
-            }
-
-            m.damage(crate::game::entity::damage_level_of!(self), 5.0, damage);
+            b.hit.push(id);
+            let _ = self.thunder_hit_mob(id, bolt, at, &mut b.converted, &mut powered, true);
         }
         for entity in powered {
             self.native_creeper_power(entity, [at[0], at[1], at[2]]);
@@ -702,6 +812,12 @@ impl Game<'_> {
         // over the 40 a vehicle takes) destroys them. Lightning is no fire
         // source, so a TNT cart does not prime. `ExperienceOrb.hurtServer`:
         // 5 damage off 5 health. Last first, since each removes its entry.
+        let source = horizon_client::health::HurtSource {
+            damage_type: "minecraft:lightning_bolt",
+            causing: bolt as i32,
+            direct: bolt as i32,
+            position: Some(at),
+        };
         let mut left = self.thunder_count(strike, ThunderHit::Vehicle)
             + self.thunder_count(strike, ThunderHit::Orb);
         for h in self.entity_handles_rev() {
@@ -721,12 +837,6 @@ impl Game<'_> {
                 EntityHandle::Boat(i) => {
                     let id = self.boats[i].id;
                     let kind = self.boats[i].entity_type();
-                    let source = horizon_client::health::HurtSource {
-                        damage_type: "minecraft:lightning_bolt",
-                        causing: bolt as i32,
-                        direct: bolt as i32,
-                        position: Some(at),
-                    };
                     let vanilla = self.saved_refuses_damage(id, "minecraft:lightning_bolt", false);
                     if !self.native_nonliving_invulnerable(id, &kind, source, vanilla) {
                         self.hurt_boat(i, 5.0, false);
@@ -734,12 +844,6 @@ impl Game<'_> {
                 }
                 EntityHandle::Cart(i) => {
                     let (id, kind) = (self.carts[i].id, self.carts[i].kind.id());
-                    let source = horizon_client::health::HurtSource {
-                        damage_type: "minecraft:lightning_bolt",
-                        causing: bolt as i32,
-                        direct: bolt as i32,
-                        position: Some(at),
-                    };
                     let vanilla = self.saved_refuses_damage(id, "minecraft:lightning_bolt", false);
                     if !self.native_nonliving_invulnerable(id, kind, source, vanilla) {
                         self.hurt_cart(i, 5.0, false, false, CartHit::default());
@@ -747,12 +851,6 @@ impl Game<'_> {
                 }
                 EntityHandle::Orb(i) => {
                     let id = self.orbs[i].id;
-                    let source = horizon_client::health::HurtSource {
-                        damage_type: "minecraft:lightning_bolt",
-                        causing: bolt as i32,
-                        direct: bolt as i32,
-                        position: Some(at),
-                    };
                     let vanilla = self.saved_refuses_damage(id, "minecraft:lightning_bolt", false);
                     if !self.native_nonliving_invulnerable(
                         id,
@@ -779,7 +877,7 @@ impl Game<'_> {
                     if p.fire_ticks == 0
                         && let Err(error) = p.ignite_for_ticks(160)
                     {
-                        g.error = Some(error);
+                        g.error = Some(error.into());
                     }
                 }
                 g.hurt_player_by("minecraft:lightning_bolt", 5.0);
@@ -833,18 +931,50 @@ impl Game<'_> {
         &self,
         camera: glam::DVec3,
     ) -> Vec<horizon_client::gfx::lightning::Bolt> {
+        self.bolts_in_range(camera).map(bolt_instance).collect()
+    }
+
+    /// The bolts this frame draws: [`Self::bolt_instances`] but for those a mod hid.
+    pub(super) fn drawn_bolts(
+        &self,
+        camera: glam::DVec3,
+    ) -> Vec<horizon_client::gfx::lightning::Bolt> {
+        self.bolts_in_range(camera)
+            .filter(|b| !self.render_canceled(b.id))
+            .map(bolt_instance)
+            .collect()
+    }
+
+    fn bolts_in_range(&self, camera: glam::DVec3) -> impl Iterator<Item = &Bolt> {
         let range = 64.0 * self.view_scale();
         self.bolts
             .iter()
-            .filter(|b| {
-                let at = glam::DVec3::new(b.at[0], b.at[1], b.at[2]);
-                at.distance_squared(camera) < range * range
-            })
-            .map(|b| horizon_client::gfx::lightning::Bolt {
-                at: b.at,
-                seed: b.seed,
-            })
-            .collect()
+            .filter(move |b| glam::DVec3::from(b.at).distance_squared(camera) < range * range)
+    }
+
+    /// The mods' render hooks of each bolt. Bolts have a pass of their own, so this runs with the
+    /// frame's other entities, whose geometry what a mod draws joins.
+    pub(super) fn bolt_render_hooks(
+        &self,
+        camera: glam::DVec3,
+        partial: f32,
+        out: &mut Vec<horizon_client::mesher::Vertex>,
+    ) {
+        for b in self.bolts_in_range(camera) {
+            if self.mod_entity_pre(camera, out, || {
+                let at = b.at.into();
+                super::native_thing_draw::Thing::new(
+                    b.id,
+                    "minecraft:lightning_bolt",
+                    partial,
+                    at,
+                    at,
+                )
+                .lit(horizon_client::block_entity_render::vertex_light(0xFF))
+            }) {
+                self.mod_entity_post(camera, out);
+            }
+        }
     }
 }
 
@@ -852,7 +982,7 @@ impl Game<'_> {
     /// `EntityStruckByLightningEvent`, before `thunderHit` on entity `entity`
     /// from bolt `bolt`: false when a mod cancelled the hit. The entity still
     /// counts as struck (`hitEntities`).
-    fn lightning_may_strike(&mut self, entity: u32, bolt: u32) -> bool {
+    pub(in crate::game) fn lightning_may_strike(&mut self, entity: u32, bolt: u32) -> bool {
         if !self.native_authoritative()
             || !mod_api::__private::listened(mod_api::HookId::EntityStruckByLightning)
         {
@@ -874,10 +1004,11 @@ impl Game<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use horizon_client::entities::ArmorStand;
     use horizon_client::mobs::{Anim, Brain, Mob, MobType, Part, Species};
     use horizon_core::geometry::Vec3;
-    use mod_api::{self, ServerHost};
     use horizon_core::random::LegacyRandom;
+    use mod_api::{self, ServerHost};
     use std::sync::Arc;
 
     /// `LightningBolt.spawnFire` places nothing, and draws no extra sources,
@@ -982,6 +1113,80 @@ mod tests {
         assert!(!in_viewer_box(bolt, [0.0, 85.5, 0.0]));
         assert!(!in_viewer_box(bolt, [0.0, 48.5, 0.0]));
         assert!(!in_viewer_box(bolt, [15.5, 64.0, 0.0]));
+    }
+
+    /// `findLightningTargetAround` picks among the living entities whose box
+    /// meets its search box, players included. A server has no player of its
+    /// own, so a player it serves, standing in the open beside the column,
+    /// must be a target, or natural lightning never strikes a player there.
+    /// A dead one, one under a roof, one whose box stays 4 blocks off and one
+    /// whose box stays more than 3 below the column's top are not; one whose
+    /// centre is outside but whose box reaches into the search box is.
+    #[test]
+    fn lightning_can_strike_the_players_a_server_serves() {
+        use super::super::natural_spawning::LevelPlayer;
+        let served = |x: f64, y: f64, alive: bool| {
+            let position = Vec3::new(x, y, 0.5);
+            LevelPlayer {
+                uuid: 1,
+                position,
+                // A player's 0.6 x 1.8 box, so the test can tell a box from
+                // its centre.
+                bounds: Aabb::new(Vec3::new(x - 0.3, y, 0.2), Vec3::new(x + 0.3, y + 1.8, 0.8)),
+                alive,
+                creative: false,
+                spectator: false,
+            }
+        };
+        // The column at (0, 0) tops out at 64; a roof covers (1, 64, 0).
+        let open = |p: [i32; 3]| p != [1, 64, 0];
+        let search = lightning_search_box([0, 64, 0], 319);
+        assert_eq!(
+            players_to_strike([served(2.5, 64.0, true)], search, open),
+            vec![[2, 64, 0]]
+        );
+        // 4.2 is more than 3 blocks from the column, but the player's box
+        // starts at 3.9, inside `[x - 3, x + 4)`.
+        assert_eq!(
+            players_to_strike([served(4.2, 64.0, true)], search, open),
+            vec![[4, 64, 0]]
+        );
+        let players = [
+            served(2.5, 64.0, false),
+            served(1.5, 64.0, true),
+            served(4.5, 64.0, true),
+            served(0.5, 58.0, true),
+            served(-2.5, 61.0, true),
+            // Feet below `top - 3`, but the box reaches up to 61.8, into
+            // the search box.
+            served(0.5, 60.0, true),
+        ];
+        assert_eq!(
+            players_to_strike(players, search, open),
+            vec![[-3, 61, 0], [0, 60, 0]]
+        );
+    }
+
+    /// A stand is a `LivingEntity`: `findLightningTargetAround` includes it,
+    /// and its box decides, not its centre. Place one whose centre is 3.7
+    /// blocks from the column but whose box still reaches into the search
+    /// box; the bolt must land on the stand's block, not the column top.
+    #[test]
+    #[ignore = "daily"]
+    fn lightning_targets_an_armor_stand_by_its_box() {
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        // A one-block column at (8, 8) tops out at 64.
+        game.world.set(8, 63, 8, stone).unwrap();
+        game.armor_stands
+            .push(ArmorStand::new(1, Vec3::new(11.7, 64.0, 8.5), 0.0));
+        assert_eq!(game.lightning_target(8, 8), Some([11, 64, 8]));
     }
 
     #[test]
@@ -1127,6 +1332,7 @@ mod tests {
             game.ui.difficulty = 2;
             let mut bolt = Bolt {
                 id: 0,
+                uuid: None,
                 at: [0.0, 64.0, 0.0],
                 life: 0,
                 flashes: 0,
@@ -1242,6 +1448,98 @@ mod tests {
         }
     }
 
+    /// #11375: the thunder rolls draw from the spawning pass's level random
+    /// in chunk order (one roll per chunk, a strike column from the
+    /// `randValue` LCG only on a hit), never from the world's own stream.
+    #[test]
+    #[ignore = "daily"]
+    fn thunder_rolls_draw_from_the_pass_random_in_chunk_order() {
+        use horizon_core::random::{LegacyRandom, LevelRandom};
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        // A seed whose first roll hits (0 of 100000) and second misses.
+        let mut seed = 0;
+        loop {
+            let mut probe = LevelRandom::for_level(LegacyRandom::new(seed));
+            if probe.next_int_bound(100_000) == Ok(0) && probe.next_int_bound(100_000) != Ok(0) {
+                break;
+            }
+            seed += 1;
+        }
+        let mut reference = LevelRandom::for_level(LegacyRandom::new(seed));
+        assert_eq!(reference.next_int_bound(100_000), Ok(0));
+        assert_ne!(reference.next_int_bound(100_000), Ok(0));
+        game.world.random = LevelRandom::for_level(LegacyRandom::new(seed));
+        let before = game.block_ticks.random_tick_value;
+        game.thunder_pass(&[(0, 0), (1, 0)]);
+        assert_eq!(
+            game.block_ticks.random_tick_value,
+            before.wrapping_mul(3).wrapping_add(1_013_904_223),
+            "one strike column drawn, for the hit chunk only"
+        );
+        assert_eq!(
+            game.world.random.next_int_bound(1 << 30),
+            reference.next_int_bound(1 << 30),
+            "the level random advanced by exactly the two rolls"
+        );
+    }
+
+    /// #11375 follow-up: a weather bolt spawned by the pass ticks in the
+    /// same server tick (life 2 -> 1: sound and fire), not the next one,
+    /// as it did when `tickThunder` ran just before the bolt ticks.
+    #[test]
+    #[ignore = "daily"]
+    fn a_weather_bolt_ticks_in_the_tick_it_spawned() {
+        use horizon_core::random::{LegacyRandom, LevelRandom};
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::server_game(&mut resources);
+        let mut seed = 0;
+        loop {
+            let mut probe = LevelRandom::for_level(LegacyRandom::new(seed));
+            if probe.next_int_bound(100_000) == Ok(0) {
+                break;
+            }
+            seed += 1;
+        }
+        game.world.random = LevelRandom::for_level(LegacyRandom::new(seed));
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        for x in 0..16 {
+            for z in 0..16 {
+                game.world.set(x, 63, z, stone).unwrap();
+            }
+        }
+        game.world.weather = horizon_client::world::Weather {
+            clear_time: 0,
+            rain_time: 6000,
+            thunder_time: 6000,
+            raining: true,
+            thundering: true,
+            rain_level: (1.0, 1.0),
+            thunder_level: (1.0, 1.0),
+        };
+        // `is_raining_at` needs the worldgen features installed and a rain
+        // biome under the strike column, as in the rain tests' fixture.
+        game.install_live_features();
+        let plains = u32::from(game.res.biomes().id("minecraft:plains"));
+        let chunk = std::sync::Arc::make_mut(game.world.chunks.get_mut(&(0, 0)).unwrap());
+        for section in &mut chunk.sections {
+            let section = std::sync::Arc::make_mut(section);
+            for i in 0..64 {
+                section.biomes.set(i, plains);
+            }
+        }
+        game.thunder_pass(&[(0, 0)]);
+        assert_eq!(game.bolts.len(), 1, "the hit roll spawned a weather bolt");
+        assert_eq!(
+            game.bolts[0].life, 1,
+            "the bolt already took its first tick in the spawning tick"
+        );
+    }
     /// `Pig.thunderHit`: striking a pig with lightning converts it to a zombified
     /// piglin while preserving age (#7510).
     #[test]
@@ -1266,6 +1564,7 @@ mod tests {
                 armor_toughness: 0.0,
                 knockback_resistance: 0.0,
                 jump_strength: 0.42,
+                spawn_reinforcements: 0.0,
                 attributes: Default::default(),
                 item_stack_limits: Default::default(),
                 attribute_bounds: Default::default(),
@@ -1276,6 +1575,8 @@ mod tests {
                 water_slowdown: 0.8,
                 air_speed: 0.02,
                 baby_scale: 0.5,
+                always_baby: false,
+                experience_multiplier: 1.0,
                 head_rot_speed: 10.0,
                 max_head_x_rot: 40.0,
                 max_head_y_rot: 75.0,
@@ -1368,6 +1669,7 @@ mod tests {
                 }
                 let mut bolt = Bolt {
                     id: 77,
+                    uuid: None,
                     at: [0.5, 64.0, 0.5],
                     life: 0,
                     flashes: 0,

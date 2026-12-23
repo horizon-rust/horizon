@@ -18,18 +18,25 @@ def fields(entity, keys):
 def groups():
     trident = '@e[type=trident,limit=1]'
     keys = ['pickup', 'HasBeenShot', 'LeftOwner']
+    # AbstractArrow's own saved values (#14823): getDoubleOr("damage", 2.0),
+    # getBooleanOr("crit", false), getByteOr("PierceLevel", 0).
+    arrow_keys = ['damage', 'crit', 'PierceLevel']
     saves = []
     for saved in ['', 'pickup:0b', 'pickup:1b', 'pickup:2b',
-                  'HasBeenShot:1b,LeftOwner:1b', 'HasBeenShot:0b,LeftOwner:0b']:
+                  'HasBeenShot:1b,LeftOwner:1b', 'HasBeenShot:0b,LeftOwner:0b',
+                  'damage:0.5d,crit:1b,PierceLevel:3b', 'damage:-2.5d,PierceLevel:-1b',
+                  'damage:3,PierceLevel:300s']:
         saves.append(command('/kill @e[type=trident]', False))
         suffix = ',' + saved if saved else ''
         saves.append(command('/summon trident 12.5 234 8.5 {NoGravity:1b' + suffix + '}'))
-        saves.extend(fields(trident, keys))
+        saves.extend(fields(trident, keys + arrow_keys))
     saves.extend([
         {'op': 'tick', 'n': 1},
-        *fields(trident, keys),
+        *fields(trident, keys + arrow_keys),
         command(f'/data merge entity {trident} {{pickup:0b,HasBeenShot:0b,LeftOwner:0b}}'),
         *fields(trident, keys),
+        command(f'/data merge entity {trident} {{damage:4.25d,PierceLevel:5b}}'),
+        *fields(trident, arrow_keys),
         command('/kill @e[type=trident]', False),
     ])
 
@@ -77,12 +84,13 @@ def groups():
     ]):
         x = 4096 + index * 48
         entity = f'@e[type={kind},limit=1]'
-        saved_keys = keys if kind == 'trident' else keys[1:]
+        saved_keys = keys + arrow_keys if kind == 'trident' else keys[1:]
+        arrow = ',damage:0.5d,crit:1b,PierceLevel:3b' if kind == 'trident' else ''
         reloads.extend([
             command(f'/forceload add {x} 4096', False),
             {'op': 'wait_chunks', 'chunks': [[x >> 4, 256]]},
             command(f'/summon {kind} {x + 8}.5 300 4104.5 '
-                    f'{{NoGravity:1b,HasBeenShot:{shot}b,LeftOwner:{shot}b}}'),
+                    f'{{NoGravity:1b,HasBeenShot:{shot}b,LeftOwner:{shot}b{arrow}}}'),
             *fields(entity, saved_keys),
             command(f'/forceload remove {x} 4096', False),
             {'op': 'tick', 'n': 60},
@@ -93,8 +101,25 @@ def groups():
             command(f'/kill {entity}', False),
             command(f'/forceload remove {x} 4096', False),
         ])
+    # `ThrownTrident.getLoyaltyFromItem`: the item's trident_return_acceleration,
+    # clamped to 0..127; the first returning tick shows it in Motion and Pos.
+    loyalty = [
+        command('/fill 32 229 32 35 229 35 stone', False),
+        command('/gamemode survival', False),
+        command('/tp @s 33.5 230 33.5 0 0', False),
+    ]
+    for level in [3, 127, 128, 200, 255]:
+        loyalty.extend([
+            command('/kill @e[type=trident]', False),
+            command('/summon trident 46.5 236 46.5 {NoGravity:1b,DealtDamage:1b,item:{id:"minecraft:trident",'
+                    f'count:1,components:{{"minecraft:enchantments":{{"minecraft:loyalty":{level}}}}}}}}}', False),
+            command(f'/data modify entity {trident} Owner set from entity @s UUID', False),
+            {'op': 'tick', 'n': 1},
+            *fields(trident, ['Motion', 'Pos']),
+        ])
+    loyalty.append(command('/kill @e[type=trident]', False))
     return [('trident saved flags', saves), ('trident flight and owner', lifecycle),
-            ('trident pickup modes', pickup),
+            ('trident pickup modes', pickup), ('trident loyalty from its item', loyalty),
             ('projectile chunk reload', reloads)]
 
 

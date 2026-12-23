@@ -131,11 +131,17 @@ pub enum PresentMode {
     Immediate,
 }
 
-/// `GpuSurface.PresentMode.getSupportedVsyncMode`: vsync means Fifo only,
-/// otherwise the first of Immediate, Mailbox, Fifo that is supported.
+/// `GpuSurface.PresentMode.getSupportedVsyncMode`: vsync means Fifo first,
+/// then the other tear-free mode (Mailbox) and only then Immediate, for a
+/// surface that offers no Fifo; otherwise the first of Immediate, Mailbox,
+/// Fifo that is supported.
 pub fn vsync_present_mode(supported: &[PresentMode], vsync: bool) -> Option<PresentMode> {
     let preferred: &[PresentMode] = if vsync {
-        &[PresentMode::Fifo]
+        &[
+            PresentMode::Fifo,
+            PresentMode::Mailbox,
+            PresentMode::Immediate,
+        ]
     } else {
         &[
             PresentMode::Immediate,
@@ -147,17 +153,26 @@ pub fn vsync_present_mode(supported: &[PresentMode], vsync: bool) -> Option<Pres
 }
 
 /// The present mode for the VSync option and Horizon's present-mode setting
-/// (`None` for Auto). VSync on always means Fifo, in a window and in
-/// fullscreen alike, as in vanilla; the setting chooses only while VSync is
-/// off, when the surface supports it, and otherwise vanilla's choice applies.
+/// (`None` for Auto). VSync on means Fifo first, in a window and in
+/// fullscreen alike, as in vanilla, falling back to Mailbox and then
+/// Immediate on a surface that offers no Fifo rather than configuring a
+/// mode it does not offer. With VSync off, explicit Mailbox falls back to
+/// tear-free Fifo rather than Immediate where Fifo is offered, and to
+/// vanilla's choice where a surface offers neither tear-free mode; other
+/// modes fall back to vanilla's choice when unavailable.
 pub fn chosen_present_mode(
     supported: &[PresentMode],
     vsync: bool,
     setting: Option<PresentMode>,
 ) -> Option<PresentMode> {
-    setting
-        .filter(|m| !vsync && supported.contains(m))
-        .or_else(|| vsync_present_mode(supported, vsync))
+    match setting {
+        Some(PresentMode::Mailbox) if !vsync => [PresentMode::Mailbox, PresentMode::Fifo]
+            .into_iter()
+            .find(|mode| supported.contains(mode))
+            .or_else(|| vsync_present_mode(supported, vsync)),
+        Some(mode) if !vsync && supported.contains(&mode) => Some(mode),
+        _ => vsync_present_mode(supported, vsync),
+    }
 }
 
 /// `FramerateLimiter.limitDisplayFPS` with an injectable clock so the sleep
@@ -205,7 +220,7 @@ impl LimiterClock for SystemClock {
             end,
             || self.nanos(),
             |step| {
-                std::thread::sleep(std::time::Duration::from_nanos(step as u64));
+                horizon_threads::sleep_high_res(std::time::Duration::from_nanos(step as u64));
             },
         );
     }
@@ -245,7 +260,7 @@ impl LimiterClock for SleepingClock {
         self.0.park(nanos);
     }
     fn spin(&mut self) {
-        std::thread::sleep(std::time::Duration::from_micros(50));
+        horizon_threads::sleep_high_res(std::time::Duration::from_micros(50));
     }
 }
 
@@ -627,9 +642,69 @@ pub fn settle_created_fullscreen(window: &winit::window::Window, fullscreen: boo
     }
 }
 
+/// Whether exclusive fullscreen can be asked for: winit ignores `Fullscreen::Exclusive` on
+/// Wayland, so a Wayland window asks for borderless on its monitor instead (#22192).
+fn exclusive_fullscreen_askable(exclusive: bool, wayland: bool) -> bool {
+    exclusive && !wayland
+}
+
+fn window_on_wayland(window: &winit::window::Window) -> bool {
+    use winit::raw_window_handle::{HasDisplayHandle, RawDisplayHandle};
+    matches!(
+        window.display_handle().map(|h| h.as_raw()),
+        Ok(RawDisplayHandle::Wayland(_))
+    )
+}
+
+/// A display mode as [`keeps_desktop_mode`] compares it: its size in physical pixels and its
+/// refresh rate in millihertz.
+type PixelMode = (winit::dpi::PhysicalSize<u32>, u32);
+
+/// A monitor's size and, where the system tells it, its refresh rate.
+type DesktopMode = (winit::dpi::PhysicalSize<u32>, Option<u32>);
+
+/// The desktop's mode on `monitor`. `live` is what the monitor reports now, which while the
+/// window holds an exclusive mode is that mode, so the one `seen` before then stands.
+fn desktop_mode<M: PartialEq>(
+    seen: &mut Option<(M, DesktopMode)>,
+    monitor: M,
+    live: DesktopMode,
+    holds_exclusive: bool,
+) -> DesktopMode {
+    match seen {
+        Some((of, desktop)) if holds_exclusive && *of == monitor => *desktop,
+        _ => {
+            *seen = Some((monitor, live));
+            live
+        }
+    }
+}
+
+/// Whether exclusive fullscreen on a Mac leaves the display in the mode it is in, so that the
+/// window takes the screen as borderless fullscreen does (#16768): with no mode `wanted`, or
+/// with one the `desktop` already shows.
+///
+/// Why: a Mac's Retina display lists two modes of the same pixel size. A 5K iMac's desktop
+/// can be 2048x1152 points drawn at 2x, 4096x2304 pixels; its twin is 4096x2304 points at 1x.
+/// winit lists modes with `CGDisplayCopyAllDisplayModes` and no options, which leaves the
+/// Retina one out, and tells sizes in pixels. So the only mode that looked like the desktop's
+/// was the 1x twin, and "stay in the desktop's mode" switched the display to it. Everything
+/// measured in points then covered half the width and height it had: the game sat in the
+/// bottom left (AppKit's origin) under a black area, and the pointer couldn't reach its menus.
+///
+/// `desktop` is the monitor's size with its refresh rate, `None` where the system doesn't tell
+/// the rate: then the size alone decides, as a mode of the same size can't be told from the
+/// desktop's.
+fn keeps_desktop_mode(wanted: Option<PixelMode>, desktop: DesktopMode) -> bool {
+    wanted.is_none_or(|(size, rate)| {
+        size == desktop.0 && desktop.1.is_none_or(|desktop_rate| desktop_rate == rate)
+    })
+}
+
 /// `Window.applyFullscreen`: the fullscreen the window asks for. Exclusive fullscreen takes
 /// `Monitor.getPreferredVideoMode` (the preferred mode if the monitor has it, else the desktop
-/// mode); a monitor with no usable mode falls back to borderless, as vanilla does.
+/// mode); a monitor with no usable mode falls back to borderless, as vanilla does. On a Mac the
+/// desktop mode is kept rather than set ([`keeps_desktop_mode`]).
 pub fn fullscreen_request(
     window: &winit::window::Window,
     exclusive: bool,
@@ -639,7 +714,7 @@ pub fn fullscreen_request(
     let monitor = window
         .current_monitor()
         .or_else(|| window.primary_monitor());
-    if !exclusive {
+    if !exclusive_fullscreen_askable(exclusive, window_on_wayland(window)) {
         return Fullscreen::Borderless(monitor);
     }
     let Some(monitor) = monitor else {
@@ -650,6 +725,30 @@ pub fn fullscreen_request(
             .video_modes()
             .find(|m| VideoMode::from_winit(m) == *p)
     });
+    // Only macOS lists the Retina twin's pixel size without the Retina mode itself; elsewhere a
+    // mode of the desktop's size is the desktop's, and setting it changes nothing on screen.
+    if cfg!(target_os = "macos") && {
+        thread_local! {
+            static SEEN: std::cell::RefCell<Option<(winit::monitor::MonitorHandle, DesktopMode)>> =
+                const { std::cell::RefCell::new(None) };
+        }
+        let desktop = SEEN.with_borrow_mut(|seen| {
+            desktop_mode(
+                seen,
+                monitor.clone(),
+                (monitor.size(), monitor.refresh_rate_millihertz()),
+                matches!(window.fullscreen(), Some(Fullscreen::Exclusive(_))),
+            )
+        });
+        keeps_desktop_mode(
+            wanted
+                .as_ref()
+                .map(|m| (m.size(), m.refresh_rate_millihertz())),
+            desktop,
+        )
+    } {
+        return Fullscreen::Borderless(Some(monitor));
+    }
     match wanted.or_else(|| monitor_current_mode(&monitor)) {
         Some(mode) => Fullscreen::Exclusive(mode),
         None => Fullscreen::Borderless(Some(monitor)),
@@ -678,10 +777,11 @@ pub fn icon() -> Option<winit::window::Icon> {
     decode_icon(icon_png()?)
 }
 
-fn decode_icon(png: &[u8]) -> Option<winit::window::Icon> {
+/// A window icon from an RGBA, RGB or palette PNG (expanded to RGBA), None when it does not decode.
+pub fn decode_icon(png: &[u8]) -> Option<winit::window::Icon> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
     decoder.ignore_checksums(true);
-    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    decoder.set_transformations(png::Transformations::ALPHA | png::Transformations::STRIP_16);
     let mut reader = decoder.read_info().ok()?;
     let mut bytes = vec![0; reader.output_buffer_size()?];
     let info = reader.next_frame(&mut bytes).ok()?;
@@ -748,6 +848,51 @@ pub fn display(window: &winit::window::Window) -> Option<Display> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #16768, with the modes a 5K iMac lists: its desktop is 4096x2304 pixels at 59 Hz (2048x1152
+    /// points at 2x), and the listed mode of that size is the 1x one.
+    #[test]
+    fn a_mac_keeps_its_desktop_mode_in_exclusive_fullscreen() {
+        let size = winit::dpi::PhysicalSize::<u32>::new;
+        let desktop = (size(4096, 2304), Some(59_000));
+        assert!(keeps_desktop_mode(None, desktop), "no mode picked");
+        assert!(
+            keeps_desktop_mode(Some((size(4096, 2304), 59_000)), desktop),
+            "the desktop's own size, whose listed mode is the 1x twin"
+        );
+        assert!(
+            !keeps_desktop_mode(Some((size(1920, 1080), 59_000)), desktop),
+            "another resolution is still set"
+        );
+        assert!(
+            !keeps_desktop_mode(Some((size(4096, 2304), 30_000)), desktop),
+            "another refresh rate is still set"
+        );
+        assert!(
+            keeps_desktop_mode(Some((size(4096, 2304), 59_000)), (size(4096, 2304), None)),
+            "a display that doesn't tell its rate is judged by size"
+        );
+    }
+
+    /// While an exclusive mode is set, the monitor reports that mode as its own: the desktop's
+    /// is still the one seen before, so asking for the set mode again doesn't drop it.
+    #[test]
+    fn an_exclusive_mode_is_not_taken_for_the_desktop() {
+        let size = winit::dpi::PhysicalSize::<u32>::new;
+        let (desktop, set) = (
+            (size(4096, 2304), Some(59_000)),
+            (size(1920, 1080), Some(59_000)),
+        );
+        let mut seen = None;
+        assert_eq!(desktop_mode(&mut seen, 1, desktop, false), desktop);
+        assert_eq!(desktop_mode(&mut seen, 1, set, true), desktop);
+        assert_eq!(
+            desktop_mode(&mut seen, 2, set, true),
+            set,
+            "another monitor"
+        );
+        assert_eq!(desktop_mode(&mut seen, 2, desktop, false), desktop);
+    }
 
     #[test]
     fn shared_gui_size_applies_unicode_and_rounds_up() {
@@ -822,6 +967,28 @@ mod tests {
     fn the_window_icon_decodes() {
         assert!(decode_icon(horizon_theme::ICON_PNG).is_some());
         assert!(decode_icon(b"not a png").is_none());
+    }
+
+    #[test]
+    fn exclusive_fullscreen_is_askable_only_when_exclusive_and_not_wayland() {
+        assert!(exclusive_fullscreen_askable(true, false));
+        assert!(!exclusive_fullscreen_askable(true, true));
+        assert!(!exclusive_fullscreen_askable(false, false));
+        assert!(!exclusive_fullscreen_askable(false, true));
+    }
+
+    #[test]
+    fn fullscreen_can_be_reentered_after_leaving() {
+        for exclusive in [false, true] {
+            let mut f = FullscreenState::new(true);
+            if exclusive {
+                f.set_exclusive(true);
+            }
+            assert_eq!(f.request(false), Some(false));
+            assert_eq!(f.request(true), Some(true));
+            assert_eq!(f.request(false), Some(false));
+            assert_eq!(f.request(true), Some(true));
+        }
     }
 
     #[test]
@@ -1068,6 +1235,19 @@ mod tests {
             vsync_present_mode(&[PresentMode::Fifo, PresentMode::Immediate], false),
             Some(PresentMode::Immediate)
         );
+        // A surface with no Fifo (some Linux GL/Wayland caps) keeps VSync
+        // tear-free with Mailbox rather than reporting no mode, which the
+        // caller used to turn into a forced, unsupported Fifo (#21436).
+        assert_eq!(
+            vsync_present_mode(&[PresentMode::Mailbox, PresentMode::Immediate], true),
+            Some(PresentMode::Mailbox)
+        );
+        assert_eq!(
+            vsync_present_mode(&[PresentMode::Immediate], true),
+            Some(PresentMode::Immediate)
+        );
+        assert_eq!(vsync_present_mode(&[], true), None);
+        assert_eq!(vsync_present_mode(&[], false), None);
     }
     #[test]
     fn vsync_on_waits_for_the_display_whatever_the_present_mode() {
@@ -1082,11 +1262,23 @@ mod tests {
             Some(Mailbox)
         );
         assert_eq!(chosen_present_mode(&all, false, Some(Fifo)), Some(Fifo));
-        // Metal has no Mailbox: vanilla's choice instead.
+        // A surface without Mailbox can still honor the explicit tear-free choice.
+        let without_mailbox = [Fifo, Immediate];
         assert_eq!(
-            chosen_present_mode(&[Fifo, Immediate], false, Some(Mailbox)),
+            chosen_present_mode(&without_mailbox, false, Some(Mailbox)),
+            Some(Fifo)
+        );
+        assert_eq!(
+            chosen_present_mode(&without_mailbox, false, None),
             Some(Immediate)
         );
+        // Neither tear-free mode offered: vanilla's choice, not no mode.
+        assert_eq!(
+            chosen_present_mode(&[Immediate], false, Some(Mailbox)),
+            Some(Immediate)
+        );
+        // VSync on a surface with no Fifo keeps to Mailbox.
+        assert_eq!(chosen_present_mode(&[Mailbox], true, None), Some(Mailbox));
     }
 
     #[test]
@@ -1122,5 +1314,84 @@ mod tests {
                 320.0f64, 240.0f64
             )))
         );
+    }
+}
+
+#[cfg(test)]
+mod icon_tests {
+    /// A 1×1 PNG of `color_type` (6 RGBA, 3 palette with an opaque `PLTE`), written by hand (no
+    /// encoder in this crate's tests).
+    fn one_pixel_png(color_type: u8) -> Vec<u8> {
+        fn chunk(out: &mut Vec<u8>, kind: &[u8], data: &[u8]) {
+            out.extend((data.len() as u32).to_be_bytes());
+            let start = out.len();
+            out.extend(kind);
+            out.extend(data);
+            out.extend(crc32(&out[start..]).to_be_bytes());
+        }
+        fn crc32(bytes: &[u8]) -> u32 {
+            let mut c = !0u32;
+            for &b in bytes {
+                c ^= u32::from(b);
+                for _ in 0..8 {
+                    c = if c & 1 != 0 {
+                        0xEDB8_8320 ^ (c >> 1)
+                    } else {
+                        c >> 1
+                    };
+                }
+            }
+            !c
+        }
+        // zlib stored block of one row: filter 0 and the pixel
+        let raw: &[u8] = if color_type == 3 {
+            &[0, 0]
+        } else {
+            &[0, 0x12, 0x34, 0x56, 0xFF]
+        };
+        let len = raw.len() as u8;
+        let mut z = vec![0x78, 0x01, 0x01, len, 0, !len, 0xFF];
+        z.extend(raw);
+        let (mut a, mut b) = (1u32, 0u32);
+        for &x in raw {
+            a = (a + u32::from(x)) % 65521;
+            b = (b + a) % 65521;
+        }
+        z.extend(((b << 16) | a).to_be_bytes());
+        let mut out = b"\x89PNG\r\n\x1a\n".to_vec();
+        chunk(
+            &mut out,
+            b"IHDR",
+            &[0, 0, 0, 1, 0, 0, 0, 1, 8, color_type, 0, 0, 0],
+        );
+        if color_type == 3 {
+            chunk(&mut out, b"PLTE", &[0x12, 0x34, 0x56]);
+        }
+        chunk(&mut out, b"IDAT", &z);
+        chunk(&mut out, b"IEND", &[]);
+        out
+    }
+
+    #[test]
+    fn an_icon_decodes_from_a_png_and_not_from_anything_else() {
+        assert!(super::decode_icon(&one_pixel_png(6)).is_some());
+        assert!(super::decode_icon(&one_pixel_png(3)).is_some());
+        assert!(super::decode_icon(b"not a png").is_none());
+    }
+
+    #[test]
+    fn system_and_sleeping_clocks_park_and_spin_cleanly() {
+        use super::LimiterClock;
+        let mut sys = super::SystemClock::default();
+        let t0 = sys.nanos();
+        sys.park(1_000_000);
+        assert!(sys.nanos() >= t0);
+        sys.spin();
+
+        let mut sleeping = super::SleepingClock(super::SystemClock::default());
+        let t1 = sleeping.nanos();
+        sleeping.park(1_000_000);
+        sleeping.spin();
+        assert!(sleeping.nanos() >= t1);
     }
 }

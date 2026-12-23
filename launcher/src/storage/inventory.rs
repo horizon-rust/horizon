@@ -54,12 +54,12 @@ impl Category {
     ];
 }
 
-struct Root {
+pub(super) struct Root {
     path: PathBuf,
-    directory: Option<Arc<Dir>>,
+    pub(super) directory: Option<Arc<Dir>>,
 }
 impl Root {
-    fn open(root: &Path) -> Result<Self, Error> {
+    pub(super) fn open(root: &Path) -> Result<Self, Error> {
         let directory = match Dir::open_ambient_dir(root, cap_std::ambient_authority()) {
             Ok(directory) => Some(Arc::new(directory)),
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
@@ -103,6 +103,9 @@ struct Entry {
     links: Links,
     /// The instance folder this unit is in: its delete holds that instance against launches.
     instance: Option<PathBuf>,
+    /// The moved Cargo home (#16702), which every build folder of the account shares: a clear
+    /// claims its lock first, and leaves it while a build of another build folder holds it.
+    moved_cargo_home: bool,
 }
 
 impl Entry {
@@ -127,6 +130,7 @@ impl Entry {
             path,
             links: Links::Refused,
             instance: None,
+            moved_cargo_home: false,
         })
     }
 
@@ -275,6 +279,28 @@ impl Entry {
         let Some(root) = &self.directory else {
             return Ok(());
         };
+        // The inventory may have been built before a player pinned this version. Keep the
+        // same lock used for edits until the version has been removed.
+        let _version_lock = if self.category == Category::SpareGameBuilds
+            && self.relative.parent() == Some(Path::new("versions"))
+        {
+            let tag = self
+                .relative
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| Error::Unsafe(self.path.clone()))?;
+            let lock =
+                instances::lock_store(&backend::data_dir()).map_err(std::io::Error::other)?;
+            let installed = backend::installed_checked().map_err(std::io::Error::other)?;
+            if let Some(instance) =
+                instances::version_user(&installed, tag).map_err(std::io::Error::other)?
+            {
+                return Err(Error::InstanceVersion(instance));
+            }
+            Some(lock)
+        } else {
+            None
+        };
         let access = self.access()?;
         if matches!(access, Access::LeasedGame) {
             return crate::cache_cleanup::delete_game_unit_in(
@@ -284,6 +310,13 @@ impl Entry {
             );
         }
         access.check(crate::cache_cleanup::Proof::Lease)?;
+        // This build folder's lease doesn't cover a build of another one, which may be using the
+        // moved Cargo home: Busy (kept) while one holds it.
+        let _claim = if self.moved_cargo_home {
+            Some(crate::rust_toolchain::claim_moved_cargo_home(&self.path)?)
+        } else {
+            None
+        };
         let mut parent = root.try_clone()?;
         for part in self.relative.parent().unwrap_or(Path::new("")).components() {
             parent = parent.open_dir_nofollow(part.as_os_str())?;
@@ -292,7 +325,7 @@ impl Entry {
     }
 }
 
-fn usage_stamp(name: &Path) -> bool {
+pub(super) fn usage_stamp(name: &Path) -> bool {
     let name = name.as_os_str().to_string_lossy();
     name == ".last-used" || (name.starts_with('.') && name.ends_with(".last-used"))
 }
@@ -307,8 +340,61 @@ fn add(
     Ok(())
 }
 
+/// Detached trees can remain beside any managed cache after an interrupted removal: every
+/// `.trash-*` beside one of `entries`, or in one of the `extra` folders. A leftover beside a game's
+/// cache may hold the links the game made in that cache, so it takes that cache's rule: a link is
+/// counted as nothing and never followed (#18166). Every other leftover stays strict.
+fn leftovers(entries: &[Entry], extra: &[PathBuf]) -> Result<Vec<Entry>, Error> {
+    let parents: HashSet<_> = entries
+        .iter()
+        .filter_map(|entry| entry.path.parent().map(Path::to_owned))
+        .chain(extra.iter().cloned())
+        .collect();
+    let game_made: HashSet<_> = entries
+        .iter()
+        .filter(|entry| entry.links == Links::GameMade)
+        .filter_map(|entry| entry.path.parent().map(Path::to_owned))
+        .collect();
+    let mut found = Vec::new();
+    for parent in parents {
+        let root = Root::open(&parent)?;
+        if root.directory.is_none() {
+            continue;
+        }
+        for entry in fs::read_dir(&parent)? {
+            let entry = entry?;
+            if entry.file_name().to_string_lossy().starts_with(".trash-") {
+                let relative = PathBuf::from(entry.file_name());
+                let mut leftover = Entry::fixed(&root, &relative, Category::OtherCaches)?;
+                if game_made.contains(&parent) {
+                    leftover.links = Links::GameMade;
+                }
+                found.push(leftover);
+            }
+        }
+    }
+    Ok(found)
+}
+
+#[cfg(test)]
+std::thread_local! {
+    static ENTRIES_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn entries_calls() -> usize {
+    ENTRIES_CALLS.with(std::cell::Cell::get)
+}
+
+#[cfg(test)]
+pub(super) fn reset_entries_calls() {
+    ENTRIES_CALLS.with(|calls| calls.set(0));
+}
+
 impl Storage {
     fn entries(&self) -> Result<Vec<Entry>, Error> {
+        #[cfg(test)]
+        ENTRIES_CALLS.with(|calls| calls.set(calls.get() + 1));
         let mut entries = Vec::new();
         let build_root = Root::open(&self.root)?;
         for cache in BUILD_CACHES {
@@ -342,6 +428,20 @@ impl Storage {
                     cache.relative(),
                     cache.category(),
                 )?;
+            }
+        }
+        // A build folder on FAT32 or exFAT keeps its Cargo home outside it, in this account's
+        // local app data (#16702). It is listed with the build folder's own, also once the data
+        // is back on a drive that takes Cargo's file times, so the row can still clear it.
+        if let Some(home) = &self.moved_cargo {
+            if let (Some(folder), Some(name)) = (home.parent(), home.file_name()) {
+                if checked(home, true)?.is_some() {
+                    let local = Root::configured(folder)?;
+                    let mut entry =
+                        Entry::fixed(&local, Path::new(name), BuildCache::Cargo.category())?;
+                    entry.moved_cargo_home = true;
+                    entries.push(entry);
+                }
             }
         }
         let build_files = Category::BuildFiles;
@@ -393,7 +493,7 @@ impl Storage {
             }
         }
         let data = Root::configured(&backend::data_dir())?;
-        let played: HashSet<_> = instances::list()
+        let played: HashSet<_> = instances::list_with_removed()
             .into_iter()
             .filter_map(|instance| instance.resolve_version(None).ok())
             .collect();
@@ -420,6 +520,8 @@ impl Storage {
                     if child.file_type()?.is_dir()
                         && !child.path().join(".installed").is_file()
                         && !child.file_name().to_string_lossy().starts_with(".trash-")
+                        // The installs' locks, not a build (`backend::version_lock`).
+                        && child.file_name() != ".locks"
                     {
                         entries.push(Entry::fixed(
                             &data,
@@ -435,7 +537,7 @@ impl Storage {
         for relative in ["cache/github", "mod-browser", "profile-heads"] {
             add(&mut entries, &data, relative, Category::OtherCaches)?;
         }
-        for instance in instances::list() {
+        for instance in instances::list_with_removed() {
             // A missing version cannot prove that the instance is idle. Keep its caches.
             let Ok(version) = instance.resolve_version(None) else {
                 continue;
@@ -461,68 +563,14 @@ impl Storage {
                 entry.instance = Some(root.path.clone());
             }
         }
-        // Detached trees can remain beside any managed cache after an interrupted removal.
-        let parents: HashSet<_> = entries
-            .iter()
-            .filter_map(|entry| entry.path.parent().map(Path::to_owned))
-            .chain([
-                self.root.clone(),
-                data.path.clone(),
-                data.path.join("versions"),
-            ])
-            .collect();
-        for parent in parents {
-            let root = Root::open(&parent)?;
-            if root.directory.is_none() {
-                continue;
-            }
-            for entry in fs::read_dir(&parent)? {
-                let entry = entry?;
-                if entry.file_name().to_string_lossy().starts_with(".trash-") {
-                    entries.push(Entry::fixed(
-                        &root,
-                        Path::new(&entry.file_name()),
-                        Category::OtherCaches,
-                    )?);
-                }
-            }
-        }
+        let extra = [
+            self.root.clone(),
+            data.path.clone(),
+            data.path.join("versions"),
+        ];
+        let found = leftovers(&entries, &extra)?;
+        entries.extend(found);
         Ok(entries)
-    }
-
-    pub(super) fn stamp_build(&self) -> Result<(), Error> {
-        for entry in self.entries()? {
-            if !entry.path.starts_with(&self.root) || !entry.path.is_dir() {
-                continue;
-            }
-            let relative = entry.path.strip_prefix(&self.root).unwrap();
-            if !(relative == Path::new("cargo")
-                || relative == Path::new("tmp")
-                || (relative.starts_with("rust")
-                    && entry.path.file_name().is_some_and(|name| {
-                        name.to_string_lossy()
-                            .starts_with(crate::rust_toolchain::VERSION)
-                    })))
-            {
-                continue;
-            }
-            let Some(root) = &entry.directory else {
-                continue;
-            };
-            let mut directory = root.try_clone()?;
-            for part in entry.relative.components() {
-                directory = directory.open_dir_nofollow(part.as_os_str())?;
-            }
-            use cap_fs_ext::{FollowSymlinks, OpenOptionsFollowExt};
-            let mut options = cap_std::fs::OpenOptions::new();
-            options
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .follow(FollowSymlinks::No);
-            directory.open_with(".last-used", &options)?;
-        }
-        Ok(())
     }
 
     pub(super) fn evict_inventory(&self, now: std::time::SystemTime) -> Result<Report, Error> {
@@ -535,7 +583,7 @@ impl Storage {
         let mut revisions = HashSet::new();
         let mut unknown_revision = false;
         let mut native_enabled = false;
-        for instance in instances::list() {
+        for instance in instances::list_with_removed() {
             for bundle in crate::native_status::bundles_on(&instance.home) {
                 if let Some(native) = bundle.manifest.native {
                     native_enabled = true;
@@ -663,7 +711,10 @@ impl Storage {
                 match result {
                     Ok(()) => resurvey(&entries, &mut surveyed, index)?,
                     Err(
-                        error @ (Error::Busy | Error::UnprovenExclusion | Error::IncompleteUnit),
+                        error @ (Error::Busy
+                        | Error::UnprovenExclusion
+                        | Error::IncompleteUnit
+                        | Error::InstanceVersion(_)),
                     ) => {
                         resurvey(&entries, &mut surveyed, index)?;
                         row.kept.push(Kept {
@@ -817,7 +868,10 @@ impl Storage {
                 match result {
                     Ok(()) => {}
                     Err(
-                        error @ (Error::Busy | Error::UnprovenExclusion | Error::IncompleteUnit),
+                        error @ (Error::Busy
+                        | Error::UnprovenExclusion
+                        | Error::IncompleteUnit
+                        | Error::InstanceVersion(_)),
                     ) if retain => {
                         // Its size is taken once every clear has ended: a later one may remove
                         // files it shares (a `.trash-*` listed under two rows).
@@ -987,6 +1041,7 @@ fn unused_jars(entries: &mut Vec<Entry>, home: &Root) -> Result<(), Error> {
         let entry = entry?;
         if !crate::cache_cleanup::reserved(Path::new(&entry.file_name()))
             && !usage_stamp(Path::new(&entry.file_name()))
+            && entry.file_name() != crate::jars::HASHES
             && !referenced.contains(&entry.path())
         {
             entries.push(Entry::fixed(
@@ -1000,421 +1055,4 @@ fn unused_jars(entries: &mut Vec<Entry>, home: &Root) -> Result<(), Error> {
 }
 
 #[cfg(test)]
-mod eviction_tests {
-    use super::*;
-    #[test]
-    fn first_seen_stamp_ages_without_being_refreshed_by_inventory() {
-        let home = crate::storage::tests::Home::new();
-        home.seed("rust/old/payload");
-        let root = Root::open(&home.0).unwrap();
-        let entry = Entry::fixed(&root, Path::new("rust/old"), Category::RustCompiler).unwrap();
-        let used = entry.last_used().unwrap().unwrap();
-        assert_eq!(entry.last_used().unwrap(), Some(used));
-        let units = [policy::Unit {
-            bytes: 100,
-            eligible: true,
-            last_used: Some(used),
-            tier: policy::Tier::Expiring,
-        }];
-        assert!(policy::select(&units, None, used).is_empty());
-        assert_eq!(
-            policy::select(
-                &units,
-                None,
-                used + std::time::Duration::from_secs(7 * 86400)
-            ),
-            [0]
-        );
-    }
-
-    #[test]
-    fn revision_names_are_parsed_not_searched() {
-        let home = crate::storage::tests::Home::new();
-        let root = Root::open(&home.0).unwrap();
-        let sha = "0123456789abcdef0123456789abcdef01234567";
-        for (path, expected) in [
-            (format!("native/source/{sha}"), Some(sha)),
-            (format!("native/source/not-{sha}"), None),
-            (format!("native/tools/{}", &sha[..12]), Some(&sha[..12])),
-            (
-                format!("native/prebuilt/{sha}-horizon-prebuilt-v3-x86_64-unknown-linux-gnu"),
-                Some(sha),
-            ),
-            (
-                format!("native/prebuilt/{sha}-horizon-prebuilt-v3-x86_64-unknown-linux-gnu-server"),
-                Some(sha),
-            ),
-            (
-                format!("native/prebuilt/{sha}-horizon-prebuilt-v4-x86_64-unknown-linux-gnu"),
-                Some(sha),
-            ),
-            (
-                format!("native/prebuilt/{sha}-horizon-prebuilt-v4-x86_64-unknown-linux-gnu-server"),
-                Some(sha),
-            ),
-            (format!("native/prebuilt/{sha}-horizon-prebuilt-v3-unknown-target"), None),
-            (format!("native/prebuilt/{sha}-horizon-prebuilt-v4-unknown-target"), None),
-            (format!("native/prebuilt/{sha}-horizon-prebuilt-v30-x86_64-unknown-linux-gnu"), None),
-            (format!("native/prebuilt/{sha}-horizon-prebuilt-v4-x86_64-unknown-linux-gnu-server-server"), None),
-            (format!("native/prebuilt/{sha}-horizon-prebuilt-v4-x86_64-unknown-linux-gnu.tar.gz"), None),
-            (format!("native/prebuilt/not-{sha}-horizon-prebuilt-v4-x86_64-unknown-linux-gnu"), None),
-            // A build's SDK slices, and a developer install's laid-out game.
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu"), Some(sha)),
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu-server"), Some(sha)),
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu.developer"), Some(sha)),
-            (format!("native/prebuilt/{sha}-unknown-target"), None),
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu.partial"), None),
-            (
-                format!("native/internals-sync/catalog-{sha}-x86_64-unknown-linux-gnu"),
-                Some(sha),
-            ),
-            (format!("native/internals-sync/garbage-{sha}"), None),
-        ] {
-            assert_eq!(
-                Entry::fixed(&root, Path::new(&path), Category::BuildFiles)
-                    .unwrap()
-                    .revision(),
-                expected
-            );
-        }
-        // What an interrupted unpack or download left is known as such, and nothing else is.
-        for (path, leftover) in [
-            (format!("native/prebuilt/.{sha}-horizon-prebuilt-v6-x86_64-unknown-linux-gnu.tar.gz.partial"), true),
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu.lock"), true),
-            ("native/prebuilt/runtime-x86_64-unknown-linux-gnu.tar.xz.download".to_owned(), true),
-            (format!("native/prebuilt/{sha}-x86_64-unknown-linux-gnu"), false),
-            (format!("native/source/{sha}.partial"), false),
-        ] {
-            let entry = Entry::fixed(&root, Path::new(&path), Category::BuildFiles).unwrap();
-            assert_eq!(entry.leftover(), leftover, "{path}");
-        }
-    }
-    /// #17911: one link the game made in a game folder's cache refused the whole report.
-    #[test]
-    fn a_game_cache_with_a_link_is_reported() {
-        let home = crate::storage::tests::Home::new();
-        let outside = crate::storage::tests::Home::new();
-        let atlas = outside.seed("version/textures/atlas.png");
-        home.seed("instance/.horizon-cache/resourcepacks/0123456789abcdef/pack.json");
-        crate::storage::tests::link_dir(
-            atlas.parent().unwrap(),
-            &home
-                .0
-                .join("instance/.horizon-cache/resourcepacks/0123456789abcdef/textures"),
-        );
-        let storage = Storage::at(&home.0).unwrap();
-        let root = Root::open(&home.0).unwrap();
-        let cache = |links: Links| {
-            let relative = Path::new("instance/.horizon-cache");
-            let mut entry = Entry::fixed(&root, relative, Category::OtherCaches).unwrap();
-            entry.links = links;
-            vec![entry]
-        };
-
-        assert!(matches!(
-            storage.apply(cache(Links::Refused), None, false),
-            Err(Error::Unsafe(_))
-        ));
-        let report = storage.apply(cache(Links::GameMade), None, false).unwrap();
-        let row = report
-            .rows
-            .iter()
-            .find(|row| row.category == Category::OtherCaches)
-            .unwrap();
-        assert!(row.bytes > 0);
-        assert!(atlas.exists());
-    }
-
-    /// An expired `.trash-*` beside prebuilt games is listed under two categories: clearing one
-    /// listing leaves neither counting its bytes, and the folders it doesn't share are not
-    /// walked again.
-    #[test]
-    fn a_cleared_unit_leaves_no_bytes_in_its_other_listings() {
-        let home = crate::storage::tests::Home::new();
-        home.seed("native/prebuilt/.trash-1/payload");
-        home.seed("native/prebuilt/kept/payload");
-        let root = Root::open(&home.0).unwrap();
-        let trash = Path::new("native/prebuilt/.trash-1");
-        let entries = vec![
-            Entry::fixed(&root, trash, Category::PrebuiltGames).unwrap(),
-            Entry::fixed(
-                &root,
-                Path::new("native/prebuilt/kept"),
-                Category::PrebuiltGames,
-            )
-            .unwrap(),
-            Entry::fixed(&root, trash, Category::OtherCaches).unwrap(),
-        ];
-        let mut surveyed: Vec<_> = entries
-            .iter()
-            .map(Entry::survey)
-            .collect::<Result<_, _>>()
-            .unwrap();
-        let kept = sum_new(&surveyed[1], &mut HashSet::new());
-        assert!(allocated_of(&entries, &surveyed, Category::OtherCaches) > 0);
-        fs::remove_dir_all(&entries[2].path).unwrap();
-        crate::storage::SURVEYS.with(|s| s.borrow_mut().clear());
-        resurvey(&entries, &mut surveyed, 2).unwrap();
-        let walked = crate::storage::SURVEYS.with(|s| s.borrow().clone());
-        assert_eq!(walked, [entries[0].path.clone(), entries[2].path.clone()]);
-        assert_eq!(allocated_of(&entries, &surveyed, Category::OtherCaches), 0);
-        assert_eq!(
-            allocated_of(&entries, &surveyed, Category::PrebuiltGames),
-            kept
-        );
-    }
-
-    /// #19481: a count walks each unit once; a unit it can't clear takes its kept size from the
-    /// same walk.
-    #[test]
-    fn a_count_walks_each_unit_once() {
-        let home = crate::storage::tests::Home::new();
-        let revision = "0123456789abcdef0123456789abcdef01234567";
-        home.seed(&format!("native/source/{revision}/lib.rs"));
-        home.seed("rust/toolchain/bin/rustc");
-        let storage = Storage::at(&home.0).unwrap();
-        crate::storage::SURVEYS.with(|s| s.borrow_mut().clear());
-        let report = storage.report(None, false).unwrap();
-        let walked = crate::storage::SURVEYS.with(|s| s.borrow().clone());
-        let mut once = walked.clone();
-        once.sort();
-        once.dedup();
-        assert_eq!(walked.len(), once.len(), "{walked:?}");
-        assert!(walked.contains(&home.0.join("native/source").join(revision)));
-        // Outside the launcher's data folder, nothing can prove the source unused: it is kept.
-        let row = report
-            .rows
-            .iter()
-            .find(|row| row.category == Category::BuildFiles)
-            .unwrap();
-        assert!(row.bytes >= 8192);
-        assert_eq!(
-            row.kept.iter().map(|kept| kept.bytes).sum::<u64>(),
-            row.bytes
-        );
-    }
-
-    /// #19481: a count walks the Cargo target once, through the inventory, not again to check
-    /// its locks.
-    #[test]
-    fn a_count_walks_the_cargo_target_once() {
-        let home = crate::storage::tests::Home::new();
-        home.seed("native/target/release/.cargo-lock");
-        home.seed("native/target/release/deps/libgame.rlib");
-        let storage = Storage::at(&home.0).unwrap();
-        crate::native_cache::SIZED.with(|s| s.borrow_mut().clear());
-        crate::storage::SURVEYS.with(|s| s.borrow_mut().clear());
-        storage.report(None, false).unwrap();
-        let sized = crate::native_cache::SIZED.with(|s| s.borrow().clone());
-        assert!(sized.is_empty(), "{sized:?}");
-        let target = home.0.join("native/target");
-        let walked: Vec<_> = crate::storage::SURVEYS
-            .with(|s| s.borrow().clone())
-            .into_iter()
-            .filter(|path| path.starts_with(&target))
-            .collect();
-        assert_eq!(walked, [target.join("release")]);
-    }
-
-    /// #19481: a `.trash-*` listed under two rows and cleared through one leaves neither row
-    /// counting it.
-    #[test]
-    fn a_clear_through_one_listing_empties_both_rows() {
-        let home = crate::storage::tests::Home::new();
-        home.seed("rust/.trash-1/payload");
-        home.seed("rust/kept/payload");
-        // A clear makes these locks in a unit root, and on NTFS the folder's own allocation grows
-        // once they exist: start from that state so only the payload is freed.
-        for lock in [".cargo-lock", ".package-cache", ".package-cache-mutate"] {
-            fs::write(home.0.join("rust/.trash-1").join(lock), []).unwrap();
-        }
-        let storage = Storage::at(&home.0).unwrap();
-        let root = Root::open(&home.0).unwrap();
-        let trash = Path::new("rust/.trash-1");
-        let entries = || {
-            vec![
-                Entry::fixed(&root, trash, Category::RustCompiler).unwrap(),
-                Entry::fixed(&root, Path::new("rust/kept"), Category::OtherCaches).unwrap(),
-                Entry::fixed(&root, trash, Category::OtherCaches).unwrap(),
-            ]
-        };
-        let payload = allocated_bytes(&home.0.join("rust/.trash-1/payload")).unwrap();
-        let before = storage.apply(entries(), None, false).unwrap();
-        let report = storage
-            .apply(entries(), Some(Category::RustCompiler), false)
-            .unwrap();
-        // A clear removes the files and keeps the folders.
-        assert!(!home.0.join("rust/.trash-1/payload").exists());
-        fn row(report: &Report, category: Category) -> &Row {
-            report
-                .rows
-                .iter()
-                .find(|row| row.category == category)
-                .unwrap()
-        }
-        let before_rust = row(&before, Category::RustCompiler);
-        let after_trash = allocated_bytes(&home.0.join("rust/.trash-1")).unwrap();
-        let (rust, other) = (
-            row(&report, Category::RustCompiler),
-            row(&report, Category::OtherCaches),
-        );
-        assert!(payload > 0);
-        assert_eq!(rust.bytes, before_rust.bytes);
-        assert_eq!(rust.freed_bytes, before_rust.bytes - after_trash);
-        assert_eq!(rust.freed_bytes, payload);
-        assert_eq!(other.freed_bytes, rust.freed_bytes);
-        assert_eq!(other.remaining_bytes, other.bytes - rust.freed_bytes);
-    }
-
-    /// #19481: a `.trash-*` listed under two rows counts once in the total and in what Clear
-    /// all can free, before and after a clear.
-    #[test]
-    fn a_unit_in_two_rows_counts_once_in_the_total() {
-        let home = crate::storage::tests::Home::new();
-        home.seed("rust/.trash-1/payload");
-        home.seed("rust/kept/payload");
-        let storage = Storage::at(&home.0).unwrap();
-        let root = Root::open(&home.0).unwrap();
-        let entries = || {
-            let trash = Path::new("rust/.trash-1");
-            vec![
-                Entry::fixed(&root, trash, Category::RustCompiler).unwrap(),
-                Entry::fixed(&root, Path::new("rust/kept"), Category::RustCompiler).unwrap(),
-                Entry::fixed(&root, trash, Category::OtherCaches).unwrap(),
-            ]
-        };
-        let once = allocated_bytes(&home.0.join("rust/.trash-1")).unwrap()
-            + allocated_bytes(&home.0.join("rust/kept")).unwrap();
-        let counted = storage.apply(entries(), None, false).unwrap();
-        let rows: u64 = counted.rows.iter().map(|row| row.remaining_bytes).sum();
-        assert!(rows > once, "the trash is in two rows");
-        assert_eq!(counted.total_bytes, once);
-        assert_eq!(counted.remaining_bytes, once);
-        let cleared = storage
-            .apply(entries(), Some(Category::RustCompiler), false)
-            .unwrap();
-        assert_eq!(cleared.total_bytes, once);
-        // The folders a clear keeps, each once.
-        let left = allocated_bytes(&home.0.join("rust/.trash-1")).unwrap()
-            + allocated_bytes(&home.0.join("rust/kept")).unwrap();
-        assert!(left < once);
-        assert_eq!(cleared.remaining_bytes, left);
-    }
-
-    #[test]
-    fn refused_units_are_residual_with_bytes_and_reason() {
-        let home = crate::storage::tests::Home::new();
-        let file = home.seed("game/output");
-        let storage = Storage::at(&home.0).unwrap();
-        let root = Root::open(&home.0).unwrap();
-        let entries = vec![Entry::fixed(&root, Path::new("game"), Category::BuildFiles).unwrap()];
-        let directory = file.parent().unwrap();
-        // Give inline-directory filesystems enough names to allocate directory blocks too.
-        for index in 0..32 {
-            fs::write(
-                directory.join(format!("padding-{index:02}-{}", "x".repeat(180))),
-                [],
-            )
-            .unwrap();
-        }
-        // Independent filesystem allocations, not the recursive production sum.
-        let own_bytes = |path: &Path| {
-            super::super::allocation(path, &fs::symlink_metadata(path).unwrap())
-                .unwrap()
-                .1
-        };
-        let bytes = own_bytes(directory)
-            + fs::read_dir(directory)
-                .unwrap()
-                .map(|entry| own_bytes(&entry.unwrap().path()))
-                .sum::<u64>();
-        let report = storage.apply_retaining(entries, None, true, true).unwrap();
-        let row = report
-            .rows
-            .iter()
-            .find(|row| row.category == Category::BuildFiles)
-            .unwrap();
-        assert_eq!(row.bytes, bytes);
-        assert_eq!(row.freed_bytes, 0);
-        assert_eq!(row.remaining_bytes, bytes);
-        assert_eq!(row.kept.len(), 1);
-        assert_eq!(row.kept[0].bytes, bytes);
-        assert!(!row.kept[0].reason.is_empty());
-        assert!(file.exists());
-    }
-
-    #[cfg(target_os = "linux")]
-    #[test]
-    #[ignore = "manual allocated 40 GiB proof; requires HORIZON_EVICTION_PROOF_ROOT in checkout scratch"]
-    fn allocated_forty_gib_cleanup_proof() {
-        let path = PathBuf::from(
-            std::env::var_os("HORIZON_EVICTION_PROOF_ROOT").expect("isolated proof root"),
-        );
-        fs::create_dir_all(&path).unwrap();
-        let home = crate::storage::tests::Home(path.canonicalize().unwrap());
-        for (folder, gib) in [
-            ("rust/old", 12),
-            ("cargo", 12),
-            ("tmp", 4),
-            ("native/patched/proof", 4),
-            ("versions/native-leased", 4),
-            ("versions/native-legacy", 4),
-        ] {
-            let file = home.seed(&format!("{folder}/payload"));
-            assert!(std::process::Command::new("fallocate")
-                .args(["-l", &format!("{gib}G")])
-                .arg(file)
-                .status()
-                .unwrap()
-                .success());
-        }
-        assert_eq!(backend::data_dir().canonicalize().unwrap(), home.0);
-        let leased = home.0.join("versions/native-leased");
-        let legacy = home.0.join("versions/native-legacy");
-        for directory in [&leased, &legacy] {
-            fs::write(directory.join(".installed"), b"").unwrap();
-        }
-        fs::write(
-            leased.join(backend::CLIENT),
-            horizon_platform::mod_package::holder::CAPABILITY,
-        )
-        .unwrap();
-        fs::write(legacy.join(backend::CLIENT), b"pre-holder game").unwrap();
-        crate::run_leases::publish(&leased).unwrap();
-        let registry =
-            horizon_platform::mod_package::runtime_leases::Registry::existing(&home.0).unwrap();
-        let _game = registry
-            .lock(
-                &horizon_platform::mod_package::runtime_leases::open_directory(&leased).unwrap(),
-                horizon_platform::mod_package::locks::LockMode::Shared,
-            )
-            .unwrap();
-        let storage = Storage::at(&home.0).unwrap();
-        assert!(matches!(Cache::acquire(&home.0), Err(Error::Busy)));
-        let before = allocated_bytes(&home.0).unwrap();
-        let now = std::time::SystemTime::now();
-        let first = storage.evict_inventory(now).unwrap();
-        let later = now + std::time::Duration::from_secs(8 * 86400);
-        let second = storage.evict_inventory(later).unwrap();
-        let freed: u64 = first
-            .rows
-            .iter()
-            .chain(&second.rows)
-            .map(|row| row.freed_bytes)
-            .sum();
-        let residual = allocated_bytes(&home.0).unwrap();
-        println!("allocated_before={before} inventoried_before={} freed={freed} allocated_residual={residual}", first.total_bytes);
-        assert!(before >= 40 * (1 << 30));
-        assert!(freed >= 28 * (1 << 30));
-        assert!(residual >= 12 * (1 << 30));
-        assert!(residual < 25 * (1 << 30));
-        assert!(leased.join("payload").exists());
-        assert!(legacy.join("payload").exists());
-        assert!(home.0.join("native/patched/proof/payload").exists());
-        assert!(second.rows.iter().any(|row| row
-            .kept
-            .iter()
-            .any(|kept| kept.bytes >= 4 * (1 << 30) && !kept.reason.is_empty())));
-        assert!(matches!(Cache::acquire(&home.0), Err(Error::Busy)));
-    }
-}
+mod eviction_tests;

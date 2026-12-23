@@ -1,4 +1,5 @@
 //! Data-pack preset selection and the custom editor's working copy.
+use super::create_world::RestoredPreset;
 use super::*;
 use crate::save::valid_world_gen_dimensions as valid_dimensions;
 use horizon_core::nbt::Tag;
@@ -95,35 +96,79 @@ impl WorldOptions {
     pub(super) fn preset_label(&self) -> String {
         preset_label(self.preset_id())
     }
+    /// Selected data packs in priority order (lowest first), with `mod_data` below them.
+    pub(super) fn selected_packs(
+        &self,
+        root: &Path,
+        mod_data: Option<&crate::datapack::DataPack>,
+    ) -> Vec<crate::datapack::DataPack> {
+        let packs = self.available_packs(root);
+        let mut selected = Vec::new();
+        if let Some(mod_data) = mod_data {
+            selected.push(mod_data.clone());
+        }
+        for id in &self.data_packs {
+            if let Some(pack) = packs.iter().find(|pack| pack.id == *id) {
+                selected.push(pack.clone());
+            }
+        }
+        selected
+    }
     /// Reload Create World's selected pack resources, retaining a still-available choice.
     pub(super) fn refresh_presets(
         &mut self,
         root: &Path,
         mod_data: Option<&crate::datapack::DataPack>,
     ) {
-        let packs = self.available_packs(root);
-        let mut selected: Vec<_> = self
-            .data_packs
-            .iter()
-            .filter_map(|id| packs.iter().find(|pack| pack.id == *id))
-            .collect();
-        if let Some(mod_data) = mod_data {
-            selected.insert(0, mod_data);
-        }
+        let selected_owned = self.selected_packs(root, mod_data);
+        let selected: Vec<&crate::datapack::DataPack> = selected_owned.iter().collect();
+        let (files, filters) = crate::datapack::layered_pack_files(
+            &selected,
+            &["tags/worldgen/world_preset", "worldgen/world_preset"],
+        );
         self.presets.clear();
-        for pack in &selected {
-            for file in pack.list_kinds(&["worldgen/world_preset"]) {
-                let Some((namespace, path)) =
-                    file.strip_prefix("data/").and_then(|f| f.split_once('/'))
-                else {
-                    continue;
-                };
-                let Some(path) = path
-                    .strip_prefix("worldgen/world_preset/")
-                    .and_then(|p| p.strip_suffix(".json"))
-                else {
-                    continue;
-                };
+        let mut tags = horizon_world::worldgen::tags::TagDefinitions::default();
+        let defaults: Vec<_> = crate::save::WorldPreset::ALL
+            .iter()
+            .map(|p| p.id())
+            .collect();
+        if !horizon_world::pack_filter::any_hides(
+            &filters,
+            "minecraft",
+            "tags/worldgen/world_preset/normal.json",
+        ) {
+            tags.apply_json(
+                "minecraft:normal",
+                "vanilla",
+                &serde_json::json!({"values": defaults}).to_string(),
+            )
+            .unwrap();
+        }
+        if !horizon_world::pack_filter::any_hides(
+            &filters,
+            "minecraft",
+            "tags/worldgen/world_preset/extended.json",
+        ) {
+            tags.apply_json(
+                "minecraft:extended",
+                "vanilla",
+                &serde_json::json!({
+                    "values": ["#minecraft:normal", crate::save::WorldPreset::Debug.id()]
+                })
+                .to_string(),
+            )
+            .unwrap();
+        }
+        for (pack, file) in files {
+            let Some((namespace, rest)) =
+                file.strip_prefix("data/").and_then(|f| f.split_once('/'))
+            else {
+                continue;
+            };
+            if let Some(path) = rest
+                .strip_prefix("worldgen/world_preset/")
+                .and_then(|p| p.strip_suffix(".json"))
+            {
                 let id = format!("{namespace}:{path}");
                 if !horizon_core::level_id::valid_level_id(&id) {
                     continue;
@@ -138,32 +183,10 @@ impl WorldOptions {
                 if valid_dimensions(&dimensions) {
                     self.presets.insert(id, dimensions);
                 }
-            }
-        }
-        let mut tags = horizon_world::worldgen::tags::TagDefinitions::default();
-        let defaults: Vec<_> = crate::save::WorldPreset::ALL
-            .iter()
-            .map(|p| p.id())
-            .collect();
-        tags.apply_json(
-            "minecraft:normal",
-            "vanilla",
-            &serde_json::json!({"values": defaults}).to_string(),
-        )
-        .unwrap();
-        for pack in selected {
-            for file in pack.list_kinds(&["tags/worldgen/world_preset"]) {
-                let Some((namespace, path)) =
-                    file.strip_prefix("data/").and_then(|f| f.split_once('/'))
-                else {
-                    continue;
-                };
-                let Some(path) = path
-                    .strip_prefix("tags/worldgen/world_preset/")
-                    .and_then(|p| p.strip_suffix(".json"))
-                else {
-                    continue;
-                };
+            } else if let Some(path) = rest
+                .strip_prefix("tags/worldgen/world_preset/")
+                .and_then(|p| p.strip_suffix(".json"))
+            {
                 let Some(json) = pack.read(&file).and_then(|b| String::from_utf8(b).ok()) else {
                     continue;
                 };
@@ -173,10 +196,17 @@ impl WorldOptions {
                 }
             }
         }
-        let all_presets = defaults
+        let builtin_available = |id: &str| {
+            crate::save::WorldPreset::of_id(id).is_some()
+                && !filters
+                    .iter()
+                    .any(|f| f.hides_resource("worldgen/world_preset", id, ".json"))
+        };
+        let all_presets: Vec<String> = defaults
             .iter()
             .copied()
             .chain([crate::save::WorldPreset::Debug.id()])
+            .filter(|id| builtin_available(id) || self.presets.contains_key(*id))
             .map(str::to_owned)
             .chain(
                 self.presets
@@ -185,23 +215,37 @@ impl WorldOptions {
                     .cloned(),
             )
             .collect();
-        self.preset_order = match tags.build(|id, _| {
-            (crate::save::WorldPreset::of_id(id).is_some() || self.presets.contains_key(id))
-                .then(|| id.to_owned())
+        let (normal, extended) = match tags.build(|id, _| {
+            (builtin_available(id) || self.presets.contains_key(id)).then(|| id.to_owned())
         }) {
-            Ok(mut built) => built
-                .tags
-                .remove("minecraft:normal")
-                .filter(|ids| !ids.is_empty())
-                .unwrap_or(all_presets),
+            Ok(mut built) => {
+                let normal = built
+                    .tags
+                    .remove("minecraft:normal")
+                    .filter(|ids| !ids.is_empty())
+                    .unwrap_or_else(|| all_presets.clone());
+                let extended = built
+                    .tags
+                    .remove("minecraft:extended")
+                    .filter(|ids| !ids.is_empty())
+                    .unwrap_or_else(|| normal.clone());
+                (normal, extended)
+            }
             Err(error) => {
                 log::warn!("Invalid world preset tags: {error}");
-                all_presets
+                (all_presets.clone(), all_presets)
             }
         };
-        // Re-Create retains Debug even when the normal tag hides it.
-        if self.preset_id() != crate::save::WorldPreset::Debug.id()
-            && !self.preset_order.iter().any(|id| id == self.preset_id())
+        self.preset_order = normal;
+        self.alt_preset_order = extended;
+        // The cycle tag controls choices, not which saved settings can be kept.
+        if self.restored_preset.is_none()
+            && self.preset_id() != crate::save::WorldPreset::Debug.id()
+            && !self
+                .preset_order
+                .iter()
+                .chain(&self.alt_preset_order)
+                .any(|id| id == self.preset_id())
         {
             self.custom_preset = self.preset_order.first().cloned();
             if let Some(preset) = self
@@ -216,13 +260,12 @@ impl WorldOptions {
         }
     }
     pub(super) fn cycle_preset(&mut self, step: i32) {
-        if self.alt_down {
-            self.world_type = self.world_type.step(step, true);
-            self.custom_preset = None;
-            self.preset_dimensions = None;
-            return;
-        }
-        if self.preset_order.is_empty() {
+        let order = if self.alt_down {
+            &self.alt_preset_order
+        } else {
+            &self.preset_order
+        };
+        if order.is_empty() {
             return;
         }
         let id = self.cycled_preset(step).to_owned();
@@ -233,19 +276,23 @@ impl WorldOptions {
             Some(id)
         };
         self.preset_dimensions = None;
+        self.restored_preset = None;
     }
     pub(super) fn cycled_preset(&self, step: i32) -> &str {
-        if self.preset_order.is_empty() {
+        let order = if self.alt_down {
+            &self.alt_preset_order
+        } else {
+            &self.preset_order
+        };
+        if order.is_empty() {
             return self.preset_id();
         }
-        let current = self
-            .preset_order
+        let current = order
             .iter()
             .position(|id| *id == self.preset_id())
             .unwrap_or(0);
-        let next =
-            ((current as i32 + step.signum()).rem_euclid(self.preset_order.len() as i32)) as usize;
-        &self.preset_order[next]
+        let next = ((current as i32 + step.signum()).rem_euclid(order.len() as i32)) as usize;
+        &order[next]
     }
     /// Dimensions chosen by a data-pack preset or committed by its editor.
     pub fn dimensions(&self) -> Option<Tag> {
@@ -265,15 +312,61 @@ impl WorldOptions {
             .cloned()
         })
     }
+    /// Apply a built-in editor to the existing stems without replacing other dimensions.
+    pub(super) fn apply_builtin_overworld_edit(&mut self) {
+        let field = match self.world_type {
+            crate::save::WorldPreset::Flat => "settings",
+            crate::save::WorldPreset::SingleBiomeSurface => "biome_source",
+            _ => return,
+        };
+        let Some(mut dimensions) = self.dimensions() else {
+            return;
+        };
+        let Some(generator) = dimensions
+            .get_mut("minecraft:overworld")
+            .and_then(|stem| stem.get_mut("generator"))
+        else {
+            return;
+        };
+        let vanilla = crate::save::new_world_gen_settings(
+            0,
+            self.world_gen(),
+            self.flat_settings(),
+            self.single_biome(),
+        );
+        let replacement = vanilla
+            .get("dimensions")
+            .unwrap()
+            .get("minecraft:overworld")
+            .unwrap()
+            .get("generator")
+            .unwrap();
+        let kind = |generator: &Tag| {
+            crate::save::text(generator.get("type"))
+                .and_then(|id| horizon_core::identifier::Identifier::parse(&id).ok())
+        };
+        if kind(generator) == kind(replacement)
+            && let Tag::Compound(generator) = generator
+        {
+            generator.insert(field.into(), replacement.get(field).unwrap().clone());
+        } else {
+            *generator = replacement.clone();
+        }
+        self.preset_dimensions = Some(dimensions);
+    }
     /// Write creation settings, including the custom editor's dimension stems.
     pub fn write_world_gen(&self, dir: &Path, seed: i64) -> crate::Result<()> {
-        crate::save::write_world_gen_settings_with(
+        let selected = (self.restored_preset != Some(RestoredPreset::Unnamed)
+            && (self.custom_preset.is_some() || self.preset_dimensions.is_some()))
+        .then(|| self.preset_id());
+        crate::save::write_world_gen_settings_for_preset(
             dir,
             seed,
             self.world_gen(),
             self.flat_settings(),
             self.single_biome(),
             self.dimensions(),
+            selected,
         )
     }
 }

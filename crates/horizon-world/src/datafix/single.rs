@@ -1,6 +1,6 @@
-//! One block entity's or entity's saved data upgraded on its own, for callers that hold it outside a chunk (a mod
-//! reading a schematic or an old structure): the fixes the chunk loaders run on it, between a depth check of the
-//! input and one of the result.
+//! One block state's, block entity's, entity's, or item stack's saved data upgraded on its own, for callers that
+//! hold it outside a chunk (a mod reading a schematic or an old structure): the fixes the loaders run on it, between
+//! a depth check of the input and one of the result.
 use super::{CURRENT, Ty, key, schema, update};
 use horizon_core::nbt::{Compound, JavaString, Tag};
 
@@ -68,6 +68,17 @@ pub fn upgrade_block_entity(data_version: i32, tag: Compound) -> Result<Compound
     }
 }
 
+/// One block state's NBT (`Name`, `Properties`) saved at `data_version`, upgraded as the datafixers upgrade a block
+/// state of a chunk of that version: every fix registered for block states from that version up to [`CURRENT`], so a
+/// state from before the flattening ([`super::FLATTENING`]) takes its 1.13 name and properties from `BlockStateData` and
+/// then the later fixes apply (`grass_path` to `dirt_path`, and 26.1's `Name`/`Properties` to `id`/`properties`). A state the fixes don't change, or can't read, comes
+/// back as it was saved. Data of the current version comes back as it is. Refused as [`upgrade_block_entity`]
+/// refuses a version or a depth, and a result that deep.
+pub fn upgrade_block_state(data_version: i32, tag: Compound) -> Result<Compound, UpgradeError> {
+    let tag = checked(data_version, tag)?;
+    upgraded(Ty::BlockState, tag, data_version)
+}
+
 /// One entity's NBT saved at `data_version`, upgraded as the entity chunk loader upgrades the entities of a chunk of
 /// that version: each entity type's fixes, its passengers' included, up to [`CURRENT`]. Data of the current version
 /// comes back as it is; a tag the fixes can't read comes back as it was saved. Refused as
@@ -75,6 +86,15 @@ pub fn upgrade_block_entity(data_version: i32, tag: Compound) -> Result<Compound
 pub fn upgrade_entity(data_version: i32, tag: Compound) -> Result<Compound, UpgradeError> {
     let tag = checked(data_version, tag)?;
     upgraded(Ty::EntityTree, tag, data_version)
+}
+
+/// One item stack's NBT saved at `data_version`, upgraded as the datafixers upgrade an item stack of that version:
+/// every fix registered for item stacks from that version up to [`CURRENT`] (including 1.20.5's `Count`/`tag` to
+/// `count`/`components` componentization and item renames). Data of the current version comes back as it is; a tag
+/// the fixes can't read comes back as it was saved. Refused as [`upgrade_block_entity`] refuses.
+pub fn upgrade_item_stack(data_version: i32, tag: Compound) -> Result<Compound, UpgradeError> {
+    let tag = checked(data_version, tag)?;
+    upgraded(Ty::ItemStack, tag, data_version)
 }
 
 /// `tag` when its version can be upgraded from and it is within [`MAX_DEPTH`]. A refused value is taken apart
@@ -174,5 +194,91 @@ fn dismantle(tag: Tag) {
             Tag::Compound(entries) => pending.extend(entries.into_values()),
             _ => {}
         }
+    }
+}
+
+#[cfg(test)]
+mod block_state_guard_tests {
+    //! `upgrade_block_state` with literal values: the refusals and a post-flattening rename. The mapping of a pre-1.13
+    //! state needs the fixers' resources and is not covered here.
+    use super::{UpgradeError, upgrade_block_state};
+    use horizon_core::nbt::{Compound, JavaString, Tag, parse_snbt};
+
+    fn state() -> Compound {
+        match parse_snbt("{Name: \"minecraft:stone\"}").unwrap().0 {
+            Tag::Compound(c) => c,
+            other => panic!("expected a compound, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn a_negative_version_is_refused_by_name() {
+        assert_eq!(
+            upgrade_block_state(-1, state()),
+            Err(UpgradeError::NegativeVersion(-1))
+        );
+    }
+
+    #[test]
+    fn a_future_version_is_refused_by_name() {
+        assert_eq!(
+            upgrade_block_state(5142, state()),
+            Err(UpgradeError::FutureVersion(5142))
+        );
+    }
+
+    #[test]
+    fn the_current_version_comes_back_unchanged() {
+        assert_eq!(upgrade_block_state(5141, state()), Ok(state()));
+    }
+
+    #[test]
+    fn a_flattened_state_gets_the_later_fixes() {
+        let path = match parse_snbt("{Name: \"minecraft:grass_path\"}").unwrap().0 {
+            Tag::Compound(c) => c,
+            other => panic!("expected a compound, got {other:?}"),
+        };
+        let upgraded = upgrade_block_state(2586, path).unwrap();
+        assert_eq!(
+            upgraded.get(&JavaString::from("id")),
+            Some(&Tag::String("minecraft:dirt_path".into()))
+        );
+    }
+
+    #[test]
+    fn an_old_item_stack_componentizes_and_bad_versions_refuse() {
+        use super::upgrade_item_stack;
+        let old = match parse_snbt("{id: \"minecraft:diamond_sword\", Count: 1b, tag: {Damage: 5}}")
+            .unwrap()
+            .0
+        {
+            Tag::Compound(c) => c,
+            other => panic!("expected a compound, got {other:?}"),
+        };
+        assert_eq!(
+            upgrade_item_stack(-1, old.clone()),
+            Err(UpgradeError::NegativeVersion(-1))
+        );
+        assert_eq!(
+            upgrade_item_stack(super::CURRENT + 1, old.clone()),
+            Err(UpgradeError::FutureVersion(super::CURRENT + 1))
+        );
+        assert_eq!(
+            upgrade_item_stack(super::CURRENT, old.clone()),
+            Ok(old.clone())
+        );
+        let upgraded = upgrade_item_stack(3700, old).unwrap();
+        assert_eq!(
+            upgraded.get(&JavaString::from("id")),
+            Some(&Tag::String("minecraft:diamond_sword".into()))
+        );
+        assert_eq!(upgraded.get(&JavaString::from("count")), Some(&Tag::Int(1)));
+        let Some(Tag::Compound(components)) = upgraded.get(&JavaString::from("components")) else {
+            panic!("expected components compound, got {upgraded:?}");
+        };
+        assert_eq!(
+            components.get(&JavaString::from("minecraft:damage")),
+            Some(&Tag::Int(5))
+        );
     }
 }

@@ -45,25 +45,36 @@ MOD_API_GEN = [
     "crates/horizon-mod-api", "crates/horizon-mod-api-macros", "crates/horizon-mod-package/src",
     "crates/horizon-mod-render", "crates/horizon-mod-runtime/src", "crates/horizon-mod-vocab/behaviours",
     "crates/horizon-mod-vocab/src", "crates/horizon-world", "packaging/executable_link.rs",
-    "tools/layering/mod_vocab_state.json",
+    "tools/layering/mod_vocab_state.json", "crates/horizon-mod-surface/compatible-codecs.txt",
 ]
 READERS = {
     "cargo-horizon-mod": [
         "Cargo.lock", "crates/horizon-mod-api", "crates/horizon-mod-package/src/sdk/fixture.tar.xz",
         "crates/horizon-mod-package/tests/index", "docs/modding/src/how-to/native-mods.md", "tools/ci/rust-version",
     ],
+    # The recorder settings' test reads the documented `[anticheat.recorder]` section.
+    "horizon-anticheat": ["docs/anticheat.md"],
     "horizon-client": HORIZON_CLIENT,
     # Shares horizon-client's sources, so its unit tests run the same reads.
     "horizon-client-lib": HORIZON_CLIENT,
-    # lang.rs embeds the bundled language files.
-    "horizon-client-core": ["crates/horizon-client/assets/horizon/lang"],
+    # lang.rs embeds the bundled language files; its tests read the unformattable keys, and text.rs's the
+    # template cases tools/lang_coverage.py shares.
+    "horizon-client-core": [
+        "crates/horizon-client/assets/horizon/lang", "tests/fixtures/translation_templates.json",
+        "tests/fixtures/translation_text_rules.json", "tools/lang_unicode_tables.json",
+        "tools/lang_unformattable.json",
+    ],
     # The world's shaders include the HDR look from its pack, and the look pack's tests load the pack.
     "horizon-client-render": [
         "crates/horizon-client/assets/horizon/lang", "crates/horizon-client/assets/horizon/textures/gui",
         "crates/horizon-shader-api/packs/horizon_hdr",
     ],
+    # The pad cursor's PNG is packed into the glyph atlas.
+    "horizon-controllers": ["crates/horizon-client/assets/horizon/textures/gui/controller/crosshair_inv.png"],
     # The daily Character comparator reads the original public-JDK API helper.
     "horizon-core": ["tools/JavaCharacterTables.java"],
+    # The generated-reference test reads the reference; launch reads the research lock.
+    "horizon-ctl": ["docs/horizon-ctl-commands.md", "research-lock.json"],
     # The build scripts hand the repository root to the generator.
     "horizon-engine-slots": MOD_API_GEN,
     "horizon-game": ["packaging/windows/exe.rs"],
@@ -76,7 +87,6 @@ READERS = {
     "horizon-mod-api-gen-tests": MOD_API_GEN,
     "horizon-mod-package": [
         "Cargo.lock", "docs/modding/src/how-to/native-mods/07-local-developer-builds.md",
-        "tools/mixins/narrow-reference-rule.patch",
     ],
     "horizon-mod-points": MOD_API_GEN,
     "horizon-mod-render": MOD_API_GEN,
@@ -91,6 +101,7 @@ READERS = {
     "horizon-prepare": [
         "crates/horizon-client/src/game/runtime/launch_api.rs", "mods/horizon/src/test/java", "research-lock.json",
     ],
+    "horizon-relay": ["docs/play-with-friends.md"],
     "horizon-release-sign": ["tools/ci/sign_native_build.sh", "tools/ci/sign_release.sh"],
     "horizon-server": [
         "crates/horizon-theme/fonts", "crates/horizon-theme/icons", "docs/api/server-reference.md",
@@ -98,7 +109,8 @@ READERS = {
     ],
     "horizon-server-launch": ["docs/hosting.md"],
     "horizon-shader-api": ["docs/api/shaders-reference-0.2.md", "tools/fixtures/shaderpacks"],
-    "horizon-world": ["crates/horizon-core", "Cargo.lock"],
+    # The preset-pack catalog test reads the packs under tools/fixtures.
+    "horizon-world": ["tools/fixtures/worldgen_preset_packs"],
     # Commands (tokens, icons, package), not tests: listed so the scan finds nothing unexplained.
     "xtask": [
         "LICENSES/GPL-3.0.txt", "crates/horizon-client/src", "crates/horizon-mod-vocab/src/hooks",
@@ -107,14 +119,28 @@ READERS = {
     ],
 }
 # What a package's tests only read at run time and nothing else uses: the package is selected, its dependents are not.
-# horizon-client-core's lang.rs tests read the sources of every crate for the language keys the code names.
-SCANNED = {"horizon-client-core": ["crates"]}
+# horizon-client-core's lang.rs tests read the sources of every crate for the language keys the code names, and so do
+# horizon-client-render's lang_key_tests.rs (which also needs that crate's pvp::Opt).
+SCANNED = {"horizon-client-core": ["crates"], "horizon-client-render": ["crates"]}
 # Literals the scan takes for a walk up to crates/ that are not one (a ".." among path-traversal checks).
 # "machines/.." in a test's sample paths, "mods/" in an instance's file names: no read either.
+# A cache test's dummy Cargo.lock in its temp root is written, never read from the workspace.
 NOT_READS = {
     "horizon-client": {"crates"}, "horizon-client-lib": {"crates"}, "horizon-mod-package": {"crates"},
-    "horizon-mod-vocab": {"."}, "horizon-port-pack": {"mods"}, "horizon-prepare": {"crates"},
+    "horizon-mod-vocab": {"."}, "horizon-perf-format": {"crates/horizon-world/src/lib.rs"},
+    "horizon-port-pack": {"mods"}, "horizon-prepare": {"crates"},
     "horizon-server-launch": {"crates"},
+    "horizon-stage": {
+        "Cargo.lock",
+        "crates/horizon-client/Cargo.toml",
+        "crates/horizon-client/src/entry.rs",
+        "crates/horizon-client/src/game.rs",
+        "crates/horizon-client/src/lib.rs",
+        "crates/horizon-engine-slots/Cargo.toml",
+        "crates/horizon-mod-api-gen/internals.txt",
+        "docs/design/mod-api/struct-kinds.md",
+    },
+    "horizon-world": {"Cargo.lock"},
 }
 
 
@@ -140,6 +166,8 @@ class Workspace:
                 folder = max((d for d in home.values() if under(source, d)), key=len, default=None)
                 self.dirs[package["name"]].add(folder or posixpath.dirname(source))
         self.home = home
+        self.libs = {p["name"] for p in metadata["packages"]
+                     if any("lib" in target["kind"] for target in p["targets"])}
         self.dependents = {name: set() for name in names}
         for package in metadata["packages"]:
             for dependency in package["dependencies"]:

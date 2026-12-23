@@ -1,7 +1,6 @@
 //! The capability provider enums `mod_api` includes, derived from its capability keys.
 use crate::index::{Found, Index};
 use quote::ToTokens;
-use std::path::Path;
 use syn::Item;
 
 /// A capability key's shape: what its providers are registered by, its handler trait as
@@ -99,6 +98,11 @@ impl KeyShape {
     }
 }
 
+/// The handler types a published SDK's provider enums lack, by the wire revision that added each.
+/// A mod of such an SDK can't ask for one, so it gets the provider as [`OwnProvider`], which its
+/// lookups pass over. A new key with a handler type of its own needs a line here.
+const ADDED: &[(&str, u32)] = &[("KineticHandler", 3), ("LongEnergyHandler", 4)];
+
 /// The provider enums (`BlockProviderOf` and the item and entity forms): one case per key shape,
 /// and `Own` for a mod's own handler type. `mod_api` includes them.
 fn providers_code(shapes: &[KeyShape]) -> String {
@@ -110,7 +114,14 @@ fn providers_code(shapes: &[KeyShape]) -> String {
         let mine: Vec<&KeyShape> = shapes.iter().filter(|s| s.by == by).collect();
         let cases: String = mine
             .iter()
-            .map(|s| format!("{}({}),\n", s.case(), of(s)))
+            .map(|s| {
+                let mark = (ADDED.iter())
+                    .find(|(handler, _)| *handler == s.handler)
+                    .map(|(handler, since)| {
+                        format!("#[wire(since = {since}, absent = Self::Own(OwnProvider::unknown(\"{handler}\")))]\n")
+                    });
+                format!("{}{}({}),\n", mark.unwrap_or_default(), s.case(), of(s))
+            })
             .collect();
         let tries: String = mine
             .iter()
@@ -203,12 +214,8 @@ fn written(tokens: &impl ToTokens) -> String {
         .replace("( )", "()")
 }
 
-/// The provider enums, and the source files read to derive them.
-pub fn generate(
-    root: &Path,
-    included: &[(&str, &str)],
-) -> Result<(String, Vec<std::path::PathBuf>), String> {
-    let index = &mut Index::new(root, included);
+/// The provider enums, derived from an existing [`Index`].
+pub(crate) fn generate_from_index(index: &mut Index<'_>) -> Result<String, String> {
     let declarations = key_declarations(index)?;
     let mut shapes = Vec::new();
     for (_, shape) in &declarations {
@@ -230,5 +237,16 @@ pub fn generate(
     providers.push_str(&format!(
         "pub(crate) fn builtin_block_capabilities() -> Vec<(&'static str, &'static str)> {{ vec![{block_keys}] }}\n"
     ));
+    Ok(providers)
+}
+
+/// The provider enums, and the source files read to derive them.
+#[cfg(test)]
+pub fn generate(
+    root: &std::path::Path,
+    included: &[(&str, &str)],
+) -> Result<(String, Vec<std::path::PathBuf>), String> {
+    let mut index = Index::new(root, included);
+    let providers = generate_from_index(&mut index)?;
     Ok((providers, index.read.take()))
 }

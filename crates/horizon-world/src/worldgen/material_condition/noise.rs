@@ -62,18 +62,28 @@ impl<P: PositionalRandom, S: MaterialSurfaceQueries> MaterialSurfaceQueries
         &mut self,
         sampler: Arc<dyn horizon_core::density::DensitySampler>,
         eager: bool,
-        rows: [i32; 2],
+        two_d: bool,
+        revision: i64,
     ) -> Result<usize, DecodeError> {
-        self.surface.bind_density_rows(sampler, eager, rows)
+        self.surface
+            .bind_density_rows(sampler, eager, two_d, revision)
     }
-    fn density(&mut self, index: usize, position: BlockPos) -> Result<f32, MaterialRuleError> {
-        self.surface.density(index, position)
+    fn density(
+        &mut self,
+        index: usize,
+        position: BlockPos,
+        revision: i64,
+    ) -> Result<f32, MaterialRuleError> {
+        self.surface.density(index, position, revision)
     }
     fn preliminary_surface(&mut self, position: BlockPos) -> Result<f32, MaterialRuleError> {
         self.surface.preliminary_surface(position)
     }
     fn possible_biomes(&self) -> Option<BTreeSet<String>> {
         self.surface.possible_biomes()
+    }
+    fn possible_biome_ids(&self) -> Option<&[u64]> {
+        self.surface.possible_biome_ids()
     }
     fn biome(&mut self, position: BlockPos) -> Result<Option<Arc<str>>, MaterialRuleError> {
         self.surface.biome(position)

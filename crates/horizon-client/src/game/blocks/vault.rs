@@ -49,7 +49,7 @@ impl Game<'_> {
         let host = self.player.as_ref().map(|p| VaultPlayer {
             uuid: self.acting_uuid(),
             block: [p.position.x, p.position.y, p.position.z].map(|v| v.floor() as i32),
-            spectator: self.spectator(),
+            spectator: self.spectator() || self.current_staff_vanished(),
         });
         let guests = self.lan_present().into_iter().map(|g| VaultPlayer {
             uuid: g.uuid,
@@ -216,11 +216,11 @@ impl Game<'_> {
                 // Vec3.atBottomCenterOf(pos).relative(UP, 1.2), lowered by spawnItem.
                 VaultEvent::Eject(stack, v) => {
                     self.native_vault_loot(pos, &stack.item);
-                    self.spawn_item_thrown(
+                    let _ = self.spawn_item_thrown(
                         stack,
                         [center[0], center[1] + 0.7 - 0.125, center[2]],
                         v,
-                    )
+                    );
                 }
             }
         }

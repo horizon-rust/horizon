@@ -101,9 +101,7 @@ fn group(title: Option<SharedString>, rows: Div) -> Div {
                 .flex_col()
                 .p(px(2.))
                 .rounded(px(14.))
-                .bg(white(0.03))
-                .border_1()
-                .border_color(white(0.1)),
+                .bg(white(0.03)),
         )
 }
 
@@ -234,17 +232,8 @@ impl Launcher {
                 ),
                 None => java.minecraft.clone(),
             },
-            // An instance that keeps no version of its own plays the latest, unless Use held
-            // the launcher's version on an older one: then it says which.
-            None if instance.version.is_none() && self.version_of(instance).is_some() => match self
-                .held_version()
-                .filter(|_| instance.channel == Channel::Nightly)
-            {
-                Some(tag) => self.version_name(tag),
-                None => tr("Latest version").to_string(),
-            },
-            None => self.version_of(instance).map_or_else(
-                || tr("No version installed").to_string(),
+            None => instance.version.as_deref().map_or_else(
+                || tr("Latest version").to_string(),
                 |tag| self.version_label(tag),
             ),
         }
@@ -284,8 +273,6 @@ impl Launcher {
             .pr(px(14.))
             .pt(px(14.))
             .pb(px(12.))
-            .border_b_1()
-            .border_color(white(0.1))
             .child(self.glass_instance_icon(&editing, 36.))
             .child(
                 div()
@@ -320,8 +307,6 @@ impl Launcher {
                                     .py(px(1.))
                                     .rounded_full()
                                     .bg(white(0.07))
-                                    .border_1()
-                                    .border_color(white(0.12))
                                     .child(format!("{what} · {version}")),
                             ),
                     ),
@@ -329,6 +314,7 @@ impl Launcher {
             .child(
                 ui::icon_button(
                     "sheet-close",
+                    tr("Close"),
                     "cancel-01",
                     36.,
                     18.,
@@ -501,7 +487,7 @@ impl Launcher {
                 .flex()
                 .gap(px(8.))
                 .child(cancel.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                    this.instances.dialog = None;
+                    this.instances.close_dialog();
                     cx.notify();
                 })))
                 .child(if changed {
@@ -568,9 +554,10 @@ impl Launcher {
                     .gap(px(12.))
                     .p(px(12.))
                     .child(cats)
-                    .child(pane),
+                    // Its own bar: a long tab (Installation's two pickers open) shows that it scrolls.
+                    .child(self.sheet_scroll.wrap(pane, &self.theme).flex_1().min_w_0()),
             )
-            .child(foot.border_t_1().border_color(white(0.1)))
+            .child(foot)
             .with_animation(
                 ElementId::named_usize("sheet-in", 0),
                 motion::eased(motion::POP),
@@ -626,7 +613,7 @@ impl Launcher {
         let t = self.theme;
         let answer = |this: &mut Self, discard: bool, cx: &mut Context<Self>| {
             if discard {
-                this.instances.dialog = None;
+                this.instances.close_dialog();
             } else if let Some(d) = &mut this.instances.dialog {
                 d.discarding = false;
             }
@@ -887,8 +874,6 @@ impl Launcher {
                 .mt(px(4.))
                 .p(px(14.))
                 .rounded(px(12.))
-                .border_1()
-                .border_color(danger.opacity(0.3))
                 .bg(danger.opacity(0.05))
                 .child(
                     div()
@@ -902,13 +887,22 @@ impl Launcher {
                                 .flex_1()
                                 .min_w_0()
                                 .child(
-                                    ui::text(14.5, FontWeight::SEMIBOLD, ink::FULL)
-                                        .child(tr("Delete this instance")),
+                                    ui::text(14.5, FontWeight::SEMIBOLD, ink::FULL).child(
+                                        if editing.kind == InstanceKind::Default {
+                                            tr("Remove this instance")
+                                        } else {
+                                            tr("Delete this instance")
+                                        },
+                                    ),
                                 )
                                 .child(
-                                    ui::text(13., FontWeight::NORMAL, ink::NOTE).mt(px(2.)).child(
-                                        tr("Its mods, settings and worlds go to the Trash. Back up worlds you want to keep first."),
-                                    ),
+                                    ui::text(13., FontWeight::NORMAL, ink::NOTE)
+                                        .mt(px(2.))
+                                        .child(if editing.kind == InstanceKind::Default {
+                                            tr("Takes it off the launcher's list. Its worlds, mods and settings stay on disk.")
+                                        } else {
+                                            tr("Its mods, settings and worlds go to the Trash. Back up worlds you want to keep first.")
+                                        }),
                                 ),
                         )
                         .child(delete),
@@ -925,8 +919,8 @@ impl Launcher {
         }
         let source = from.clone();
         let task = cx.background_spawn(async move {
-            let made = instances::create(&name, Some(&from))?;
-            instances::edit(&made.id, |m| m.name = Some(name))
+            let made = instances::create(&name, Some(&instances::find_id(&from)?))?;
+            instances::edit_id(&made.id, |m| m.name = Some(name))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -954,7 +948,7 @@ impl Launcher {
                                 }
                             }
                             _ => {
-                                this.instances.dialog = None;
+                                this.instances.close_dialog();
                                 this.select_instance(&instance);
                             }
                         }
@@ -994,6 +988,7 @@ mod tests {
             group: None,
             version: None,
             channel: Channel::Stable,
+            held: Default::default(),
             native_profile: Default::default(),
             played: Default::default(),
             last_played: None,

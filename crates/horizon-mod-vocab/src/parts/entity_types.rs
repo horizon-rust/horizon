@@ -29,15 +29,27 @@ pub mod limits {
     pub const QUARANTINE_CHUNK_LIMIT: usize = 256;
 }
 
-/// A general entity type's spawn category (supplied at
-/// declaration; general types start as `MISC`, which never gains natural
-/// spawning implicitly).
+/// A general entity type's spawn category (`EntityType.getCategory`, supplied at
+/// declaration). A type outside `Misc` counts under its category wherever the game counts
+/// one: the natural spawning caps (`NaturalSpawner.createState` counts every entity of a
+/// spawning category, a mob or not) and `entity_classification`. The category is a label:
+/// no type gains natural spawning from it, and the engine never spawns or despawns a general
+/// entity on its own; the declaring mod decides where and when they appear.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub enum GeneralEntityCategory {
-    /// Neither monster nor creature: no natural-spawn policy of its own.
+    /// `MISC`: neither monster nor creature, counted under no category.
     Misc,
+    /// `MONSTER`: counted with the monsters (the hostile mob cap).
+    #[wire(since = 2)]
+    Monster,
+    /// `CREATURE`: counted with the creatures (the animal cap).
+    #[wire(since = 2)]
+    Creature,
+    /// `WATER_CREATURE`: counted with the water creatures.
+    #[wire(since = 2)]
+    WaterCreature,
 }
 
 /// Whether instances of a declared general type persist.
@@ -82,6 +94,12 @@ pub struct GeneralEntityTypeDeclaration {
     /// The ids of loaded mods this type requires, every one of which must be
     /// present for the declaration to stand.
     pub required_features: Vec<String>,
+    /// How pistons and shulker boxes treat instances of this type
+    /// (`Entity.getPistonPushReaction`).
+    pub push_reaction: crate::PushReaction,
+    /// Whether the player crosshair may pick instances of this type
+    /// (`Entity.isPickable`), off by default.
+    pub pickable: bool,
 }
 
 /// A placeholder to build a declaration from: empty ids, a miscellaneous type that saves, vanilla's
@@ -100,6 +118,8 @@ impl Default for GeneralEntityTypeDeclaration {
             update_interval: 3,
             payload_version: 1,
             required_features: Vec::new(),
+            push_reaction: crate::PushReaction::PushPull,
+            pickable: false,
         }
     }
 }
@@ -160,5 +180,15 @@ pub trait GeneralTypesRegistrar {
         update_interval: i32,
         payload_version: u16,
         required_features: &[&str],
+    ) -> Result<(), GeneralEntityRegistrationError>;
+
+    /// Opt a previously declared general entity type into crosshair picking
+    /// (`Entity.isPickable`, off by default). Refuses with `Frozen` outside
+    /// registration or `InvalidId` if `path` does not name a type declared by
+    /// this mod.
+    fn set_general_entity_pickable(
+        &mut self,
+        path: &str,
+        pickable: bool,
     ) -> Result<(), GeneralEntityRegistrationError>;
 }

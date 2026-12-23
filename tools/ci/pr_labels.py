@@ -44,6 +44,9 @@ _G = r"crates/horizon-client(?:-render|-core|-input)?/src/"  # the client's crat
 _GAME = _G + r"(?:game/(?:[^/]+/)?)?"
 # Area: (label, description, the paths). First match wins for each file.
 AREAS = [
+    ("translations", "Area: translations and the Crowdin setup",
+     r"^(?:crates/horizon-client/assets/horizon/lang/|launcher/lang/|tools/lang_review/|docs/translations\.md$"
+     r"|crowdin\.yml$|\.github/crowdin-approved\.yml$|\.github/workflows/crowdin\.yml$|tools/crowdin_import\.py$)"),
     ("launcher", "Changes the launcher", r"^launcher/"),
     ("mods", "Area: mods, mod SDK, modpack porting",
      r"^crates/(?:horizon-mod|cargo-horizon-mod|horizon-port-pack)|" + _GAME
@@ -137,7 +140,7 @@ def counted(path: str) -> bool:
     """Whether a file's lines count towards a pull request's size: tools/pr_ready.py `reviewed`, kept equal by a test
     (the workflow checks out this file alone)."""
     return not path.endswith(".md") and not path.startswith("tests/") and not re.search(
-        r"(^|/)tests?/|/test_\w+\.py$", path)
+        r"(^|/)tests?/|/test_\w+\.py$|(^|/)lang/[^/]+\.json$", path)
 
 
 def size_of(files: list[tuple[str, int]]) -> str:

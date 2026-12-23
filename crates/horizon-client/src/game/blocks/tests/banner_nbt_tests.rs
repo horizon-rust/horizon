@@ -3,7 +3,12 @@
 //! (`{asset_id, translation_key}`) instead of a registry reference.
 use super::super::spill::Pending;
 use super::map_banner;
-use horizon_client::{banner, containers::BlockEntity, items::ItemStack, save};
+use horizon_client::{
+    banner,
+    containers::BlockEntity,
+    items::{ItemStack, Items},
+    save,
+};
 use horizon_core::nbt::Tag;
 
 fn banner_tag(extra: Vec<(&str, Tag)>) -> Tag {
@@ -19,7 +24,7 @@ fn banner_tag(extra: Vec<(&str, Tag)>) -> Tag {
 
 /// `ComponentSerialization.CODEC` reads a component object as well as a string,
 /// so a banner's `CustomName` keeps its style through the block entity, the
-/// `data get block` tag, the map marker's plain text and the dropped item.
+/// `data get block` tag, the map marker and the dropped item.
 #[test]
 fn a_banner_keeps_a_component_name() {
     let name = Tag::compound([
@@ -35,14 +40,18 @@ fn a_banner_keeps_a_component_name() {
         Some(&name),
         "the name keeps its style"
     );
-    // `MapBanner.fromWorld` -> `MapBanner.getName`: the marker's plain text.
+    // `MapBanner.fromWorld`: the marker keeps `getCustomName`'s component.
     let marker = map_banner([1, 2, 3], Some(&entity), "minecraft:white_banner").expect("marker");
-    assert_eq!(marker.name.as_deref(), Some("Flag"));
+    assert_eq!(
+        marker.name.as_ref(),
+        Some(&name),
+        "the marker keeps the style"
+    );
     // The banner loot table's `copy_components`: `minecraft:custom_name`.
     let mut pending = Pending::default();
     pending.record([1, 2, 3], &entity, "minecraft:white_banner", None, None);
     let mut dropped = ItemStack::new("minecraft:white_banner", 1);
-    pending.attach([1, 2, 3], &mut dropped);
+    pending.attach(&Items::empty(), [1, 2, 3], &mut dropped);
     assert_eq!(
         dropped.data().and_then(|d| d.custom_name.clone()),
         Some(name),

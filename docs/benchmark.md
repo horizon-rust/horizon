@@ -42,6 +42,8 @@ horizon-client --benchmark standard --render-distance 16
 
 It starts at the title screen, creates the world `horizon-benchmark` (seed 1234, creative; the next run replaces it, and it never touches a world it didn't create), flies the four scenes as above, writes a report to `benchmarks/` in the game folder and quits. `--benchmark village` (or `forest`, `ocean`, `mountain`) flies one scene. For the run only, VSync is off, the frame rate unlimited and the game doesn't pause or slow down without focus; your options are not changed. Your other settings (render distance unless given, graphics, window size) are used as they are, and stored in the report, so compare reports with the same conditions.
 
+The benchmark ignores local keyboard, mouse and gamepad input. Close the game window to stop the run.
+
 ### A fixed trip
 
 `horizon-client --benchmark travel` measures what a spawn-only run cannot: the renderer after travel. GPU culling's slowdown only showed after a few hundred blocks, because section ids and arena pages scramble as chunks unload and reload. The run is deterministic: the same seed, path and speed, with the time frozen at noon and the weather clear (`gamerule advance_time` and `advance_weather` off, `weather clear`, `time 6000`), so two runs, or two machines, are comparable. The player is placed at (-960, 150, -176), the view loads, then the camera flies to (-960, 150, 336) in 32 seconds (512 blocks at 16 blocks per second, pitch 30), reported as phase `travel`. It then holds at the end, waits for the view to load and measures four 4-second `hold` blocks. The report's scenario is `travel` and its `repeats` is 4. Besides the figures of the scenes it has `cpu.<phase>.p50_ms` and `gpu.<phase>.p50_ms` for `travel` and `hold` (the median over the hold blocks), so a regression that grows with travel shows in `hold` against a fresh spawn.
@@ -80,7 +82,7 @@ The report is the [benchmark report format](benchmark-report.md): startup to the
 
 ## Reproduce it
 
-You need Horizon built (`cargo build --release -p horizon-game -p horizon-client-lib --bins`) and its resources prepared from your own copy of 26.3 (which also provides `.local/minecraft/26.3`, the vanilla client the driver starts), Java 25 with `javac`, and Python 3.11 or newer.
+You need Horizon built (`cargo build --release -p horizon-game -p horizon-ctl --bins`) and its resources prepared from your own copy of 26.3 (which also provides `.local/minecraft/26.3`, the vanilla client the driver starts), Java 25 with `javac`, and Python 3.11 or newer.
 
 ```sh
 python3 tools/perf_bench.py --game horizon --label horizon-mine
@@ -104,6 +106,147 @@ python3 tools/perf_bench.py --table stress-horizon stress-vanilla
 Besides the FPS table, `--table` then gives each scene's median frame CPU time (Horizon), client tick time and resident memory. Chests stay closed: opening them needs a player, which neither driver has. The stress scenes use 26.3's command syntax, so they are not for `--game neoforge`.
 
 On Windows, run `python tools\perf_bench.py ...` the same way. Horizon's control endpoint there is a localhost TCP port, which the game writes to a `.json` file in the temporary folder. `--build` can point at an installed release (`%APPDATA%\horizon-launcher\versions\vX.Y.Z`, with `--resources` its `.local\horizon-client\26.3`), and the report then gives that release's version.
+
+### Single-point TNT chain
+
+Run a fresh creative world per trial with prepared resources for the chosen binary.
+Start at side 10 (1,000 blocks). Double the side for eight times as many blocks.
+Large runs can exhaust memory. Keep the client, driver, presentation mode and
+window size fixed across trials unless that is what you are comparing.
+
+```sh
+python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
+    --resources .local/horizon-client/26.4.1 --side 10 --repeats 3 --out /tmp/chain-10
+```
+
+The tool runs offscreen by default. Add `--windowed` to measure presentation.
+It builds a floating cube near Y=200 at seed 42, watches from Z=96.5 with
+render and simulation distances of 12, then powers one face with a single
+redstone block. The temporary world is discarded. Choose a new output directory
+for each trial.
+
+Use `--repeats N` for N independent launches in sequence (default 1). Multiple
+trials get `run-001/`, `run-002/`, etc. A single trial writes directly to the
+output directory. Only a complete series produces the top-level
+[`report.json`](benchmark-report.md). The scenario includes the cube dimensions.
+Each local `summary.json` includes the one-minute load average before and after
+the trial where available. Keep busy runs out of published comparisons.
+The report summarizes trials with equal weight. One trial has no standard
+deviation or confidence interval. Do not combine windowed and offscreen data.
+
+- `tnt_trial` frame statistics cover the whole trial from baseline through
+  recovery. They use the client's individual frame durations, including the
+  fuse delay. The chain-only rate comes from the counters below.
+- `samples.csv` records cumulative frame and client tick counters and sampled
+  active TNT about every 200 ms. Each rate uses the elapsed time since the
+  previous reply, including stalls. Negative times cover the pre-ignition baseline.
+- `summary.json` reports the three-second baseline, peak observed active TNT,
+  and chain throughput from the sample before multiple TNT entities first appear
+  to the first zero of the final quiet period. Recovery spans at least 40 client
+  ticks with no active TNT observed. Client ticks/s do not measure server TPS.
+  An inactive entity count cannot prove every TNT block exploded.
+- A failed ignition, client exit, stalled reply (10 seconds during sampling) or
+  deadline (`--timeout`, default 60 seconds after ignition) gives a nonzero exit.
+  Check `complete` before comparing runs. Keep partial samples for diagnosing
+  stalls and inspect `client.log` for startup or renderer errors.
+
+#### Server tick sprint
+
+For the workload in [#26058](https://github.com/horizon-rust/horizon/issues/26058)
+and [#26109](https://github.com/horizon-rust/horizon/pull/26109), use:
+
+```sh
+python3 tools/tnt_chain_bench.py --client target/fast/horizon-client \
+    --resources .local/horizon-client/26.4.1 --mode tick-sprint --out /tmp/tnt-sprint
+```
+
+This mode defaults to a 22³ cube and one 400-tick sprint. It freezes the
+integrated server, counts the TNT, powers the center of the positive Z face,
+then runs `/tick sprint 400`. The server returns to its frozen state. A missing
+completion message, incorrect game-time delta or no secondary block removal
+invalidates the run. Inspect the remaining blocks and active entities for
+unfinished chains. The fixed tick budget measures server work, so this mode
+writes no frame samples. The scene and ignition location follow this tool's
+conventions. The upstream PR specifies the size and sprint, and alternated
+two builds for four rounds each. A single run cannot establish a speedup.
+
+## Headless engine baselines
+
+The legacy item/session, chunk palette, block-tag and tick scheduler examples
+measure individual engine paths, not server throughput or comparisons with
+vanilla. They use synthetic inputs and run without starting the game.
+Pass `--json --repeats 7` to save the samples, median and median absolute
+deviation (MAD). `mad_over_median` is a fraction: compare samples only when each
+timed series has at least five runs and is at or below `0.05`.
+
+```sh
+cargo build --locked --release -p horizon-protocol --example legacy_item_bench --example compression_bench
+cargo build --locked --release -p horizon-world --example palette_bench --example tag_lookup_bench
+cargo build --locked --release -p horizon-core --example level_ticks_bench
+bin=target/release/examples
+capture_dir=$(mktemp -d)
+"$bin/legacy_item_bench" --json --repeats 7
+for version in 1.20.3 current; do
+    "$bin/compression_bench" --make-capture "$version" "$capture_dir/$version.cap"
+    "$bin/compression_bench" --session "$version" --digest --json --repeats 7 "$capture_dir/$version.cap"
+done
+"$bin/palette_bench" --json --repeats 7
+"$bin/tag_lookup_bench" --json --repeats 7
+"$bin/level_ticks_bench" --json --repeats 7
+```
+
+`--digest` hashes the two output streams of a replay separately. Compare each
+version with itself before and after a change; generated legacy and current
+captures use different wire layouts. Existing bot captures record the adapted
+clientbound stream and must be replayed as `current`.
+
+The palette comparator and the lava-spread scene also run in the world crate's
+test binary. The latter drives scheduled fluid ticks plus lava random ticks;
+it isn't another isolated measurement of `Behaviours::tag`.
+
+```sh
+export HORIZON_BENCH_JSON=1 HORIZON_BENCH_REPEATS=7
+cargo test --locked --release -p horizon-world --lib chunk::tests::benchmark_paletted_container_baseline -- --ignored --exact --nocapture
+cargo test --locked --release -p horizon-world --lib level::fluids::tests::benchmark_lava_flood -- --ignored --exact --nocapture
+```
+
+For a before/after comparison, use the same input, release profile, allocator
+and CPU affinity. Run the programs one at a time on an idle machine. Recheck
+their output counts; a faster run that did less work is not a baseline.
+
+### Mob tick microbenchmark
+
+Server benchmarks of mob ticking and natural spawning move by +-20% MSPT between runs: the mob count is whatever a live world rolled, and a shared VM drifts. `mob_tick_bench` instead builds one fixed world in-process — a flat stone floor with a grass patch and a pond, one player at the origin, and a seeded, fixed set of ~1500 persistent mobs (chickens, cows, sheep, pigs, zombies, skeletons, spiders, villagers, cod in the pond, bats) — and ticks the block, item and mob phases (`tick_blocks`, `tick_items`, `tick_mobs`, inside which `spawn_natural` runs). Each repeat resets the mob list, the level random, the game time and the entity-id counter to the same seed, so every repeat ticks an identical world: the program prints each repeat's entity count and state hash and fails (exit 2) if they differ. Phase times come from the tick spans (`creature_prepare`, `creature_loop`, the `creature_*` finish laps, `spawn_natural` and its `sn_*` laps, `tick_blocks`, `tick_items`), reported as ns/tick median, min and p90 over the repeats, plus the wall total. `--spawning off` sets the `spawn_mobs` gamerule off, which keeps the `spawn_natural` scan but makes no attempts.
+
+```sh
+cargo build --locked --release -p horizon-client --example mob_tick_bench --features mob-tick-bench
+./target/release/examples/mob_tick_bench --resources .local/horizon-client/26.3 \
+    [--mobs 1500] [--ticks 80] [--repeats 15] [--seed 1234] [--spawning on|off] [--json out.json]
+```
+
+On a Blacksmith testbox (the usual place for server numbers), copy the prepared resources over first, then build and run base and branch on the same box, alternately, with at least 10 repeats each, and compare medians:
+
+```sh
+cd "$(git rev-parse --show-toplevel)"
+blacksmith testbox warmup testbox.yml --ref testbox/agents --idle-timeout 15   # note the tbx_… id
+# copy .local/horizon-client/26.3 to ~/.local/horizon-client/26.3 on the box (see server benchmarks)
+blacksmith testbox run --id <id> "set -o pipefail; cargo build --locked --release -p horizon-client --example mob_tick_bench --features mob-tick-bench && ./target/release/examples/mob_tick_bench --resources ~/.local/horizon-client/26.3 --json ~/mob-base.json"
+# the same at the branch, then alternate base/branch runs a few times and take the medians
+blacksmith testbox stop --id <id>
+python3 tools/mob_tick_compare.py base.json branch.json   # per-phase median delta %
+```
+
+A phase whose median moves by more than the run-to-run spread of the same commit (check by running one build three times back to back) is VM noise, not a result. The harness lives in `crates/horizon-client/src/game/mobs/mob_tick_bench.rs` behind the `mob-tick-bench` feature, which no shipped build enables.
+
+### Structure reach microbenchmark
+
+Natural spawning asks which structures reach a position on every attempt (`structures::reaching`, reached from `reaches_in` via `mobs_at`), but neither bench above exercises it: `spawning_bench` stubs `structures_at` and `mob_tick_bench`'s fixture chunks carry no structure references. `structures_reach_bench` drives `reaching` directly over a fixed fixture (a 128-piece fortress, a bastion sharing its start chunk, an unwanted mineshaft and a settled shipwreck) at a fixed position sequence, hashing every reach result: the hash is the outcome gate for a change to the test (`--expect-hash` against a base run's hash), and `--small` (2000 probes, 1 repeat) is the callgrind mode for exact instruction counts. The harness lives in `crates/horizon-client/src/game/administration/structures_bench.rs` behind the `structures-reach-bench` feature, which no shipped build enables.
+
+```sh
+cargo build --locked --release -p horizon-client --example structures_reach_bench --features structures-reach-bench
+./target/release/examples/structures_reach_bench [--small] [--iters N] [--repeats N] [--expect-hash HASH] [--json]
+valgrind --tool=callgrind ./target/release/examples/structures_reach_bench --small
+```
 
 ## Frame pacing
 

@@ -4,11 +4,7 @@
 #[test]
 fn a_pass_samples_a_sprite_layer_sharp() {
     let _gpu = crate::gfx::test_gpu::lock();
-    let instance = super::test_gpu::instance();
-    let Some((device, queue)) = pollster::block_on(instance.request_adapter(&Default::default()))
-        .ok()
-        .and_then(|adapter| pollster::block_on(adapter.request_device(&Default::default())).ok())
-    else {
+    let Some((_, device, queue)) = super::test_gpu::optional_device() else {
         return;
     };
     let gl = device.adapter_info().backend == wgpu::Backend::Gl;
@@ -35,6 +31,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
                 format: wgpu::TextureFormat::Rgba8Unorm,
                 usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let mut texels = vec![0u8; 16 * layers as usize];
             if array == 1 {
@@ -57,7 +54,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
         dimension: Some(wgpu::TextureViewDimension::D2Array),
         ..Default::default()
     });
-    let views = super::sprite_views(&textures, &unused, Some(1));
+    let views = super::sprite_views(&textures, &unused, Some(1), super::SPRITE_ARRAYS);
     let nearest = device.create_sampler(&super::SPRITE_NEAREST);
     let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
         label: None,
@@ -132,6 +129,7 @@ fn a_pass_samples_a_sprite_layer_sharp() {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     let out = device.create_buffer(&wgpu::BufferDescriptor {
         label: None,

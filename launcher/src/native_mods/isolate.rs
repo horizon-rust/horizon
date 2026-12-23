@@ -18,7 +18,9 @@ pub enum Why {
     Needs(String),
     /// It doesn't fit the build, or works on another build only: what the player reads about it.
     Unfit(String),
-    /// It was judged to fit the build, and its compile against it failed.
+    /// It was made for a newer build: what the player reads about it.
+    Newer(String),
+    /// The build tried it, and its compile failed.
     DidNotBuild,
 }
 
@@ -56,7 +58,11 @@ impl LeftOut {
             ),
             Why::Unfit(line) => trf(
                 "{name} was left out of this build: {why}. It comes back when its author makes a version for this game.",
-                &[("name", &self.id), ("why", line)],
+                &[("name", &self.id), ("why", line.trim_end_matches('.'))],
+            ),
+            Why::Newer(line) => trf(
+                "{name} was left out of this build: {why}. It comes back when this instance is updated to the version it was made for.",
+                &[("name", &self.id), ("why", line.trim_end_matches('.'))],
             ),
             Why::DidNotBuild => super::fit::did_not_build(&self.id),
         }
@@ -69,6 +75,7 @@ impl LeftOut {
             Why::Clash(other) => ("clash", Some(other)),
             Why::Needs(other) => ("needs", Some(other)),
             Why::Unfit(line) => ("unfit", Some(line)),
+            Why::Newer(line) => ("newer", Some(line)),
             Why::DidNotBuild => ("did-not-build", None),
         };
         serde_json::json!({"id": self.id, "version": self.version, "why": why, "with": with})
@@ -83,6 +90,7 @@ impl LeftOut {
                 "clash" => Why::Clash(with()?),
                 "needs" => Why::Needs(with()?),
                 "unfit" => Why::Unfit(with()?),
+                "newer" => Why::Newer(with()?),
                 "did-not-build" => Why::DidNotBuild,
                 _ => Why::OtherVersion,
             },
@@ -93,18 +101,57 @@ impl LeftOut {
 /// `left` and, after them, every mod of `mods` that needs one of them (not optionally),
 /// transitively, each once.
 pub(super) fn with_dependents(left: &[LeftOut], mods: &[(&Bundle, &[Dependency])]) -> Vec<LeftOut> {
-    let mut out = left.to_vec();
-    let mut gone: BTreeSet<String> = left.iter().map(|l| l.id.clone()).collect();
+    let gone: Vec<String> = left.iter().map(|l| l.id.clone()).collect();
+    let needs: Vec<_> = mods
+        .iter()
+        .map(|(bundle, deps)| {
+            let needed = deps.iter().filter(|d| !d.optional);
+            (
+                bundle.manifest.id.as_str(),
+                needed.map(|d| d.id.as_str()).collect(),
+            )
+        })
+        .collect();
+    let more = needing(&gone, &needs)
+        .into_iter()
+        .filter_map(|(id, needed)| {
+            let (bundle, _) = mods.iter().find(|(bundle, _)| bundle.manifest.id == id)?;
+            Some(LeftOut::new(bundle, Why::Needs(needed)))
+        });
+    left.iter().cloned().chain(more).collect()
+}
+
+/// [`with_dependents`] for an update that takes a new version of the mods `replaced`: what those
+/// need is up to their new version.
+pub(super) fn with_dependents_kept(
+    left: &[LeftOut],
+    mods: &[(&Bundle, &[Dependency])],
+    replaced: impl Fn(&str) -> bool,
+) -> Vec<LeftOut> {
+    let mods: Vec<(&Bundle, &[Dependency])> = mods
+        .iter()
+        .map(|&(bundle, deps)| match replaced(&bundle.manifest.id) {
+            true => (bundle, &[][..]),
+            false => (bundle, deps),
+        })
+        .collect();
+    with_dependents(left, &mods)
+}
+
+/// Every mod of `mods` (its id and the ids it needs) that needs one of `gone`, transitively, each
+/// once and with the one it needs.
+pub(crate) fn needing(gone: &[String], mods: &[(&str, Vec<&str>)]) -> Vec<(String, String)> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    let mut gone: BTreeSet<String> = gone.iter().cloned().collect();
     loop {
-        let next = mods.iter().find_map(|(bundle, deps)| {
-            let needed = deps.iter().find(|d| !d.optional && gone.contains(&d.id))?;
-            (!gone.contains(&bundle.manifest.id))
-                .then(|| LeftOut::new(bundle, Why::Needs(needed.id.clone())))
+        let next = mods.iter().find_map(|(id, deps)| {
+            let needed = deps.iter().find(|d| gone.contains(**d))?;
+            (!gone.contains(*id)).then(|| ((*id).to_owned(), (*needed).to_owned()))
         });
         let Some(next) = next else {
             return out;
         };
-        gone.insert(next.id.clone());
+        gone.insert(next.0.clone());
         out.push(next);
     }
 }
@@ -129,6 +176,33 @@ mod tests {
         super::super::bundle_in(&dir).unwrap().unwrap()
     }
 
+    #[test]
+    fn saved_left_out_labels_use_one_period_and_newer_mods_suggest_an_instance_update() {
+        let saved = serde_json::json!({
+            "id": "greeter",
+            "version": "1.0",
+            "why": "unfit",
+            "with": "It doesn't fit."
+        });
+        let mut left = LeftOut::from_json(&saved).unwrap();
+        assert_eq!(
+            left.label(),
+            "greeter was left out of this build: It doesn't fit. It comes back when its author makes a version for this game."
+        );
+
+        left.why = Why::Newer("It was made for a newer build.".into());
+        let mut saved = left.to_json();
+        assert_eq!(saved["why"], "newer");
+        assert_eq!(LeftOut::from_json(&saved), Some(left.clone()));
+        assert_eq!(
+            left.label(),
+            "greeter was left out of this build: It was made for a newer build. It comes back when this instance is updated to the version it was made for."
+        );
+
+        saved["why"] = "future-kind".into();
+        assert_eq!(LeftOut::from_json(&saved).unwrap().why, Why::OtherVersion);
+    }
+
     /// A helper that breaks a rule of the format is the mod's own source, not
     /// a Horizon it doesn't fit: the build fails with the tool's diagnostic
     /// (which names the injection and the code) rather than leaving the mod out
@@ -143,6 +217,8 @@ mod tests {
             id: id.into(),
             requirement: semver::VersionReq::STAR,
             optional,
+            features: Vec::new(),
+            default_features: true,
             side: horizon_platform::mod_package::manifest::Side::Both,
             reason: None,
             url: None,
@@ -167,6 +243,10 @@ mod tests {
             left[2].label(),
             "extra was left out: it needs addon, which was left out"
         );
+        // A new version of the addon may not need the library any more: its own plan says.
+        let unfit = [LeftOut::new(&lib, Why::Unfit("why".into()))];
+        let kept = with_dependents_kept(&unfit, &mods, |id| id == "addon");
+        assert_eq!(kept, unfit);
         // What a build's record keeps reads back the same.
         let did_not_build = LeftOut::new(&other, Why::DidNotBuild);
         for l in left.iter().chain([&did_not_build]) {

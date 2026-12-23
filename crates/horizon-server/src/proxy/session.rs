@@ -11,7 +11,10 @@ use super::{
     auth::Profile,
     backend::{self, Backend, Identity},
     replay::{Phase, Replay, body},
-    wire::{Closer, ConnReader, ConnWriter, Connection, Writer, ids, login, translated},
+    wire::{
+        Closer, ConnReader, ConnWriter, Connection, OPTION_COMPRESSION, Writer, ids, login,
+        translated,
+    },
 };
 use std::{
     net::IpAddr,
@@ -37,8 +40,59 @@ const RETRY: Duration = if cfg!(test) {
 } else {
     Duration::from_millis(500)
 };
-/// How long a client may take to answer StartConfiguration.
+/// How long a client may take to answanswer StartConfiguration.
 const ACK_WAIT: Duration = Duration::from_secs(10);
+/// How long one packet may take to reach the client after login (matching Minecraft's 30 s
+/// keep-alive timeout). Applied both as the client socket's per-`write` timeout and as the
+/// whole-send deadline enforced by [`Session::cut_slow_send`], so a client that drains a few
+/// bytes at a time still cannot keep a send (and the writer lock) going for minutes.
+const SEND_DEADLINE: Duration = Duration::from_secs(30);
+
+/// The client's writer, which notes when a send began: the keep-alive thread can then cut a send that
+/// takes too long without waiting for the writer's lock.
+struct ClientWriter {
+    inner: ConnWriter,
+    since: Arc<Mutex<Option<Instant>>>,
+}
+
+impl ClientWriter {
+    fn send(&mut self, body: &[u8]) -> Result<(), super::wire::Error> {
+        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let sent = self.inner.send(body);
+        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        sent
+    }
+
+    fn send_batch_framed(
+        &mut self,
+        items: &[(&[u8], Option<&[u8]>)],
+        scratch: &mut Vec<u8>,
+    ) -> Result<(), super::wire::Error> {
+        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = Some(Instant::now());
+        let sent = self.inner.send_batch_framed(items, scratch);
+        *self.since.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        sent
+    }
+
+    /// Sends a proxy control packet (`StartConfiguration`, `Disconnect`) with a shorter socket
+    /// write timeout so a stalled client cannot delay holds or disconnects for `SEND_DEADLINE`,
+    /// restoring `restore` if the connection stays open.
+    fn send_bounded(
+        &mut self,
+        body: &[u8],
+        timeout: Duration,
+        restore: Option<Duration>,
+    ) -> Result<(), super::wire::Error> {
+        let _ = self.inner.set_write_timeout(Some(timeout));
+        let sent = self.send(body);
+        if sent.is_ok()
+            && let Some(restore) = restore
+        {
+            let _ = self.inner.set_write_timeout(Some(restore));
+        }
+        sent
+    }
+}
 
 pub struct Session {
     inner: Arc<Inner>,
@@ -46,13 +100,19 @@ pub struct Session {
     identity: (IpAddr, u128, Vec<login::Property>),
     /// The intent of the client's handshake (login or transfer), passed to the game each time.
     intent: i32,
+    /// Keep the original routing ID when rejoining a restarted backend.
+    connection_id: Option<String>,
     /// Shuts the client's socket without taking the writer's lock, which a stuck send may hold.
     client_closer: Closer,
     /// Every write to the client goes through this lock, and a packet from a game is written only while
     /// its generation is the current one: nothing from the old game follows StartConfiguration.
-    client: Mutex<ConnWriter>,
+    client: Mutex<ClientWriter>,
+    /// When the send in progress began, if any: see [`Session::cut_slow_send`].
+    sending: Arc<Mutex<Option<Instant>>>,
     state: Mutex<State>,
     wake: Condvar,
+    /// A write to the client is under way on a thread of its own ([`Session::off_the_loop`]).
+    working: std::sync::atomic::AtomicBool,
 }
 
 struct State {
@@ -89,6 +149,7 @@ pub(super) fn run(
     who: Profile,
     peer: IpAddr,
     intent: i32,
+    connection_id: Option<String>,
     deadline: Deadline,
 ) {
     let identity = Identity {
@@ -96,6 +157,7 @@ pub(super) fn run(
         uuid: who.uuid,
         name: &who.name,
         intent,
+        connection_id: connection_id.as_deref(),
         properties: &who.properties,
     };
     // A game that is up is logged into first, so that its refusal (a ban, a full server) is what the player
@@ -120,20 +182,27 @@ pub(super) fn run(
     if finish_login(inner, &mut client, &who).is_err() {
         return;
     }
-    // The client acknowledged login. The relay now has its own silence timeout.
+    // The client acknowledged login. The relay now has its own silence and send timeouts.
     drop(deadline);
     let (client_reader, client_writer) = client.split();
     let _ = client_reader.set_read_timeout(Some(SILENCE));
+    let _ = client_writer.set_write_timeout(Some(SEND_DEADLINE));
     let Ok(client_closer) = client_reader.closer() else {
         return;
     };
+    let sending: Arc<Mutex<Option<Instant>>> = Arc::default();
     let session = Arc::new(Session {
         inner: inner.clone(),
         name: who.name.clone(),
         identity: (peer, who.uuid, who.properties.clone()),
         intent,
+        connection_id,
         client_closer,
-        client: Mutex::new(client_writer),
+        client: Mutex::new(ClientWriter {
+            inner: client_writer,
+            since: sending.clone(),
+        }),
+        sending,
         state: Mutex::new(State {
             held: true,
             phase: Phase::Config,
@@ -152,6 +221,7 @@ pub(super) fn run(
             ended: false,
         }),
         wake: Condvar::new(),
+        working: std::sync::atomic::AtomicBool::new(false),
     });
     inner
         .sessions
@@ -187,14 +257,15 @@ fn finish_login(
     client: &mut Connection,
     who: &Profile,
 ) -> Result<(), super::wire::Error> {
-    if inner.compression >= 0 {
+    let compress = inner.compression >= 0;
+    if compress {
+        // The threshold is applied with the login finished packet's options.
         client.send(
-            &login::Clientbound::Compression(login::Compression {
+            &login::Clientbound::SetupCompression(login::SetupCompression {
                 threshold: inner.compression,
             })
             .encode(),
         )?;
-        client.set_compression(inner.compression);
     }
     client.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -204,12 +275,18 @@ fn finish_login(
                 properties: who.properties.clone(),
             },
             session: who.uuid,
+            options: if compress { OPTION_COMPRESSION } else { 0 },
         })
         .encode(),
     )?;
     let (id, payload) = client.recv()?;
     match login::Serverbound::decode(id, &payload)? {
-        login::Serverbound::LoginAcknowledged(_) => Ok(()),
+        login::Serverbound::LoginAcknowledged(_) => {
+            if compress {
+                client.set_compression(inner.compression);
+            }
+            Ok(())
+        }
         _ => Err(super::wire::Error::new("unexpected packet during login")),
     }
 }
@@ -224,20 +301,50 @@ impl Session {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    fn client(&self) -> std::sync::MutexGuard<'_, ConnWriter> {
+    fn client(&self) -> std::sync::MutexGuard<'_, ClientWriter> {
         self.client.lock().unwrap_or_else(|e| e.into_inner())
     }
 
+    pub(super) fn needs_hold_game(&self, engine: u64) -> bool {
+        let st = self.lock();
+        !st.held && !st.ended && st.engine_generation == Some(engine)
+    }
+
+    pub(super) fn is_ended(&self) -> bool {
+        self.lock().ended
+    }
+
+    /// Ends the session and shuts down the client socket even if it was already marked ended
+    /// (for example while a disconnect write is in progress), unblocking any stalled writer.
+    pub(super) fn force_close(&self) {
+        self.end();
+        self.client_closer.close();
+    }
+
     /// Ends the session: both connections close, whoever waits is woken.
-    pub fn end(&self) {
+    /// Returns whether this call ended the session (`false` when it had already ended).
+    pub fn end(&self) -> bool {
         let game = {
             let mut st = self.lock();
             let Some(game) = Self::mark_ended(&mut st) else {
-                return;
+                return false;
             };
             game
         };
         self.close_ended(game);
+        true
+    }
+
+    fn end_on_send_error(&self, context: &str, err: &super::wire::Error) {
+        if self.end() {
+            self.inner.note(
+                "WARN",
+                &format!(
+                    "Closing {}'s proxy connection: failed to write {context} to client ({err})",
+                    self.name
+                ),
+            );
+        }
     }
 
     fn mark_ended(st: &mut State) -> Option<Option<Closer>> {
@@ -303,8 +410,7 @@ impl Session {
             (st.generation, packets)
         };
         // The writer is locked before publication. Live packets arriving during replay follow it.
-        let sent = backend::acknowledge(&mut output)
-            .and_then(|()| packets.iter().try_for_each(|packet| output.send(packet)));
+        let sent = packets.iter().try_for_each(|packet| output.send(packet));
         drop(output);
         if sent.is_err() {
             self.game_lost(generation);
@@ -328,13 +434,25 @@ impl Session {
         mut reader: ConnReader,
         writer: &Arc<Mutex<ConnWriter>>,
     ) {
+        const MAX_BATCH_PACKETS: usize = 256;
+        const MAX_BATCH_BYTES: usize = 64 << 10;
         let _ = reader.set_read_timeout(Some(SILENCE));
+        let mut next_packet: Option<super::wire::Framed> = None;
+        let mut batch: Vec<super::wire::Framed> = Vec::new();
+        let mut bodies: Vec<Vec<u8>> = Vec::new();
+        let mut scratch: Vec<u8> = Vec::new();
         loop {
-            let packet = reader.recv();
-            let Ok((id, payload)) = packet else {
-                // The game's connection ended without a word: it died, or was stopped.
-                return self.game_lost(generation);
+            let first = match next_packet.take() {
+                Some(p) => p,
+                None => match reader.recv_framed() {
+                    Ok(p) => p,
+                    Err(_) => {
+                        // The game's connection ended without a word: it died, or was stopped.
+                        return self.game_lost(generation);
+                    }
+                },
             };
+            let (id, payload) = (first.id, &first.payload);
             let mut client = self.client();
             let (phase, replay_play) = {
                 let mut st = self.lock();
@@ -363,19 +481,81 @@ impl Session {
             // is sent, so a message or a refreshed key the client answers with waits behind it.
             let mut replaying =
                 replay_play.then(|| writer.lock().unwrap_or_else(|e| e.into_inner()));
-            if is_shutdown_kick(phase, id, &payload) && self.inner.hold_on_shutdown() {
+            if is_shutdown_kick(phase, id, payload) && self.inner.hold_on_shutdown() {
                 drop(replaying);
                 drop(client);
                 return self.game_lost(generation);
             }
-            if client.send(&body(id, &payload)).is_err() {
+            let first_disconnect = is_disconnect(phase, id);
+            let can_coalesce = phase == Phase::Play
+                && !replay_play
+                && !first_disconnect
+                && id != ids::play::clientbound::START_CONFIGURATION;
+            batch.clear();
+            let mut batch_bytes = first.payload.len();
+            batch.push(first);
+            let mut broken = false;
+            if can_coalesce {
+                while batch.len() < MAX_BATCH_PACKETS && batch_bytes < MAX_BATCH_BYTES {
+                    match reader.buffered_framed() {
+                        Ok(Some(pkt)) => {
+                            let special = pkt.id == ids::play::clientbound::START_CONFIGURATION
+                                || pkt.id == ids::play::clientbound::LOGIN
+                                || is_disconnect(Phase::Play, pkt.id)
+                                || (is_shutdown_kick(Phase::Play, pkt.id, &pkt.payload)
+                                    && self.inner.hold_on_shutdown());
+                            if special {
+                                next_packet = Some(pkt);
+                                break;
+                            }
+                            batch_bytes += pkt.payload.len();
+                            batch.push(pkt);
+                        }
+                        Ok(None) => break,
+                        // The reader has moved past a bad frame: nothing after it may follow.
+                        Err(_) => {
+                            broken = true;
+                            break;
+                        }
+                    }
+                }
+            }
+            let same_framing = reader.framing() == client.inner.framing();
+            bodies.clear();
+            for pkt in &batch {
+                bodies.push(body(pkt.id, &pkt.payload));
+            }
+            let items: Vec<(&[u8], Option<&[u8]>)> = batch
+                .iter()
+                .zip(bodies.iter())
+                .map(|(pkt, b)| {
+                    (
+                        b.as_slice(),
+                        if same_framing {
+                            pkt.compressed.as_deref()
+                        } else {
+                            None
+                        },
+                    )
+                })
+                .collect();
+            if let Err(err) = client.send_batch_framed(&items, &mut scratch) {
                 drop(replaying);
                 drop(client);
-                return self.end();
+                self.end_on_send_error("packet", &err);
+                return;
             }
             drop(client);
-            if is_disconnect(phase, id) {
-                return self.end();
+            if broken {
+                return self.game_lost(generation);
+            }
+            if scratch.capacity() > 256 << 10 {
+                scratch.clear();
+                scratch.shrink_to(64 << 10);
+            }
+            if first_disconnect {
+                self.end();
+                return;
             }
             if let Some(game) = replaying.as_mut() {
                 // The new game has no chat session for the player yet: the one the client made.
@@ -405,8 +585,10 @@ impl Session {
     /// The client's packets: noted for a later replay, then to the game, or swallowed while held.
     fn read_client(self: &Arc<Self>, mut reader: ConnReader) {
         while let Ok((id, payload)) = reader.recv() {
-            let game = {
-                let mut client = self.client();
+            // Fast path: do NOT acquire `self.client()` while reading client packets, so outbound
+            // TCP backpressure in `read_game` can never freeze inbound `Pong`, `TickEnd`,
+            // `AcceptTeleportation`, `ChunkBatchReceived`, or `KeepAlive` packets.
+            let (game, need_start) = {
                 let mut st = self.lock();
                 if st.ended {
                     return;
@@ -429,26 +611,66 @@ impl Session {
                     if !st.finish_sent {
                         continue;
                     }
-                    st.finish_sent = false;
-                    if st.held && Self::start_configuration(&mut st, &mut client).is_err() {
-                        drop(st);
-                        drop(client);
-                        return self.end();
+                    if st.held && !st.pending_ack {
+                        // Need `self.client()` before `self.lock()` to preserve lock ordering while
+                        // sending StartConfiguration for a held client.
+                        (None, true)
+                    } else {
+                        st.finish_sent = false;
+                        st.phase = next_phase(before, id);
+                        self.wake.notify_all();
+                        let game = if st.held { None } else { st.game.clone() };
+                        (game, false)
                     }
-                    self.wake.notify_all();
+                } else {
+                    st.phase = next_phase(before, id);
+                    if before == Phase::Play
+                        && id == ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED
+                        && st.pending_ack
+                    {
+                        st.pending_ack = false;
+                        self.wake.notify_all();
+                    }
+                    let game = if st.held { None } else { st.game.clone() };
+                    (game, false)
                 }
-                st.phase = next_phase(before, id);
-                if before == Phase::Play
-                    && id == ids::play::serverbound::CONFIGURATION_ACKNOWLEDGED
-                    && st.pending_ack
+            };
+            let game = if need_start {
+                let mut client = self.client();
+                let (game, send_start) = {
+                    let mut st = self.lock();
+                    if st.ended {
+                        return;
+                    }
+                    if st.phase == Phase::Config && st.finish_sent {
+                        st.finish_sent = false;
+                        let send_start = st.held && !st.pending_ack;
+                        if send_start {
+                            st.pending_ack = true;
+                        }
+                        st.phase = next_phase(Phase::Config, id);
+                        self.wake.notify_all();
+                        let game = if st.held { None } else { st.game.clone() };
+                        (game, send_start)
+                    } else {
+                        (None, false)
+                    }
+                };
+                if send_start
+                    && let Err(err) = client.send_bounded(
+                        &body(ids::play::clientbound::START_CONFIGURATION, &[]),
+                        super::CLIENT_WRITE_TIMEOUT,
+                        Some(SEND_DEADLINE),
+                    )
                 {
-                    st.pending_ack = false;
-                    self.wake.notify_all();
+                    drop(client);
+                    self.end_on_send_error("StartConfiguration", &err);
+                    return;
                 }
-                if st.held {
-                    continue;
-                }
-                st.game.clone()
+                drop(client);
+                game
+            } else {
+                game
             };
             if let Some(game) = game {
                 // A failure is the game going away; its reader hears of it.
@@ -465,7 +687,14 @@ impl Session {
         self.hold_if(|st| st.engine_generation == Some(engine));
     }
 
-    fn hold_if(self: &Arc<Self>, current: impl FnOnce(&State) -> bool) {
+    fn hold_if(self: &Arc<Self>, current: impl Fn(&State) -> bool) {
+        // Nothing to hold (or send) for a session already held or gone: do not wait for its writer.
+        {
+            let st = self.lock();
+            if st.held || st.ended || !current(&st) {
+                return;
+            }
+        }
         let old = {
             let mut client = self.client();
             let mut st = self.lock();
@@ -478,13 +707,36 @@ impl Session {
             st.engine_generation = None;
             st.replay_play = false;
             st.last_keep_alive = Instant::now();
-            if st.phase == Phase::Play && Self::start_configuration(&mut st, &mut client).is_err() {
-                drop(st);
-                drop(client);
-                return self.end();
+            // The old backend leaves in the same transition that holds the session, and its socket
+            // is closed after the state is released: a backend attached meanwhile is never the one
+            // closed.
+            let old = {
+                st.game = None;
+                st.game_closer.take()
+            };
+            // The send happens without the state: a client that stalls on it must not block the
+            // keep-alive thread, which takes the state of every session. `pending_ack` is set first, as
+            // the client may answer as soon as the packet is out.
+            let send = st.phase == Phase::Play && !st.pending_ack;
+            if send {
+                st.pending_ack = true;
             }
-            st.game = None;
-            st.game_closer.take()
+            drop(st);
+            if send
+                && let Err(err) = client.send_bounded(
+                    &body(ids::play::clientbound::START_CONFIGURATION, &[]),
+                    super::CLIENT_WRITE_TIMEOUT,
+                    Some(SEND_DEADLINE),
+                )
+            {
+                drop(client);
+                if let Some(game) = old {
+                    game.close();
+                }
+                self.end_on_send_error("StartConfiguration", &err);
+                return;
+            }
+            old
         };
         if let Some(game) = old {
             game.close();
@@ -493,17 +745,6 @@ impl Session {
             "INFO",
             &format!("Holding {} while the game restarts", self.name),
         );
-    }
-
-    fn start_configuration(
-        st: &mut State,
-        client: &mut ConnWriter,
-    ) -> Result<(), super::wire::Error> {
-        if !st.pending_ack {
-            client.send(&body(ids::play::clientbound::START_CONFIGURATION, &[]))?;
-            st.pending_ack = true;
-        }
-        Ok(())
     }
 
     fn same_hold(st: &State, hold: u64) -> bool {
@@ -576,6 +817,7 @@ impl Session {
             uuid: *uuid,
             name: &self.name,
             intent: self.intent,
+            connection_id: self.connection_id.as_deref(),
             properties,
         };
         // The port may accept before the game is ready to log anyone in: try again until the hold runs out,
@@ -613,53 +855,131 @@ impl Session {
         Ok(())
     }
 
-    /// Keeps a held client alive and gives up on one held too long. Every second.
+    /// Keeps a held client alive and gives up on one held too long. Every second. The writes to the
+    /// client are made on a thread of their own, never here: this is the one thread that looks after
+    /// every session, and a client that stops reading must not stall the others.
     pub fn tick(self: &Arc<Self>, now: Instant, hold: Duration) {
-        let expired = {
-            let mut client = self.client();
-            let mut st = self.lock();
+        // Cuts a send that has run past its deadline: it only closes the socket, and waits for nothing.
+        self.cut_slow_send(now, SEND_DEADLINE);
+        let (expired, keep_alive_due) = {
+            let st = self.lock();
             if !st.held || st.ended {
                 return;
             }
             let expired = st
                 .held_since
                 .is_some_and(|since| now.duration_since(since) > hold);
-            if !expired
-                && st.phase == Phase::Config
-                && !st.pending_ack
-                && !st.finish_sent
-                && now.duration_since(st.last_keep_alive) >= KEEP_ALIVE
-            {
-                st.last_keep_alive = now;
-                let id = NEXT_KEEP_ALIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                st.keep_alive = Some((id, now));
-                let mut w = Writer::new();
-                w.i64(id);
-                if client
-                    .send(&body(ids::configuration::clientbound::KEEP_ALIVE, &w.data))
-                    .is_err()
-                {
-                    drop(st);
-                    drop(client);
-                    return self.end();
-                }
-            }
-            expired.then_some(st.generation)
+            let due = !expired && Self::keep_alive_due(&st, now);
+            (expired.then_some(st.generation), due)
         };
         if let Some(generation) = expired {
-            let reason = translated(
-                "horizon.proxy.restart_timed_out",
-                "The server did not come back in time",
-            );
-            if self.disconnect_if(&reason, None, |st| Self::same_hold(st, generation)) {
+            self.off_the_loop(move |session| {
+                let reason = translated(
+                    "horizon.proxy.restart_timed_out",
+                    "The server did not come back in time",
+                );
+                if session.disconnect_if(&reason, None, |st| Self::same_hold(st, generation)) {
+                    session.inner.note(
+                        "WARN",
+                        &format!("The game did not come back for {}", session.name),
+                    );
+                }
+            });
+            return;
+        }
+        if keep_alive_due {
+            self.off_the_loop(move |session| session.send_keep_alive(now));
+        }
+        // Also retries if a resume thread could not be started on the previous tick.
+        self.resume();
+    }
+
+    fn keep_alive_due(st: &State, now: Instant) -> bool {
+        st.held
+            && !st.ended
+            && st.phase == Phase::Config
+            && !st.pending_ack
+            && !st.finish_sent
+            && now.duration_since(st.last_keep_alive) >= KEEP_ALIVE
+    }
+
+    /// The held client's keep-alive, if it is still due once the writer is this thread's. Waits for the
+    /// writer, as it runs off the keep-alive thread; the state is not held while it writes.
+    fn send_keep_alive(&self, now: Instant) {
+        let mut client = self.client();
+        let id = {
+            let mut st = self.lock();
+            if !Self::keep_alive_due(&st, now) {
+                return;
+            }
+            st.last_keep_alive = now;
+            let id = NEXT_KEEP_ALIVE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            st.keep_alive = Some((id, now));
+            id
+        };
+        let mut w = Writer::new();
+        w.i64(id);
+        if let Err(err) = client.send(&body(ids::configuration::clientbound::KEEP_ALIVE, &w.data)) {
+            drop(client);
+            self.end_on_send_error("keep-alive", &err);
+        }
+    }
+
+    /// Runs `work` on a thread of its own, one at a time per session: a tick that finds the last one
+    /// still running does nothing, and the next tick asks again. A stalled write ends at its deadline
+    /// ([`Self::cut_slow_send`]), which lets the thread go.
+    fn off_the_loop(self: &Arc<Self>, work: impl FnOnce(&Arc<Self>) + Send + 'static) {
+        use std::sync::atomic::Ordering;
+        if self.working.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        // Clears the flag however the work ends, a panic included.
+        struct Done(Arc<Session>);
+        impl Drop for Done {
+            fn drop(&mut self) {
+                self.0.working.store(false, Ordering::Release);
+            }
+        }
+        let done = Done(self.clone());
+        let session = self.clone();
+        let _ = std::thread::Builder::new()
+            .name("proxy-client-send".into())
+            .spawn(move || {
+                let _done = done;
+                work(&session);
+            });
+        // A thread that could not be started drops `done` with the closure, which clears the flag.
+    }
+
+    /// Ends the session if a send to the client has been under way for longer than `limit`: a client that
+    /// takes a packet a few bytes at a time is not worth the writer lock the others wait for.
+    #[cfg(test)]
+    fn sending_longer_than(&self, limit: Duration) -> bool {
+        let since = *self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        since.is_some_and(|since| since.elapsed() > limit)
+    }
+
+    fn cut_slow_send(&self, now: Instant, limit: Duration) {
+        let since = *self.sending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(since) = since
+            && let Some(elapsed) = now.checked_duration_since(since)
+            && elapsed > limit
+        {
+            // Mark ended first so a woken writer sees the session is already closed, then close
+            // the socket on its own too: the session may already be marked ended (a disconnect in
+            // progress), and `end` then returns before closing anything. Closing frees the stalled
+            // write, and with it the locks the send holds.
+            if self.end() {
                 self.inner.note(
                     "WARN",
-                    &format!("The game did not come back for {}", self.name),
+                    &format!(
+                        "Closing {}'s proxy connection: client send stalled for {:.1}s (limit {limit:?})",
+                        self.name,
+                        elapsed.as_secs_f64(),
+                    ),
                 );
             }
-        } else {
-            // Also retries if a resume thread could not be started on the previous tick.
-            self.resume();
+            self.client_closer.close();
         }
     }
 
@@ -703,7 +1023,7 @@ impl Session {
         };
         let mut w = Writer::new();
         w.nbt(reason);
-        let _ = client.send(&body(id, &w.data));
+        let _ = client.send_bounded(&body(id, &w.data), super::CLIENT_WRITE_TIMEOUT, None);
         drop(client);
         self.close_ended(game);
         true
@@ -743,69 +1063,5 @@ pub fn next_phase(phase: Phase, id: i32) -> Phase {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn the_client_follows_the_game_through_configuration_and_back() {
-        use ids::{configuration::serverbound as cfg, play::serverbound as play};
-        let mut phase = Phase::Config;
-        for (id, expected) in [
-            (cfg::CLIENT_INFORMATION, Phase::Config),
-            (cfg::FINISH_CONFIGURATION, Phase::Play),
-            (play::KEEP_ALIVE, Phase::Play),
-            // 3 means FinishConfiguration only in configuration: in play it is another packet.
-            (cfg::FINISH_CONFIGURATION, Phase::Play),
-            (play::CONFIGURATION_ACKNOWLEDGED, Phase::Config),
-            // 16 is ConfigurationAcknowledged only in play.
-            (play::CONFIGURATION_ACKNOWLEDGED, Phase::Config),
-        ] {
-            phase = next_phase(phase, id);
-            assert_eq!(phase, expected, "after packet {id}");
-        }
-    }
-
-    #[test]
-    fn only_a_shutdown_kick_in_the_clients_own_state_is_a_stop() {
-        let kick = translated_payload("multiplayer.disconnect.server_shutdown");
-        assert!(is_shutdown_kick(
-            Phase::Play,
-            ids::play::clientbound::DISCONNECT,
-            &kick
-        ));
-        assert!(is_shutdown_kick(
-            Phase::Config,
-            ids::configuration::clientbound::DISCONNECT,
-            &kick
-        ));
-        // A ban is a kick the player must see.
-        let ban = translated_payload("multiplayer.disconnect.banned");
-        assert!(!is_shutdown_kick(
-            Phase::Play,
-            ids::play::clientbound::DISCONNECT,
-            &ban
-        ));
-        // The same words in another packet (chat) are not a kick.
-        assert!(!is_shutdown_kick(
-            Phase::Play,
-            ids::play::clientbound::SYSTEM_CHAT,
-            &kick
-        ));
-        let mut literal = Writer::new();
-        literal.nbt(&super::super::wire::Tag::String(SHUTDOWN_KEY.into()));
-        assert!(!is_shutdown_kick(
-            Phase::Play,
-            ids::play::clientbound::DISCONNECT,
-            &literal.data
-        ));
-    }
-
-    fn translated_payload(key: &str) -> Vec<u8> {
-        let mut w = Writer::new();
-        w.nbt(&super::super::wire::Tag::compound(vec![(
-            "translate",
-            super::super::wire::Tag::String(super::super::wire::JavaString::from(key)),
-        )]));
-        w.data
-    }
-}
+#[path = "session_tests.rs"]
+mod tests;

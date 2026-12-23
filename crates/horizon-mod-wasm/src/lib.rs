@@ -2,6 +2,11 @@
 //! (the same model as native mods: required and optional, semver on `horizon-mod.toml`
 //! versions, one library copy shared by its dependents). Every refusal names its reason for the
 //! Mods page.
+
+// Link the bridge into the SDK's second DLL without exposing it to wasm guests.
+#[cfg(all(windows, feature = "sdk-render"))]
+use mod_render as _;
+
 mod calls;
 pub mod compile_budget;
 #[cfg(all(test, unix))]
@@ -15,14 +20,12 @@ pub mod link;
 mod load_times;
 mod module_cache;
 pub use compile_child::compile_child;
-#[cfg(test)]
-#[path = "../tests/support/no_hooks.rs"]
-mod no_hooks;
 mod prepared;
 mod registration_capabilities;
 mod runtime;
 // Why this thread's last guest call answered nothing, for the generated proxies' errors.
-use runtime::take_refusal as wasm_call_refusal;
+use horizon_mod_package::manifest::UsedCalls;
+use runtime::{LoadCallFailure, take_refusal as wasm_call_refusal};
 #[allow(
     dead_code,
     unused_variables,
@@ -65,6 +68,17 @@ pub(crate) fn native_only_hook(name: &str) -> Option<&'static str> {
         "general_entity_tick" => Some(
             "general_entity_tick: general entity ticks are not yet available to wasm mods (the wasm adapter is #792's stage 4b)",
         ),
+        // `http_get` is granted by a loaded native package's `[native] http`, which a wasm
+        // package cannot declare: a wasm mod is refused the call and never answered.
+        "http_response" => Some(
+            "http_response: HTTP requests are native-only (`http_get` needs a native package's `[native] http`)",
+        ),
+        "client_http_response" => Some(
+            "client_http_response: HTTP requests are native-only (`http_get` needs a native package's `[native] http`)",
+        ),
+        "websocket_event" => Some(
+            "websocket_event: WebSockets are native-only (`websocket_open` needs a native package's `[native] websocket`)",
+        ),
         _ => None,
     }
 }
@@ -80,6 +94,9 @@ pub struct WasmPackage {
     pub manifest: Manifest,
     pub module: Vec<u8>,
 }
+
+/// By mod id, the API's calls its package says it uses (`uses.json`).
+type UsesById = BTreeMap<String, UsedCalls>;
 
 /// Why a wasm mod doesn't load, for the Mods page.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -120,6 +137,10 @@ pub enum Refusal {
     /// doesn't have: it was built against another version of that call. A missing call may be one
     /// this game dropped or one added after it, and the package records nothing that says which.
     Call { call: String, changed: bool },
+    /// The mod imports `call` (`Owner::method`), a call wasm mods may no longer make (the system
+    /// clipboard). A build with this game's mod API has no such call for wasm, so a mod that still
+    /// uses it fails to compile and must drop the call.
+    Denied { call: String },
     /// Two mods of one linked group were built against different mod APIs.
     MixedGroup { first: String, second: String },
     /// The game has no shared Rust standard library beside its executable.
@@ -187,6 +208,10 @@ impl std::fmt::Display for Refusal {
             } => write!(
                 f,
                 "calls `{call}`, which this game doesn't have: it was built for an older or newer game and needs a build for this one"
+            ),
+            Self::Denied { call } => write!(
+                f,
+                "imports `{call}`, which wasm mods may no longer use: rebuild it with this game's mod API, without calling it"
             ),
             Self::MixedGroup { first, second } => write!(
                 f,
@@ -483,7 +508,7 @@ pub fn refusal(id: &str) -> Option<Refusal> {
 pub fn load_installed(
     launch: &horizon_mod_package::selection::LaunchArguments,
     player_dir: &Path,
-) -> Loaded {
+) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
     let game_dir = &launch.context.game_dir;
     let dev = &launch.context.dev_mods;
     let budget = compile_budget::CompileBudget::read(launch, player_dir);
@@ -503,24 +528,12 @@ pub fn load_installed(
             ))
             .chain(dev.iter().cloned())
             .collect();
-    // Each installed package is read once: its refusal, whether it is native and whether it is
-    // selected all come from that read, since every read hashes the whole package.
-    let mut reads = std::collections::HashMap::new();
-    for path in &installed {
-        reads
-            .entry(path.clone())
-            .or_insert_with(|| horizon_mod_package::Package::read(path));
-    }
-    let mut refused: Vec<_> = horizon_mod_package::selection::package_errors(
-        installed
-            .iter()
-            .filter(|path| reads[*path].is_err())
-            .cloned(),
-    )
-    .into_iter()
-    .filter(|(id, _)| enabled.contains(id) || !dev.is_empty())
-    .map(|(id, why)| (id, Refusal::Package(why)))
-    .collect();
+    let reads = horizon_mod_package::selection::StartupPackages::read(&installed);
+    let mut refused: Vec<_> = reads
+        .errors(&installed)
+        .filter(|(id, _)| enabled.contains(id) || !dev.is_empty())
+        .map(|(id, why)| (id, Refusal::Package(why)))
+        .collect();
     let native: Vec<_> =
         horizon_mod_package::find(&game_dir.join(horizon_mod_package::mod_list::NATIVE_DIR))
             .into_iter()
@@ -533,43 +546,46 @@ pub fn load_installed(
                 )
             }))
             .chain(dev.iter().cloned())
-            .filter_map(|path| match reads.remove(&path) {
-                Some(Ok(package)) if package.is_native() => Some(package),
-                Some(other) => {
-                    reads.insert(path, other);
-                    None
-                }
+            .filter_map(|path| match reads.get(&path) {
+                Some(Ok(package)) if package.is_native() => Some(package.clone()),
+                Some(_) => None,
                 None => horizon_mod_package::Package::read(&path)
                     .ok()
-                    .filter(horizon_mod_package::Package::is_native),
+                    .filter(horizon_mod_package::Package::is_native)
+                    .map(std::sync::Arc::new),
             })
             .collect();
+    let mut uses = UsesById::new();
     let packages: Vec<WasmPackage> =
-        horizon_mod_package::selection::content_packages_read(game_dir, &enabled, dev, |path| {
-            reads
-                .get(path)
-                .and_then(|result| result.as_ref().ok())
-                .map(|package| horizon_mod_package::Package {
-                    manifest: package.manifest.clone(),
-                    icon: package.icon.clone(),
-                    layouts: package.layouts.clone(),
-                })
-        })
+        horizon_mod_package::selection::content_packages_with_snapshot(
+            game_dir,
+            &enabled,
+            dev,
+            Some(&reads),
+        )
         .filter(|selected| selected.package.manifest.wasm.is_some())
         .filter_map(|selected| {
             if let Some(reason) = native.iter().find_map(|library| {
                 horizon_mod_package::layouts::mixed_refusal(&selected.package, library)
             }) {
-                refused.push((selected.package.manifest.id, Refusal::Package(reason)));
+                refused.push((
+                    selected.package.manifest.id.clone(),
+                    Refusal::Package(reason),
+                ));
                 return None;
             }
             match selected.package.wasm(&selected.path) {
-                Ok(module) => Some(WasmPackage {
-                    manifest: selected.package.manifest,
-                    module,
-                }),
+                Ok(module) => {
+                    if let Some(used) = horizon_mod_package::Package::used_calls(&selected.path) {
+                        uses.insert(selected.package.manifest.id.clone(), wrapped(used));
+                    }
+                    Some(WasmPackage {
+                        manifest: selected.package.manifest.clone(),
+                        module,
+                    })
+                }
                 Err(why) => {
-                    refused.push((selected.package.manifest.id, Refusal::Package(why)));
+                    refused.push((selected.package.manifest.id.clone(), Refusal::Package(why)));
                     None
                 }
             }
@@ -591,6 +607,7 @@ pub fn load_installed(
             load_available_std(
                 std.as_deref(),
                 packages,
+                &uses,
                 Some(&cache),
                 memory_cap_mib,
                 launch.installation_side(),
@@ -609,7 +626,7 @@ pub fn load_installed(
             .zip(loaded.modules.iter().cloned())
             .collect(),
     );
-    loaded
+    (loaded, reads)
 }
 
 /// Loaded wasm entries are installed in the same dispatch list as native entries.
@@ -689,12 +706,13 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
 fn load_available_std(
     std: Option<&[u8]>,
     packages: Vec<WasmPackage>,
+    uses: &UsesById,
     cache: Option<&module_cache::ModuleCache>,
     memory_cap_mib: u32,
     side: horizon_mod_package::manifest::Side,
 ) -> Loaded {
     match std {
-        Some(std) => load_with_cache(std, packages, cache, memory_cap_mib, side),
+        Some(std) => load_with_cache(std, packages, uses, cache, memory_cap_mib, side),
         None => Loaded {
             refused: packages
                 .into_iter()
@@ -710,6 +728,7 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
     load_with_cache(
         std_member,
         packages,
+        &UsesById::new(),
         None,
         horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
         horizon_mod_package::manifest::Side::Both,
@@ -738,9 +757,29 @@ fn group_memory(manifests: &[(&str, &Manifest)], cap_mib: u32) -> Result<u32, Re
     }
 }
 
+/// `used` with the calls the mod makes through the API's own functions. A denied call isn't
+/// changed: a mod whose text field can copy stays loaded, as when it doesn't name the call.
+fn wrapped(used: UsedCalls) -> UsedCalls {
+    let denied = horizon_mod_package::manifest::WASM_DENIED_CALLS;
+    used.with_wrapped(boundary::WRAPPERS.iter().map(|(item, calls)| {
+        let changing = calls.iter().filter(|call| !denied.contains(call));
+        (*item, changing)
+    }))
+}
+
+/// What the group's mods use together, or `None` when one of them doesn't say.
+fn group_uses<'a>(uses: &UsesById, ids: impl Iterator<Item = &'a str>) -> Option<UsedCalls> {
+    let mut all = UsedCalls::default();
+    for id in ids {
+        all.add(uses.get(id)?);
+    }
+    Some(all)
+}
+
 fn load_with_cache(
     std_member: &[u8],
     packages: Vec<WasmPackage>,
+    uses: &UsesById,
     cache: Option<&module_cache::ModuleCache>,
     memory_cap_mib: u32,
     side: horizon_mod_package::manifest::Side,
@@ -780,7 +819,10 @@ fn load_with_cache(
             .map(|(&i, name)| (name.as_str(), &packages[i].manifest))
             .collect();
         let result = group_memory(&manifests, memory_cap_mib)
-            .and_then(|memory_mib| WasmMod::instantiate(&engine, memory_mib, &members, cache))
+            .and_then(|memory_mib| {
+                let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
+                WasmMod::instantiate_using(&engine, memory_mib, &members, cache, used.as_ref())
+            })
             .and_then(|mods| {
                 if mods.len() != indices.len() {
                     return Err(Refusal::Runtime("missing mod boundary exports".into()));
@@ -789,16 +831,30 @@ fn load_with_cache(
                 let mut checked = Vec::new();
                 for mut module in mods {
                     let subscriptions: mod_api::wire::SubscribedAnswer = module
-                        .call(
-                            CallClass::Load,
-                            boundary::Frame::default(),
-                            boundary::SUBSCRIBED,
-                            None,
-                            |_| {},
-                            |r| r.take(),
-                        )
-                        .ok_or_else(|| Refusal::Runtime("subscriptions failed".into()))?;
+                        .call_at_load(boundary::Frame::default(), boundary::SUBSCRIBED, |_| {}, |r| {
+                            r.take()
+                        })
+                        .map_err(|failure| {
+                            Refusal::Runtime(match failure {
+                                LoadCallFailure::Failed(why) => {
+                                    format!("`Hooks::subscribed` call failed: {why}")
+                                }
+                                LoadCallFailure::Undecodable(why) => {
+                                    format!(
+                                        "`Hooks::subscribed` call answered broken subscription data: {why}"
+                                    )
+                                }
+                            })
+                        })?;
                     registration_capabilities::check(&subscriptions)?;
+                    let hooks: Vec<String> =
+                        subscriptions.iter().map(|(name, ..)| name.clone()).collect();
+                    if let Some(call) = module.changed_subscription("Hooks", &hooks) {
+                        return Err(Refusal::Call {
+                            call,
+                            changed: true,
+                        });
+                    }
                     module
                         .check_prepared_hooks(
                             &subscriptions
@@ -878,6 +934,14 @@ mod tests {
     }
 
     #[test]
+    fn a_wasm_mod_answering_http_responses_is_refused_by_name() {
+        // `http_get`'s grant is a compiled native package's `[native] http`, which no wasm
+        // package has: its answer hook is native-only too.
+        let reason = native_only_hook("http_response").unwrap();
+        assert!(reason.starts_with("http_response:"));
+    }
+
+    #[test]
     fn missing_std_reports_mod_and_reason_to_console_and_logger() {
         use crate::test_log::{CAPTURE, capture_logs};
         capture_logs();
@@ -885,6 +949,7 @@ mod tests {
         let loaded = load_available_std(
             None,
             vec![package("missing_std_mod", "1.0.0", "", 'a', "t", "")],
+            &UsesById::new(),
             None,
             horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
             horizon_mod_package::manifest::Side::Both,
@@ -967,7 +1032,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let loaded = load_installed(&launch, &root);
+        let (loaded, _) = load_installed(&launch, &root);
         assert!(loaded.mods.is_empty());
         assert_eq!(loaded.refused.len(), 2);
         assert!(loaded.refused.iter().all(|(id, refusal)| {
@@ -990,7 +1055,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let loaded = load_installed(&launch, &root);
+        let (loaded, _) = load_installed(&launch, &root);
         assert!(
             loaded.refused.iter().any(|(id, reason)| id == "bad_mixin"
                 && reason
@@ -1045,6 +1110,86 @@ mod tests {
         });
     }
 
+    /// The minimal std member a hand-written guest links against.
+    fn subscription_std() -> Vec<u8> {
+        wat::parse_str(r#"(module (@custom "dylink.0" "\01\04\00\00\00\00"))"#).unwrap()
+    }
+
+    /// A guest answering `CALLS` as a current mod and running `body` for every other
+    /// hook, with the given `horizon_layout`.
+    fn subscription_guest(layout: u64, body: &str) -> Vec<u8> {
+        wat::parse_str(format!(
+            r#"(module
+                (@custom "dylink.0" "\01\04\00\00\00\00")
+                (import "env" "memory" (memory 1))
+                (func (export "horizon_layout") (result i64) i64.const {layout})
+                (func (export "horizon_in") (param i32) (result i32) i32.const 512)
+                (func (export "horizon_hook") (param i32) (result i64) {})
+            )"#,
+            crate::calls::answering::<&str>(&[], body),
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn undecodable_subscriptions_are_broken_data_not_outdated() {
+        crate::test_stack::on_guest_stack(|| {
+            // Four 0xff bytes: a list length no buffer of that size can hold.
+            let stores = [0xffu8; 4]
+                .iter()
+                .enumerate()
+                .map(|(i, b)| format!("i32.const {} i32.const {b} i32.store8 ", 1024 + i))
+                .collect::<String>();
+            let mut package = package("garbage_subscriptions", "1.0.0", "", 'b', "t", "");
+            package.module = subscription_guest(
+                *mod_api::wire::LAYOUT,
+                &format!("{stores} i64.const {}", (1024u64 << 32) | 4),
+            );
+            let loaded = load(&subscription_std(), vec![package]);
+            assert!(loaded.mods.is_empty());
+            assert_eq!(loaded.refused.len(), 1);
+            assert!(matches!(loaded.refused[0].1, Refusal::Runtime(_)));
+            let reason = loaded.refused[0].1.to_string();
+            assert!(reason.contains("`Hooks::subscribed`"), "{reason}");
+            assert!(reason.contains("broken subscription data"), "{reason}");
+            assert!(!reason.contains("rebuild"), "{reason}");
+        });
+    }
+
+    #[test]
+    fn a_trapping_subscription_call_names_the_call_and_the_trap() {
+        crate::test_stack::on_guest_stack(|| {
+            let mut package = package("trapping_subscriptions", "1.0.0", "", 'c', "t", "");
+            package.module = subscription_guest(*mod_api::wire::LAYOUT, "unreachable");
+            let loaded = load(&subscription_std(), vec![package]);
+            assert!(loaded.mods.is_empty());
+            assert_eq!(loaded.refused.len(), 1);
+            assert!(matches!(loaded.refused[0].1, Refusal::Runtime(_)));
+            let reason = loaded.refused[0].1.to_string();
+            assert!(
+                reason.contains("`Hooks::subscribed` call failed"),
+                "{reason}"
+            );
+            assert!(reason.contains("unreachable"), "{reason}");
+            assert!(!reason.contains("broken subscription data"), "{reason}");
+            assert!(!reason.contains("rebuild"), "{reason}");
+        });
+    }
+
+    #[test]
+    fn a_layout_mismatch_still_advises_rebuilding() {
+        crate::test_stack::on_guest_stack(|| {
+            let mut package = package("outdated_layout", "1.0.0", "", 'd', "t", "");
+            package.module = subscription_guest(*mod_api::wire::LAYOUT ^ 1, "i64.const 0");
+            let loaded = load(&subscription_std(), vec![package]);
+            assert!(loaded.mods.is_empty());
+            assert_eq!(loaded.refused.len(), 1);
+            assert!(matches!(loaded.refused[0].1, Refusal::Layout { .. }));
+            let reason = loaded.refused[0].1.to_string();
+            assert!(reason.contains("rebuild it"), "{reason}");
+        });
+    }
+
     fn package(
         id: &str,
         version: &str,
@@ -1094,6 +1239,7 @@ mod tests {
                 declaring("big_lib", 'a', Some(2048)),
                 package("addon", "1.0.0", "big_lib = \"1\"\n", 'b', "t", ""),
             ],
+            &UsesById::new(),
             None,
             1024,
             horizon_mod_package::manifest::Side::Both,
@@ -1352,7 +1498,7 @@ mod mixed_install_tests {
             None,
         )
         .unwrap();
-        let loaded = load_installed(&launch, &root);
+        let (loaded, _) = load_installed(&launch, &root);
         std::fs::remove_dir_all(root).unwrap();
         assert!(loaded.mods.is_empty());
         assert_eq!(loaded.refused.len(), 1);

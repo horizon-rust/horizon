@@ -9,7 +9,9 @@
 //! (another server's or a mod's) gets the type its parser and properties
 //! describe.
 use super::{ArgType, Dispatcher, Node, NodeKind, Suggests};
-use horizon_protocol::packets::play::{ARGUMENT_TYPES, ArgumentProperties, Commands};
+use horizon_protocol::packets::play::{
+    ARGUMENT_TYPES, ArgumentProperties, Commands, NodeSuggestions,
+};
 use std::{
     collections::{HashSet, VecDeque},
     sync::{Mutex, OnceLock},
@@ -23,6 +25,10 @@ pub const SERVER_COMMAND: &str = "server";
 /// (vanilla's), whose matching nodes lend their types and providers.
 pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
     let count = packet.nodes.len();
+    if count == 0 {
+        // Decoding refuses an empty tree; one built otherwise has no commands.
+        return Dispatcher::new();
+    }
     let root = usize::try_from(packet.root)
         .ok()
         .filter(|&r| r < count)
@@ -76,6 +82,10 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
                         .as_ref()
                         .map_or(ArgType::Word, |(id, props)| argument_type(*id, props)),
                 };
+                let ty = match ty {
+                    ArgType::ResourceOrId("minecraft:loot_table") => ArgType::ServerLootTable,
+                    _ => ty,
+                };
                 NodeKind::Argument {
                     name: node.name.clone(),
                     ty,
@@ -85,7 +95,18 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
         };
         // The server's providers, as the client knows them
         // (ArgumentNodeStub.build): its own custom ones arrive as `ask_server`.
-        let suggests = node.suggestions.as_deref().and_then(provider);
+        let suggests = node.suggestions.as_ref().and_then(provider).or_else(|| {
+            // ClientSuggestionProvider.suggestRegistryElements: reloadable loot tables
+            // are not in the client's registry access, so request the server's IDs.
+            matches!(
+                &kind,
+                NodeKind::Argument {
+                    ty: ArgType::ServerLootTable,
+                    ..
+                }
+            )
+            .then_some(Suggests::AskServer)
+        });
         nodes[index(i)] = Some(Node {
             kind: if i == root { NodeKind::Root } else { kind },
             children: node.children.iter().filter_map(valid).map(index).collect(),
@@ -99,17 +120,20 @@ pub fn from_packet(packet: &Commands, local: &Dispatcher) -> Dispatcher {
         });
     }
     let mut d = Dispatcher::new();
-    if count > 0 {
-        d.nodes = nodes.into_iter().flatten().collect();
-    }
+    d.nodes = nodes.into_iter().flatten().collect();
     d
 }
 
-/// SuggestionProviders by id (`SuggestionProviders.getProvider`).
-fn provider(id: &str) -> Option<Suggests> {
-    match id {
-        "minecraft:ask_server" => Some(Suggests::AskServer),
+/// The client's provider for a node's (`SerializableCustomSuggestion.createClientProvider`). The
+/// sounds, post effects and literal strings the client would list itself come from the server's
+/// own provider instead, which lists the same.
+fn provider(suggestions: &NodeSuggestions) -> Option<Suggests> {
+    match suggestions.name() {
         "minecraft:summonable_entities" => Some(Suggests::SummonableEntities),
+        "minecraft:ask_server"
+        | "minecraft:available_sounds"
+        | "minecraft:post_effects"
+        | "minecraft:literal" => Some(Suggests::AskServer),
         _ => None,
     }
 }
@@ -159,8 +183,8 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
         _ => "",
     };
     match *name {
-        "brigadier:bool" => ArgType::Bool,
-        "brigadier:integer" => match p {
+        "minecraft:bool" => ArgType::Bool,
+        "minecraft:integer" => match p {
             ArgumentProperties::Integer { min, max } => ArgType::Integer {
                 min: min.unwrap_or(i32::MIN),
                 max: max.unwrap_or(i32::MAX),
@@ -170,19 +194,17 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
                 max: i32::MAX,
             },
         },
-        // No long type of its own: a double over the same bounds reads
-        // the same digits.
-        "brigadier:long" => match p {
-            ArgumentProperties::Long { min, max } => ArgType::Double {
-                min: min.map_or(f64::MIN, |v| v as f64),
-                max: max.map_or(f64::MAX, |v| v as f64),
+        "minecraft:long" | "brigadier:long" => match p {
+            ArgumentProperties::Long { min, max } => ArgType::Long {
+                min: min.unwrap_or(i64::MIN),
+                max: max.unwrap_or(i64::MAX),
             },
-            _ => ArgType::Double {
-                min: f64::MIN,
-                max: f64::MAX,
+            _ => ArgType::Long {
+                min: i64::MIN,
+                max: i64::MAX,
             },
         },
-        "brigadier:float" => match p {
+        "minecraft:float" => match p {
             ArgumentProperties::Float { min, max } => ArgType::Float {
                 min: min.unwrap_or(f32::MIN),
                 max: max.unwrap_or(f32::MAX),
@@ -192,7 +214,7 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
                 max: f32::MAX,
             },
         },
-        "brigadier:double" => match p {
+        "minecraft:double" => match p {
             ArgumentProperties::Double { min, max } => ArgType::Double {
                 min: min.unwrap_or(f64::MIN),
                 max: max.unwrap_or(f64::MAX),
@@ -202,11 +224,9 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
                 max: f64::MAX,
             },
         },
-        "brigadier:string" => match p {
-            ArgumentProperties::String(1) => ArgType::Str,
-            ArgumentProperties::String(2) => ArgType::Greedy,
-            _ => ArgType::Word,
-        },
+        "minecraft:word" => ArgType::Word,
+        "minecraft:quoted_string" => ArgType::Str,
+        "minecraft:greedy_string" => ArgType::Greedy,
         "minecraft:entity" => match p {
             ArgumentProperties::Entity {
                 single,
@@ -223,8 +243,22 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
         "minecraft:game_profile" => ArgType::GameProfile,
         "minecraft:block_pos" => ArgType::BlockPos,
         "minecraft:column_pos" => ArgType::ColumnPos,
-        "minecraft:vec3" => ArgType::Vec3 { center: true },
-        "minecraft:vec2" => ArgType::Vec2,
+        "minecraft:vec3" => ArgType::Vec3 {
+            center: matches!(
+                p,
+                ArgumentProperties::Vec3 {
+                    center_correct: true
+                }
+            ),
+        },
+        "minecraft:vec2" => ArgType::Vec2 {
+            center: !matches!(
+                p,
+                ArgumentProperties::Vec2 {
+                    center_correct: false
+                }
+            ),
+        },
         "minecraft:block_state" => ArgType::BlockState,
         "minecraft:block_predicate" => ArgType::BlockPredicate,
         "minecraft:item_stack" => ArgType::Item,
@@ -258,10 +292,14 @@ pub fn argument_type(id: i32, props: &[u8]) -> ArgType {
         "minecraft:float_range" => ArgType::FloatRange,
         "minecraft:dimension" => ArgType::Dimension,
         "minecraft:gamemode" => ArgType::GameMode,
-        "minecraft:time" => ArgType::Time {
-            min: match p {
-                ArgumentProperties::Time { min } => min,
-                _ => 0,
+        "minecraft:time" => match p {
+            ArgumentProperties::Time { min, max } => ArgType::Time {
+                min: min.unwrap_or(i32::MIN),
+                max: max.unwrap_or(i32::MAX),
+            },
+            _ => ArgType::Time {
+                min: i32::MIN,
+                max: i32::MAX,
             },
         },
         "minecraft:resource_or_tag" => ArgType::ResOrTag(registry()),
@@ -348,7 +386,7 @@ mod tests {
             redirect: None,
             name: name.into(),
             parser: Some((id, props)),
-            suggestions: Some("minecraft:ask_server".into()),
+            suggestions: Some(NodeSuggestions::ask_server()),
         }
     }
 
@@ -364,7 +402,7 @@ mod tests {
                 literal("give", vec![2], false),
                 literal("warp", vec![3], false),
                 argument("targets", "minecraft:entity", vec![2], false),
-                argument("count", "brigadier:integer", range.data, true),
+                argument("count", "minecraft:integer", range.data, true),
                 CommandNode {
                     kind: 0,
                     executable: false,
@@ -427,6 +465,142 @@ mod tests {
         assert!(!restricted.parse("stop", &reg).is_valid());
         assert!(restricted.parse("list", &reg).is_valid());
         assert!(restricted.parse("say hello", &reg).is_valid());
+    }
+
+    fn root(children: Vec<i32>) -> CommandNode {
+        CommandNode {
+            kind: 0,
+            executable: false,
+            restricted: false,
+            children,
+            redirect: None,
+            name: String::new(),
+            parser: None,
+            suggestions: None,
+        }
+    }
+
+    #[test]
+    fn a_tree_without_its_root_has_no_commands() {
+        let reg = crate::Registries::default();
+        let empty = from_packet(
+            &Commands {
+                nodes: Vec::new(),
+                root: 0,
+            },
+            &Dispatcher::new(),
+        );
+        assert!(matches!(empty.nodes[0].kind, NodeKind::Root));
+        assert!(!empty.parse("list", &reg).is_valid());
+        // A root outside the tree, either way: node 0 stands in for it.
+        for outside in [-1, 2, i32::MAX] {
+            let nodes = vec![root(vec![1]), literal("list", Vec::new(), true)];
+            let d = from_packet(
+                &Commands {
+                    nodes,
+                    root: outside,
+                },
+                &Dispatcher::new(),
+            );
+            assert!(d.parse("list", &reg).is_valid(), "root {outside}");
+        }
+    }
+
+    /// `a a a …`, `len` literals below `chain`, the last one runs.
+    fn chain(len: usize) -> Dispatcher {
+        let mut nodes = vec![root(vec![1]), literal("chain", vec![2], false)];
+        for i in 0..len {
+            let last = i + 1 == len;
+            let next = if last { vec![] } else { vec![(i + 3) as i32] };
+            nodes.push(literal("a", next, last));
+        }
+        from_packet(&Commands { nodes, root: 0 }, &Dispatcher::new())
+    }
+
+    #[test]
+    fn a_usage_line_stops_down_a_long_chain() {
+        let usage = |d: &Dispatcher| d.smart_usage(0, 0).remove(0).1;
+        assert_eq!(usage(&chain(3)), "chain a a a");
+        // Brigadier recursed once per node: 300,000 of them overflowed a stack of this size,
+        // and joined each level's text to the rest, quadratic in the length.
+        let long = std::thread::Builder::new()
+            .stack_size(256 * 1024)
+            .spawn(move || usage(&chain(300_000)))
+            .unwrap()
+            .join()
+            .unwrap();
+        let expected = format!("chain{} ...", " a".repeat(crate::MAX_USAGE_CHAIN - 1));
+        assert_eq!(long, expected);
+    }
+
+    /// `levels` levels of two word arguments, each leading to both of the next level.
+    fn shared_levels(levels: usize) -> Dispatcher {
+        let mut nodes = vec![root(vec![1]), literal("p", vec![2, 3], false)];
+        for level in 0..levels {
+            let last = level + 1 == levels;
+            let next = if last {
+                vec![]
+            } else {
+                let first = (2 * level + 4) as i32;
+                vec![first, first + 1]
+            };
+            for name in ["x", "y"] {
+                let mut node = argument(name, "minecraft:word", Vec::new(), last);
+                node.children = next.clone();
+                nodes.push(node);
+            }
+        }
+        from_packet(&Commands { nodes, root: 0 }, &Dispatcher::new())
+    }
+
+    #[test]
+    fn a_parse_stops_after_a_bounded_number_of_tries() {
+        let reg = crate::Registries::default();
+        let parse = |levels: usize| {
+            let input = format!("p{}", " w".repeat(levels));
+            let (parse, visits) = shared_levels(levels).parse_counted(&input, 0, &reg);
+            (parse.is_valid(), visits)
+        };
+        // Every branch is tried: `p` and 2 + 4 + … + 2^levels arguments, each looked at once
+        // by its parent's selection and once tried.
+        assert_eq!(parse(10), (true, 2 * ((1 << 11) - 1)));
+        assert_eq!(parse(14), (true, 2 * ((1 << 15) - 1)));
+        // 2^41 tries without the budget; past it the command does not parse.
+        let (valid, visits) = parse(40);
+        assert!(!valid);
+        assert!(visits <= crate::MAX_PARSE_VISITS + 64, "{visits}");
+    }
+
+    #[test]
+    fn looking_at_children_counts_against_the_parse_budget() {
+        // `p` has `wide` word arguments that all lead to one shared argument with `wide`
+        // literal children. `p a b missing` reaches the shared argument once per branch, and
+        // each time looks at all of its literals to find none that matches, so the tries alone
+        // stay near 2 * `wide` while the looking is `wide` squared.
+        let wide = 1_000;
+        let shared = wide + 2;
+        let mut nodes = vec![
+            root(vec![1]),
+            literal("p", (2..shared as i32).collect(), false),
+        ];
+        for i in 0..wide {
+            let mut node = argument(&format!("w{i}"), "minecraft:word", Vec::new(), false);
+            node.children = vec![shared as i32];
+            nodes.push(node);
+        }
+        let first_literal = shared as i32 + 1;
+        let mut middle = argument("s", "minecraft:word", Vec::new(), false);
+        middle.children = (first_literal..first_literal + wide as i32).collect();
+        nodes.push(middle);
+        for i in 0..wide {
+            nodes.push(literal(&format!("l{i}"), vec![], true));
+        }
+        let tree = from_packet(&Commands { nodes, root: 0 }, &Dispatcher::new());
+        let reg = crate::Registries::default();
+        let (parse, visits) = tree.parse_counted("p a b missing", 0, &reg);
+        assert!(!parse.is_valid());
+        assert!(visits > crate::MAX_PARSE_VISITS, "{visits}");
+        assert!(visits <= crate::MAX_PARSE_VISITS + wide, "{visits}");
     }
 
     #[test]
@@ -513,17 +687,49 @@ mod tests {
         ));
     }
 
+    /// A server's `time` bounds and `vec2` centring hold on the client as they do in vanilla's
+    /// TimeArgument and Vec2Argument.
+    #[test]
+    fn server_time_bounds_and_uncentred_vec2_hold() {
+        let reg = crate::Registries::default();
+        let id = |name: &str| ARGUMENT_TYPES.iter().position(|p| *p == name).unwrap() as i32;
+        // Both bounds present (flags 3): min 0, max 20.
+        let time = argument_type(id("minecraft:time"), &[3, 0, 0, 0, 0, 0, 0, 0, 20]);
+        let parse = |ty: &ArgType, text: &str| ty.parse(&mut crate::Reader::new(text), &reg);
+        assert!(matches!(parse(&time, "20t"), Ok(crate::Arg::Int(20))));
+        assert_eq!(
+            parse(&time, "21t").map(|_| ()).unwrap_err().key,
+            "argument.time.tick_count_too_high"
+        );
+        let xz = |center: u8| match parse(&argument_type(id("minecraft:vec2"), &[center]), "1 2") {
+            Ok(crate::Arg::Coords(crate::args::Coordinates::World([x, _, z]))) => {
+                (x.value, z.value)
+            }
+            _ => panic!("vec2 did not parse"),
+        };
+        assert_eq!(xz(0), (1.0, 2.0));
+        assert_eq!(xz(1), (1.5, 2.5));
+    }
+
     #[test]
     fn every_argument_type_decodes() {
         for (id, name) in ARGUMENT_TYPES.iter().enumerate() {
             let mut w = Writer::new();
             match *name {
-                "brigadier:integer" | "brigadier:long" | "brigadier:float" | "brigadier:double" => {
+                "minecraft:integer" | "minecraft:long" | "minecraft:float" | "minecraft:double" => {
                     w.u8(0)
                 }
-                "brigadier:string" => w.varint(2),
                 "minecraft:entity" | "minecraft:score_holder" => w.u8(1),
-                "minecraft:time" => w.i32(0),
+                "minecraft:time" => {
+                    w.u8(1);
+                    w.i32(0);
+                }
+                n if ArgumentProperties::uses_context(n) => w.varint(6),
+                "minecraft:vec2" | "minecraft:vec3" => w.bool(true),
+                "minecraft:pattern" => {
+                    w.string(".*");
+                    w.bool(false);
+                }
                 n if n.starts_with("minecraft:resource") && n != "minecraft:resource_location" => {
                     w.string("minecraft:item")
                 }
@@ -534,5 +740,41 @@ mod tests {
             assert_eq!(r.remaining(), 0, "{name}");
             let _ = argument_type(id as i32, &w.data);
         }
+    }
+
+    #[test]
+    fn a_servers_long_argument_is_a_long_on_the_client() {
+        let mut props = Writer::new();
+        props.u8(3);
+        props.i64(-5);
+        props.i64(9_000_000_000);
+        let packet = Commands {
+            nodes: vec![
+                CommandNode {
+                    kind: 0,
+                    executable: false,
+                    restricted: false,
+                    children: vec![1],
+                    redirect: None,
+                    name: String::new(),
+                    parser: None,
+                    suggestions: None,
+                },
+                literal("big", vec![2], false),
+                argument("n", "minecraft:long", props.data, true),
+            ],
+            root: 0,
+        };
+        let d = from_packet(&packet, &Dispatcher::new());
+        let reg = crate::Registries::default();
+        let parsed = d.parse("big 9000000000", &reg);
+        let (ctx, _) = parsed.executable().unwrap();
+        assert_eq!(ctx.get("n"), Some(&crate::Arg::Long(9_000_000_000)));
+        assert!(
+            d.parse("big 1.5", &reg).executable().is_err(),
+            "the wire long argument must not accept fractional numbers"
+        );
+        assert!(d.parse("big 9000000001", &reg).executable().is_err());
+        assert!(d.parse("big -6", &reg).executable().is_err());
     }
 }

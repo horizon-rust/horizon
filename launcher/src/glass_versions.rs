@@ -32,6 +32,114 @@ fn badge(tone: Tone, label: &str) -> Div {
         .child(ui::text(13., FontWeight::NORMAL, ink::BODY).child(tr(label).to_string()))
 }
 
+/// High-contrast pill marking the current, supported Minecraft version.
+pub(super) fn current_supported_badge() -> Div {
+    let live = ui::live();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(live.opacity(0.16))
+        .border_1()
+        .border_color(live.opacity(0.55))
+        .child(ui::dot(Tone::Live))
+        .child(
+            ui::text(12., FontWeight::SEMIBOLD, ink::FULL)
+                .text_color(live)
+                .child(tr("Current · Supported")),
+        )
+}
+
+/// High-contrast amber/red warning pill marking an outdated, unsupported Minecraft version.
+pub(super) fn outdated_unsupported_badge() -> Div {
+    let warn = ui::warn();
+    let danger = ui::danger();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .gap(px(6.))
+        .px(px(10.))
+        .py(px(3.))
+        .rounded_full()
+        .bg(danger.opacity(0.22))
+        .border_1()
+        .border_color(warn.opacity(0.85))
+        .child(ui::icon("information-circle", 14., warn))
+        .child(
+            ui::text(12., FontWeight::BOLD, ink::FULL)
+                .text_color(warn)
+                .child(tr("Outdated · Unsupported")),
+        )
+}
+
+/// Compact high-contrast warning tag for an individual outdated build row or Home version chip.
+pub(super) fn outdated_tag() -> Div {
+    let warn = ui::warn();
+    let danger = ui::danger();
+    div()
+        .flex()
+        .flex_none()
+        .items_center()
+        .px(px(8.))
+        .py(px(2.))
+        .rounded_full()
+        .bg(danger.opacity(0.24))
+        .border_1()
+        .border_color(warn.opacity(0.85))
+        .child(
+            ui::text(11.5, FontWeight::BOLD, ink::FULL)
+                .text_color(warn)
+                .child(tr("Outdated")),
+        )
+}
+
+/// Shared warning text for any outdated Minecraft version banner or callout.
+pub(super) fn outdated_warning_text(minecraft: &str) -> String {
+    trf(
+        "Minecraft {version} is outdated and no longer supported. It does not receive security or bug fixes, and worlds from newer versions may not open.",
+        &[("version", minecraft)],
+    )
+}
+
+/// Unmistakable warning banner shown inside outdated Minecraft version groups and Instance Settings.
+pub(super) fn outdated_banner(minecraft: &str) -> Div {
+    let warn = ui::warn();
+    let danger = ui::danger();
+    div()
+        .flex()
+        .items_start()
+        .gap(px(12.))
+        .px(px(14.))
+        .py(px(12.))
+        .rounded(px(radius::ROW))
+        .bg(danger.opacity(0.14))
+        .border_1()
+        .border_color(warn.opacity(0.65))
+        .child(ui::icon("information-circle", 18., warn).mt(px(1.)))
+        .child(
+            ui::text(13., FontWeight::MEDIUM, ink::FULL)
+                .flex_1()
+                .min_w_0()
+                .line_height(px(19.))
+                .text_color(warn)
+                .child(outdated_warning_text(minecraft)),
+        )
+}
+
+/// How many builds a Minecraft version group holds, formatted for tabular figures.
+pub(super) fn build_count_label(count: usize) -> String {
+    if count == 1 {
+        tr("1 build").to_string()
+    } else {
+        trf("{count} builds", &[("count", &count.to_string())])
+    }
+}
+
 /// The compact title and commit line for a published Nightly.
 ///
 /// A nightly's short commit, which only a tooltip shows; empty for any other version.
@@ -60,6 +168,101 @@ fn nightly_card_text(release: &Release, same_day: bool) -> Option<(String, Strin
     Some((title, line))
 }
 
+/// Metadata shown on a Minecraft version group header.
+struct GroupHead<'a> {
+    minecraft: &'a str,
+    newest: &'a Release,
+    build_count: usize,
+    outdated: bool,
+    any_installed: bool,
+    any_in_use: bool,
+}
+
+/// Flags controlling badges on a glass version card.
+#[derive(Clone, Copy, Default)]
+struct CardBadges {
+    latest: bool,
+    outdated: bool,
+}
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Row {
+    /// A build's own card; `latest` on the newest, `older` over the first of the rest.
+    Build {
+        index: usize,
+        latest: bool,
+        older: bool,
+        outdated: bool,
+    },
+    /// A Minecraft version's expandable panel: its name, support status, and every build of it.
+    Group {
+        minecraft: String,
+        builds: Vec<usize>,
+        outdated: bool,
+    },
+    /// The heading over the builds of no known Minecraft version.
+    Others,
+}
+
+impl Row {
+    /// The releases the row shows.
+    fn releases(&self) -> Vec<usize> {
+        match self {
+            Row::Build { index, .. } => vec![*index],
+            Row::Group { builds, .. } => builds.clone(),
+            Row::Others => Vec::new(),
+        }
+    }
+}
+
+/// The Versions page's rows for `releases` (newest first). By Minecraft version when the list names
+/// them (#23669): an expandable panel for the current version, then an expandable panel for each
+/// visible earlier (outdated/unsupported) version (all of them when `show_outdated` is enabled, or
+/// only builds matching `keep_build` otherwise so already-installed builds are never hidden), then
+/// the builds of no known version. Otherwise every build, as before.
+///
+/// Also returns whether any earlier Minecraft version builds were hidden by `show_outdated == false`.
+fn version_rows(
+    releases: &[Release],
+    show_outdated: bool,
+    keep_build: impl FnMut(usize) -> bool,
+) -> (Vec<Row>, bool) {
+    let builds = |indexes: &[usize], first_latest: bool, outdated: bool| {
+        indexes
+            .iter()
+            .enumerate()
+            .map(move |(k, &index)| Row::Build {
+                index,
+                latest: first_latest && k == 0,
+                older: first_latest && k == 1,
+                outdated,
+            })
+            .collect::<Vec<_>>()
+    };
+    let Some(groups) = horizon_launcher::version_groups::groups(releases) else {
+        return (
+            builds(&(0..releases.len()).collect::<Vec<_>>(), true, false),
+            false,
+        );
+    };
+    let (groups, hidden_earlier) =
+        horizon_launcher::version_groups::filter_for_versions(groups, show_outdated, keep_build);
+    let mut rows = vec![Row::Group {
+        minecraft: groups.current.minecraft,
+        builds: groups.current.builds,
+        outdated: false,
+    }];
+    rows.extend(groups.earlier.into_iter().map(|group| Row::Group {
+        minecraft: group.minecraft,
+        builds: group.builds,
+        outdated: true,
+    }));
+    if !groups.unknown.is_empty() {
+        rows.push(Row::Others);
+        rows.extend(builds(&groups.unknown, false, true));
+    }
+    (rows, hidden_earlier)
+}
+
 impl Launcher {
     /// Version `tag` as the Versions page titles it ("Nov 11 update", with its time when another
     /// update came out the same day, [`horizon_launcher::nightly::same_day_time`]), for any screen
@@ -74,34 +277,30 @@ impl Launcher {
         }
     }
 
-    /// Whether Use on Versions changes the launcher's version, which Nightly instances on Latest
-    /// play: when the instance Play starts plays it too. Otherwise Use changes only that one.
-    pub(crate) fn use_sets_selection(&self) -> bool {
-        self.selected_instance().is_none_or(|i| {
-            i.java.is_some() || (i.version.is_none() && i.channel == instances::Channel::Nightly)
+    /// The action Versions offers for this build on the instance Play starts.
+    pub(super) fn use_version_action(&self, tag: &str) -> Option<(String, String)> {
+        let instance = self.selected_instance().filter(|i| i.java.is_none())?;
+        let latest = horizon_launcher::nightly::latest_for(
+            instance.channel,
+            &self.installed,
+            self.settings.selected.as_deref(),
+        );
+        let follows = latest.as_deref() == Some(tag);
+        let pin = (!follows).then_some(tag);
+        (instance.version.as_deref() != pin).then(|| {
+            let tip = if follows {
+                trf(
+                    "Play the latest in {instance}. It moves to each new one.",
+                    &[("instance", &instance.name)],
+                )
+            } else {
+                trf(
+                    "Keep {instance} on this version. To follow new ones again, choose Latest in its settings, Installation.",
+                    &[("instance", &instance.name)],
+                )
+            };
+            (instance.id.clone(), tip)
         })
-    }
-
-    /// How a player gets Latest following each new Nightly again, once Versions holds an older
-    /// one: Use on the newest there, after setting the instance Play starts to Latest on Nightly
-    /// when Use would change only that one.
-    pub(crate) fn follow_again_hint(&self) -> String {
-        match self.selected_instance().filter(|_| !self.use_sets_selection()) {
-            Some(i) => trf(
-                "Set {instance} to Latest on Nightly, then press Use on the newest on Versions to follow new ones",
-                &[("instance", &i.name)],
-            ),
-            None => tr("Press Use on the newest on Versions to follow new ones").to_string(),
-        }
-    }
-
-    /// The launcher's version when Use picked one older than the newest installed: what an
-    /// instance set to Latest on Nightly plays then, named so "Latest" never says otherwise.
-    pub(crate) fn held_version(&self) -> Option<&String> {
-        self.settings
-            .selected
-            .as_ref()
-            .filter(|tag| self.installed.first() != Some(*tag))
     }
 
     /// The names of the Horizon instances that play `tag`.
@@ -187,34 +386,38 @@ impl Launcher {
                 .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.import_build(cx)))
                 .into_any_element()
         };
-        let sponsor = (!self.links.sponsor.is_empty()).then(|| {
-            let url = self.links.sponsor.clone();
-            crate::glass::plate(radius::PANEL)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(px(16.))
-                .p(px(24.))
-                .mb(px(24.))
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.))
-                        .child(
-                            ui::text(16., FontWeight::SEMIBOLD, ink::FULL)
-                                .child(tr("Support the work below")),
-                        )
-                        .child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(tr(
-                            "Horizon is built in the open. Sponsors fund the next release.",
-                        ))),
-                )
-                .child(
-                    ui::quiet_icon("sponsor", Some("github"), tr("Sponsor on GitHub"), 36., &t)
-                        .on_click(move |_: &ClickEvent, _, cx| cx.open_url(&url)),
-                )
+        // Asks the bases for the list now, instead of at the next half-hourly check: a Nightly
+        // published minutes after the last one shows (and installs, with the switch on) at once.
+        let refresh = ui::quiet_icon(
+            "versions-refresh",
+            Some("refresh"),
+            if self.checking_updates {
+                tr("Checking…")
+            } else {
+                tr("Refresh")
+            },
+            36.,
+            &t,
+        )
+        .map(|b| {
+            if self.checking_updates {
+                // Dimmed and inert, as the other busy buttons (glass_servers.rs, glass_mods.rs).
+                b.opacity(0.4).cursor_default()
+            } else {
+                b.on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.check_updates(true);
+                    cx.notify();
+                }))
+            }
         });
-        let mut page = div().flex().flex_col().child(head).children(sponsor).child(
+        let actions = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(8.))
+            .child(refresh)
+            .child(import);
+        let mut page = div().flex().flex_col().child(head).child(
             div()
                 .flex()
                 .items_center()
@@ -229,7 +432,7 @@ impl Launcher {
                         ))
                     }),
                 )
-                .child(import),
+                .child(actions),
         );
         page = page
             .children(self.import_error.clone().map(|e| notice(e, &t).mb(px(10.))))
@@ -310,66 +513,267 @@ impl Launcher {
             }
             Load::Ready(r) => r,
         };
-        let keep = |i: usize| {
-            let tag = &releases[i].tag;
-            self.installing.as_ref().is_some_and(|(t, _)| t == tag)
-                || self.install_error.as_ref().is_some_and(|(t, _)| t == tag)
-                || self.confirm_remove.as_ref() == Some(tag)
-                || self.removing.contains(tag)
+        let (rows, hidden_earlier) =
+            version_rows(releases, self.settings.show_outdated_versions, |i| {
+                self.keep_version_row(&releases[i].tag)
+            });
+        let keep = |row: usize| {
+            rows[row].releases().iter().any(|&i| {
+                let tag = &releases[i].tag;
+                self.installing.as_ref().is_some_and(|(t, _)| t == tag)
+                    || self.install_error.as_ref().is_some_and(|(t, _)| t == tag)
+                    || self.confirm_remove.as_ref() == Some(tag)
+                    || self.removing.contains(tag)
+            })
         };
         let list = self.long_list.clone().column(
             &self.content_scroll.handle,
-            releases.len(),
+            rows.len(),
             10.,
             keep,
-            |i| {
-                let release = releases[i].clone();
-                let same_day = horizon_launcher::nightly::same_day_time(&release.tag).is_some();
-                let (title, mut line) =
-                    nightly_card_text(&release, same_day).unwrap_or_else(|| {
-                        let title = release
-                            .name
-                            .split_once(": ")
-                            .map(|(_, rest)| rest.to_string())
-                            .unwrap_or_else(|| release.name.clone());
-                        let title = if title.is_empty() {
-                            release.tag.clone()
-                        } else {
-                            title
-                        };
-                        (title, published(&release.date, &release.time))
+            |row| match &rows[row] {
+                Row::Build {
+                    index,
+                    latest,
+                    older,
+                    outdated,
+                } => self.glass_build_card(
+                    &releases[*index],
+                    *latest,
+                    *older,
+                    *outdated,
+                    on_disk,
+                    cx,
+                ),
+                Row::Group {
+                    minecraft,
+                    builds,
+                    outdated,
+                } => {
+                    // Current Minecraft version starts expanded; earlier versions start collapsed
+                    // with their amber/red border and Outdated · Unsupported badge in the header,
+                    // revealing the full warning banner and builds when expanded. Groups with an
+                    // actionable error open by default until explicitly folded.
+                    let has_error = builds.iter().any(|&i| {
+                        self.install_error
+                            .as_ref()
+                            .is_some_and(|(t, _)| t == &releases[i].tag)
                     });
-                let right = self.glass_release_action(&release, cx);
-                let notes = self.glass_whats_new(&release, i == 0, cx);
-                let card = self
-                    .glass_version_card(&release.tag, title, &mut line, i == 0, on_disk, right)
-                    .children(notes);
-                if i == 1 {
-                    div()
+                    let open = self
+                        .versions_open
+                        .get(minecraft)
+                        .copied()
+                        .unwrap_or(!*outdated || has_error);
+                    let any_installed = builds
+                        .iter()
+                        .any(|&i| self.installed.contains(&releases[i].tag));
+                    let any_in_use = builds.iter().any(|&i| {
+                        self.selected().map(String::as_str) == Some(releases[i].tag.as_str())
+                    });
+                    let toggle = self.glass_version_head(
+                        &GroupHead {
+                            minecraft,
+                            newest: &releases[builds[0]],
+                            build_count: builds.len(),
+                            outdated: *outdated,
+                            any_installed,
+                            any_in_use,
+                        },
+                        ui::icon("arrow-down-01", 20., ui::white(ink::NOTE))
+                            .with_transformation(gpui::Transformation::rotate(gpui::radians(
+                                if open { std::f32::consts::PI } else { 0. },
+                            )))
+                            .into_any_element(),
+                    );
+                    let version = minecraft.clone();
+                    let toggle = keyboard(
+                        toggle
+                            .id(SharedString::from(format!("minecraft-{minecraft}")))
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.versions_open.insert(version.clone(), !open);
+                                cx.notify();
+                            })),
+                        &t,
+                    );
+                    // The head on the panel; opened, the warning banner (for outdated versions)
+                    // and every build of this Minecraft version in a darker fold below it.
+                    crate::glass::plate(radius::MODAL)
                         .flex()
                         .flex_col()
-                        .gap(px(10.))
-                        .child(
-                            ui::text(13., FontWeight::NORMAL, ink::QUIET)
-                                .child(tr("Older versions")),
-                        )
-                        .child(card)
-                } else {
-                    card
+                        .cut_straight()
+                        .when(*outdated, |d| {
+                            d.border_1().border_color(ui::warn().opacity(0.55))
+                        })
+                        .child(div().flex().flex_col().p(px(24.)).child(toggle))
+                        .when(open, |d| {
+                            d.child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .gap(px(10.))
+                                    .p(px(20.))
+                                    .bg(gpui::black().opacity(0.25))
+                                    .rounded_b(px(radius::MODAL))
+                                    .when(*outdated, |d| d.child(outdated_banner(minecraft)))
+                                    .children(builds.iter().enumerate().map(|(k, &i)| {
+                                        self.glass_build_card(
+                                            &releases[i],
+                                            !*outdated && k == 0,
+                                            !*outdated && k == 1,
+                                            *outdated,
+                                            on_disk,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                        })
                 }
+                Row::Others => div().mt(px(14.)).child(
+                    ui::text(15., FontWeight::SEMIBOLD, ink::FULL).child(tr("Other builds")),
+                ),
             },
         );
-        page.child(list)
+        page.child(list).when(hidden_earlier, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .justify_center()
+                    .pt(px(14.))
+                    .pb(px(4.))
+                    .child(keyboard(
+                        crate::glass::float(radius::ROW)
+                            .id("versions-outdated-hint")
+                            .flex()
+                            .items_center()
+                            .px(px(14.))
+                            .py(px(7.))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.open_settings_updates(window, cx);
+                            }))
+                            .child(
+                                ui::text(13., FontWeight::MEDIUM, ink::STRONG)
+                                    .relative()
+                                    .child(tr(
+                                    "Older Minecraft versions are hidden by default (Settings).",
+                                )),
+                            ),
+                        &t,
+                    )),
+            )
+        })
     }
 
-    /// One version's card: its name (Latest on the first, In use on the one in use), `line`
-    /// with who plays it, and `right`.
+    /// A Minecraft version panel's head: "Minecraft 26.4" with its support and install badges,
+    /// when `newest` (its newest build) came out, its build count, and `right`.
+    fn glass_version_head(&self, head: &GroupHead<'_>, right: AnyElement) -> Div {
+        let subtitle = format!(
+            "{} · {}",
+            trf(
+                "Last updated {date}",
+                &[("date", &published(&head.newest.date, ""))],
+            ),
+            build_count_label(head.build_count),
+        );
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .min_w_0()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap(px(10.))
+                            .child(
+                                ui::text(24., FontWeight::SEMIBOLD, ink::FULL).child(trf(
+                                    "Minecraft {version}",
+                                    &[("version", head.minecraft)],
+                                )),
+                            )
+                            .child(if head.outdated {
+                                outdated_unsupported_badge()
+                            } else {
+                                current_supported_badge()
+                            })
+                            .when(head.any_in_use, |d| d.child(badge(Tone::Live, "In use")))
+                            .when(head.any_installed && !head.any_in_use, |d| {
+                                d.child(badge(Tone::Off, "Installed"))
+                            }),
+                    )
+                    .child(
+                        ui::tabular(ui::text(14., FontWeight::NORMAL, ink::BODY)).child(subtitle),
+                    ),
+            )
+            .child(div().flex().flex_none().child(right))
+    }
+
+    /// A build's own card: its update's name, its line, its action and its notes; "Older versions"
+    /// over it when `older`, and an `Outdated` tag when `outdated`.
+    fn glass_build_card(
+        &self,
+        release: &Release,
+        latest: bool,
+        older: bool,
+        outdated: bool,
+        on_disk: &dyn Fn(&String) -> Option<u64>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let release = release.clone();
+        let same_day = horizon_launcher::nightly::same_day_time(&release.tag).is_some();
+        let (title, mut line) = nightly_card_text(&release, same_day).unwrap_or_else(|| {
+            let title = release
+                .name
+                .split_once(": ")
+                .map(|(_, rest)| rest.to_string())
+                .unwrap_or_else(|| release.name.clone());
+            let title = if title.is_empty() {
+                release.tag.clone()
+            } else {
+                title
+            };
+            (title, published(&release.date, &release.time))
+        });
+        let right = self.glass_release_action(&release, cx);
+        let notes = self.glass_whats_new(&release, latest, cx);
+        let card = self
+            .glass_version_card(
+                &release.tag,
+                title,
+                &mut line,
+                CardBadges { latest, outdated },
+                on_disk,
+                right,
+            )
+            .children(notes);
+        if older {
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(10.))
+                .child(ui::text(13., FontWeight::NORMAL, ink::QUIET).child(tr("Older versions")))
+                .child(card)
+        } else {
+            card
+        }
+    }
+
+    /// One version's card: its name (Latest on the first, Outdated on earlier Minecraft versions,
+    /// In use on the one in use), `line` with who plays it, and `right`.
     fn glass_version_card(
         &self,
         tag: &str,
         title: String,
         line: &mut String,
-        latest: bool,
+        badges: CardBadges,
         on_disk: &dyn Fn(&String) -> Option<u64>,
         right: AnyElement,
     ) -> Div {
@@ -410,6 +814,9 @@ impl Launcher {
             .flex_col()
             .gap(px(12.))
             .p(px(20.))
+            .when(badges.outdated, |d| {
+                d.border_1().border_color(ui::warn().opacity(0.35))
+            })
             .child(
                 div()
                     .relative()
@@ -426,6 +833,7 @@ impl Launcher {
                             .child(
                                 div()
                                     .flex()
+                                    .flex_wrap()
                                     .items_center()
                                     .gap(px(10.))
                                     .child(
@@ -434,9 +842,10 @@ impl Launcher {
                                             .truncate()
                                             .child(title),
                                     )
-                                    .when(latest, |d| {
+                                    .when(badges.latest, |d| {
                                         d.child(badge(Tone::Accent(look.accent_soft), "Latest"))
                                     })
+                                    .when(badges.outdated, |d| d.child(outdated_tag()))
                                     .when(in_use, |d| d.child(badge(Tone::Live, "In use")))
                                     .when(installed && !in_use, |d| {
                                         d.child(badge(Tone::Off, "Installed"))
@@ -549,7 +958,7 @@ impl Launcher {
             .w(px(180.))
             .child(progress_bar(fraction.map(|_| self.bar), &t))
             .child(
-                ui::text(13., FontWeight::NORMAL, ink::QUIET)
+                ui::tabular(ui::text(13., FontWeight::NORMAL, ink::QUIET))
                     .flex_none()
                     .child(word),
             )
@@ -559,7 +968,6 @@ impl Launcher {
     /// again before it removes.
     fn glass_version_actions(&self, tag: &str, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let selected = self.selected().map(String::as_str) == Some(tag);
         let confirming = self.confirm_remove.as_deref() == Some(tag);
         let (t1, t2, t3) = (tag.to_string(), tag.to_string(), tag.to_string());
         let mut d = div().flex().items_center().gap(px(8.));
@@ -589,26 +997,13 @@ impl Launcher {
                     )),
                 );
         }
-        if !selected {
-            // Use changes what the selected instance plays; its label says whom that moves.
-            let follows = self.use_sets_selection();
-            let tip = match (follows, self.selected_instance()) {
-                (false, Some(i)) => trf(
-                    "Play this version only in {instance}. To go back to the latest, choose Latest in its settings, Installation.",
-                    &[("instance", &i.name)],
-                ),
-                _ => tr("Play this version in every Nightly instance set to Latest.")
-                    .to_string(),
-            };
+        if let Some((id, tip)) = self.use_version_action(tag) {
             d = d.child(
                 ui::quiet(SharedString::from(format!("use-{tag}")), tr("Use"), 36., &t)
                     .tooltip(ui::tip(tip))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if follows {
-                            this.settings.pick(t1.clone());
-                            this.save_settings();
-                        } else {
-                            this.pin_version(Some(t1.clone()));
+                        if let Err(e) = this.use_version_for(&id, &t1) {
+                            this.record_install_error(t1.clone(), e);
                         }
                         cx.notify();
                     })),
@@ -616,6 +1011,7 @@ impl Launcher {
         }
         let bin = ui::icon_button(
             SharedString::from(format!("bin-{tag}")),
+            trf("Delete {name}", &[("name", tag)]),
             "delete-02",
             36.,
             17.,
@@ -704,7 +1100,14 @@ impl Launcher {
                         .or_else(|| build_import::label(&tag))
                         .unwrap_or_else(|| tag.trim_start_matches('v').to_string())
                 };
-                d = d.child(self.glass_version_card(&tag, title, &mut line, false, on_disk, right));
+                d = d.child(self.glass_version_card(
+                    &tag,
+                    title,
+                    &mut line,
+                    CardBadges::default(),
+                    on_disk,
+                    right,
+                ));
             }
             d
         })
@@ -753,6 +1156,7 @@ impl Launcher {
                 }
                 cx.notify();
             }));
+        let toggle = keyboard(toggle, &self.theme);
         let body = open.then(|| {
             div()
                 .max_w(px(640.))
@@ -832,6 +1236,7 @@ impl Launcher {
                 }
                 cx.notify();
             }));
+        let toggle = keyboard(toggle, &self.theme);
         let bullets = |items: Vec<String>| {
             div()
                 .flex()
@@ -937,28 +1342,4 @@ impl Launcher {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn nightly_cards_show_the_date_and_keep_the_commit_for_a_tooltip() {
-        let release = Release {
-            tag: "nightly-2026-11-07-4aa6854".into(),
-            name: "Nightly 2026-11-07 · 4aa6854".into(),
-            body: String::new(),
-            date: "2026-11-07".into(),
-            time: "14:32".into(),
-            asset: None,
-            prerelease: true,
-            nightly: Some("nightly".into()),
-        };
-
-        let (title, line) = nightly_card_text(&release, false).expect("nightlies have card text");
-        assert_eq!(title, "Nov 7 update");
-        assert_eq!(line, "Nov 7, 14:32 UTC");
-        assert_eq!(commit_of(&release.tag), "4aa6854");
-        let (title, line) = nightly_card_text(&release, true).expect("nightlies have card text");
-        assert_eq!(title, "Nov 7, 14:32 UTC update");
-        assert_eq!(line, "");
-    }
-}
+mod tests;

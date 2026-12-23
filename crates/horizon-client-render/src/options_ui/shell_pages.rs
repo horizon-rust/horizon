@@ -18,6 +18,7 @@ impl OptionsUi {
     pub(super) fn shell(&self) -> Option<&dyn shell::Hosted> {
         match self.page() {
             Page::Extras => Some(&self.extras),
+            Page::Added(_) => Some(&self.added),
             page if Self::graphics_page(page).is_some() => Some(&self.graphics),
             Page::ControllerRadial => Some(&self.radial),
             Page::ControllerRadialPick => Some(&self.radial_pick),
@@ -30,8 +31,14 @@ impl OptionsUi {
     pub(super) fn shell_mut(&mut self) -> Option<&mut dyn shell::Hosted> {
         self.graphics.screen.output = self.output;
         self.shader.screen.rays = self.output.rays;
+        self.extras.screen.glyphs = self.pad_glyphs;
+        self.added.screen.glyphs = self.pad_glyphs;
         match self.page() {
             Page::Extras => Some(&mut self.extras),
+            Page::Added(i) => {
+                self.added.screen.page = i;
+                Some(&mut self.added)
+            }
             page if Self::graphics_page(page).is_some() => Some(&mut self.graphics),
             Page::ControllerRadial => Some(&mut self.radial),
             Page::ControllerRadialPick => Some(&mut self.radial_pick),
@@ -66,8 +73,9 @@ impl OptionsUi {
             return;
         }
         // Every shell: the click may have changed the page.
-        let shells: [&mut dyn shell::Hosted; 7] = [
+        let shells: [&mut dyn shell::Hosted; 8] = [
             &mut self.extras,
+            &mut self.added,
             &mut self.graphics,
             &mut self.controller,
             &mut self.radial,
@@ -95,6 +103,10 @@ impl OptionsUi {
     pub fn set_controller_context(&mut self, context: crate::controller_ui::Context) {
         self.controller.screen.context = context;
     }
+    /// Whether a shader pack is compiling in the background: the game sets it before each draw.
+    pub fn set_shader_pack_loading(&mut self, loading: bool) {
+        self.shader.screen.loading = loading;
+    }
     /// The binding the screen waits on: a controller button's, else a key's.
     pub(super) fn waiting(&self) -> Option<shell::Capture> {
         let pad = self.selected_pad_action.map(shell::Capture::Pad);
@@ -110,7 +122,19 @@ impl OptionsUi {
         for output in outputs {
             match output {
                 shell::Output::Event(event) => events.push(event),
-                shell::Output::Bind(shell::Capture::Key(name)) => self.selected_key = Some(name),
+                shell::Output::Bind(shell::Capture::Key(name)) => {
+                    self.selected_key = Some(name);
+                    if name == super::pages::PAGE_KEY {
+                        let focused = match self.page() {
+                            Page::Extras => self.extras.focused_row(),
+                            Page::Added(_) => self.added.focused_row(),
+                            _ => None,
+                        };
+                        if let Some(crate::extras_ui::ExtraRow::Added(page, row)) = focused {
+                            self.selected_page_key = Some((page, row));
+                        }
+                    }
+                }
                 shell::Output::Bind(shell::Capture::Pad(action)) => {
                     self.selected_pad_action = Some(action)
                 }

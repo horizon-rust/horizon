@@ -312,6 +312,9 @@ pub struct ItemCapabilityKey<T: ?Sized + 'static> {
     /// The capability's name.
     pub name: &'static str,
     pub(crate) default: Option<fn(&mut dyn ServerHost, &ItemPlace, &ItemStack) -> Option<Box<T>>>,
+    /// Asked only when neither a provider nor the game answered: another key's answer, adapted
+    /// to this one (the 32-bit and 64-bit item energy keys' views of each other).
+    pub(crate) fallback: Option<fn(&mut dyn ServerHost, &ItemPlace) -> Option<Capability<T>>>,
     pub(crate) handler: PhantomData<fn() -> Box<T>>,
 }
 
@@ -321,9 +324,33 @@ impl<T: ?Sized + 'static> ItemCapabilityKey<T> {
         Self {
             name,
             default: None,
+            fallback: None,
             handler: PhantomData,
         }
     }
+
+    /// Whether an enabled mod's part, or the game's own provider by item type, answers this
+    /// capability for `item`: what a menu slot's rule asks (`menu_slot_rules`, on the server and
+    /// on the client alike) when it needs no place, stack or transaction, as NeoForge's
+    /// `ItemCapability` registration is by item. It answers for the type: a provider may still
+    /// give nothing for one stack. A game default that reads the stack itself ([`ITEM_ITEMS`]'s
+    /// container slots) is not counted. An item energy key counts its 32-bit or 64-bit twin's
+    /// coverage too, as its lookup falls back to the twin.
+    pub fn covers(&self, host: &dyn crate::Host, item: crate::ItemKey) -> bool {
+        item_capability_covers(host, self.name, item)
+            || crate::item::long_energy_capability::energy_twin(self.name)
+                .is_some_and(|twin| item_capability_covers(host, twin, item))
+    }
+}
+
+/// [`ItemCapabilityKey::covers`] for the capability named `name`, without its twin.
+fn item_capability_covers(host: &dyn crate::Host, name: &str, item: crate::ItemKey) -> bool {
+    host.capability_providers()
+        .item_provider(name, item, &mut 0)
+        .is_some()
+        || crate::content::registry_keys::item_id(item).is_some_and(|id| {
+            crate::parts::installation::builtin_item_capability_registered(name, id)
+        })
 }
 
 /// Items held by an item, as NeoForge 26.3's `Capabilities.Item.ITEM`: a handler for the item at
@@ -340,6 +367,7 @@ pub const ITEM_ITEMS: ItemCapabilityKey<dyn ResourceHandler<ItemResource>> = Ite
             Some(Box::new(BundleItems::new(place.clone())))
         }
     }),
+    fallback: None,
     handler: PhantomData,
 };
 
@@ -515,6 +543,35 @@ impl ItemPlace {
         self.stack(host).map_or(0, |stack| stack.count())
     }
 
+    /// Canonical backing-slot identity for this place when it names a block-entity container
+    /// slot: [`Self::BlockEntity`] asks its [`ITEMS`] handler's
+    /// [`ResourceHandler::backing`](crate::ResourceHandler::backing), [`Self::MenuSlot`] maps
+    /// [`MenuSlotBacking::BlockEntity`], [`Self::Strict`] and [`Self::OneByOne`] unwrap, and
+    /// every other place returns `None`.
+    pub fn backing(&self, host: &mut dyn ServerHost) -> Option<crate::StorageSlot> {
+        let mut place = self;
+        while let ItemPlace::Strict(inner) | ItemPlace::OneByOne(inner) = place {
+            place = inner;
+        }
+        match place {
+            ItemPlace::BlockEntity {
+                level,
+                pos,
+                side,
+                slot,
+            } => level
+                .capability(host, &ITEMS, *pos, *side)?
+                .backing(host, *slot),
+            ItemPlace::MenuSlot { menu, slot } => match menu.slot_backing(host, *slot)? {
+                MenuSlotBacking::BlockEntity { level, pos, slot } => {
+                    Some(crate::StorageSlot::new(level, pos, slot))
+                }
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     /// Puts up to `amount` of `resource` here, in transaction `tx`: how much went
     /// (`ItemAccess.insert`). What doesn't stack with what is here, or doesn't fit, goes where
     /// vanilla puts an item split off it: a player's into their inventory, else dropped at the
@@ -575,7 +632,10 @@ impl ItemPlace {
 
     /// Edit the whole stack here, keeping its item and count. Unlike exchanging one,
     /// this changes every item in the slot together, without splitting off a copy.
-    /// A missing stack, changed item/count or refused exchange returns false without
+    /// For live worn or held stacks (`Equipment`, `PlayerHand`, `PlayerSlot`), updates only
+    /// the changed components of the live stack in place without re-equipping it (no equip
+    /// sound, game event or attribute re-application).
+    /// A missing stack, changed item/count or refused write returns false without
     /// changing the place. Successful writes are journaled in `tx` like [`Self::exchange`].
     pub fn edit(
         &self,
@@ -592,7 +652,37 @@ impl ItemPlace {
         if stack.item() != item || stack.count() != count {
             return false;
         }
-        self.exchange(host, tx, &ItemResource::of(&stack), count) == count
+        let resource = ItemResource::of(&stack);
+        if let Some(target) = self.in_place_edit_target() {
+            let edited = host.transaction(|host, tx| {
+                if backend_mut_of(host)
+                    .and_then(|backend| backend.game_edit(target, &resource, tx).ok())
+                    == Some(true)
+                {
+                    Ok(())
+                } else {
+                    Err(())
+                }
+            });
+            return edited.is_ok();
+        }
+        self.exchange(host, tx, &resource, count) == count
+    }
+
+    /// Unwraps `Strict` wrappers to check if this place is a live worn/held slot that supports
+    /// in-place component edits without re-equipping.
+    fn in_place_edit_target(&self) -> Option<&ItemPlace> {
+        let mut place = self;
+        while let ItemPlace::Strict(inner) = place {
+            place = inner;
+        }
+        matches!(
+            place,
+            ItemPlace::Equipment { .. }
+                | ItemPlace::PlayerHand { .. }
+                | ItemPlace::PlayerSlot { .. }
+        )
+        .then_some(place)
     }
 
     /// `insert` or `extract`: the wrappers undone, outermost first, in a loop rather than by
@@ -707,7 +797,13 @@ impl ItemPlace {
             }
             ItemPlace::Nested { parent, slot } => {
                 let handler = parent.capability(host, &ITEM_ITEMS).ok_or(())?;
-                through(handler, host, tx, *slot, spills)
+                let moved = through(handler, host, tx, *slot, spills)?;
+                if moved > 0
+                    && let Some(backend) = backend_mut_of(host)
+                {
+                    backend.notice_place_write(self, tx);
+                }
+                Ok(moved)
             }
             // The game's own write spreads; a strict one goes through the entity's handler.
             ItemPlace::EntitySlot { entity, slot } if !spills => {
@@ -759,6 +855,11 @@ impl ItemPlace {
                 if moved > amount {
                     warn_broken(Some(owner), self);
                     return Err(());
+                }
+                if moved > 0
+                    && let Some(backend) = backend_mut_of(host)
+                {
+                    backend.notice_place_write(self, tx);
                 }
                 Ok(moved)
             }
@@ -856,8 +957,9 @@ fn one_of(
 impl ItemPlace {
     /// `key`'s handler for the item here (`ItemAccess.getCapability`): the first provider to
     /// answer, of those mods registered for its item `before_game`, the game's own, and the
-    /// mods' others, each in registration order. Disabled mods' providers are skipped until
-    /// their mod is re-enabled.
+    /// mods' others, each in registration order. Where none answers an energy key, its 32-bit
+    /// or 64-bit twin's answer, adapted ([`ITEM_ENERGY_LONG`](crate::ITEM_ENERGY_LONG)). Disabled
+    /// mods' providers are skipped until their mod is re-enabled.
     pub fn capability<T: ?Sized + 'static>(
         &self,
         host: &mut dyn ServerHost,
@@ -884,9 +986,54 @@ impl ItemPlace {
             ),
             game,
         )
+        .or_else(|| key.fallback.and_then(|fallback| fallback(host, self)))
     }
 }
 
 #[cfg(test)]
 #[path = "item_place_wrapper_tests.rs"]
 mod wrapper_tests;
+
+#[cfg(all(test, feature = "testing"))]
+mod edit_in_place_tests {
+    use super::*;
+    use crate::prelude::ItemsHost;
+    use crate::testing::FakeHost;
+
+    #[test]
+    fn item_place_edit_updates_held_stack_in_place_and_rolls_back_on_abort() {
+        let mut host = FakeHost::new();
+        let sword_id = crate::Identifier::parse("minecraft:diamond_sword").unwrap();
+        host.registries.resolve_items([sword_id.clone()]).unwrap();
+        let sword = ItemStack::new(host.item_key(&sword_id).unwrap(), 1).unwrap();
+        let player = host.join(42, 1);
+        player.slots.insert(0, sword.clone());
+        let hand = ItemPlace::PlayerHand {
+            player: 42,
+            hand: Hand::Main,
+        };
+        let mut damaged = sword.clone();
+        damaged.set_damage(10);
+
+        // Aborting the transaction rolls back the in-place edit.
+        let aborted: Result<(), ()> = host.transaction(|host, tx| {
+            assert!(hand.edit(host, tx, |stack| {
+                stack.set_damage(10);
+            }));
+            assert_eq!(hand.stack(host), Some(damaged.clone()));
+            Err(())
+        });
+        assert_eq!(aborted, Err(()));
+        assert_eq!(hand.stack(&mut host), Some(sword.clone()));
+
+        // Committing keeps the edited component in place.
+        let committed: Result<(), ()> = host.transaction(|host, tx| {
+            assert!(hand.edit(host, tx, |stack| {
+                stack.set_damage(10);
+            }));
+            Ok(())
+        });
+        assert_eq!(committed, Ok(()));
+        assert_eq!(hand.stack(&mut host), Some(damaged));
+    }
+}

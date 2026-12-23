@@ -12,10 +12,11 @@
 //! `[ray_tracing] lights = true`, also has them and their grid (gfx/ray_lights.rs) at binding 80.
 
 use horizon_shader_api::stages::{
-    GROUP, PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING, RAY_ENTITY_ATLAS_BINDING,
-    RAY_ENTITY_RETAINED_BINDING, RAY_ENTITY_SAMPLER_BINDING, RAY_ENTITY_STORE_BINDING,
-    RAY_LAYERS_BINDING, RAY_LIGHTS_BINDING, RAY_LOOKS_BINDING, RAY_SCENE_BINDING,
-    RAY_SPACE_BINDING, RAY_SPRITE_ARRAYS, RAY_SPRITES_BINDING, RAY_STORE_BINDING,
+    GROUP, PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING, POST_PBR_NORMALS_BINDING,
+    POST_PBR_SPECULAR_BINDING, RAY_ENTITY_ATLAS_BINDING, RAY_ENTITY_RETAINED_BINDING,
+    RAY_ENTITY_SAMPLER_BINDING, RAY_ENTITY_STORE_BINDING, RAY_LAYERS_BINDING, RAY_LIGHTS_BINDING,
+    RAY_LOOKS_BINDING, RAY_SCENE_BINDING, RAY_SPACE_BINDING, RAY_SPRITE_ARRAYS,
+    RAY_SPRITES_BINDING, RAY_STORE_BINDING,
 };
 
 use super::super::native_material::{MaterialPipelines, TerrainShape};
@@ -94,6 +95,8 @@ pub(super) struct NativeTrace {
     rays: Rays,
     /// The resource packs' LabPBR maps (`NativeFrame::pbr`), for `hit_normal_map` and its kin.
     pbr: [wgpu::TextureView; 2],
+    /// Whether post and compute stages reserve binding 12 for `scene_albedo`.
+    albedo: bool,
 }
 
 /// A stage's pipelines `P` built against the scene (a material stage's terrain, an entity
@@ -217,19 +220,29 @@ fn scene_entries(
 }
 
 /// The LabPBR maps of a post or compute pass built against the scene, for the shader stage
-/// `visibility`, at the bindings the material stage has them (`NativeFrame`'s 12 and 13): the
-/// post group has none of its own there.
-fn post_pbr_entries(visibility: wgpu::ShaderStages) -> [wgpu::BindGroupLayoutEntry; 2] {
-    [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING].map(|binding| wgpu::BindGroupLayoutEntry {
-        binding,
-        visibility,
-        ty: wgpu::BindingType::Texture {
-            // Sampled with the post stage's `nearest_sampler`.
-            sample_type: wgpu::TextureSampleType::Float { filterable: true },
-            view_dimension: wgpu::TextureViewDimension::D2Array,
-            multisampled: false,
-        },
-        count: None,
+/// `visibility`, at bindings 12 and 13 by default, or 82 and 83 when binding 12 holds
+/// `scene_albedo`.
+fn post_pbr_entries(
+    visibility: wgpu::ShaderStages,
+    albedo: bool,
+) -> [wgpu::BindGroupLayoutEntry; 2] {
+    let bindings = if albedo {
+        [POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING]
+    } else {
+        [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING]
+    };
+    bindings.map(|binding| {
+        wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty: wgpu::BindingType::Texture {
+                // Sampled with the post stage's `nearest_sampler`.
+                sample_type: wgpu::TextureSampleType::Float { filterable: true },
+                view_dimension: wgpu::TextureViewDimension::D2Array,
+                multisampled: false,
+            },
+            count: None,
+        }
     })
 }
 
@@ -356,6 +369,7 @@ fn with_scene<T>(
         .map(|e| e.to_string());
     let built = match (built, refused) {
         (Ok(built), None) => built,
+        (Err(e), _) if e == "cancelled" => return None,
         (Err(e), _) | (_, Some(e)) => {
             log::warn!("Horizon renderer: the shader pack's rays miss everything: {e}");
             return None;
@@ -498,21 +512,29 @@ impl NativePost {
     /// compute passes whose files trace (`ComputePass::scene`), where the device traces rays and
     /// takes the bindings; else every pass keeps missing every ray, and the log says why once.
     /// Returns whether they trace. `pbr` is the frame's LabPBR maps (`NativeFrame::pbr`).
-    pub(in crate::gfx) fn trace_scene(
+    /// Checks `cancel` before each pass pipeline so a superseded build stops early.
+    pub(in crate::gfx) fn trace_scene_cancellable(
         &mut self,
         device: &wgpu::Device,
         scenes: Vec<(String, naga::Module)>,
         constants: &[(String, f64)],
         shape: &TraceShape<'_>,
         pbr: &[wgpu::TextureView; 2],
-    ) -> bool {
+        albedo: bool,
+        cancel: &std::sync::atomic::AtomicBool,
+    ) -> Result<bool, crate::gfx::native_pack::BuildError> {
+        use crate::gfx::native_pack::BuildError;
+        use std::sync::atomic::Ordering;
+        if cancel.load(Ordering::Relaxed) {
+            return Err(BuildError::Cancelled);
+        }
         let computes: Vec<_> = (self.kept.iter_mut())
             .flat_map(|k| k.computes.iter_mut())
             .map(|p| Some((p.label.clone(), p.scene.take()?)))
             .collect();
         let ordinary = self.passes.len();
         if scenes.len() != ordinary || scenes.is_empty() && computes.iter().all(Option::is_none) {
-            return false;
+            return Ok(false);
         }
         let none = Binds {
             looks: false,
@@ -537,7 +559,7 @@ impl NativePost {
                 .map(|(i, p)| {
                     let stage = if i < ordinary { fragment } else { compute };
                     (
-                        [p.entries.as_slice(), &post_pbr_entries(stage)].concat(),
+                        [p.entries.as_slice(), &post_pbr_entries(stage, albedo)].concat(),
                         stage,
                         binds[i],
                     )
@@ -548,7 +570,7 @@ impl NativePost {
                 .take(if shared { 1 } else { ordinary })
                 .map(|&binds| {
                     (
-                        [self.entries.as_slice(), &post_pbr_entries(fragment)].concat(),
+                        [self.entries.as_slice(), &post_pbr_entries(fragment, albedo)].concat(),
                         fragment,
                         binds,
                     )
@@ -568,27 +590,38 @@ impl NativePost {
                 })
             };
             let pipeline_layouts: Vec<_> = layouts.iter().map(pipeline_layout).collect();
-            let pipelines: Vec<wgpu::RenderPipeline> = (scenes.into_iter().enumerate())
-                .map(|(i, (label, module))| {
-                    let layout = &pipeline_layouts[i.min(pipeline_layouts.len() - 1)];
-                    let target = super::kept::target(kept, plan[i].writes);
-                    post_pipeline(device, &label, layout, module, constants, target)
-                })
-                .collect();
+            let mut pipelines = Vec::with_capacity(scenes.len());
+            for (i, (label, module)) in scenes.into_iter().enumerate() {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let layout = &pipeline_layouts[i.min(pipeline_layouts.len() - 1)];
+                let target = super::kept::target(kept, plan[i].writes);
+                pipelines.push(post_pipeline(
+                    device, &label, layout, module, constants, target,
+                ));
+            }
             // The tracing compute passes' layouts come after the post passes'.
             let mut own = pipeline_layouts.iter().skip(ordinary);
-            let computes: Vec<Option<wgpu::ComputePipeline>> = (computes.into_iter())
-                .map(|scene: Option<(String, naga::Module)>| {
-                    let (label, module) = scene?;
-                    let layout = own.next()?;
-                    Some(super::kept::compute_pipeline(
-                        device, &label, layout, module, constants,
-                    ))
-                })
-                .collect();
-            Ok((pipelines, computes))
+            let mut built_computes = Vec::with_capacity(computes.len());
+            for scene in computes {
+                if cancel.load(Ordering::Relaxed) {
+                    return Err("cancelled".into());
+                }
+                let built = match scene {
+                    Some((label, module)) => own.next().map(|layout| {
+                        super::kept::compute_pipeline(device, &label, layout, module, constants)
+                    }),
+                    None => None,
+                };
+                built_computes.push(built);
+            }
+            Ok((pipelines, built_computes))
         };
         let traced = with_scene(device, (groups, &[]), shape, build);
+        if cancel.load(Ordering::Relaxed) {
+            return Err(BuildError::Cancelled);
+        }
         self.trace = traced.map(|(made, (pipelines, computes), rays)| {
             let mut made = made.into_iter();
             let layouts = match &self.kept {
@@ -610,9 +643,10 @@ impl NativePost {
                 computes,
                 rays,
                 pbr: pbr.clone(),
+                albedo,
             }
         });
-        self.trace.is_some()
+        Ok(self.trace.is_some())
     }
 
     /// This frame's `frame.ray_distance` when the passes trace `scene` (`run` with the same
@@ -671,7 +705,12 @@ impl NativeTrace {
         scene: &Traced<'a>,
     ) -> Vec<wgpu::BindGroupEntry<'a>> {
         let mut entries = self.rays.entries(scene, self.binds[pass]);
-        let maps = [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING].into_iter();
+        let maps = if self.albedo {
+            [POST_PBR_NORMALS_BINDING, POST_PBR_SPECULAR_BINDING]
+        } else {
+            [PBR_NORMALS_BINDING, PBR_SPECULAR_BINDING]
+        }
+        .into_iter();
         entries.extend(
             maps.zip(&self.pbr)
                 .map(|(binding, view)| wgpu::BindGroupEntry {
@@ -734,7 +773,9 @@ impl<P> StageTrace<P> {
 
     /// Joins the frame's group, as it is now, with `scene`, this frame's, and the kept
     /// resources the stage reads (`reads`): the stage draws with these pipelines while
-    /// there is a scene.
+    /// there is a scene. Without one (the Ray Tracing setting turned it off, say) the groups go
+    /// with it: they hold the dropped scene's buffers, and a later scene's generations start
+    /// over, so one could match theirs.
     pub(in crate::gfx) fn bind(
         &mut self,
         device: &wgpu::Device,
@@ -744,6 +785,7 @@ impl<P> StageTrace<P> {
     ) {
         self.on = scene.is_some();
         let Some(scene) = scene else {
+            self.group = None;
             return;
         };
         let stamp = reads.map(|r| r.made());
@@ -789,6 +831,11 @@ impl<P> StageTrace<P> {
         self.rays.lights.is_some()
     }
 
+    /// The pipelines built against the ray scene.
+    pub(in crate::gfx) fn pipelines(&self) -> &P {
+        &self.pipelines
+    }
+
     /// The pipelines and group 3 the stage draws with this frame, if it traces, the kept
     /// resources' version `parity` this frame's.
     pub(in crate::gfx) fn drawn(&self, parity: usize) -> Option<(&P, &wgpu::BindGroup)> {
@@ -815,6 +862,7 @@ impl NativeFrame {
             &self.textures,
             &self.block_light,
             &self.pbr,
+            self.entity_maps(),
             scene,
         )
     }
@@ -896,7 +944,7 @@ mod tests {
         let entries = [
             at(64, compute, storage),
             at(66, compute, storage),
-            at(1, both, post_pbr_entries(FRAGMENT)[0].ty),
+            at(1, both, post_pbr_entries(FRAGMENT, false)[0].ty),
         ];
         let limits = wgpu::Limits {
             max_storage_textures_per_shader_stage: 1,
@@ -933,7 +981,7 @@ mod tests {
         };
         let group = |lights, kept_buffers| {
             let mut entries = scene_entries(compute, true, true, lights);
-            entries.extend(post_pbr_entries(compute));
+            entries.extend(post_pbr_entries(compute, false));
             entries.extend(kept(kept_buffers));
             entries
         };
@@ -1000,7 +1048,7 @@ mod tests {
     #[test]
     fn a_traced_post_pass_s_maps_count_toward_its_limits() {
         let mut entries = scene_entries(FRAGMENT, false, false, false);
-        entries.extend(post_pbr_entries(FRAGMENT));
+        entries.extend(post_pbr_entries(FRAGMENT, false));
         let fits = wgpu::Limits {
             max_sampled_textures_per_shader_stage: 10,
             max_storage_buffers_per_shader_stage: 2,

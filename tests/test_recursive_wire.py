@@ -26,6 +26,9 @@ POLICIES = {
     "ModelPart": "JSON preflight before serde; wire/depth_tests.rs",
     "serde_json::Value": "iterative preflight before serde; wire/depth_tests.rs",
     "serde_json::Map": "iterative preflight before serde; wire/depth_tests.rs",
+    "DatapackField": "schema depth <= 8 at registration; generic wire depth; wire/depth_tests.rs",
+    "DatapackFieldKind": "schema depth <= 8 at registration; generic wire depth; wire/depth_tests.rs",
+    "DatapackValue": "generic wire depth; value length bounded by its field kind; wire/depth_tests.rs",
     "WalkedIngredient": "no Wire; private parser work tree",
 }
 
@@ -42,6 +45,7 @@ class RecursiveWire(unittest.TestCase):
                 pub enum B { Other(Box<C>), A }
                 pub struct C { pub value: B }
                 pub struct Leaf { pub b: u8 }
+                pub enum Grown { A(u8), #[wire(since = 1, absent = Self::A([0][0]))] B }
                 pub struct Generic<T: Fn()> { children: Vec<Generic<T>>, marker: T }
                 // pub struct Fake { self: Fake }
                 #[cfg(test)] mod tests { pub struct Fake { x: Fake } }

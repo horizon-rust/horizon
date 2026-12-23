@@ -16,6 +16,7 @@ use horizon_client::{
     world::World,
 };
 use horizon_core::geometry::{Aabb, Vec3, border::BorderGeometry};
+use horizon_core::position::BlockPos;
 use horizon_world::{block_collision::BlockCollisionRegistry, registry::BlockRegistry};
 
 /// From this many items their moves go to the helper threads.
@@ -27,6 +28,7 @@ pub(in crate::game) struct ItemTables<'a> {
     facts: &'a BlockFacts,
     collision: &'a BlockCollisionRegistry<'a>,
     motion: &'a MotionResources,
+    blocks: &'a horizon_world::movement_properties::BoundMovementProperties,
     registry: &'a BlockRegistry,
     border: &'a BorderGeometry,
     context: &'a horizon_world::native_load_context::LoopContext,
@@ -39,6 +41,7 @@ impl<'w> Game<'w> {
             facts: self.res.facts(),
             collision: self.collision,
             motion: self.res.motion(),
+            blocks: self.world_movement(),
             registry: self.pack.assets.registry,
             border: self.border.geometry(),
             context: &self.loop_context,
@@ -75,7 +78,7 @@ impl ItemTables<'_> {
             heights,
             entity_boxes,
             Some(self.border),
-            Some(&self.motion.blocks),
+            Some(self.blocks),
             self.context,
         );
         let landed = item
@@ -105,17 +108,36 @@ impl ItemTables<'_> {
         no_physics: bool,
         step: ItemStep,
         splash: &mut impl FnMut(ItemSplash),
+        bubble_surfaces: &mut Vec<BlockPos>,
     ) -> bool {
         item.finish_move_block_effects(
             self.world,
             self.facts,
             no_physics,
-            Some(&self.motion.blocks),
+            Some(self.blocks),
             step,
             self.context,
         );
-        item.push_by_bubble_column(self.world, self.registry, self.facts, self.collision);
-        let alive = item.tick_settle(self.world, self.facts, no_physics, step, self.context);
+        // The surface columns this push passes are the ones the item tick
+        // reports after the move, at the same box: handed back instead of
+        // scanning the same blocks again there.
+        item.push_by_bubble_column_over(
+            self.world,
+            self.registry,
+            self.facts,
+            self.collision,
+            |pos| {
+                bubble_surfaces.push(pos);
+            },
+        );
+        let alive = item.tick_settle(
+            self.world,
+            self.facts,
+            no_physics,
+            step,
+            Some(self.blocks),
+            self.context,
+        );
         // ItemEntity.tick refreshes immersion and splashes on water entry.
         let before = item.velocity;
         let (water, _) = item.push_by_fluid(self.world, &self.motion.fluids, self.context);
@@ -133,8 +155,17 @@ pub(super) fn reach(item: &ItemEntity) -> Aabb {
 }
 
 /// An item's move as its turn makes it: without physics (inside a block), alive, discarded, its
-/// splashes, where it landed, and the original displacement of a physics move.
-pub(super) type Moved = (bool, bool, bool, Vec<ItemSplash>, Landed, Option<Vec3>);
+/// splashes, where it landed, the original displacement of a physics move, and the bubble
+/// column surfaces its settle passed.
+pub(super) type Moved = (
+    bool,
+    bool,
+    bool,
+    Vec<ItemSplash>,
+    Landed,
+    Option<Vec3>,
+    Vec<BlockPos>,
+);
 
 /// `Entity.checkFallDamage`'s landing: the fall, the item's position and box, and how many of the
 /// tick's splashes came before it (`Entity.baseTick`'s; the water entry after the move comes
@@ -176,9 +207,17 @@ fn move_alone(
             splashes,
             landed,
             step.original_movement(),
+            Vec::new(),
         );
     }
-    let alive = tables.settle_item(item, no_physics, step, &mut |s| splashes.push(s));
+    let mut bubble_surfaces = Vec::new();
+    let alive = tables.settle_item(
+        item,
+        no_physics,
+        step,
+        &mut |s| splashes.push(s),
+        &mut bubble_surfaces,
+    );
     (
         no_physics,
         alive,
@@ -186,6 +225,7 @@ fn move_alone(
         splashes,
         landed,
         step.original_movement(),
+        bubble_surfaces,
     )
 }
 
@@ -308,7 +348,9 @@ mod tests {
 
     /// One item tick with the moves worked out ahead leaves every item, and the level's random,
     /// as the tick that moves each item at its turn: items escaping a block (their own random),
-    /// floating in water, falling, and merging into a later item before its turn (whose move
+    /// floating in water, ending a move at the top of a bubble column they started above
+    /// (so the surfaces handed back from ahead are that column, not the empty scan at their
+    /// starting box), falling, and merging into a later item before its turn (whose move
     /// is then made at its turn).
     #[test]
     #[ignore = "daily"]
@@ -332,6 +374,7 @@ mod tests {
         let registry = game.pack.assets.registry;
         let stone = registry.default_state("minecraft:stone").unwrap();
         let water = registry.default_state("minecraft:water").unwrap();
+        let bubble = registry.default_state("minecraft:bubble_column").unwrap();
         let mut escaping = Vec::new();
         for x in 0..16 {
             for z in 0..16 {
@@ -340,18 +383,33 @@ mod tests {
                 match (x + z) % 5 {
                     0 => {
                         game.world.set(x, 65, z, stone).unwrap();
-                        game.spawn_item(stack(1), [fx, 65.3, fz], [0.0; 3], 10);
-                        escaping.push(game.dropped.last().unwrap().id);
+                        if let Some(id) = game.spawn_item(stack(1), [fx, 65.3, fz], [0.0; 3], 10) {
+                            escaping.push(id);
+                        }
                     }
                     1 => {
                         game.world.set(x, 65, z, water).unwrap();
-                        game.spawn_item(stack(1), [fx, 65.5, fz], [0.0; 3], 10);
+                        let _ = game.spawn_item(stack(1), [fx, 65.5, fz], [0.0; 3], 10);
                     }
                     2 => {
-                        game.spawn_item(stack(1), [fx, 66.0, fz], [0.0; 3], 0);
-                        game.spawn_item(stack(5), [fx, 66.0, fz], [0.0; 3], 0);
+                        let _ = game.spawn_item(stack(1), [fx, 66.0, fz], [0.0; 3], 0);
+                        let _ = game.spawn_item(stack(5), [fx, 66.0, fz], [0.0; 3], 0);
                     }
-                    _ => game.spawn_item(stack(1), [fx, 67.0, fz], [0.1, 0.2, -0.1], 10),
+                    3 => {
+                        // In air above the surface column at 65, falling into it this
+                        // move; iron, so no neighbouring stone stack merges it away
+                        // before its turn.
+                        game.world.set(x, 65, z, bubble).unwrap();
+                        let _ = game.spawn_item(
+                            ItemStack::new("minecraft:iron_ingot", 1),
+                            [fx, 66.0, fz],
+                            [0.0; 3],
+                            10,
+                        );
+                    }
+                    _ => {
+                        let _ = game.spawn_item(stack(1), [fx, 67.0, fz], [0.1, 0.2, -0.1], 10);
+                    }
                 }
             }
         }
@@ -366,29 +424,32 @@ mod tests {
         );
         let boat_top = boat.bounds().max_position().y;
         game.boats.push(boat);
-        game.spawn_item(
-            ItemStack::new("minecraft:iron_ingot", 1),
-            [8.5, 80.2, 8.5],
-            [0.0; 3],
-            10,
-        );
-        let caught = game.dropped.last().unwrap().id;
+        let caught = game
+            .spawn_item(
+                ItemStack::new("minecraft:iron_ingot", 1),
+                [8.5, 80.2, 8.5],
+                [0.0; 3],
+                10,
+            )
+            .expect("spawned iron ingot");
         escaping.push(caught);
-        game.spawn_item(
-            ItemStack::new("minecraft:gold_ingot", 1),
-            [8.5, 81.0, 8.5],
-            [0.0, -1.0, 0.0],
-            10,
-        );
-        let landing = game.dropped.last().unwrap().id;
+        let landing = game
+            .spawn_item(
+                ItemStack::new("minecraft:gold_ingot", 1),
+                [8.5, 81.0, 8.5],
+                [0.0, -1.0, 0.0],
+                10,
+            )
+            .expect("spawned gold ingot");
         // The border cuts the box even though the centre is still inside it.
-        game.spawn_item(
-            ItemStack::new("minecraft:diamond", 1),
-            [15.99, 80.0, 8.5],
-            [0.0; 3],
-            10,
-        );
-        let border = game.dropped.last().unwrap().id;
+        let border = game
+            .spawn_item(
+                ItemStack::new("minecraft:diamond", 1),
+                [15.99, 80.0, 8.5],
+                [0.0; 3],
+                10,
+            )
+            .expect("spawned diamond");
         escaping.push(border);
         let boxes = game.item_entity_collisions();
         for id in [caught, border] {
@@ -523,7 +584,7 @@ mod tests {
             for z in 0..16 {
                 game.world.set(x, 65, z, farmland).unwrap();
                 let at = [f64::from(x) + 0.5, 66.0, f64::from(z) + 0.5];
-                game.spawn_item(
+                let _ = game.spawn_item(
                     ItemStack::new("minecraft:stone", 1),
                     at,
                     [0.0, -0.5, 0.0],

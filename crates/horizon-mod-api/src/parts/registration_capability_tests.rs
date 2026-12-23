@@ -68,6 +68,98 @@ mod tests {
         }
     }
 
+    struct Keeper;
+    #[mod_api::__subscriptions]
+    impl Hooks for Keeper {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let machine = r.block_key("keeper:machine");
+            let chest = r.block_key("keeper:chest");
+            r.block_container(&machine, Default::default());
+            r.block_container(&chest, Default::default());
+            r.block_container_keeps_contents(&machine);
+            r.block_container_facing(&machine, "facing");
+            r.block_energy_facing(&chest, "axis");
+        }
+    }
+
+    /// Declares a container and an energy buffer for one block, turned with the named property.
+    struct Storage(&'static str, i32);
+    #[mod_api::__subscriptions]
+    impl Hooks for Storage {
+        fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
+            let shared = r.block_key("shared:machine");
+            let container = crate::ModContainer {
+                slots: self.1 as usize,
+                ..Default::default()
+            };
+            r.block_container(&shared, container);
+            let energy = crate::ModEnergyBuffer {
+                capacity: self.1,
+                ..Default::default()
+            };
+            r.block_energy(&shared, energy);
+            if !self.0.is_empty() {
+                r.block_container_facing(&shared, self.0);
+                r.block_energy_facing(&shared, self.0);
+            }
+        }
+    }
+
+    #[test]
+    fn faces_turn_with_the_property_of_the_mod_whose_storage_the_block_has() {
+        let mods: crate::Mods = vec![
+            ModEntry::new("fixed", Box::new(Storage("", 1))),
+            ModEntry::new("turned", Box::new(Storage("facing", 2))),
+            ModEntry::new("other", Box::new(Storage("axis", 3))),
+        ]
+        .into();
+        crate::__private::install(mods.clone());
+        crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        use mod_vocab::__private::parts_installation as installed;
+        let now = || {
+            let block = "shared:machine";
+            (
+                installed::block_container(block).unwrap().slots,
+                installed::block_container_facing(block),
+                installed::block_energy(block).unwrap().capacity,
+                installed::block_energy_facing(block),
+            )
+        };
+        // The first mod's storage has fixed faces: the second mod's property isn't for them.
+        assert_eq!(now(), (1, None, 1, None));
+        assert!(crate::__private::set_mod_enabled("fixed", false));
+        let facing = Some("facing".to_owned());
+        assert_eq!(now(), (2, facing.clone(), 2, facing));
+        assert!(crate::__private::set_mod_enabled("turned", false));
+        let axis = Some("axis".to_owned());
+        assert_eq!(now(), (3, axis.clone(), 3, axis));
+    }
+
+    #[test]
+    fn a_kept_container_is_answered_for_its_block_while_its_mod_is_on() {
+        // Installed for dispatch as well, so the mod can be switched off.
+        let mods: crate::Mods = vec![ModEntry::new("keeper", Box::new(Keeper))].into();
+        crate::__private::install(mods.clone());
+        crate::__private::part_tests::install_parts_fixture(&mods).unwrap();
+        let keeps = mod_vocab::__private::parts_installation::block_container_keeps_contents;
+        let facing = mod_vocab::__private::parts_installation::block_container_facing;
+        let energy_facing = mod_vocab::__private::parts_installation::block_energy_facing;
+        assert_eq!(facing("keeper:machine").as_deref(), Some("facing"));
+        assert_eq!(facing("keeper:chest"), None);
+        // Each storage of a block has its own.
+        assert_eq!(energy_facing("keeper:machine"), None);
+        assert_eq!(energy_facing("keeper:chest").as_deref(), Some("axis"));
+        // Only the block the mod named keeps its stacks; its other container scatters.
+        assert!(keeps("keeper:machine"));
+        assert!(!keeps("keeper:chest"));
+        // A switched-off mod keeps nothing: the game scatters the stacks again.
+        assert!(crate::__private::set_mod_enabled("keeper", false));
+        assert!(!keeps("keeper:machine"));
+        assert_eq!(facing("keeper:machine"), None);
+        assert!(crate::__private::set_mod_enabled("keeper", true));
+        assert!(keeps("keeper:machine"));
+    }
+
     #[test]
     fn native_default_domains_do_not_evaluate_dynamic_item_providers() {
         let slots = Arc::new(AtomicU32::new(0));
@@ -149,5 +241,110 @@ mod tests {
             mod_vocab::__private::entity_type_key_id(zombie).as_deref(),
             Some("minecraft:zombie")
         );
+    }
+
+    #[test]
+    fn block_container_refuses_over_256_slots_and_accepts_256_slots() {
+        let mut registrar = super::super::PartRegistrar::new("storage");
+        {
+            let registrar_api = &mut registrar as &mut dyn Registrar;
+            let vault = registrar_api.block_key("storage:vault");
+            let chest = registrar_api.block_key("storage:chest");
+            registrar_api.block_container(
+                &vault,
+                crate::ModContainer {
+                    slots: 257,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                !registrar_api.is_block_capability_registered(&ITEMS, &vault),
+                "oversized container must not be registered"
+            );
+            registrar_api.block_container(
+                &chest,
+                crate::ModContainer {
+                    slots: 256,
+                    ..Default::default()
+                },
+            );
+            assert!(
+                registrar_api.is_block_capability_registered(&ITEMS, &chest),
+                "256-slot container must be accepted"
+            );
+        }
+        assert_eq!(registrar.refused.len(), 1);
+        let refusal = &registrar.refused[0];
+        assert!(refusal.contains("storage"), "{refusal}");
+        assert!(refusal.contains("storage:vault"), "{refusal}");
+        assert!(refusal.contains("257"), "{refusal}");
+        assert!(refusal.contains("256"), "{refusal}");
+        assert!(
+            !registrar
+                .parts
+                .default_block_containers
+                .contains_key("storage:vault")
+        );
+        assert_eq!(
+            registrar.parts.default_block_containers["storage:chest"][0]
+                .1
+                .slots,
+            256
+        );
+    }
+
+    #[test]
+    fn entity_capability_registered_reports_all_and_living_family_coverage() {
+        const LIVING_CAP: crate::EntityCapabilityKey<dyn crate::EnergyHandler> =
+            crate::EntityCapabilityKey::new("test:reg_living_cap");
+        const ALL_CAP: crate::EntityCapabilityKey<dyn crate::EnergyHandler> =
+            crate::EntityCapabilityKey::new("test:reg_all_cap");
+
+        let mut registrar = super::super::PartRegistrar::new("family_reg");
+        let r = &mut registrar as &mut dyn Registrar;
+        let golem = r.entity_type_key("family_reg:golem");
+        let boat = r.entity_type_key("minecraft:oak_boat");
+        r.declare_entity_attributes("golem", "minecraft:zombie", vec![])
+            .unwrap();
+
+        assert!(!r.is_entity_capability_registered(&LIVING_CAP, &golem));
+        assert!(!r.is_entity_capability_registered(&LIVING_CAP, &boat));
+        assert!(!r.is_entity_capability_registered(&ALL_CAP, &golem));
+        assert!(!r.is_entity_capability_registered(&ALL_CAP, &boat));
+
+        r.entity_capability(&LIVING_CAP, crate::LIVING_ENTITY_FAMILY, |_, _, ()| None);
+        assert!(r.is_entity_capability_registered(&LIVING_CAP, &golem));
+        assert!(!r.is_entity_capability_registered(&LIVING_CAP, &boat));
+
+        r.entity_capability_all(&ALL_CAP, |_, _, ()| None);
+        assert!(r.is_entity_capability_registered(&ALL_CAP, &golem));
+        assert!(r.is_entity_capability_registered(&ALL_CAP, &boat));
+    }
+
+    #[test]
+    fn an_energy_key_is_registered_where_its_32_or_64_bit_twin_is() {
+        let mut registrar = super::super::PartRegistrar::new("twin_reg");
+        let r = &mut registrar as &mut dyn Registrar;
+        let machine = r.block_key("twin_reg:machine");
+        let battery = r.block_key("twin_reg:battery");
+        let robot = r.entity_type_key("twin_reg:robot");
+        let cell = r.item_key("twin_reg:cell");
+        assert!(!r.is_block_capability_registered(&crate::ENERGY_LONG, &machine));
+        assert!(!r.is_block_capability_registered(&ENERGY, &battery));
+        assert!(!r.is_entity_capability_registered(&crate::ENTITY_ENERGY, &robot));
+        assert!(!r.is_item_capability_registered(&crate::ITEM_ENERGY_LONG, &cell));
+
+        // The game's buffer answers ENERGY, and ENERGY_LONG through it; a 64-bit provider
+        // answers ENERGY_LONG, and ENERGY through it.
+        r.block_energy(&machine, Default::default());
+        r.block_capability_offer(&crate::ENERGY_LONG, &battery, |_, _, _, _, _, _| {});
+        r.entity_capability(&crate::ENTITY_ENERGY_LONG, "twin_reg:robot", |_, _, _| None);
+        r.item_capability(&crate::ITEM_ENERGY, "twin_reg:cell", |_, _| None);
+        assert!(r.is_block_capability_registered(&crate::ENERGY_LONG, &machine));
+        assert!(r.is_block_capability_registered(&ENERGY, &battery));
+        assert!(r.is_entity_capability_registered(&crate::ENTITY_ENERGY, &robot));
+        assert!(r.is_item_capability_registered(&crate::ITEM_ENERGY_LONG, &cell));
+        // Another capability has no twin.
+        assert!(!r.is_block_capability_registered(&ITEMS, &battery));
     }
 }
