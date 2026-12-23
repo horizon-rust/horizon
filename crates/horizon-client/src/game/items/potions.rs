@@ -2030,6 +2030,14 @@ impl Game<'_> {
                     tree.push(rider);
                 }
             }
+            // Boats, carts and stands that ride it are only in its slots.
+            for slot in self.ordered_passenger_slots(vehicle) {
+                if let super::persist::PassengerSlot::Live(id) = slot
+                    && !tree.contains(&Who::Mob(id))
+                {
+                    tree.push(Who::Mob(id));
+                }
+            }
         }
         // The owner itself, should the links not lead back to it.
         if !tree.contains(&owner) {
