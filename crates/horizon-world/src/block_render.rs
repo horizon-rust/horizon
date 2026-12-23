@@ -25,9 +25,11 @@ fn grid(shape: &VoxelShape) -> Vec<u64> {
         key.extend(coords.iter().map(|v| v.to_bits()));
     }
     key.extend(shape.cube_coordinate_axes().map(u64::from));
-    for aabb in shape.boxes() {
-        for axis in Axis::ALL {
-            key.extend([aabb.min(axis), aabb.max(axis)].map(f64::to_bits));
+    // Every cell, not the boxes: repeated coordinates give different cells the same boxes.
+    let [sx, sy, sz] = shape.sizes().map(|size| size as i32);
+    for x in 0..sx {
+        for y in 0..sy {
+            key.extend((0..sz).map(|z| u64::from(shape.is_full(x, y, z))));
         }
     }
     key
