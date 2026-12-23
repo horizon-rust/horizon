@@ -1476,6 +1476,20 @@ impl Status {
         }
     }
 
+    /// Whether the server started between `before` (none: not seen yet) and this answer: it runs
+    /// now and did not then, or it runs again, with a younger engine or another crash behind it.
+    pub fn started_since(&self, before: Option<&Self>) -> bool {
+        self.phase == "running"
+            && before.is_none_or(|old| {
+                old.phase != "running"
+                    || old
+                        .uptime
+                        .zip(self.uptime)
+                        .is_some_and(|(before, after)| after < before)
+                    || self.crashes > old.crashes
+            })
+    }
+
     pub fn parse(v: &Value) -> Self {
         let game = &v["sample"]["game"];
         let update = &v["update"];

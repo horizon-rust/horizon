@@ -1047,3 +1047,25 @@ fn a_server_command_refuses_the_game_home() {
     let refused = command(&crate::backend::game_home(), &["status"]).unwrap_err();
     assert!(refused.contains("Horizon"), "{refused}");
 }
+
+#[test]
+fn a_server_has_started_when_it_did_not_run_before_or_runs_with_a_new_engine() {
+    let status = |phase: &str, uptime, crashes| Status {
+        phase: phase.into(),
+        uptime,
+        crashes,
+        ..Status::default()
+    };
+    let now = status("running", Some(20), 1);
+    assert!(now.started_since(None));
+    // `horizon-server restart` shows "restarting" and never "stopped".
+    for phase in ["stopped", "starting", "restarting"] {
+        assert!(now.started_since(Some(&status(phase, None, 1))), "{phase}");
+    }
+    // Running at both looks: a younger engine, or one that crashed and came back.
+    assert!(now.started_since(Some(&status("running", Some(500), 1))));
+    assert!(now.started_since(Some(&status("running", Some(5), 0))));
+    assert!(!now.started_since(Some(&status("running", Some(15), 1))));
+    // Not running now: no start.
+    assert!(!status("restarting", None, 1).started_since(None));
+}

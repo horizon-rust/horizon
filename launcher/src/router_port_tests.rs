@@ -813,47 +813,78 @@ fn a_gateway_that_panics_ends_its_job_and_the_server_can_be_mapped_again() {
     );
 }
 
+/// The page polls only the server it shows, so its list can call one running that stopped long ago.
 #[test]
-fn a_job_that_ended_by_itself_is_started_again_while_its_server_is_wanted() {
+fn a_server_its_job_found_gone_is_not_mapped_again_until_it_is_seen_to_start() {
     let fake = Fake::new();
-    let dead = Arc::new(AtomicBool::new(false));
+    let running = Arc::new(AtomicBool::new(true));
     let dir = PathBuf::from("server");
-    let mut jobs = Jobs::default();
-    let seen = dead.clone();
-    jobs.sync(&[(dir.clone(), 26010)], |_, port, before| {
-        let seen = seen.clone();
+    let on = [(dir.clone(), 26010)];
+    let start = |_: &Path, port: u16, before: Vec<Previous>| {
+        let running = running.clone();
         Job::start(
             fake.clone(),
             port,
-            move || !seen.load(Ordering::SeqCst),
+            move || running.load(Ordering::SeqCst),
             Duration::from_millis(5),
             Duration::from_millis(10),
             before,
         )
-    });
+    };
+    let mut jobs = Jobs::default();
+    jobs.sync(&on, start);
     until("the mapping", || {
         matches!(jobs.state(&dir), Some(State::Open { .. }))
     });
-    dead.store(true, Ordering::SeqCst);
-    until("the removal", || {
-        fake.calls().contains(&Call::Remove(26010))
-    });
-    // The server is back (a restart): the next sync opens the port again.
-    dead.store(false, Ordering::SeqCst);
-    until("the job to be done", || {
-        jobs.jobs.get(&dir).is_some_and(Job::finished)
-    });
-    jobs.sync(&[(dir.clone(), 26010)], |_, port, before| {
-        job(&fake, port, before)
-    });
+    assert!(!jobs.server_gone(&dir));
+    running.store(false, Ordering::SeqCst);
+    until("the job to find the server gone", || jobs.server_gone(&dir));
+    // Still wanted, on a stale "running": the router is left alone, however often it is synced.
+    for _ in 0..3 {
+        jobs.sync(&on, start);
+        assert_eq!(jobs.state(&dir), None);
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(fake.calls(), [Call::Map(26010), Call::Remove(26010)]);
+    assert!(jobs.server_gone(&dir));
+    // Seen to start: the port is opened again.
+    running.store(true, Ordering::SeqCst);
+    jobs.server_restarted(&dir);
+    assert!(!jobs.server_gone(&dir));
+    jobs.sync(&on, start);
     until("the second mapping", || {
-        fake.calls()
-            .iter()
-            .filter(|c| **c == Call::Map(26010))
-            .count()
-            == 2
+        matches!(jobs.state(&dir), Some(State::Open { .. }))
     });
     jobs.stop_all(Duration::from_secs(10));
+    assert_eq!(
+        fake.calls(),
+        [
+            Call::Map(26010),
+            Call::Remove(26010),
+            Call::Map(26010),
+            Call::Remove(26010)
+        ]
+    );
+}
+
+/// A stop that arrives while the thread sleeps does not begin a renewal that came due meanwhile.
+#[test]
+fn a_job_stopped_between_two_looks_at_its_clocks_starts_no_renewal() {
+    let fake = Fake::new();
+    let job = Job::start(
+        fake.clone(),
+        26011,
+        || true,
+        Duration::from_millis(300),
+        Duration::from_secs(3600),
+        Vec::new(),
+    );
+    until("the mapping", || matches!(job.state(), State::Open { .. }));
+    // The thread sleeps now, for far longer than these two lines take.
+    job.stop();
+    fake.due.store(true, Ordering::SeqCst);
+    assert!(job.wait(Duration::from_secs(10)));
+    assert_eq!(fake.calls(), [Call::Map(26011), Call::Remove(26011)]);
 }
 
 #[test]
@@ -966,7 +997,9 @@ fn closing_the_launcher_waits_for_a_renewal_that_is_blocked_on_the_router_and_th
 /// The wait at close covers one blocked router call and then the removal.
 #[test]
 fn the_wait_at_close_covers_a_blocked_call_and_a_removal() {
-    assert!(QUIT_WAIT >= ROUTER_CALL * 2, "{QUIT_WAIT:?}");
+    // `portmap`'s slowest call: 3 s to connect, 10 s for the answer.
+    let call = Duration::from_secs(3 + 10);
+    assert!(QUIT_WAIT >= call * 2, "{QUIT_WAIT:?}");
 }
 
 /// What closing costs (`router_panel::stop_on_quit`, then `router_panel::quit`): nothing when no

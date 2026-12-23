@@ -4,7 +4,8 @@
 use super::super::servers_page::Event;
 use super::*;
 use horizon_launcher::router_port::{self, Failure, State};
-use std::path::PathBuf;
+use horizon_launcher::servers::Status;
+use std::path::{Path, PathBuf};
 
 /// Close the launcher: the routers are told first, since a server that keeps running as a service
 /// has no launcher to renew its port after this. They are only told to start (nothing waits for
@@ -41,11 +42,12 @@ pub(in super::super) fn quit(cx: &mut App) {
     .detach();
 }
 
-/// Whether a server whose phase was `was` (none: not seen yet) and is `now` has just started: a new
-/// engine took its `server.toml`, whether from a stop or from `horizon-server restart`, which
-/// shows "restarting" and never "stopped". A fresh launcher seeing it run counts too.
-fn started(was: Option<&str>, now: &str) -> bool {
-    now == "running" && was != Some("running")
+/// Whether the server at `dir` has started since the page last saw it (`before`): a new engine took
+/// its `server.toml`, whether from a stop or from `horizon-server restart`, which may show no
+/// other phase in between. One whose job found it gone and that runs now has started too, whatever
+/// the page still believed.
+fn started(dir: &Path, before: Option<&Status>, now: &Status) -> bool {
+    now.started_since(before) || (now.phase == "running" && router_port::server_gone(dir))
 }
 
 /// The line under the switch, from what the router's job says. None while the switch is off.
@@ -95,6 +97,8 @@ impl Launcher {
         // when its settings could not be read (a guessed port is worse than none), the server's
         // own default when they were read and name none.
         let port = match &event {
+            // Read before a restart that asked for the settings again: that read is coming.
+            Event::Details { dir, seq, .. } if self.servers.details_overtaken(dir, *seq) => None,
             Event::Details { dir, config, .. } => Some((
                 dir.clone(),
                 config.as_ref().map(|c| {
@@ -110,18 +114,13 @@ impl Launcher {
         // it listens on now, and they are read again (the open server's, which is the one polled).
         let before = &self.servers.statuses;
         let started_now: Vec<PathBuf> = match &event {
-            Event::Polled { dir, status, .. } => {
-                let was = before.get(dir).map(|s| s.phase.as_str());
-                started(was, &status.phase)
-                    .then(|| dir.clone())
-                    .into_iter()
-                    .collect()
-            }
+            Event::Polled { dir, status, .. } => started(dir, before.get(dir), status)
+                .then(|| dir.clone())
+                .into_iter()
+                .collect(),
             Event::Statuses(all) => all
                 .iter()
-                .filter(|(dir, status)| {
-                    started(before.get(dir).map(|s| s.phase.as_str()), &status.phase)
-                })
+                .filter(|(dir, status)| started(dir, before.get(dir), status))
                 .map(|(dir, _)| dir.clone())
                 .collect(),
             _ => Vec::new(),
@@ -228,21 +227,6 @@ impl Launcher {
 mod tests {
     use super::*;
     use std::net::{IpAddr, Ipv4Addr};
-
-    #[test]
-    fn a_server_has_started_when_it_runs_and_did_not_before() {
-        // From a stop, from a start in progress, from `horizon-server restart` (which never shows
-        // "stopped"), and when the launcher sees it for the first time.
-        for was in [None, Some("stopped"), Some("starting"), Some("restarting")] {
-            assert!(started(was, "running"), "{was:?}");
-        }
-        // Still running, or not running now: no start.
-        assert!(!started(Some("running"), "running"));
-        for now in ["stopped", "starting", "restarting", "stopping"] {
-            assert!(!started(Some("running"), now), "{now}");
-            assert!(!started(None, now), "{now}");
-        }
-    }
 
     #[test]
     fn nothing_is_said_while_the_switch_is_off() {

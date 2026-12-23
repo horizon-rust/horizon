@@ -7,7 +7,8 @@
 //! launcher closes. The launcher removes the mapping when it closes normally, a server that keeps
 //! running as a background service included: [`begin_stop`] tells every job at once, without
 //! waiting, and the process is kept alive while [`removals_pending`] says so, for at most
-//! [`QUIT_WAIT`], long enough for a call already blocked on a router and then the removal. After a crash nothing removes it: the router's lease
+//! [`QUIT_WAIT`], long enough for a call already blocked on a router and then the removal.
+//! After a crash nothing removes it: the router's lease
 //! ends it (an hour), except on a router that only gives permanent UPnP leases, where `portmap`
 //! asks for none and the mapping stays until it is removed.
 //!
@@ -17,7 +18,7 @@
 //! the launcher's one set of them.
 use horizon_friends::portmap::{self, Targets};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, Ipv4Addr},
     path::{Path, PathBuf},
     sync::{
@@ -36,14 +37,15 @@ const ALIVE_EVERY: Duration = Duration::from_secs(15);
 /// How many of those answers in a row must say "no" before the job ends: one busy moment of the
 /// server's control API must not take the port away.
 const ALIVE_MISSES: u32 = 2;
-/// The longest one router call takes in `portmap`: a UPnP request connects within 3 s and waits
-/// 5 s for the answer (`portmap.rs`, `http`).
-const ROUTER_CALL: Duration = Duration::from_secs(8);
+/// The longest one router call takes in `portmap`: a UPnP request connects within 3 s and has 10 s
+/// in all for the answer (`portmap.rs`, `http_within` and `HTTP_DEADLINE`).
+const ROUTER_CALL: Duration = Duration::from_secs(13);
 /// How long closing the launcher keeps the process alive for the mappings to be removed: a renewal
 /// that is already blocked on the router when the launcher closes, then the removal, each one
 /// router call. A job looks at its stop request only between calls, so a shorter wait could let
-/// the process end before the removal was even sent. The window's event loop keeps running while
-/// it lasts (`router_panel::quit`).
+/// the process end before the removal was even sent. A first opening is several calls, so on a
+/// router that answers none of them in time it can outlast this: removal is best effort. The
+/// window's event loop keeps running while it lasts (`router_panel::quit`).
 pub const QUIT_WAIT: Duration = Duration::from_secs(ROUTER_CALL.as_secs() * 2 + 4);
 
 /// Why the router did not open the port. The page turns [`Failure::NoPrivateAddress`] into its
@@ -258,6 +260,8 @@ struct Shared {
     stop: AtomicBool,
     /// Set when the thread is done, however it ended.
     finished: AtomicBool,
+    /// The job ended because its server no longer answered as running.
+    server_gone: AtomicBool,
     state: Mutex<State>,
 }
 
@@ -299,6 +303,7 @@ impl Job {
         let shared = Arc::new(Shared {
             stop: AtomicBool::new(false),
             finished: AtomicBool::new(false),
+            server_gone: AtomicBool::new(false),
             state: Mutex::new(State::Asking),
         });
         let (done_tx, done) = mpsc::channel();
@@ -328,13 +333,15 @@ impl Job {
                 let mut misses = 0;
                 while !stopped() {
                     std::thread::sleep(step);
-                    if hold.tick(Instant::now()) {
+                    // A stop that came during the sleep must not begin another router call.
+                    if !stopped() && hold.tick(Instant::now()) {
                         publish(hold.state());
                     }
                     if asked.elapsed() >= alive_every {
                         asked = Instant::now();
                         misses = if alive() { 0 } else { misses + 1 };
                         if misses >= ALIVE_MISSES {
+                            thread_shared.server_gone.store(true, Ordering::SeqCst);
                             break;
                         }
                     }
@@ -376,6 +383,11 @@ impl Job {
         self.shared.finished.load(Ordering::SeqCst)
     }
 
+    /// Whether the job ended because its server no longer answered as running.
+    fn server_gone(&self) -> bool {
+        self.finished() && self.shared.server_gone.load(Ordering::SeqCst)
+    }
+
     /// Ask the thread to remove the mapping and end, without waiting for the router.
     pub fn stop(&self) {
         self.shared.stop.store(true, Ordering::Relaxed);
@@ -407,7 +419,11 @@ pub struct Jobs {
     closing: bool,
     ports: HashMap<PathBuf, u16>,
     /// Servers that started again: the next port read for each is the one they started with.
-    restarted: std::collections::HashSet<PathBuf>,
+    restarted: HashSet<PathBuf>,
+    /// Servers whose job found them no longer running. The page polls only the server it shows, so
+    /// it can go on calling another one running long after it stopped: none of these gets a job
+    /// again until it is seen to have started ([`Jobs::server_restarted`]).
+    gone: HashSet<PathBuf>,
 }
 
 impl Jobs {
@@ -416,6 +432,26 @@ impl Jobs {
     /// even though it is running. Until then the port it had is kept.
     pub fn server_restarted(&mut self, dir: &Path) {
         self.restarted.insert(dir.to_path_buf());
+        self.note_gone();
+        self.gone.remove(dir);
+    }
+
+    /// Whether `dir`'s job found it no longer running, and it was not seen to start since: when it
+    /// answers as running now, it has started again.
+    pub fn server_gone(&self, dir: &Path) -> bool {
+        self.gone.contains(dir) || self.jobs.get(dir).is_some_and(Job::server_gone)
+    }
+
+    /// Drop the jobs that found their server gone, and remember those servers.
+    fn note_gone(&mut self) {
+        let gone = &mut self.gone;
+        self.jobs.retain(|dir, job| {
+            let ended = job.server_gone();
+            if ended {
+                gone.insert(dir.clone());
+            }
+            !ended
+        });
     }
 
     /// What a server's settings say its port is; `None` when they could not be read. A running
@@ -451,7 +487,8 @@ impl Jobs {
 
     /// Start a job (with `start`, given the stopped jobs of that server still working) for
     /// each wanted server that has none, and stop the jobs of the servers no longer wanted, or
-    /// whose port changed. A job that ended by itself is dropped, and started again if wanted.
+    /// whose port changed. A job whose thread died is dropped, and started again if wanted; one that
+    /// found its server gone is started again only once that server was seen to start.
     pub fn sync(
         &mut self,
         wanted: &[(PathBuf, u16)],
@@ -462,6 +499,7 @@ impl Jobs {
         if self.closing {
             return;
         }
+        self.note_gone();
         for (dir, job) in std::mem::take(&mut self.jobs) {
             let keep = !job.finished()
                 && wanted
@@ -476,7 +514,7 @@ impl Jobs {
         }
         self.stopping.retain(|job| !job.finished());
         for (dir, port) in wanted {
-            if !self.jobs.contains_key(dir) {
+            if !self.jobs.contains_key(dir) && !self.gone.contains(dir) {
                 // Every stopped job still removing a mapping of this port, whichever server it
                 // was for: two servers on one port share the router's mapping, and a removal
                 // landing after the new opening would take it away.
@@ -533,6 +571,11 @@ pub fn server_restarted(dir: &Path) {
     jobs()
         .get_or_insert_with(Jobs::default)
         .server_restarted(dir);
+}
+
+/// Whether the server's job found it no longer running (see [`Jobs::server_gone`]).
+pub fn server_gone(dir: &Path) -> bool {
+    jobs().as_ref().is_some_and(|j| j.server_gone(dir))
 }
 
 /// What a server's settings say its port is (see [`Jobs::note_port`]).

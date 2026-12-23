@@ -167,6 +167,12 @@ impl Servers {
         Some((dir, self.sync.details_seq))
     }
 
+    /// Whether a `Details` read of `dir` was overtaken: a newer one of the open server was asked
+    /// for since, so what this one read may be from before a restart or a save.
+    pub(crate) fn details_overtaken(&self, dir: &Path, seq: u64) -> bool {
+        self.open.as_deref() == Some(dir) && seq < self.sync.details_seq
+    }
+
     pub(super) fn begin_poll(&mut self) -> u64 {
         self.sync.poll_seq += 1;
         self.sync.poll_seq
@@ -287,15 +293,7 @@ impl Servers {
         let prev = self.statuses.get(&dir);
         let current = self.open.as_ref() == Some(&dir);
         let running = current && status.phase == "running";
-        let started = running
-            && prev.is_none_or(|old| {
-                old.phase != "running"
-                    || old
-                        .uptime
-                        .zip(status.uptime)
-                        .is_some_and(|(before, after)| after < before)
-                    || status.crashes > old.crashes
-            });
+        let started = running && status.started_since(prev);
         let restarted = started && prev.is_some() && seq > self.sync.restart_needed_seq;
         if current && (!running || started) {
             self.set_pvp(None);
