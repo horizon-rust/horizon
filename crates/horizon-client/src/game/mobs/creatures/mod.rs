@@ -10741,6 +10741,7 @@ mod living_visibility_tests {
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
                 open_to_lan(game);
+                crate::game::native_entity_refs::tests::bind_local_player(game, 1, 11);
                 let host_uuid = horizon_client::lan::playerdata::ints_uuid(
                     game.level.player_uuid.expect("host player uuid"),
                 );
@@ -11350,7 +11351,9 @@ mod tests {
             expiring.health = 0.0;
             expiring.last_damage = Some((Damage::fall(), 0));
             game.mobs.push(expiring);
+            // `setLastHurtByPlayer(player, 100)`: this hit's memory has five ticks left.
             game.remember_mob_player_credit(100);
+            game.mobs.last_mut().unwrap().ai.last_hurt_by_player = 5;
 
             let living_expiring = game.living(game.entity(100).unwrap()).unwrap();
             game.tick_creature_entities().unwrap();

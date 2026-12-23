@@ -496,7 +496,8 @@ posed it this frame (walking, swinging, sneaking, a Horizon emote laid over it) 
 it draws. Each is a `PartPose` relative to the part's parent, in model pixels (y down) and radians.
 `set(part, part_pose)` draws the part with that pose this frame; it says `PoseError::NotPosable` for
 an outer layer and `PoseError::NotFinite` for a pose with a NaN or infinite number. `reset(part)`
-gives the part back to vanilla, straight. A part no listener set draws as vanilla posed it.
+gives the part back to vanilla, straight. A part no listener set draws as vanilla posed it. A mod's own
+tests build the body with `PlayerBodyPose::new(at_rest, vanilla)`, two functions from a part to its pose.
 
 The arms, legs and body (`BENDABLE_PARTS`) also bend half way down, at the elbow, knee or waist,
 as bendy-lib bends them: `set_bend(part, axis, angle)` turns the limb's lower half (the body's

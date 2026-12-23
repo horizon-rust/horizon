@@ -25,6 +25,7 @@ import time
 import urllib.request
 import zipfile
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 _saved_path = sys.path[:]
@@ -63,6 +64,9 @@ VARIANTS = {
                                  '{"chunk_generator":{"type":"minecraft:surface"},"biome_source":{"type":"minecraft:fixed","options":'
                                  '{"biomes":["minecraft:desert"]}}}'}),
 }
+# A world another one's build makes: name -> that one.
+MADE_WITH = {'1.12.2-flat': '1.12.2'}
+WORLDS = sorted([*VERSIONS, *VARIANTS, *MADE_WITH])
 MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json'
 LOCK = json.loads((ROOT / 'research-lock.json').read_text())['java_runtimes']
 BOT = 'Upgrader'
@@ -138,7 +142,7 @@ def install_runtime(pin, home):
     if hashlib.sha1(data).hexdigest() != pin['manifest_sha1']:
         sys.exit(f'{pin["manifest_url"]}: checksum mismatch')
     shutil.rmtree(home, ignore_errors=True)
-    links = []
+    links, files = [], []
     for name, entry in sorted(json.loads(data)['files'].items()):
         target = home / name
         if entry['type'] == 'directory':
@@ -146,14 +150,20 @@ def install_runtime(pin, home):
         elif entry['type'] == 'link':
             links.append((target, entry['target']))
         else:
-            raw = entry['downloads']['raw']
-            body = urllib.request.urlopen(raw['url']).read()
-            if hashlib.sha1(body).hexdigest() != raw['sha1']:
-                sys.exit(f'{name}: checksum mismatch')
-            target.parent.mkdir(parents=True, exist_ok=True)
-            target.write_bytes(body)
-            if entry.get('executable'):
-                target.chmod(0o755)
+            files.append((name, target, entry))
+
+    def fetch(file):
+        name, target, entry = file
+        raw = entry['downloads']['raw']
+        body = urllib.request.urlopen(raw['url']).read()
+        if hashlib.sha1(body).hexdigest() != raw['sha1']:
+            raise SystemExit(f'{name}: checksum mismatch')
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(body)
+        if entry.get('executable'):
+            target.chmod(0o755)
+    with ThreadPoolExecutor(max_workers=16) as pool:  # hundreds of small files: minutes one after the other
+        list(pool.map(fetch, files))
     for target, to in links:
         target.parent.mkdir(parents=True, exist_ok=True)
         target.symlink_to(to)

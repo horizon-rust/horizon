@@ -105,16 +105,24 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
-def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when there is none. The tags are always those of `origin`: a
-    checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history. A fetch or a
-    tag that cannot be read raises, as the answer would then be a guess."""
+def previous_sdk(base: str, run_git=git, api=None) -> str | None:
+    """The nearest published SDK release's commit on `base`, or None when there is none. The tags are always those of
+    `origin`: a checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history.
+    Raises when the releases or tags cannot be read, a release has no tag, or a tag is not of the commit in its name,
+    as the answer would then be a guess."""
+    published = {release["tag_name"] for release in (api or github_api)("releases?per_page=100")
+                 if release["tag_name"].startswith("sdk-") and not release["draft"]}
     shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
     run_git("fetch", "-q", "--no-tags", *(["--unshallow"] if shallow else []), "origin",
             "refs/tags/sdk-*:refs/tags/sdk-*")
+    listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
+    if untagged := published - set(run_git("for-each-ref", *listed).split()):
+        raise ValueError(f"published SDK releases without a tag: {', '.join(sorted(untagged))}")
     candidates = []
-    for tag in run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines():
+    for tag in published & set(run_git("for-each-ref", "--merged", base, *listed).split()):
         sha = run_git("rev-parse", f"{tag}^{{}}").strip()
+        if tag != f"sdk-{sha}":
+            raise ValueError(f"the tag {tag} is of commit {sha}")
         candidates.append((int(run_git("rev-list", "--count", f"{sha}..{base}")), sha))
     return min(candidates)[1] if candidates else None
 
@@ -413,7 +421,7 @@ def main() -> int:
                         historical = historical_surface(tool, previous, work)
                     else:
                         unread = "no published SDK's tag was found"
-            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
                 unread = str(error)
             store = os.environ.get("WIRE_LAYOUTS_STORE")
             timed = []

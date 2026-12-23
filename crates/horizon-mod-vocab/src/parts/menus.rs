@@ -37,7 +37,7 @@ pub trait InventorySlot: Send + Sync + 'static {
         None
     }
     /// Whether `stack` may be placed into this slot (`count` is `1` for right-click single-item
-    /// placement, or the full cursor count for left-click placement/merge/swap).
+    /// placement, or the full count for left-click placement/merge/swap and for a shift-click).
     fn may_place(
         &self,
         host: &dyn crate::Host,

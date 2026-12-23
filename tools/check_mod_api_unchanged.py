@@ -13,8 +13,8 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
 - any other difference in the generated files, except an added hook's own catalog, note sections and dispatch,
   a new ItemPart arm sharing an unchanged global hook, or an added host call's guest forwarder and generated
   numbering, with --allow-added. A version-bumped hook named by a new surface change note in
-  crates/horizon-mod-vocab/changes/ may change its own dispatch arm (the surface report checks its breaking
-  change is noted); every other arm must still match. A hook or host call such a note names may also be
+  crates/horizon-mod-vocab/changes/ may change its own dispatch arm if its declared version went up or no SDK has
+  published it (the surface report checks its breaking change is noted); every other arm must still match. A hook or host call such a note names may also be
   removed, or a named call change its signature, if the last published SDK does not have it: an API no SDK has
   published can still be taken back. When that SDK can't be read, nothing may go.
   An additive change may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
@@ -116,6 +116,8 @@ HOOK_NAME = re.compile(r'crate::HookId::\w+ => "(\w+)",')
 HOOK_DECLARATIONS = "crates/horizon-mod-vocab/src/hooks"
 # A declaration's wire name and the hook it is of.
 HOOK_WIRE = re.compile(r'^        wire = "(\w+)",$(?:(?!^    fn ).)*^    fn (\w+)\(', re.MULTILINE | re.DOTALL)
+HOOK_VERSION = re.compile(r"\bversion = (\d+)")
+HOOK_FN = re.compile(r"^    fn (\w+)\(")
 HOOK_OWNERS = ("Hooks", "BlockPart", "BlockEntityPart", "ItemPart", "MenuPart", "FluidPart", "EntityPart")
 WIRE_RECORD = re.compile(r"\b__wire_record_(\d+)\b")
 # A guest forwarder's host call: the import's name (with its signature hash) and the generator's position number for it.
@@ -734,12 +736,10 @@ def noted_calls(ids):
                     if call.partition("::")[0].endswith("Registrar")}
 
 
-def noted_bumped_hooks(base_dir, head_dir, ids):
-    """Hooks a new surface change note names (`ids`) that are in both catalogs: a version bump.
-
-    The catalog carries no version, so this only names the hooks whose own dispatch arm the
-    bumped explanation may let differ; that the bump is breaking and noted is the surface
-    report's verdict (tools/ci/surface_report.py), which runs beside this check."""
+def noted_kept_hooks(base_dir, head_dir, ids):
+    """Hooks a new surface change note names (`ids`) that are in both catalogs. Whether the arm of one may differ is
+    `may_change_arm`'s answer; that the change is breaking and noted is the surface report's verdict
+    (tools/ci/surface_report.py), which runs beside this check."""
     try:
         before = {hook["name"] for hook in json.loads((base_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
         after = {hook["name"] for hook in json.loads((head_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
@@ -822,6 +822,41 @@ def unpublished(hooks, calls, published):
     if kept := (hooks & sdk_hooks) | (calls & sdk_calls):
         print("Published in an SDK, so a change note cannot remove or change them: " + ", ".join(sorted(kept)))
     return hooks - sdk_hooks, calls - sdk_calls
+
+
+def hook_versions(root, revision=None):
+    """The declared version of each hook of the tree at `root`, or of the commit `revision` (as `hook_wire_names`)."""
+    if revision:
+        declared = git("grep", "-h", "--no-color", "--no-line-number", "--no-column", "-E",
+                       r"#\[hook\(|\bversion = [0-9]|^    fn ", revision, "--", f":(glob){HOOK_DECLARATIONS}/*.rs"
+                       ) if git("ls-tree", revision, "--", HOOK_DECLARATIONS) else ""
+    else:
+        declared = "\n".join(path.read_text(encoding="utf-8")
+                             for path in sorted((Path(root) / HOOK_DECLARATIONS).glob("*.rs"))) if root else ""
+    versions, version = {}, 1
+    for line in declared.splitlines():
+        if line.lstrip().startswith("//"):
+            continue
+        if "#[hook(" in line:
+            version = 1
+        if written := HOOK_VERSION.search(line):
+            version = int(written[1])
+        if name := HOOK_FN.match(line):
+            versions[name[1]] = version
+    return versions
+
+
+def may_change_arm(hooks, base, head, versions, published):
+    """Those of `hooks` whose dispatch arm may differ: their version went up (`versions`: the base's, the head's), or
+    the last published SDK does not have them, which is only asked for one whose arm does differ."""
+    before, after = versions
+    risen = {hook for hook in hooks if hook in before and after.get(hook, 0) > before[hook]}
+
+    def arm(guest, hook):
+        return [arm[0] for arm in GUEST_ARM.finditer(guest, max(guest.find(GUEST_DISPATCH), 0))
+                if GUEST_HOOK_ARM.match(arm[0]) and (call := GUEST_HOOK_CALL.search(arm[0])) and call[1] == hook]
+    changed = {hook for hook in hooks - risen if arm(base, hook) != arm(head, hook)}
+    return risen | unpublished(changed, set(), published)[0]
 
 
 def hook_wire_names(root, revision=None):
@@ -930,7 +965,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             or unpublished(removed_hooks, set(), published)[0] != removed_hooks):
         return nothing
     noted = set(removed_hooks)
-    bumped = set() if hooks else noted_bumped_hooks(base_dir, head_dir, ids)
+    bumped = set() if hooks else noted_kept_hooks(base_dir, head_dir, ids)
     notes_revised = False
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
@@ -950,6 +985,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         base = guest_wire_by_rust_names(base, hook_wire_names(base_root, base_revision))
         head = canonical_guest_wire(read_text(head_dir / GUEST_WIRE, [head_root] if head_root else []))
         head = guest_wire_by_rust_names(head, hook_wire_names(head_root))
+        if bumped:
+            bumped = may_change_arm(bumped, base, head, (hook_versions(base_root, base_revision),
+                                                         hook_versions(head_root)), published)
         # What a new note names may be gone or changed: it is left out on both sides, and everything else has to
         # match as ever. Only what no SDK has published counts: the surface report takes any break a note explains.
         if removed_hooks:
