@@ -540,6 +540,8 @@ pub struct Hub {
     /// server (boats, living shulkers, held-still happy ghasts), set by the game before each
     /// drain: a guest's move collides with them (`EntityGetter.getEntityCollisions`).
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
+    /// Where those entities have been lately, for the copies the clients have of them.
+    pub solids: super::solids::Solids,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -1379,6 +1381,7 @@ impl Hub {
             limited_crafting: false,
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
+            solids: Default::default(),
             anticheat: None,
             provenance: None,
             chat_filter: None,
@@ -5299,6 +5302,7 @@ impl Hub {
         self.encoder.forget_cache();
         self.clear_terrain_cache();
         self.entities.clear();
+        self.solids.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
