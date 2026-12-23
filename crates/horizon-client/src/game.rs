@@ -12768,6 +12768,7 @@ pub(crate) fn run_with(
         log::warn!("Mod structure types already installed; keeping the first table");
     }
     native_structure_types::install_candidate_selectors();
+    native_structure_placement_types::install();
     // The levels they registered, below the data packs of every world opened.
     if horizon_world::worldgen::overrides::install_mod_dimensions(
         native_dimensions::installed_dimensions(),
@@ -12782,6 +12783,7 @@ pub(crate) fn run_with(
     native_biome_source::install();
     native_density_function::install();
     native_feature_types::install();
+    native_placement_modifier_types::install();
     native_holder_set_kinds::install();
     horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
