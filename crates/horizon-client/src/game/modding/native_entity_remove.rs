@@ -218,15 +218,13 @@ impl Game<'_> {
         self.with_level(|_, level, _| level.drop_lost_contents(at, items));
         self.flush_spill();
     }
-    /// Whether a mod removed entity `id` and the sweep has not taken it out yet.
-    pub(in crate::game) fn awaits_sweep(&self, id: u32) -> bool {
-        let mut pending = self.persist.removals.iter();
-        pending.any(|&t| super::native_entities::target_id(t) == Some(id))
-    }
-    /// Drops what the removed vehicles still hold, before a save that leaves them out.
-    pub(in crate::game) fn spill_pending_removals(&mut self) {
-        for t in self.persist.removals.clone() {
-            self.spill_vehicle(t);
+    /// Sweeps before a save or an unload, which must not write an entity a mod removed. A mod may
+    /// remove more while it hears the sweep. A general row can stay queued, still in the level:
+    /// its rider may not be let off, or the rows are being walked.
+    pub(in crate::game) fn sweep_removals_before_save(&mut self) {
+        self.native_removals_flush();
+        while (self.persist.removals.iter()).any(|t| !matches!(t, Target::General(_))) {
+            self.native_removals_flush();
         }
     }
     /// Takes out the entities mods removed since the last sweep.
@@ -558,8 +556,18 @@ mod tests {
                 tags.iter().map(count).sum::<i32>()
             };
             assert_eq!(diamonds(saved(game)), 5);
-            game.native_removals_flush();
             assert_eq!(diamonds(saved(game)), 5);
+
+            // The same as its chunk unloads.
+            let run = format!("execute positioned 8 70 8 run summon {}", summons[7]);
+            assert!(game.run_command(&run));
+            let cart = game.carts[0].id;
+            assert!(game.entity(cart).unwrap().discard(game));
+            let chunk = game.world.chunks.remove(&(0, 0)).unwrap();
+            game.unload_entities(&[chunk]);
+            game.save.flush().unwrap();
+            let left = SaveDir::new(root.path().into(), shape).load_entities(0, 0);
+            assert_eq!(diamonds(left), 10);
         });
     }
 

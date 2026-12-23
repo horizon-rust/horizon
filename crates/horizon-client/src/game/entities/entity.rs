@@ -1808,8 +1808,7 @@ impl Game<'_> {
     pub(super) fn collect_save_entity_inventory(&self) -> Vec<SaveEntityEntry> {
         let mut out = Vec::new();
         let chunk_of_pos = |x: f64, z: f64| ((x.floor() as i32) >> 4, (z.floor() as i32) >> 4);
-        let is_unsaved =
-            |id: u32| self.persist.unsaved.contains(&id) || self.awaits_sweep(id);
+        let is_unsaved = |id: u32| self.persist.unsaved.contains(&id);
 
         for_each_entity!(entity_lists_of!(self), entity => {
             let id = entity.id();
