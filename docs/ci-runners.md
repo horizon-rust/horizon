@@ -309,7 +309,8 @@ gh workflow run parity-hosted.yml --ref <branch> -f full=true                   
     records its own run finished (the restored state holds main's earlier ones). A harness without one, a shard
     stopped mid-run or mid-retry included, is listed as not finished, never as passed.
 - **Not run on hosted runners.** These are listed with their reason, never counted as passed:
-  - the harness the `hosted` entry of `tools/parity_hosts.json` excludes: `datafix`, for its older servers' worlds;
+  - harnesses the `hosted` entry of `tools/parity_hosts.json` excludes (none now: `datafix` makes its shard's sample
+    worlds there with the older servers, which `tools/datafix_worlds.py` downloads and checks);
   - `named_only` and `local_only` ones, and known-failing registry ones except in a full run.
 - **A full run (main's pushes), 2026-11-23.** 659 harnesses (17 of them known failing; 42 left out), in 14 shards
   of about 50, then about 20-30 min a shard (a 50-harness shard took 29 min on 2026-11-22): about 280-420 minutes
