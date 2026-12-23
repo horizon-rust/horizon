@@ -1,7 +1,7 @@
 //! What 26.4 renamed in data files, for content mods written for 26.3. Only the fields the vanilla
 //! codecs read are followed, so the same words in custom data, names or a mod's own types stay.
 use horizon_assets::resource_source::Resource;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 const KINDS: [&str; 5] = [
@@ -75,10 +75,12 @@ fn each(value: &mut Value, follow: fn(&mut Value)) {
     }
 }
 
-/// A condition where a predicate's id may stand too (`Holder<LootItemCondition>`).
+/// A condition where a predicate's id may stand too (`Holder<LootItemCondition>`). One that carries
+/// a loader's own field, such as `neoforge:conditions`, stays: an id can't.
 fn condition_or_id(value: &mut Value) {
     if kind(value) == "reference"
         && let Some(name) = value.get("name").filter(|name| name.is_string())
+        && !(value.as_object()).is_some_and(|fields| fields.keys().any(|key| key.contains(':')))
     {
         *value = name.clone();
     }
@@ -88,12 +90,15 @@ fn condition_or_id(value: &mut Value) {
 fn condition(value: &mut Value) {
     match kind(value) {
         "block_state_property" => {
-            if let Some(block) = value.get("block").filter(|block| block.is_string()) {
-                let mut new = json!({"type": "minecraft:match_block", "blocks": block});
-                if let Some(properties) = value.get("properties") {
-                    new["state"] = properties.clone();
+            if let Value::Object(fields) = value
+                && fields.get("block").is_some_and(Value::is_string)
+            {
+                fields.insert("type".into(), "minecraft:match_block".into());
+                for (old, new) in [("block", "blocks"), ("properties", "state")] {
+                    if let Some(value) = fields.remove(old) {
+                        fields.insert(new.into(), value);
+                    }
                 }
-                *value = new;
             }
         }
         "all_of" | "any_of" => field(value, "terms", |terms| each(terms, condition_or_id)),
@@ -106,6 +111,9 @@ fn condition(value: &mut Value) {
 fn modifier(value: &mut Value) {
     if let Value::Array(values) = value {
         return values.iter_mut().for_each(modifier);
+    }
+    if kind(value).is_empty() {
+        return;
     }
     field(value, "condition", condition_or_id);
     match kind(value) {
@@ -134,6 +142,9 @@ fn table(value: &mut Value) {
 }
 
 fn entry(value: &mut Value) {
+    if kind(value).is_empty() {
+        return;
+    }
     field(value, "condition", condition_or_id);
     field(value, "modifier", modifier);
     match kind(value) {
@@ -225,6 +236,7 @@ fn vanilla(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     fn check(kind: &str, old: Value, new: Value) {
         let bytes = updated(kind, old.to_string().as_bytes());
@@ -289,17 +301,34 @@ mod tests {
     }
 
     #[test]
+    fn a_loaders_fields_beside_an_old_name_stay() {
+        let when = json!([{"type": "neoforge:mod_loaded", "modid": "a"}]);
+        check(
+            "predicate",
+            json!({"type": "minecraft:block_state_property", "block": "a:b",
+                "properties": {"half": "lower"}, "neoforge:conditions": when}),
+            json!({"type": "minecraft:match_block", "blocks": "a:b",
+                "state": {"half": "lower"}, "neoforge:conditions": when}),
+        );
+        let term = json!({"type": "minecraft:inverted", "term": {"type": "minecraft:reference",
+            "name": "a:b", "neoforge:conditions": when}});
+        check("predicate", term.clone(), term);
+    }
+
+    #[test]
     fn the_same_words_elsewhere_stay() {
         let words = json!({"type": "minecraft:block_state_property", "block": "a:b",
             "items": "minecraft:chain", "name": "minecraft:chain",
             "terms": [{"type": "minecraft:reference", "name": "a:b"}]});
         let table = json!({"pools": [{"rolls": 1, "entries": [
             {"type": "minecraft:tag", "items": "minecraft:chain", "name": "minecraft:chain"},
-            {"type": "a:entry", "name": "minecraft:chain", "children": [words.clone()]},
+            {"type": "a:entry", "name": "minecraft:chain", "children": [words.clone()], "condition": words.clone(),
+                "modifier": {"type": "minecraft:set_item", "item": "minecraft:chain"}},
             {"type": "minecraft:item", "name": "other:chain", "condition": {"type": "a:all_of",
                 "terms": [words.clone()]}, "modifier": [
                 {"type": "minecraft:set_custom_data", "tag": words.clone()},
                 {"type": "minecraft:set_name", "name": "minecraft:chain"},
+                {"type": "a:own", "condition": words.clone()},
                 {"type": "minecraft:set_lore", "lore": ["minecraft:chain", words.clone()]},
                 {"type": "minecraft:set_components", "components": {"minecraft:custom_data": words.clone()}}]}]}]});
         check("loot_table", table.clone(), table);
