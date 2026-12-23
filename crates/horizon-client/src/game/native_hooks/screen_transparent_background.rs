@@ -56,7 +56,10 @@ impl Game<'_> {
         let strength = strength.unwrap_or_else(|| self.menu_blur_radius());
         let finite = |v: f32| v.is_finite();
         let [x, y, w, h] = rect;
-        if !(rect.into_iter().all(finite) && finite(x + w) && finite(y + h))
+        // Bound mask arithmetic so squared distances cannot overflow the shader.
+        const MAX_COORD: f32 = 1.0e15;
+        if !rect.into_iter().all(|v| finite(v) && v.abs() <= MAX_COORD)
+            || !(finite(x + w) && finite(y + h))
             || !(finite(corner_radius) && finite(strength))
             || !(w > 0.0 && h > 0.0 && strength >= 1.0)
         {

@@ -311,7 +311,7 @@ pub trait DrawContext {
     /// it, up to 64; `None` takes the player's own setting. It follows the current translation and
     /// clip ([`push_clip`](Self::push_clip)). Returns whether the request was accepted; rendering can still be
     /// skipped if resources are unavailable. False for a number that is not
-    /// finite, a rectangle without area, or a strength under 1 (`None` with the player's blur off).
+    /// finite, coordinates above 1e15 GUI pixels in magnitude, a rectangle without area, or a strength under 1 (`None` with the player's blur off).
     /// API @API:screen_transparent_background@.
     fn blur_region(&mut self, rect: [f32; 4], corner_radius: f32, strength: Option<f32>) -> bool {
         unimplemented!("DrawContext::blur_region")

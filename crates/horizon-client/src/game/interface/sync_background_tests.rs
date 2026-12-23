@@ -112,6 +112,12 @@ fn blur_region_takes_the_given_or_the_players_strength() {
         assert!(!game.native_blur_region(&mut batch, rect, 4.0, Some(0.5)));
         assert!(!game.native_blur_region(&mut batch, rect, f32::NAN, Some(5.0)));
         assert!(!game.native_blur_region(&mut batch, [0.0, 0.0, 0.0, 9.0], 0.0, Some(5.0)));
+        assert!(!game.native_blur_region(
+            &mut batch,
+            [-1.5e20, -1.5e20, 3.0e20, 3.0e20],
+            1.5e20,
+            Some(5.0)
+        ));
         assert!(batch.vertices.is_empty());
         assert!(game.native_blur_region(&mut batch, rect, 4.0, Some(5.0)));
         game.settings.menu_blur = 7;

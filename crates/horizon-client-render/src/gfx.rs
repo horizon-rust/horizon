@@ -2565,6 +2565,7 @@ pub struct Renderer {
     pub hud: HudRenderer,
     /// Vanilla's menu background blur, made on first use.
     menu_blur: Option<crate::menu_blur::MenuBlur>,
+    region_blur: Option<crate::menu_blur::MenuBlur>,
     /// `post_effect` chains, made on first use.
     post_effects: Option<crate::post_chain::PostEffects>,
     /// Where a screenshot's frame is drawn when the swapchain cannot be read back.
@@ -5955,6 +5956,7 @@ impl Renderer {
             pack_lava_layers: Vec::new(),
             hud,
             menu_blur: None,
+            region_blur: None,
             post_effects: None,
             readback: readback::Readback::default(),
             info,
@@ -16627,7 +16629,7 @@ impl Renderer {
             let device = &self.device;
             let half = blur_at_half_size(&self.info);
             let blur = self
-                .menu_blur
+                .region_blur
                 .get_or_insert_with(|| crate::menu_blur::MenuBlur::new(device, format, half));
             // No room for the targets (#13624): the panel draws over a sharp frame.
             if !blur.ready(device, size) {
@@ -16982,8 +16984,12 @@ impl Renderer {
                 hud_coverage::clear(encoder, view);
             }
         } else if wants_blur.is_none()
-            && frame.hud.blur_regions(0..u32::MAX).next().is_none()
             && let Some(blur) = &mut self.menu_blur
+        {
+            blur.release();
+        }
+        if frame.hud.blur_regions(0..u32::MAX).next().is_none()
+            && let Some(blur) = &mut self.region_blur
         {
             blur.release();
         }
