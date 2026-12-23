@@ -765,6 +765,9 @@ pub struct Guest {
     /// that waits for the world spawn's chunks is set up there, in whichever region ends up holding the player
     /// (a split, a merge or a hand-off may move them before then).
     pub after_arrival: Option<AfterArrival>,
+    /// What the client sent behind the packet that took the player out of their last game: the game that holds
+    /// them now does it, before anything newer of theirs.
+    pub unhandled: Vec<super::hub::HostEvent>,
     /// `LivingEntity.deathTime`: ticks since the guest died.
     pub death_time: u32,
     /// The player record is materialized for gameplay and handle lookup.
@@ -843,6 +846,9 @@ pub struct Guest {
     pub attachments: horizon_mod_runtime::attachments::ResidentAttachments,
     /// `ServerPlayer.seenCredits`: the end poem has been shown.
     pub seen_credits: bool,
+    /// `ServerPlayer.wonGame`: the End poem is showing. Vanilla has taken the player out of the level;
+    /// the player waits for its client's PERFORM_RESPAWN.
+    pub won_game: bool,
     /// `ServerPlayer.postEffects` and `postEffectsDirty`.
     pub post_effects: Vec<String>,
     pub post_effects_dirty: bool,
@@ -1288,6 +1294,7 @@ impl Guest {
             dead: false,
             death_canceled: false,
             after_arrival: None,
+            unhandled: Vec::new(),
             death_time: 0,
             placed: false,
             handover: None,
@@ -1314,6 +1321,7 @@ impl Guest {
             warden: Default::default(),
             attachments: Default::default(),
             seen_credits: false,
+            won_game: false,
             post_effects: Vec::new(),
             post_effects_dirty: true,
             recipe_book: Default::default(),

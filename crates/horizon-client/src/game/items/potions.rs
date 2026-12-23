@@ -1314,15 +1314,17 @@ impl Game<'_> {
                     match effect {
                         "instant_damage" | "instant_health" => {
                             // `LivingEntity.addEffect` refuses nothing here; the
-                            // tick hurts with magic (6 << amp) or heals (4 << amp).
+                            // tick hurts with magic (6 << amp) or heals (4 << amp),
+                            // the shift masked to five bits as Java's.
                             if (effect == "instant_damage") != inverted {
                                 m.damage(
                                     crate::game::entity::damage_level_of!(self, scoped),
-                                    (6 << amp.min(30)) as f32,
+                                    6i32.wrapping_shl(amp as u32) as f32,
                                     Damage::of(DamageKind::Magic),
                                 );
                             } else {
-                                m.heal(&self.loop_context, (4 << amp.min(30)) as f32);
+                                let heal = 4i32.wrapping_shl(amp as u32).max(0);
+                                m.heal(&self.loop_context, heal as f32);
                             }
                         }
                         _ => {
@@ -1410,7 +1412,7 @@ impl Game<'_> {
                 let mut canceled = false;
                 if let Some(id) = self.motion.health.damage.id(source)
                     && let Ok(o) = p.hurt_blocking(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, scoped on player),
                         &self.motion.health,
                         rules,
                         id,
@@ -1428,7 +1430,7 @@ impl Game<'_> {
                 if p.health.health() > 1.0
                     && let Some(id) = self.health_resources.damage.id("minecraft:magic")
                     && let Ok(o) = p.hurt_blocking(
-                        crate::game::entity::damage_level_of!(self, scoped),
+                        crate::game::entity::damage_level_of!(self, scoped on player),
                         &self.motion.health,
                         rules,
                         id,
@@ -1467,6 +1469,7 @@ impl Game<'_> {
                 p.shoulder_removal_pending = false;
             }
         }
+        self.wake_hurt_sleeper();
     }
     /// The local player's effects (`tick_mob_effects`), then the potions
     /// in flight, which a server without a local player still has. A frozen
@@ -2836,22 +2839,29 @@ impl Game<'_> {
                 return;
             }
             let p = previous.lerp(position, alpha);
+            let light = vertex_light(self.world.light(
+                p.x.floor() as i32,
+                (p.y + 0.2125).floor() as i32,
+                p.z.floor() as i32,
+            ));
+            self.mark_object_motion(out.len(), t.id);
+            if !self.mod_entity_pre(camera, out, || {
+                super::native_thing_draw::Thing::new(t.id, t.kind, alpha as f32, previous, position)
+                    .aged(t.age as f32)
+                    .lit(light)
+            }) {
+                return;
+            }
             let owner = owner_at(p.to_array(), 0.0, t.kind);
             let state = self.resolve_item(&t.stack, DisplayContext::Ground, Some(&owner), 0);
             if state.is_empty() {
                 return;
             }
             let pose = glam::Mat4::from_translation((p - camera).as_vec3()) * orientation;
-            let light = self.world.light(
-                p.x.floor() as i32,
-                (p.y + 0.2125).floor() as i32,
-                p.z.floor() as i32,
-            );
             // Frame generation and temporal upscaling follow its own flight; one not yet
             // given an id (0) can't be told apart from another, so it keeps the camera's.
             self.mark_entity(out.len(), t.kind);
-            self.mark_object_motion(out.len(), t.id);
-            self.submit_item_world(&state, pose, vertex_light(light), out);
+            self.submit_item_world(&state, pose, light, out);
         }
     }
     /// `HealOrHarmMobEffect.applyInstantaneousEffect` with a source (a
@@ -3205,7 +3215,9 @@ impl Game<'_> {
                     }
                 } else if harm {
                     // HealOrHarmMobEffect.applyInstantaneousEffect: indirectMagic(potion, owner).
-                    let harm = (intensity * f64::from(6 << amp) + 0.5) as i32 as f32;
+                    // Java masks the shift to five bits: amplifier 32 acts as 0.
+                    let harm = 6i32.wrapping_shl(amp as u32);
+                    let harm = (intensity * f64::from(harm) + 0.5) as i32 as f32;
                     let source = Damage::indirect_magic(owner.who(), [at.x, at.y, at.z]);
                     let id = m.id;
                     let hurt = m.damage_by(
@@ -3240,9 +3252,10 @@ impl Game<'_> {
                         self.settle_dealt_stats(false);
                     }
                 } else {
+                    let heal = 4i32.wrapping_shl(amp as u32);
                     m.heal(
                         &self.loop_context,
-                        (intensity * f64::from(4 << amp) + 0.5) as i32 as f32,
+                        (intensity * f64::from(heal) + 0.5) as i32 as f32,
                     );
                 }
             }
