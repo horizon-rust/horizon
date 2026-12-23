@@ -22,19 +22,15 @@ pub fn prefetch_read<T: ?Sized>(value: &T) {
 }
 
 #[inline(always)]
-#[allow(unsafe_code)]
 fn line(at: *const u8) {
-    #[cfg(target_arch = "x86_64")]
-    // SAFETY: a prefetch is a hint that reads nothing and cannot fault, whatever the address;
-    // SSE is part of the x86-64 baseline.
-    unsafe {
-        core::arch::x86_64::_mm_prefetch::<{ core::arch::x86_64::_MM_HINT_T0 }>(at.cast());
-    }
-    #[cfg(target_arch = "aarch64")]
-    // SAFETY: as above, `prfm` is a hint that cannot fault.
-    unsafe {
-        core::arch::asm!("prfm pldl1keep, [{0}]", in(reg) at, options(nostack, readonly, preserves_flags));
-    }
-    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
+    crate::x86::prefetch(at);
+    #[cfg(all(target_arch = "aarch64", target_endian = "little"))]
+    crate::neon::prefetch(at);
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        all(target_arch = "aarch64", target_endian = "little")
+    )))]
     let _ = at;
 }
