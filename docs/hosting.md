@@ -1336,8 +1336,8 @@ it doesn't own, and lights them again once that ground arrives. If the neighbour
 the edge keeps that approximate light: a known limitation, by design.
 
 **Joins.** A player is placed once the ground round their place is loaded. The part a region holds is loaded by that
-region, which the server thread asks between its ticks. A new player's spawn search reads the blocks itself, so one
-that reaches a region's ground brings the level's regions home until it is over.
+region, which the server thread asks between its ticks. A new player's spawn search reads the blocks itself: where it
+reaches a region's ground, that region goes on with it at the same moment. No region comes home for a join.
 
 **`/tick freeze`.** A frozen level ticks nothing, so its regions come home for a frozen tick and stay until it runs again;
 `/tick step` ticks the whole level on the server thread.

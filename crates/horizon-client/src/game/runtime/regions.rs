@@ -421,9 +421,6 @@ pub(super) struct RegionState {
     /// A player came to or left this region game during its tick (a hand-off): the server's thread is told its
     /// connections.
     pub(super) conns_dirty: bool,
-    /// A new player's spawn search reached ground a resident region owns: the level stays whole until that search
-    /// is over ([`Game::wait_for_search_chunk`]).
-    pub(super) search_waits: bool,
     /// A region's: the chunks it keeps loaded for joins the server's game is waiting to place.
     pub(super) join_load: Vec<(i32, i32)>,
     /// The server's: chunks of waiting joins' areas that their region holds loaded and lit.
@@ -2001,17 +1998,11 @@ impl Game<'_> {
         }
         let dim = self.dim;
         let entered = std::time::Instant::now();
-        // A spawn search reads the blocks it looks through, which only this game can: where it reaches a region's
-        // ground, the level's regions come home, and it splits again once the search is over.
-        if dim == super::Dim::Overworld && self.regions.search_waits {
-            if self.pending_spawns.iter().any(|p| p.5.is_none()) {
-                if self.level_has_residents(dim) {
-                    self.regions.prof.landed_because("a spawn search");
-                }
-                self.land_level_residents();
-                return Ok(());
-            }
-            self.regions.search_waits = false;
+        // `/tick step` counts the ticks it runs; a region on its own schedule would not. A step that arrives with
+        // the freeze finds the regions still out.
+        if self.clock.frozen() {
+            self.land_frozen_level();
+            return Ok(());
         }
         if let Some(set) = self.regions.resident.remove(&dim) {
             self.regions.prof.note_resident();
@@ -2035,10 +2026,6 @@ impl Game<'_> {
         // teleport would be lost. The same for a portal trip whose vehicle waits in a parked level on this
         // thread (`arrive_vehicle`). The level is split again once they have run.
         if !self.level_teleports.is_empty() || self.has_parked_vehicle_trip(dim) {
-            return Ok(());
-        }
-        // `/tick step` counts the ticks it runs; a region on its own schedule would not.
-        if self.clock.frozen() {
             return Ok(());
         }
         let Some(host) = self.lan.as_ref() else {
@@ -2383,15 +2370,7 @@ impl Game<'_> {
             // The chunks kept loaded whatever the distance (`/forceload`, a mod's ticket) in the sections this
             // region owns are its streamer's to keep.
             sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
-            w.regions.join_load.clear();
-            for &c in &joins {
-                if set.shared.map.owner_of_chunk(c).is_some_and(|o| o.id == slot.uid) {
-                    w.regions.join_load.push(c);
-                    if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
-                        self.regions.join_ready.insert(c);
-                    }
-                }
-            }
+            self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             if let (Some(shell), Some(host)) = (w.lan.as_mut(), self.lan.as_ref()) {
                 shell.hub.copy_region_settings(&host.hub);
             }
@@ -2413,6 +2392,8 @@ impl Game<'_> {
                 w.copy_tick_settings_from(self);
                 w.take_save_ask(save);
                 sync_region_forced(&self.streaming, &set.shared, slot.uid, w);
+                // What split off with it may be ground a join waits on.
+                self.serve_waiting_joins(w, slot.uid, &set.shared, &joins);
             }
             slot.fresh = false;
             slot.save_sent = save.0;
@@ -2422,6 +2403,42 @@ impl Game<'_> {
         }
         self.record_region_health(&set);
         Some(set)
+    }
+
+    /// What the waiting joins need of region `uid`, asked while its game `w` is between two ticks: it goes on
+    /// with a new player's spawn search where that reached its ground, keeps the ground loading that the search
+    /// or a join's area waits on, and reports the area's chunks that are there.
+    fn serve_waiting_joins(
+        &mut self,
+        w: &mut Game<'_>,
+        uid: u32,
+        shared: &SetShared,
+        joins: &FxHashSet<(i32, i32)>,
+    ) {
+        let owned = |c| shared.map.owner_of_chunk(c).is_some_and(|o| o.id == uid);
+        w.regions.join_load.clear();
+        if self.dim == super::Dim::Overworld {
+            // A search the server's game started: it reads the finder's columns wherever they are, so each game
+            // takes it as far as its own ground goes.
+            for p in &mut self.pending_spawns {
+                if p.5.is_some() || p.1.is_none() {
+                    continue;
+                }
+                match w.server_player_spawn(p.3, &mut p.1) {
+                    Ok(feet) => p.5 = Some(feet),
+                    Err(c) if owned(c) => w.regions.join_load.push(c),
+                    Err(_) => {}
+                }
+            }
+        }
+        for &c in joins {
+            if owned(c) {
+                w.regions.join_load.push(c);
+                if w.world.chunks.get(&c).is_some_and(|chunk| chunk.lit) {
+                    self.regions.join_ready.insert(c);
+                }
+            }
+        }
     }
 
     /// The chunks of the Overworld joins' 7x7 areas (`spawn_area_missing`) that `shared`'s regions own.

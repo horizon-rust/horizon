@@ -3730,7 +3730,7 @@ impl Game<'_> {
                         feet
                     }
                     Err(chunk) => {
-                        self.wait_for_search_chunk(chunk);
+                        self.spawn_wait.push((super::Dim::Overworld, chunk));
                         self.pending_spawns.push((
                             conn,
                             state,
@@ -3780,18 +3780,6 @@ impl Game<'_> {
             }
         }
         self.finish_guest_joined(conn, entities);
-    }
-
-    /// Keeps the Overworld `chunk` a spawn search waits for loading. The search reads it here, so one a resident
-    /// region owns has `tick_world_regions` bring the regions home.
-    fn wait_for_search_chunk(&mut self, chunk: (i32, i32)) {
-        let dim = super::Dim::Overworld;
-        self.regions.search_waits |= self
-            .regions
-            .resident
-            .get(&dim)
-            .is_some_and(|set| !set.shared.server_owns(chunk));
-        self.spawn_wait.push((dim, chunk));
     }
 
     /// A new player's feet and facing at the world spawn: false when the
@@ -3916,7 +3904,7 @@ impl Game<'_> {
                 None => match self.server_player_spawn(spawn, &mut state) {
                     Ok(feet) => feet,
                     Err(chunk) => {
-                        self.wait_for_search_chunk(chunk);
+                        self.spawn_wait.push((super::Dim::Overworld, chunk));
                         self.pending_spawns
                             .push((conn, state, entities, spawn, renamed, None, false));
                         continue;

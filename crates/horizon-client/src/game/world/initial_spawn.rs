@@ -408,6 +408,12 @@ impl Game<'_> {
         let suggestion = finder.suggestion;
         loop {
             let Some(candidate) = finder.next_candidate() else {
+                // Another game may have looked through the last columns (`serve_waiting_joins`).
+                let chunk = (suggestion[0] >> 4, suggestion[2] >> 4);
+                if !self.streaming.is_lit(chunk.0, chunk.1) {
+                    *state = Some(finder);
+                    return Err(chunk);
+                }
                 return Ok(self.fixup_spawn_height(suggestion));
             };
             let (x, z) = match candidate {
