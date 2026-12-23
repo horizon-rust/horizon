@@ -117,7 +117,7 @@ def read_wire(path, ops):
     grouped = {op['label']: {A:[],B:[]} for op in ops if op['op']=='cmd'}
     for line in path.read_text().splitlines():
         # The client acknowledges a sync or snapshot that failed too, and only its trace says so.
-        assert not re.match(r'\S+ step=\S+ error (sync|adv-snapshot) ', line), line
+        assert not re.match(r'\S+ step=\S+ error (sync |adv-snapshot |no reply to sync)', line), line
         if ' chat-flat ' not in line:
             continue
         who, rest = line.split(' step=',1)
@@ -158,8 +158,10 @@ def run(label, command, client_command, build, world, ops, packet=True, java_sid
                 client.tell('step '+op['label'])
                 client.tell(f'send-cmd {A} '+op['cmd'])
                 client.sync([A])
-                if op['cmd'].startswith(('advancement ','gamemode ')):
-                    client.sync([B])  # B is told too: file B's copy under this command, not the next one.
+                if model and clock_file and op['cmd'].startswith(('advancement ','gamemode ')):
+                    # B is told too: file B's copy under this command, not the next one. Only `list-syncs` work for B,
+                    # who is no operator.
+                    client.sync([B])
             elif op['op']=='world_clock':
                 client.tell('step witness_clock_'+op['key'])
                 start=len(server.lines);server.console('save-all flush');wait_new(server,start,'Saved the game')
