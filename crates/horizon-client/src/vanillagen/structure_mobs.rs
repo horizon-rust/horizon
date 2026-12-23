@@ -42,7 +42,10 @@ struct Data {
     camel_husk: (f32, f32),
 }
 fn load(root: &std::path::Path, defaults: &ItemDefaults) -> Option<Data> {
-    let types = MobTypes::load(root).ok()?.types;
+    let json = horizon_world::json_file::read(&root.join("attributes.json")).ok()?;
+    let catalog = horizon_world::attributes::entity::Catalog::from_json(&json).ok()?;
+    // Nothing here draws: without the render models.
+    let types = MobTypes::load_for_server(root, &catalog).ok()?.types;
     let camel = types.get("minecraft:camel_husk")?;
     let camel_husk = (camel.width as f32, camel.height as f32);
     Some(Data {
