@@ -48,7 +48,7 @@ class World:
         self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {"id": 70}}]
         self.main, self.published, self.started = [SHA], OTHER, []
         self.tree = {"food", "light", "sculk", "music", "lan_integration"}
-        self.parity_main, self.checks = [], []
+        self.parity_main, self.checks, self.attempt = [], [], 1
 
     def job(self, name):
         return next(job for job in self.jobs if job["name"] == name)
@@ -71,6 +71,11 @@ class World:
             return {"object": {"sha": self.main[0]}}
         if path.startswith("actions/runs/70/jobs"):
             return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
+        if path.startswith("actions/workflows/ci.yml/runs?branch=main&event=push&head_sha="):
+            return {"workflow_runs": [{"id": 500, "conclusion": ended, "run_attempt": self.attempt}
+                                      for head, ended in self.checks if path.endswith(head)]}
+        if path.startswith("actions/runs/71/jobs"):
+            return {"total_count": 0, "jobs": []}
         if "/artifacts?" in path:
             return {"artifacts": copy.deepcopy(self.artifacts) if path.startswith("actions/runs/70/") else []}
         raise AssertionError(path)
@@ -78,9 +83,6 @@ class World:
     def gh_json(self, *arguments):
         sha = arguments[arguments.index("--commit") + 1] if "--commit" in arguments else None
         self_event = arguments[arguments.index("--event") + 1]
-        if "checks" in arguments:
-            return [{"databaseId": 500, "status": "completed" if ended else "queued", "conclusion": ended}
-                    for head, ended in self.checks if head == sha]
         return [{"headSha": head, "status": "completed", "conclusion": ended}
                 for head, event, ended in self.parity_main if sha in (None, head) and event == self_event
                 and ("--status" not in arguments or ended == "success")]
@@ -290,12 +292,23 @@ class ParityGateTests(unittest.TestCase):
                 gate.rerun_checks()
             return [arguments[3] for arguments in world.started]
 
-        def going(created):
-            return lambda world: (world.artifacts.clear(),
-                                  world.run.update(status="in_progress", conclusion=None, created_at=created))
+        def going(shard):
+            def change(world):
+                world.artifacts.clear()
+                world.run.update(status="in_progress", conclusion=None)
+                world.jobs = [{"name": "hosted parity spacing", "status": "completed"},
+                              {"name": "hosted parity 1/2 (game)", "status": shard}]
+            return change
+
+        def waits_behind(world):
+            world.runs = [{**world.run, "id": 71, "head_sha": OTHER, "status": "queued", "conclusion": None}, world.run]
+            world.checks.append((OTHER, "cancelled"))
         self.assertEqual(started("cancelled"), ["500"])
-        self.assertEqual(started("cancelled", change=going("2026-12-23T10:00:00Z")), ["500"], "a full run going on")
-        self.assertEqual(started("cancelled", change=going("2999-01-01T00:00:00Z")), [], "it may end as spaced")
+        self.assertEqual(started("cancelled", change=going("in_progress")), ["500"], "a full run going on")
+        self.assertEqual(started("cancelled", change=going("queued")), [], "no harness yet")
+        self.assertEqual(started("cancelled", change=waits_behind), ["500"], "the full run's, not the waiting push's")
+        for attempt, ids in ((2, ["500"]), (3, [])):
+            self.assertEqual(started("cancelled", change=lambda world: setattr(world, "attempt", attempt)), ids)
         for ended in ("success", "failure", None):
             with self.subTest(ended=ended):
                 self.assertEqual(started(ended), [])

@@ -47,7 +47,7 @@ concurrency:
   # queued ~100 main runs on 2026-11-09; the release follows the newest finished main run (docs/release-flow.md).
   # A main push's run started again has a group of its own, so no later merge ends it: tools/parity_gate.py --catch-up
   # does that for a commit whose waiting run was cancelled and which hosted parity runs in full.
-  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && github.run_attempt == 1 && 'main') || github.sha }}
+  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && (github.run_attempt == 1 && 'main' || format('main-rerun-{0}', github.sha))) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).

@@ -50,6 +50,7 @@ NOT_GATING = ("named only: ", "deep tier: ", "known failing: ")
 MAX_VERDICT = 1 << 20
 # A push the spacing job ended is over in a minute or two, a full run never in ten.
 FULL_RUN_MINUTES = 10
+CHECKS_RERUNS = 2
 PAGES = 5  # of 100 runs an event: several days of pushes
 
 
@@ -208,9 +209,9 @@ def passed(sha):
 
 
 def minutes(run):
-    """How long it took or, while it runs, has taken: from its creation, since a rerun of one failed job is short."""
-    end = dt.datetime.fromisoformat(run["updated_at"]) if run["status"] == "completed" else dt.datetime.now(dt.timezone.utc)
-    return (end - dt.datetime.fromisoformat(run["created_at"])).total_seconds() / 60
+    """How long a finished run took: from its creation, since a rerun of one failed job is short."""
+    times = [dt.datetime.fromisoformat(run[key]) for key in ("created_at", "updated_at")]
+    return (times[1] - times[0]).total_seconds() / 60
 
 
 def hosted_candidates():
@@ -256,23 +257,31 @@ def catch_up():
     return f"{head[:9]}: no full run yet, asked for one"
 
 
+def harnesses_started(run):
+    jobs = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")["jobs"]
+    return any(SHARD.fullmatch(job["name"]) and job["status"] != "queued" for job in jobs)
+
+
 def rerun_checks():
     """Start the checks again at the newest commit hosted parity runs, or ran green, in full, when a later merge ended
     them while they waited (ci.yml's concurrency). A Nightly needs both on one commit, and a full run is hours apart."""
     repository, day = api("")["id"], dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1)
     for run in runs_of_main(f"created=%3E{day:%Y-%m-%d}"):
         sha = run["head_sha"]
-        if not ours(run, sha, repository) or minutes(run) < FULL_RUN_MINUTES:  # the spacing job ended it, or may still
+        if not ours(run, sha, repository):
             continue
-        if run["status"] == "completed" and (
-                run["conclusion"] != "success" or (verdict(run) or {}).get("selection") != "full"):
+        if run["status"] != "completed":
+            if not harnesses_started(run):  # it waits its turn, and the spacing job may still end it
+                continue
+        elif (run["conclusion"] != "success" or minutes(run) < FULL_RUN_MINUTES
+              or (verdict(run) or {}).get("selection") != "full"):
             continue
-        checks = train.gh_json("run", "list", "--repo", train.REPO, "--workflow", "checks", "--branch", BRANCH,
-                               "--event", "push", "--commit", sha, "--limit", "5",
-                               "--json", "databaseId,status,conclusion")
+        checks = api(f"actions/workflows/ci.yml/runs?branch={BRANCH}&event=push&head_sha={sha}")["workflow_runs"]
         if not checks or any(entry["conclusion"] != "cancelled" for entry in checks):
             return f"{sha[:9]}: its checks ran, run or wait"
-        train.run("gh", "run", "rerun", str(checks[0]["databaseId"]), "--repo", train.REPO)
+        if checks[0]["run_attempt"] > CHECKS_RERUNS:
+            return f"{sha[:9]}: its checks were cancelled again, not started a third time"
+        train.run("gh", "run", "rerun", str(checks[0]["id"]), "--repo", train.REPO)
         return f"{sha[:9]}: its checks were cancelled, started again"
     return "no full run whose checks could be missing"
 
