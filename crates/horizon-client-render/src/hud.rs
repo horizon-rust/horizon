@@ -166,6 +166,9 @@ pub struct HudAtlas {
     pub stars_shader: Option<std::sync::Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/position_color` (`RenderPipelines.SUNRISE_SUNSET`).
     pub sunrise_shader: Option<Arc<crate::core_shader::CoreProgram>>,
+    /// The packs' `core/position_tex_color` on the underwater overlay
+    /// (`RenderPipelines.BLOCK_SCREEN_EFFECT`, `gfx::core_water`).
+    pub water_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/gui` (`RenderPipelines.GUI` and its blend variants).
     pub gui_shader: Option<Arc<crate::core_shader::CoreProgram>>,
     /// The packs' `core/lightmap`, which draws the lightmap texture in place of the CPU
@@ -437,39 +440,28 @@ fn orphaned_companions(
     suffix: &str,
 ) -> HashSet<String> {
     let png = format!("{suffix}.png");
-    let png = png.as_str();
-    let mut dropped: HashSet<String> = named
-        .keys()
-        .filter(|p| !kept.contains(*p))
-        .cloned()
-        .collect();
-    let mut orphans: HashSet<String> = HashSet::new();
-    loop {
-        let fresh: Vec<String> = dropped
-            .iter()
-            .filter_map(|p| p.strip_suffix(".png"))
-            .flat_map(|stem| {
-                ["", "_blink", "_blink2"]
-                    .into_iter()
-                    .flat_map(move |frame| {
-                        [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")]
-                    })
-            })
-            .filter(|p| !named.contains_key(p) || companions.contains(p))
-            .filter(|p| orphans.insert(p.clone()))
-            .collect();
-        // A companion the budget kept is dropped now, so its companions are orphans too.
-        // Every kept companion is dropped now, not just the first `.any` reaches: each one's
-        // own companions leave with it in the next round.
-        if fresh
-            .iter()
-            .filter(|p| kept.contains(*p) && dropped.insert((*p).clone()))
-            .count()
-            == 0
-        {
-            return orphans;
+    let mut dropped: Vec<_> = named.keys().filter(|p| !kept.contains(*p)).collect();
+    let mut orphans = HashSet::new();
+    while let Some(path) = dropped.pop() {
+        let Some(stem) = path.strip_suffix(".png") else {
+            continue;
+        };
+        for frame in ["", "_blink", "_blink2"] {
+            for child in [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")] {
+                if named.contains_key(&child) && !companions.contains(&child) {
+                    continue;
+                }
+                // Visit each kept companion once to find its own companions.
+                let next = kept.get(&child);
+                if orphans.insert(child)
+                    && let Some(next) = next
+                {
+                    dropped.push(next);
+                }
+            }
         }
     }
+    orphans
 }
 /// The widest image `pack` puts in the atlas, but GUI sprites (and fonts, which may be taller).
 const MAX_PACKED_WIDTH: u32 = 1024;
@@ -1083,7 +1075,24 @@ fn is_companion_map(root: &ResourceSource, name: &str, read_maps: bool) -> bool 
             })
 }
 
+/// Which of a pack's model shaders draw in the level (`HudAtlas::core_models`): `WorldSink`
+/// then tags the quads it can hand over to them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct CoreModels {
+    /// `core/item`, for plain item quads.
+    pub item: bool,
+    /// `core/entity`, for the quads of special models (`ItemQuad::entity_sprite`).
+    pub entity: bool,
+}
+
 impl HudAtlas {
+    /// The pack's model shaders that draw in the level.
+    pub fn core_models(&self) -> CoreModels {
+        CoreModels {
+            item: self.model_shaders.has_world_item(),
+            entity: self.model_shaders.has_entity(),
+        }
+    }
     /// `TextureAtlas.dumpContents` for this atlas: `dir` is `screenshots/debug`,
     /// the folder `TextureUtil.getDebugTexturePath` names.
     pub fn dump_contents(&self, dir: &Path, name: &str) -> std::io::Result<PathBuf> {
@@ -1294,6 +1303,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -1372,6 +1382,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -1398,11 +1409,21 @@ impl HudAtlas {
         loop {
             let wide_enough = images.iter().all(|i| i.1 < width);
             if wide_enough {
-                for first_fit in [false, true] {
-                    let (placements, glyph_region) = Self::shelves(images, width, first_fit);
-                    if glyph_region + GLYPH_ROWS <= max {
-                        return Ok((width, placements, glyph_region));
-                    }
+                // The skyline fills the room beside a tall image that a shelf leaves
+                // empty (one 64x6400 animation strip made the tallest shelf 6400 rows
+                // high for a single row of sprites, and a full pack's atlas 8192x15360
+                // where 8192x9216 holds it), but some sets of sizes stack lower on
+                // shelves: the shortest layout that fits, the skyline on a tie.
+                let best = [
+                    Self::skyline(images, width),
+                    Self::shelves(images, width, false),
+                    Self::shelves(images, width, true),
+                ]
+                .into_iter()
+                .filter(|(_, glyph_region)| glyph_region + GLYPH_ROWS <= max)
+                .min_by_key(|&(_, glyph_region)| glyph_region);
+                if let Some((placements, glyph_region)) = best {
+                    return Ok((width, placements, glyph_region));
                 }
             }
             if width >= max {
@@ -1415,6 +1436,69 @@ impl HudAtlas {
             }
             width = (width * 2).min(max);
         }
+    }
+    /// Bottom-left skyline placement of `images` (in the order given, tallest first) at one
+    /// width: each image goes where its top ends lowest (then leftmost) over the skyline of
+    /// what is placed, with the same one texel of room right of and below it as a shelf
+    /// leaves. The placements and the first row below everything, as [`Self::shelves`].
+    fn skyline(images: &[PackedImage], width: u32) -> (Vec<(u32, u32)>, u32) {
+        // Each segment of the skyline: its first column, the row below which it is filled, its width.
+        struct Level {
+            x: u32,
+            y: u32,
+            w: u32,
+        }
+        let mut sky = vec![Level {
+            x: 0,
+            y: 0,
+            w: width,
+        }];
+        let mut placements = Vec::with_capacity(images.len());
+        let mut bottom = 1;
+        for (_, w, h, _) in images {
+            let (rw, rh) = (w + 1, h + 1);
+            // (the row the image would end at, its column, the segment it starts at)
+            let mut best: Option<(u32, u32, usize)> = None;
+            for i in 0..sky.len() {
+                let x = sky[i].x;
+                if x + rw > width {
+                    break;
+                }
+                let (mut y, mut covered, mut j) = (0, 0, i);
+                while covered < rw {
+                    y = y.max(sky[j].y);
+                    covered += sky[j].w;
+                    j += 1;
+                }
+                if best.is_none_or(|(top, bx, _)| (y + rh, x) < (top, bx)) {
+                    best = Some((y + rh, x, i));
+                }
+            }
+            // The width was checked by the caller: some segment always takes the image.
+            let (top, x, i) = best.unwrap_or((0, 0, 0));
+            placements.push((x, top - rh));
+            bottom = bottom.max(top);
+            let end = x + rw;
+            let mut j = i;
+            while j < sky.len() && sky[j].x + sky[j].w <= end {
+                j += 1;
+            }
+            if j < sky.len() && sky[j].x < end {
+                let cut = end - sky[j].x;
+                sky[j].x += cut;
+                sky[j].w -= cut;
+            }
+            sky.splice(i..j, [Level { x, y: top, w: rw }]);
+            if i + 1 < sky.len() && sky[i + 1].y == sky[i].y {
+                sky[i].w += sky[i + 1].w;
+                sky.remove(i + 1);
+            }
+            if i > 0 && sky[i - 1].y == sky[i].y {
+                sky[i - 1].w += sky[i].w;
+                sky.remove(i);
+            }
+        }
+        (placements, bottom)
     }
     /// `layout`'s shelves at one width: the placements and the first row below
     /// them. `first_fit` puts an image in the first shelf that is tall enough
@@ -1507,46 +1591,30 @@ impl HudAtlas {
         } else {
             Vec::new()
         };
-        let extra_bases: Vec<(String, String)> = random_textures
-            .files()
-            .map(|(file, name)| (file.to_owned(), name.to_owned()))
-            .chain(cem_files.iter().cloned())
-            .collect();
+        let extra_bases = || {
+            random_textures.files().chain(
+                cem_files
+                    .iter()
+                    .map(|(file, name)| (file.as_str(), name.as_str())),
+            )
+        };
         let mut blinks = if folders.contains(&"entity") {
             horizon_optifine::blink::Blinks::scan(root, &random_textures)
         } else {
             Default::default()
         };
         if folders.contains(&"entity") {
-            blinks.pair_beside(
-                root,
-                extra_bases
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            );
+            blinks.pair_beside(root, extra_bases());
         }
         let emissive = std::sync::Arc::new(if folders.contains(&"entity") {
             let mut e = horizon_optifine::emissive::Emissive::scan(root, &random_textures);
-            let paired: Vec<(&str, &str)> = extra_bases
-                .iter()
-                .map(|(file, name)| (file.as_str(), name.as_str()))
-                .chain(blinks.files())
-                .collect();
-            e.pair_beside(root, paired.into_iter());
+            e.pair_beside(root, extra_bases().chain(blinks.files()));
             e
         } else {
             Default::default()
         });
         let mut named: HashMap<String, String> = HashMap::new();
-        let extra = random_textures
-            .files()
-            .chain(
-                cem_files
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            )
-            .chain(emissive.files())
-            .chain(blinks.files());
+        let extra = extra_bases().chain(emissive.files()).chain(blinks.files());
         for (file, name) in extra {
             named.insert(file.to_owned(), name.to_owned());
         }
@@ -2090,6 +2158,7 @@ impl HudAtlas {
             sky_shader: None,
             stars_shader: None,
             sunrise_shader: None,
+            water_shader: None,
             lightmap_shader: None,
             blit_shader: None,
             gui_shader: None,
@@ -2141,6 +2210,10 @@ pub struct HudVertex {
 }
 
 const NATIVE_HUD_TEXT: u32 = 1;
+/// The font page of a GUI-atlas sprite glyph in world text (an atlas `ObjectInfo`): a pack's
+/// `core/text` draws it over the atlas (`gfx::core_text`), as vanilla's
+/// `RenderTypes.text(atlas)` does. No font page reaches this number.
+pub(crate) const ATLAS_PAGE: u32 = u32::MAX - NATIVE_HUD_TEXT;
 
 impl HudVertex {
     pub(crate) fn set_font_page(&mut self, page: u32) {
@@ -3560,6 +3633,13 @@ impl HudBatch {
                     // shadow colour and offset as text, with the front at SHADOW_DEPTH.
                     let start = self.vertices.len();
                     self.draw_inline_object(atlas, object, px, py - 1.0, col);
+                    if world && matches!(object, crate::text::InlineObject::Atlas { .. }) {
+                        for v in &mut self.vertices[start..] {
+                            // A page's UV rides in `glint_uv`; `uv` stays for native drawing.
+                            v.glint_uv = v.uv;
+                            v.set_font_page(ATLAS_PAGE);
+                        }
+                    }
                     if world && has_shadow && !is_shadow {
                         for v in &mut self.vertices[start..] {
                             v.depth = 0.03;
@@ -7108,6 +7188,7 @@ texture=wide",
         assert_eq!(texel(tw - 1, th - 1), quarters[3]);
     }
     fn assert_inside(images: &[PackedImage], width: u32, placements: &[(u32, u32)], free: u32) {
+        assert_eq!(placements.len(), images.len(), "one placement per image");
         for ((_, w, h, _), (x, y)) in images.iter().zip(placements) {
             assert!(
                 x + w <= width && y + h < free,
@@ -7347,6 +7428,86 @@ texture=wide",
         assert_eq!(width, 8192);
         assert!(free + GLYPH_ROWS <= MAX_ATLAS_SIZE);
         assert_inside(&images, width, &placements, free);
+    }
+    /// No two placed images touch (each keeps a texel of room right of and below it) and every
+    /// one is inside the atlas and above the glyph rows.
+    fn assert_apart(images: &[PackedImage], width: u32, placements: &[(u32, u32)], free: u32) {
+        assert_inside(images, width, placements, free);
+        let rects: Vec<(u32, u32, u32, u32)> = images
+            .iter()
+            .zip(placements)
+            .map(|((_, w, h, _), (x, y))| (*x, *y, x + w + 1, y + h + 1))
+            .collect();
+        // A sweep over the rows would do; a grid of buckets keeps the test quick for thousands.
+        let mut buckets: HashMap<(u32, u32), Vec<usize>> = HashMap::new();
+        for (i, (x0, y0, x1, y1)) in rects.iter().enumerate() {
+            for bx in x0 / 256..=(x1 - 1) / 256 {
+                for by in y0 / 256..=(y1 - 1) / 256 {
+                    buckets.entry((bx, by)).or_default().push(i);
+                }
+            }
+        }
+        for members in buckets.values() {
+            for (n, &a) in members.iter().enumerate() {
+                for &b in &members[n + 1..] {
+                    let (p, q) = (rects[a], rects[b]);
+                    assert!(
+                        p.2 <= q.0 || q.2 <= p.0 || p.3 <= q.1 || q.3 <= p.1,
+                        "images {a} {p:?} and {b} {q:?} overlap"
+                    );
+                }
+            }
+        }
+    }
+    #[test]
+    fn the_skyline_places_a_mixed_pack_without_overlap() {
+        // A deterministic mix of sizes, tallest first as `pack` sorts them.
+        let mut images: Vec<PackedImage> = (0..3000u32)
+            .map(|i| {
+                let (w, h) = [
+                    (16, 16),
+                    (32, 32),
+                    (64, 16),
+                    (16, 48),
+                    (128, 128),
+                    (17, 17),
+                    (5, 90),
+                ][(i * 7 % 13 % 7) as usize];
+                (format!("i{i}"), w, h, Vec::new())
+            })
+            .collect();
+        images.push(("strip".into(), 64, 2400, Vec::new()));
+        images.sort_by(|a, b| b.2.cmp(&a.2).then(b.1.cmp(&a.1)));
+        for width in [4096, 8192] {
+            let (placements, free) = HudAtlas::skyline(&images, width);
+            assert_apart(&images, width, &placements, free);
+        }
+    }
+    #[test]
+    fn the_skyline_fills_the_room_beside_a_tall_animation_strip() {
+        // One 64x6400 strip (a hat's 100-frame clock) first, then 40000 item sprites: a shelf
+        // as tall as the strip holds one row of them and the rest take shelves below it
+        // (9000 rows); the skyline puts them beside the strip, inside its 6400 rows.
+        let mut images = sized(1, 64, 6400);
+        images.extend(sized(40000, 16, 16));
+        let (_, shelved) = HudAtlas::shelves(&images, 4096, true);
+        let (placements, free) = HudAtlas::skyline(&images, 4096);
+        assert!(shelved > 9000, "the shelves' waste is the point: {shelved}");
+        assert!(free <= 6401, "the skyline fits beside the strip: {free}");
+        assert_apart(&images, 4096, &placements, free);
+        // `layout` takes it: the atlas is as small as the skyline makes it.
+        let (width, placements, free) = HudAtlas::layout(&images, MAX_ATLAS_SIZE).unwrap();
+        assert_eq!((width, free), (4096, 6401));
+        assert_apart(&images, width, &placements, free);
+    }
+    #[test]
+    fn the_skyline_leaves_the_last_texel_of_each_row_and_column_free() {
+        // Two images exactly the width apart cannot sit in one row: one texel of room each.
+        let images = sized(2, 2048, 8);
+        let (placements, _) = HudAtlas::skyline(&images, 4096);
+        assert_eq!(placements, vec![(0, 0), (0, 9)]);
+        let (placements, _) = HudAtlas::skyline(&images, 4100);
+        assert_eq!(placements, vec![(0, 0), (2049, 0)]);
     }
     #[test]
     fn mixed_sizes_fill_the_ends_of_the_shelves() {
@@ -7660,11 +7821,11 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         assert!(fonts.pixels.is_empty());
         let width = full.font.width("abba");
         assert!(width > 0.0);
         assert_eq!(fonts.font.width("abba"), width);
+        let _ = fs::remove_dir_all(&root);
     }
     #[test]
     fn outlined_world_text_keeps_font_metrics_and_overrides_outline_color() {
@@ -7714,8 +7875,8 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         let (a, b) = (fonts.font.glyph('a').advance, fonts.font.glyph('b').advance);
+        let _ = fs::remove_dir_all(&root);
         assert_ne!(a, b);
         for _ in 0..20 {
             assert_eq!(fonts.font.random_glyph(&Default::default(), a).advance, a);
@@ -8572,6 +8733,39 @@ texture=wide",
         assert!(styled_scratch.is_empty());
         assert!(fast_scratch.capacity() >= "ab (123) [ba]".len());
         assert!(styled_scratch.capacity() >= "ab (123) [ba]".len());
+    }
+
+    #[test]
+    fn world_text_marks_atlas_sprite_glyphs_for_the_pack_text_shader() {
+        let root = two_glyph_font("atlas-sprite-glyph");
+        let atlas = HudAtlas::build(&ResourceSource::directory(root.clone())).unwrap();
+        let _ = fs::remove_dir_all(&root);
+        let sprite = crate::text::Text::styled(
+            "\u{fffc}",
+            crate::text::Style {
+                inline_object: Some(crate::text::InlineObject::Atlas {
+                    atlas: "minecraft:gui".into(),
+                    sprite: "example:panel".into(),
+                    fallback: String::new(),
+                }),
+                ..Default::default()
+            },
+        );
+        let mut world = HudBatch::scratch([320, 240]);
+        world.text_styled_world(&atlas, &sprite, 0.0, 0.0, u32::MAX, false);
+        assert!(!world.vertices.is_empty());
+        for v in &world.vertices {
+            // `core_text::draw_runs` reads the page back from the world vertex.
+            assert_eq!(v.glint_uv, v.uv);
+            let w = v.world_text_vertex([0.0; 3], 0, 0);
+            let high = u16::from_le_bytes([w.normal[0] as u8, w.normal[1] as u8]);
+            assert_eq!((w.light >> 16) | (u32::from(high) << 16), ATLAS_PAGE);
+        }
+        // GUI text keeps drawing the sprite as before.
+        let mut gui = HudBatch::scratch([320, 240]);
+        gui.text_styled(&atlas, &sprite, 0.0, 0.0, u32::MAX, false);
+        assert!(!gui.vertices.is_empty());
+        assert!(gui.vertices.iter().all(|v| v.text == 0));
     }
 
     #[test]

@@ -606,7 +606,7 @@ fn stopping_a_retained_client_dig_aborts_only_once() {
 #[test]
 #[ignore = "daily"]
 fn remote_player_use_animation_dispatches_once() {
-    use mod_api::{Hooks, Host, ItemPart, ModEntry, Mods, Registrar, UseAnimationEvent};
+    use mod_api::{Hooks, Host, ItemPart, ModEntry, Mods, Registrar, UseAnimationV2Event};
     use std::sync::{
         Arc,
         atomic::{AtomicUsize, Ordering},
@@ -615,7 +615,7 @@ fn remote_player_use_animation_dispatches_once() {
     struct Part(Arc<AtomicUsize>);
     #[mod_api::horizon_part]
     impl ItemPart for Part {
-        fn use_animation(&self, _: &dyn Host, event: &mut UseAnimationEvent<'_>) {
+        fn use_animation_v2(&self, _: &dyn Host, event: &mut UseAnimationV2Event<'_>) {
             self.0.fetch_add(1, Ordering::Relaxed);
             *event.animation = mod_api::UseAnimation::Drink;
         }
@@ -3701,6 +3701,55 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
     });
 }
 
+/// `LevelRenderer.extractVisibleEntities` leaves out the camera entity while the view is attached
+/// to it, its name tag with it. A server filming from a named armor stand (GameUI names its
+/// stand "Switch back to first person (F5)") shows that name only once F5 detaches the view.
+#[test]
+#[ignore = "daily"]
+fn the_camera_entitys_name_tag_shows_only_once_the_view_detaches() {
+    use super::super::{native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle};
+    use horizon_client::{entities::ArmorStand, level_loading::Reason, text::Text};
+    use horizon_core::geometry::Vec3;
+    use horizon_protocol::{connection::Pipe, packets::play::SpawnInfo};
+
+    with_client_game(|game| {
+        game.native_lifecycle = NativeLifecycle::default();
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "CameraNameTest").unwrap();
+        let spawn = SpawnInfo {
+            dimension_type: 0,
+            dimension: "minecraft:overworld".into(),
+            game_type: 3,
+            previous_game_type: None,
+            flat: true,
+            last_death: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        };
+        game.enter_remote_dimension(&spawn, false, Reason::Other);
+        let remote = game.remote.as_mut().unwrap();
+        remote.logged_in = true;
+        remote.entity_id = 7;
+        let mut stand = ArmorStand::new(42, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        stand.custom_name = Some(Text::literal("Switch back to first person (F5)"));
+        stand.name_visible = true;
+        game.armor_stands.push(stand);
+        let hint = vec!["Switch back to first person (F5)".to_owned()];
+        let behind = glam::DVec3::new(0.5, 65.0, -3.5);
+        assert_eq!(game.shown_name_tags(behind), hint, "a stand shows its name");
+        game.remote_set_camera(42);
+        assert_eq!(game.remote_camera_id(), Some(42));
+        game.view.detached = false;
+        let eye = glam::DVec3::new(0.5, 65.7775, 0.5);
+        assert!(
+            game.shown_name_tags(eye).is_empty(),
+            "the stand the view is attached to draws no name"
+        );
+        game.view.detached = true;
+        assert_eq!(game.shown_name_tags(behind), hint, "F5 shows it again");
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn client_camera_entity_returns_to_player_after_removal() {
@@ -4405,6 +4454,367 @@ fn connection_and_dimension_replacement_clear_every_particle_group() {
 
 #[test]
 #[ignore = "daily"]
+fn transient_old_cache_center_keeps_the_destination_column() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_protocol::{
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ProxySwitch").unwrap();
+        let air = game.res.facts().air.0 as i32;
+        let sections: Vec<_> = (0..24)
+            .map(|_| Section {
+                non_empty: 0,
+                fluids: 0,
+                states: Paletted::from_values(&vec![air; 4096], Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            })
+            .collect();
+        let chunk_pkt = |x, z| {
+            C::LevelChunkWithLight(play::LevelChunkWithLight {
+                x,
+                z,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: ChunkData::from_sections(&sections),
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+        let center = |x, z| C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z });
+        let radius = |distance| C::SetChunkCacheRadius(play::Distance { distance });
+        let forget = |x, z| C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] });
+
+        // Spawn backend at (0, -4) with radius 12 (view_range 31), holding (9, 1) and (0, -4).
+        game.handle_packet(radius(12)).unwrap();
+        game.handle_packet(center(0, -4)).unwrap();
+        game.handle_packet(chunk_pkt(9, 1)).unwrap();
+        game.handle_packet(chunk_pkt(0, -4)).unwrap();
+
+        // /rtp transition: destination center & chunk (-6687, -2727) (shares ring slot with (9, 1)),
+        // followed by a transient old center (0, -4), old forgets, then destination center again.
+        game.handle_packet(radius(12)).unwrap();
+        game.handle_packet(center(-6687, -2727)).unwrap();
+        game.handle_packet(chunk_pkt(-6687, -2727)).unwrap();
+        assert!(
+            !game.world.chunks.contains_key(&(9, 1)),
+            "slot collision must evict the old spawn column"
+        );
+        game.handle_packet(center(0, -4)).unwrap();
+        game.handle_packet(forget(9, 1)).unwrap();
+        game.handle_packet(forget(0, -4)).unwrap();
+        game.handle_packet(center(-6687, -2727)).unwrap();
+
+        assert!(
+            game.world.chunks.contains_key(&(-6687, -2727)),
+            "the destination column must survive the temporary old center"
+        );
+        assert!(game.streaming.is_lit(-6687, -2727));
+
+        // Moving back without ForgetLevelChunk evicts distant un-forgotten columns on slot reuse,
+        // while shrinking the cache radius drops columns outside the smaller storage.
+        game.handle_packet(center(-6680, -2727)).unwrap();
+        game.handle_packet(chunk_pkt(-6680, -2727)).unwrap();
+        game.handle_packet(radius(2)).unwrap();
+        assert!(game.world.chunks.contains_key(&(-6680, -2727)));
+        assert!(!game.world.chunks.contains_key(&(-6687, -2727)));
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn replay_playback_keeps_columns_until_their_slot_is_reused() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_client::studio::{McprWriter, Metadata, ReplayDriver};
+    use horizon_protocol::{
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "horizon_replay_center_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mcpr_path = dir.join("replay.mcpr");
+    let mut writer = McprWriter::new(mcpr_path.clone(), Metadata::default()).unwrap();
+    let encoded = C::Login(play::Login {
+        player_id: 1,
+        hardcore: false,
+        levels: vec!["minecraft:overworld".into()],
+        max_players: 20,
+        chunk_radius: 8,
+        simulation_distance: 8,
+        reduced_debug_info: false,
+        show_death_screen: true,
+        limited_crafting: false,
+        spawn: play::SpawnInfo {
+            dimension_type: 0,
+            dimension: "minecraft:overworld".into(),
+            game_type: 0,
+            previous_game_type: None,
+            flat: false,
+            last_death: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        },
+        online_mode: false,
+        enforces_secure_chat: false,
+    })
+    .encode();
+    let mut reader = horizon_protocol::buf::Reader::new(&encoded);
+    let id = reader.varint().unwrap();
+    writer.write_packet(0, id, reader.rest()).unwrap();
+    writer.finish(0).unwrap();
+    let driver = ReplayDriver::open(&mcpr_path).unwrap();
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ReplayCenter").unwrap();
+        game.replay.driver = Some(Box::new(driver));
+        let air = game.res.facts().air.0 as i32;
+        let sections: Vec<_> = (0..24)
+            .map(|_| Section {
+                non_empty: 0,
+                fluids: 0,
+                states: Paletted::from_values(&vec![air; 4096], Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            })
+            .collect();
+        let chunk_pkt = |x, z| {
+            C::LevelChunkWithLight(play::LevelChunkWithLight {
+                x,
+                z,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: ChunkData::from_sections(&sections),
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+
+        game.handle_packet(C::SetChunkCacheRadius(play::Distance { distance: 2 }))
+            .unwrap();
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 0,
+            z: 0,
+        }))
+        .unwrap();
+        game.handle_packet(chunk_pkt(0, 0)).unwrap();
+        assert!(game.world.chunks.contains_key(&(0, 0)));
+
+        // A replay plays columns outside the view too; (11, 0) shares (0, 0)'s slot and
+        // must not take it from there.
+        game.handle_packet(chunk_pkt(11, 0)).unwrap();
+        assert!(game.world.chunks.contains_key(&(0, 0)));
+
+        // The proxy switch's transient old centre, and back: nothing is lost.
+        for x in [22, 0] {
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 }))
+                .unwrap();
+        }
+        assert!(game.world.chunks.contains_key(&(0, 0)));
+
+        // (11, 0) sent again once in view takes the slot, although it is resident.
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 11,
+            z: 0,
+        }))
+        .unwrap();
+        game.handle_packet(chunk_pkt(11, 0)).unwrap();
+        assert!(!game.world.chunks.contains_key(&(0, 0)));
+        assert!(game.world.chunks.contains_key(&(11, 0)));
+
+        // A column in view of a new centre reuses the slot and frees its old occupant.
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 22,
+            z: 0,
+        }))
+        .unwrap();
+        game.handle_packet(chunk_pkt(22, 0)).unwrap();
+        assert!(!game.world.chunks.contains_key(&(11, 0)));
+        assert!(game.world.chunks.contains_key(&(22, 0)));
+    });
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+#[ignore = "daily"]
+fn client_chunk_storage_parity_fixture() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_protocol::{
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+
+    #[derive(Clone, Copy)]
+    enum Op {
+        Radius(i32),
+        Center(i32, i32),
+        Load(i32, i32),
+        Forget(i32, i32),
+    }
+
+    let ops = [
+        // 1. Proxy switch: destination arrives, transient old centre, in-range forget, return.
+        Op::Radius(12),
+        Op::Center(0, -4),
+        Op::Load(9, 1),
+        Op::Load(0, -4),
+        Op::Center(-6687, -2727),
+        Op::Load(-6687, -2727), // shares ring slot with (9, 1) at radius 12 -> evicts (9, 1)
+        Op::Center(0, -4),
+        Op::Forget(0, -4), // in-range forget
+        Op::Center(-6687, -2727),
+        // 2. Radius change with same storage range (0 -> 2, both storage_range = 5): keeps columns.
+        Op::Radius(0),
+        Op::Center(0, 0),
+        Op::Load(5, 5),
+        Op::Center(100, 100),
+        Op::Radius(2), // same storage range: (5, 5) stays although it is out of view
+        Op::Center(0, 0),
+        // 3. Centre moves retaining columns, out-of-range load ignored, slot reuse evicts.
+        Op::Load(0, 0),
+        Op::Center(3, 3),
+        Op::Load(9, 3), // 9 - 3 = 6 > storage_range(2)=5 -> ignored
+        Op::Center(11, 0),
+        Op::Load(11, 0), // shares slot with (0, 0) at view_range 11 -> evicts (0, 0)
+        // 4. Negative coordinates and slot reuse.
+        Op::Center(-5, -5),
+        Op::Load(-8, -2),
+        Op::Load(-10, -10),
+        Op::Center(-16, -5),
+        Op::Load(-19, -2), // (-19, -2) mod 11 == (-8, -2) mod 11 -> evicts (-8, -2)
+        // 5. Radius grow and shrink.
+        Op::Radius(4), // storage_range = 7
+        Op::Load(-16, -12),
+        Op::Center(-8, -5),
+        Op::Load(-4, -2), // view_range 15: evicts the surviving (-19, -2)
+        Op::Radius(2),    // storage_range = 5 -> drops out-of-range columns around (-8, -5)
+        Op::Center(2, -4),
+        Op::Load(7, -2), // view_range 11: evicts the surviving (-4, -2)
+        // 6. In-range forget.
+        Op::Forget(7, -2),
+    ];
+
+    let mut op_lines = Vec::with_capacity(ops.len());
+    let mut state_lines = Vec::with_capacity(ops.len());
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "ChunkStorageParity").unwrap();
+        let air = game.res.facts().air.0 as i32;
+        let sections: Vec<_> = (0..24)
+            .map(|_| Section {
+                non_empty: 0,
+                fluids: 0,
+                states: Paletted::from_values(&vec![air; 4096], Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            })
+            .collect();
+        let chunk_pkt = |x, z| {
+            C::LevelChunkWithLight(play::LevelChunkWithLight {
+                x,
+                z,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: ChunkData::from_sections(&sections),
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+
+        for op in ops {
+            match op {
+                Op::Radius(d) => {
+                    op_lines.push(format!("radius {d}"));
+                    game.handle_packet(C::SetChunkCacheRadius(play::Distance { distance: d }))
+                        .unwrap();
+                }
+                Op::Center(x, z) => {
+                    op_lines.push(format!("center {x} {z}"));
+                    game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z }))
+                        .unwrap();
+                }
+                Op::Load(x, z) => {
+                    op_lines.push(format!("load {x} {z}"));
+                    game.handle_packet(chunk_pkt(x, z)).unwrap();
+                }
+                Op::Forget(x, z) => {
+                    op_lines.push(format!("forget {x} {z}"));
+                    game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [x, z] }))
+                        .unwrap();
+                }
+            }
+            let mut cols: Vec<(i32, i32)> = game.world.chunks.keys().copied().collect();
+            cols.sort_unstable();
+            let line = if cols.is_empty() {
+                "-".to_owned()
+            } else {
+                cols.iter()
+                    .map(|(x, z)| format!("{x},{z}"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            state_lines.push(line);
+        }
+
+        // Key expectations even when run standalone without HORIZON_CHUNK_STORAGE_FIXTURE.
+        assert!(!game.world.chunks.contains_key(&(9, 3)));
+        assert!(!game.world.chunks.contains_key(&(-8, -2)));
+        assert!(!game.world.chunks.contains_key(&(-19, -2)));
+        assert!(!game.world.chunks.contains_key(&(-16, -12)));
+        assert!(!game.world.chunks.contains_key(&(-4, -2)));
+    });
+
+    if let Ok(dir) = std::env::var("HORIZON_CHUNK_STORAGE_FIXTURE") {
+        let dir = std::path::PathBuf::from(dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("ops.txt"), op_lines.join("\n") + "\n").unwrap();
+        std::fs::write(dir.join("rust.txt"), state_lines.join("\n") + "\n").unwrap();
+    }
+}
+
+#[test]
+#[ignore = "daily"]
 fn forgetting_and_closing_remote_columns_clear_their_data() {
     use super::super::native_entity_refs::tests::with_game;
     use horizon_client::{chunk::Chunk, containers::BlockEntity};
@@ -4437,7 +4847,7 @@ fn forgetting_and_closing_remote_columns_clear_their_data() {
                 .block_entities
                 .insert((x * 16, 64, 0), BlockEntity::Chest(vec![]));
         }
-        // Cache-centre packet: move to (15, 0), at radius 10.
+        // Out-of-range drop around (15, 0) at radius 10.
         game.drop_remote_chunks_out_of_range((15, 0), 10);
         assert!(!game.world.chunks.contains_key(&(1, 0)));
         assert!(game.world.chunks.contains_key(&(7, 0)));
@@ -4456,9 +4866,9 @@ fn forgetting_and_closing_remote_columns_clear_their_data() {
 }
 
 /// The client chunk seam (game/network/remote_chunks.rs) across every free
-/// route, as the freed set each route returns: a forget packet, the
-/// eager centre-move drop (a cache-centre packet), the radius-shrink
-/// drop (a cache-radius packet) and the client level going. One freed
+/// route, as the freed set each route returns: a forget packet, an
+/// out-of-range storage drop, a radius-shrink drop (a cache-radius
+/// packet) and the client level going. One freed
 /// entry per column, in the order the routes free them, and a repeat
 /// forget for an already-freed column frees nothing: adopting a column
 /// is a chunk packet's doing (`remote_chunk`), not the streaming
@@ -4779,7 +5189,7 @@ fn typed_chat_is_sent_as_the_client_chat_event_leaves_it() {
 #[test]
 #[ignore = "daily"]
 fn block_alias_survival_consumption_and_client_prediction() {
-    use crate::game::{Audio, Game, Options, Progress, Settings, World, load_resources};
+    use crate::game::World;
     use horizon_client::{
         chunk::Chunk,
         items::ItemStack,
@@ -4824,35 +5234,12 @@ fn block_alias_survival_consumption_and_client_prediction() {
             .name
             .clone()
     }));
-    let settings = Settings::default();
-    let loaded = load_resources(
-        horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-        Vec::new(),
-        None,
-        &root,
-        &settings,
-        std::time::Instant::now(),
-        false,
+    let mut resources = None;
+    let mut game = crate::game::game_tests::tests::loaded_game(
+        &mut resources,
+        root.clone(),
         crate::game::execution_role::ExecutionRole::IntegratedServer,
-        &Progress::new(),
-        &mut |_, _| unreachable!(),
-    )
-    .unwrap();
-    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-    options.resources = root.clone();
-    options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-    let mut game = Game::new(
-        &loaded.resources,
-        loaded.pack,
-        loaded.gui.unwrap(),
-        options,
-        settings,
-        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-            root.clone(),
-        )),
-        None,
-    )
-    .unwrap();
+    );
     game.world = World::new(game.res.facts().air, 1);
     for x in -1..=1 {
         for z in -1..=1 {
@@ -5142,42 +5529,17 @@ fn mod_open_chat_fills_the_box_only_over_the_world() {
 #[test]
 #[ignore = "daily"]
 fn plugin_player_stack_follows_network_moves_and_local_carriers() {
-    use super::super::{
-        Audio, Game, Options, Progress, Settings, execution_role::ExecutionRole, load_resources,
-    };
+    use super::super::Game;
     use horizon_client::{motion::PlayerMotion, sprint::Keys};
     use horizon_core::geometry::Vec3;
     use horizon_protocol::packets::play::{self, Clientbound as C};
     let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-    let settings = Settings::default();
-    let loaded = load_resources(
-        horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-        Vec::new(),
-        None,
-        &root,
-        &settings,
-        std::time::Instant::now(),
-        false,
-        ExecutionRole::Client,
-        &Progress::new(),
-        &mut |_, _| unreachable!(),
-    )
-    .unwrap();
-    let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-    options.resources = root.clone();
-    options.execution_role = ExecutionRole::Client;
-    let mut game = Game::new(
-        &loaded.resources,
-        loaded.pack,
-        loaded.gui.unwrap(),
-        options,
-        settings,
-        Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-            root.clone(),
-        )),
-        None,
-    )
-    .unwrap();
+    let mut resources = None;
+    let mut game = crate::game::game_tests::tests::loaded_game(
+        &mut resources,
+        root,
+        crate::game::execution_role::ExecutionRole::Client,
+    );
     let (client, _server) = horizon_protocol::connection::Pipe::pair();
     game.connect_local(client, "SeatTest").unwrap();
     game.remote.as_mut().unwrap().entity_id = 7;
@@ -6456,13 +6818,7 @@ fn a_predicted_throw_from_a_slot_swings_the_hand() {
         item_names: None,
     };
     let mut menu = Menu::new(Kind::Inventory);
-    let cobblestone = ItemStack {
-        stack_id: horizon_core::provenance::StackId::NONE,
-        item: "minecraft:cobblestone".into(),
-        count: 16,
-        damage: 0,
-        extra: None,
-    };
+    let cobblestone = ItemStack::new("minecraft:cobblestone", 16);
     // The first hotbar slot of InventoryMenu.
     menu.set_slot(&env, 36, Some(cobblestone));
     let (sent, threw) = super::predict_clicks(&mut menu, &env, &[(36, 0, Input::Throw)]).unwrap();
@@ -7712,6 +8068,155 @@ fn a_remote_minecart_wobbles_from_its_synched_hurt_counters() {
         let b = &game.boats[0];
         assert_eq!((b.hurt_time, b.damage), (9, 219.0));
     });
+}
+/// The listed players' skins at the Remote level: a resolved skin reads the model
+/// `update_remote_skins` kept (`skin_slim`), the launcher's offline skin included,
+/// a skin still downloading reads the profile's default with the model the
+/// default's path names, and hat visibility follows each tab entry, defaulting
+/// shown where a listed UUID has none yet.
+#[test]
+#[ignore = "daily"]
+fn listed_player_skins_read_the_resolved_and_default_models() {
+    super::super::native_entity_refs::tests::with_client_game(|game| {
+        let (client, _server) = horizon_protocol::connection::Pipe::pair();
+        game.connect_local(client, "listed-skins-test").unwrap();
+        let remote = game.remote.as_mut().unwrap();
+        // Resolved skins: 1 slim, 2 wide, 3 the launcher's offline skin, slim,
+        // which `skin_textures` never holds, so its model lives only in
+        // `skin_slim`. 4 and 9 are still downloading: their defaults are slim
+        // and wide. 5 has a resolved skin but is not listed, so it is not read.
+        remote.listed = [1, 2, 3, 4, 9].into_iter().collect();
+        remote.skins = [
+            (1, "skins/abc123".to_owned()),
+            (2, "skins/def456".to_owned()),
+            (3, "horizon/offline_skin".to_owned()),
+            (5, "skins/unlisted".to_owned()),
+        ]
+        .into_iter()
+        .collect();
+        remote.skin_slim = [1, 3].into_iter().collect();
+        remote.skin_textures.clear();
+        // Hat visibility is the tab entry's own state: 1 and 4 hide theirs, 2
+        // shows its, and 3 and 9 have no tab entry yet, so they read shown.
+        remote.tab_players.clear();
+        for (uuid, show_hat) in [(1, false), (2, true), (4, false)] {
+            let mut player = horizon_client::tab_list::TabPlayer::new(uuid, "listed");
+            player.show_hat = show_hat;
+            remote.tab_players.insert(uuid, player);
+        }
+        let mut skins = remote.listed_player_skins();
+        skins.sort_by_key(|(uuid, _, _, _)| *uuid);
+        assert_eq!(
+            skins,
+            vec![
+                (1, "skins/abc123".to_owned(), true, false),
+                (2, "skins/def456".to_owned(), false, true),
+                (3, "horizon/offline_skin".to_owned(), true, true),
+                (4, "entity/player/slim/makena".to_owned(), true, false),
+                (9, "entity/player/wide/alex".to_owned(), false, true),
+            ]
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
+    use crate::game::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_client::studio::{McprReader, Metadata, StudioRecorder};
+    use horizon_protocol::{
+        chunk::{ChunkData, LightData, Paletted, Section, Strategy},
+        connection::Pipe,
+        packets::play::{self, Clientbound as C},
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let dir = std::env::temp_dir().join(format!(
+        "horizon_snapshot_window_{}_{}",
+        std::process::id(),
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mcpr_path = dir.join("snapshot.mcpr");
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "SnapshotWindow").unwrap();
+        let air = game.res.facts().air.0 as i32;
+        let sections: Vec<_> = (0..24)
+            .map(|_| Section {
+                non_empty: 0,
+                fluids: 0,
+                states: Paletted::from_values(&vec![air; 4096], Strategy::Blocks, 16),
+                biomes: Paletted::from_values(&[0; 64], Strategy::Biomes, 2),
+            })
+            .collect();
+        let chunk_pkt = |x, z| {
+            C::LevelChunkWithLight(play::LevelChunkWithLight {
+                x,
+                z,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: ChunkData::from_sections(&sections),
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+
+        game.handle_packet(C::SetChunkCacheRadius(play::Distance { distance: 2 }))
+            .unwrap();
+        game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+            x: 0,
+            z: 0,
+        }))
+        .unwrap();
+        game.handle_packet(chunk_pkt(0, 0)).unwrap();
+        // (0, 0) is where the player is; (40, 0) is left behind. The centre then sits on
+        // (20, 0), as it briefly does on an old place during a proxy switch.
+        for x in [40, 20] {
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 }))
+                .unwrap();
+            game.handle_packet(chunk_pkt(x, 0)).unwrap();
+        }
+        for x in [0, 40] {
+            assert!(game.world.chunks.contains_key(&(x, 0)));
+        }
+
+        let recorder = StudioRecorder::start(mcpr_path.clone(), Metadata::default()).unwrap();
+        game.dump_world_snapshot_to_recorder(&recorder);
+        recorder.stop().unwrap();
+    });
+
+    let mut reader = McprReader::open(&mcpr_path).unwrap();
+    let mut recorded_chunks = Vec::new();
+    let mut radius = None;
+    let mut center = None;
+    while let Some(packet) = reader.next_packet().unwrap() {
+        match C::decode(packet.id, &packet.payload) {
+            Ok(C::LevelChunkWithLight(chunk)) => recorded_chunks.push((chunk.x, chunk.z)),
+            // Playback evicts by the same ring as the live connection.
+            Ok(C::Login(login)) => radius = Some(login.chunk_radius),
+            Ok(C::SetChunkCacheCenter(p)) => center = Some((p.x, p.z)),
+            _ => {}
+        }
+    }
+    // The column in view goes first, then the retained ones.
+    assert_eq!(recorded_chunks, vec![(20, 0), (0, 0), (40, 0)]);
+    assert_eq!(radius, Some(2));
+    assert_eq!(center, Some((20, 0)), "the cache's centre, not the player's");
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -6,6 +6,7 @@ use super::prediction::record::Worn;
 use super::prediction::window::{
     CombatEventKind, CombatantState, CrystalState, EquipSwapCause, Participant,
 };
+use super::recorder::Recorder;
 use horizon_anticheat::Check;
 
 impl Hub {
@@ -99,6 +100,9 @@ impl Hub {
                         return;
                     }
                     record.pinged(ticks);
+                    if g.awaiting_teleport.is_some() && g.teleport_barrier_ping.is_none() {
+                        g.teleport_barrier_ping = Some(ticks);
+                    }
                 }
             }
             if placed {
@@ -136,22 +140,18 @@ impl Hub {
         }
     }
 
-    /// An attack the anticheat dropped before the game saw it.
-    pub(super) fn record_rejected_attack(&mut self, i: usize, target: i32) {
+    /// An attack that was dropped. Nothing of the target goes in: the attacker may not be
+    /// able to see it or reach it.
+    pub fn record_rejected_attack(&mut self, i: usize, target: i32) {
         if !self.recorder_active() {
             return;
         }
         let g = &self.guests[i];
-        let victim = self.guests.iter().find(|o| o.entity_id == target);
         let kind = CombatEventKind::Attack {
             target_id: target,
-            target_uuid: victim.map(|v| v.uuid),
-            target_kind: if victim.is_some() {
-                "rejected:minecraft:player".to_owned()
-            } else {
-                "rejected".to_owned()
-            },
-            target_pos: victim.map(|v| v.position),
+            target_uuid: None,
+            target_kind: "rejected".to_owned(),
+            target_pos: None,
             attacker_pos: g.position,
             yaw: g.yaw,
             pitch: g.pitch,
@@ -159,6 +159,27 @@ impl Hub {
         };
         let conn = g.conn;
         self.record_combat_event(conn, kind, None, None);
+    }
+
+    /// [`super::recorder::Recorder::watch`].
+    #[doc(hidden)]
+    pub fn watch_combat(&mut self, conn: u32) {
+        if let Some(r) = self
+            .anticheat
+            .as_deref_mut()
+            .and_then(|ac| ac.recorder.as_deref_mut())
+        {
+            r.watch(conn);
+        }
+    }
+
+    /// [`super::recorder::Recorder::combatants_of`].
+    #[doc(hidden)]
+    pub fn combatants_of(&self, conn: u32) -> Vec<u128> {
+        self.anticheat
+            .as_deref()
+            .and_then(|ac| ac.recorder.as_deref())
+            .map_or_else(Vec::new, |r| r.combatants_of(conn))
     }
 
     /// Guest `conn` hit `victim`.
@@ -285,16 +306,19 @@ impl Hub {
     /// snapshots for placed players in this dimension when any other player or crystal is within
     /// 24 blocks. Zero allocations when solo or between 5 Hz ticks.
     pub fn record_nearby_combatants(&mut self, crystals: &[CrystalState]) {
-        let Some(recorder) = self
-            .anticheat
-            .as_deref_mut()
-            .and_then(|ac| ac.recorder.as_deref_mut())
-        else {
+        // Out of the hub for the pass, which also asks the hub who sees whom.
+        let Some(mut ac) = self.anticheat.take() else {
             return;
         };
-        if !recorder.recording() {
-            return;
+        if let Some(recorder) = ac.recorder.as_deref_mut()
+            && recorder.recording()
+        {
+            self.combatant_snapshots(recorder, crystals);
         }
+        self.anticheat = Some(ac);
+    }
+
+    fn combatant_snapshots(&self, recorder: &mut Recorder, crystals: &[CrystalState]) {
         let tick = self.ticks;
         let dim = &self.config.dimension;
         let radius_sq = 24.0 * 24.0;
@@ -312,6 +336,7 @@ impl Hub {
                     && !o.spectator()
                     && o.dimension == *dim
                     && dist_sq(o.position, pos) <= radius_sq
+                    && self.viewer_sees_guest(g, o)
             });
             let has_crystal = crystals.iter().any(|c| dist_sq(c.pos, pos) <= radius_sq);
             if !has_other_player && !has_crystal {
@@ -327,6 +352,7 @@ impl Hub {
                         && !o.spectator()
                         && o.dimension == *dim
                         && dist_sq(o.position, pos) <= radius_sq
+                        && self.viewer_sees_guest(g, o)
                 })
                 .map(|o| {
                     let vel = o.motion.as_deref().map_or([0.0f32; 3], |m| {

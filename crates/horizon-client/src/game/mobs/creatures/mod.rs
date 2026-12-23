@@ -1479,7 +1479,7 @@ impl Game<'_> {
         // Vanilla's spawning and raids run before ChunkMap.tick.
         use crate::game::region_profile::{Phase, lap};
         lap(Phase::Mobs);
-        self.tick_spawners();
+        horizon_client::spans::time("tick_spawners", || self.tick_spawners());
         lap(Phase::Spawning);
         let ticked =
             horizon_client::spans::time("tick_creature_entities", || self.tick_creature_entities());
@@ -1668,7 +1668,7 @@ impl Game<'_> {
         let mut guest_events = Vec::new();
         let mut player_credit = std::mem::take(&mut self.last_hurt_by_player);
         // The block writes since the last tick: mobs re-path around them.
-        let mut path_writes = std::mem::take(self.world.path_writes.get_or_insert_with(Vec::new));
+        let mut path_writes = std::mem::take(self.world.path_writes.get_or_insert_default());
         // The mobs whose bodies go this tick: (id, feet, width, height, split).
         // 🤖 Agent: the last field is the grown slime, magma cube or sulfur
         // cube the body leaves behind (`AbstractCubeMob.remove`), captured as
@@ -1736,7 +1736,7 @@ impl Game<'_> {
             }
             self.world
                 .path_writes
-                .get_or_insert_with(Vec::new)
+                .get_or_insert_default()
                 .extend(path_writes);
         }
         self.died = died;
@@ -3821,17 +3821,7 @@ impl Game<'_> {
                     // own random (not the level's), so spawnAtLocation drops
                     // (a fox's berries, a panda's held food, a goat's horn)
                     // land apart.
-                    self.spawn_item_own(
-                        ItemStack {
-                            stack_id: horizon_core::provenance::StackId::NONE,
-                            item,
-                            count,
-                            damage: 0,
-                            extra: None,
-                        },
-                        at,
-                        10,
-                    );
+                    self.spawn_item_own(ItemStack::new_arc(item, count), at, 10);
                 }
                 MobEvent::DropGoatHorn {
                     mob,
@@ -6071,9 +6061,10 @@ impl Game<'_> {
             }
         }
     }
-    /// `EnchantmentHelper.doPostAttackEffects` after the player's shot `p`
-    /// (its `direct` entity, a hit of `damage_type`) hurt the mob `who`: the
-    /// victim's own post-attack enchantments answer the player (Thorns).
+    /// `EnchantmentHelper.doPostAttackEffectsWithItemSource` after the shot
+    /// `p` (its `direct` entity, a hit of `damage_type`) hurt `who`: the
+    /// victim's own post-attack enchantments answer the shooter (Thorns),
+    /// then the firing weapon's attacker effects land on the victim.
     pub(super) fn shot_post_attack(
         &mut self,
         p: &Projectile,
@@ -6083,6 +6074,25 @@ impl Game<'_> {
     ) {
         if let Who::Mob(id) = who {
             self.mob_post_attack(id, p.owner, Some(direct), Some(damage_type));
+        }
+        // `AbstractArrow.getWeaponStack`: the bow or crossbow an arrow was
+        // shot from, a thrown trident's own stack. A projectile with no
+        // weapon stack (a fireball, a spit) has no attacker loop. A generic
+        // trident on a mob is the exception: its caller runs the trident
+        // item's own loop (`item_post_attack`, with ownerless/gone-owner
+        // and burst handling this loop lacks), so running it here too
+        // would apply the weapon loop twice; on a player victim that
+        // caller loop returns without running, so it runs here instead.
+        let weapon = match p.kind {
+            ProjectileKind::Trident { .. } if matches!(who, Who::Mob(_)) => None,
+            ProjectileKind::Trident { .. } => p.arrow.as_ref().map(|a| a.pickup_item.clone()),
+            _ => p
+                .arrow
+                .as_ref()
+                .and_then(|a| a.fired_from_weapon.clone()),
+        };
+        if let Some(weapon) = weapon {
+            self.projectile_weapon_post_attack(p.owner, &weapon, who, direct, damage_type);
         }
     }
     /// A projectile's hurt of `amount` on the boat or minecart `id`
@@ -6313,7 +6323,6 @@ impl Game<'_> {
         event: horizon_client::arrows::ArrowEvent,
     ) {
         use horizon_client::arrows::{ArrowEvent, ArrowParticle, ArrowSound, BlockReaction};
-        use horizon_client::particles::{ParticleOptions, ParticleType};
         let kind = |k| match k {
             ArrowParticle::Bubble => ParticleType::Bubble,
             ArrowParticle::Crit => ParticleType::Crit,
@@ -6381,6 +6390,25 @@ impl Game<'_> {
                     let _ = self.level_set([pos.x, pos.y, pos.z], lit);
                 }
             },
+            // `AbstractArrow.hitBlockEnchantmentEffects`: the weapon's
+            // datapack hit-block effects where the arrow stuck.
+            ArrowEvent::HitBlock {
+                pos,
+                location,
+                weapon,
+                projectile,
+                owner,
+                guest,
+            } => {
+                self.hit_block_enchantment_effects(
+                    &weapon,
+                    pos,
+                    location,
+                    projectile,
+                    owner,
+                    guest,
+                );
+            }
             ArrowEvent::SplashEvent => {
                 self.projectile_event("minecraft:splash", None, [at.x, at.y, at.z]);
             }
@@ -6975,6 +7003,14 @@ impl Game<'_> {
                     }
                     Who::Mob(id) => {
                         let hurt = self.damage_projectile_with_weapon(p, id, amount, source, aim);
+                        // AbstractArrow.onHitEntity: a hit that hurt leaves a
+                        // non-piercing arrow stuck in the body, as it does a
+                        // player's.
+                        if hurt && p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) <= 0)
+                            && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
+                        {
+                            m.extra.stuck.add_arrow();
+                        }
                         dodged = !hurt
                             && self.mobs.iter().find(|m| m.id == id).is_some_and(|m| {
                                 m.species() == Species::Enderman
@@ -7761,10 +7797,7 @@ impl Game<'_> {
         } else {
             false
         };
-        let cannot = self
-            .res
-            .mob_data()
-            .entity_has("minecraft:cannot_be_age_locked", &m.kind.id);
+        let cannot = self.entity_type_is("minecraft:cannot_be_age_locked", &m.kind.id);
         horizon_client::mobs::ai::can_use_golden_dandelion(
             item,
             baby,
@@ -8744,13 +8777,7 @@ impl Game<'_> {
             }
         }
         if let Some(g) = give {
-            let mut stack = ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
-                item: g.into(),
-                count: 1,
-                damage: 0,
-                extra: None,
-            };
+            let mut stack = ItemStack::new(g, 1);
             if let Some(effects) = give_stew {
                 stack.data_mut().stew_effects = effects;
             }
@@ -9366,7 +9393,6 @@ impl Game<'_> {
     /// never draws them, so the mob's own random stays untouched.
     pub(super) fn guardian_bubbles(&mut self) {
         use horizon_client::mobs::guardian;
-        use horizon_client::particles::{ParticleOptions, ParticleType};
         let mut swimming = Vec::new();
         let mut beams = Vec::new();
         for m in &self.mobs {
@@ -11281,40 +11307,16 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn ender_pearl_clears_impulse_before_next_fall() {
-        use super::{Game, Hit, Projectile, Vec3, Who};
-        use crate::game::{Audio, Options, Progress, Settings, load_resources};
+        use super::{Hit, Projectile, Vec3, Who};
         use horizon_client::motion::{MotionWorld, PlayerMotion};
 
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         let mut player = PlayerMotion::new(game.motion, Vec3::new(0.0, 64.0, 0.0)).unwrap();
         player
             .impulse
@@ -11813,6 +11815,8 @@ mod damage_type_tests {
             water_slowdown: 0.8,
             air_speed: 0.02,
             baby_scale: 0.5,
+            always_baby: false,
+            experience_multiplier: 1.0,
             head_rot_speed: 10.0,
             max_head_x_rot: 40.0,
             max_head_y_rot: 75.0,
@@ -12309,43 +12313,19 @@ mod armor_destroy_tests;
 
 #[cfg(test)]
 mod conversion_tag_tests {
-    use super::*;
-    use crate::game::{Audio, Options, Progress, Settings, commands::Target, load_resources};
+    use crate::game::commands::Target;
     use horizon_core::nbt::Tag;
 
     #[test]
     #[ignore = "daily"]
     fn converted_mobs_keep_command_tags_at_the_new_id_and_on_save() {
         let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
-        let settings = Settings::default();
-        let loaded = load_resources(
-            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
-            Vec::new(),
-            None,
-            &root,
-            &settings,
-            std::time::Instant::now(),
-            false,
+        let mut resources = None;
+        let mut game = crate::game::game_tests::tests::loaded_game(
+            &mut resources,
+            root,
             crate::game::execution_role::ExecutionRole::IntegratedServer,
-            &Progress::new(),
-            &mut |_, _| unreachable!(),
-        )
-        .unwrap();
-        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
-        options.resources = root.clone();
-        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
-        let mut game = Game::new(
-            &loaded.resources,
-            loaded.pack,
-            loaded.gui.unwrap(),
-            options,
-            settings,
-            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
-                root.clone(),
-            )),
-            None,
-        )
-        .unwrap();
+        );
         game.build_registries();
         for (number, (from, to)) in [
             ("husk", "zombie"),
@@ -12677,6 +12657,9 @@ mod rabbit_colour_tests;
 
 #[cfg(test)]
 mod chorus_projectile_drop_tests;
+
+#[cfg(test)]
+mod projectile_hit_effect_tests;
 
 #[cfg(test)]
 mod hurting_projectile_discard_tests;
