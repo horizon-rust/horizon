@@ -728,9 +728,11 @@ impl Launcher {
                 shut_down(cx)
             }
             Ok(false) => {
-                // As at quitting: never halfway through creating a game's process.
-                play_step::stop_on_quit();
-                self.self_update = SelfUpdate::Failed(backend::restart_with(for_minimum));
+                let tx = self.tx.clone();
+                let failed = move |why| {
+                    let _ = tx.send(Msg::LauncherUpdated(Err(why)));
+                };
+                internet::restart(for_minimum, failed, cx)
             }
             Err(e) => self.self_update = SelfUpdate::Failed(e),
         }

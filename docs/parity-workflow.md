@@ -60,7 +60,7 @@ Vanilla oracle runs are reused as well. `tools/parity_shim.py` stands in for `ja
 
 The `chunk_preset_corpus` harness checks fixed block and quart-biome digests across
 noise presets, seeds and datapack selections. It runs without Java or a game jar once
-the 26.3 resources are prepared. `chunk_dump` accepts `HORIZON_PRESET` (default
+the 26.4.1 resources are prepared. `chunk_dump` accepts `HORIZON_PRESET` (default
 `minecraft:normal`); the separate `HORIZON_FLAT` selector still takes precedence.
 Use `python3 tools/test_chunk_preset_corpus_parity.py --record` to print the
 replacement corpus when an intentional generator change moves those digests.
