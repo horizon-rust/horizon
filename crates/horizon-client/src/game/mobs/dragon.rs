@@ -2492,10 +2492,14 @@ impl Game<'_> {
         direct: Option<&Projectile>,
     ) -> Hurt {
         // `dealDefaultKnockback` for a player's melee: away from the attacker's
-        // feet. The scope names that player to the knockback hook.
-        let from = (matches!(kind, DamageKind::PlayerAttack | DamageKind::Thorns))
-            .then(|| self.player.as_ref().map(|p| p.position))
-            .flatten();
+        // feet. The scope names that player to the knockback hook. A spear's
+        // damage is `#no_knockback`.
+        let from = (matches!(
+            kind,
+            DamageKind::PlayerAttack | DamageKind::MaceSmash | DamageKind::Thorns
+        ))
+        .then(|| self.player.as_ref().map(|p| p.position))
+        .flatten();
         self.hurt_dragon_part_at(
             part,
             damage,
@@ -2509,6 +2513,36 @@ impl Game<'_> {
                 invulnerability_checked: false,
             },
         )
+    }
+    /// The parts a player's spear can hit (`PiercingWeapon.canHitEntity`), with
+    /// their ids for `hit_special`: all of a dragon's, unless the player rides it.
+    pub(super) fn stabbable_dragon_parts(&self) -> Vec<(u32, Aabb)> {
+        let mut parts = self.special_targets();
+        parts.retain(|(id, _)| {
+            *id < CRYSTAL_IDS
+                && self
+                    .hit_dragon_part(*id)
+                    .is_some_and(|(d, _)| self.riding != Some(d.id))
+        });
+        parts
+    }
+    /// The id for `hit_special` of the body of the dragon `id`, which
+    /// `EnderDragon.hurtServer` hurts.
+    pub(super) fn dragon_body_id(&self, id: u32) -> Option<u32> {
+        let index = self.dragon.iter().position(|d| d.id == id)?;
+        let first = if index == 0 { SPECIAL } else { id + 1 };
+        Some(first + BODY as u32)
+    }
+    /// `Player.causeExtraKnockback` on the dragon `id` itself, from a stab of
+    /// the acting player: a push of `strength` against `(xd, zd)`.
+    pub(super) fn stab_push_dragon(&mut self, id: u32, strength: f32, (xd, zd): (f64, f64)) {
+        let source = hurt_source(DamageKind::Spear, Some(self.own_entity_id()), None);
+        self.with_dragon(id, |game| {
+            let level = super::entity::damage_level_of!(game, scoped);
+            if let Some(d) = game.dragon.as_mut() {
+                d.knockback(level, f64::from(strength), xd, zd, source);
+            }
+        });
     }
     /// `hurt_dragon_part` with the position a full hit's knockback pushes away from.
     fn hurt_dragon_part_at(

@@ -54,7 +54,13 @@ impl Game<'_> {
             .map(|(_, b)| b);
         // The sweep and the sounds read the charge, which the hit then spends.
         let sweep = self.sweep_before_hit("minecraft:ender_dragon", false);
-        let hurt = self.hit_special(id, amount, true, DamageKind::PlayerAttack, None);
+        // `Player.createAttackSource`: `MaceItem.getItemDamageSource` names a smash.
+        let kind = if self.smash_attack() {
+            DamageKind::MaceSmash
+        } else {
+            DamageKind::PlayerAttack
+        };
+        let hurt = self.hit_special(id, amount, true, kind, None);
         if let (Some(area), Hurt::Landed { .. }) = (area, hurt) {
             let dragon_id = self.dragon_part_owner_id(id).unwrap_or(id);
             let origin = self

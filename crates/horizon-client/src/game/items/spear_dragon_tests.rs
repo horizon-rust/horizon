@@ -1,0 +1,87 @@
+//! A player's spear on the Ender Dragon: `Level.getEntities` gives a stab the dragon's
+//! parts, the jab (`PiercingWeapon.attack`) stabs each of them, and the charge
+//! (`KineticWeapon.damageEntities`) stabs their `parentMob` once.
+use super::{Game, dragon::Dragon, native_entity_refs::tests::with_game};
+use horizon_client::{chunk::Chunk, items::ItemStack, motion::PlayerMotion};
+use horizon_core::geometry::Vec3;
+use std::sync::Arc;
+
+const DRAGON: u32 = 225_200;
+
+/// A player at (0.5, 64, 0.5) looking south, an iron spear in hand at full
+/// charge, with the dragon's head (one block wide) from 2.5 blocks ahead and its
+/// body (five blocks wide) from 3.9: both within a spear's 2 to 4.5 blocks. The
+/// other parts are far away.
+fn facing_the_dragon(test: impl FnOnce(&mut Game<'_>, ItemStack)) {
+    with_game(|game| {
+        let mut dragon = Dragon::new(Vec3::new(0.5, 64.0, 12.5), 0.0, 0);
+        dragon.id = DRAGON;
+        // In flight: a sitting dragon (it starts out hovering) takes no knockback.
+        dragon.set_native_phase(mod_api::DragonPhase::HoldingPattern);
+        for part in &mut dragon.parts {
+            part.0 = Vec3::new(0.5, 200.0, 0.5);
+        }
+        dragon.parts[0].0 = Vec3::new(0.5, 65.1, 3.5);
+        dragon.parts[2].0 = Vec3::new(0.5, 64.5, 6.9);
+        game.dragon.replace(dragon);
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        let at = Vec3::new(0.5, 64.0, 0.5);
+        game.player = Some(PlayerMotion::new(game.motion, at).unwrap());
+        game.previous_position = at;
+        (game.yaw, game.pitch) = (0.0, 0.0);
+        game.creative = false;
+        game.attack_ticks = 100;
+        let spear = ItemStack::new("minecraft:iron_spear", 1);
+        game.inventory[game.selected] = Some(spear.clone());
+        game.apply_equipment();
+        test(game, spear);
+    });
+}
+
+fn wear(game: &Game<'_>) -> i32 {
+    game.inventory[game.selected].as_ref().unwrap().damage as i32
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_jab_stabs_every_part_of_the_dragon_it_meets() {
+    facing_the_dragon(|game, _| {
+        assert!(game.jab().is_some(), "the spear jabbed");
+        let dragon = game.dragon.get(DRAGON).unwrap();
+        // Player's 1 and iron's 2 on the head. The body's 3 / 4 + 1 is less than
+        // that, so the hurt cooldown takes nothing more.
+        assert_eq!(dragon.health, 197.0);
+        assert_eq!(dragon.last_source.map(|s| s.0), Some("minecraft:spear"));
+        // Spear damage is `#no_knockback`, and `causeExtraKnockback` pushes the
+        // part, not the dragon.
+        assert_eq!(dragon.velocity, Vec3::ZERO);
+        assert_eq!(wear(game), 2, "itemAttackInteraction ran for both parts");
+        let exhaustion = game.player.as_ref().unwrap().health.food.exhaustion;
+        assert!((exhaustion - 0.2).abs() < 1e-6, "{exhaustion}");
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_charge_stabs_the_dragon_once_through_its_body() {
+    facing_the_dragon(|game, spear| {
+        game.using = Some((game.selected, 0));
+        // 0.3 blocks a tick along the view: 6 blocks a second, past the damage's
+        // 4.6 and the knockback's 5.1. The iron spear's delay is 12 ticks.
+        game.previous_position = Vec3::new(0.5, 64.0, 0.2);
+        game.spear_tick(&spear, 12);
+        // 1 + floor(6 * 0.95) = 6, and EnderDragon.hurtServer hurts the body:
+        // 6 / 4 + 1 = 2.5.
+        let dragon = game.dragon.get(DRAGON).unwrap();
+        assert_eq!(dragon.health, 197.5);
+        // The dragon is the target here, and gets causeExtraKnockback's 0.4.
+        let pushed = dragon.velocity;
+        assert!((pushed.z - f64::from(0.4_f32)).abs() < 1e-6, "{pushed:?}");
+        assert_eq!(wear(game), 1, "two parts are one contact");
+        // The next tick is inside the ten ticks of contact cooldown.
+        game.spear_tick(&spear, 13);
+        assert_eq!(wear(game), 1);
+    });
+}

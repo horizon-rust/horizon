@@ -44,13 +44,15 @@ pub(super) fn shares_root_vehicle(
 }
 
 /// What a stab reaches along the view: a mob (its index in `mobs`), another
-/// player (its index in `stab_players`), or a redirectable projectile (its
-/// index in `creatures.projectiles`).
+/// player (its index in `stab_players`), a redirectable projectile (its
+/// index in `creatures.projectiles`), or a part of the Ender Dragon (its id in
+/// `special_targets`).
 #[derive(Clone, Copy)]
 enum Target {
     Mob(usize),
     Player(usize),
     Projectile(usize),
+    DragonPart(u32),
 }
 
 impl Game<'_> {
@@ -169,8 +171,9 @@ impl Game<'_> {
     /// of the stack stabbed with — a component patch on the spear replaces the
     /// builtin reach, and one removed (`!minecraft:attack_range`) falls back to
     /// `AttackRange.defaultFor` (0 to the entity interaction range, no margin).
-    /// The mobs, the other players and the redirectable projectiles along the
-    /// view, nearest first (`PiercingWeapon.canHitEntity` over every entity).
+    /// The mobs, the other players, the redirectable projectiles and the Ender
+    /// Dragon's parts along the view (`PiercingWeapon.canHitEntity` over every
+    /// entity), in that order: `Level.getEntities` adds the parts last, too.
     fn stab_targets(
         &self,
         stack: &ItemStack,
@@ -193,6 +196,13 @@ impl Game<'_> {
                 .filter(|(_, p)| super::deflect::redirectable_in(p, &redirectables))
                 .map(|(i, p)| (mobs + players + i, p.bounds())),
         );
+        // Each box is tested on its own (`hits_in_reach`), so the parts change
+        // nothing for the targets before them.
+        let projectiles = self.creatures.projectiles.len();
+        let parts = self.stabbable_dragon_parts();
+        boxes.extend(
+            (parts.iter().enumerate()).map(|(k, part)| (mobs + players + projectiles + k, part.1)),
+        );
         hits_in_reach(&boxes, eye, look, movement, reach, clip)
             .into_iter()
             .map(|(i, _)| {
@@ -200,8 +210,10 @@ impl Game<'_> {
                     Target::Mob(i)
                 } else if i < mobs + players {
                     Target::Player(i - mobs)
-                } else {
+                } else if i < mobs + players + projectiles {
                     Target::Projectile(i - mobs - players)
+                } else {
+                    Target::DragonPart(parts[i - mobs - players - projectiles].0)
                 }
             })
             .collect()
@@ -214,6 +226,17 @@ impl Game<'_> {
     /// for a charge).
     pub(super) fn stab_scales(&self, hand: Hand) -> bool {
         super::item_use::hand_of(self.using) != Some(hand)
+    }
+
+    /// The base damage and the magic boost of a stab with `hand`, scaled by the
+    /// attack strength when `stab_scales` says so.
+    pub(super) fn scaled_stab(&self, base: f32, magic_boost: f32, hand: Hand) -> (f32, f32) {
+        if self.stab_scales(hand) {
+            let scale = self.attack_strength_scale();
+            (base * (0.2 + scale * scale * 0.8), magic_boost * scale)
+        } else {
+            (base, magic_boost)
+        }
     }
 
     /// `KineticWeapon.damageEntities`: one tick of the spear in use, `ticks`
@@ -243,6 +266,7 @@ impl Game<'_> {
         let used_hand = super::item_use::hand_of(self.using).unwrap_or(Hand::Main);
         let mut affected = false;
         let mut on_players = Vec::new();
+        let mut dragons = Vec::new();
         for target in self.stab_targets(stack, eye, look, movement) {
             let (entity, target_motion) = match target {
                 Target::Mob(i) => (self.mobs[i].id, self.mob_speed(i)),
@@ -253,6 +277,19 @@ impl Game<'_> {
                 Target::Projectile(i) => {
                     let p = &self.creatures.projectiles[i];
                     (p.id, p.velocity.scale(20.0))
+                }
+                // `otherEntity = dragonPart.parentMob`: the charge stabs the
+                // dragon itself, once however many of its parts it meets.
+                Target::DragonPart(part) => {
+                    let Some((dragon, _)) = self.hit_dragon_part(part) else {
+                        continue;
+                    };
+                    if dragons.contains(&dragon.id) {
+                        continue;
+                    }
+                    dragons.push(dragon.id);
+                    let moved = dragon.position.subtract(dragon.previous);
+                    (dragon.id, moved.scale(20.0))
                 }
             };
             let key = (actor, entity);
@@ -294,6 +331,12 @@ impl Game<'_> {
                         self.stabbed.insert(key, now);
                         self.stabbed_projectiles.insert(key);
                         affected |= self.stab_projectile(i, pushes);
+                    }
+                    Target::DragonPart(_) => {
+                        if self.stab_dragon(entity, amount, damages, pushes, used_hand) {
+                            self.stabbed.insert(key, now);
+                            affected = true;
+                        }
                     }
                 }
             }
@@ -435,15 +478,7 @@ impl Game<'_> {
         // The enchantments' share, scaled by the attack strength unless the
         // weapon is the item in use (`getUsedItemHand`'s slot is `hand`).
         let magic_boost = self.enchant_damage_bonus(&kind, Some(id));
-        let (base_damage, magic_boost) = if self.stab_scales(hand) {
-            let scale = self.attack_strength_scale();
-            (
-                base_damage * (0.2 + scale * scale * 0.8),
-                magic_boost * scale,
-            )
-        } else {
-            (base_damage, magic_boost)
-        };
+        let (base_damage, magic_boost) = self.scaled_stab(base_damage, magic_boost, hand);
         let total = if deals_damage {
             base_damage + magic_boost
         } else {
@@ -597,6 +632,10 @@ impl Game<'_> {
                 // spear's piercing component (true for the vanilla spears), so
                 // a redirectable projectile turns instead of taking the blow.
                 Target::Projectile(i) => hit |= self.stab_projectile(i, true),
+                // The jab stabs each part it meets, as `PiercingWeapon.attack` does.
+                Target::DragonPart(part) => {
+                    hit |= self.stab_dragon_part(part, damage, true, true, Hand::Main);
+                }
             }
         }
         // Player.onAttack, then postPiercingAttack.
