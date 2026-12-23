@@ -1500,45 +1500,47 @@ fn macos_removed_launcher_errors_request_a_restart_and_new_sign_in() {
     }
 }
 
+/// Refuses writes with the OSStatus in `.1`; 0 takes them.
+struct MacKeychain(std::sync::Arc<MemoryStore>, std::sync::Arc<Mutex<i32>>);
+impl SecretStore for MacKeychain {
+    fn get(&self, key: &str) -> Result<Option<String>, String> {
+        self.0.get(key)
+    }
+    fn set(&self, key: &str, secret: &str) -> Result<(), String> {
+        match *self.1.lock().unwrap() {
+            0 => self.0.set(key, secret),
+            code => Err(macos_keychain_says(code).unwrap().into()),
+        }
+    }
+    fn delete(&self, key: &str) -> Result<(), String> {
+        self.0.delete(key)
+    }
+    fn persistent(&self) -> bool {
+        true
+    }
+}
+
 /// errSecCSInfoPlistFailed and errSecCSStaticCodeChanged (#27130): the player can play now, and
 /// nothing else the Keychain refuses is taken for that.
 #[test]
 fn a_sign_in_macos_cannot_verify_the_launcher_for_lasts_this_run() {
-    /// Refuses writes with the OSStatus in `.1`; 0 takes them.
-    struct Keychain(std::sync::Arc<MemoryStore>, std::sync::Arc<Mutex<i32>>);
-    impl SecretStore for Keychain {
-        fn get(&self, key: &str) -> Result<Option<String>, String> {
-            self.0.get(key)
-        }
-        fn set(&self, key: &str, secret: &str) -> Result<(), String> {
-            match *self.1.lock().unwrap() {
-                0 => self.0.set(key, secret),
-                code => Err(macos_keychain_says(code).unwrap().into()),
-            }
-        }
-        fn delete(&self, key: &str) -> Result<(), String> {
-            self.0.delete(key)
-        }
-        fn persistent(&self) -> bool {
-            true
-        }
-    }
     let items = std::sync::Arc::new(MemoryStore::default());
     let code = std::sync::Arc::new(Mutex::new(0));
-    let store = ThisRun::new(Box::new(Keychain(items.clone(), code.clone())));
+    let store = ThisRun::new(Box::new(MacKeychain(items.clone(), code.clone())));
     let get = |key: &str| store.get(key).unwrap();
     store.set("a", "old").unwrap();
-    assert!(store.persistent());
+    assert!(store.keeps("a"));
 
     for refusal in [-67030, -67034] {
         *code.lock().unwrap() = refusal;
         store.set("a", "new").unwrap();
         assert_eq!(get("a").as_deref(), Some("new"));
         assert_eq!(items.get("a").unwrap().as_deref(), Some("old"));
-        assert!(!store.persistent(), "the player is told");
+        assert!(!store.keeps("a"), "the player is told");
+        assert!(store.keeps("token"), "only about this one");
         *code.lock().unwrap() = 0;
         store.set("a", "old").unwrap();
-        assert!(store.persistent(), "the Keychain has it again");
+        assert!(store.keeps("a"), "the Keychain has it again");
     }
 
     *code.lock().unwrap() = -67030;
@@ -1549,6 +1551,42 @@ fn a_sign_in_macos_cannot_verify_the_launcher_for_lasts_this_run() {
     *code.lock().unwrap() = -25293;
     assert!(store.set("b", "secret").is_err());
     assert_eq!(get("b"), None);
+}
+
+#[test]
+fn only_the_account_macos_refused_is_said_to_last_this_run() {
+    let code = std::sync::Arc::new(Mutex::new(-67030));
+    let store = ThisRun::new(Box::new(MacKeychain(Default::default(), code.clone())));
+    let alex = Account {
+        uuid: "alex".into(),
+        name: "Alex".into(),
+        ..notch()
+    };
+    store.set(&alex.uuid, "secret").unwrap();
+    *code.lock().unwrap() = 0;
+    store.set(UUID, "secret").unwrap();
+    assert_eq!(this_run_only(&store, &[notch()]), None);
+    let said = this_run_only(&store, &[notch(), alex.clone()]).unwrap();
+    assert!(said.starts_with("Alex: "), "{said}");
+    assert!(this_run_only(&store, &[alex]).is_some());
+}
+
+/// A sign-in the Keychain had, renewed while macOS can't verify the launcher.
+#[test]
+fn a_renewal_that_lasts_only_this_run_is_said_once() {
+    let _guard = unsaved_guard();
+    let _ = take_unsaved();
+    let (_, ep) = mock(|_| {});
+    let items = std::sync::Arc::new(MemoryStore::default());
+    signed_in(&items, &secrets("old-token", true));
+    let code = std::sync::Arc::new(Mutex::new(-67030));
+    let store = ThisRun::new(Box::new(MacKeychain(items, code)));
+    let renew = || session::refresh_with(&ep, Some("test-client"), &store, &notch(), &nowhere());
+    assert_eq!(renew().state, session::State::Ready);
+    let said = take_unsaved().expect("the player is told");
+    assert!(said.contains("lasts only until you close it"), "{said}");
+    assert_eq!(renew().state, session::State::Ready);
+    assert_eq!(take_unsaved(), None, "said once");
 }
 
 /// Constructs native errors, without creating or reading any Keychain entry.

@@ -283,7 +283,7 @@ impl Session {
                     "sign_in_configured": account::client_id().is_some(),
                     // Sign-ins outlast the launcher: in the keychain, or in the secrets file
                     // where it refused them (`secrets_file`: the file holds a sign-in).
-                    "keychain": account::store().persistent(),
+                    "keychain": account::no_keychain(&accounts.accounts).is_none(),
                     "secrets_file": account::in_secrets_file(),
                     // Play needs an account that owns the game (the owner gate).
                     "owner": accounts.has_owner(account::store()),

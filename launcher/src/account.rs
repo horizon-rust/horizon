@@ -1084,6 +1084,10 @@ pub trait SecretStore: Send + Sync {
     fn delete(&self, key: &str) -> Result<(), String>;
     /// False for memory: secrets are gone when the launcher closes.
     fn persistent(&self) -> bool;
+    /// Whether what [`Self::set`] last took for `key` outlasts the launcher.
+    fn keeps(&self, _key: &str) -> bool {
+        self.persistent()
+    }
     /// Whether `error`, from a call here, only says the answer is still to come (an unlock prompt
     /// left open), not that the store refused.
     fn still_waiting(&self, _error: &str) -> bool {
@@ -2156,17 +2160,33 @@ pub const NO_KEYCHAIN: &str = "No keychain available: you are signed in until th
 /// What the keychain answered when [`store`] fell back to memory.
 static NO_KEYCHAIN_WHY: OnceLock<String> = OnceLock::new();
 
-/// What the window and the CLI say when sign-ins last only this run: [`NO_KEYCHAIN`] and why, or
-/// that macOS refused one ([`ThisRun`]). None while the keychain keeps them.
-pub fn no_keychain() -> Option<String> {
+/// What the window and the CLI say when the sign-ins of `accounts` last only this run:
+/// [`NO_KEYCHAIN`] and why, or that macOS refused some of them ([`ThisRun`]). None while the
+/// keychain keeps them.
+pub fn no_keychain(accounts: &[Account]) -> Option<String> {
     if store().persistent() {
-        return None;
+        return this_run_only(store(), accounts);
     }
     Some(match NO_KEYCHAIN_WHY.get() {
         Some(why) => format!("{NO_KEYCHAIN} The keychain said: {why}"),
-        None if cfg!(target_os = "macos") => crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED).into(),
         None => NO_KEYCHAIN.into(),
     })
+}
+
+/// [`MACOS_LAUNCHER_UNVERIFIED`] when `store` has a sign-in of `accounts` only for this run, after
+/// the names it is about if there are others.
+fn this_run_only(store: &dyn SecretStore, accounts: &[Account]) -> Option<String> {
+    let names: Vec<&str> = accounts
+        .iter()
+        .filter(|a| !store.keeps(&a.uuid))
+        .map(|a| a.name.as_str())
+        .collect();
+    let said = crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED);
+    match names.len() {
+        0 => None,
+        _ if accounts.len() == 1 => Some(said.into()),
+        _ => Some(format!("{}: {said}", names.join(", "))),
+    }
 }
 
 /// The Keychain, with memory for the sign-ins macOS refuses to keep because it can't verify the
@@ -2219,9 +2239,11 @@ impl SecretStore for ThisRun {
         self.kept().remove(key);
         Ok(())
     }
-    /// False while a sign-in is only here.
     fn persistent(&self) -> bool {
-        self.kept().is_empty()
+        self.keychain.persistent()
+    }
+    fn keeps(&self, key: &str) -> bool {
+        !self.kept().contains_key(key)
     }
     fn still_waiting(&self, error: &str) -> bool {
         self.keychain.still_waiting(error)
@@ -2750,7 +2772,21 @@ pub fn take_unsaved() -> Option<String> {
 }
 
 fn note_unsaved(said: String) {
-    UNSAVED.lock().unwrap_or_else(|e| e.into_inner()).push(said);
+    let mut held = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
+    if !held.contains(&said) {
+        held.push(said);
+    }
+}
+
+/// Keeps a renewed sign-in. One the keychain kept until now and `store` has only for this run from
+/// here on is said once ([`take_unsaved`]).
+fn keep_renewed(store: &dyn SecretStore, uuid: &str, secrets: &str) -> Result<(), String> {
+    let kept = store.keeps(uuid);
+    store.set(uuid, secrets)?;
+    if kept && !store.keeps(uuid) {
+        note_unsaved(crate::i18n::tr(MACOS_LAUNCHER_UNVERIFIED).into());
+    }
+    Ok(())
 }
 
 fn unsaved_notice(name: &str, error: &str) -> String {
@@ -2893,7 +2929,7 @@ fn launch_inner(
         if after != before && !beside {
             if let Some(text) = after {
                 // The game still starts; the player hears why the next launch may ask again.
-                if let Err(e) = store.set(&account.uuid, &text) {
+                if let Err(e) = keep_renewed(store, &account.uuid, &text) {
                     let said = unsaved_notice(&account.name, &e.to_string());
                     note_unsaved(said.clone());
                     pass.unsaved = Some(said);
@@ -3381,7 +3417,7 @@ fn account_sessions_until(
         // silently stop being offered next launch.
         let after = serde_json::to_string(&secrets).ok();
         if let (true, Some(text)) = (after != before, after) {
-            if let Err(e) = store.set(&uuid, &text) {
+            if let Err(e) = keep_renewed(store, &uuid, &text) {
                 let said = unsaved_notice(&partner_name, &e.to_string());
                 log_line(format_args!("Horizon: {said}"));
                 note_unsaved(said);

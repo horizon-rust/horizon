@@ -2234,6 +2234,9 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
         }
         AccountCmd::Refresh { who } => {
             let status = account::session::refresh(&who)?;
+            if let Some(said) = account::take_unsaved() {
+                eprintln!("{said}");
+            }
             if as_json {
                 json(serde_json::to_value(&status).map_err(|e| e.to_string())?);
             } else if status.state != account::session::State::Ready {
@@ -2244,7 +2247,11 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
         }
         AccountCmd::Session { who } => {
             let dir = backend::game_home().join("sessions");
-            match (account::session::renew_for_game(&dir, &who), as_json) {
+            let renewed = account::session::renew_for_game(&dir, &who);
+            if let Some(said) = account::take_unsaved() {
+                eprintln!("{said}");
+            }
+            match (renewed, as_json) {
                 (Ok(file), true) => json(serde_json::json!({ "session_file": file })),
                 (Ok(file), false) => println!("{}", file.display()),
                 (Err(status), true) => json(serde_json::json!({ "authentication": status })),
@@ -2304,7 +2311,7 @@ fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
                 std::thread::sleep(std::time::Duration::from_millis(200));
             };
             println!("Signed in as {}.", signed_in.name);
-            if let Some(said) = account::no_keychain() {
+            if let Some(said) = account::no_keychain(std::slice::from_ref(&signed_in)) {
                 eprintln!("{said}");
             }
         }

@@ -1013,7 +1013,7 @@ impl Launcher {
         let accounts = self.accounts.clone();
         std::thread::spawn(move || {
             let store = account::store();
-            let _ = tx.send(Msg::Keychain(account::no_keychain()));
+            let _ = tx.send(Msg::Keychain(account::no_keychain(&accounts.accounts)));
             let _ = tx.send(Msg::Owner(accounts.has_owner(store)));
         });
     }

@@ -111,6 +111,13 @@ impl Launcher {
                             self.load_profile_heads();
                         }
                     }
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    // A start under way shows it itself, with the rest it has to say.
+                    if self.starting_client.is_none() {
+                        if let Some(said) = account::take_unsaved() {
+                            self.client_error = Some(said);
+                        }
+                    }
                 }
                 Msg::AccountRemoved(uuid, generation, result) => {
                     if self.auth_busy.get(&uuid) != Some(&generation) {
@@ -837,8 +844,8 @@ impl Launcher {
                     self.owner = Some(true);
                     self.owner_screen_open = false;
                     // The sign-in opened the store already, so this doesn't wait for it.
-                    self.keychain = account::no_keychain();
-                    self.client_error = self.keychain.clone();
+                    self.keychain = account::no_keychain(&self.accounts.accounts);
+                    self.client_error = account::no_keychain(std::slice::from_ref(account));
                     if !self.settings.owner_notice_seen {
                         self.settings.owner_notice_seen = true;
                         self.save_settings();
