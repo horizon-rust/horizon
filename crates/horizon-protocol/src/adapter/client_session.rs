@@ -1850,15 +1850,15 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
     };
     match p {
         play::Clientbound::SystemChat(m) => {
-            stand_in::text_fallbacks(&mut m.content);
+            stand_in::text_down(ids, &mut m.content);
             Some(())
         }
         play::Clientbound::DisguisedChat(m) => {
-            stand_in::text_fallbacks(&mut m.message);
+            stand_in::text_down(ids, &mut m.message);
             Some(())
         }
         play::Clientbound::PlayerCombatKill(m) => {
-            stand_in::text_fallbacks(&mut m.message);
+            stand_in::text_down(ids, &mut m.message);
             Some(())
         }
         play::Clientbound::AddEntity(e) => {

@@ -8,16 +8,22 @@ use std::{borrow::Cow, cell::Cell};
 use horizon_core::nbt::{Compound, JavaString, Tag};
 
 use super::{
-    ids::{self, Way, down_or_substitute},
-    pinned_ids::data_component_type::{CUSTOM_DATA, ITEM_NAME},
+    ids::{self, Ids, Way, down_or_substitute},
+    pinned_ids::{
+        data_component_type::{CUSTOM_DATA, ITEM_NAME},
+        entity_type,
+    },
     v1_20_6_ids::LACKED_NAMES,
 };
 use crate::item::{Component, Stack};
 
 /// The custom data key naming the item a stand-in stack stands for.
 const MARKER: &str = "horizon:stand_in";
-/// Set beside [`MARKER`] when [`mark`] added the stack's name, which [`restore`] then takes off again.
+/// Set beside [`MARKER`] when [`mark`] wrote the stack's name, for [`restore`] to undo: [`ADDED`] a name, or
+/// put the fallback on a [`bare`] one.
 const NAMED: &str = "horizon:stand_in_named";
+const ADDED: i8 = 1;
+const COMPLETED: i8 = 2;
 
 fn java(text: &str) -> JavaString {
     JavaString::from(text)
@@ -28,6 +34,13 @@ fn name(key: &str, english: &str) -> Tag {
     let mut tag = Compound::default();
     tag.insert(java("translate"), Tag::String(java(key)));
     tag.insert(java("fallback"), Tag::String(java(english)));
+    Tag::Compound(tag)
+}
+
+/// The item's own translation and nothing else.
+fn bare(key: &str) -> Tag {
+    let mut tag = Compound::default();
+    tag.insert(java("translate"), Tag::String(java(key)));
     Tag::Compound(tag)
 }
 
@@ -50,16 +63,22 @@ pub(crate) fn mark(stack: &Stack) -> Cow<'_, Stack> {
         _ => Compound::default(),
     };
     data.insert(java(MARKER), Tag::String(java(key)));
-    match marked.added.iter_mut().find(|(kind, _)| *kind == ITEM_NAME) {
-        // The stack's own name stays; a translation the client lacks gets its English fallback.
-        Some((_, Component::Text(own))) => text_fallbacks(own),
-        Some(_) => {}
+    // Another name of the stack's own goes as it is: it could not be given back unchanged.
+    let how = match marked.added.iter_mut().find(|(kind, _)| *kind == ITEM_NAME) {
+        Some((_, Component::Text(own))) if *own == bare(key) => {
+            *own = name(key, english);
+            Some(COMPLETED)
+        }
+        Some(_) => None,
         None => {
             marked
                 .added
                 .push((ITEM_NAME, Component::Text(name(key, english))));
-            data.insert(java(NAMED), Tag::Byte(1));
+            Some(ADDED)
         }
+    };
+    if let Some(how) = how {
+        data.insert(java(NAMED), Tag::Byte(how));
     }
     marked.added.retain(|(kind, _)| *kind != CUSTOM_DATA);
     marked
@@ -106,8 +125,9 @@ pub(crate) fn restore(stack: &mut Stack) {
     let Some(Tag::String(key)) = data.remove(&java(MARKER)) else {
         return;
     };
-    let named = data.remove(&java(NAMED)).is_some();
-    let Some(&(item, ..)) = LACKED_NAMES.iter().find(|n| n.0 >= 0 && java(n.1) == key) else {
+    let named = data.remove(&java(NAMED));
+    let key = key.to_string_lossy();
+    let Some(&(item, key, _)) = LACKED_NAMES.iter().find(|n| n.0 >= 0 && n.1 == key) else {
         return;
     };
     // Only on the stack that stands in for the named item: the same data on another one is its own.
@@ -119,9 +139,16 @@ pub(crate) fn restore(stack: &mut Stack) {
         return;
     }
     stack.item = item;
-    stack
-        .added
-        .retain(|(kind, _)| *kind != CUSTOM_DATA && !(named && *kind == ITEM_NAME));
+    stack.added.retain(|(kind, _)| {
+        *kind != CUSTOM_DATA && !(named == Some(Tag::Byte(ADDED)) && *kind == ITEM_NAME)
+    });
+    if named == Some(Tag::Byte(COMPLETED)) {
+        for (kind, value) in &mut stack.added {
+            if *kind == ITEM_NAME {
+                *value = Component::Text(bare(key));
+            }
+        }
+    }
     if !data.is_empty() {
         stack
             .added
@@ -169,18 +196,54 @@ impl Drop for Exact {
     }
 }
 
-/// Adds the English fallback to every translated text in `tag` that names an item or mob the client lacks.
-pub(crate) fn text_fallbacks(tag: &mut Tag) {
+/// Whether a hover names an entity or item the client has no id for. It reads the id against its own registry
+/// and fails the whole text on an unknown one.
+fn hover_lacked(ids: &Ids, hover: &Tag) -> bool {
+    let Tag::Compound(hover) = hover else {
+        return false;
+    };
+    let text = |key: &str| match hover.get(&java(key)) {
+        Some(Tag::String(value)) => Some(value.to_string_lossy()),
+        _ => None,
+    };
+    let Some(id) = text("id") else {
+        return false;
+    };
+    match text("action").as_deref() {
+        Some("show_entity") => entity_type::NAMES
+            .iter()
+            .position(|name| *name == id)
+            .is_some_and(|kind| ids.entity_type.down(kind as i32).is_none()),
+        Some("show_item") => {
+            let path = id.strip_prefix("minecraft:").unwrap_or(&id);
+            LACKED_NAMES.iter().any(|&(item, key, _)| {
+                item >= 0 && key.rsplit('.').next() == Some(path) && ids.item.down(item).is_none()
+            })
+        }
+        _ => false,
+    }
+}
+
+/// Readies a text for the client of `ids`: a translation naming an item or mob newer than it carries the
+/// English name as the fallback, and a hover naming one it has no id for is left out.
+pub(crate) fn text_down(ids: &Ids, tag: &mut Tag) {
     match tag {
-        Tag::List(list) => list.iter_mut().for_each(text_fallbacks),
+        Tag::List(list) => list.iter_mut().for_each(|t| text_down(ids, t)),
         Tag::Compound(text) => {
-            if let Some(Tag::String(key)) = text.get(&java("translate"))
-                && let Some(&(_, _, english)) = LACKED_NAMES.iter().find(|n| java(n.1) == *key)
-            {
-                text.entry(java("fallback"))
-                    .or_insert_with(|| Tag::String(java(english)));
+            if let Some(Tag::String(key)) = text.get(&java("translate")) {
+                let key = key.to_string_lossy();
+                if let Some(&(_, _, english)) = LACKED_NAMES.iter().find(|n| n.1 == key) {
+                    text.entry(java("fallback"))
+                        .or_insert_with(|| Tag::String(java(english)));
+                }
             }
-            text.values_mut().for_each(text_fallbacks);
+            if text
+                .get(&java("hover_event"))
+                .is_some_and(|hover| hover_lacked(ids, hover))
+            {
+                text.remove(&java("hover_event"));
+            }
+            text.values_mut().for_each(|t| text_down(ids, t));
         }
         _ => {}
     }

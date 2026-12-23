@@ -65,48 +65,56 @@ fn a_stand_in_inside_a_container_comes_back_too() {
 }
 
 #[test]
-fn a_text_naming_a_new_mob_carries_its_english_name() {
-    let mut argument = Compound::default();
-    argument.insert(
-        java("translate"),
-        Tag::String(java("entity.minecraft.frostbite")),
-    );
-    let mut message = Compound::default();
-    message.insert(java("translate"), Tag::String(java("death.attack.mob")));
-    message.insert(java("with"), Tag::List(vec![Tag::Compound(argument)]));
-    let mut message = Tag::Compound(message);
-    text_fallbacks(&mut message);
-    let Tag::Compound(message) = message else {
-        unreachable!()
+fn a_text_naming_a_new_mob_gets_its_english_name_and_loses_the_hover() {
+    let ids = ServerVersion::V26_3.ids().unwrap();
+    let string = |value: &str| Tag::String(java(value));
+    let compound = |entries: &[(&str, Tag)]| {
+        let mut out = Compound::default();
+        for (key, value) in entries {
+            out.insert(java(key), value.clone());
+        }
+        Tag::Compound(out)
     };
-    assert!(!message.contains_key(&java("fallback")));
-    let Some(Tag::List(arguments)) = message.get(&java("with")) else {
-        unreachable!()
-    };
+    let hover =
+        |entity: &str| compound(&[("action", string("show_entity")), ("id", string(entity))]);
+    let key = "entity.minecraft.frostbite";
+    let mut message = Tag::List(vec![
+        compound(&[
+            ("translate", string(key)),
+            ("hover_event", hover("minecraft:frostbite")),
+        ]),
+        compound(&[("hover_event", hover("minecraft:pig"))]),
+    ]);
+    text_down(ids, &mut message);
     assert_eq!(
-        arguments[0],
-        name("entity.minecraft.frostbite", "Frostbite")
+        message,
+        Tag::List(vec![
+            name(key, "Frostbite"),
+            compound(&[("hover_event", hover("minecraft:pig"))]),
+        ])
     );
 }
 
-/// A stack the server named itself keeps that name through the creative round trip, even when it reads as the
-/// one the adapter would have added.
+/// A stack the server named itself keeps that name through the creative round trip, whether or not it had the
+/// fallback the client is sent.
 #[test]
-fn a_name_the_stack_already_had_is_not_taken_off() {
+fn a_name_the_stack_already_had_comes_back_as_it_was() {
     let ids = ServerVersion::V26_3.ids().unwrap();
     let key = "block.minecraft.snow_bricks";
     let snow_bricks = LACKED_NAMES.iter().find(|n| n.1 == key).unwrap().0;
-    let mut real = Stack::new(snow_bricks, 1);
-    real.added = vec![(ITEM_NAME, Component::Text(name(key, "Snow Bricks")))];
-    let mut sent = Writer::new();
-    {
-        let _down = ids::renumbering(ids, Way::Down);
-        DelimitedSlot::write(&Some(real.clone()), &mut sent);
+    for own in [name(key, "Snow Bricks"), bare(key)] {
+        let mut real = Stack::new(snow_bricks, 1);
+        real.added = vec![(ITEM_NAME, Component::Text(own))];
+        let mut sent = Writer::new();
+        {
+            let _down = ids::renumbering(ids, Way::Down);
+            DelimitedSlot::write(&Some(real.clone()), &mut sent);
+        }
+        let _up = ids::renumbering(ids, Way::Up);
+        let _restoring = Restoring::start();
+        let back = DelimitedSlot::read(&mut Reader::new(&sent.data))
+            .unwrap()
+            .unwrap();
+        assert_eq!(back, real);
     }
-    let _up = ids::renumbering(ids, Way::Up);
-    let _restoring = Restoring::start();
-    let back = DelimitedSlot::read(&mut Reader::new(&sent.data))
-        .unwrap()
-        .unwrap();
-    assert_eq!(back, real);
 }
