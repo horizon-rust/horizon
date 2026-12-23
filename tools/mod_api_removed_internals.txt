@@ -768,3 +768,9 @@ horizon_client::game::native_hooks::OpenNativeScreen::player_equipment  kind=fie
 
 # A spawner's display mob is loaded from the whole next spawn data (`spawner_display_data`), not its id.
 horizon_client::game::spawner::Game<'_>::spawner_display_kind  kind=method  #27072
+
+# The region thread pool keeps its queue and its idle count under one lock (`Pool::state`), so a thread can end.
+horizon_client::game::region_pool::Pool::idle  kind=field  #27148
+horizon_client::game::region_pool::Pool::jobs  kind=field  #27148
+horizon_client::game::region_pool::Pool::queue  kind=field  #27148
+horizon_client::game::region_pool::Pool::started  kind=field  #27148
