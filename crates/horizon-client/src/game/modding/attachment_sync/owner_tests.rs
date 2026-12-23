@@ -1,6 +1,6 @@
 //! Owner-only values over LAN TCP: the owner is sent theirs on a change, on joining and in
 //! another dimension; a player who sees the owner never is.
-use super::transport_tests::{Route, VALUE, peer, set_level, store, wait_server_ticks};
+use super::transport_tests::{VALUE, peer, set_level, store, wait_server_ticks};
 use horizon_core::nbt::Tag;
 use horizon_mod_runtime::attachments::{Holder, OwnerAttachmentType};
 use horizon_protocol::{
@@ -26,6 +26,11 @@ static SECRET: OwnerAttachmentType<i32> = OwnerAttachmentType::new(
         },
     },
 );
+
+/// Sync is on only with a mod.
+struct Plain;
+#[mod_api::__subscriptions]
+impl mod_api::Hooks for Plain {}
 
 type Change = (Holder, String, Option<i32>);
 
@@ -77,7 +82,7 @@ fn an_owner_only_value_is_sent_to_its_player_alone() {
     ) {
         return;
     }
-    let mods = vec![mod_api::ModEntry::new("sync_route", Box::new(Route))].into();
+    let mods = vec![mod_api::ModEntry::new("sync_route", Box::new(Plain))].into();
     mod_platform::testing::with_mods(mods, || {
         super::super::native_entity_refs::tests::with_client_game(|game| {
             game.settings.render_distance = 2;
