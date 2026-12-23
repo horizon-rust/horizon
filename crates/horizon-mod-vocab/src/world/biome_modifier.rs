@@ -203,7 +203,7 @@ pub enum BiomeModifierOperation {
 /// Start with [`BiomeSelector::including`] or [`BiomeSelector::everywhere`]:
 ///
 /// ```
-/// use horizon_mod_vocab::BiomeSelector;
+/// use mod_api::BiomeSelector;
 /// let forests = BiomeSelector::including(["#minecraft:is_forest"])
 ///     .excluding(["minecraft:dark_forest"]);
 /// assert_eq!(forests.exclude, ["minecraft:dark_forest"]);
