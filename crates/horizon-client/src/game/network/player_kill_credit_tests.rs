@@ -6,6 +6,7 @@ use super::*;
 use horizon_client::{
     chunk::Chunk,
     lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig},
+    mobs::Who,
     motion::PlayerMotion,
     scoreboard::RenderType,
     text::Text,
