@@ -2268,7 +2268,7 @@ impl Game<'_> {
     /// position, motion, age, duration, radius, and potion settings/effects
     /// without inventing potion settings for dragon-breath clouds or dropping
     /// entity ID, join order, attachment lifetime, dragon flag, victim history,
-    /// or thrower/source/guest attribution.
+    /// and with the thrower kept unless `Owner` changed.
     pub(in crate::game) fn merge_potion_cloud_nbt(&mut self, id: u32, tag: &Tag) -> bool {
         let Some(index) = self.breath_clouds.iter().position(|c| c.id == id) else {
             return false;
@@ -2276,6 +2276,8 @@ impl Game<'_> {
         let Some((_, fresh)) = potion_cloud_from_nbt(tag) else {
             return false;
         };
+        let owner_uuid = fresh.potion.as_ref().and_then(|p| p.owner_uuid);
+        let owner = owner_uuid.map_or((None, None), |uuid| self.resolve_cloud_owner(uuid));
         self.breath_clouds.update(index, |cloud| {
             cloud.at = fresh.at;
             cloud.motion = fresh.motion;
@@ -2292,6 +2294,11 @@ impl Game<'_> {
                 potion.has_custom_color = fresh_potion.has_custom_color;
                 potion.custom_name = fresh_potion.custom_name;
                 potion.custom_particle = fresh_potion.custom_particle;
+                if potion.owner_uuid != owner_uuid {
+                    potion.owner_uuid = owner_uuid;
+                    (potion.owner, potion.guest) = owner;
+                    potion.source = fresh_potion.source;
+                }
             }
         });
         true
@@ -2530,12 +2537,10 @@ impl Game<'_> {
         source: &Text,
         (owner, guest): (Option<Who>, Option<u32>),
     ) {
-        // `indirectMagic(cloud, owner)` names the cloud in the death message
-        // (it gives no kill credit).
-        let cloud_owner = PotionOwner {
-            name: Some(source.clone()),
-            ..Default::default()
-        };
+        // `indirectMagic(cloud, owner)` names its owner in the death message,
+        // else the cloud.
+        let mut cloud_owner = self.potion_owner(owner, guest);
+        cloud_owner.name.get_or_insert_with(|| source.clone());
         // MobEffectInstance.withScaledDuration: floor(duration * scale), at least 1; an infinite
         // effect stays infinite.
         let scaled = |duration| horizon_client::effects::scaled_duration(duration, duration_scale);
@@ -2815,11 +2820,22 @@ impl Game<'_> {
     }
     /// `HealOrHarmMobEffect.applyInstantaneousEffect` with a source (a
     /// potion or a cloud): indirectMagic, not plain magic, credited to the
-    /// mob that threw it when there is one.
+    /// mob or the guest that threw it when there is one.
     fn apply_indirect_effect_action(&mut self, a: EffectAction, owner: &PotionOwner) {
         let a = match a {
             EffectAction::Hurt("minecraft:magic", amount) => {
-                match (owner.attacker, &owner.name) {
+                let thrower = owner
+                    .guest
+                    .and_then(|conn| self.lan.as_ref()?.hub.guest(conn));
+                if let Some(g) = thrower {
+                    // `ServerPlayer.hurtServer`: nothing from a player who may not harm this one.
+                    let team = self.score.board.players_team(&g.name);
+                    if !self.player_may_harm(self.player_team(), team) {
+                        return;
+                    }
+                }
+                let attacker = owner.attacker.or(thrower.map(|g| g.entity_id as u32));
+                match (attacker, &owner.name) {
                     (Some(id), Some(name)) => {
                         self.note_named_attacker("minecraft:indirect_magic", id, name.clone())
                     }
@@ -3650,6 +3666,20 @@ mod tests {
                 .unwrap();
             assert_eq!(potion.owner, None);
             assert_eq!(potion.owner_uuid, Some([9, 9, 9, 9]));
+            // `/data` sets another `Owner`, then removes it.
+            for (owner, uuid) in [(Some(Who::Mob(500)), Some(uuid)), (None, None)] {
+                let tag = match uuid {
+                    Some([a, b, c, d]) => {
+                        format!("{{Pos:[0.5d,64d,0.5d],Owner:[I;{a},{b},{c},{d}]}}")
+                    }
+                    None => "{Pos:[0.5d,64d,0.5d]}".to_owned(),
+                };
+                let (tag, _) = horizon_core::nbt::parse_snbt(&tag).unwrap();
+                assert!(game.merge_potion_cloud_nbt(id, &tag));
+                let cloud = game.breath_clouds.iter().find(|c| c.id == id).unwrap();
+                let potion = cloud.potion.as_ref().unwrap();
+                assert_eq!((potion.owner, potion.owner_uuid), (owner, uuid));
+            }
         });
     }
 
