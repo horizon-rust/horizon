@@ -185,6 +185,7 @@ impl Launcher {
             storage_visit: 0,
             storage_revoke_error: None,
             native_consent_build: None,
+            native_along: None,
             disk_for: Vec::new(),
             install_error: None,
             importing_build: false,
@@ -194,6 +195,7 @@ impl Launcher {
             active_build_import_route: None,
             build_import_origin: None,
             build_import_dropped: false,
+            held: held_update_dialog::Held::new(cx),
             build_import_focus: cx.focus_handle(),
             build_import_cancel_focus: cx.focus_handle().tab_stop(true),
             build_import_trust_focus: cx.focus_handle().tab_stop(true),
@@ -409,6 +411,8 @@ impl Launcher {
             });
             this.load_profile_heads();
             this.load_auth_statuses(true);
+            this.held_preview_from_env();
+            this.check_held();
             this.fetch_startup_releases();
             this.mods_auto_update();
             this.fetch_links();

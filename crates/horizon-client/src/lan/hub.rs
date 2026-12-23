@@ -4521,7 +4521,11 @@ impl Hub {
             MAX_CHUNKS_PER_TICK
         };
         let budget = self.guests.update(i, |g| {
-            if self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
+            // The first ticks after a placement send no chunks, keeping the packet order a
+            // vanilla client is compared against. A Horizon client over a socket needs none of
+            // that; the memory connection's one full batch waits for more columns to be ready.
+            let holds = !g.is_horizon() || g.address == super::conn::MEMORY_ADDRESS;
+            if holds && self.ticks <= g.placed_at + 1 || g.unacknowledged >= g.max_unacknowledged {
                 return None;
             }
             let pace_cap = chunk_pacing_cap(g)?;
@@ -7756,6 +7760,106 @@ impl Hub {
         self.guests[index].send(&C::RemoveEntities(play::RemoveEntities {
             ids: vec![id as i32],
         }));
+        true
+    }
+
+    /// `player_set_display_score`: a score under `target`'s name in `viewer`'s client only, in the Tab
+    /// list (slot 0) or below the name (slot 2). The client gets one objective per slot, made on the
+    /// first score and removed with its last, when the slot goes back to `world`, the world's display
+    /// objective for it. False when a player is not online or the slot is neither 0 nor 2.
+    pub fn set_display_score(
+        &mut self,
+        viewer: u128,
+        slot: u8,
+        target: u128,
+        score: Option<i32>,
+        world: Option<String>,
+    ) -> bool {
+        if slot != 0 && slot != 2 {
+            return false;
+        }
+        let Some(index) = self
+            .guests
+            .iter()
+            .position(|g| g.uuid == viewer && g.participates_online())
+        else {
+            return false;
+        };
+        let Some(holder) = self.online_name(target) else {
+            return false;
+        };
+        // Commands take only `[A-Za-z0-9_.+-]` in a name, so the space keeps this client-only
+        // objective apart from every world objective.
+        let objective = format!("horizon slot {slot}");
+        let mut packets = Vec::new();
+        match score {
+            Some(value) => {
+                let made = self.guests.update(index, |g| {
+                    let made = !g.display_objectives.contains_key(&slot);
+                    g.display_objectives
+                        .entry(slot)
+                        .or_default()
+                        .insert(holder.clone());
+                    made
+                });
+                if made {
+                    packets.push(C::SetObjective(play::SetObjective {
+                        name: objective.clone(),
+                        method: 0,
+                        display: Some((
+                            crate::scoreboard::component_tag(
+                                &crate::text::Text::literal("").component(),
+                            ),
+                            0,
+                            None,
+                        )),
+                    }));
+                }
+                packets.push(C::SetDisplayObjective(play::SetDisplayObjective {
+                    slot: i32::from(slot),
+                    objective: objective.clone(),
+                }));
+                packets.push(C::SetScore(play::SetScore {
+                    owner: holder,
+                    objective,
+                    score: value,
+                    display: None,
+                    number_format: None,
+                }));
+            }
+            None => {
+                packets.push(C::ResetScore(play::ResetScore {
+                    owner: holder.clone(),
+                    objective: Some(objective.clone()),
+                }));
+                let emptied = self.guests.update(index, |g| {
+                    let emptied = g.display_objectives.get_mut(&slot).is_some_and(|held| {
+                        held.remove(&holder);
+                        held.is_empty()
+                    });
+                    if emptied {
+                        g.display_objectives.remove(&slot);
+                    }
+                    emptied
+                });
+                if emptied {
+                    packets.push(C::SetObjective(play::SetObjective {
+                        name: objective,
+                        method: 1,
+                        display: None,
+                    }));
+                    if let Some(objective) = world {
+                        packets.push(C::SetDisplayObjective(play::SetDisplayObjective {
+                            slot: i32::from(slot),
+                            objective,
+                        }));
+                    }
+                }
+            }
+        }
+        for packet in &packets {
+            self.guests[index].send(packet);
+        }
         true
     }
 

@@ -3,7 +3,7 @@
 //! Native code runs with the player's rights and is not sandboxed.
 use crate::backend;
 use crate::i18n::{tr, trf};
-use crate::instances::{self, Instance};
+use crate::instances::Instance;
 use crate::rust_toolchain::{self, Toolchain};
 use sha2::{Digest, Sha256};
 use std::fs;
@@ -43,6 +43,7 @@ mod prebuilt;
 pub mod prepare_first;
 pub mod sdk_cache;
 
+pub(crate) use isolate::needing;
 pub use isolate::{LeftOut, Why};
 pub use picker::{Route, Routes};
 pub use prebuilt::{compiling as compiling_mod, Refusal};
@@ -1205,6 +1206,9 @@ pub enum Step {
         total: usize,
     },
     Install,
+    /// Another program, usually an antivirus scanning the new files, holds a file of the build
+    /// being installed: the install waits for it (#27069).
+    Held,
     /// This launcher's last build still cleans up its old files: this one waits for it.
     Waiting,
     /// Another build, a cache cleanup or Settings → Storage holds the build cache: this build
@@ -1282,7 +1286,7 @@ impl Step {
                 Stage::Compile,
                 (*total > 0).then(|| done.saturating_sub(1) as f32 / *total as f32),
             ),
-            Self::Install => (Stage::Install, None),
+            Self::Install | Self::Held => (Stage::Install, None),
             Self::Done { .. } => (Stage::Install, Some(1.)),
         };
         Progress { stage, fraction }
@@ -1357,6 +1361,10 @@ impl Step {
                 ),
             },
             Self::Install => tr("Installing the build").into(),
+            Self::Held => tr(
+                "Waiting for another program, such as an antivirus, to let go of the new build…",
+            )
+            .into(),
             Self::Waiting => tr("Cleaning up the last build…").into(),
             Self::Busy => tr("Waiting for another build or a cache cleanup to finish…").into(),
             Self::LeftOut(left) => left.label(),
@@ -1379,6 +1387,8 @@ impl Step {
         match self {
             Self::Rust(_) => tr("Downloading the compiler").into(),
             Self::Tool => tr("Getting the mod tools ready").into(),
+            // The last step when the build is already there.
+            Self::Plan(Plan::UpToDate, _) => tr("Up to date (no build needed)").into(),
             Self::Source(_) | Self::Crates | Self::Plan(..) => tr("Getting ready to build").into(),
             Self::Mixins | Self::CachedMixins | Self::PrebuiltMods => {
                 tr("Preparing your mods").into()
@@ -1490,6 +1500,8 @@ fn run_checked_inner(
         return Err(ran(CANCELLED.into()));
     }
     let _ = writeln!(log, "$ {cmd:?}");
+    // The output is read for whose fault an error is: colour codes would hide that.
+    cmd.env("CARGO_TERM_COLOR", "never");
     if on_stdout.is_some() {
         cmd.stdout(Stdio::piped());
     } else {
@@ -2245,6 +2257,8 @@ pub enum BackUp {
     Shown(Vec<(PathBuf, Vec<String>)>),
     /// To back up whichever it is: the command line's `--back-up-worlds`.
     All,
+    /// This, but the backups are made with the switch to the build ([`build_then`]).
+    Later(Box<BackUp>),
 }
 
 impl BackUp {
@@ -2261,6 +2275,7 @@ impl BackUp {
     /// Both this and `more`.
     fn and(&self, more: Self) -> Self {
         match (self, more) {
+            (Self::Later(this), more) => this.and(more),
             (Self::Ask, more) => more,
             (Self::Shown(old), Self::Shown(new)) => Self::Shown([old.clone(), new].concat()),
             (old, Self::Ask) => old.clone(),
@@ -2276,7 +2291,13 @@ impl BackUp {
                 shown.any(|(path, mods)| path == world && mods.contains(id))
             }),
             Self::All => true,
+            Self::Later(this) => this.covers(world, mods),
         }
+    }
+
+    /// Whether the player agreed to back up `world`.
+    pub(crate) fn names(&self, world: &Path) -> bool {
+        matches!(self, Self::Shown(shown) if shown.iter().any(|(path, _)| path == world))
     }
 }
 
@@ -2455,6 +2476,9 @@ fn guard_worlds(
             stay: String::new(),
             base: String::new(),
         })));
+    }
+    if matches!(back_up, BackUp::Later(_)) {
+        return Ok(());
     }
     for (world, _) in &at_stake {
         let made = crate::worlds::backup(home, world).map_err(|error| {
@@ -3116,6 +3140,7 @@ fn pipeline(
             &libraries,
             &about(route.name(), &internals::Catalog::read(&game.api)?),
             &ordered,
+            progress,
         )?;
         timed("Installing the build", installing)?;
     }
@@ -3228,6 +3253,7 @@ pub fn build(
         asked,
         progress,
         registry_consent,
+        None,
         |result| result,
     )
 }
@@ -3253,6 +3279,7 @@ pub fn build_installed(
         asked,
         progress,
         registry_consent,
+        None,
         |result| result,
     )
 }
@@ -3295,12 +3322,18 @@ fn build_turn(progress: &impl Fn(Step)) -> Result<Turn, Failed> {
     Ok((turn, cache))
 }
 
+/// Moves an instance to the build of the version it is given.
+pub type Switch<'a> = dyn Fn(&str) -> Result<(), String> + 'a;
+
 /// [`build`], handing its result to `deliver` before the old-build cleanup runs (under the same
 /// build lease), so the window need not wait for the cleanup. Returns what `deliver` returned,
 /// once the cleanup has ended. `stage` gives the folder of mods to build; it runs once this build
 /// has its turn and its lease, so what it writes (the shared [`stage_for_build`] folder) is not
 /// replaced by a build it waited for. `installed` says whether those are the instance's
 /// installed mods ([`stage_for_build`]), whose old-format files the log warns of.
+/// With `switch` it ends with that instead of only pointing the instance at the build: an update
+/// whose mods change with it. The backups the player agreed to are then `switch`'s to make, once the
+/// build is there.
 #[allow(clippy::too_many_arguments)]
 pub fn build_then<R>(
     base: &str,
@@ -3311,13 +3344,17 @@ pub fn build_then<R>(
     asked: Asked,
     progress: impl Fn(Step),
     registry_consent: impl Fn(&RegistryInventory) -> bool,
+    switch: Option<&Switch<'_>>,
     deliver: impl FnOnce(Result<String, Failed>) -> R,
 ) -> R {
     let Asked {
         caller,
-        back_up,
+        mut back_up,
         diagnostics,
     } = asked;
+    if switch.is_some() {
+        back_up = BackUp::Later(Box::new(back_up));
+    }
     if let Err(error) = require_consent() {
         return deliver(Err(error));
     }
@@ -3392,13 +3429,12 @@ pub fn build_then<R>(
         check_cancelled()?;
         // A version or channel the player saved while this built wins: the build stays
         // available, the instance keeps their choice.
-        instances::edit_id(&instance.id, |meta| {
-            let unchanged = meta.version == instance.version
-                && meta.channel.unwrap_or_default() == instance.channel;
-            if unchanged {
-                meta.version = Some(built.version.clone());
+        match switch {
+            Some(switch) => switch(&built.version)?,
+            None => {
+                crate::held_update::play_native(instance, &built.version)?;
             }
-        })?;
+        }
         // logged_then() stamps shared build caches under the retained build lease.
         if built.plan != Plan::UpToDate {
             progress(Step::Done {
@@ -3623,9 +3659,9 @@ fn carried_over(name: &std::ffi::OsStr, target: Target) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-
+pub(crate) mod tests {
     use super::*;
+    use crate::instances;
 
     #[test]
     fn nothing_to_build_says_so() {
@@ -3827,7 +3863,7 @@ mod tests {
         (archive, sha256)
     }
     /// `tag` installed by the launcher's own install, from a local server.
-    fn install_release(tag: &str, install: &str) -> Result<(), String> {
+    pub(crate) fn install_release(tag: &str, install: &str) -> Result<(), String> {
         use std::io::Write;
         let (body, sha256) = archive(install);
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3858,7 +3894,7 @@ mod tests {
     }
 
     /// Sets this thread's [`backend::installation::STEP`] hook.
-    fn on_step(hook: impl FnMut(&str) -> Result<(), String> + 'static) {
+    pub(crate) fn on_step(hook: impl FnMut(&str) -> Result<(), String> + 'static) {
         backend::installation::STEP.with(|h| *h.borrow_mut() = Some(Box::new(hook)));
     }
 
@@ -3940,7 +3976,16 @@ mod tests {
             let native = "native-copy-lock";
             let about =
                 serde_json::json!({"base": base, "horizon": "0".repeat(40), "target": "server"});
-            install(base, native, Target::Server, &binary, &[], &about, &[])?;
+            install(
+                base,
+                native,
+                Target::Server,
+                &binary,
+                &[],
+                &about,
+                &[],
+                &|_| {},
+            )?;
             Ok(carried(&Target::Server.directory(native), Target::Server))
         });
     }
@@ -3998,7 +4043,16 @@ mod tests {
             });
             let about =
                 serde_json::json!({"base": base, "horizon": "0".repeat(40), "target": "server"});
-            install(base, native, Target::Server, &binary, &[], &about, &[])
+            install(
+                base,
+                native,
+                Target::Server,
+                &binary,
+                &[],
+                &about,
+                &[],
+                &|_| {},
+            )
         });
         at_lock.recv().unwrap();
         resume.send(()).unwrap();
@@ -4173,7 +4227,16 @@ mod tests {
         let build = move || {
             let about =
                 serde_json::json!({"base": base, "horizon": "0".repeat(40), "target": "server"});
-            install(base, native, Target::Server, &binary, &[], &about, &[])
+            install(
+                base,
+                native,
+                Target::Server,
+                &binary,
+                &[],
+                &about,
+                &[],
+                &|_| {},
+            )
         };
         let (copying, paused) = std::sync::mpsc::channel();
         let (resume, resumed) = std::sync::mpsc::channel::<()>();
@@ -4345,6 +4408,7 @@ mod tests {
             &[],
             &serde_json::json!({"base": base, "horizon": "0".repeat(40), "target": "client"}),
             &[],
+            &|_| {},
         )
         .unwrap();
         backend::need_prepared(native).unwrap();
@@ -4589,6 +4653,10 @@ mod tests {
             (&stake.worlds[..], &stake.mods[..]),
             (&["Home".to_owned()][..], &["earshot".to_owned()][..])
         );
+        // An update backs them up itself, once the build is there.
+        let later = BackUp::Later(Box::new(stake.agreed.clone()));
+        assert_eq!(build(&second, later).unwrap().version, version);
+        assert!(!second.join("backups").exists());
         let built = build(&second, stake.agreed).unwrap();
         assert_eq!((built.version, built.left_out), (version, vec![failed]));
         assert_eq!(fs::read_dir(second.join("backups")).unwrap().count(), 1);
@@ -6309,6 +6377,7 @@ mod tests {
             &[],
             &serde_json::json!({"target":"server"}),
             &[bundle],
+            &|_| {},
         )
         .unwrap_or_else(|error| {
             // install's public error is a String. Recover only the numeric std
@@ -6738,6 +6807,7 @@ mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         drop(cleaning);
@@ -6774,6 +6844,7 @@ mod tests {
             },
             |step| steps.borrow_mut().push(step.label()),
             |_| false,
+            None,
             |result| result,
         );
         arm_cancel();
@@ -6842,6 +6913,7 @@ mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -6920,6 +6992,7 @@ mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -6991,6 +7064,7 @@ mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         cleanup.join().unwrap();
@@ -7029,6 +7103,7 @@ mod tests {
                 steps.borrow_mut().push(step.label());
             },
             |_| false,
+            None,
             |result| result,
         );
         drop(held);
@@ -7173,6 +7248,7 @@ mod tests {
                 }
             },
             |_| false,
+            None,
             |result| result,
         );
         holder.join().unwrap();

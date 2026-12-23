@@ -52,6 +52,7 @@ mod glass_toast;
 mod glass_ui;
 mod glass_versions;
 mod glide;
+mod held_update_dialog;
 mod home;
 mod home_tabs;
 mod import_page;
@@ -378,6 +379,8 @@ struct Launcher {
     /// The build asked for (its base and back-up choice) while the permission question is open:
     /// Allow resumes it, not a plain build.
     native_consent_build: Option<(Option<String>, native_mods::BackUp)>,
+    /// The native update whose mods change with it: builds of its instance on its base use them.
+    native_along: Option<native_build::Along>,
     disk_for: Vec<String>,
     install_error: Option<(String, String)>,
     /// Import a game build (`build_import`, on the Versions page): whether one is being copied in,
@@ -397,6 +400,8 @@ struct Launcher {
     build_import_focus: FocusHandle,
     build_import_cancel_focus: FocusHandle,
     build_import_trust_focus: FocusHandle,
+    /// Instances held back from a newer build their mods don't load on (`held_update_dialog`).
+    held: held_update_dialog::Held,
     /// Native mods (`native_mods`, on the Mods page): the build's step while it runs, why it
     /// failed, and the warning before a build while it is open, with the mods it names.
     native_step: Option<String>,
@@ -1156,6 +1161,7 @@ mod tests {
             group: None,
             version: None,
             channel: Channel::Nightly,
+            held: Default::default(),
             native_profile: Default::default(),
             played: Duration::ZERO,
             last_played: None,
