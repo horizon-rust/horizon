@@ -1516,9 +1516,9 @@ impl Game<'_> {
     /// column) at an entity-ticking loading level, with its entities loaded.
     /// Render light is no part of it: a far forceloaded column reads loaded
     /// before its light job, as vanilla's FULL chunk does.
-    fn command_chunk_loaded(&self, x: i32, z: i32) -> bool {
-        self.tickets.propagated_entity_ticking(x, z)
-            && self.world.chunks.contains_key(&(x, z))
+    fn command_chunk_loaded(&mut self, x: i32, z: i32) -> bool {
+        self.streaming.probe_full_column(&self.world, (x, z))
+            && self.tickets.propagated_entity_ticking(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))

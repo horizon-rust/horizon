@@ -545,6 +545,8 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// Where those entities have been lately, for the copies the clients have of them.
     pub solids: super::solids::Solids,
+    /// Where the shulker boxes' lids have been lately.
+    pub lids: super::lids::Lids,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -1387,6 +1389,7 @@ impl Hub {
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
             solids: Default::default(),
+            lids: Default::default(),
             anticheat: None,
             provenance: None,
             chat_filter: None,
@@ -5372,6 +5375,7 @@ impl Hub {
         self.clear_terrain_cache();
         self.entities.clear();
         self.solids.clear();
+        self.lids.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {

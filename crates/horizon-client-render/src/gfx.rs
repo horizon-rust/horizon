@@ -3319,8 +3319,13 @@ impl Renderer {
         self.prepared_ranges.clear();
     }
 
-    pub async fn new(
-        window: Arc<Window>,
+    /// The window whose surface was configured, including a replacement at startup.
+    pub fn surface_window(&self) -> &Arc<Window> {
+        &self.window
+    }
+
+    pub async fn new<'a>(
+        window: impl Into<RendererWindow<'a>>,
         offscreen: bool,
         sprite_pixels: &[u8],
         sprite_size: u32,
@@ -3345,6 +3350,7 @@ impl Renderer {
         display: output::DisplayReading,
     ) -> Result<Self> {
         shader_loop_proofs();
+        let mut target = window.into();
         let Opened {
             instance,
             surface,
@@ -3371,7 +3377,7 @@ impl Renderer {
                             .take();
                         Some(match spare {
                             Some(surface) => surface,
-                            None => renderer.instance.create_surface(window.clone())?,
+                            None => renderer.instance.create_surface(target.current.clone())?,
                         })
                     },
                     instance: renderer.instance.clone(),
@@ -3385,7 +3391,7 @@ impl Renderer {
             None => {
                 let _step = crate::spans::startup::step("renderer.open_device");
                 open_device(
-                    &window,
+                    &mut target,
                     offscreen,
                     api,
                     request.needs(layers, settings.ray_tracing, settings.terrain_pipeline),
@@ -3393,6 +3399,7 @@ impl Renderer {
                 .await?
             }
         };
+        let window = target.current;
         // A device that is already lost, one `previous` handed over included, makes every
         // resource built below invalid, so building them is work nobody can use (#15464).
         // Report the loss, which the game answers with a renderer on a new device.
@@ -4365,6 +4372,14 @@ impl Renderer {
             )
             .into());
         }
+        let mut atlas_usage = wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
+            | wgpu::TextureUsages::COPY_SRC;
+        if animate::SpriteAnimator::compute(&adapter, &device) {
+            // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
+            atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
+        }
         let atlas = upload::create_texture_with_data(
             &device,
             &queue,
@@ -4379,10 +4394,7 @@ impl Renderer {
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
                 format: wgpu::TextureFormat::Rgba8Unorm,
-                // COPY_SRC: a shader pack's weather copies the rain and snow sprites out.
-                usage: wgpu::TextureUsages::TEXTURE_BINDING
-                    | wgpu::TextureUsages::COPY_DST
-                    | wgpu::TextureUsages::COPY_SRC,
+                usage: atlas_usage,
                 view_formats: &[],
                 texture_binding_view_dimension: None,
             },

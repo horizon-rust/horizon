@@ -1769,6 +1769,10 @@ impl Game<'_> {
                 self.streaming.purge_unknown_tickets();
             }
             horizon_client::spans::time("update_world", || self.update_world());
+            if running == Some(false) {
+                // ServerChunkCache clears its lookup cache even when ticket expiry is frozen.
+                self.streaming.clear_full_column_cache();
+            }
             self.regions
                 .prof
                 .add(super::region_profile::Step::Stream, entering);

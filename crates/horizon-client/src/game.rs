@@ -2435,6 +2435,9 @@ struct Game<'a> {
     provenance_finished_guests: Vec<u32>,
     /// Outer vehicle(s) displaced by nested guest turns, outer first.
     lan_outer_ridings: Vec<Option<u32>>,
+    /// The players whose place a guest took for a turn, outer first: a hit in that turn can
+    /// still lend the body of the one who caused it (`outer_body_of!`).
+    lan_outer_players: Vec<lan_actions::OuterPlayer>,
     /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
     /// restore forgets them while their record is still displaced (`leave_guest`), and crash
     /// teardown keeps their last saved file (`keep_interrupted_players`).
@@ -12499,6 +12502,7 @@ impl<'a> Game<'a> {
             provenance_gone: Vec::new(),
             provenance_finished_guests: Vec::new(),
             lan_outer_ridings: Vec::new(),
+            lan_outer_players: Vec::new(),
             lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
             tick_loop_crashed: false,

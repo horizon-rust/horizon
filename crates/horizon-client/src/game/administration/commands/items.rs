@@ -1724,18 +1724,25 @@ impl Game<'_> {
                 }
             }
             if found.is_empty() {
-                return Err(match &sources[..] {
-                    // ItemCommands.getContainer: a block entity that is no Container
-                    // (a sign, a lectern, a beacon) is no source either.
-                    [Owner::Block(p)] if self.block_container_size(*p).is_none() => err(
+                // BlockItemAccessor.getSlots still requires a container, even for override.
+                if let [Owner::Block(p)] = sources.as_slice()
+                    && self.block_container_size(*p).is_none()
+                {
+                    return Err(err(
                         "commands.item.source.not_a_container",
                         &[&p[0], &p[1], &p[2]],
-                    ),
-                    _ if source_slots.starts_with('{') || source_slots.starts_with('[') => {
-                        err("commands.item.source.no_such_slot.unnamed", &[])
-                    }
-                    _ => err("commands.item.source.no_such_slot", &[&source_slots]),
-                });
+                    ));
+                }
+                // ItemCommands.getItems lets override clear target slots with an empty source.
+                if mode != "override" {
+                    return Err(
+                        if source_slots.starts_with('{') || source_slots.starts_with('[') {
+                            err("commands.item.source.no_such_slot.unnamed", &[])
+                        } else {
+                            err("commands.item.source.no_such_slot", &[&source_slots])
+                        },
+                    );
+                }
             }
             // ItemCommands.applyModifier on each source stack.
             if ctx.get("modifier").is_some() {
