@@ -842,8 +842,7 @@ fn merge_block_entity(original: &Tag, loaded: &Tag, current: &Tag) -> Tag {
     let mut merged = crate::block_entity_nbt::overlay(original, loaded, current);
     let has_items = matches!(current.get("Items"), Some(Tag::List(items)) if !items.is_empty());
     if has_items && let Tag::Compound(map) = &mut merged {
-        map.remove(&"LootTable".into());
-        map.remove(&"LootTableSeed".into());
+        PendingContainerLoot::clear_tags(map);
     }
     let computed: &[&str] = match crate::block_entity_nbt::id(current).as_deref() {
         Some("minecraft:trial_spawner") => &["normal_config", "ominous_config"],
@@ -2085,13 +2084,14 @@ fn encode_root(
             if randomizable_container(e, &block)
                 && let Tag::Compound(map) = &mut saved
             {
-                map.remove(&"LootTable".into());
-                map.remove(&"LootTableSeed".into());
-                if let Some(pending) = extras.and_then(|x| x.pending_loot.get(p)) {
-                    pending.write_tags(map);
-                    if e.slots().iter().any(Option::is_some) {
+                PendingContainerLoot::clear_tags(map);
+                match extras.and_then(|x| x.pending_loot.get(p)) {
+                    Some(pending) if e.slots().iter().any(Option::is_some) => {
                         map.insert("Items".into(), encode_items(e.slots()));
+                        pending.write_beside_items(map);
                     }
+                    Some(pending) => pending.write_tags(map),
+                    None => {}
                 }
             }
             saved
@@ -2417,7 +2417,7 @@ pub(crate) fn retain_entity_metadata(
     let mut source = entry;
     strip_provenance(&mut source);
     if randomizable && let Tag::Compound(map) = &mut source {
-        map.retain(|key, _| !key_is(key, "LootTable") && !key_is(key, "LootTableSeed"));
+        PendingContainerLoot::clear_tags(map);
     }
     extras.block_entity_sources.push((be.0, source));
 }
