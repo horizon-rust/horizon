@@ -92,6 +92,8 @@ class SourceMtimesTests(unittest.TestCase):
         source.write_text("committed since\n")
         self.commit()
         source.write_text("original\n")  # uncommitted, but what the disk built
+        # Edited under a flag that has Git's own index overlook it.
+        self.git("update-index", "--assume-unchanged", "src/other.txt")
         other.write_text("uncommitted edit\n")
         os.utime(source, ns=(1, 1))
         os.utime(other, ns=(1, 1))

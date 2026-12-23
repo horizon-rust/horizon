@@ -16,7 +16,6 @@ import argparse
 import json
 import os
 from pathlib import Path
-import shutil
 import subprocess
 import tempfile
 import time
@@ -40,14 +39,13 @@ def load(snapshot):
 
 def worktree_tree(root):
     """The Git tree of the files as they are now, uncommitted and untracked ones included (ignored ones are not),
-    written through a copy of the index so the checkout's own stays as it was."""
-    index = subprocess.check_output(["git", "rev-parse", "--git-path", "index"], cwd=root, text=True).strip()
+    written through a new index, so the checkout's own stays as it was."""
     with tempfile.TemporaryDirectory() as scratch:
-        copy = os.path.join(scratch, "index")
-        # copy2 keeps the index's date, by which Git knows which entries to read again.
-        shutil.copy2(os.path.join(root, index), copy)
-        env = {**os.environ, "GIT_INDEX_FILE": copy}
-        subprocess.run(["git", "add", "--all"], cwd=root, env=env, check=True)
+        env = {**os.environ, "GIT_INDEX_FILE": os.path.join(scratch, "index")}
+        # From HEAD with no file dates, so `add` reads every file: a copy of the checkout's index would carry its
+        # assume-unchanged and skip-worktree flags, and an edit under one would get main's date.
+        for command in (["read-tree", "HEAD"], ["add", "--all"]):
+            subprocess.run(["git", *command], cwd=root, env=env, check=True)
         return subprocess.check_output(["git", "write-tree"], cwd=root, env=env, text=True).strip()
 
 
