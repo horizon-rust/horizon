@@ -627,6 +627,7 @@ impl Game<'_> {
                         } else {
                             keep[slot] = false;
                             died.remove(&m.id);
+                            player_credit.remove(&m.id);
                             village.mark(slot, &snapshot[slot], &snapshot[slot]);
                             snapshot[slot].alive = false;
                             snapshot[slot].removed = true;
