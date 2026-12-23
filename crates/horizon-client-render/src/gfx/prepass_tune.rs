@@ -9,7 +9,7 @@
 //! gives one ratio of medians; the other way is taken only when it was faster in most pairs and
 //! by more than `GAIN` in the median one, so two about equal ways never alternate. It is timed
 //! again soon after, then ever more rarely while the answer holds, and from the start when the
-//! render size, the view distance or the sample count changes.
+//! render size, the loaded sections or the sample count changes.
 
 use std::time::{Duration, Instant};
 
@@ -27,12 +27,12 @@ const MIN_PAIRS: usize = PAIRS as usize / 2;
 const AGREE: f32 = 0.7;
 /// The other way must be this much faster to be taken.
 const GAIN: f32 = 0.02;
-/// A new pack or render size is timed after this long, so the world has mostly loaded.
+/// A new pack, render size or world is timed after this long without another change.
 const WARM_UP: Duration = Duration::from_secs(3);
 /// Again after this long, doubling while the answer holds, up to `LONGEST`.
 const SOON: Duration = Duration::from_secs(30);
 const LONGEST: Duration = Duration::from_secs(600);
-/// A change of render size or view distance by this factor starts over.
+/// A change of render size or loaded sections by this factor starts over.
 const MUCH: f32 = 1.3;
 
 /// What the choice was measured at.
@@ -40,15 +40,16 @@ const MUCH: f32 = 1.3;
 pub struct Key {
     /// The world's pixels.
     pub pixels: f32,
-    /// The render-distance fog's end, in blocks.
-    pub view: f32,
+    /// Sections with a mesh here: the view distance's measure, and it grows while the world
+    /// loads, which is no state to time.
+    pub sections: f32,
     pub msaa: bool,
 }
 
 impl Key {
     fn far_from(self, then: Key) -> bool {
         let far = |a: f32, b: f32| a.max(b) > a.min(b) * MUCH;
-        far(self.pixels, then.pixels) || far(self.view, then.view) || self.msaa != then.msaa
+        far(self.pixels, then.pixels) || far(self.sections, then.sections) || self.msaa != then.msaa
     }
 }
 
@@ -194,7 +195,7 @@ mod tests {
 
     const KEY: Key = Key {
         pixels: 2e6,
-        view: 256.0,
+        sections: 4000.0,
         msaa: false,
     };
 

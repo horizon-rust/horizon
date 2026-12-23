@@ -13981,7 +13981,7 @@ impl Renderer {
                 let size = world_depth.texture().size();
                 let key = prepass_tune::Key {
                     pixels: size.width as f32 * size.height as f32,
-                    view: frame.fog.map_or(0.0, |f| f.render_distance_end),
+                    sections: self.sections.len() as f32,
                     msaa: msaa_on,
                 };
                 timer.mark(native.tune_prepass(key, Instant::now()));
