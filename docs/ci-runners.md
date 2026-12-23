@@ -28,7 +28,7 @@ while the runner is idle.
 
 Blacksmith's runners (outside GitHub's 20-job pool) took over from GitHub's on 2026-11-17 for jobs that hold no
 secret and neither publish nor release: `checks`' `verify` ([below](#verify-on-blacksmith)), `perf-wasm`,
-`cargo-horizon-mod`'s `plan`, `needs-info`, `stale pull requests`, `l10n (changed paths)`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
+`cargo-horizon-mod`'s `plan`, `wasm std hosts`, `needs-info`, `stale pull requests`, `l10n (changed paths)`, and the bots whenever `SELF_HOSTED_CI=off` sends them away from ours.
 One exception holds secrets there: [hosted parity](#hosted-parity), started by hand, whose fetch step reads the
 maintainers' vanilla data.
 
@@ -56,13 +56,17 @@ maintainers' vanilla data.
   archive's contents, not only for producing the release bytes.
 
 - **Native Clippy**: `checks` lints `horizon-client --no-default-features`, `horizon-threads`, `horizon-perf-format`,
-  `horizon-perf-share` and `horizon-server` on `windows-latest` and Blacksmith's `blacksmith-6vcpu-macos-15`, with all
-  targets and warnings denied.
-  These two jobs start only after Linux `verify-lint` passes, skip documentation-only pull requests and run no tests or
+  `horizon-perf-share` and `horizon-server` on Blacksmith's `blacksmith-8vcpu-windows-2025` and
+  `blacksmith-6vcpu-macos-15`, with all targets and warnings denied.
+  These two jobs run beside Linux `verify-lint`, skip documentation-only pull requests and run no tests or
   release builds. Their result feeds the required `verify` aggregate: a failure or cancellation blocks it, while a
-  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read. Hosted
-  runners keep untrusted builds away from the Mac mini's game files and signing setup; their tokens are read-only.
+  skipped job passes. Main and manual runs also lint; main saves the per-OS Rust caches that pull requests read, which
+  Blacksmith's runners keep in Blacksmith's cache. The runners are disposable, so untrusted builds stay away from the
+  Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips `verify-lint` and therefore its native jobs too; each queued pull request was already linted.
+  Windows moved off GitHub's `windows-latest` on 2026-12-23 (#27155): it finished last in most pull request runs.
+  Blacksmith's Windows runners are in public beta; going back means changing that matrix entry and the one
+  `test_native_lint_coverage_and_host_isolation` expects (`tests/test_ci_runners.py`).
 
 ## verify on Blacksmith
 
@@ -80,12 +84,12 @@ per part, side by side, each on a size that fits it:
 | `verify (launcher)` (`verify-launcher`), when `verify-scope` (`rust_changes.py --launcher`) says the change reaches it | 8 vCPU | no |
 | `verify (Rust tests)` (`verify-test`), when `verify-scope` finds a Rust change | 16 vCPU: a cold build folder compiles the workspace | yes |
 | `verify (mod API)` (`verify-mod-api`), when `verify-scope` says the change can reach the mod API: the comparison and the surface report run on pull requests only; elsewhere it builds the generator to warm its disk | 4 vCPU: the generator and the comparison use one core; only its compiles use more (8 vCPU ran at ~13%) | yes |
-| `verify (Windows Wasm cache)` (`verify-windows-wasm-cache`), also runs chunk-store tests; on pull requests changing `crates/horizon-mod-wasm/`, `crates/horizon-chunk-store/`, workspace Cargo configuration, the Rust toolchain pin, the workflow, or the selector | GitHub's `windows-latest`, x64 MSVC | no |
-| `verify (Linux ARM64 check)` (`verify-linux-arm64`), when `verify-scope` finds a Rust change: a cross `cargo check` for `aarch64-unknown-linux-gnu` of the engine crates (SIMD, core, threads, world, chunk store), with the C cross compiler mimalloc needs | GitHub's `ubuntu-24.04`, x64 cross-checking | no |
+| `verify (Windows Wasm cache)` (`verify-windows-wasm-cache`), also runs chunk-store tests; on pull requests changing `crates/horizon-mod-wasm/`, `crates/horizon-chunk-store/`, workspace Cargo configuration, the Rust toolchain pin, the workflow, or the selector | Blacksmith's `blacksmith-8vcpu-windows-2025`, x64 MSVC | no |
+| `verify (Linux ARM64 check)` (`verify-linux-arm64`), when `verify-scope` finds a Rust change: a cross `cargo check` for `aarch64-unknown-linux-gnu` of the engine crates (SIMD, core, threads, world, chunk store), with the C cross compiler mimalloc needs | 4 vCPU, x64 cross-checking | no |
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
-fresh GitHub runner without a build cache. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
+fresh Blacksmith runner; main's pushes save the Rust cache pull requests read. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
 accepts a skipped part when `verify-scope` answers exactly `false`
 or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a
@@ -101,7 +105,10 @@ Each Linux Rust job keeps its Cargo build folder between runs on a Blacksmith st
 (`tools/ci/build_folder.sh`): one disk per job, so jobs that ran side by side don't replace each other's build. A
 checkout dates every file now; the script gives each file whose Git object is the one the disk's last job saw that
 job's date back (`tools/ci/source_mtimes.py`), so Cargo rebuilds only what changed, and empties a disk past 50 GB
-(`MAX_TARGET_GB`). A failed or cancelled job leaves its disk as it found it. Only main's pushes and the merge queue
+(`MAX_TARGET_GB`). A failed or cancelled job leaves its disk as it found it. The jobs build with
+incremental compilation on, except `verify-test` (`BUILD_INCREMENTAL=0`): its builds are mostly several merges
+behind the disk, where writing the incremental state cost more than reusing it saved (#27157). Testboxes mount its
+disk and build the same way. Only main's pushes and the merge queue
 ask to save the disks (`SAVE_BUILD_DISK` in `ci.yml`); pull requests and [try runs](#try-runs) say `commit: false`,
 build on main's latest and discard what they add. The organisation's branch-protected caches setting also refuses,
 on Blacksmith's side, a pull request's save ("... not a trusted trigger" in its logs) and that of a run on any other
@@ -110,10 +117,17 @@ branch than main ("... is not the default branch"), the merge queue's excepted: 
 fork's copy of the workflow cannot write this repository's disks. Forks' pull requests mount main's disks as well:
 until 2026-11-17 they had a set of their own that nothing could save, so each built the whole workspace (7-10 minutes
 per Rust part, against ~2 for a branch here).
-Because no pull request can save a disk, `verify (mod API)` keeps there what pull requests trust: each saved run's
-mod API snapshot of its commit (`mod-points-snapshots`, the newest 30, a name kept from the job's earlier name), which a
-pull request whose `HEAD^1` is stored compares with instead of building the base
-(`tools/check_mod_api_unchanged.py --snapshots`).
+`verify (mod API)` also keeps two results by commit, on main's pushes and in the merge queue: the generated mod API's
+snapshot (`mod-points-snapshots`, the newest 30, a name kept from the job's earlier name) and the compiled wire layouts
+(`wire-layouts`). A pull request whose `HEAD^1` has them compares with them instead of building the base
+(`tools/check_mod_api_unchanged.py --snapshots`, `tools/ci/surface_report.py`). The disk alone lost most of them, as runs
+that save it side by side replace each other's, so each run also uploads its commit's two as the artifact
+`mod-api-base-<commit>` (7 days), which a pull request fetches (`tools/ci/mod_api_baseline.py`). Any pull request can
+upload an artifact of that name, so one is taken only from a run of `ci.yml` on that very commit for a push to main or a
+`merge_group` event: code of the commit itself. They are keyed by commit rather than by the content of the generator's
+inputs because the generator reads the sources of every `horizon-*` crate, and 212 of 250 merges (2026-12-23) changed
+something under `crates/`. A commit merged past the queue whose push run GitHub cancelled has no results: the pull
+request builds the base.
 
 ## Try runs
 
@@ -133,8 +147,9 @@ git push origin --delete try/<name>                           # when done
 - **Linux**: verify's parts on Blacksmith, as for a push to main: the whole workspace's tests, clippy, the server build,
   the launcher, the Python tests and the whole history's tree check. Not the mod API comparison (pull requests only).
   They mount main's disks and never save them, so a branch near main takes about as long as a pull request: 7 minutes
-  on 2026-11-19, the tree check of the whole history the slowest part. The Windows job took 48: 28 for the game, 4 for
-  the folder, 15 for the launcher's tests.
+  on 2026-11-19, the tree check of the whole history the slowest part. The Windows job took 85 on 2026-12-23: 46 for the
+  game, 5 for the folder, 8 for the Wasm cache tests, 24 for the launcher's; another run had not finished at 90. Its
+  limit is 150 minutes.
 - **Windows x64** (`-f windows=true`, `windows-x64`, on `windows-latest` as the release build): the game built as
   `game-build.yml` builds it, uploaded as the artifact `horizon-windows-x64` (kept 3 days): `horizon-client.exe`,
   `horizon-ctl.exe`, `horizon-prepare.exe`, `horizon-server.exe`, `horizon-wasm-std.wasm` and DXC. No exporters (they
@@ -168,7 +183,9 @@ size, checkout path, toolchain, rustflags, no incremental compilation), so `carg
 --tests` rebuilds only the workspace crates the session's tree changed and those above them (plus
 `horizon-mod-host`, which embeds the commit). The CLI copies changed files with their laptop dates, so a `cargo` wrapper
 in `~/.local/bin` first dates files that differ from `HEAD` and predate the session now: an edit made before main's
-last build would otherwise look already built. A `-p` selection resolves
+last build would otherwise look already built. The sync also dates now every file that differs from the dispatched
+`testbox/*` ref, changed or not, so before the session's first build the same wrapper gives main's dates back to what
+matches main's disk, judged by content, uncommitted files included (`source_mtimes.py --worktree`). A `-p` selection resolves
 other features for shared dependencies and rebuilds those once (`-p horizon-client-lib --lib`: ~170 crates, 2.5 min on
 2026-12-10). After the checkout the job refreshes Git's index, because the CLI's sync (`git reset --hard`) would
 otherwise rewrite, and so date now, every file whose restored date the index did not know.

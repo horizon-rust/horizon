@@ -159,6 +159,10 @@ pub(super) trait Entity: EntityRules {
     fn is_removed(&self) -> bool {
         false
     }
+    /// `Entity.isSpectator` (a player in spectator mode).
+    fn is_spectator(&self) -> bool {
+        false
+    }
     /// `instanceof LivingEntity`.
     fn is_living(&self) -> bool {
         false
@@ -1093,7 +1097,13 @@ impl Game<'_> {
         entity_boxes: &[Aabb],
         client: bool,
         splash: &mut impl FnMut(horizon_client::entities::ItemSplash),
-    ) -> (bool, bool, super::ahead::Landed, Option<Vec3>, Vec<BlockPos>) {
+    ) -> (
+        bool,
+        bool,
+        super::ahead::Landed,
+        Option<Vec3>,
+        Vec<BlockPos>,
+    ) {
         let no_physics = escape_speed.is_some();
         let (step, landed) = self
             .item_tables()
@@ -1137,10 +1147,16 @@ impl Game<'_> {
             }
         }
         let mut bubble_surfaces = Vec::new();
-        let alive = self
-            .item_tables()
-            .settle_item(item, no_physics, step, splash, &mut bubble_surfaces);
-        (alive, false, landed, step.original_movement(), bubble_surfaces)
+        let alive =
+            self.item_tables()
+                .settle_item(item, no_physics, step, splash, &mut bubble_surfaces);
+        (
+            alive,
+            false,
+            landed,
+            step.original_movement(),
+            bubble_surfaces,
+        )
     }
 }
 
@@ -2166,6 +2182,9 @@ impl Entity for Mob {
     }
     fn is_removed(&self) -> bool {
         self.removed
+    }
+    fn is_spectator(&self) -> bool {
+        self.extra.spectator
     }
     fn is_living(&self) -> bool {
         true

@@ -977,6 +977,13 @@ impl Dragon {
     pub(super) fn part_geometry(&self, i: usize) -> (Vec3, Aabb) {
         (self.parts[i].0, self.part_box(i))
     }
+    /// Every part's box while the dragon is present, dying included
+    /// (`EnderDragonPart.isPickable` is unconditional): the boat eye guard's
+    /// pickable enumeration, where `special_targets`' alive gate (the
+    /// crosshair model) does not apply.
+    pub(in crate::game) fn part_boxes(&self) -> [Aabb; 8] {
+        std::array::from_fn(|i| self.part_box(i))
+    }
     fn part_box(&self, i: usize) -> Aabb {
         let (w, h) = PART_SIZES[i];
         let p = self.parts[i].0;
@@ -2152,7 +2159,7 @@ impl Game<'_> {
         self.native_dragon_respawn_stage(level, stage);
     }
     /// Targets for projectiles: dragon parts and crystals.
-    pub(super) fn special_targets(&self) -> Vec<(u32, Aabb)> {
+    pub(in crate::game) fn special_targets(&self) -> Vec<(u32, Aabb)> {
         let mut out = Vec::new();
         if let Some(d) = self.dragon.as_ref().filter(|d| d.alive()) {
             for i in 0..8 {
@@ -2636,8 +2643,10 @@ impl Game<'_> {
             _ => None,
         };
         let credited = guest.is_some_and(|conn| {
-            self.as_guest(conn, |g| g.award_dragon_kill(id, &view, blow, nbt.clone(), direct.clone()))
-                .is_some()
+            self.as_guest(conn, |g| {
+                g.award_dragon_kill(id, &view, blow, nbt.clone(), direct.clone())
+            })
+            .is_some()
         });
         if !credited {
             self.award_dragon_kill(id, &view, blow, nbt, direct);
