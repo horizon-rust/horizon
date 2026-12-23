@@ -15,9 +15,10 @@ fn cut_short(device: &wgpu::Device) -> bool {
     !cfg!(target_arch = "wasm32") && device.adapter_info().backend == wgpu::Backend::Gl
 }
 
-/// Waits for `submission` (`None`: until nothing newer is unfinished either), `timeout` at most. Without one it waits
-/// until the GPU is done, on OpenGL for as long as a driver has to answer at the start
-/// (`device_open_timeout`): a dead OpenGL driver reports no lost device.
+/// Waits for `submission`, `timeout` at most. `None` waits for the newest one, on OpenGL also
+/// for those made during the wait. Without a timeout it waits until the GPU is done, on OpenGL
+/// for as long as a driver has to answer at the start (`device_open_timeout`): a dead OpenGL
+/// driver reports no lost device.
 pub(super) fn wait(
     device: &wgpu::Device,
     submission: Option<wgpu::SubmissionIndex>,
