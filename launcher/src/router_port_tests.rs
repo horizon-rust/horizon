@@ -867,16 +867,19 @@ fn a_server_its_job_found_gone_is_not_mapped_again_until_it_is_seen_to_start() {
     );
 }
 
-/// A stop that arrives while the thread sleeps does not begin a renewal that came due meanwhile.
+/// A stop that arrives while the thread sleeps does not begin a renewal that came due meanwhile,
+/// nor ask the server whether it still runs.
 #[test]
 fn a_job_stopped_between_two_looks_at_its_clocks_starts_no_renewal() {
     let fake = Fake::new();
+    let asked = Arc::new(AtomicBool::new(false));
+    let seen = asked.clone();
     let job = Job::start(
         fake.clone(),
         26011,
-        || true,
+        move || !seen.swap(true, Ordering::SeqCst),
         Duration::from_millis(300),
-        Duration::from_secs(3600),
+        Duration::ZERO,
         Vec::new(),
     );
     until("the mapping", || matches!(job.state(), State::Open { .. }));
@@ -885,6 +888,7 @@ fn a_job_stopped_between_two_looks_at_its_clocks_starts_no_renewal() {
     fake.due.store(true, Ordering::SeqCst);
     assert!(job.wait(Duration::from_secs(10)));
     assert_eq!(fake.calls(), [Call::Map(26011), Call::Remove(26011)]);
+    assert!(!asked.load(Ordering::SeqCst), "the server was asked again");
 }
 
 #[test]
@@ -939,6 +943,44 @@ fn a_server_taking_over_a_port_waits_for_the_removal_of_the_one_that_left_it() {
     assert_eq!(
         fake.calls(),
         [Call::Map(26020), Call::Remove(26020), Call::Map(26020)]
+    );
+    jobs.stop_all(Duration::from_secs(10));
+}
+
+/// Server a ended and b took its port, but the page, which polls only the open server, still calls
+/// a running: b waits until a's own job has found out and removed the mapping they share.
+#[test]
+fn a_server_waits_for_the_port_of_one_that_ended_unseen() {
+    let fake = Fake::new();
+    let a_runs = Arc::new(AtomicBool::new(true));
+    let start = |dir: &Path, port: u16, before: Vec<Previous>| {
+        let (runs, is_a) = (a_runs.clone(), dir == Path::new("a"));
+        Job::start(
+            fake.clone(),
+            port,
+            move || !is_a || runs.load(Ordering::SeqCst),
+            Duration::from_millis(1),
+            Duration::from_millis(5),
+            before,
+        )
+    };
+    let mut jobs = Jobs::default();
+    let (a, b) = (PathBuf::from("a"), PathBuf::from("b"));
+    let both = [(a.clone(), 26040), (b.clone(), 26040)];
+    jobs.sync(&both[..1], start);
+    until("a's mapping", || {
+        matches!(jobs.state(&a), Some(State::Open { .. }))
+    });
+    jobs.sync(&both, start);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(fake.calls(), [Call::Map(26040)]);
+    a_runs.store(false, Ordering::SeqCst);
+    until("b's mapping", || {
+        matches!(jobs.state(&b), Some(State::Open { .. }))
+    });
+    assert_eq!(
+        fake.calls(),
+        [Call::Map(26040), Call::Remove(26040), Call::Map(26040)]
     );
     jobs.stop_all(Duration::from_secs(10));
 }

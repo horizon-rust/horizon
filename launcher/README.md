@@ -111,8 +111,8 @@ The opening, then Play ([clip](docs/opening.webm)):
   running server's port to this computer, with the same code Play with Friends uses (PCP, then
   NAT-PMP, then UPnP; `crates/horizon-friends/src/portmap.rs`). The address it forwards to is that
   of this computer's connection to the internet, so behind a VPN that carries all traffic it can
-  be the VPN's. The port is opened once the Servers page has read the server's settings and seen
-  it running, renewed while the server runs, asked for again a minute after a failure, and
+  be the VPN's. The port is opened once the Servers page has seen the server
+  running, renewed while the server runs, asked for again a minute after a failure, and
   removed when the server stops, the switch goes off or the launcher closes normally. Removal is
   best effort: closing waits up to 30 seconds for it, and a router that does not answer in that
   time keeps the mapping, as after a crash. Closing normally includes closing to update: the server keeps running through the update, and its port is opened

@@ -1233,6 +1233,24 @@ pub fn config(dir: &Path) -> Option<Value> {
     serde_json::from_str(out.trim()).ok()
 }
 
+/// The port the running server in `dir` was started with: `horizon-server` writes server.properties
+/// before every start, while server.toml may already hold the next start's port. None when it can't
+/// be read, or names only this computer: behind `[proxy]` that is the game's own port, not the one
+/// players join.
+pub fn started_port(dir: &Path) -> Option<u16> {
+    let text = fs::read_to_string(dir.join("server.properties")).ok()?;
+    let value = |key: &str| {
+        text.lines()
+            .filter_map(|l| l.split_once('='))
+            .find(|(k, _)| k.trim() == key)
+            .map(|(_, v)| v.trim())
+    };
+    if value("server-ip").is_some_and(|ip| ip.starts_with("127.")) {
+        return None;
+    }
+    value("server-port")?.parse().ok().filter(|p| *p != 0)
+}
+
 /// What `config set` did: the settings applied now, and those waiting for a restart.
 #[derive(Clone, Debug, Default, PartialEq, Deserialize)]
 pub struct Applied {

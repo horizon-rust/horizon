@@ -1005,7 +1005,12 @@ mod tests {
         m.renew().unwrap();
         m.clone().renew().unwrap();
         m.remove();
-        assert_eq!(*held.lock().unwrap(), None, "the router still holds it");
+        // A second answer to the renewal can end `remove` before the router has read the removal.
+        let end = Instant::now() + Duration::from_secs(5);
+        while held.lock().unwrap().is_some() {
+            assert!(Instant::now() < end, "the router still holds it");
+            std::thread::sleep(Duration::from_millis(5));
+        }
     }
 
     #[test]

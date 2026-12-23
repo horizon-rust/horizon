@@ -727,7 +727,13 @@ impl Launcher {
                 servers_page::keep_running_through_update();
                 shut_down(cx)
             }
-            Ok(false) => self.self_update = SelfUpdate::Failed(backend::restart_with(for_minimum)),
+            Ok(false) => {
+                let tx = self.tx.clone();
+                let failed = move |why| {
+                    let _ = tx.send(Msg::LauncherUpdated(Err(why)));
+                };
+                internet::restart(for_minimum, failed, cx)
+            }
             Err(e) => self.self_update = SelfUpdate::Failed(e),
         }
     }

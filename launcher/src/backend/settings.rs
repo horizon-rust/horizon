@@ -588,6 +588,7 @@ impl Settings {
             drop_bad::<bool>(fields, "partner_hidden");
             drop_bad::<Option<String>>(fields, "theme");
             drop_bad::<Option<bool>>(fields, "performance");
+            drop_bad::<bool>(fields, "router_port");
             drop_bad::<Option<String>>(fields, "background");
             drop_bad::<Option<bool>>(fields, "mods_auto_update");
             drop_bad::<Option<u64>>(fields, "native_mods_allowed_at");
@@ -702,6 +703,10 @@ mod tests {
         assert!(!Settings::parse("not json").router_port);
         let on = Settings::parse(r#"{"router_port": true, "keep_versions": 3}"#);
         assert!(on.router_port);
+        // A mistyped switch is off, and loses no other setting.
+        let bad = Settings::parse(r#"{"router_port": "yes", "keep_versions": 3}"#);
+        assert!(!bad.router_port);
+        assert_eq!(bad.keep_versions, Some(3));
         let saved = serde_json::to_value(&on).unwrap();
         assert_eq!(saved["router_port"], true);
         assert_eq!(saved["keep_versions"], 3);

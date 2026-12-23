@@ -3,6 +3,7 @@
 //! (docs/layers.md#file-size): it hands this module the status events and the Overview's panels.
 use super::super::servers_page::Event;
 use super::*;
+use crate::a11y::A11yName;
 use horizon_launcher::router_port::{self, Failure, State};
 use horizon_launcher::servers::Status;
 use std::path::{Path, PathBuf};
@@ -26,18 +27,39 @@ pub(in super::super) fn quit(cx: &mut App) {
         return cx.quit();
     }
     cx.set_quit_mode(gpui::QuitMode::Explicit);
-    let started = std::time::Instant::now();
     cx.spawn(async move |cx| {
-        while router_port::still_waiting(
-            router_port::removals_pending(),
-            started,
-            std::time::Instant::now(),
-        ) {
-            cx.background_executor()
-                .timer(Duration::from_millis(100))
-                .await;
-        }
+        routers_told(cx).await;
         cx.update(|cx| cx.quit());
+    })
+    .detach();
+}
+
+/// Until no router has anything left to be told, or `QUIT_WAIT` has passed.
+async fn routers_told(cx: &gpui::AsyncApp) {
+    let started = std::time::Instant::now();
+    while router_port::still_waiting(
+        router_port::removals_pending(),
+        started,
+        std::time::Instant::now(),
+    ) {
+        cx.background_executor()
+            .timer(Duration::from_millis(100))
+            .await;
+    }
+}
+
+/// Start the launcher again in place of this one (`backend::restart_with`) once the routers are
+/// told, as [`quit`] does: the new one knows nothing of the mappings this one holds. It returns
+/// only when the new one could not start, and `failed` gets the reason.
+pub(in super::super) fn restart(
+    for_minimum: bool,
+    failed: impl FnOnce(String) + 'static,
+    cx: &mut App,
+) {
+    router_port::begin_stop();
+    cx.spawn(async move |cx| {
+        routers_told(cx).await;
+        failed(backend::restart_with(for_minimum));
     })
     .detach();
 }
@@ -130,6 +152,9 @@ impl Launcher {
             .any(|d| self.servers.open.as_ref() == Some(d));
         for dir in &started_now {
             router_port::server_restarted(dir);
+            if let Some(port) = horizon_launcher::servers::started_port(dir) {
+                router_port::note_port(dir, Some(port), true);
+            }
         }
         if reread {
             self.load_details();
@@ -166,8 +191,9 @@ impl Launcher {
     pub(crate) fn router_port_panel(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let on = self.settings.router_port;
-        let toggle =
-            switch("router-port", on, &t).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+        let toggle = switch("router-port", on, &t)
+            .a11y_name(tr("Open the router port by itself"))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                 this.settings.router_port = !this.settings.router_port;
                 this.save_settings();
                 this.sync_router_ports();

@@ -337,7 +337,8 @@ impl Job {
                     if !stopped() && hold.tick(Instant::now()) {
                         publish(hold.state());
                     }
-                    if asked.elapsed() >= alive_every {
+                    // Nor another question to the server, which can take seconds to fail.
+                    if !stopped() && asked.elapsed() >= alive_every {
                         asked = Instant::now();
                         misses = if alive() { 0 } else { misses + 1 };
                         if misses >= ALIVE_MISSES {
@@ -515,12 +516,15 @@ impl Jobs {
         self.stopping.retain(|job| !job.finished());
         for (dir, port) in wanted {
             if !self.jobs.contains_key(dir) && !self.gone.contains(dir) {
-                // Every stopped job still removing a mapping of this port, whichever server it
-                // was for: two servers on one port share the router's mapping, and a removal
-                // landing after the new opening would take it away.
+                // Every job that still has a mapping of this port, whichever server it is for:
+                // two servers on one port share the router's mapping, and a removal landing after
+                // the new opening would take it away. That is the stopped ones still removing it,
+                // and one still held for a server that has ended without the page seeing it (it
+                // polls only the open server), which that job finds out by itself.
                 let before = self
                     .stopping
                     .iter()
+                    .chain(self.jobs.values())
                     .filter(|job| job.port() == *port)
                     .map(Job::previous)
                     .collect();

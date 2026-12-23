@@ -1069,3 +1069,20 @@ fn a_server_has_started_when_it_did_not_run_before_or_runs_with_a_new_engine() {
     // Not running now: no start.
     assert!(!status("restarting", None, 1).started_since(None));
 }
+
+#[test]
+fn a_running_servers_port_is_the_one_it_was_started_with() {
+    let dir = std::env::temp_dir().join(format!("horizon-started-port-{}", std::process::id()));
+    fs::create_dir_all(&dir).unwrap();
+    let port_of = |text: &str| {
+        fs::write(dir.join("server.properties"), text).unwrap();
+        started_port(&dir)
+    };
+    let text = "#Minecraft server properties\nquery.port=25565\nserver-ip=\nserver-port=25570\n";
+    assert_eq!(port_of(text), Some(25570));
+    // Behind `[proxy]` the game listens on a port of its own, for this computer only.
+    assert_eq!(port_of("server-ip=127.0.0.1\nserver-port=40123\n"), None);
+    assert_eq!(port_of("server-port=\n"), None);
+    fs::remove_dir_all(&dir).unwrap();
+    assert_eq!(started_port(&dir), None);
+}
