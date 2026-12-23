@@ -91,7 +91,7 @@ impl Hub {
     /// goes with them to another region's hub, and their turn ends until the next tick.
     pub fn defer_raw_payload(&mut self, delivery: Box<crate::raw_payloads::Delivery>) {
         let Some(conn) = delivery.conn else {
-            self.deferred_payloads.push(delivery);
+            self.deferred_payloads.push(*delivery);
             return;
         };
         self.update_guest(conn, |g| {
@@ -108,7 +108,9 @@ impl Hub {
 
     pub(super) fn begin_payload_poll(&mut self) -> Vec<HostEvent> {
         let mut events = std::mem::take(&mut self.pending_kicks);
-        events.extend(self.deferred_payloads.drain(..).map(HostEvent::RawPayload));
+        for delivery in self.deferred_payloads.drain(..) {
+            events.push(HostEvent::RawPayload(Box::new(delivery)));
+        }
         events
     }
 

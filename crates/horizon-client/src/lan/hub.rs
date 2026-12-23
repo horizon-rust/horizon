@@ -430,7 +430,7 @@ pub struct Hub {
     packet_drain: Option<PacketDrain>,
     /// Payloads of connections still in configuration, refused by a busy guest. A player's wait
     /// at the head of their own inbox instead.
-    deferred_payloads: Vec<Box<crate::raw_payloads::Delivery>>,
+    deferred_payloads: Vec<crate::raw_payloads::Delivery>,
     /// Main-thread world identity used to bind typed network-context player handles.
     pub payload_player_epoch: Option<mod_api::WorldEpoch>,
     /// Clicks on and closings of native mods' menus, for the game.
