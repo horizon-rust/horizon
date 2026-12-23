@@ -30,10 +30,12 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 
 class BaseCommitTests(unittest.TestCase):
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
+        listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
         answers = {
             ("rev-parse", "--is-shallow-repository"): "false\n",
             ("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*"): "",
-            ("for-each-ref", "--merged", "base", "--format=%(refname:strip=2)", "refs/tags/sdk-*"): "sdk-a\nsdk-b\n",
+            ("for-each-ref", *listed): "sdk-a\nsdk-b\nsdk-draft\nsdk-later\n",
+            ("for-each-ref", "--merged", "base", *listed): "sdk-a\nsdk-b\nsdk-draft\n",
             ("rev-parse", "sdk-a^{}"): "a\n",
             ("rev-parse", "sdk-b^{}"): "b\n",
             ("rev-list", "--count", "a..base"): "4\n",
@@ -43,7 +45,16 @@ class BaseCommitTests(unittest.TestCase):
         def git(*args):
             return answers[args]
 
-        self.assertEqual(surface_report.previous_sdk("base", git), "b")
+        def releases(*tags):
+            return lambda path: [{"tag_name": tag, "draft": tag == "sdk-draft"} for tag in tags]
+
+        published = ("launcher@1", "sdk-later", "sdk-draft", "sdk-b", "sdk-a")
+        self.assertEqual(surface_report.previous_sdk("base", git, releases(*published)), "b")
+        with self.assertRaisesRegex(ValueError, "without a tag: sdk-gone"):
+            surface_report.previous_sdk("base", git, releases("sdk-gone", *published))
+        answers[("rev-parse", "sdk-b^{}")] = "a\n"
+        with self.assertRaisesRegex(ValueError, "sdk-b is of commit a"):
+            surface_report.previous_sdk("base", git, releases(*published))
 
     def test_a_pull_request_compares_against_its_merge_commits_first_parent(self):
         sha, _ = surface_report.base_commit("pull_request", "", lambda *a: MERGE, None)
@@ -563,9 +574,12 @@ class MainTests(unittest.TestCase):
             # By its address, as a clone by path ignores the depth of a fetch.
             git("clone", "-q", origin.as_uri(), str(clone), cwd=directory)
 
+            def releases(path):
+                return [{"tag_name": tag, "draft": False} for tag in git("tag", cwd=origin).split()]
+
             seen = []
             code, out, _ = self.run_main(
-                ROOT=clone, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
+                ROOT=clone, github_api=releases, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
                 historical_surface=lambda tool, sha, work: (surface_report.fetch_commit(sha), seen.append(sha)),
                 report=lambda *a: (0, "Surface: additive\n"))
             self.assertEqual((code, seen), (0, [sdk]), out)
@@ -575,7 +589,7 @@ class MainTests(unittest.TestCase):
             newer = commit("pub a: u32,\n// Two more.\n")
             git("tag", f"sdk-{newer}", cwd=origin)
             git("fetch", "-q", "--no-tags", "origin")
-            with mock.patch.object(surface_report, "ROOT", clone):
+            with mock.patch.multiple(surface_report, ROOT=clone, github_api=releases):
                 self.assertEqual(surface_report.previous_sdk(newer), newer)
                 git("remote", "set-url", "origin", (Path(directory) / "gone").as_uri())
                 with self.assertRaises(subprocess.CalledProcessError):
@@ -584,7 +598,7 @@ class MainTests(unittest.TestCase):
             # So it is in a shallow checkout, which lacks the base as well.
             shallow = Path(directory) / "shallow"
             git("clone", "-q", "--depth", "1", "--no-tags", origin.as_uri(), str(shallow), cwd=directory)
-            with mock.patch.object(surface_report, "ROOT", shallow):
+            with mock.patch.multiple(surface_report, ROOT=shallow, github_api=releases):
                 surface_report.fetch_commit(base)
                 self.assertEqual(surface_report.previous_sdk(base), sdk)
 

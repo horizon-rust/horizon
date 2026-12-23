@@ -1816,10 +1816,29 @@ pub(super) mod tests {
         }
     }
 
-    /// Bind the fixture body's canonical identity before configuring its acting context.
+    /// The chunks a join around the origin waits for: the 7x7 around its spawn
+    /// (`PrepareSpawnTask`), wherever in the chunks beside the origin that is.
+    pub(in crate::game) fn load_join_area(game: &mut super::Game<'_>) {
+        for x in -4..=4 {
+            for z in -4..=4 {
+                if !game.world.chunks.contains_key(&(x, z)) {
+                    let chunk = horizon_client::chunk::Chunk::empty(x, z);
+                    game.world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+                }
+            }
+        }
+    }
+
+    /// Bind the fixture body's canonical identity, giving a fixture without a player a body,
+    /// before configuring its acting context.
     pub(in crate::game) fn bind_local_player(game: &mut super::Game<'_>, id: u32, uuid: u128) {
         game.next_entity = game.next_entity.max(id);
-        game.player.as_mut().expect("fixture player body").entity_id =
+        let motion = game.motion;
+        let body = game.player.get_or_insert_with(|| {
+            horizon_client::motion::PlayerMotion::new(motion, horizon_core::geometry::Vec3::ZERO)
+                .unwrap()
+        });
+        body.entity_id =
             i32::try_from(id).expect("fixture entity ID fits the protocol");
         game.level.player_uuid = Some(horizon_client::lan::playerdata::uuid_ints(uuid));
         game.bind_local_player_residency();
@@ -2151,6 +2170,7 @@ pub(super) mod tests {
             assert!(!survives(game, "minecraft:stone"));
             // A client's copy of the level does not ask the part.
             game.options.dedicated = None;
+            game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
             assert!(!survives(game, "minecraft:glass"));
             assert!(survives(game, "minecraft:grass_block"));
         });
@@ -2457,6 +2477,7 @@ pub(super) mod tests {
 
         with_game(|game| {
             game.options.dedicated = Some(Vec::new());
+            game.install_live_features();
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -4079,6 +4100,8 @@ pub(super) mod tests {
             let joined = |game: &mut super::super::Game<'_>, force| {
                 let host = game.lan.as_mut().unwrap();
                 host.hub.config.default_game_mode = 0;
+                // `IntegratedServer.getForcedGameType` forces no mode on an unpublished world.
+                host.hub.config.integrated = false;
                 host.hub.config.force_game_mode = force;
                 host.hub
                     .update_guest(13, |g| {

@@ -586,6 +586,19 @@ impl NativePack {
                 }
                 compute_supported
             })
+            // The grid's draw takes its count from the pick pass, so without indirect draws there
+            // is nothing to draw it with. The rest of the pack does without it: the terrain near
+            // the camera stays flat. Making its buffers anyway is a validation error, which would
+            // refuse the whole pack.
+            .filter(|_| {
+                if !terrain.indirect {
+                    log::warn!(
+                        "Horizon native shader: skipping [displacement] because indirect draws \
+                         are unsupported on this GPU/backend"
+                    );
+                }
+                terrain.indirect
+            })
             .map(|d| {
                 // No more cells than the height maps have texels.
                 let texels = terrain.pbr.map_or(16, |p| p[0].width());
@@ -2046,6 +2059,7 @@ reads = ["hits"]
             entity_maps: [None, None],
             looks: None,
             mesh: None,
+            indirect: true,
         }
     }
 
@@ -2321,16 +2335,35 @@ reads = ["hits"]
             looks: Some(&looks),
             entities: &entities,
             retained_entities: &retained,
+            indirect: flags.contains(wgpu::DownlevelFlags::INDIRECT_EXECUTION),
             ..terrain_shape(&globals, &empty)
         };
-        let report = pack("[material]\nfile = \"material.wgsl\"\n[shadow]\n[displacement]\n");
+        let manifest = "[material]\nfile = \"material.wgsl\"\n[shadow]\n[displacement]\n";
+        // Without indirect draws the pack loads too, its near terrain flat.
+        let flat = TerrainShape {
+            indirect: false,
+            ..shape
+        };
+        let (flat, _) = NativePack::new(
+            &device,
+            &queue,
+            &flat,
+            pack(manifest),
+            &[],
+            Default::default(),
+        )
+        .unwrap();
+        assert!(flat.terrain_layers().unwrap().displaced.is_none());
+        assert!(flat.shadow.as_ref().unwrap().displaced.is_none());
+        let report = pack(manifest);
         let scope = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let (pack, _) =
             NativePack::new(&device, &queue, &shape, report, &[], Default::default()).unwrap();
         assert!(pack.looks);
         let layers = pack.terrain_layers().unwrap();
         let shadow = pack.shadow.as_ref().unwrap();
-        assert!(layers.displaced.is_some() && shadow.displaced.is_some());
+        assert_eq!(layers.displaced.is_some(), shape.indirect);
+        assert_eq!(shadow.displaced.is_some(), shape.indirect);
         // Without `[material] translucent_surface` the translucent draws have the colour alone.
         assert!(layers.translucent_surface.is_none());
         // The terrain's group 0 (`terrain_layouts`) of blank resources.
@@ -2984,6 +3017,7 @@ reads = ["hits"]
             entity_maps: [None, None],
             looks: None,
             mesh: None,
+            indirect: true,
         };
         let build = |entity: &str| {
             let manifest = "schema = 1\nid = \"t\"\nname = \"T\"\nversion = \"1\"\napi = \"0.2\"\n\
