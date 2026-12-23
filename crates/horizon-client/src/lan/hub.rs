@@ -1915,6 +1915,11 @@ impl Hub {
     pub fn watches(&self, g: &Guest) -> bool {
         g.watches_level(&self.config.dimension)
     }
+    /// Whether anyone is sent the entities of the level in place: a guest that watches it, or one
+    /// whose client views it from another.
+    pub fn level_tracked(&self) -> bool {
+        self.guests.iter().any(|g| self.watches(g)) || self.viewed_here()
+    }
     /// The chunk under each player the level in place has to keep loaded: the players placed in
     /// it and the held ones, which are sent its chunks too ([`Self::watches`]), whose `loads`
     /// says so (a spectator may not load chunks). A server with only a held player must load
@@ -5251,7 +5256,7 @@ impl Hub {
         Some(
             self.guests
                 .iter()
-                .filter(|g| self.here(g) || g.views_level(dimension))
+                .filter(|g| self.watches(g) || g.views_level(dimension))
                 .filter(|g| !uuid.is_some_and(|uuid| g.tracker.entity_hidden(uuid)))
                 .map(|g| g.conn)
                 .collect(),
@@ -5395,14 +5400,10 @@ impl Hub {
         // The viewers include the held players: they are shown the entities around them, but are
         // not among the entities shown; then the clients viewing the level (`viewed_levels`).
         let mut views = self.view_outs();
-        let here = |g: &Guest| {
-            g.participates_online() && (g.placed || g.held) && g.dimension == *dimension
-        };
-        outs.resize_with(self.guests.iter().filter(|g| here(g)).count(), Vec::new);
+        let here = |g: &Guest| g.watches_level(dimension);
         // The prediction's replay excuses a client that may still have an entity that left it.
         let recording = self.recording();
         let mut gone = std::mem::take(&mut self.entity_gone);
-        gone.resize_with(outs.len(), Vec::new);
         // Who has their camera on which entity: the viewers' ends of a repair are matched against it.
         let camera_watch: Vec<(i32, u128)> = self
             .guests
@@ -5410,11 +5411,10 @@ impl Hub {
             .filter(|g| here(g))
             .filter_map(|g| Some((g.entity_id, g.camera_target?)))
             .collect();
-        let mut viewers = self.guests.tracking_viewers_and_views(
+        let mut viewers = self.guests.tracking_viewers(
             here,
-            outs.iter_mut()
-                .zip(gone.iter_mut())
-                .map(|(out, gone)| (out, recording.then_some(gone))),
+            &mut outs,
+            (&mut gone, recording),
             true,
             (dimension, &mut views),
         );

@@ -6,6 +6,7 @@
 //! date at the entity type's update interval (`tracking`); each client's
 //! `Tracker` is the set of entities it has been paired with.
 use super::tracking;
+use horizon_protocol::viewed_levels::MAX_ENTITIES;
 use horizon_protocol::{
     buf::pack_degrees,
     entity_data::{Particle, Value, serializer},
@@ -1684,6 +1685,7 @@ impl Entities {
             for v in &mut *viewers {
                 if v.entity_id == e.id
                     || v.tracker.is_tracking(e.id)
+                    || (v.sources.is_some() && v.tracker.len() >= MAX_ENTITIES)
                     || !sees(v, &probe, &chunks, &mut [0], &self.alias, None)
                 {
                     continue;
@@ -2018,7 +2020,7 @@ impl Entities {
                     }
                     let (chunks, held) = (&**chunks, &mut *held);
                     let mut kept = 0;
-                    let room = horizon_protocol::viewed_levels::MAX_ENTITIES;
+                    let room = MAX_ENTITIES;
                     // A client that moved (ChunkMap.move), or whose own entity
                     // appeared or changed section (ChunkMap.tick's movedPlayers), has
                     // every pair checked again.

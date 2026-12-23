@@ -226,7 +226,7 @@ impl Hub {
         for g in self
             .guests
             .iter()
-            .filter(|g| self.here(g) && g.tracker.is_tracking(id))
+            .filter(|g| self.watches(g) && g.tracker.is_tracking(id))
         {
             g.sender.send(body.clone());
         }
@@ -242,7 +242,8 @@ impl Hub {
     fn send_to_tracking_and_self_if(&self, id: i32, packet: &C, eligible: impl Fn(u32) -> bool) {
         let body = packet.encode();
         for g in self.guests.iter().filter(|g| {
-            self.here(g) && (g.entity_id == id || g.tracker.is_tracking(id)) && eligible(g.conn)
+            (self.watches(g) && g.tracker.is_tracking(id) || self.here(g) && g.entity_id == id)
+                && eligible(g.conn)
         }) {
             g.sender.send(body.clone());
         }
