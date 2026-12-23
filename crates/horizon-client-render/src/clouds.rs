@@ -1,4 +1,9 @@
 //! Cloud visibility and flat/fancy cell geometry (`CloudRenderer`).
+use std::sync::Arc;
+
+use crate::gfx::{frame_targets, submit};
+use crate::mesher::Vertex;
+
 /// `EnvironmentAttributes.CLOUD_HEIGHT`'s default, and the overworld's `visual/cloud_height`.
 pub const CLOUD_HEIGHT: f32 = 192.33;
 
@@ -152,10 +157,13 @@ pub fn cells(radius: i32) -> CellIter {
     CellIter::new(radius)
 }
 
+/// The cloud texture: its width, height and which cells are filled.
+type Texture = (u32, u32, Vec<bool>);
+
 /// Per-frame cloud inputs. Resources are immutable for the renderer's lifetime:
 /// resource-pack reloads replace the renderer and its cache together.
 pub struct Input<'a> {
-    pub texture: &'a (u32, u32, Vec<bool>),
+    pub texture: &'a Texture,
     pub uv: [f32; 2],
     pub camera: glam::DVec3,
     /// Camera-sampled `visual/cloud_height` (`EnvironmentAttributes.CLOUD_HEIGHT`).
@@ -167,7 +175,7 @@ pub struct Input<'a> {
     pub color: [f32; 4],
 }
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct MeshKey {
     cell_x: i64,
     cell_z: i64,
@@ -559,8 +567,6 @@ fn emit_flat_cell(vertices: &mut Vec<crate::mesher::Vertex>, x0: f32, z0: f32, u
 }
 
 impl Mesh {
-    /// Returns true only when vertices must be uploaded. Sub-cell motion and
-    /// color changes update only the uniform, as in CloudRenderer.prepare.
     /// Builds the mesh again on the next `prepare`, as for new clouds: its vertices did not
     /// reach the GPU.
     pub fn forget(&mut self) {
@@ -663,7 +669,15 @@ impl Mesh {
         }
     }
 
-    pub fn prepare(&mut self, input: &Input<'_>) -> (bool, Uniform) {
+    #[cfg(test)]
+    fn prepare(&mut self, input: &Input<'_>) -> (bool, Uniform) {
+        self.prepare_on(input, true)
+    }
+
+    /// Returns true only when vertices must be uploaded. Sub-cell motion and color changes
+    /// update only the uniform, as in CloudRenderer.prepare. `helpers`: whether the calling
+    /// thread is the frame's, which alone may share the cells with the frame's helper threads.
+    fn prepare_on(&mut self, input: &Input<'_>, helpers: bool) -> (bool, Uniform) {
         let (key, uniform) = input.state();
         if self.key.as_ref() == Some(&key) {
             return (false, uniform);
@@ -717,7 +731,7 @@ impl Mesh {
         let (sub_x, sub_z) = (key.sub_x, key.sub_z);
         // Each cell's quads come from its own texel alone: a large range's cells are shared with
         // the frame's helper threads, their quads appended in the cells' order either way.
-        let share = self.cells.len() >= SHARED_CELLS;
+        let share = helpers && self.cells.len() >= SHARED_CELLS;
 
         if w.is_power_of_two() && h.is_power_of_two() {
             let w_mask = (w - 1) as usize;
@@ -833,9 +847,299 @@ impl Mesh {
     }
 }
 
+/// What the GPU holds of a [`Mesh`], and what drawing it needs.
+struct Drawn {
+    key: MeshKey,
+    quads: u32,
+    tiles: Vec<CloudTile>,
+    top: f32,
+}
+
+impl Drawn {
+    /// How many cells `key`'s mesh stands from this one, if this one may still be drawn in its
+    /// place: the same shape moved by at most one snap step, the far cells it leaves uncovered
+    /// past the fog (see [`SNAP_CELLS`]). `size`: the texture's, which the cells wrap around.
+    fn stands_for(&self, key: &MeshKey, size: (u32, u32)) -> Option<[i64; 2]> {
+        let same = MeshKey {
+            cell_x: self.key.cell_x,
+            cell_z: self.key.cell_z,
+            ..*key
+        };
+        let moved = [
+            (key.cell_x - self.key.cell_x, i64::from(size.0)),
+            (key.cell_z - self.key.cell_z, i64::from(size.1)),
+        ]
+        .map(|(d, len)| (d + len / 2).rem_euclid(len.max(1)) - len / 2);
+        (same == self.key && moved.iter().all(|d| d.abs() <= SNAP_CELLS)).then_some(moved)
+    }
+}
+
+/// A mesh built and handed to the GPU.
+struct Built {
+    mesh: Mesh,
+    vertices: wgpu::Buffer,
+    indices: wgpu::Buffer,
+    drawn: Drawn,
+}
+
+/// The parts of an [`Input`] a build keeps.
+struct Job {
+    texture: Arc<Texture>,
+    uv: [f32; 2],
+    camera: glam::DVec3,
+    height: f32,
+    time: i64,
+    partial_tick: f64,
+    range: i32,
+    fast: bool,
+    color: [f32; 4],
+}
+
+impl Job {
+    fn input(&self) -> Input<'_> {
+        Input {
+            texture: &self.texture,
+            uv: self.uv,
+            camera: self.camera,
+            height: self.height,
+            time: self.time,
+            partial_tick: self.partial_tick,
+            range: self.range,
+            fast: self.fast,
+            color: self.color,
+        }
+    }
+
+    /// Builds `mesh` for these inputs and writes it into buffers of its size; `None` where
+    /// there was no video memory for them. `helpers`: as [`Mesh::prepare_on`].
+    fn build(
+        &self,
+        mut mesh: Mesh,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        helpers: bool,
+    ) -> Option<Built> {
+        mesh.forget();
+        mesh.prepare_on(&self.input(), helpers);
+        let buffer = |label, data: &[u8], usage: wgpu::BufferUsages| {
+            // Room for one quad where there is none, as a buffer has to hold something to bind.
+            let size = (data.len() as u64).max(4 * std::mem::size_of::<Vertex>() as u64);
+            let usage = usage | wgpu::BufferUsages::COPY_DST;
+            let made = frame_targets::buffer(device, label, size, usage)?;
+            if !data.is_empty() {
+                queue.write_buffer(&made, 0, data);
+            }
+            Some(made)
+        };
+        let vertices = buffer(
+            "Cloud vertices",
+            bytemuck::cast_slice(&mesh.vertices),
+            wgpu::BufferUsages::VERTEX,
+        )?;
+        let indices = buffer(
+            "Cloud tile indices",
+            bytemuck::cast_slice(&mesh.tile_indices),
+            wgpu::BufferUsages::INDEX,
+        )?;
+        let drawn = Drawn {
+            key: mesh.key?,
+            quads: (mesh.vertices.len() / 4) as u32,
+            tiles: mesh.tiles().to_vec(),
+            top: mesh.tile_top(),
+        };
+        Some(Built {
+            mesh,
+            vertices,
+            indices,
+            drawn,
+        })
+    }
+}
+
+/// The renderer's clouds. A flight needs a new mesh every [`SNAP_CELLS`] cells, milliseconds
+/// of building and copying: that one is built on a thread of its own while the mesh before it,
+/// which covers the same clouds, stays drawn. Every other change (the first mesh, the camera
+/// entering or leaving the layer, a jump) is built by the frame that needs it.
+pub(crate) struct Layer {
+    pub vertices: wgpu::Buffer,
+    pub indices: wgpu::Buffer,
+    drawn: Option<Drawn>,
+    /// The builder, with the room its last mesh took; a pending build has it.
+    mesh: Option<Mesh>,
+    pending: Option<std::thread::JoinHandle<Option<Built>>>,
+    /// The texture's copy a build on another thread reads, and which texture it copied.
+    texture: Option<(usize, Arc<Texture>)>,
+}
+
+impl Layer {
+    /// Clouds drawn from `vertices` and `indices` once a frame has some: each holds a quad.
+    pub fn new(vertices: wgpu::Buffer, indices: wgpu::Buffer) -> Self {
+        Self {
+            vertices,
+            indices,
+            drawn: None,
+            mesh: None,
+            pending: None,
+            texture: None,
+        }
+    }
+
+    /// Builds the mesh again on the next `prepare`.
+    pub fn forget(&mut self) {
+        self.drawn = None;
+        self.pending = None;
+    }
+
+    pub fn tiles(&self) -> &[CloudTile] {
+        self.drawn.as_ref().map_or(&[], |d| &d.tiles)
+    }
+
+    pub fn tile_top(&self) -> f32 {
+        self.drawn.as_ref().map_or(0.0, |d| d.top)
+    }
+
+    /// This frame's quads and uniform; `None` where there was no video memory for the mesh.
+    pub fn prepare(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &submit::Queue,
+        input: &Input<'_>,
+    ) -> Option<(u32, Uniform)> {
+        if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
+            let built = self.pending.take().expect("checked above").join();
+            match built.unwrap_or_else(|e| std::panic::resume_unwind(e)) {
+                Some(built) => self.take(built),
+                // No room: build it here, which says so.
+                None => self.drawn = None,
+            }
+        }
+        let (key, mut uniform) = input.state();
+        let size = (input.texture.0, input.texture.1);
+        if let Some(drawn) = &self.drawn {
+            if drawn.key == key {
+                return Some((drawn.quads, uniform));
+            }
+            if let Some([x, z]) = drawn.stands_for(&key, size) {
+                uniform.offset[0] -= (x * 12) as f32;
+                uniform.offset[2] -= (z * 12) as f32;
+                let quads = drawn.quads;
+                if self.pending.is_none() {
+                    self.start(device, queue, input);
+                }
+                return Some((quads, uniform));
+            }
+        }
+        self.pending = None;
+        let job = self.job(input);
+        let mesh = self.mesh.take().unwrap_or_default();
+        let built = job.build(mesh, device, &queue.unordered(), true)?;
+        let quads = built.drawn.quads;
+        self.take(built);
+        Some((quads, uniform))
+    }
+
+    fn start(&mut self, device: &wgpu::Device, queue: &submit::Queue, input: &Input<'_>) {
+        let job = self.job(input);
+        let mesh = self.mesh.take().unwrap_or_default();
+        let (device, queue) = (device.clone(), queue.unordered());
+        let spawned = std::thread::Builder::new()
+            .name("cloud mesh".to_owned())
+            .spawn(move || job.build(mesh, &device, &queue, false));
+        match spawned {
+            Ok(thread) => self.pending = Some(thread),
+            // No thread to be had: the next frame builds it itself.
+            Err(_) => self.drawn = None,
+        }
+    }
+
+    fn job(&mut self, input: &Input<'_>) -> Job {
+        let of = input.texture.2.as_ptr() as usize;
+        let texture = match &self.texture {
+            Some((at, texture)) if *at == of => Arc::clone(texture),
+            _ => {
+                let texture = Arc::new(input.texture.clone());
+                self.texture = Some((of, Arc::clone(&texture)));
+                texture
+            }
+        };
+        Job {
+            texture,
+            uv: input.uv,
+            camera: input.camera,
+            height: input.height,
+            time: input.time,
+            partial_tick: input.partial_tick,
+            range: input.range,
+            fast: input.fast,
+            color: input.color,
+        }
+    }
+
+    fn take(&mut self, built: Built) {
+        self.vertices = built.vertices;
+        self.indices = built.indices;
+        self.drawn = Some(built.drawn);
+        self.mesh = Some(built.mesh);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_snap_step_keeps_the_mesh_before_it_drawn_where_it_stood() {
+        let _gpu = crate::gfx::test_gpu::lock();
+        let Some((_, device, queue)) = crate::gfx::test_gpu::optional_device() else {
+            return;
+        };
+        let queue = submit::Queue::new(queue, false);
+        let quad = || {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: None,
+                size: 4 * std::mem::size_of::<Vertex>() as u64,
+                usage: wgpu::BufferUsages::VERTEX,
+                mapped_at_creation: false,
+            })
+        };
+        let mut layer = Layer::new(quad(), quad());
+        // Every cell filled, on a texture 256 cells wide: the camera starts in cell 0.
+        let texture = (256, 256, vec![true; 256 * 256]);
+        let mut input = Input {
+            texture: &texture,
+            uv: [0.5; 2],
+            camera: glam::DVec3::new(1.0, 100.0, 1.0),
+            height: CLOUD_HEIGHT,
+            time: 0,
+            partial_tick: 0.0,
+            range: 2,
+            fast: true,
+            color: [1.0; 4],
+        };
+        let (quads, first) = layer.prepare(&device, &queue, &input).expect("room");
+        assert!(quads > 0);
+        assert_eq!(first.offset()[0], -1.0);
+        // One snap step (4 cells of 12 blocks): the mesh of cell 0 stays, 49 blocks behind.
+        input.camera.x += 48.0;
+        let (_, stood) = layer.prepare(&device, &queue, &input).expect("room");
+        assert_eq!(stood.offset()[0], -49.0);
+        // The next mesh, of cell 4, takes over: 1 block behind.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        loop {
+            let (_, uniform) = layer.prepare(&device, &queue, &input).expect("room");
+            if uniform.offset()[0] == -1.0 {
+                break;
+            }
+            assert!(std::time::Instant::now() < deadline, "the next mesh never came");
+            std::thread::yield_now();
+        }
+        // Across the texture's edge the mesh before it still stands one step back.
+        input.camera.x = 1.0 - 48.0;
+        layer.prepare(&device, &queue, &input).expect("room");
+        input.camera.x = 1.0;
+        let (_, wrapped) = layer.prepare(&device, &queue, &input).expect("room");
+        assert_eq!(wrapped.offset()[0], -49.0);
+    }
     #[test]
     fn cached_mesh_tracks_geometry_but_not_subcell_motion_or_color() {
         let texture = (8, 8, (0..64).map(|i| i % 3 != 0).collect());

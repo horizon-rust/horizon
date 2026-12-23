@@ -2217,11 +2217,7 @@ pub struct Renderer {
     /// `RenderPipelines.WATER_MASK`: depth writes only, no colour.
     water_mask_pipeline: wgpu::RenderPipeline,
     cloud_pipeline: wgpu::RenderPipeline,
-    cloud_mesh: crate::clouds::Mesh,
-    cloud_buffer: wgpu::Buffer,
-    cloud_capacity: u64,
-    cloud_index_buffer: wgpu::Buffer,
-    cloud_index_capacity: u64,
+    clouds: crate::clouds::Layer,
     cloud_uniform: wgpu::Buffer,
     cloud_group: wgpu::BindGroup,
     additive_pipeline: wgpu::RenderPipeline,
@@ -5797,11 +5793,7 @@ impl Renderer {
             translucent_item_pipeline,
             water_mask_pipeline,
             cloud_pipeline,
-            cloud_mesh: Default::default(),
-            cloud_buffer,
-            cloud_capacity: 4,
-            cloud_index_buffer,
-            cloud_index_capacity: 6,
+            clouds: crate::clouds::Layer::new(cloud_buffer, cloud_index_buffer),
             cloud_uniform,
             cloud_group,
             additive_pipeline,
@@ -6369,7 +6361,7 @@ impl Renderer {
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
-        self.cloud_mesh.forget();
+        self.clouds.forget();
         self.border_stale = true;
         self.animations.forget();
         self.material_animations.forget();
@@ -7765,14 +7757,16 @@ impl Renderer {
         self.occlusion = occlusion::Occlusion::new(layout.min_y(), layout.sections() as i32);
         // The clouds grew to the tallest layer drawn; a new renderer makes four vertices
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
-        self.cloud_mesh = Default::default();
-        let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-        let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
-        if let Some(buffer) =
-            frame_targets::buffer(&self.device, "Cloud vertices", cloud_size, cloud_usage)
-        {
-            self.cloud_buffer = buffer;
-            self.cloud_capacity = 4;
+        let buffer = |label, size, usage| {
+            let usage = usage | wgpu::BufferUsages::COPY_DST;
+            frame_targets::buffer(&self.device, label, size, usage)
+        };
+        let quad = 4 * std::mem::size_of::<Vertex>() as u64;
+        let vertices = buffer("Cloud vertices", quad, wgpu::BufferUsages::VERTEX);
+        let indices = buffer("Cloud tile indices", quad, wgpu::BufferUsages::INDEX);
+        match (vertices, indices) {
+            (Some(v), Some(i)) => self.clouds = crate::clouds::Layer::new(v, i),
+            _ => self.clouds.forget(),
         }
         // The Hi-Z pyramid and the depth it bound are the window's: the next world's
         // first `bind_depth` makes them again. The test and phase 2 buffers the world
@@ -12569,69 +12563,27 @@ impl Renderer {
         let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
             frame.clouds.as_ref().filter(|_| native_clouds)
         {
-            let (rebuilt, uniform) =
-                crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertices.len() as u64;
-            if rebuilt && vertices > 0 {
-                if vertices > self.cloud_capacity {
-                    let capacity = vertices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<Vertex>() as u64;
-                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                    let made = frame_targets::buffer(&self.device, "Cloud vertices", size, usage);
-                    let Some(buffer) = made else {
-                        // The mesh is uploaded again once there is room.
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
-                    };
-                    self.cloud_capacity = capacity;
-                    self.cloud_buffer = buffer;
-                }
-                let tile_indices = self.cloud_mesh.tile_indices.len() as u64;
-                if tile_indices > self.cloud_index_capacity {
-                    let capacity = tile_indices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<u32>() as u64;
-                    let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST;
-                    let made =
-                        frame_targets::buffer(&self.device, "Cloud tile indices", size, usage);
-                    let Some(buffer) = made else {
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
-                    };
-                    self.cloud_index_capacity = capacity;
-                    self.cloud_index_buffer = buffer;
-                }
-                self.uploads.buffer(
-                    &mut encoder,
-                    &self.cloud_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.cloud_mesh.vertices),
-                );
-                self.uploads.buffer(
-                    &mut encoder,
-                    &self.cloud_index_buffer,
-                    0,
-                    bytemuck::cast_slice(&self.cloud_mesh.tile_indices),
-                );
-            }
+            let prepared = crate::spans::time("clouds", || {
+                self.clouds.prepare(&self.device, &self.queue, input)
+            });
+            let Some((quads, uniform)) = prepared else {
+                // The mesh is built again once there is room.
+                self.clouds.forget();
+                return self.abandon_frame(frame_targets::Abandoned::grown(
+                    encoder,
+                    copies,
+                    surface_frame,
+                    fg_frames,
+                    backstop,
+                ));
+            };
             self.uploads.buffer(
                 &mut encoder,
                 &self.cloud_uniform,
                 0,
                 bytemuck::bytes_of(&uniform),
             );
-            ((vertices / 4) as u32, uniform.offset(), uniform.alpha())
+            (quads, uniform.offset(), uniform.alpha())
         } else {
             (0, [0.0; 3], 0.0)
         };
@@ -12640,9 +12592,9 @@ impl Renderer {
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
         let mut cloud_range_count = 0usize;
         if cloud_quads > 0 {
-            let top_y = self.cloud_mesh.tile_top();
+            let top_y = self.clouds.tile_top();
             let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_mesh.tiles();
+            let tiles = self.clouds.tiles();
             let n = tiles.len();
             if (4..=16).contains(&n) {
                 let mut min_x = [0.0f32; 16];
@@ -15408,10 +15360,10 @@ impl Renderer {
                                 pass.set_bind_group(0, &self.entity_group, &[]);
                                 pass.set_bind_group(1, &self.cloud_group, &[]);
                                 pass.set_index_buffer(
-                                    self.cloud_index_buffer.slice(..),
+                                    self.clouds.indices.slice(..),
                                     wgpu::IndexFormat::Uint32,
                                 );
-                                pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
+                                pass.set_vertex_buffer(0, self.clouds.vertices.slice(..));
                                 for range in cloud_ranges {
                                     pass.draw_indexed(range.clone(), 0, 0..1);
                                 }
@@ -15807,7 +15759,7 @@ impl Renderer {
                 // stage blends commutatively; here off-screen sectors are
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
+                pass.set_vertex_buffer(0, self.clouds.vertices.slice(..));
                 pass.draw_indexed(0..cloud_quads * 6, 0, 0..1);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent
@@ -16189,7 +16141,7 @@ impl Renderer {
                 count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
             }));
             post.set_clouds(pack_draws_clouds.then(|| pack_post::Clouds {
-                vertices: self.cloud_buffer.clone(),
+                vertices: self.clouds.vertices.clone(),
                 group: self.cloud_group.clone(),
                 indices: self.indices.clone(),
                 quads: cloud_quads,
