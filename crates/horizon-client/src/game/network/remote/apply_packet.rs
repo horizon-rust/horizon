@@ -1274,8 +1274,18 @@ impl Game<'_> {
                         collector,
                     );
                 }
+                // `handleTakeItemEntity` shrinks an item by the amount taken and removes it when
+                // empty: a partial pickup leaves the rest, whose count `SetEntityData` brings.
+                let rest = self
+                    .dropped
+                    .iter_mut()
+                    .find(|d| d.id == p.item as u32)
+                    .and_then(|d| {
+                        d.stack.count = d.stack.count.saturating_sub(p.amount.max(0) as u32);
+                        (d.stack.count > 0).then_some(())
+                    });
                 // An orb stays: the server may still hold merged ones in it.
-                if !orb {
+                if !orb && rest.is_none() {
                     self.remove_entity(p.item);
                 }
             }

@@ -245,6 +245,34 @@ fn a_client_pickup_sound_takes_the_listeners_random() {
     });
 }
 
+/// `ClientPacketListener.handleTakeItemEntity` shrinks a dropped item by the amount taken and
+/// removes it only when it is empty: a partial pickup leaves the rest on the ground.
+#[test]
+#[ignore = "daily"]
+fn a_client_partial_pickup_keeps_the_rest_of_the_drop() {
+    with_remote_game(|game| {
+        game.dropped.push(ItemEntity::new(
+            9,
+            ItemStack::new("minecraft:stone", 5),
+            Vec3::new(2.5, 64.0, 2.5),
+            Vec3::ZERO,
+            0.0,
+        ));
+        let take = |amount: i32| {
+            C::TakeItemEntity(play::TakeItemEntity {
+                item: 9,
+                player: 1,
+                amount,
+            })
+        };
+        game.handle_packet(take(2)).unwrap();
+        assert_eq!(game.dropped.len(), 1, "a partial pickup removed the drop");
+        assert_eq!(game.dropped[0].stack.count, 3);
+        game.handle_packet(take(3)).unwrap();
+        assert!(game.dropped.is_empty(), "the last of the stack stays");
+    });
+}
+
 /// `Entity.lavaHurt` pitches the burn sound from the item's own random, the
 /// one its constructor drew from.
 #[test]
