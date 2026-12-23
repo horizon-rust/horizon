@@ -1205,7 +1205,10 @@ fn creative_tab_item_variants_emit_component_stacks() {
     let variant = items[1].as_str().unwrap();
     let (tag, consumed) = nbt::parse_snbt(variant).unwrap();
     assert_eq!(consumed, variant.len());
-    assert_eq!(tag.get("id"), Some(&Tag::String("minecraft:barrier".into())));
+    assert_eq!(
+        tag.get("id"),
+        Some(&Tag::String("minecraft:barrier".into()))
+    );
     assert_eq!(tag.get("count"), Some(&Tag::Int(1)));
     assert_eq!(
         tag.get("components")

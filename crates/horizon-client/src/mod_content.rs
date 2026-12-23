@@ -2789,10 +2789,7 @@ impl<'a> Plan<'a> {
             row.set("column", J::Num((slot % 5).into()));
             row.set("page", J::Num((1 + i / 10).into()));
             row.set("title", J::Str(tab.title.clone()));
-            row.set(
-                "icon",
-                stack_entry(&tab.icon, tab.icon_components.as_ref()),
-            );
+            row.set("icon", stack_entry(&tab.icon, tab.icon_components.as_ref()));
             row.set("visible", J::Bool(true));
             let items = tab
                 .items
