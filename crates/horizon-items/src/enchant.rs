@@ -1408,6 +1408,37 @@ impl Enchantments {
         }
         rows
     }
+    /// `EnchantmentHelper.forEachModifier(ItemStack, EquipmentSlot, ...)`: the
+    /// `minecraft:attributes` effects of `stack`'s enchantments that apply in a slot, each
+    /// once (`Enchantment.matchingSlot`). `covers` answers whether a slot group holds the
+    /// slot; a row takes the first group of its enchantment that does.
+    pub fn modifier_rows_in_slot(
+        &self,
+        stack: &ItemStack,
+        covers: impl Fn(&str) -> bool,
+    ) -> Vec<crate::item_data::ModifierRow> {
+        let mut rows = Vec::new();
+        for (id, level) in stack.all_enchantments().iter() {
+            let Some(e) = self.get(id) else { continue };
+            let Some(slot) = e.slots.iter().find(|slot| covers(slot)) else {
+                continue;
+            };
+            for a in e.effects["minecraft:attributes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                rows.push(crate::item_data::ModifierRow::new(
+                    a["attribute"].as_str().unwrap_or(""),
+                    a["id"].as_str().unwrap_or(""),
+                    f64::from(level_value(&a["amount"], *level)),
+                    a["operation"].as_str().unwrap_or("add_value"),
+                    slot,
+                ));
+            }
+        }
+        rows
+    }
     /// Sum of `add_value` amounts of one attribute from enchantments on `stack`.
     pub fn attribute_add(&self, stack: Option<&ItemStack>, attribute: &str) -> f64 {
         stack.map_or(0.0, |s| {

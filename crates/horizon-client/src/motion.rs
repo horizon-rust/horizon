@@ -595,6 +595,10 @@ pub struct PlayerMotion {
     /// worked out by the caller (which knows the blocks); applied before the
     /// move.
     pub nudge: [Option<f64>; 2],
+    /// The server's replay of a client: the next tick meets the shulker boxes' lids as they were
+    /// after this server tick, the second whether they push the player before it. Taken by the
+    /// caller, which has them.
+    pub lids: Option<(u64, bool)>,
     pub last_climbable: Option<BlockPos>,
     /// Result of the latest `LivingEntity.onClimbable` query.
     pub on_climbable: bool,
@@ -1462,6 +1466,13 @@ impl MotionWorld<'_, '_, '_> {
                 .run_sprint_tick(keys, conditions, sprint_window)
         })
     }
+    /// A client's push by its own shulker box ([`Self::lid_push`]) played again: no hook hears it.
+    pub fn replayed_lid_push(&mut self, movement: Vec3) -> Result<()> {
+        self.player.replaying = true;
+        let result = entity_move::move_entity(self, MoverType::ShulkerBox, movement);
+        self.player.replaying = false;
+        result
+    }
     /// A client's tick played again by the server's movement prediction: the
     /// client's own keys, and the sprinting it said it had (its
     /// ServerboundPlayerCommandPacket comes before the tick's move).
@@ -2325,6 +2336,25 @@ impl MotionWorld<'_, '_, '_> {
                         horizon_world::block_landing::LandingEntityKind::Player,
                     )
                     .map_err(|e| e.to_string())?;
+            }
+            // BrittleIceBlock.stepOn: the server's level only, and not inside
+            // spawn protection.
+            if !self.player.client_side
+                && under.is_some_and(|s| s.name == "minecraft:brittle_ice")
+                && !self.tag_items.is_some_and(|items| {
+                    items
+                        .entity_type_tags
+                        .get("minecraft:does_not_break_brittle_ice")
+                        .is_some_and(|kinds| kinds.contains("minecraft:player"))
+                })
+                && !self
+                    .player
+                    .spawn_protection
+                    .is_some_and(|protection| protection.contains(on))
+            {
+                self.player.events.push(MotionEvent::Fall(
+                    crate::landing::FallEvent::BrittleIceStep { position: on },
+                ));
             }
             // SlimeBlock.stepOn: a slow walk on slime drags the horizontal
             // speed (the client moves its own player, so not the server's copy).

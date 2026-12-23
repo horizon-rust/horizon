@@ -4860,8 +4860,8 @@ mod custom_data_equipment_tests {
                         failures.push((i, pattern, actual, want));
                     }
                 }
-                // Existing non-equipment views are unprojected and retain unsupported legacy behavior.
-                assert!(game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
+                // A plain stack is matched on its custom data too.
+                assert!(!game.loot_item_filter(&item_predicate("{h289:99b}"), &stack));
                 assert_eq!(game.world.game_time, clock, "zero observation ticks");
             }
             assert!(

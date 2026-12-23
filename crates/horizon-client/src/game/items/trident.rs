@@ -381,6 +381,7 @@ impl Game<'_> {
             fall_distance: 0.0,
             sound_event: horizon_client::entity_nbt::TRIDENT_HIT_GROUND.to_owned(),
             was_touching_water: false,
+            was_touching_lava: false,
             age: 0,
             owner: 0,
             guest: self.lan_acting,
@@ -661,8 +662,10 @@ impl Game<'_> {
         }
         true
     }
-    /// Apply the environment before impact callbacks can change the world.
+    /// `Entity.applyEffectsFromBlocks`: apply movement effects before impact callbacks run.
     fn trident_block_effects(&mut self, t: &mut ThrownTrident, from: Vec3, to: Vec3) {
+        use horizon_world::fluid::FluidKind;
+
         let extinguished = {
             let rain = self.arrow_rain();
             // Block-contact hooks are already delivered by the game's inside pass.
@@ -670,7 +673,7 @@ impl Game<'_> {
             let (fall_distance, fire_ticks, facts) = (t.fall_distance, t.fire_ticks, scene.facts);
             // HoneyBlock.entityInside, at the end of the move; `doSlideMovement`
             // resets the fall.
-            let (ticks, extinguished, _) =
+            let (ticks, extinguished, visited_fluids) =
                 scene.apply_block_effects(from, to, fall_distance, fire_ticks, |state, p, _| {
                     if &*facts.get(state).name == "minecraft:honey_block"
                         && let Some(v) = horizon_client::projectiles::honey_slide(
@@ -686,6 +689,22 @@ impl Game<'_> {
                     }
                 });
             t.fire_ticks = ticks;
+            // `Entity.updateFallDistanceAndCheckFallDamage`, after honey or other block effects.
+            let dy = to.y - from.y;
+            if dy < 0.0 {
+                t.fall_distance -= dy;
+            }
+            if t.on_ground {
+                t.fall_distance = 0.0;
+            } else if t.was_touching_water
+                || visited_fluids
+                    .iter()
+                    .any(|f| f.same_family(FluidKind::Water))
+            {
+                t.fall_distance *= 0.0;
+            } else if t.was_touching_lava {
+                t.fall_distance *= 0.5;
+            }
             extinguished
         };
         if extinguished {
@@ -1462,7 +1481,9 @@ impl Game<'_> {
                 t.first_tick = false;
                 t.has_been_shot = true;
                 let rain = self.arrow_rain();
-                t.was_touching_water = self.arrow_scene(&rain).in_water(t.position);
+                let scene = self.arrow_scene(&rain);
+                t.was_touching_water = scene.in_water(t.position);
+                t.was_touching_lava = scene.in_lava(t.position);
                 // Entity.updateInWaterStateAndDoFluidPushing: resetFallDistance in water.
                 if t.was_touching_water {
                     t.fall_distance = 0.0;

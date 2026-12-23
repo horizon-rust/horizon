@@ -51,6 +51,8 @@ struct Seen {
     scores: Vec<(String, String, i32)>,
     /// The objectives it was told were made.
     objectives: Vec<String>,
+    /// The objectives it was told were made (true) and taken away, in order.
+    objective_changes: Vec<(bool, String)>,
     /// The team packets: the team, its method and the players named, in order.
     teams: Vec<(String, i8, Vec<String>)>,
     /// The last difficulty it was sent.
@@ -186,8 +188,12 @@ impl Bot {
                             .scores
                             .push((p.owner, p.objective, p.score))
                     }
-                    C::SetObjective(p) if p.method == 0 => {
-                        s.lock().unwrap().objectives.push(p.name)
+                    C::SetObjective(p) if p.method != 2 => {
+                        let mut seen = s.lock().unwrap();
+                        seen.objective_changes.push((p.method == 0, p.name.clone()));
+                        if p.method == 0 {
+                            seen.objectives.push(p.name)
+                        }
                     }
                     C::SetPlayerTeam(p) => {
                         s.lock().unwrap().teams.push((p.name, p.method, p.players))
@@ -2335,6 +2341,86 @@ fn regions_apart<'a>(
             && names.iter().all(|n| region_of_player(g, n).is_some())
     });
     (game, bots, y)
+}
+
+/// A mod's sidebars for a player who goes to another region in the tick they are sent in: their client is never
+/// told of an objective it has (a vanilla one ends its connection at that), and has none once they are taken away.
+#[test]
+#[ignore = "daily"]
+fn a_sidebar_sent_as_its_player_changes_regions_is_added_once_and_taken_away() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) =
+            regions_apart(&mut resources, "region-sidebar", &["Alpha", "Bravo"]);
+        let bravo = offline_uuid("Bravo");
+        let sidebar = |line: String| crate::game::native_server::NativeSidebar {
+            title: horizon_client::text::Text::literal("SMP"),
+            lines: vec![(horizon_client::text::Text::literal(&line), None)],
+        };
+        let changes = |added: bool| {
+            let seen = bots[1].seen.lock().unwrap();
+            seen.objective_changes
+                .iter()
+                .filter(|c| c.0 == added)
+                .count()
+        };
+        for k in 0..4 {
+            let to = [[40.5, y, 5.5], [4800.5, y, 5.5]][k % 2];
+            let left = Arc::new(Mutex::new(false));
+            let tasks = Arc::clone(&game.regions.tasks);
+            let gone = Arc::clone(&left);
+            let board = sidebar(format!("on the way {k}"));
+            let before = changes(true);
+            tasks.entity(
+                bravo,
+                move |w| {
+                    let arrival = super::region_tasks::Arrival {
+                        dim: Dim::Overworld,
+                        position: to,
+                        rotation: None,
+                        keep_motion: false,
+                    };
+                    w.teleport_player_task(bravo, arrival);
+                    let held = |w: &Game<'_>| {
+                        let hub = &w.lan.as_ref().unwrap().hub;
+                        hub.guests.iter().any(|g| g.uuid == bravo)
+                    };
+                    *gone.lock().unwrap() = !held(w);
+                    assert!(w.native_send_sidebar(bravo, Some(&board)));
+                    assert!(w.native_sidebar(bravo, Some(&board)));
+                },
+                None,
+            );
+            until(&mut game, "both sidebars at the client", 60, |_| {
+                changes(true) >= before + 2
+            });
+            assert!(*left.lock().unwrap(), "sent as Bravo was on the way");
+            until(&mut game, "Bravo in the other region", 60, |g| {
+                find(g, "Bravo").is_some_and(|h| h.region.is_some() && is(Some(h.position), to))
+            });
+        }
+        let before = changes(false);
+        game.regions.tasks.entity(
+            bravo,
+            move |w| {
+                assert!(w.native_send_sidebar(bravo, None));
+                assert!(w.native_sidebar(bravo, None));
+            },
+            None,
+        );
+        until(&mut game, "both sidebars taken away", 60, |_| {
+            changes(false) >= before + 2
+        });
+        let mut shown = std::collections::HashSet::new();
+        for (added, name) in &bots[1].seen.lock().unwrap().objective_changes {
+            if *added {
+                assert!(shown.insert(name.clone()), "{name} added twice");
+            } else {
+                assert!(shown.remove(name), "{name} taken away, not there");
+            }
+        }
+        assert!(shown.is_empty(), "{shown:?} left");
+    });
 }
 
 /// The server ticks (as fast as it can, as `until` does) for `secs` seconds; the ticks each cell made meanwhile.

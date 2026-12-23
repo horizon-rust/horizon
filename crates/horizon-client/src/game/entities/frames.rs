@@ -307,7 +307,7 @@ impl Game<'_> {
         use horizon_client::gfx::entity_skin::{SkinJob, SkinPart, SkinVertex};
         let mut models = self.skin_models.borrow_mut();
         let mut frame = self.skin_frame.borrow_mut();
-        let epoch = models.epoch();
+        let epoch = models.generation();
         if stored.is_none_or(|s| s.epoch != epoch) {
             let kept = || quads.iter().filter(|q| !(backing_opaque && q.back_face));
             if kept().any(|q| gpu_frame_axis(q.normal).is_none()) {
