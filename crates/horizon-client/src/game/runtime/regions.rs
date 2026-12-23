@@ -2418,7 +2418,7 @@ impl Game<'_> {
     fn serve_waiting_joins(
         &mut self,
         w: &mut Game<'_>,
-        uid: u32,
+        uid: u64,
         shared: &SetShared,
         joins: &FxHashSet<(i32, i32)>,
     ) {

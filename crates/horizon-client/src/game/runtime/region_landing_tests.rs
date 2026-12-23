@@ -460,7 +460,7 @@ fn a_held_command_runs_with_no_more_than_the_players_level_now() {
                 .unwrap()
                 .deferred_commands
                 .push((command, 0, 0));
-            region_packet_step(a);
+            a.run_guest_commands();
             assert!(a.lan.as_ref().unwrap().deferred_commands.is_empty(), "ran");
             assert_eq!(level_of(a, 12), before);
         });
