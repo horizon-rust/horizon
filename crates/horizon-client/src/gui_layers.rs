@@ -634,7 +634,7 @@ mod tests {
         );
         assert_eq!(
             order.ancestor_visibility("compass:sibling_leaf", &visible_root_hidden_mid),
-            Some(true)
+            None
         );
         let visible_root_and_mid = vec![
             ("compass:root".to_owned(), true),

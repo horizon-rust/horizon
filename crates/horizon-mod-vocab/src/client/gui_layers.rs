@@ -38,6 +38,18 @@ pub struct HudElement {
     pub parent: String,
 }
 
+impl Default for HudElement {
+    /// A default element has no id and no parent, so it is refused at registration
+    /// until both are filled in.
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            placement: GuiLayerPlacement::AboveAll,
+            parent: String::new(),
+        }
+    }
+}
+
 /// Where a mod's HUD layer goes, the four orderings of `RegisterGuiLayersEvent`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: NeoForge's four orderings, matched without a wildcard
