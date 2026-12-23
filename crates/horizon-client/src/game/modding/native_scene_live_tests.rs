@@ -274,7 +274,7 @@ fn a_scene_draws_a_chest_with_the_built_in_renderer() {
         let entity = || {
             mod_api::SceneBlockEntity::new(
                 mod_api::Identifier::parse("minecraft:chest").unwrap(),
-                mod_api::ModBlockEntityFields::default(),
+                mod_api::item::containers::ModBlockEntityFields::default(),
             )
         };
         let drawn = |blocks| {
