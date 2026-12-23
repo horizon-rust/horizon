@@ -218,6 +218,17 @@ impl Game<'_> {
         self.with_level(|_, level, _| level.drop_lost_contents(at, items));
         self.flush_spill();
     }
+    /// Whether a mod removed entity `id` and the sweep has not taken it out yet.
+    pub(in crate::game) fn removal_pending(&self, id: u32) -> bool {
+        let mut pending = self.persist.removals.iter();
+        pending.any(|&t| super::native_entities::target_id(t) == Some(id))
+    }
+    /// Drops what the removed vehicles still hold, before a save that leaves them out.
+    pub(in crate::game) fn spill_pending_removals(&mut self) {
+        for t in self.persist.removals.clone() {
+            self.spill_vehicle(t);
+        }
+    }
     /// Takes out the entities mods removed since the last sweep.
     pub(super) fn native_removals_flush(&mut self) {
         if self.persist.removals.is_empty() {
@@ -485,6 +496,64 @@ mod tests {
                     .is_empty()
             );
             std::fs::remove_dir_all(root).unwrap();
+        });
+    }
+
+    /// A save between a mod's removal and the sweep writes none of the removed entities, of
+    /// any kind, and keeps what a removed vehicle held.
+    #[test]
+    #[ignore = "daily"]
+    fn a_save_before_the_sweep_leaves_removed_entities_out() {
+        use super::super::native_entity_refs::tests::with_game;
+        use horizon_client::{chunk::Chunk, save::SaveDir};
+        use std::sync::Arc;
+
+        with_game(|game| {
+            let root = tempfile::tempdir().unwrap();
+            let shape = game.save.shape;
+            game.save = Arc::new(SaveDir::new(root.path().into(), shape));
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+            game.options.dedicated = Some(Vec::new());
+            game.build_registries();
+            game.set_allow_commands(true);
+            let summons = [
+                "trident",
+                "arrow",
+                "firework_rocket",
+                "item ~ ~ ~ {Item:{id:\"minecraft:stick\"}}",
+                "experience_orb",
+                "armor_stand",
+                "oak_boat",
+                "chest_minecart ~ ~ ~ {Items:[{Slot:0b,id:\"minecraft:diamond\",count:5}]}",
+                "tnt",
+                "falling_block",
+                "item_frame",
+                "painting",
+                "end_crystal",
+                "evoker_fangs",
+                "marker",
+                "zombie",
+            ];
+            for summon in summons {
+                let run = format!("execute positioned 8 70 8 run summon {summon}");
+                assert!(game.run_command(&run), "{summon}");
+            }
+            let saved = |game: &mut super::Game<'_>| {
+                game.save_entities(true).unwrap();
+                SaveDir::new(root.path().into(), shape).load_entities(0, 0)
+            };
+            assert_eq!(saved(game).len(), summons.len());
+            for id in game.live_entity_ids() {
+                assert!(game.entity(id).unwrap().discard(game));
+            }
+            let left = saved(game);
+            assert_eq!(left.len(), 1, "{left:?}");
+            let kept = format!("{left:?}");
+            assert!(kept.contains("minecraft:diamond"), "{kept}");
+            game.native_removals_flush();
+            assert_eq!(saved(game).len(), 1, "the cart spills once");
         });
     }
 

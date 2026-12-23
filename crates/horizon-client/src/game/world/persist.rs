@@ -1439,6 +1439,9 @@ impl Game<'_> {
         for slot in slots {
             match slot {
                 PassengerSlot::Live(rider_id) => {
+                    if self.removal_pending(rider_id) {
+                        continue;
+                    }
                     if let Some(object) = self.mob_object_slot(rider_id) {
                         riders.push(self.mob_object_tree_nbt(object));
                     } else if let Some(body) = self.saved_passenger_body(rider_id) {
@@ -2120,13 +2123,14 @@ impl Game<'_> {
         if !self.lan.as_ref()?.hub.provenance_on() {
             return None;
         }
+        self.spill_pending_removals();
         let dim = dimension_id(self.dim.id());
         let mut owners = HashMap::new();
         let chunks = &self.world.chunks;
         let mut add = |id, at| {
             // Saved under its stored chunk, as the entity itself is.
             let key = chunks.canonical(chunk_of(at));
-            if keys.contains(&key) {
+            if keys.contains(&key) && !self.removal_pending(id) {
                 owners.insert(id, key);
             }
         };
@@ -2298,6 +2302,7 @@ impl Game<'_> {
         } else {
             keys
         };
+        self.spill_pending_removals();
         // The save's own switch too: a panic in the network tick saves with the hub out.
         let active = self.save.provenance_on()
             || self
@@ -2504,6 +2509,12 @@ impl Game<'_> {
                     .entry(self.world.chunks.canonical(chunk_of(o.position)))
                     .or_default()
                     .push((o.id, o.join_seq(), tag));
+            }
+        }
+        // `Entity.shouldBeSaved`: not one a mod removed whose sweep is still to come.
+        if !self.persist.removals.is_empty() {
+            for tags in roots.values_mut() {
+                tags.retain(|(id, ..)| !self.removal_pending(*id));
             }
         }
         // `PersistentEntitySectionManager.storeChunkSections`: section by
