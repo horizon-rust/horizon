@@ -69,13 +69,13 @@ impl DebugHost for Host<'_, '_> {
 }
 
 impl Game<'_> {
-    /// `DebugScreenEntryList.setOverlayVisible`: rebuild on each visibility transition.
     /// `DebugScreenOverlay.showLightmapTexture`.
     fn lightmap_shown(&self) -> bool {
         self.debug_entries
             .enabled("lightmap_texture", self.debug, self.reduced_debug_info())
     }
 
+    /// `DebugScreenEntryList.setOverlayVisible`: rebuild on each visibility transition.
     fn set_debug_overlay(&mut self, visible: bool) {
         if self.debug != visible {
             self.debug = visible;
