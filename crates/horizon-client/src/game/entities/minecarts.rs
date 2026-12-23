@@ -4004,3 +4004,7 @@ mod cart_cost_bench;
 #[cfg(test)]
 #[path = "minecarts/minecart_riders_tests.rs"]
 mod minecart_riders_tests;
+
+#[cfg(test)]
+#[path = "minecarts/rider_fall_tests.rs"]
+mod rider_fall_tests;

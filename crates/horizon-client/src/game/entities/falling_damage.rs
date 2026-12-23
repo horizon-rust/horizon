@@ -3,6 +3,7 @@
 use super::{FallingBlock, Game, Landing};
 use horizon_client::{
     block_contact::{FallBreak, FallCell},
+    blocks::Fluid,
     falling_block,
 };
 use horizon_core::{
