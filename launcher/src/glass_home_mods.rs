@@ -482,6 +482,7 @@ impl Launcher {
                 gpui::Role::Link,
                 trf("Open {page}", &[("page", &row.name)]),
             )
+            .into_any_element()
         } else {
             div()
                 .flex()
@@ -497,6 +498,7 @@ impl Launcher {
                         .opacity(dim)
                         .child(ui::list_text(row.name.clone(), note)),
                 )
+                .into_any_element()
         };
         ui::list_row_static(key, hovered, hover)
             .a11y_name(row.name.clone())
@@ -755,11 +757,13 @@ impl Launcher {
                         tr("The mod's listing in your browser").to_string(),
                         false,
                     )
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        this.mods.route_open = None;
-                        cx.open_url(&page);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| {
+                            this.mods.route_open = None;
+                            cx.open_url(&page);
+                            cx.notify();
+                        },
+                    )),
                 );
             }
         }
@@ -786,11 +790,11 @@ impl Launcher {
                 tr("Where the file is").to_string(),
                 false,
             )
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.mods.route_open = None;
-                    cx.open_with_system(&folder);
-                    cx.notify();
-                })),
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.mods.route_open = None;
+                cx.open_with_system(&folder);
+                cx.notify();
+            })),
         );
         if row.native_id().is_some() {
             menu = menu.child(
