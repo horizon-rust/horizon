@@ -1168,6 +1168,7 @@ fn warm_pool() -> Option<&'static WarmPool> {
                 std::thread::Builder::new()
                     .name(format!("horizon-chunk-encode-{i}"))
                     .spawn(move || {
+                        horizon_threads::sampler::sampled_thread("chunk-encode");
                         let mut done = 0;
                         let mut release_seen = horizon_threads::release_seen();
                         loop {

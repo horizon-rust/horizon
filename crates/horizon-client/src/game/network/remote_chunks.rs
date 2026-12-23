@@ -1016,6 +1016,7 @@ impl ChunkDecoder {
                 .name(format!("Chunk decoder {i}"))
                 .spawn(move || {
                     horizon_threads::chunk_decoder_current();
+                    horizon_threads::sampler::sampled_thread("chunk-decoder");
                     let mut scratch = DecodeScratch::default();
                     let mut release_seen = horizon_threads::release_seen();
                     'worker: loop {

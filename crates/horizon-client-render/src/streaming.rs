@@ -1856,6 +1856,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         self.shared.queue.lock().unwrap().len()
     }
     fn run(&self, worker: usize) -> bool {
+        horizon_threads::sampler::sampled_thread("horizon-worker");
         let Some(job) = self.shared.queue.lock().unwrap().pop() else {
             return false;
         };
@@ -1867,6 +1868,14 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         {
             return true;
         }
+        job_stats::enable(true);
+        let census_key = match &job.job {
+            Job::Mesh(x, sy, z, ..) => Some((5usize, (*x, *sy, *z))),
+            Job::Light(x, z, ..) => Some((4, (*x, 0, *z))),
+            Job::Generate(x, z, ..) => Some((1, (*x, 0, *z))),
+            Job::Decorate(x, z, ..) => Some((2, (*x, 0, *z))),
+            _ => None,
+        };
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
             let kind = match &job.job {
                 Job::Generate(..) => 1,
@@ -1927,6 +1936,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                 cpu.saturating_sub(started).as_nanos() as u64
             };
             job_stats::add(kind, nanos);
+            census(census_key, &done, nanos);
         }
         if let Some(done) = done {
             self.shared.done.send(done);
@@ -10732,5 +10742,36 @@ mod reload_tests {
         world.chunks.remove(&(40, 40));
         let _ = streaming.update(&mut world);
         assert!(!streaming.decorated.contains(&(40, 40)));
+    }
+}
+
+type CensusMap = std::collections::HashMap<(usize, (i32, i32, i32)), u32>;
+static CENSUS: std::sync::Mutex<Option<(CensusMap, std::time::Instant, [u64; 4])>> =
+    std::sync::Mutex::new(None);
+fn census(key: Option<(usize, (i32, i32, i32))>, done: &Option<Done>, nanos: u64) {
+    let Ok(path) = std::env::var("HORIZON_CENSUS") else {
+        return;
+    };
+    let mut lock = CENSUS.lock().unwrap();
+    let (map, last, mesh) = lock.get_or_insert_with(|| (Default::default(), std::time::Instant::now(), [0; 4]));
+    if let Some(key) = key {
+        *map.entry(key).or_default() += 1;
+    }
+    if let Some(Done::Meshed(_, _, _, m, _)) = done {
+        let empty = upload_mesh_bytes(m) == 0;
+        mesh[usize::from(empty)] += 1;
+        mesh[2 + usize::from(empty)] += nanos;
+    }
+    if last.elapsed().as_secs() >= 2 {
+        *last = std::time::Instant::now();
+        let mut hist = [[0u32; 9]; 6];
+        for ((kind, _), n) in map.iter() {
+            hist[*kind][(*n as usize).min(8)] += 1;
+        }
+        let stats: Vec<_> = job_stats::take();
+        horizon_threads::census_line(&path, &format!(
+            "hist gen {:?} dec {:?} light {:?} mesh {:?} | meshes full,empty,ns_full,ns_empty {:?} | jobs {:?}",
+            hist[1], hist[2], hist[4], hist[5], mesh, stats
+        ));
     }
 }

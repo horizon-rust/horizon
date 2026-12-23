@@ -96,6 +96,7 @@ impl CompressionPool {
             // `Record::tag()` can enter a wasm mod, which needs the guest stack.
             let _ =
                 horizon_guest_stack::spawn(format!("horizon-save-compression-{i}"), move || {
+                    horizon_threads::sampler::sampled_thread("save-compression");
                     worker_loop(worker_weak)
                 });
         }

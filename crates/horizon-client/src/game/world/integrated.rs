@@ -819,6 +819,7 @@ impl Game<'_> {
             let _finished = Finished(server_flags.clone());
             // MinecraftServer.spin's Thread.setPriority(8).
             horizon_threads::favour_current();
+            horizon_threads::sampler::sampled_thread("Server thread");
             // A core of its own, its SMT sibling left empty, while it runs.
             let _core = take_server_core();
             let result = serve(

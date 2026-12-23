@@ -1322,3 +1322,10 @@ mod far_thread_cap_tests {
         assert_eq!(super::parse_far_thread_cap(Some("3".into())), Some(3));
     }
 }
+
+pub fn census_line(path: &str, line: &str) {
+    use std::io::Write;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(path) {
+        let _ = writeln!(f, "{line}");
+    }
+}

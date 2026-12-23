@@ -1097,11 +1097,23 @@ impl Worker {
                         }
                         Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => break,
                     };
+                    horizon_threads::sampler::sampled_thread("occlusion");
+                    let t0 = horizon_threads::sampler::thread_cpu_ns();
+                    let edits = job.edits.len();
                     for edit in job.edits.drain(..) {
                         columns.apply(edit);
                     }
+                    let t1 = horizon_threads::sampler::thread_cpu_ns();
                     job.graph
                         .search(&columns, job.camera, job.radius, &mut scratch);
+                    if let Ok(path) = std::env::var("HORIZON_CENSUS") {
+                        horizon_threads::census_line(&path, &format!(
+                            "occ edits {edits} apply {} search {} r {}",
+                            t1 - t0,
+                            horizon_threads::sampler::thread_cpu_ns() - t1,
+                            job.radius
+                        ));
+                    }
                     if done_tx.send((job.graph, job.edits)).is_err() {
                         break;
                     }
