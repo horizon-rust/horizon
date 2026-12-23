@@ -2,7 +2,9 @@
 //! status ping's answer (the server list's) is reused, and otherwise the ping
 //! runs beside the login connection.
 
-use super::{older_server, older_servers_enabled, pinned_older_server, status_exchange};
+use super::{
+    older_server, older_servers_enabled, pinged_version, pinned_older_server, status_exchange,
+};
 use horizon_protocol::adapter::ServerVersion;
 use std::{
     collections::HashMap,
@@ -49,24 +51,6 @@ fn protocol_of(status: &serde_json::Value) -> Option<i32> {
 /// The release a status answer names; `None` for one Horizon doesn't know.
 fn release_of(status: &serde_json::Value) -> Option<ServerVersion> {
     pinged_version(protocol_of(status)?, status["version"]["name"].as_str())
-}
-
-/// The release a status ping states. horizon-server's proxy answers for a game that is restarting with the
-/// protocol it was asked in and its own release's name, so that name counts when it is an older release's.
-/// Other proxies name themselves (`Velocity 1.7.2-26.4.1`), which is no release.
-fn pinged_version(
-    protocol: i32,
-    name: Option<&str>,
-) -> Option<horizon_protocol::adapter::ServerVersion> {
-    use horizon_protocol::adapter::ServerVersion;
-    let version = ServerVersion::from_protocol(protocol)?;
-    if version != ServerVersion::Current {
-        return Some(version);
-    }
-    let named = ServerVersion::ALL
-        .into_iter()
-        .find(|v| Some(v.name()) == name);
-    Some(named.unwrap_or(version))
 }
 
 /// The older release `address` speaks, by a status request (the ping and pong the server list
@@ -150,21 +134,6 @@ mod tests {
     use super::*;
     use crate::net::ping;
     use horizon_protocol::{PROTOCOL_VERSION, connection::Connection, packets::status};
-
-    #[test]
-    fn a_restarting_older_server_is_known_by_its_release_name() {
-        let ping = pinged_version;
-        // horizon-server's proxy while its 26.3 game restarts, asked by this client.
-        assert_eq!(
-            ping(PROTOCOL_VERSION, Some("26.3")),
-            Some(ServerVersion::V26_3)
-        );
-        assert_eq!(ping(777, Some("26.3")), Some(ServerVersion::V26_3));
-        for name in [Some("26.4.1"), Some("Velocity 1.7.2-26.3"), None] {
-            assert_eq!(ping(PROTOCOL_VERSION, name), Some(ServerVersion::Current));
-        }
-        assert_eq!(ping(99999, Some("26.3")), None);
-    }
 
     /// horizon-server's older proxies answer for a restarting game in the asking client's protocol.
     #[test]
