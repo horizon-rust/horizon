@@ -238,9 +238,10 @@ const START_CACHE_LIMIT: usize = 262_144;
 /// player's surroundings hold some 20.
 const START_HELD_LIMIT: usize = 2_048;
 /// The limits of a sibling's cache (see [`StructureState::sibling`]): a batch of 8 x 8 chunks
-/// reads the starts of the 24 x 24 chunks around it, some 7 of which hold one.
+/// reads the starts of the 24 x 24 chunks around it, some 7 of which hold one. A shard keeps 16
+/// per generation, so a world dense with structures doesn't drop one its batch still places.
 const SIBLING_CACHE_LIMIT: usize = 16_384;
-const SIBLING_HELD_LIMIT: usize = 256;
+const SIBLING_HELD_LIMIT: usize = 1_024;
 const START_SHARDS: usize = 64;
 /// Contended chunk builds a generator must have seen before `references`
 /// spends a wait on halo chunks instead of idling on the busy chunk's lock

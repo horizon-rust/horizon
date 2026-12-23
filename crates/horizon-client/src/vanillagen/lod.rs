@@ -944,6 +944,9 @@ mod tests {
                     .recv_timeout(std::time::Duration::from_millis(500))
                 {
                     built.insert(key, columns);
+                } else {
+                    // Critical memory pressure drops requests: ask again.
+                    builder.request(&wanted, [0, 0]);
                 }
             }
             for (key, columns) in &built {
