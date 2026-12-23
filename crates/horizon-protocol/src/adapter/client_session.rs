@@ -48,7 +48,7 @@ use super::{
 use crate::{
     Result, State,
     buf::{Codec, Reader, Writer},
-    entity_data::{ParticleData, Value, serializer},
+    entity_data::{Value, serializer},
     ids as packet_ids,
     packets::{configuration, play},
 };
