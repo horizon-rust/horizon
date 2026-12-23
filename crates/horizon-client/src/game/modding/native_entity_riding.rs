@@ -699,7 +699,7 @@ impl Game<'_> {
                 .native_vehicle_id(Target::Mob(id))
                 .or_else(|| self.native_vehicle_id(Target::General(id)));
         }
-        if current.is_some() {
+        if current.is_some() || self.general_stack_too_deep(rider, vehicle) {
             return None;
         }
         if !force {
@@ -752,6 +752,33 @@ impl Game<'_> {
             _ => return None,
         }
         Some(vehicle_id)
+    }
+
+    /// General entities riding each other save as one nested record, which
+    /// loads at most `MAX_PASSENGER_DEPTH` riders deep. A deeper stack would
+    /// be lost on reload, so no mount may build one.
+    fn general_stack_too_deep(&self, rider: Target, vehicle: Target) -> bool {
+        fn height(game: &Game<'_>, id: u32, left: usize) -> usize {
+            if left == 0 {
+                return 0;
+            }
+            let above = game.general_riders(id);
+            1 + above
+                .map(|row| height(game, row.id, left - 1))
+                .max()
+                .unwrap_or(0)
+        }
+        let (Target::General(rider), Target::General(vehicle)) = (rider, vehicle) else {
+            return false;
+        };
+        // One vehicle at the bottom plus the riders above it.
+        let most = mod_api::general_entity_limits::MAX_PASSENGER_DEPTH as usize + 1;
+        let below = std::iter::successors(self.general_row(vehicle), |row| {
+            self.general_row(row.mount?)
+        })
+        .take(most)
+        .count();
+        below + height(self, rider, most) > most
     }
 
     pub(in crate::game) fn set_general_mount(&mut self, id: u32, vehicle: u32, order: i64) {
