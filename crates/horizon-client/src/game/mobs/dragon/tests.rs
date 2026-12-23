@@ -1,4 +1,5 @@
 use super::*;
+use horizon_client::projectiles::ProjectileKind;
 
 #[test]
 #[ignore = "daily"]
@@ -1340,7 +1341,6 @@ fn deferred_killing_blow_clamps_health_until_handle_killing_blow() {
             HIT,
             DamageKind::PlayerAttack,
             None,
-            None,
             true,
             false
         ),
@@ -1364,7 +1364,6 @@ fn deferred_killing_blow_clamps_health_until_handle_killing_blow() {
             10.0,
             HIT,
             DamageKind::PlayerAttack,
-            None,
             None,
             true,
             false,
