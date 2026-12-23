@@ -88,12 +88,15 @@ impl MobIndex {
     }
 }
 
+/// How far back from its old slot [`IdIndex::find`] looks for a shifted entry.
+const SHIFT_WALK: usize = 64;
+
 /// A self-validating id → position cache for one entity list whose ids are
 /// unique (falling blocks, primed TNT, dropped items, experience orbs), as
 /// [`MobIndex`] is for mobs. A hit is checked against the list, so a stale
 /// slot left by a removal, a swap, a dimension change or a reused id can
 /// never answer wrongly: it misses, adds just the tail slot when the entry
-/// was appended last, walks back from the slot for one that removals shifted,
+/// was appended last, walks a short way back from the slot for one that removals shifted,
 /// and otherwise falls back to the linear search and rebuilds. The map stays
 /// bounded at `2 * items.len() + 32` slots (pruned by a rebuild if churn leaves stale entries behind), and [`Self::clear`]
 /// empties it when the list itself is cleared. A server burst (thousands of
@@ -117,11 +120,13 @@ impl IdIndex {
                 return Some(i);
             }
             // A removal keeps the order, so a shifted entry is a few places back. A rebuild
-            // for it would cost the whole list after every removal in a burst of them.
-            let before = &items[..i.min(items.len())];
-            if let Some(at) = before.iter().rposition(|item| id_of(item) == id) {
-                self.slots.insert(id, at as u32);
-                return Some(at);
+            // for it would cost the whole list after every removal in a burst of them. After
+            // many removals at once the walk stops short, and one rebuild repairs them all.
+            let end = i.min(items.len());
+            let start = end.saturating_sub(SHIFT_WALK);
+            if let Some(at) = items[start..end].iter().rposition(|item| id_of(item) == id) {
+                self.slots.insert(id, (start + at) as u32);
+                return Some(start + at);
             }
         }
         if let Some(last) = items.last()

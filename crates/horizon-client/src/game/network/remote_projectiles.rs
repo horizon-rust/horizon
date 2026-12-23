@@ -2,7 +2,7 @@
 //! end crystals on a server's client (`ClientPacketListener.handleAddEntity`
 //! and `handleSetEntityData`): the server simulates them, the client draws
 //! them where it says and interpolates their moves.
-use super::remote::TrackedKind;
+use super::remote::{TrackedKind, tracked_kind};
 use super::{FallStep, FallingBlock, Game, fireworks::fireworks_of};
 use horizon_client::items::ItemStack;
 use horizon_client::projectiles::{Hit, Projectile, ProjectileKind, ProjectileWorld};
@@ -868,7 +868,13 @@ impl Game<'_> {
             t.fuse > 0
         });
         if let Some(r) = self.remote.as_mut() {
-            r.discarded.extend(discarded);
+            // Not an id that has since gone to another kind of entity.
+            let entities = &r.entities;
+            r.discarded.extend(discarded.into_iter().filter(|id| {
+                entities
+                    .get(id)
+                    .is_some_and(|t| tracked_kind(&t.kind) == TrackedKind::Tnt)
+            }));
         }
         // PrimedTnt.tick: while the fuse is still lit, a client adds one SMOKE
         // particle at (x, y + 0.5, z). The server's Level.addParticle never
