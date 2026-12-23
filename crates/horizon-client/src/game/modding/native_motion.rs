@@ -89,11 +89,21 @@ impl Game<'_> {
         if let Some(p) = self.player.as_mut() {
             p.position = to;
             p.old_position = to;
+            // The last move's contacts describe where the player was.
+            p.collision = Default::default();
+            p.ground.horizontal_collision = false;
         }
         self.previous_position = to;
+        // Ground and its supporting block at the destination (a zero displacement refreshes
+        // them as the server's own translation does), before anything is told of the move.
+        let _ = self.with_displacement_motion(|motion| {
+            motion.predict_player_displacement(horizon_core::geometry::Vec3::ZERO)
+        });
         let id = super::wire_entity_id_to_u32(self.own_entity_id());
         self.entity_section_step(id, [from.x, from.y, from.z], [to.x, to.y, to.z]);
         if let Some(remote) = self.remote.as_mut() {
+            // Kept from the first move until the server hears of it.
+            remote.local_position_base.get_or_insert(from);
             remote.position_sender.request_position();
         }
         true

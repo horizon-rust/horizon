@@ -148,6 +148,10 @@ impl Game<'_> {
                     r.position_sender
                         .update(pos, (yaw, pitch), on_ground, collision)
             {
+                if matches!(packet, S::MovePlayerPos(_) | S::MovePlayerPosRot(_)) {
+                    // The server has the position now, a client mod's move included.
+                    r.local_position_base = None;
+                }
                 out.push(packet);
                 moved_or_rotated = true;
             }

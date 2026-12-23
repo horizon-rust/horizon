@@ -191,7 +191,7 @@ impl Game<'_> {
         Ok(())
     }
 
-    fn with_displacement_motion<R>(
+    pub(super) fn with_displacement_motion<R>(
         &mut self,
         f: impl FnOnce(&mut MotionWorld<'_, '_, '_>) -> R,
     ) -> R {

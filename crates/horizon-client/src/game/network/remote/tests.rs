@@ -8297,3 +8297,81 @@ fn client_chat_clear_can_keep_the_chat() {
         assert_eq!(*ASKED.lock().unwrap(), [true, false]);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_position() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_protocol::packets::play::{self, Clientbound as C, relative as rel};
+
+    with_client_game(|game| {
+        let (_reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap();
+        let start = game.player.as_ref().unwrap().position;
+        let target = [start.x + 5.0, 70.5, start.z];
+        for x in [start.x, target[0]] {
+            let key = ((x.floor() as i32) >> 4, (start.z.floor() as i32) >> 4);
+            if !game.world.chunks.contains_key(&key) {
+                game.world.chunks.insert(
+                    key,
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(key.0, key.1)),
+                );
+            }
+        }
+        // Stone under the destination, and contacts left from where the player was.
+        game.world
+            .set(target[0].floor() as i32, 69, target[2].floor() as i32, stone)
+            .unwrap();
+        {
+            let p = game.player.as_mut().unwrap();
+            p.ground.on_ground = false;
+            p.collision.horizontal = true;
+        }
+
+        assert!(<dyn mod_api::ClientHost>::set_local_player_position(
+            game, target
+        ));
+        let p = game.player.as_ref().unwrap();
+        assert!(p.ground.on_ground, "ground is found at the destination");
+        assert!(!p.collision.horizontal, "the last move's contacts are gone");
+
+        // The server moves the player it has (at `start`) 10 along x, and puts y and z
+        // exactly: x lands 10 from where the server had the player, not from the prediction.
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 1,
+            position: [10.0, 80.0, 3.5],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: rel::X,
+        }))
+        .unwrap();
+        let at = game.player.as_ref().unwrap().position;
+        assert_eq!([at.x, at.y, at.z], [start.x + 10.0, 80.0, 3.5]);
+        assert_eq!(game.previous_position.x, start.x + 10.0);
+
+        // Once the server has the position, a relative teleport counts from the player again.
+        assert!(<dyn mod_api::ClientHost>::set_local_player_position(
+            game,
+            [at.x + 2.0, at.y, at.z]
+        ));
+        game.remote.as_mut().unwrap().local_position_base = None;
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 2,
+            position: [10.0, 0.0, 0.0],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: rel::X | rel::Y | rel::Z,
+        }))
+        .unwrap();
+        let after = game.player.as_ref().unwrap().position;
+        assert_eq!(after.x, at.x + 2.0 + 10.0);
+    });
+}
