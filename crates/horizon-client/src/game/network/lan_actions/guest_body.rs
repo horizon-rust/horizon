@@ -223,23 +223,15 @@ impl Game<'_> {
         // `Entity.doCheckFallDamage` per move, at that move's end
         // (`handleMovePlayer`'s `setPos`): skipped whole — no fall distance
         // gained, landed or reset — while the box touches an unloaded chunk.
-        let move_touching: Vec<bool> = {
-            let mut at = Vec3::new(end[0], end[1], end[2]);
-            for m in moves.iter().rev() {
-                let d = m.delta();
-                at = Vec3::new(at.x - d[0], at.y - d[1], at.z - d[2]);
-            }
-            moves
-                .iter()
-                .map(|m| {
-                    let d = m.delta();
-                    at = Vec3::new(at.x + d[0], at.y + d[1], at.z + d[2]);
-                    touching_unloaded_chunk([at.x, at.y, at.z], dimensions, |x, z| {
-                        self.world.chunks.contains_key(&(x, z))
-                    })
+        // A teleport may have moved the player on since, so not from `end`.
+        let move_touching: Vec<bool> = moves
+            .iter()
+            .map(|m| {
+                touching_unloaded_chunk(m.to, dimensions, |x, z| {
+                    self.world.chunks.contains_key(&(x, z))
                 })
-                .collect()
-        };
+            })
+            .collect();
         let mut soul = None;
         // What the guest's record says before its turn: a turn that leaves it so, in the blocks'
         // quiet, needs no turn of its own for what follows it.
@@ -344,7 +336,6 @@ impl Game<'_> {
             // passed a resetting block) ended, if one did, and whether the player was alive
             // then: the hazards below may kill it later in this tick.
             let mut fall_ended = None;
-            let mut at = start;
             let had_moves = !moves.is_empty();
             for ((queued, moved), touching) in moves
                 .into_iter()
@@ -353,7 +344,8 @@ impl Game<'_> {
             {
                 let on_ground = queued.on_ground;
                 let movement = Vec3::new(moved[0], moved[1], moved[2]);
-                at = at.add_vector(movement);
+                // Not counted back from the player: a teleport may have moved it on since.
+                let [from, at] = [queued.from, queued.to].map(|p| Vec3::new(p[0], p[1], p[2]));
                 let landed = (|| -> horizon_client::Result<()> {
                     w.set_on_ground_with_movement(
                         on_ground,
@@ -368,7 +360,7 @@ impl Game<'_> {
                     // ServerPlayer.updateFallDistanceAndCheckFallDamageForClientControlledEntity.
                     if moved[1] < 0.0
                         && !riding
-                        && w.server_fall_resets(at.subtract(movement), at, portal_is_instant)?
+                        && w.server_fall_resets(from, at, portal_is_instant)?
                     {
                         fall_ended.get_or_insert((at, !w.player.health.dead_or_dying()));
                     }
