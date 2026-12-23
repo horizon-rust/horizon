@@ -911,6 +911,7 @@ mod tests {
                 let shaper = generator.chunk_shaper().map(|s| &**s);
                 decorated_batch(
                     &mut worker,
+                    &terrain.alias(),
                     origin,
                     BATCH,
                     shaper,
