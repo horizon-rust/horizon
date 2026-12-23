@@ -1624,6 +1624,14 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
         return false;
     }
+    // A damaged report `complete_reports` removed, until a copy or a preparation puts it back.
+    if resources.join(REPORT_DAMAGED).exists()
+        && !RUNTIME_REPORTS
+            .iter()
+            .all(|name| resources.join(name).is_file())
+    {
+        return false;
+    }
     let Ok(entries) = fs::read_dir(resources) else {
         return false;
     };
@@ -1897,6 +1905,14 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         if !resources_compatible(&source, &target, &manifest) {
             continue;
         }
+        // Never spreads a damaged report; one that is only missing is `complete_reports`' to add.
+        if !prepared_at(&from)
+            || RUNTIME_REPORTS
+                .iter()
+                .any(|name| damaged(&from.join(name)))
+        {
+            continue;
+        }
         // Copied while no install swaps `other`'s folder (`version_lock`); skipped while one does.
         let Some(_copying) = installation::try_version_lock_in(versions, &other) else {
             continue;
@@ -2128,13 +2144,18 @@ pub fn reuse_prepared_everywhere() -> Vec<(String, String)> {
 fn reuse_prepared_in(versions: &Path) -> Vec<(String, String)> {
     let mut tags = installed_in(versions);
     tags.reverse();
+    let complete = || {
+        for tag in &tags {
+            complete_reports(versions, tag);
+        }
+    };
+    // First, so a version repaired here can serve one without resources; then the new copies.
+    complete();
     let reused = tags
         .iter()
         .filter_map(|tag| reuse_prepared(versions, tag).map(|from| (tag.clone(), from)))
         .collect();
-    for tag in &tags {
-        complete_reports(versions, tag);
-    }
+    complete();
     reused
 }
 
@@ -2142,12 +2163,40 @@ fn reuse_prepared_in(versions: &Path) -> Vec<(String, String)> {
 /// (without them no server can be joined or hosted) and the command tree.
 const RUNTIME_REPORTS: [&str; 2] = ["registries.json", "commands.json"];
 
+/// Left in resources a damaged report was removed from (`prepared_at`).
+const REPORT_DAMAGED: &str = "horizon-report-damaged";
+
+/// Whether the report at `path` is there and whole: it starts with `{` and ends with `}`. Reads
+/// only its two ends, as every start asks this of every version. A power cut leaves a file of
+/// zero bytes or a cut-off one.
+fn readable(path: &Path) -> bool {
+    use std::io::{Read, Seek, SeekFrom};
+    let ends = || -> std::io::Result<bool> {
+        let mut file = fs::File::open(path)?;
+        let length = file.metadata()?.len();
+        let mut end = Vec::new();
+        (&file).take(64).read_to_end(&mut end)?;
+        let starts = end.trim_ascii_start().starts_with(b"{");
+        file.seek(SeekFrom::Start(length.saturating_sub(64)))?;
+        end.clear();
+        file.read_to_end(&mut end)?;
+        Ok(starts && end.trim_ascii_end().ends_with(b"}"))
+    };
+    ends().unwrap_or(false)
+}
+
+/// Whether there is a report at `path` that cannot be read.
+fn damaged(path: &Path) -> bool {
+    path.is_file() && !readable(path)
+}
+
 /// Puts the data generator reports the game reads at run time (`RUNTIME_REPORTS`) into a prepared version's
-/// resources when they are missing. Preparers before they shipped there left them only in the
+/// resources when they are missing or damaged. Preparers before they shipped there left them only in the
 /// scratch output of the version that ran the data generator (`.local/datagen/out/reports`),
 /// and resources copied from another version (`reuse_prepared`) came without them. They depend
 /// only on the server jar, so the version's own scratch output or any installed version pinning
-/// the same jar serves, and no new preparation is needed. Returns whether all are there.
+/// the same jar serves, and no new preparation is needed. A damaged report none of them can
+/// replace is removed (`remove_damaged_report`). Returns whether all are there and whole.
 fn complete_reports(versions: &Path, tag: &str) -> bool {
     let target = versions.join(tag);
     let to = resources_at(&target);
@@ -2156,7 +2205,7 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
     }
     let missing: Vec<_> = RUNTIME_REPORTS
         .iter()
-        .filter(|name| !to.join(name).is_file())
+        .filter(|name| !readable(&to.join(name)))
         .collect();
     if missing.is_empty() {
         return true;
@@ -2181,8 +2230,11 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
     }
     let mut complete = true;
     for name in missing {
-        let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| p.is_file()) else {
+        let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| readable(p)) else {
             complete = false;
+            if damaged(&to.join(name)) {
+                remove_damaged_report(&to, &reports(&target), name);
+            }
             continue;
         };
         // Copied beside it and renamed: an interrupted copy never looks complete.
@@ -2194,6 +2246,23 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         }
     }
     complete
+}
+
+/// Removes the damaged report `name`, so the preparer writes it again: preparers before #26499
+/// keep any file that is there.
+fn remove_damaged_report(resources: &Path, scratch: &Path, name: &str) {
+    // The marker first: without it the version would still count as prepared.
+    if fs::write(resources.join(REPORT_DAMAGED), "").is_err() {
+        return;
+    }
+    let _ = fs::remove_file(resources.join(name));
+    if damaged(&scratch.join(name)) {
+        let _ = fs::remove_file(scratch.join(name));
+    }
+    // Vanilla's generator skips what its cache says this Minecraft version already wrote.
+    if let Some(out) = scratch.parent() {
+        let _ = fs::remove_dir_all(out.join(".cache"));
+    }
 }
 
 /// What a prepared version may lack that the launcher adds without preparing again, each copied
@@ -4031,8 +4100,9 @@ pub fn ready(tag: &str) -> Result<(), NotReady> {
         }
     }
     let tag = about.as_ref().map_or(tag, |about| about.base.as_str());
+    // Before the check: a damaged report it cannot replace makes the version unprepared.
+    complete_reports(&versions_dir(), tag);
     if check_prepared(tag) {
-        complete_reports(&versions_dir(), tag);
         Ok(())
     } else {
         Err(NotReady::Unprepared(tag.to_owned()))
@@ -9045,7 +9115,11 @@ pub fn {f}("
         };
         let resources = |tag: &str| resources_at(&versions.join(tag));
         let datagen = |tag: &str, name: &str| {
-            write(tag, &format!(".local/datagen/out/reports/{name}"), tag);
+            write(
+                tag,
+                &format!(".local/datagen/out/reports/{name}"),
+                &format!("{{{tag}}}"),
+            );
         };
 
         // Prepared before the reports shipped with the resources: its own scratch output.
@@ -9061,7 +9135,7 @@ pub fn {f}("
             for name in RUNTIME_REPORTS {
                 assert_eq!(
                     fs::read_to_string(resources(tag).join(name)).unwrap(),
-                    "v2026.10.13"
+                    "{v2026.10.13}"
                 );
             }
         }
@@ -9077,6 +9151,74 @@ pub fn {f}("
             .filter(|n| n.contains("partial"))
             .count();
         assert_eq!(left, 0);
+        let _ = fs::remove_dir_all(&versions);
+    }
+
+    #[test]
+    fn a_damaged_report_is_never_copied_and_is_repaired_or_asks_for_prepare() {
+        let versions = std::env::temp_dir().join(format!(
+            "horizon-launcher-damaged-report-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&versions);
+        let write = |tag: &str, path: &str, text: &str| {
+            let path = versions.join(tag).join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        };
+        let lock = serde_json::json!({"minecraft": {"version": "26.3", "client_sha1": "c", "server_sha1": "s"}});
+        let release = |tag: &str| {
+            write(tag, COMPLETE, "");
+            write(tag, "research-lock.json", &lock.to_string());
+            write(
+                tag,
+                "mods/horizon/src/test/java/dev/horizonlab/parity/VanillaHeightmapOracle.java",
+                "",
+            );
+        };
+        let resources = |tag: &str| resources_at(&versions.join(tag));
+        let prepared = |tag: &str, registries: &str| {
+            release(tag);
+            let file = |name: &str| format!(".local/horizon-client/26.3/{name}");
+            write(tag, &file(RESOURCES_MANIFEST), "{}");
+            write(tag, &file("registries.json"), registries);
+            write(tag, &file("commands.json"), "{}\n");
+        };
+        let registries = |tag: &str| fs::read_to_string(resources(tag).join("registries.json"));
+        let zeros = "\0\0\0\0";
+
+        // The first donor in line is cut off: the next one serves, and it repairs the first.
+        prepared("v1", "{\"good\": {}}\n");
+        prepared("v2", "{\"cut\": ");
+        release("v3");
+        assert_eq!(reuse_prepared(&versions, "v3"), Some("v1".into()));
+        assert!(complete_reports(&versions, "v2"));
+        assert_eq!(registries("v2").unwrap(), registries("v1").unwrap());
+
+        // Damaged everywhere, the generator's own output too: removed, and Prepare is asked for.
+        for tag in ["v1", "v2", "v3"] {
+            fs::write(resources(tag).join("registries.json"), zeros).unwrap();
+        }
+        write("v1", ".local/datagen/out/reports/registries.json", zeros);
+        write("v1", ".local/datagen/out/.cache/reports", "");
+        release("v4");
+        assert!(reuse_prepared_in(&versions).is_empty());
+        for tag in ["v1", "v2", "v3"] {
+            assert!(registries(tag).is_err());
+            assert!(!prepared_at(&resources(tag)));
+        }
+        assert!(!versions
+            .join("v1/.local/datagen/out/reports/registries.json")
+            .exists());
+        assert!(!versions.join("v1/.local/datagen/out/.cache").exists());
+
+        // One prepared again serves the others at the next start.
+        fs::write(resources("v2").join("registries.json"), "{}").unwrap();
+        reuse_prepared_in(&versions);
+        for tag in ["v1", "v3", "v4"] {
+            assert!(prepared_at(&resources(tag)), "{tag}");
+            assert_eq!(registries(tag).unwrap(), "{}");
+        }
         let _ = fs::remove_dir_all(&versions);
     }
 
