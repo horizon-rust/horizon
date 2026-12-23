@@ -19,9 +19,9 @@ pub(super) fn note(capture: &Capture) -> String {
         .iter()
         .any(|n| n.players.iter().any(|p| !p.name.is_empty()));
     let names = if named {
-        "the net section holds player names; no UUIDs"
+        "the net section holds player names, marks what was typed; no UUIDs"
     } else {
-        "no names, UUIDs"
+        "the net section holds no player names, marks what was typed; no UUIDs"
     };
     format!(
         "note    chunk coordinates and entity/block type names are included; {names}, addresses, seed or world name"
@@ -418,6 +418,7 @@ fn memory(view: &View, side: Side) -> Vec<Line> {
                 |(_, rest)| rest.trim_end_matches(']'),
             );
             let change = first
+                .filter(|f| !f.unmeasured(last, path))
                 .map(|f| format!(" ({:+.0})", value - f.get(path).unwrap_or(0.0)))
                 .unwrap_or_default();
             format!(

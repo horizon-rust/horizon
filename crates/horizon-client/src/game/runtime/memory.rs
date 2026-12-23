@@ -567,7 +567,9 @@ fn flatten(path: String, value: &Value, rows: &mut Vec<(String, f64)>) {
 /// A list row's name as a capture may hold it: one that looks like a path, a UUID, an IP
 /// address or an e-mail (a resource pack or a mod may name a GPU object so) becomes `redacted`.
 fn public_key(name: &str) -> &str {
-    let path = name.starts_with(['/', '~'])
+    let path = name
+        .split_whitespace()
+        .any(|word| word.len() > 1 && word.starts_with(['/', '~']))
         || name.contains(['\\', '@'])
         || ["/home/", "/Users/"].iter().any(|p| name.contains(p));
     let mut tokens = name.split(|c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '.'));
@@ -812,11 +814,15 @@ impl Game<'_> {
         } else {
             server
         };
+        let missing = server.is_none() && self.integrated.is_some();
         let mut report = self.memory_report_with(server);
         if let Some(players) = &mut report.players {
             players.anonymise();
         }
-        flatten_report(&serde_json::to_value(report).unwrap_or(Value::Null))
+        let mut rows = flatten_report(&serde_json::to_value(report).unwrap_or(Value::Null));
+        // Told apart from a server that holds nothing (`horizon_perf::view::SERVER_PART_MISSING`).
+        rows.extend(missing.then(|| ("server_part_missing".to_owned(), 1.0)));
+        rows
     }
 
     fn memory_report_with(&self, server: Option<ServerSide>) -> MemoryReport {
@@ -1075,6 +1081,7 @@ mod tests {
             "renderer": { "gpu": { "by_label_mb": [
                 ["/home/someone/pack/composite", 1.0],
                 ["C:\\Users\\someone\\a.png", 1.0],
+                ["pack /opt/secret/a", 1.0],
                 ["skin 069a79f4-44e9-4726-a5be-fca90e38aaf5", 1.0],
                 ["server 192.168.1.20", 1.0],
                 ["server [2001:db8::1234]:25565", 1.0],
@@ -1086,7 +1093,7 @@ mod tests {
         let hidden: Vec<_> = rows.iter().filter(|r| r.0.contains("redacted")).collect();
         assert_eq!(
             hidden,
-            [&("renderer.gpu.by_label_mb[redacted]".to_owned(), 5.0)]
+            [&("renderer.gpu.by_label_mb[redacted]".to_owned(), 6.0)]
         );
         let paths: Vec<_> = rows.into_iter().map(|(p, _)| p).collect();
         for expected in [
@@ -1099,7 +1106,7 @@ mod tests {
         ] {
             assert!(paths.iter().any(|p| p == expected), "{expected}: {paths:?}");
         }
-        for leak in ["Secret", "someone", "069a79f4", "192.168", "2001"] {
+        for leak in ["Secret", "secret", "someone", "069a79f4", "192.168", "2001"] {
             assert!(!paths.iter().any(|p| p.contains(leak)), "{leak}: {paths:?}");
         }
     }
