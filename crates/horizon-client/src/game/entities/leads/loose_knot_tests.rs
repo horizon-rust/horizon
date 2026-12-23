@@ -24,6 +24,9 @@ fn a_summoned_knot_draws_without_a_lead_within_32_blocks() {
         // The knot is at 6.5, 200.375, 6.5.
         assert_eq!(drawn(game, [6.5, 200.375, 38.4]), KNOT);
         assert_eq!(drawn(game, [6.5, 200.375, 38.5]), 0);
+        // A mod's render hooks get its own id.
+        let id = game.others.iter().next().unwrap().id;
+        assert_eq!(game.knot_id([6, 200, 6]), id);
         assert!(game.run_command("kill @e[type=leash_knot]"));
         assert_eq!(drawn(game, [6.5, 200.375, 8.0]), 0);
     });
