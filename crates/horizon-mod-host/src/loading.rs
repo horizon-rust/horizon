@@ -185,9 +185,22 @@ pub fn main_with(
                 eprintln!("Horizon: cannot migrate built-in mod preferences: {error}");
                 std::process::exit(1);
             }
-            let (mut wasm, packages) =
-                horizon_mod_wasm::load_installed(launch, &horizon_client::logging::player_dir());
+            // The native code mods this executable runs: a wasm mod may depend on one of them,
+            // and one of them on a wasm mod, across targets.
+            let running: Vec<_> = native
+                .packages()
+                .iter()
+                .map(|p| &p.manifest)
+                .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
+                .collect();
+            let (mut wasm, packages) = horizon_mod_wasm::load_installed(
+                launch,
+                &horizon_client::logging::player_dir(),
+                &running,
+            );
             let mut mods = mods;
+            // A native mod whose wasm dependency didn't load is refused with it, by name.
+            mods.retain(|entry| !wasm.refused.iter().any(|(id, _)| id == entry.fields().id));
             mods.extend(std::mem::take(&mut wasm.mods));
             // One installed dispatch order for both targets; ties retain bundle order.
             let code_manifests: Vec<_> = native

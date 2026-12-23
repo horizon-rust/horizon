@@ -269,9 +269,14 @@ impl std::error::Error for Refusal {}
 /// two mods sharing a dependency share its group, so a library has one copy. A mod whose
 /// required dependency is missing, or whose linked hashes or toolchain disagree, is refused
 /// with every mod depending on it.
+///
+/// A dependency on one of the `native` mods this game runs (and no wasm mod of that id) is on the
+/// other target: it is reached through the game, never linked, so it adds no member and no link
+/// edge. The game's joint resolution of both targets still checks its version and orders it.
 fn groups(
     packages: &[WasmPackage],
     side: horizon_mod_package::manifest::Side,
+    native: &[&Manifest],
 ) -> (Vec<Vec<usize>>, Vec<(String, Refusal)>) {
     let by_id: BTreeMap<&str, usize> = packages
         .iter()
@@ -279,9 +284,14 @@ fn groups(
         .map(|(i, p)| (p.manifest.id.as_str(), i))
         .collect();
     let mut refused: BTreeMap<usize, Refusal> = BTreeMap::new();
+    let elsewhere = |id: &str| !by_id.contains_key(id) && native.iter().any(|m| m.id == id);
     let declared: Vec<_> = packages
         .iter()
-        .map(|p| dependencies::from_manifest(&p.manifest.dependencies, side))
+        .map(|p| {
+            let mut declared = dependencies::from_manifest(&p.manifest.dependencies, side);
+            declared.retain(|dependency| !elsewhere(&dependency.id));
+            declared
+        })
         .collect();
     // Engine internals are native-only. A mod dependency's internals stay inside the group.
     for (i, package) in packages.iter().enumerate() {
@@ -505,9 +515,15 @@ pub fn refusal(id: &str) -> Option<Refusal> {
 /// `player_dir` is the client's already resolved options directory, not the shared game/cache
 /// directory. Dedicated startup reads properties in its game directory instead.
 /// Refusals are reported and published for the Mods page and content filtering.
+///
+/// `running` are the native code mods this game runs. A wasm mod may depend on one of them, and
+/// one of them on a wasm mod: such a dependency crosses targets and is never linked. A native mod
+/// whose wasm dependency is refused here is refused too (and so are the wasm mods depending on it),
+/// so [`Loaded::refused`] can name native ids: the host leaves those out of its dispatch list.
 pub fn load_installed(
     launch: &horizon_mod_package::selection::LaunchArguments,
     player_dir: &Path,
+    running: &[&Manifest],
 ) -> (Loaded, horizon_mod_package::selection::StartupPackages) {
     let game_dir = &launch.context.game_dir;
     let dev = &launch.context.dev_mods;
@@ -611,11 +627,24 @@ pub fn load_installed(
                 Some(&cache),
                 memory_cap_mib,
                 launch.installation_side(),
+                running,
             )
         }
     };
     refused.append(&mut loaded.refused);
     report_refusals(&refused, &mut std::io::stdout().lock());
+    let across = loaded.refuse_across(running, &refused, launch.installation_side());
+    for (id, why) in &across {
+        use std::io::Write as _;
+        let target = if running.iter().any(|m| m.id == *id) {
+            "native"
+        } else {
+            "wasm"
+        };
+        log::warn!("{target} mod {id} refused: {why}");
+        let _ = writeln!(std::io::stdout().lock(), "{target} mod {id} refused: {why}");
+    }
+    refused.extend(across);
     let _ = REFUSED.set(refused.clone());
     loaded.refused = refused;
     let _ = MODULES.set(
@@ -651,6 +680,56 @@ impl Loaded {
         } else {
             Err(refused)
         }
+    }
+
+    /// Refuses, until nothing changes, each running code mod (one of the `native` mods or a
+    /// loaded wasm mod) whose required dependency was `refused` or is refused by this pass. Within
+    /// one target that already happened; this carries a refusal across targets, so a native mod
+    /// whose wasm library didn't load stays out, and so does a wasm mod depending on that native
+    /// mod. The wasm mods it refuses leave `self`; the native ids are only returned.
+    fn refuse_across(
+        &mut self,
+        native: &[&Manifest],
+        refused: &[(String, Refusal)],
+        side: horizon_mod_package::manifest::Side,
+    ) -> Vec<(String, Refusal)> {
+        let mut out: Vec<(String, Refusal)> = Vec::new();
+        loop {
+            let off = |id: &str| refused.iter().chain(&out).any(|(refused, _)| refused == id);
+            let next = native
+                .iter()
+                .copied()
+                .chain(&self.manifests)
+                .filter(|manifest| !off(&manifest.id))
+                .find_map(|manifest| {
+                    dependencies::from_manifest(&manifest.dependencies, side)
+                        .into_iter()
+                        .find(|dependency| !dependency.optional && off(&dependency.id))
+                        .map(|dependency| {
+                            (
+                                manifest.id.clone(),
+                                Refusal::DependencyRefused {
+                                    dependency: dependency.id,
+                                },
+                            )
+                        })
+                });
+            let Some(next) = next else {
+                break;
+            };
+            out.push(next);
+        }
+        let mut i = 0;
+        while i < self.manifests.len() {
+            if out.iter().any(|(id, _)| *id == self.manifests[i].id) {
+                self.manifests.remove(i);
+                self.mods.remove(i);
+                self.modules.remove(i).disable();
+            } else {
+                i += 1;
+            }
+        }
+        out
     }
 }
 
@@ -710,9 +789,10 @@ fn load_available_std(
     cache: Option<&module_cache::ModuleCache>,
     memory_cap_mib: u32,
     side: horizon_mod_package::manifest::Side,
+    native: &[&Manifest],
 ) -> Loaded {
     match std {
-        Some(std) => load_with_cache(std, packages, uses, cache, memory_cap_mib, side),
+        Some(std) => load_with_cache(std, packages, uses, cache, memory_cap_mib, side, native),
         None => Loaded {
             refused: packages
                 .into_iter()
@@ -732,6 +812,7 @@ pub fn load(std_member: &[u8], packages: Vec<WasmPackage>) -> Loaded {
         None,
         horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
         horizon_mod_package::manifest::Side::Both,
+        &[],
     )
 }
 
@@ -783,8 +864,9 @@ fn load_with_cache(
     cache: Option<&module_cache::ModuleCache>,
     memory_cap_mib: u32,
     side: horizon_mod_package::manifest::Side,
+    native: &[&Manifest],
 ) -> Loaded {
-    let (groups, refused) = groups(&packages, side);
+    let (groups, refused) = groups(&packages, side, native);
     let mut loaded = Loaded {
         refused,
         ..Loaded::default()
@@ -922,6 +1004,14 @@ fn load_with_cache(
 mod tests {
     use super::*;
 
+    /// Groups with no native mod running beside them.
+    fn groups(
+        packages: &[WasmPackage],
+        side: horizon_mod_package::manifest::Side,
+    ) -> (Vec<Vec<usize>>, Vec<(String, Refusal)>) {
+        super::groups(packages, side, &[])
+    }
+
     #[test]
     fn a_wasm_mod_using_the_general_entity_tick_is_refused_by_name() {
         // The reason names the hook and the follow-up, as `alter_ground`'s
@@ -953,6 +1043,7 @@ mod tests {
             None,
             horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
             horizon_mod_package::manifest::Side::Both,
+            &[],
         );
         assert!(loaded.mods.is_empty());
         assert!(matches!(loaded.refused[0].1, Refusal::NoStd));
@@ -1032,7 +1123,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let (loaded, _) = load_installed(&launch, &root);
+        let (loaded, _) = load_installed(&launch, &root, &[]);
         assert!(loaded.mods.is_empty());
         assert_eq!(loaded.refused.len(), 2);
         assert!(loaded.refused.iter().all(|(id, refusal)| {
@@ -1055,7 +1146,7 @@ mod tests {
             None,
         )
         .unwrap();
-        let (loaded, _) = load_installed(&launch, &root);
+        let (loaded, _) = load_installed(&launch, &root, &[]);
         assert!(
             loaded.refused.iter().any(|(id, reason)| id == "bad_mixin"
                 && reason
@@ -1243,6 +1334,7 @@ mod tests {
             None,
             1024,
             horizon_mod_package::manifest::Side::Both,
+            &[],
         );
         assert!(loaded.mods.is_empty());
         let mut refused: Vec<_> = loaded
@@ -1425,6 +1517,142 @@ mod tests {
             ]
         );
     }
+
+    fn native(id: &str, version: &str, deps: &str) -> Manifest {
+        Manifest::parse(&format!(
+            "id = '{id}'\nname = '{id}'\nversion = '{version}'\napi = '0.2'\ncapabilities = ['registries']\n[dependencies]\n{deps}\n[native]\ngame = '26.3'\nhorizon = '{}'\nmixins = '{}'\n",
+            "a".repeat(40),
+            "b".repeat(40)
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_addon_on_a_wasm_library_and_a_native_one_links_only_the_wasm_one() {
+        // AE2 is a wasm library, Mekanism a native one: a wasm bridge between them joins AE2's
+        // group and reaches Mekanism through the game.
+        let mekanism = native("mekanism", "10.1.0", "");
+        let packages = vec![
+            package(
+                "bridge",
+                "1.0.0",
+                "ae2 = '^1'\nmekanism = '^10'",
+                'b',
+                "t",
+                "",
+            ),
+            package("ae2", "1.2.0", "", 'a', "t", ""),
+            package("jei_like", "1.0.0", "mekanism = '^10'", 'c', "t", ""),
+        ];
+        let side = horizon_mod_package::manifest::Side::Both;
+        let (found, refused) = super::groups(&packages, side, &[&mekanism]);
+        assert!(refused.is_empty(), "{refused:?}");
+        assert_eq!(
+            ids(&packages, &found),
+            [vec!["ae2", "bridge"], vec!["jei_like"]],
+            "the native library is no member of any group"
+        );
+        // Without Mekanism running, its dependents are refused by name and the rest loads.
+        let (found, refused) = super::groups(&packages, side, &[]);
+        assert_eq!(ids(&packages, &found), [vec!["ae2"]]);
+        assert_eq!(
+            refused,
+            [
+                (
+                    "bridge".to_string(),
+                    Refusal::MissingDependency {
+                        dependency: "mekanism".into(),
+                        version: "^10".into()
+                    }
+                ),
+                (
+                    "jei_like".to_string(),
+                    Refusal::MissingDependency {
+                        dependency: "mekanism".into(),
+                        version: "^10".into()
+                    }
+                ),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_wasm_mod_of_a_native_mods_id_is_the_one_linked() {
+        // Ids are unique across targets (the joint resolution refuses a duplicate): within the
+        // wasm groups a wasm package of that id is the dependency, never skipped.
+        let lib = native("lib", "1.0.0", "");
+        let packages = vec![
+            package("addon", "1.0.0", "lib = '^1'", 'b', "t", ""),
+            package("lib", "1.0.0", "", 'a', "t", ""),
+        ];
+        let (found, refused) = super::groups(
+            &packages,
+            horizon_mod_package::manifest::Side::Both,
+            &[&lib],
+        );
+        assert!(refused.is_empty());
+        assert_eq!(ids(&packages, &found), [vec!["lib", "addon"]]);
+    }
+
+    #[test]
+    fn a_refusal_crosses_targets_through_required_dependencies() {
+        crate::test_stack::on_guest_stack(|| {
+            // `wasm_lib` is refused (another transport layout). The native `native_addon` needs it,
+            // and the wasm `wasm_addon` needs `native_addon`: both stay out. `native_soft` only
+            // wants `wasm_lib` optionally and `native_free` needs nothing, so they run.
+            let mut wasm_lib = package("wasm_lib", "1.0.0", "", 'a', "t", "");
+            wasm_lib.module = subscription_guest(*mod_api::wire::LAYOUT ^ 1, "i64.const 0");
+            let mut wasm_addon =
+                package("wasm_addon", "1.0.0", "native_addon = '^1'", 'b', "t", "");
+            wasm_addon.module =
+                subscription_guest(*mod_api::wire::LAYOUT, "i64.const 4398046511108");
+            let natives = [
+                native("native_addon", "1.0.0", "wasm_lib = '^1'"),
+                native(
+                    "native_soft",
+                    "1.0.0",
+                    "wasm_lib = { version = '^1', optional = true }",
+                ),
+                native("native_free", "1.0.0", ""),
+            ];
+            let running: Vec<_> = natives.iter().collect();
+            let side = horizon_mod_package::manifest::Side::Both;
+            let mut loaded = load_with_cache(
+                &subscription_std(),
+                vec![wasm_lib, wasm_addon],
+                &UsesById::new(),
+                None,
+                horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
+                side,
+                &running,
+            );
+            assert_eq!(loaded.mods.len(), 1, "{:?}", loaded.refused);
+            assert_eq!(loaded.manifests[0].id, "wasm_addon");
+            let refused = std::mem::take(&mut loaded.refused);
+            assert_eq!(refused.len(), 1);
+            assert_eq!(refused[0].0, "wasm_lib");
+            let across = loaded.refuse_across(&running, &refused, side);
+            assert_eq!(
+                across,
+                [
+                    (
+                        "native_addon".to_string(),
+                        Refusal::DependencyRefused {
+                            dependency: "wasm_lib".into()
+                        }
+                    ),
+                    (
+                        "wasm_addon".to_string(),
+                        Refusal::DependencyRefused {
+                            dependency: "native_addon".into()
+                        }
+                    ),
+                ]
+            );
+            assert!(loaded.mods.is_empty() && loaded.manifests.is_empty());
+            assert!(loaded.modules.is_empty());
+        });
+    }
 }
 
 #[cfg(test)]
@@ -1436,6 +1664,13 @@ mod mixed_install_tests {
         assert!(why.contains("layouts.json is malformed"), "{why}");
     }
     fn refusal(hash: &str) -> String {
+        let refused = refusals(hash);
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].0, "addon");
+        refused[0].1.to_string()
+    }
+    /// The addon's refusals when it, a wasm mod, depends on the native `lib` this game runs.
+    fn refusals(hash: &str) -> Vec<(String, Refusal)> {
         let root = tempfile::tempdir().unwrap().keep();
         let addon = root.join("addon");
         let library = root.join("lib");
@@ -1498,12 +1733,13 @@ mod mixed_install_tests {
             None,
         )
         .unwrap();
-        let (loaded, _) = load_installed(&launch, &root);
+        let lib =
+            Manifest::parse(&std::fs::read_to_string(library.join("horizon-mod.toml")).unwrap())
+                .unwrap();
+        let (loaded, _) = load_installed(&launch, &root, &[&lib]);
         std::fs::remove_dir_all(root).unwrap();
         assert!(loaded.mods.is_empty());
-        assert_eq!(loaded.refused.len(), 1);
-        assert_eq!(loaded.refused[0].0, "addon");
-        loaded.refused[0].1.to_string()
+        loaded.refused
     }
     #[test]
     fn wasm_to_native_layout_mismatch_names_the_type() {
@@ -1513,10 +1749,19 @@ mod mixed_install_tests {
         );
     }
     #[test]
-    fn wasm_to_native_matching_layout_is_still_unsupported() {
-        assert_eq!(
-            refusal("0123456789abcdef"),
-            "lib is a native mod; wasm mod addon depends on it: mixed native and wasm dependencies aren't supported yet"
+    fn wasm_to_native_matching_layout_passes_the_package_checks() {
+        // The test module is no real mod, so it stops later (no std member beside the test
+        // binary, or no boundary exports), but not on its dependency across targets.
+        let refused = refusals("0123456789abcdef");
+        assert_eq!(refused.len(), 1);
+        assert_eq!(refused[0].0, "addon");
+        assert!(
+            !matches!(
+                refused[0].1,
+                Refusal::Package(_) | Refusal::MissingDependency { .. }
+            ),
+            "{:?}",
+            refused[0].1
         );
     }
 }
