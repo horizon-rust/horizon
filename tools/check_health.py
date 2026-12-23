@@ -8,7 +8,7 @@ Per crate (crates/<crate>/, launcher/, xtask/) this tracks:
 - `ignored_tests`: non-`daily` `#[ignore]` attributes (bare, or a reason other than `"daily"`);
 - `ignored_daily_tests`: `#[ignore = "daily"]` attributes (tracked only).
 
-Option A split: `allows`, `paint_only_buttons`, non-daily `ignored_tests`, and newly
+Without --base: `allows`, `paint_only_buttons`, non-daily `ignored_tests`, and newly
 oversized files are hard failures when they grow. `ignored_daily_tests` and line-count
 growth inside a file that was already oversized at the comparison base are tracked /
 report-only and never fail. Once a legacy oversized file drops to `max_file_lines` or
@@ -520,8 +520,11 @@ def compare_baselines(current, base):
 
 
 def _run_git(root, *arguments):
-    return subprocess.run(["git", *arguments], capture_output=True, text=True, encoding="utf-8",
-                          errors="replace", cwd=root)
+    """git's result as text, byte for byte: no newline translation, and bytes that aren't UTF-8 stay recognizable."""
+    result = subprocess.run(["git", *arguments], capture_output=True, cwd=root)
+    result.stdout = result.stdout.decode("utf-8", "surrogateescape")
+    result.stderr = result.stderr.decode("utf-8", "replace")
+    return result
 
 
 def resolve_merge_base(base, root=ROOT):
@@ -539,7 +542,9 @@ def _baseline_at_sha(sha, root=ROOT, relative_path=BASELINE_PATH):
         return None
     shown = _run_git(root, "show", f"{sha}:{relative_path}")
     if shown.returncode != 0:
-        return None
+        if _run_git(root, "ls-tree", sha, "--", relative_path).stdout:
+            raise OSError(f"cannot read {relative_path} at {sha}: {shown.stderr.strip()}")
+        return None  # there was no baseline yet
     try:
         data = json.loads(shown.stdout)
     except ValueError:
@@ -583,6 +588,10 @@ def changed_rs_files(merge_base_sha, root=ROOT):
             new_path = None
         if old_path is None and new_path is None:
             return
+        for path in (old_path, new_path):
+            # A line break in a name could write its own lines, even workflow commands, into CI's log.
+            if path is not None and not path.isprintable():
+                raise OSError(f"rename {ascii(path)}: its name has control characters or isn't UTF-8")
         key = (old_path, new_path)
         if key not in seen:
             seen.add(key)
@@ -840,25 +849,23 @@ def main(argv=None):
     if args.base and not args.update:
         merge_base_sha = resolve_merge_base(args.base, root=root)
         if merge_base_sha is not None:
+            base_at_merge = None
             try:
                 problems, warnings, notes = pr_delta_problems(merge_base_sha, root=root, max_file_lines=limit)
-            except OSError as error:
-                print(f"Code-health check could not compare the changed files (nothing is wrong with them): {error}")
-                return 1
-            if baseline is not None:
-                try:
+                if baseline is not None and baseline_path.resolve().is_relative_to(root.resolve()):
                     relative = baseline_path.resolve().relative_to(root.resolve()).as_posix()
-                except ValueError:
-                    relative = None  # a baseline outside the tree has no merge-base version
-                base_at_merge = _baseline_at_sha(merge_base_sha, root=root, relative_path=relative) \
-                    if relative else None
-                if base_at_merge is not None:
-                    problems = list(dict.fromkeys(compare_baselines(baseline, base_at_merge) + problems))
+                    base_at_merge = _baseline_at_sha(merge_base_sha, root=root, relative_path=relative)
+            except OSError as error:
+                print(f"Code-health check could not compare the changed files: {error}")
+                return 1
+            if base_at_merge is not None:
+                problems = list(dict.fromkeys(compare_baselines(baseline, base_at_merge) + problems))
             for note in notes:
                 print(f"note: {note}")
             for path, warning in warnings:
-                # GitHub shows this form of line on the pull request.
-                prefix = f"::warning file={path}::" if os.environ.get("GITHUB_ACTIONS") else "warning: "
+                # GitHub shows this form of line on the pull request; `%`, `:` and `,` have a meaning in it.
+                escaped = path.replace("%", "%25").replace(":", "%3A").replace(",", "%2C")
+                prefix = f"::warning file={escaped}::" if os.environ.get("GITHUB_ACTIONS") else "warning: "
                 print(f"{prefix}{warning}")
             if problems:
                 print("Code-health ratchet failed (--base PR delta): hard counts may only shrink "

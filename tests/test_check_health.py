@@ -621,6 +621,26 @@ class PrDeltaTests(unittest.TestCase):
             self.assertIn("could not compare the changed files", out)
             self.assertNotIn("allows[dead_code]", out)
 
+    def test_unreadable_old_baseline_is_an_error_base(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
+            blob = git_run(tmp, "rev-parse", "HEAD:tools/health_baseline.json").strip()
+            (Path(tmp) / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+            code, out = run_main(*args, "--base", "HEAD")
+            self.assertEqual(code, 1, out)
+            self.assertIn("cannot read tools/health_baseline.json", out)
+
+    @unittest.skipIf(os.name == "nt", "Windows has no such file names")
+    def test_a_file_name_cannot_write_its_own_log_lines_or_hide_a_file_base(self):
+        for name in ("a,foo::bar\n::notice::x.rs", "a\rb.rs"):
+            with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
+                args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
+                write(tmp, "crates/demo/src/" + name, "#[allow(dead_code)]\nb\nc\nd\n")
+                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                    code, out = run_main(*args, "--base", "HEAD")
+                self.assertEqual(code, 1, out)
+                self.assertEqual(len(out.splitlines()), 1, out)
+
     def test_pure_rename_of_a_legacy_oversized_file_passes_base(self):
         with tempfile.TemporaryDirectory() as tmp:
             args = self.repo(tmp, {"crates/demo/src/big.rs": "a\nb\nc\nd\n"},
