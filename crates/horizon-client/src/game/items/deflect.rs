@@ -79,20 +79,12 @@ pub(super) fn aim_deflect(
     )
 }
 
-/// `Projectile.getPickRadius`: 1 when the projectile is pickable, else 0.
-/// Pickable here are the `#minecraft:redirectable_projectile` kinds and the
-/// shulker bullet (`ShulkerBullet.isPickable` unconditionally, no
-/// `getPickRadius` override), so every kind this helper is asked about has 1.
-fn pick_radius(_p: &Projectile) -> f64 {
-    PICK_RADIUS
-}
-
 /// Its box for the crosshair: the entity's (a fireball 1 x 1, a wind charge or a
 /// shulker bullet 0.3125, a wind charge's 0.15 below its feet) grown by the pick
 /// radius (`Projectile.getPickRadius`: 1 for a pickable projectile).
 pub(in crate::game) fn pick_box(p: &Projectile) -> Aabb {
-    let radius = pick_radius(p);
-    p.bounds().inflate(Vec3::new(radius, radius, radius))
+    p.bounds()
+        .inflate(Vec3::new(PICK_RADIUS, PICK_RADIUS, PICK_RADIUS))
 }
 
 impl Game<'_> {
@@ -187,10 +179,11 @@ impl Game<'_> {
             .enumerate()
             .filter(|(_, p)| self.attackable_projectile(p) && !self.same_camera_vehicle_chain(p.id))
             .filter_map(|(i, p)| {
-                let radius = pick_radius(p);
-                let bounds = self
-                    .client_projectile_bounds(p)
-                    .inflate(Vec3::new(radius, radius, radius));
+                let bounds = self.client_projectile_bounds(p).inflate(Vec3::new(
+                    PICK_RADIUS,
+                    PICK_RADIUS,
+                    PICK_RADIUS,
+                ));
                 ray_box(eye, dir, reach, bounds).map(|t| (i, t))
             })
             .min_by(|a, b| a.1.total_cmp(&b.1))
@@ -277,13 +270,9 @@ impl Game<'_> {
         let (Some(eye), Some(p)) = (self.eye_position(), self.creatures.projectiles.get(i)) else {
             return false;
         };
-        let b = pick_box(p);
+        let b = p.bounds();
         let (lo, hi) = (b.min_position(), b.max_position());
-        let r = pick_radius(&self.creatures.projectiles[i]);
-        let (lo, hi) = (
-            [lo.x + r, lo.y + r, lo.z + r],
-            [hi.x - r, hi.y - r, hi.z - r],
-        );
+        let (lo, hi) = ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z]);
         let d2 = horizon_client::lan::guest::eye_to_box_distance_squared(eye, lo, hi);
         let range = self.entity_interaction_range() + 3.0;
         d2 < range * range

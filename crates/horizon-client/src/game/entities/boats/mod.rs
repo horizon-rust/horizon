@@ -29,7 +29,6 @@ use horizon_client::{
     mesher::Vertex,
     mobs::{anim::Poses, leash::knot_state},
     motion::{BubbleColumn, RiddenBoat, bubble_column_at},
-    projectiles::ProjectileKind,
 };
 use horizon_core::{
     geometry::{Aabb, ShapeOp, Vec3, VoxelShape, trig},
@@ -1490,22 +1489,13 @@ impl Game<'_> {
         {
             return true;
         }
-        // Pickable projectiles only: the `#minecraft:redirectable_projectile`
-        // kinds and the shulker bullet (unconditionally pickable), each with
-        // a pick radius of 1. Small fireballs, dragon fireballs and wither
-        // skulls are not pickable in vanilla and are excluded.
+        // `Projectile.isPickable`: the `#minecraft:redirectable_projectile`
+        // types (a data pack can edit the tag) and the shulker bullet, each
+        // with a pick radius of 1.
         self.creatures
             .projectiles
             .iter()
-            .filter(|p| {
-                matches!(
-                    p.kind,
-                    ProjectileKind::LargeFireball { .. }
-                        | ProjectileKind::WindCharge
-                        | ProjectileKind::BreezeWindCharge
-                        | ProjectileKind::ShulkerBullet { .. }
-                )
-            })
+            .filter(|p| self.attackable_projectile(p))
             .any(|p| crate::game::deflect::pick_box(p).contains(eye))
     }
     /// The boat `BoatItem.use` would place for `stack` (its SUCCESS), or
