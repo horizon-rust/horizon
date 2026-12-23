@@ -294,19 +294,19 @@ jobs:
         run: |
           set -euo pipefail
           # A full run takes the known failing harnesses too: the verdict then says which of them pass now.
-          known=()
+          # Only that is a full run (tools/parity_gate.py), never what someone named in `harnesses`.
+          known=() full=false
           if [ -n "$HARNESSES" ]; then
             read -ra selection <<< "$HARNESSES"
           elif [ "$EVENT" = push ] || [ "$FULL" = true ]; then
-            selection=(--all) known=(--known-failing)
+            selection=(--all) known=(--known-failing) full=true
           elif [ -n "$BASE_SHA" ]; then
             selection=(--changed "$BASE_SHA")
           else
             echo "::error::name harnesses (-f harnesses=...), a base commit (-f base=...) or -f full=true"
             exit 1
           fi
-          # --all with more after it (exclusions) is not the full selection.
-          echo "full=$([ "${selection[*]}" = --all ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
+          echo "full=$full" >> "$GITHUB_OUTPUT"
           python3 tools/parity_plan.py --hosted "${known[@]}" --plan "$RUNNER_TEMP/plan.json" -- "${selection[@]}" |
             tee -a "$GITHUB_STEP_SUMMARY"
           python3 - <<'EOF'
