@@ -431,11 +431,13 @@ impl Game<'_> {
             self.streaming.defer_hidden(false);
             return;
         };
-        let on = *ENABLED && cave_culling && !renderer.draws_hidden_sections();
+        let drawn_hidden = !*ENABLED || renderer.draws_hidden_sections();
+        let on = cave_culling && !drawn_hidden;
+        let all = self.streaming.cave_culling_gone(cave_culling) || drawn_hidden;
         // Without a graph nothing new waits, and what waits stays until one lands.
         self.streaming
             .defer_hidden(on && renderer.has_occlusion_graph());
-        for key in renderer.take_reached_sections(camera, !on) {
+        for key in renderer.take_reached_sections(camera, all) {
             self.streaming.wake_deferred(&mut self.world, key);
         }
     }

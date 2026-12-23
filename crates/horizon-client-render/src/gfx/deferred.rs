@@ -11,6 +11,8 @@ const COLUMNS_PER_FRAME: usize = 2048;
 #[derive(Clone, Copy, Default)]
 struct Column {
     sections: SectionMask,
+    /// Those already handed out as `hidden`.
+    counted: SectionMask,
     /// The first graph search that knows all their visibility.
     search: u64,
 }
@@ -30,6 +32,7 @@ impl Deferred {
     pub(super) fn add(&mut self, (x, sy, z): SectionKey, search: u64) {
         let column = self.columns.entry((x, z)).or_default();
         column.sections.insert(sy as usize);
+        column.counted.remove(sy as usize);
         column.search = search;
         self.added = true;
     }
@@ -48,7 +51,7 @@ impl Deferred {
         *self = Self::default();
     }
     /// Moves the sections to mesh now into `wake`, and those the graph does not
-    /// reach into `hidden`. With `all`, every section wakes. Looks at
+    /// reach into `hidden`, once each. With `all`, every section wakes. Looks at
     /// `COLUMNS_PER_FRAME` columns at most, and at none unless the graph, the
     /// camera's column or the set changed since the last pass.
     pub(super) fn pass(
@@ -102,7 +105,8 @@ impl Deferred {
                 if reached {
                     column.sections.remove(i);
                     wake.push((x, sy, z));
-                } else {
+                } else if !column.counted.contains(i) {
+                    column.counted.insert(i);
                     unreached.insert(i);
                 }
             }
@@ -212,6 +216,10 @@ mod tests {
             pass(&mut deferred, &occlusion, false).1,
             [((12, 0), SectionMask::single(1))]
         );
+        // A later search that still does not reach it has nothing new to say.
+        occlusion.set((0, 1, 1), 1);
+        occlusion.settle(EYE, 16);
+        assert_eq!(pass(&mut deferred, &occlusion, false), (vec![], vec![]));
         // Its visibility changes: the finished search says nothing about it.
         occlusion.set(FAR, 0);
         deferred.add(FAR, occlusion.search_with_edits());

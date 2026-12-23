@@ -2,6 +2,11 @@
 //! until cave culling reaches them (`gfx::deferred`).
 use super::Streaming;
 use crate::{fast_hash::FxHashMap, section_mask::SectionMask, world::World};
+use std::time::{Duration, Instant};
+
+/// How long cave culling stays off before the waiting sections are all meshed: a camera
+/// that clips into a block for a moment must not mesh the whole view.
+const OFF_FOR: Duration = Duration::from_millis(500);
 
 /// Columns this near the centre (in chunks) are always meshed in full. Eight
 /// chunks is what the fastest flight takes a few seconds to cross, far longer
@@ -13,6 +18,8 @@ pub const NEAR_CHUNKS: i32 = 8;
 pub(super) struct Deferral {
     pub(super) on: bool,
     pub(super) center: (i32, i32),
+    /// Since when cave culling has been off.
+    culling_off: Option<Instant>,
     /// Sections that were given a full mesh job or woken: never deferred again,
     /// as the renderer may hold their geometry.
     pub(super) built: FxHashMap<(i32, i32), SectionMask>,
@@ -35,6 +42,13 @@ impl Deferral {
         self.keep(x, sy, z);
         false
     }
+    fn culling_gone(&mut self, culling: bool, now: Instant) -> bool {
+        if culling {
+            self.culling_off = None;
+            return false;
+        }
+        now.duration_since(*self.culling_off.get_or_insert(now)) >= OFF_FOR
+    }
     pub(super) fn keep(&mut self, x: i32, sy: i32, z: i32) {
         self.built.entry((x, z)).or_default().insert(sy as usize);
     }
@@ -45,6 +59,11 @@ impl Streaming {
     pub fn defer_hidden(&mut self, on: bool) {
         self.deferral.on = on;
         self.deferral.center = self.center;
+    }
+    /// Whether cave culling, on or off this frame, has been off long enough that
+    /// every waiting section is needed.
+    pub fn cave_culling_gone(&mut self, culling: bool) -> bool {
+        self.deferral.culling_gone(culling, Instant::now())
     }
     /// Cave culling reached a section whose geometry waited: mesh it.
     pub fn wake_deferred(&mut self, world: &mut World, (x, sy, z): (i32, i32, i32)) {
@@ -68,5 +87,17 @@ mod tests {
         assert!(deferral.job(9, 0, 0), "still waiting");
         deferral.keep(9, 0, 0);
         assert!(!deferral.job(9, 0, 0), "woken");
+    }
+
+    #[test]
+    fn a_camera_in_a_block_for_a_moment_does_not_end_cave_culling() {
+        let mut deferral = Deferral::default();
+        let start = Instant::now();
+        let at = |ms| start + Duration::from_millis(ms);
+        assert!(!deferral.culling_gone(false, at(0)));
+        assert!(!deferral.culling_gone(false, at(400)));
+        assert!(!deferral.culling_gone(true, at(450)));
+        assert!(!deferral.culling_gone(false, at(600)));
+        assert!(deferral.culling_gone(false, at(1100)));
     }
 }
