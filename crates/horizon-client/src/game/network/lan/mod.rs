@@ -8324,6 +8324,8 @@ mod merchant_packet_tests {
                 let random = horizon_client::merchant::sequence_random(0, &id);
                 session.sequences.insert(id, random);
             }
+            // The villager owns its XP: a menu click reads it (`merchant_sync_in`).
+            game.mobs[0].extra.trade.as_mut().unwrap().xp = 69;
             game.lan.as_mut().unwrap().hub.guests.update(0, |g| {
                 g.inventory[0] = Some(ItemStack::new("minecraft:emerald", 8));
                 g.carried = None;
