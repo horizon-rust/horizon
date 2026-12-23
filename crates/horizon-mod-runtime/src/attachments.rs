@@ -559,6 +559,12 @@ pub struct AttachmentType<T: 'static> {
 }
 
 impl<T> AttachmentType<T> {
+    fn policy(&self) -> AttachmentPolicy {
+        AttachmentPolicy {
+            copy_on_death: self.copy_on_death,
+            sync: self.sync,
+        }
+    }
     fn decode(&self, saved: &Compound) -> Result<T, AttachmentError> {
         (self.codec.as_ref().ok_or(AttachmentError::Decode)?.decode)(saved)
     }
@@ -790,12 +796,11 @@ impl<T: Clone + Send + Sync + 'static> AttachmentType<T> {
             .map(|codec| (codec.encode)(&value))
             .transpose()?;
         let value: AttachmentValue = Arc::new(value);
+        let mut policy = self.policy();
+        policy.sync = audience.syncs();
         let form = AttachmentForm {
             encoded,
-            policy: AttachmentPolicy {
-                copy_on_death: self.copy_on_death,
-                sync: audience.syncs(),
-            },
+            policy,
             write,
         };
         match audience {
