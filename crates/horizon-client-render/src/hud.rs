@@ -6000,6 +6000,35 @@ mod tests {
         assert_eq!(texel_at(&atlas, rect, 2047, 63), [1, 2, 3, 255]);
         fs::remove_dir_all(&root).unwrap();
     }
+    /// Core entity shaders find a texture's sampler by its place in the atlas, so a repeat
+    /// with a `clamp` of its own can't stand at the plain one's.
+    #[test]
+    fn a_repeat_shares_its_place_unless_it_is_sampled_another_way() {
+        let temp = tempfile::tempdir().unwrap();
+        let defaults = temp.path().join("defaults");
+        let pack = temp.path().join("pack");
+        let gui = pack.join("assets/minecraft/textures/gui");
+        fs::create_dir_all(&gui).unwrap();
+        for name in ["plain", "repeat", "clamped"] {
+            let file = gui.join(format!("{name}.png"));
+            write_strip(&file, 16, 16, &[[1, 2, 3, 255]], None);
+        }
+        let meta = r#"{"texture":{"clamp":true}}"#;
+        fs::write(gui.join("clamped.png.mcmeta"), meta).unwrap();
+        write_png(&defaults, "gui/panel", 16, 16);
+        let atlas = HudAtlas::build_over(
+            &ResourceSource::directory(pack),
+            &ResourceSource::directory(defaults),
+        )
+        .unwrap();
+        let place = |name: &str| {
+            let rect = atlas.sprites[name];
+            assert_eq!(texel_at(&atlas, rect, 15, 15), [1, 2, 3, 255], "{name}");
+            [rect.u0, rect.v0]
+        };
+        assert_eq!(place("gui/plain"), place("gui/repeat"));
+        assert_ne!(place("gui/plain"), place("gui/clamped"));
+    }
     #[test]
     fn unfit_gui_sprites_fall_back_without_losing_other_large_sprites() {
         let temp = tempfile::tempdir().unwrap();
