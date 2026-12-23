@@ -1469,6 +1469,8 @@ struct Game<'a> {
     kept_block_entities: std::cell::RefCell<native_block_entity_draw::KeptGeometry>,
     /// Mod screens' living scenes, per mod and clock id (game/modding/native_scene_live.rs).
     live_scenes: std::cell::RefCell<native_scene_live::LiveScenes>,
+    /// Cached vanilla block-entity world for the most recently drawn scene.
+    scene_world_cache: std::cell::RefCell<native_scene::SceneWorldCache>,
     /// Glyphs from `native_draw_text` (`&self`): uploaded to the font atlas with the frame.
     text_patches: std::cell::RefCell<Vec<horizon_client::font::Patch>>,
     /// Prepared block-entity copies for this frame, in entity-stream order.
@@ -1485,6 +1487,8 @@ struct Game<'a> {
     debug_hitboxes: Vec<mod_api::DebugEntityHitbox>,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
+    /// What drew in this HUD pass, for the elements that show with a parent.
+    hud_pass: horizon_client::gui_layers::HudPass,
     /// Where each HUD layer drew this frame and the last (`hud_layer_bounds`).
     hud_layers_drawn: horizon_client::gui_layers::LayerBounds,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
@@ -2779,7 +2783,7 @@ impl Game<'_> {
             return (player_context && self.held().is_some_and(|s| *s.item == **name))
                 .then_some([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         }
-        if !name.ends_with("shulker_box") {
+        if !self.res.behaviours().is_shulker_box(state) {
             return None;
         }
         let progress = anims.shulkers.get(&pos).map_or(0.0, |s| s.progress);
@@ -4680,7 +4684,10 @@ impl Game<'_> {
         }
         // `ShulkerBoxBlock.useWithoutItem` asks for the lid's room before
         // `openMenu`, so a box that cannot open never reaches the lock.
-        if storage::is_shulker_box(&name) && !self.shulker_can_open(pos) {
+        let shulker_block = self.world.block(pos[0], pos[1], pos[2]);
+        if storage::is_shulker_box(self.res.behaviours(), shulker_block)
+            && !self.shulker_can_open(pos)
+        {
             return;
         }
         // `BaseContainerBlockEntity.createMenu`: a lock the opener cannot
@@ -4921,7 +4928,7 @@ impl Game<'_> {
         // breaking player (`RandomizableContainer.unpackLootTable`): luck,
         // this-entity and the generate-loot trigger. Other containers
         // unpack playerless on break, and a creative break never drops.
-        let loot_player = (!self.creative && storage::is_shulker_box(&facts.name))
+        let loot_player = (!self.creative && storage::is_shulker_box_name(&facts.name))
             .then(|| self.breaking_player())
             .flatten();
         self.unpack_loot(container_loot::LootTarget::Block(key), loot_player);
@@ -5059,6 +5066,17 @@ impl Game<'_> {
                         prevents_melting,
                     );
                 });
+            }
+        }
+        // A mod's box that no drop carried (a wrong tool, a box whose item places
+        // no shulker box) spills its contents. A creative break's box item has
+        // them already (`drop_creative_shulker`).
+        if removed && !(creative && spill::places_shulker_box(self.res.items(), &facts.item)) {
+            for stack in self.pending.take_leftover(pos, &facts.name) {
+                match self.break_collect.as_mut() {
+                    Some(kept) => kept.push(stack),
+                    None => self.pop_resource(pos, stack),
+                }
             }
         }
         self.pending.clear(pos);
@@ -5471,7 +5489,7 @@ impl Game<'_> {
         }
         // ChunkMap still ticks while /tick freeze holds block/entity ticks.
         if !running {
-            self.answer_region_claims();
+            self.land_frozen_level();
             span("save_chunks_eagerly", || self.save_chunks_eagerly());
         }
         self.begin_ordered_ticks();
@@ -11981,6 +11999,7 @@ impl<'a> Game<'a> {
             glint_frame: Default::default(),
             kept_block_entities: Default::default(),
             live_scenes: Default::default(),
+            scene_world_cache: Default::default(),
             text_patches: Default::default(),
             prepared_model_draws: Default::default(),
             particle_quads: Default::default(),
@@ -11990,6 +12009,7 @@ impl<'a> Game<'a> {
             debug_renderers_version: None,
             debug_hitboxes: Vec::new(),
             hud_layer_next: None,
+            hud_pass: Default::default(),
             hud_layers_drawn: Default::default(),
             mod_view_distances: Default::default(),
             item_level_cache: Default::default(),

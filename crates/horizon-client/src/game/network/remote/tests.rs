@@ -1126,7 +1126,10 @@ fn split_chat_contracts_edit_and_cancel_by_surface() {
         );
         game.titles.overlay = None;
         game.handle_packet(system("hide this", true)).unwrap();
-        assert!(game.titles.overlay.is_none(), "cancelled overlay never shows");
+        assert!(
+            game.titles.overlay.is_none(),
+            "cancelled overlay never shows"
+        );
         assert_eq!(lines(game), ["[game] hello"], "overlay stays out of chat");
     });
 }
@@ -3707,7 +3710,9 @@ fn client_day_time_reads_overworld_clock_across_packets_and_levels() {
 #[test]
 #[ignore = "daily"]
 fn the_camera_entitys_name_tag_shows_only_once_the_view_detaches() {
-    use super::super::{native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle};
+    use super::super::{
+        native_entity_refs::tests::with_client_game, native_lifecycle::NativeLifecycle,
+    };
     use horizon_client::{entities::ArmorStand, level_loading::Reason, text::Text};
     use horizon_core::geometry::Vec3;
     use horizon_protocol::{connection::Pipe, packets::play::SpawnInfo};
@@ -4638,8 +4643,11 @@ fn replay_playback_keeps_columns_until_their_slot_is_reused() {
 
         // The proxy switch's transient old centre, and back: nothing is lost.
         for x in [22, 0] {
-            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 }))
-                .unwrap();
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                x,
+                z: 0,
+            }))
+            .unwrap();
         }
         assert!(game.world.chunks.contains_key(&(0, 0)));
 
@@ -5980,7 +5988,7 @@ fn a_living_entitys_move_snaps_or_steps() {
     );
     assert_eq!(snap, Some(at(100.0, 90.0)));
     assert!(!handler.active());
-    assert_eq!(handler.interpolate(), None, "no step back toward x 5");
+    assert_eq!(handler.interpolate(1.0), None, "no step back toward x 5");
     // A rotation-only move packet.
     let turn = stepped_move(
         &mut handler,
@@ -5991,7 +5999,7 @@ fn a_living_entitys_move_snaps_or_steps() {
         Some((180.0, 0.0)),
     );
     assert_eq!(turn, None);
-    let steps: Vec<_> = std::iter::from_fn(|| handler.interpolate()).collect();
+    let steps: Vec<_> = std::iter::from_fn(|| handler.interpolate(1.0)).collect();
     assert_eq!(
         steps.iter().map(|s| s.yaw).collect::<Vec<_>>(),
         [120.0, 150.0, 180.0]
@@ -8170,8 +8178,11 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
         // (0, 0) is where the player is; (40, 0) is left behind. The centre then sits on
         // (20, 0), as it briefly does on an old place during a proxy switch.
         for x in [40, 20] {
-            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter { x, z: 0 }))
-                .unwrap();
+            game.handle_packet(C::SetChunkCacheCenter(play::SetChunkCacheCenter {
+                x,
+                z: 0,
+            }))
+            .unwrap();
             game.handle_packet(chunk_pkt(x, 0)).unwrap();
         }
         for x in [0, 40] {
@@ -8199,7 +8210,11 @@ fn world_snapshot_keeps_retained_columns_and_the_view_radius() {
     // The column in view goes first, then the retained ones.
     assert_eq!(recorded_chunks, vec![(20, 0), (0, 0), (40, 0)]);
     assert_eq!(radius, Some(2));
-    assert_eq!(center, Some((20, 0)), "the cache's centre, not the player's");
+    assert_eq!(
+        center,
+        Some((20, 0)),
+        "the cache's centre, not the player's"
+    );
     let _ = std::fs::remove_dir_all(dir);
 }
 
@@ -8407,5 +8422,64 @@ fn client_five_reads_window_tick_count_bar_facts_and_channel() {
         game.player = Some(PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
         game.player.as_mut().unwrap().entity_id = 10;
         assert_eq!(game.entity(10).unwrap().tick_count(game), Some(0));
+    });
+}
+
+/// A listener keeps the chat when the game would clear it; a mod's own
+/// `clear_chat` does not ask it.
+#[test]
+#[ignore = "daily"]
+fn client_chat_clear_can_keep_the_chat() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use mod_api::prelude::NetworkClientHost;
+    use std::sync::Mutex;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static ASKED: Mutex<Vec<bool>> = Mutex::new(Vec::new());
+    static KEEP: AtomicBool = AtomicBool::new(false);
+    struct Keep;
+    #[mod_api::__subscriptions]
+    impl mod_api::Hooks for Keep {
+        fn client_chat_clear(
+            &self,
+            _: &mut dyn mod_api::ClientHost,
+            event: &mut mod_api::ClientChatClearEvent,
+        ) -> mod_api::Flow {
+            ASKED.lock().unwrap().push(event.clear_sent);
+            if KEEP.load(Ordering::Relaxed) {
+                return mod_api::Flow::Cancel;
+            }
+            mod_api::Flow::Continue
+        }
+    }
+    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
+        "test-chat-clear",
+        Box::new(Keep),
+    )]));
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let line = |game: &mut super::super::Game<'_>| {
+            NetworkClientHost::chat_line(game, mod_api::Text::literal("kept?")).unwrap();
+            game.ui.chat.add_recent("sent");
+        };
+        line(game);
+        ASKED.lock().unwrap().clear();
+
+        KEEP.store(true, Ordering::Relaxed);
+        game.clear_chat_unless_kept(true);
+        assert_eq!(game.ui.chat.recent_lines(10), ["kept?"]);
+        assert!(!game.ui.chat.recent.is_empty());
+
+        KEEP.store(false, Ordering::Relaxed);
+        game.clear_chat_unless_kept(false);
+        assert!(game.ui.chat.recent_lines(10).is_empty());
+        assert!(!game.ui.chat.recent.is_empty(), "sent history stays");
+
+        line(game);
+        NetworkClientHost::clear_chat(game, true);
+        assert!(game.ui.chat.recent_lines(10).is_empty());
+        assert!(game.ui.chat.recent.is_empty());
+        assert_eq!(*ASKED.lock().unwrap(), [true, false]);
     });
 }

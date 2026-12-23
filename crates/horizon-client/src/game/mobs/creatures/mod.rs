@@ -1098,6 +1098,10 @@ impl Game<'_> {
         if let Some(old) = self.mobs.iter_mut().find(|m| m.id == from.id) {
             old.removed = true;
         }
+        // The join succeeded: the replacement carries the portal cooldown
+        // (copied in `transfer_conversion_identity`), so the source's
+        // id-keyed entry goes now.
+        self.portals.entities.remove(&from.id);
         Some(id)
     }
     /// Default position for a summon command (3 blocks in front of the player).
@@ -2133,6 +2137,9 @@ impl Game<'_> {
                         child_name = Some(name);
                     }
                     let child_id = child.id;
+                    // `SPLIT_ON_DEATH`'s convertCommon: each child keeps the
+                    // parent's portal cooldown.
+                    self.copy_portal_cooldown(dying.id, child_id);
                     self.mobs.push(child);
                     self.native_mobs_joined(self.mobs.len() - 1, false);
                     // A mod canceling the join takes the child back out and
@@ -2144,6 +2151,9 @@ impl Game<'_> {
                         self.score.board.remove_from_team(&name);
                     }
                 }
+                // The children carry the parent's cooldown now; its own
+                // portal entry goes with the parent.
+                self.portals.entities.remove(&dying.id);
             }
         }
     }
@@ -5657,7 +5667,15 @@ impl Game<'_> {
                         near.extend_from_slice(&winds);
                     }
                     let (keep, hit) = if p.arrow.is_some() {
-                        horizon_client::arrows::tick(p, &scene, &near)
+                        // The owner's root-vehicle tree: until the arrow has
+                        // left it none of it can be hit, and the tree is only
+                        // gathered while that is still to decide.
+                        if p.left_owner || !horizon_client::arrows::reads_targets(p) {
+                            horizon_client::arrows::tick_tree(p, &scene, &near, &[], &[])
+                        } else {
+                            let (who, boxes) = self.thrown_ridden(p.collision_owner(), &near);
+                            horizon_client::arrows::tick_tree(p, &scene, &near, &who, &boxes)
+                        }
                     } else {
                         if cache.free_stands {
                             self.drop_no_physics_stands(&p.kind, &mut near);
@@ -6139,10 +6157,7 @@ impl Game<'_> {
         let weapon = match p.kind {
             ProjectileKind::Trident { .. } if matches!(who, Who::Mob(_)) => None,
             ProjectileKind::Trident { .. } => p.arrow.as_ref().map(|a| a.pickup_item.clone()),
-            _ => p
-                .arrow
-                .as_ref()
-                .and_then(|a| a.fired_from_weapon.clone()),
+            _ => p.arrow.as_ref().and_then(|a| a.fired_from_weapon.clone()),
         };
         if let Some(weapon) = weapon {
             self.projectile_weapon_post_attack(p.owner, &weapon, who, direct, damage_type);
@@ -6454,12 +6469,7 @@ impl Game<'_> {
                 guest,
             } => {
                 self.hit_block_enchantment_effects(
-                    &weapon,
-                    pos,
-                    location,
-                    projectile,
-                    owner,
-                    guest,
+                    &weapon, pos, location, projectile, owner, guest,
                 );
             }
             ArrowEvent::SplashEvent => {
@@ -7059,7 +7069,8 @@ impl Game<'_> {
                         // AbstractArrow.onHitEntity: a hit that hurt leaves a
                         // non-piercing arrow stuck in the body, as it does a
                         // player's.
-                        if hurt && p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) <= 0)
+                        if hurt
+                            && p.arrow.as_ref().is_some_and(|a| (a.pierce as i8) <= 0)
                             && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
                         {
                             m.extra.stuck.add_arrow();
