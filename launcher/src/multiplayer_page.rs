@@ -163,6 +163,9 @@ impl Launcher {
     /// is now only when it is still there (`List::remove_confirmed`).
     pub(super) fn remove_server(&mut self, index: usize, server: &Server) {
         self.edit_servers(|list| Ok(list.remove_confirmed(index, &server.name, &server.ip)));
+        if self.multiplayer.error.is_none() {
+            self.clean.removed(server);
+        }
     }
 
     /// Enter in the address field, or Add.

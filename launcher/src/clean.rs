@@ -141,6 +141,12 @@ impl Clean {
             ..Self::default()
         }
     }
+
+    pub(super) fn removed(&mut self, server: &Server) {
+        self.picked.take_if(|(_, target)| {
+            matches!(target, Target::Server { name, ip, .. } if *name == server.name && *ip == server.ip)
+        });
+    }
 }
 
 pub(super) fn gutter(width: f32) -> f32 {
@@ -1800,6 +1806,25 @@ mod tests {
             assert_eq!(place(&targets[gone], &removed), None);
             assert_eq!(place(&targets[1 - gone], &removed), Some(0));
         }
+    }
+
+    #[test]
+    fn a_removed_server_is_not_selected_when_it_is_added_again() {
+        let server = |name: &str| Server {
+            name: name.into(),
+            ip: "play.example".into(),
+            icon: None,
+        };
+        let (survival, creative) = (server("Survival"), server("Creative"));
+        let target = Entry::Server(0, survival.clone()).target();
+        let mut clean = Clean {
+            picked: Some((PathBuf::new(), target)),
+            ..Clean::default()
+        };
+        clean.removed(&creative);
+        assert!(clean.picked.is_some());
+        clean.removed(&survival);
+        assert!(clean.picked.is_none());
     }
 
     #[test]
