@@ -909,7 +909,9 @@ pub trait PlayersBackend {
     /// chest, 39 head, 40 the off hand, 41 body and 42 saddle
     /// (`Inventory.EQUIPMENT_SLOT_MAPPING`), lowest first. The numbers
     /// `player_set_inventory_slot` takes, and for 0 to 35 the `Slot` of a saved player's
-    /// `Inventory` list. None for a player that is not online (stale handle) and on a client.
+    /// `Inventory` list. A stack that does not convert for mods (an item the world lacks) is left
+    /// out, and its slot refuses a stack as `Unreadable`. None for a player that is not online
+    /// (stale handle) and on a client.
     #[access(WorldOnly)]
     fn player_inventory_slots(&self, player: PlayerRef) -> Option<Vec<(u32, ItemStack)>>;
     /// Side: server.
@@ -2310,8 +2312,9 @@ pub trait PlayersBackendMut {
     /// equipment changes follow for 36 to 42. The client is sent the slot with the tick's
     /// inventory sync (`ContainerSetSlot`), as vanilla's `broadcastChanges`. Each refusal
     /// writes nothing and is named by `PlayerDataRefusal`: `Stale` (no online player behind
-    /// the handle), `Client`, `Dead`, `SlotOutOfRange` (a slot past 42, never a panic) and
-    /// `Stack` (an item the world lacks, a count or damage the item does not allow).
+    /// the handle), `Client`, `Dead`, `SlotOutOfRange` (a slot past 42, never a panic),
+    /// `Stack` (an item the world lacks, a count or damage the item does not allow) and
+    /// `Unreadable` (`stack` would replace one `player_inventory_slots` leaves out).
     /// An open transaction journals this write; an abort restores the previous value.
     /// Equipment effects wait for the outermost commit.
     #[access(WorldOnly)]
