@@ -14,7 +14,7 @@ pub(super) struct MemoryPending {
     pub(super) t: f64,
     pub(super) answer: Option<Receiver<MemoryPart>>,
     pub(super) since: Instant,
-    /// The stop that takes place once this snapshot is written.
+    /// The stop that takes place once this snapshot, and the stop's own, are written.
     pub(super) stop: Option<(StopReason, Vec<BenchResult>)>,
 }
 
@@ -65,9 +65,13 @@ impl Game<'_> {
             return;
         };
         self.write_memory_snapshot(pending.t, &pending.label, server);
-        if let Some((reason, bench)) = pending.stop
-            && let Err(e) = self.end_capture(reason, bench)
-        {
+        let Some((reason, bench)) = pending.stop else {
+            return;
+        };
+        if pending.label != "stop" {
+            return self.ask_memory_snapshot("stop", Some((reason, bench)));
+        }
+        if let Err(e) = self.end_capture(reason, bench) {
             log::warn!("Horizon: the capture did not stop: {e}");
         }
     }

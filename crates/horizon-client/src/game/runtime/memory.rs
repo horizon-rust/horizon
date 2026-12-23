@@ -201,18 +201,19 @@ struct Players {
     tracked_entities: Vec<(String, usize)>,
     #[serde(skip)]
     bytes: usize,
-    /// The names in the hub's join order, which a capture's `p1`, `p2` count.
+    /// Each name's entity id, which a capture writes in its place.
     #[serde(skip)]
-    order: Vec<String>,
+    ids: Vec<(String, i32)>,
 }
 
 impl Players {
-    /// Replaces every name with `p<n>`: captures hold no player names in their memory rows.
+    /// Replaces every name with `p<entity id>`, the same while the player stays: captures hold no
+    /// player names in their memory rows.
     fn anonymise(&mut self) {
-        let order = std::mem::take(&mut self.order);
+        let ids = std::mem::take(&mut self.ids);
         let relabel = |name: &mut String| {
-            let at = order.iter().position(|o| o == name).map_or(0, |i| i + 1);
-            *name = format!("p{at}");
+            let id = ids.iter().find(|(n, _)| n == name).map_or(0, |(_, id)| *id);
+            *name = format!("p{id}");
         };
         self.send_queue.iter_mut().for_each(|r| relabel(&mut r.0));
         for rows in [
@@ -504,10 +505,19 @@ fn heaps() -> Heaps {
 }
 
 /// `horizon-ctl memory`'s report as a capture's rows: `a.b` paths, `key[name]` for named
-/// lists and `blocks[index]` for GPU blocks in the report's order.
+/// lists and `blocks[index]` for GPU blocks in the report's order. A list's `redacted` rows are one, their sum.
 pub(super) fn flatten_report(report: &Value) -> Vec<(String, f64)> {
     let mut rows = Vec::new();
     flatten(String::new(), report, &mut rows);
+    let mut hidden = BTreeMap::new();
+    rows.retain(|(path, n)| {
+        let redacted = path.ends_with("[redacted]");
+        if redacted {
+            *hidden.entry(path.clone()).or_insert(0.0) += n;
+        }
+        !redacted
+    });
+    rows.extend(hidden);
     rows
 }
 
@@ -566,7 +576,12 @@ fn public_key(name: &str) -> &str {
         (hex.len() == 32 && hex.chars().all(|c| c.is_ascii_hexdigit()))
             || t.parse::<std::net::Ipv4Addr>().is_ok()
     });
-    if path || id { "redacted" } else { name }
+    let mut addresses = name.split(|c: char| !(c.is_ascii_alphanumeric() || c == ':' || c == '.'));
+    let v6 = addresses.any(|t| {
+        t.parse::<std::net::Ipv6Addr>()
+            .is_ok_and(|a| !a.is_unspecified())
+    });
+    if path || id || v6 { "redacted" } else { name }
 }
 
 /// The `limit` rows with the biggest key first, ties by name.
@@ -625,7 +640,12 @@ fn player_census(hub: &Hub) -> Players {
         chunks_sent: top(3).into_iter().map(|(n, v, _)| (n, v)).collect(),
         tracked_entities: top(4).into_iter().map(|(n, v, _)| (n, v)).collect(),
         bytes,
-        order: rows.iter().map(|r| r.0.clone()).collect(),
+        ids: hub
+            .guests
+            .iter()
+            .filter(|g| g.participates_online())
+            .map(|g| (g.name.clone(), g.entity_id))
+            .collect(),
     }
 }
 
@@ -1040,13 +1060,13 @@ mod tests {
     }
 
     #[test]
-    fn a_captures_rows_name_players_by_join_order_and_no_paths_ids_or_addresses() {
+    fn a_captures_rows_number_players_and_hold_no_paths_ids_or_addresses() {
         let mut players = Players {
             send_queue: vec![("Bob_Secret".into(), 1, 2.0)],
             chunks_waiting: vec![("Ann_Secret".into(), 3)],
             chunks_sent: vec![("Bob_Secret".into(), 4)],
             tracked_entities: vec![("Ann_Secret".into(), 5)],
-            order: vec!["Ann_Secret".into(), "Bob_Secret".into()],
+            ids: vec![("Ann_Secret".into(), 31), ("Bob_Secret".into(), 7)],
             ..Players::default()
         };
         players.anonymise();
@@ -1057,24 +1077,29 @@ mod tests {
                 ["C:\\Users\\someone\\a.png", 1.0],
                 ["skin 069a79f4-44e9-4726-a5be-fca90e38aaf5", 1.0],
                 ["server 192.168.1.20", 1.0],
+                ["server [2001:db8::1234]:25565", 1.0],
+                ["mod::pass", 1.0],
                 ["Section buffer arena", 1.0],
             ] } },
         });
-        let paths: Vec<_> = flatten_report(&report)
-            .into_iter()
-            .map(|(p, _)| p)
-            .collect();
+        let rows = flatten_report(&report);
+        let hidden: Vec<_> = rows.iter().filter(|r| r.0.contains("redacted")).collect();
+        assert_eq!(
+            hidden,
+            [&("renderer.gpu.by_label_mb[redacted]".to_owned(), 5.0)]
+        );
+        let paths: Vec<_> = rows.into_iter().map(|(p, _)| p).collect();
         for expected in [
-            "players.send_queue[p2]",
-            "players.chunks_waiting[p1]",
-            "players.chunks_sent[p2]",
-            "players.tracked_entities[p1]",
-            "renderer.gpu.by_label_mb[redacted]",
+            "players.send_queue[p7]",
+            "players.chunks_waiting[p31]",
+            "players.chunks_sent[p7]",
+            "players.tracked_entities[p31]",
+            "renderer.gpu.by_label_mb[mod::pass]",
             "renderer.gpu.by_label_mb[Section buffer arena]",
         ] {
             assert!(paths.iter().any(|p| p == expected), "{expected}: {paths:?}");
         }
-        for leak in ["Secret", "someone", "069a79f4", "192.168"] {
+        for leak in ["Secret", "someone", "069a79f4", "192.168", "2001"] {
             assert!(!paths.iter().any(|p| p.contains(leak)), "{leak}: {paths:?}");
         }
     }

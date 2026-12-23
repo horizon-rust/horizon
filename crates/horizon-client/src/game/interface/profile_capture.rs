@@ -681,27 +681,32 @@ impl Game<'_> {
         if self.profile.stopped_after.is_none() {
             self.profile.stopped_after = self.profile.perf.status(t).map(|s| s.elapsed_s);
         }
-        let waiting = self
-            .profile
-            .memory_pending
-            .as_mut()
-            .and_then(|p| p.stop.take());
         if reason == StopReason::Shutdown {
             // No later frame will come, so the closing game waits for the server thread here.
-            let (reason, bench) = waiting.unwrap_or((reason, bench));
-            self.profile.memory_pending = None;
+            let mut stop = (reason, bench);
+            if let Some(pending) = self.profile.memory_pending.take() {
+                if pending.label != "stop" {
+                    let server = pending.answer;
+                    let server = server.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok());
+                    self.write_memory_snapshot(pending.t, &pending.label, server);
+                }
+                stop = pending.stop.unwrap_or(stop);
+            }
+            let (reason, bench) = stop;
             let server = self.ask_server_side();
             let server = server.and_then(|a| a.recv_timeout(MEMORY_ANSWER_WAIT).ok());
             self.write_memory_snapshot(t, "stop", server);
             return self.end_capture(reason, bench);
         }
-        if let Some(waiting) = waiting {
-            if let Some(pending) = &mut self.profile.memory_pending {
-                pending.stop = Some(waiting);
+        match &mut self.profile.memory_pending {
+            Some(pending) if pending.stop.is_some() => {
+                return Err("the capture is already stopping".into());
             }
-            return Err("the capture is already stopping".into());
+            // The last snapshot comes after the one still waiting.
+            Some(pending) => pending.stop = Some((reason, bench)),
+            None => self.ask_memory_snapshot("stop", Some((reason, bench))),
         }
-        self.ask_memory_snapshot("stop", Some((reason, bench)));
+        self.profile.perf.hold_open();
         Ok(())
     }
 
