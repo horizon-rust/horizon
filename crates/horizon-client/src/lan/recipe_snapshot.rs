@@ -21,6 +21,9 @@
 //! - the item defaults, the damage registry's ids and tags, and the resolved
 //!   recipe sources: each file as written and with the mods' `ingredient`
 //!   answers in place.
+//!
+//! The mods' `recipe_property_sets` answers are not part of the copy: the
+//! packet's sets are written from each load's own sources.
 use horizon_client::crafting::ResolvedSources;
 use horizon_world::{item_defaults::ItemDefaults, loot::PackOverlay};
 use sha2::{Digest, Sha256};
@@ -606,6 +609,64 @@ mod tests {
         mod_platform::testing::with_mods(quiet.into(), || assert!(keyed()));
         mod_platform::testing::with_recipe_types(&["test:kind"], || assert!(!keyed()));
         let _ = fs::remove_dir_all(&root);
+    }
+
+    /// The sets a mod adds to are not in the snapshot: a load that reads it still sends what
+    /// the mod answers this time.
+    #[test]
+    fn a_snapshot_hit_sends_this_loads_recipe_property_sets() {
+        struct Adds(std::sync::Arc<std::sync::Mutex<&'static str>>);
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Adds {
+            fn recipe_property_sets(
+                &self,
+                _: &dyn mod_api::DataLoadContext,
+                event: &mut mod_api::RecipePropertySetsEvent<'_>,
+            ) {
+                event.additions.push(mod_api::RecipePropertyAddition::new(
+                    "minecraft:furnace_input",
+                    vec![(*self.0.lock().unwrap()).into()],
+                ));
+            }
+        }
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR"))
+                    .join("../../.local/horizon-client")
+                    .join(horizon_core::VANILLA_VERSION)
+            });
+        if !root.join("registries.json").exists() {
+            return;
+        }
+        let none = &PackOverlay::NONE;
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let cache =
+            std::env::temp_dir().join(format!("horizon-property-sets-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&cache);
+        TEST_DIR.with_borrow_mut(|dir| *dir = Some(cache.clone()));
+        let added = std::sync::Arc::new(std::sync::Mutex::new("minecraft:stick"));
+        let mods = vec![mod_api::ModEntry::new(
+            "adds",
+            Box::new(Adds(added.clone())),
+        )];
+        mod_platform::testing::with_mods(mods.into(), || {
+            let load = || {
+                let sources = crate::test_resources::server_sources(&root, none);
+                SyncData::load(&root, none, &defaults, &sources).unwrap()
+            };
+            // The first build keys beside the build, on a thread without this test's mods.
+            load();
+            let stick = load();
+            let hits = TEST_HITS.get();
+            assert_eq!(load().recipes, stick.recipes);
+            *added.lock().unwrap() = "minecraft:bone";
+            let bone = load();
+            assert_eq!(TEST_HITS.get(), hits + 2, "both loads read the snapshot");
+            assert_ne!(bone.recipes, stick.recipes);
+        });
+        TEST_DIR.with_borrow_mut(|dir| *dir = None);
+        let _ = fs::remove_dir_all(&cache);
     }
 
     /// A server's data read for no packs serves a world whose packs add nothing the network copy
