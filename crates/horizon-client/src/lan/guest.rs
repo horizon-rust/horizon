@@ -1651,6 +1651,12 @@ impl Guest {
         self.previous_position = self.position;
         (self.position, self.held_ticket_chunk) = (to, None);
     }
+    /// `handleClientTickEnd`'s movement reset: no known movement after a client tick without a move.
+    pub fn end_movement_tick(&mut self) {
+        if !std::mem::take(&mut self.movement_this_tick) {
+            self.known_movement = [0.0; 3];
+        }
+    }
     /// The chunk the player's `DistanceManager` tickets are at. Teleporting
     /// does not move them: `ServerChunkCache.move` does, and its callers are an
     /// accepted move or the ack of a teleport (`handlePlayerPositionChange`),

@@ -3318,6 +3318,47 @@ fn a_stab_keeps_the_move_behind_it_in_its_tick() {
     assert_eq!(g.position[0], before.0[0] + 0.3, "the move was not handled");
 }
 
+/// Two client ticks that arrive in one drain (network jitter): the second's move is the player's
+/// known movement, as `handleMovePlayer` and `handleClientTickEnd` run in packet order.
+#[test]
+fn the_last_of_two_client_ticks_in_one_drain_keeps_its_move() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    let [x, y, z] = hub.guests[0].position;
+    let mut world = floor_at(0);
+    let border = crate::worldborder::WorldBorder::default();
+    let mut drain = |moves: [Option<f64>; 2]| {
+        hub.guests.update(0, |g| {
+            g.load_timeout = 0;
+            for to in moves {
+                if let Some(dx) = to {
+                    g.inbox.push_back(InboxItem::uncredited(S::MovePlayerPos(
+                        play::MovePlayerPos {
+                            x: x + dx,
+                            y,
+                            z,
+                            flags: 1,
+                        },
+                    )));
+                }
+                g.inbox.push_back(InboxItem::uncredited(S::ClientTickEnd(
+                    horizon_protocol::packets::Empty,
+                )));
+            }
+        });
+        let mut next_entity = 2;
+        // The game applies a queued tick end after the drain.
+        for event in hub.drain_packets(&mut make_ctx(&mut world, &mut next_entity, &border)) {
+            if let HostEvent::TickEnd(conn) = event {
+                hub.client_tick_end(conn);
+            }
+        }
+        hub.guests[0].known_movement
+    };
+    assert_eq!(drain([Some(0.125), Some(0.375)]), [0.25, 0.0, 0.0]);
+    assert_eq!(drain([None, Some(0.5)]), [0.125, 0.0, 0.0]);
+    assert_eq!(drain([Some(0.625), None]), [0.0; 3]);
+}
+
 /// #17206's review: a rider's MoveVehicle and its ClientTickEnd in one drain.
 /// The hub hands the game the move and queues the tick-end reset behind it, so
 /// the game sets the rider's movement before the reset keeps it for the tick
