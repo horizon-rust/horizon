@@ -126,8 +126,9 @@ impl Launcher {
         let scene = cx.new(|_| scene::Scene::new());
         let sky = cx.new(|cx| sky::SkyView::new(window, cx));
         let rain = cx.new(|_| rain::Rain::new());
+        let snow = cx.new(|_| clean_festive::Snow::default());
         let backdrop =
-            cx.new(|_| window_root::Backdrop::new(scene.clone(), sky.clone(), rain.clone()));
+            cx.new(|_| window_root::Backdrop::new(scene.clone(), sky.clone(), rain.clone(), snow));
         let mut this = Self {
             theme: crate::theme::from_settings(&settings, window.appearance()),
             page: Page::from_env(),
@@ -339,6 +340,7 @@ impl Launcher {
             folder_hovered: false,
             list_hover: None,
             list_menu: None,
+            clean: clean::Clean::new(),
             home_strip: Default::default(),
             instance_mods: Default::default(),
             mod_preview: Default::default(),

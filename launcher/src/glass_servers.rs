@@ -268,7 +268,7 @@ impl Launcher {
                             .child(
                                 div()
                                     .truncate()
-                                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                                    .font_family(crate::glass_ui::display_font())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(43.5))
                                     .line_height(px(43.5))
@@ -523,6 +523,28 @@ impl Launcher {
     /// No server yet: the glass says so, with Create (not in the mockup, which always has one).
     fn glass_no_server(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
+        if t.clean {
+            return div()
+                .flex()
+                .flex_col()
+                .items_start()
+                .gap(px(20.))
+                .child(ui::words(15., ui::MUTED).max_w(px(520.)).child(tr("No server yet. Create one: it takes a few seconds, and with the defaults (accept Minecraft's terms, press Create) you get a friends-only survival world.")))
+                .children(
+                    self.servers
+                        .problem
+                        .clone()
+                        .map(|p| glass_home_lists::danger_line(p.message)),
+                )
+                .child(
+                    button("server-create-empty", "Create a server", Kind::Primary, &t).on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.open_create(cx);
+                            cx.notify();
+                        }),
+                    ),
+                );
+        }
         // An intentional empty state: a bordered card with an icon, like Home's screenshots.
         let mut card = div()
             .relative()
@@ -568,7 +590,10 @@ impl Launcher {
     /// server folder.
     fn glass_server_list(&mut self, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
-        let mut list = glass::plate(radius::PANEL).flex().flex_col().p(px(8.));
+        let mut list = glass::plate(radius::PANEL)
+            .flex()
+            .flex_col()
+            .p(ui::inset(8.));
         let row = |id: SharedString, current: bool| {
             let d = div()
                 .id(id)

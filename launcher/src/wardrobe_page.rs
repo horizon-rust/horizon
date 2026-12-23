@@ -112,7 +112,10 @@ fn game_language() -> &'static str {
 /// The account's skin as the preview takes it, 64×64 only: its own from the profile heads'
 /// cache, else the default skin (Steve, Alex…) its UUID wears in the game, from the player's
 /// prepared game files in `resources`. None (a stand-in figure) when neither reads.
-fn skin(account: &account::Account, resources: &std::path::Path) -> Option<(Arc<Texture>, bool)> {
+pub(super) fn skin(
+    account: &account::Account,
+    resources: &std::path::Path,
+) -> Option<(Arc<Texture>, bool)> {
     let own = account.skin.as_ref().and_then(|(url, model)| {
         let cache = backend::data_dir().join("profile-heads");
         let png = horizon_launcher::heads::cached_skin(url, &cache)?;
@@ -276,7 +279,7 @@ fn stand_in() -> Texture {
 }
 
 /// `stand_in()`, made once.
-fn stand_in_skin() -> Arc<Texture> {
+pub(super) fn stand_in_skin() -> Arc<Texture> {
     static STAND_IN: std::sync::LazyLock<Arc<Texture>> =
         std::sync::LazyLock::new(|| Arc::new(stand_in()));
     STAND_IN.clone()
@@ -397,6 +400,42 @@ fn tell_the_game(uuid: &str, saved: &Saved) {
 }
 
 /// A day, in the player's time zone (Unix seconds).
+fn clean_line(
+    id: impl Into<gpui::ElementId>,
+    name: impl Into<SharedString>,
+    note: impl Into<SharedString>,
+    on: bool,
+    t: &Theme,
+) -> Stateful<Div> {
+    keyboard(
+        ui::words(15., if on { ui::PAPER } else { ui::MUTED }).id(id.into()),
+        t,
+    )
+    .flex()
+    .items_center()
+    .gap(px(16.))
+    .h(px(44.))
+    .border_b_1()
+    .border_color(ui::color(ui::LINE))
+    .cursor_pointer()
+    .hover(|s| s.text_color(ui::color(ui::PAPER)))
+    .child(
+        div()
+            .flex_none()
+            .max_w(px(190.))
+            .truncate()
+            .child(name.into()),
+    )
+    .child(
+        ui::words(13., if on { ui::BODY } else { ui::MUTED })
+            .flex_1()
+            .min_w_0()
+            .text_right()
+            .truncate()
+            .child(note.into()),
+    )
+}
+
 fn day(secs: i64) -> String {
     chrono::DateTime::from_timestamp(secs, 0)
         .map(|d| {
@@ -911,12 +950,16 @@ impl Launcher {
     /// The player in 3D, handed what it wears now (with the hovered card's item tried on) when
     /// that changed: after this frame, so that the page never reads the view while it renders.
     fn wardrobe_dress(&mut self, cx: &mut Context<Self>) -> Option<gpui::Entity<Viewer>> {
+        let size = viewer::size((self.window_width, self.clean.height));
         let w = self.wardrobe.as_mut()?;
         let me = w.saved.me.as_ref()?;
         let viewer = w
             .viewer
-            .get_or_insert_with(|| cx.new(|_| Viewer::new()))
+            .get_or_insert_with(|| cx.new(|_| Viewer::sized(size.0, size.1)))
             .clone();
+        let motion = crate::sky::motion() != crate::sky::Motion::Still;
+        let to = viewer.clone();
+        cx.defer(move |cx| to.update(cx, |v, cx| v.resize(size, motion, cx)));
         let (skin, slim) = w.skin.clone().unwrap_or_else(|| (plain_skin(), false));
         let outfit = Outfit {
             skin,
@@ -930,7 +973,6 @@ impl Launcher {
         };
         if w.shown.as_ref() != Some(&outfit) {
             w.shown = Some(outfit.clone());
-            let motion = crate::sky::motion() != crate::sky::Motion::Still;
             let to = viewer.clone();
             cx.defer(move |cx| to.update(cx, |v, cx| v.dress(outfit, motion, cx)));
         }
@@ -1002,6 +1044,11 @@ impl Launcher {
         };
         let page = page.children(self.wardrobe_banner(w, cx));
         let Some(me) = w.saved.me.clone() else {
+            if ui::clean() {
+                let loading = matches!(w.status, Status::Loading);
+                return page
+                    .children(loading.then(|| ui::words(15., ui::MUTED).child(tr("Loading…"))));
+            }
             // Nothing kept yet: the first answer is on its way.
             let skeleton = |h: f32| {
                 div()
@@ -1042,8 +1089,8 @@ impl Launcher {
         let mut slots = glass::plate(radius::PANEL)
             .flex()
             .flex_col()
-            .gap(px(4.))
-            .p(px(8.))
+            .gap(ui::inset(4.))
+            .p(ui::inset(8.))
             .w(px(240.))
             .flex_none();
         for (i, (slot, label)) in SLOTS.into_iter().enumerate() {
@@ -1056,6 +1103,18 @@ impl Launcher {
                 None => tr("None owned yet").into(),
             };
             let chosen = w.slot == slot;
+            let choose = cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(w) = &mut this.wardrobe {
+                    w.slot = slot;
+                    w.hover = None;
+                }
+                cx.notify();
+            });
+            if ui::clean() {
+                let line = clean_line(("wardrobe-slot", i), tr(label), under, chosen, &t);
+                slots = slots.child(line.on_click(choose));
+                continue;
+            }
             slots = slots.child(
                 keyboard(div().id(("wardrobe-slot", i)), &t)
                     .flex()
@@ -1068,13 +1127,7 @@ impl Launcher {
                     .when(!chosen, |d| d.hover(|s| s.bg(ui::white(0.05))))
                     .child(ui::text(14., FontWeight::MEDIUM, ink::FULL).child(tr(label)))
                     .child(ui::text(12., FontWeight::NORMAL, ink::NOTE).child(under))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        if let Some(w) = &mut this.wardrobe {
-                            w.slot = slot;
-                            w.hover = None;
-                        }
-                        cx.notify();
-                    })),
+                    .on_click(choose),
             );
         }
         // The player, with the name tag style over the head.
@@ -1169,6 +1222,7 @@ impl Launcher {
             )
             .child(turn("wardrobe-turn-right", 90., "Turn right", cx))
             .child(reset);
+        let room = viewer::size((self.window_width, self.clean.height));
         let player = glass::plate(radius::PANEL)
             .flex()
             .flex_col()
@@ -1179,27 +1233,24 @@ impl Launcher {
             .min_w(px(240.))
             .p(px(20.))
             .child(name_tag)
-            .child(
-                div()
-                    .w(px(viewer::W))
-                    .h(px(viewer::H))
-                    .children(viewer.map(|v| {
-                        viewer::frame(
-                            v,
-                            (viewer::W, viewer::H),
-                            w.dragging,
-                            Self::wardrobe_drag(cx),
-                        )
-                    })),
-            )
+            .child(div().w(px(room.0)).h(px(room.1)).children(
+                viewer.map(|v| viewer::frame(v, room, w.dragging, Self::wardrobe_drag(cx))),
+            ))
             .child(controls);
         // What the account owns for the chosen slot, "Nothing" first.
         let slot = w.slot;
         let label = SLOTS.iter().find(|(s, _)| *s == slot).map_or("", |s| s.1);
         let founder = &me.claim.items;
         let wearing = me.equipped.get(slot).cloned();
-        let mut cards = div().flex().flex_wrap().gap(px(8.));
+        let mut cards = if ui::clean() {
+            div().flex().flex_col()
+        } else {
+            div().flex().flex_wrap().gap(px(8.))
+        };
         let card = |id: SharedString, title: String, under: String, on: bool| {
+            if ui::clean() {
+                return clean_line(id, title, under, on, &t);
+            }
             let look = ui::look();
             keyboard(div().id(id), &t)
                 .flex()
@@ -1297,7 +1348,7 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .p(px(16.))
+            .p(ui::inset(16.))
             .w(px(312.))
             .flex_none()
             .child(search)
@@ -1372,7 +1423,8 @@ impl Launcher {
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .p(px(24.))
+            .px(ui::inset(24.))
+            .py(px(24.))
             .child(
                 ui::text(15., FontWeight::MEDIUM, ink::FULL).child(tr("Sign in to use cosmetics.")),
             )
@@ -1424,7 +1476,8 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .gap(px(16.))
-                .p(px(16.))
+                .px(ui::inset(16.))
+                .py(px(16.))
                 .child(
                     ui::text(14., FontWeight::NORMAL, ink::BODY)
                         .relative()
@@ -1550,7 +1603,8 @@ impl Launcher {
             .flex()
             .flex_wrap()
             .gap(px(24.))
-            .p(px(16.))
+            .px(ui::inset(16.))
+            .py(px(16.))
             .child(
                 item(
                     "wardrobe-mine",

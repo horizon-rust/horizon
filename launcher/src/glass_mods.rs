@@ -89,7 +89,17 @@ impl Launcher {
         )
         .flex_none();
         let wide = self.window_width >= crate::glass_home::SIDE_BY_SIDE;
-        let header = if wide {
+        let header = if t.clean {
+            div()
+                .flex()
+                .flex_wrap()
+                .items_start()
+                .justify_between()
+                .gap_x(px(24.))
+                .pt(px(20.))
+                .child(self.clean_mods_words(true, cx))
+                .child(tabs.mt(px(-4.)))
+        } else if wide {
             div()
                 .flex()
                 .flex_row()
@@ -121,7 +131,7 @@ impl Launcher {
         if let Some(project) = self.mods_project_page(cx) {
             return div().flex().flex_col().child(header).child(
                 crate::glass::plate(radius::PANEL)
-                    .p(px(20.))
+                    .p(ui::inset(20.))
                     .children(self.mods_busy_plate())
                     .child(project),
             );
@@ -167,8 +177,8 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .px(px(4.))
-            .pt(px(4.))
+            .px(ui::inset(4.))
+            .pt(ui::inset(4.))
             .pb(px(12.))
             .child(search)
             .children(source_controls)
@@ -180,7 +190,7 @@ impl Launcher {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .p(px(8.))
+            .p(ui::inset(8.))
             .child(toolbar)
             .child(self.glass_mods_list(cx));
         // The card stays in view as the list scrolls (`lg:sticky lg:top-0`, `sticky.rs`).
@@ -194,14 +204,22 @@ impl Launcher {
         let cards = div()
             .relative()
             .flex()
-            .when(wide, |d| d.flex_row().items_start().gap(px(10.)))
+            .when(wide, |d| {
+                d.flex_row()
+                    .items_start()
+                    .gap(px(if t.clean { 56. } else { 10. }))
+            })
             .when(!wide, |d| d.flex_col().gap(px(10.)))
             .child(self.mods_sticky.row(&self.content_scroll.handle))
             .child(list)
             .children(detail);
 
         // What the mockup doesn't have, as cards under the two.
-        let card = |inner: Div| crate::glass::plate(radius::PANEL).p(px(20.)).child(inner);
+        let card = |inner: Div| {
+            crate::glass::plate(radius::PANEL)
+                .p(ui::inset(20.))
+                .child(inner)
+        };
         let mut more: Vec<Div> = Vec::new();
         more.extend(self.mods_busy_plate().into_iter().map(card));
         if self.mods.kind == PackKind::Modpack {
@@ -524,6 +542,13 @@ impl Launcher {
             )
             .px(px(12.))
             .py(px(10.))
+            .when(t.clean, |d| {
+                d.mx(px(-12.))
+                    .w_auto()
+                    .rounded_none()
+                    .border_b_1()
+                    .border_color(ui::color(ui::LINE))
+            })
             .child(div().flex_none().size(px(40.)).child(icon))
             .child(
                 div()
@@ -665,10 +690,9 @@ impl Launcher {
                 .items_center()
                 .justify_between()
                 .gap(px(12.))
-                .px(px(12.))
-                .py(px(10.))
-                .border_t_1()
-                .border_color(white(0.06))
+                .px(ui::inset(12.))
+                .py(px(if ui::clean() { 20. } else { 10. }))
+                .when(!ui::clean(), |d| d.border_t_1().border_color(white(0.06)))
                 .child(controls)
                 .child(indicator),
         );
@@ -883,12 +907,13 @@ impl Launcher {
             crate::glass::plate(radius::PANEL)
                 .flex()
                 .flex_col()
-                .p(px(24.))
+                .p(ui::inset(24.))
+                .when(t.clean, |d| d.text_size(px(14.)))
                 .child(div().size(px(64.)).child(icon))
                 .child(
                     div()
                         .mt(px(20.))
-                        .font_family(horizon_theme::glass::DISPLAY_FONT)
+                        .font_family(crate::glass_ui::display_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(24.))
                         .line_height(px(30.))
@@ -956,27 +981,35 @@ impl Launcher {
                 }))
                 .child(div().mt(px(24.)).child(button))
                 .child(
-                    div().flex().justify_center().mt(px(12.)).child(
-                        ui::link(
-                            SharedString::from(format!("mods-detail-page-{}", p.id)),
-                            tr("Open mod page"),
-                            &t,
-                        )
-                        .on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
-                                this.mods_open(open.clone());
-                                cx.notify();
-                            },
-                        )),
-                    ),
+                    div()
+                        .flex()
+                        .when(!t.clean, |d| d.justify_center())
+                        .mt(px(12.))
+                        .child(
+                            ui::link(
+                                SharedString::from(format!("mods-detail-page-{}", p.id)),
+                                tr("Open mod page"),
+                                &t,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _: &ClickEvent, _, cx| {
+                                    this.mods_open(open.clone());
+                                    cx.notify();
+                                },
+                            )),
+                        ),
                 )
                 // A registry mod: the rules it was listed under.
                 .when(registry, |d| {
                     d.child(
-                        div().flex().justify_center().mt(px(4.)).child(
-                            ui::link("mods-detail-policy", tr("Horizon's mod policy"), &t)
-                                .on_click(|_, _, cx| cx.open_url(browser::horizon::POLICY)),
-                        ),
+                        div()
+                            .flex()
+                            .when(!t.clean, |d| d.justify_center())
+                            .mt(px(4.))
+                            .child(
+                                ui::link("mods-detail-policy", tr("Horizon's mod policy"), &t)
+                                    .on_click(|_, _, cx| cx.open_url(browser::horizon::POLICY)),
+                            ),
                     )
                 }),
         )

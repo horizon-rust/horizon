@@ -24,6 +24,26 @@ use std::time::{Duration, Instant};
 /// The Wardrobe's view's size, in points.
 pub(super) const W: f32 = 300.;
 pub(super) const H: f32 = 420.;
+const ROOMY: f32 = 460.;
+const TALLEST: f32 = 640.;
+
+pub(super) fn size(window: (f32, f32)) -> (f32, f32) {
+    if crate::glass_ui::clean() {
+        roomy(crate::clean::column(window.0), window.1)
+    } else {
+        (W, H)
+    }
+}
+
+fn roomy(column: f32, window: f32) -> (f32, f32) {
+    if column < 1100. {
+        return (W, H);
+    }
+    let most = (column - 660.) * H / ROOMY;
+    let tall = (window - 480.).min(most).clamp(H, TALLEST).round();
+    ((tall * ROOMY / H).round(), tall)
+}
+
 /// Pixels of a trackpad's scroll that make one wheel step.
 const SCROLL_STEP: f32 = 40.;
 
@@ -69,8 +89,13 @@ pub(super) struct Viewer {
 }
 
 impl Viewer {
-    pub(super) fn new() -> Self {
-        Self::sized(W, H)
+    pub(super) fn resize(&mut self, size: (f32, f32), motion: bool, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.size, size) == size {
+            return;
+        }
+        if let Some((outfit, _)) = self.outfit.take() {
+            self.dress(outfit, motion, cx);
+        }
     }
 
     /// A view `w`×`h` points.
@@ -208,12 +233,15 @@ impl Render for Viewer {
         }
         // As the sky: `HORIZON_LAUNCHER_MOTION=always` keeps it moving in the background.
         let front = window.is_window_active() || crate::sky::motion() == crate::sky::Motion::Always;
+        self.stage.set_smooth(crate::glass_ui::clean());
         let frame = self.stage.frame(Instant::now(), scale, front);
         if let Some(shot) = &frame.shot {
             self.draw(shot, scale);
         }
-        if let Some(after) = frame.wake {
-            self.wake(after, cx);
+        match frame.wake {
+            Some(Duration::ZERO) => window.request_animation_frame(),
+            Some(after) => self.wake(after, cx),
+            None => {}
         }
         let (w, h) = self.size;
         div()
@@ -287,6 +315,17 @@ pub(super) fn frame(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_view_grows_with_the_window_and_leaves_room_for_the_lists() {
+        assert_eq!(roomy(936., 700.), (W, H));
+        assert_eq!(roomy(1120., 900.), (ROOMY, H));
+        assert_eq!(roomy(1760., 1440.), (701., TALLEST));
+        assert_eq!(roomy(1760., 1000.), (570., 520.));
+        for column in [1100., 1120., 1300., 1760.] {
+            assert!(roomy(column, 2000.).0 <= (column - 640_f32).max(ROOMY));
+        }
+    }
 
     fn item(id: &str, animated: bool) -> Arc<Item> {
         // A one-box hat, a 32×32 texture of one grey.

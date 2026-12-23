@@ -34,6 +34,9 @@ fn badge(tone: Tone, label: &str) -> Div {
 
 /// High-contrast pill marking the current, supported Minecraft version.
 pub(super) fn current_supported_badge() -> Div {
+    if ui::clean() {
+        return badge(Tone::Live, "Current · Supported");
+    }
     let live = ui::live();
     div()
         .flex()
@@ -358,8 +361,8 @@ impl Launcher {
                 .justify_between()
                 .gap(px(20.))
                 .child(page_title)
-                .child(auto_switch)
-                .mb(px(28.))
+                .child(auto_switch.when(t.clean, |d| d.pb(px(28.))))
+                .mb(ui::inset(28.))
         } else {
             div()
                 .flex()
@@ -414,7 +417,7 @@ impl Launcher {
             .flex()
             .flex_none()
             .items_center()
-            .gap(px(8.))
+            .gap(px(if t.clean { 24. } else { 8. }))
             .child(refresh)
             .child(import);
         let mut page = div().flex().flex_col().child(head).child(
@@ -605,16 +608,27 @@ impl Launcher {
                         .when(*outdated, |d| {
                             d.border_1().border_color(ui::warn().opacity(0.55))
                         })
-                        .child(div().flex().flex_col().p(px(24.)).child(toggle))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .p(ui::inset(24.))
+                                .when(t.clean, |d| {
+                                    d.py(px(20.)).border_b_1().border_color(ui::color(ui::LINE))
+                                })
+                                .child(toggle),
+                        )
                         .when(open, |d| {
                             d.child(
                                 div()
                                     .flex()
                                     .flex_col()
-                                    .gap(px(10.))
-                                    .p(px(20.))
-                                    .bg(gpui::black().opacity(0.25))
-                                    .rounded_b(px(radius::MODAL))
+                                    .gap(ui::inset(10.))
+                                    .p(ui::inset(20.))
+                                    .when(!t.clean, |d| {
+                                        d.bg(gpui::black().opacity(0.25))
+                                            .rounded_b(px(radius::MODAL))
+                                    })
                                     .when(*outdated, |d| d.child(outdated_banner(minecraft)))
                                     .children(builds.iter().enumerate().map(|(k, &i)| {
                                         self.glass_build_card(
@@ -758,8 +772,12 @@ impl Launcher {
             div()
                 .flex()
                 .flex_col()
-                .gap(px(10.))
-                .child(ui::text(13., FontWeight::NORMAL, ink::QUIET).child(tr("Older versions")))
+                .gap(ui::inset(10.))
+                .child(
+                    ui::text(13., FontWeight::NORMAL, ink::QUIET)
+                        .when(ui::clean(), |d| d.pt(px(24.)).pb(px(4.)))
+                        .child(tr("Older versions")),
+                )
                 .child(card)
         } else {
             card
@@ -813,8 +831,11 @@ impl Launcher {
             .flex()
             .flex_col()
             .gap(px(12.))
-            .p(px(20.))
-            .when(badges.outdated, |d| {
+            .p(ui::inset(20.))
+            .when(t.clean, |d| {
+                d.py(px(14.)).border_b_1().border_color(ui::color(ui::LINE))
+            })
+            .when(badges.outdated && !t.clean, |d| {
                 d.border_1().border_color(ui::warn().opacity(0.35))
             })
             .child(

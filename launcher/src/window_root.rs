@@ -3,7 +3,7 @@
 //! A view's frame dirties the views it sits in, so a drifting sky inside the launcher drew the
 //! whole launcher again on every sky frame. As siblings, a sky frame draws the sky and this thin
 //! root; the launcher is drawn from its last frame (GPUI Fast retains views).
-use crate::{rain, scene, sky, Launcher};
+use crate::{clean_festive::Snow, rain, scene, sky, Launcher};
 use gpui::{div, prelude::*, Context, Entity, Hsla, IntoElement, Render, Window};
 
 /// What is behind the launcher, as its last frame asked for.
@@ -13,6 +13,8 @@ pub struct Back {
     pub side: Hsla,
     /// The sunset scene (the glass look's own) rather than a theme's sky.
     pub sunset: bool,
+    pub flat: bool,
+    pub snows: bool,
     pub rains: bool,
     /// The sunset dimmed behind the work, away from Home.
     pub dim: bool,
@@ -23,6 +25,7 @@ pub struct Backdrop {
     scene: Entity<scene::Scene>,
     sky: Entity<sky::SkyView>,
     rain: Entity<rain::Rain>,
+    snow: Entity<Snow>,
 }
 
 impl Backdrop {
@@ -30,18 +33,21 @@ impl Backdrop {
         scene: Entity<scene::Scene>,
         sky: Entity<sky::SkyView>,
         rain: Entity<rain::Rain>,
+        snow: Entity<Snow>,
     ) -> Self {
         Self {
             back: None,
             scene,
             sky,
             rain,
+            snow,
         }
     }
 
     /// Called from the launcher's frame: draws again only when something changed.
     pub fn set(&mut self, back: Back, cx: &mut Context<Self>) {
         if self.back != Some(back) {
+            self.snow.update(cx, |snow, cx| snow.set(back.snows, cx));
             self.back = Some(back);
             cx.notify();
         }
@@ -55,6 +61,9 @@ impl Render for Backdrop {
             return back;
         };
         back = back.bg(b.side);
+        if b.flat {
+            return back.child(self.snow.clone());
+        }
         back = if b.sunset {
             back.child(self.scene.clone())
         } else {

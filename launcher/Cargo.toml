@@ -63,6 +63,9 @@ horizon-launcher-scenery = { path = "scenery" }
 horizon-platform = { path = "../crates/horizon-platform", features = ["prepare", "protocol", "world", "mod-build", "mod-index", "mod-prebuilt", "mod-runtime-process"] }
 horizon-cosmetics = { path = "../crates/horizon-cosmetics" }
 glam = "0.30"
+# The character's stories, with the game's own sounds: the versions the game plays them with.
+cpal = "0.16"
+symphonia = { version = "0.5", default-features = false, features = ["ogg", "vorbis"] }
 # `horizon-launcher mcp`: the Model Context Protocol, shared with horizon-ctl and horizon-server.
 horizon-mcp = { path = "../crates/horizon-mcp" }
 # Join a friend: invite codes (the game does the joining).

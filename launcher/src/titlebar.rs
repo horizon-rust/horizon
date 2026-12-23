@@ -82,11 +82,12 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
         .gap(px(8.))
         .px(px(12.))
         .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
-        .child(mark(16., theme))
-        .child(
-            blocks::pixel(13., FontWeight::MEDIUM)
-                .child(horizon_launcher::i18n::tr("Horizon Launcher")),
-        );
+        .when(!theme.clean, |d| {
+            d.child(mark(16., theme)).child(
+                blocks::pixel(13., FontWeight::MEDIUM)
+                    .child(horizon_launcher::i18n::tr("Horizon Launcher")),
+            )
+        });
 
     let mut bar = div()
         .relative()
@@ -94,7 +95,7 @@ pub fn render(theme: &Theme, window: &Window) -> Option<Div> {
         .flex_none()
         .items_center()
         .h(px(32.))
-        .when(theme.glass, |bar| {
+        .when(theme.glass && !theme.clean, |bar| {
             bar.child(glass::backdrop(Kind::Glass, 0.))
         })
         .when(!theme.glass, |bar| bar.bg(theme.side))
@@ -468,11 +469,12 @@ mod windows {
             .gap(px(8.))
             .px(px(12.))
             .window_control_area(WindowControlArea::Drag)
-            .child(mark(16., theme))
-            .child(
-                blocks::pixel(13., FontWeight::MEDIUM)
-                    .child(horizon_launcher::i18n::tr("Horizon Launcher")),
-            );
+            .when(!theme.clean, |d| {
+                d.child(mark(16., theme)).child(
+                    blocks::pixel(13., FontWeight::MEDIUM)
+                        .child(horizon_launcher::i18n::tr("Horizon Launcher")),
+                )
+            });
         Some(
             div()
                 .relative()
@@ -484,7 +486,7 @@ mod windows {
                 .when(!window.is_maximized(), |bar| {
                     bar.pt(px(RESIZE_INSET)).px(px(RESIZE_INSET))
                 })
-                .when(theme.glass, |bar| {
+                .when(theme.glass && !theme.clean, |bar| {
                     bar.child(glass::backdrop(Kind::Glass, 0.))
                 })
                 .when(!theme.glass, |bar| bar.bg(theme.side))

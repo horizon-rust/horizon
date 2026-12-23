@@ -257,11 +257,24 @@ pub(crate) static KEYBOARD: std::sync::atomic::AtomicBool =
 /// Space or A, with a ring when the keyboard or the controller put it in focus.
 pub(crate) fn keyboard(el: Stateful<Div>, t: &Theme) -> Stateful<Div> {
     // A ring with a gap of page colour, so it shows around filled buttons too.
+    let (outer, gap) = if t.clean { (3., 1.75) } else { (4., 1.5) };
     let ring = vec![
-        ring_shadow(t.accent, 4., false),
-        ring_shadow(t.page, 1.5, false),
+        ring_shadow(t.accent, outer, false),
+        ring_shadow(t.page, gap, false),
     ];
     keyboard_ring(el, crate::pad_nav::Kind::Control, ring)
+}
+
+pub(crate) fn keyboard_word(el: Stateful<Div>, ink: gpui::Hsla) -> Stateful<Div> {
+    el.child(crate::pad_nav::mark(crate::pad_nav::Kind::Control))
+        .tab_index(0)
+        .focus(move |s| {
+            if KEYBOARD.load(Ordering::Relaxed) {
+                s.text_color(ink).underline()
+            } else {
+                s
+            }
+        })
 }
 
 /// Play, filling a button that clips what is drawn outside it, beside the button's own menu:

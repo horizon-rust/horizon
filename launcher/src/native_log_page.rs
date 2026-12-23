@@ -564,7 +564,7 @@ impl Launcher {
                     .gap(px(4.))
                     .child(
                         div()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(18.))
                             .text_color(white(ink::FULL))

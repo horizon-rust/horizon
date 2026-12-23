@@ -2140,12 +2140,21 @@ impl Launcher {
             .gap(px(10.))
             .when(!t.glass, |d| d.w(px(320.)))
             .h(px(theme::FIELD + 4.))
-            .px(px(12.))
             .cut_straight()
-            .bg(if focused {
-                t.accent.opacity(0.12)
-            } else {
-                t.well
+            .when(t.clean, |d| {
+                d.border_b_1()
+                    .border_color(crate::glass_ui::color(if focused {
+                        crate::glass_ui::PAPER
+                    } else {
+                        crate::glass_ui::EDGE
+                    }))
+            })
+            .when(!t.clean, |d| {
+                d.px(px(12.)).bg(if focused {
+                    t.accent.opacity(0.12)
+                } else {
+                    t.well
+                })
             })
             .text_size(px(theme::UI.px))
             .cursor_text()
@@ -2185,7 +2194,11 @@ impl Launcher {
                 cx.notify();
             }));
         // The glass look's: `rounded-[12px] h-11 bg-white/[0.07] px-3.5`, a 17 px search icon.
-        let field = if t.glass {
+        let field = if t.clean {
+            field
+                .h(px(crate::glass_ui::CONTROL_HEIGHT))
+                .text_size(px(15.))
+        } else if t.glass {
             use horizon_theme::glass::{fill, radius};
             field
                 .h(px(44.))

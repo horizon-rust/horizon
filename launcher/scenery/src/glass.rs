@@ -75,6 +75,7 @@ const LIGHT_GLASS: f32 = 0.84;
 const LIGHT_FLOAT: f32 = 0.94;
 
 thread_local! {
+    static CLEAN: Cell<bool> = const { Cell::new(false) };
     static PIECES: RefCell<Pieces> = RefCell::new(Pieces {
         backdrop: None,
         sky: None,
@@ -93,6 +94,10 @@ thread_local! {
         full_size: (0., 0.),
         full_generation: 0,
     });
+}
+
+pub fn set_clean(clean: bool) {
+    CLEAN.set(clean);
 }
 
 /// Performance mode's plates, and an OLED theme's: solid, with no glass behind them, and the
@@ -424,6 +429,9 @@ pub fn fillet() -> impl IntoElement {
 /// ([`section_ground`]), its corners at most [`SECTION_RADIUS`]. No outline, no shadow and no
 /// blur, so it lies in the page rather than floating over it.
 pub fn plate(radius: f32) -> Div {
+    if CLEAN.get() {
+        return div().relative();
+    }
     let r = radius.min(SECTION_RADIUS);
     div().relative().rounded(px(r)).bg(section_ground())
 }
@@ -431,14 +439,32 @@ pub fn plate(radius: f32) -> Div {
 /// A `relative` div on the glass itself with `radius` corners: the pane under the launcher, the
 /// rail, and what floats over the page (popovers, dialogs). No outline.
 pub fn glass_plate(radius: f32) -> Div {
+    if CLEAN.get() {
+        return raised(radius);
+    }
     div()
         .relative()
         .rounded(px(radius))
         .child(backdrop(Kind::Glass, radius))
 }
 
+fn raised(radius: f32) -> Div {
+    let edge = PIECES.with_borrow(|p| p.edge.unwrap_or(p.look.plate));
+    div()
+        .relative()
+        .rounded(px(radius.min(CLEAN_RADIUS)))
+        .bg(frame_fill())
+        .border_1()
+        .border_color(rgb(edge))
+}
+
+pub const CLEAN_RADIUS: f32 = 6.;
+
 /// The same for a menu or popover.
 pub fn float(radius: f32) -> Div {
+    if CLEAN.get() {
+        return raised(radius);
+    }
     div()
         .relative()
         .rounded(px(radius))
@@ -549,8 +575,9 @@ pub fn tabbed() -> impl IntoElement {
         .top_0()
         .left_0()
         .size_full()
-        .rounded(px(SECTION_RADIUS))
-        .bg(section_ground())
+        .when(!CLEAN.get(), |d| {
+            d.rounded(px(SECTION_RADIUS)).bg(section_ground())
+        })
 }
 
 /// Records the size of the element it sits in (absolute, filling it).

@@ -291,6 +291,14 @@ pub(crate) fn tab(shift: bool, window: &mut Window, cx: &mut App) {
     }
 }
 
+thread_local! {
+    static MOVING: Cell<bool> = const { Cell::new(false) };
+}
+
+pub(crate) fn moving_pointer() -> bool {
+    MOVING.get()
+}
+
 /// Stops a pending controller focus follow-up from moving the pointer after mouse input.
 pub(crate) fn cancel_pointer_follow() {
     TAB_GEN.set(TAB_GEN.get().wrapping_add(1));
@@ -528,6 +536,7 @@ fn focus_control(target: &Drawn, drawn: &[Drawn], window: &mut Window, cx: &mut 
 
 /// Moves the pointer to `at`, as the D-pad does to follow the focus.
 fn move_pointer(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
+    MOVING.set(true);
     window.dispatch_event(
         PlatformInput::MouseMove(MouseMoveEvent {
             position: at,
@@ -536,6 +545,7 @@ fn move_pointer(at: Point<Pixels>, window: &mut Window, cx: &mut App) {
         }),
         cx,
     );
+    MOVING.set(false);
 }
 
 /// Whether `clip` is large enough for clamping a point inside it.
@@ -773,14 +783,7 @@ fn wheel(at: Point<Pixels>, by: Point<Pixels>, window: &mut Window, cx: &mut App
         cx,
     );
     if pointer != at {
-        window.dispatch_event(
-            PlatformInput::MouseMove(MouseMoveEvent {
-                position: pointer,
-                pressed_button: None,
-                modifiers,
-            }),
-            cx,
-        );
+        move_pointer(pointer, window, cx);
     }
 }
 

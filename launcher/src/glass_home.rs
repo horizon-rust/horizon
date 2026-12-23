@@ -37,7 +37,7 @@ pub(super) const SIDE_BY_SIDE: f32 = 1200.;
 pub(super) const COMPACT: f32 = 1180.;
 
 /// Why Home's version chip carries the Outdated warning treatment.
-enum OutdatedChip {
+pub(super) enum OutdatedChip {
     /// Known earlier Minecraft version (e.g. `"26.3"`).
     Minecraft(String),
     /// Retained listed legacy release without Minecraft metadata in a grouped catalog.
@@ -297,7 +297,7 @@ impl Launcher {
                     .relative()
                     .min_w_0()
                     .truncate()
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(44.))
                     .line_height(px(48.))
@@ -416,7 +416,7 @@ impl Launcher {
 
     /// Play and its ⋯ menu (`PlayGroup`): Stop while the game runs, Update when the launcher's
     /// version has a newer one, the progress while preparing, updating or starting.
-    fn play_group(&mut self, tag: &str, ready: bool, cx: &mut Context<Self>) -> Div {
+    pub(super) fn play_group(&mut self, tag: &str, ready: bool, cx: &mut Context<Self>) -> Div {
         let t = self.theme;
         let accent = ui::color(self.look.accent);
         let state = self.selected_game_state();
@@ -634,22 +634,52 @@ impl Launcher {
         } else {
             more
         };
-        let base = div()
-            .relative()
-            .flex()
-            .items_center()
-            .flex_none()
-            // At least the mockup's width, wider when the label needs it ("Prepare & play",
-            // "Sign in to play", a long translation).
-            .min_w(px(if self.window_width >= WIDE {
-                200.
-            } else {
-                160.
-            }))
-            .h(px(TALL))
-            .cut_straight()
-            .rounded(px(radius::LARGE));
+        let clean = ui::clean();
+        let quiet = ui::color(ui::LINE);
+        let corner = if clean { ui::ROUND } else { radius::LARGE };
+        let base = if clean {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .flex_none()
+                .min_w(px(148.))
+                .h(px(48.))
+                .rounded(px(ui::ROUND))
+        } else {
+            div()
+                .relative()
+                .flex()
+                .items_center()
+                .flex_none()
+                // At least the mockup's width, wider when the label needs it ("Prepare & play",
+                // "Sign in to play", a long translation).
+                .min_w(px(if self.window_width >= WIDE {
+                    200.
+                } else {
+                    160.
+                }))
+                .h(px(TALL))
+                .cut_straight()
+                .rounded(px(radius::LARGE))
+        };
+        let face = |label: SharedString, ink: Hsla| {
+            ui::tabular(ui::words(16., ui::PAPER))
+                .flex()
+                .flex_1()
+                .h_full()
+                .items_center()
+                .justify_center()
+                .px(px(24.))
+                .whitespace_nowrap()
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(ink)
+                .child(label)
+        };
         let body = |label: SharedString, icon: &'static str| {
+            if clean {
+                return face(label, glyph);
+            }
             div()
                 .flex()
                 .flex_1()
@@ -677,7 +707,23 @@ impl Launcher {
                 .child(label)
         };
         let busy_none = busy.is_none();
+        if clean {
+            self.clean.update = update.is_some();
+            let act = match &busy {
+                Some((label, _)) if label.as_ref() == tr(MOD_SCAN_BUSY_LABEL) => {
+                    clean_player::Act::Home
+                }
+                Some((_, progress)) => clean_player::Act::Preparing(*progress),
+                None if is_selected_running => clean_player::Act::Playing,
+                None => clean_player::Act::Home,
+            };
+            self.clean_acts(act);
+        }
         let group = match busy {
+            Some((label, progress)) if clean => base.bg(quiet).child(face(
+                play_busy_caption(&label, progress).into(),
+                ui::color(ui::PAPER),
+            )),
             Some((label, progress)) => base
                 .bg(accent.opacity(0.35))
                 .child(ui::filled(radius::LARGE, progress.unwrap_or(0.), accent))
@@ -696,17 +742,20 @@ impl Launcher {
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(play_busy_caption(&label, progress)),
                 ),
-            None if is_selected_running => base.bg(white(0.14)).child(keyboard_home_inside(
-                body(tr("Stop").into(), "stop")
-                    .id("play")
-                    .rounded(px(radius::LARGE))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.stop_client();
-                        cx.notify();
-                    })),
-                glyph,
-            )),
+            None if is_selected_running => {
+                base.bg(if clean { quiet } else { white(0.14) })
+                    .child(keyboard_home_inside(
+                        body(tr("Stop").into(), "stop")
+                            .id("play")
+                            .rounded(px(corner))
+                            .cursor_pointer()
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.stop_client();
+                                cx.notify();
+                            })),
+                        glyph,
+                    ))
+            }
             None if other_game.is_some() => {
                 let (phase, label, _) = other_game.unwrap();
                 let dot_tone = match phase {
@@ -741,6 +790,9 @@ impl Launcher {
                         .child(div().min_w_0().truncate().child(label)),
                 )
             }
+            None if clean && update.is_none() && self.clean_offline() => base
+                .bg(quiet)
+                .child(face(tr("Offline").into(), ui::color(ui::MUTED))),
             None => {
                 let owner = if horizon_launcher::developer_offline::selected() {
                     Some(true)
@@ -762,6 +814,9 @@ impl Launcher {
                 let (label, icon) = match &update {
                     Some(_) => (tr("Update"), "download-04"),
                     None if build_first => (tr("Build and play"), "hammer"),
+                    None if clean && matches!(press, PlayPress::Play) && self.clean_joins() => {
+                        (tr("Join"), "play")
+                    }
                     None => (tr(play_label(press, owner)), "play"),
                 };
                 let main = crate::track_hover(
@@ -847,17 +902,14 @@ impl Launcher {
                         inset: false,
                     }]))
                     .text_color(on_accent)
-                    .child(keyboard_home_inside(
-                        main.rounded(px(radius::LARGE)),
-                        on_accent,
-                    ))
-                    .child(ui::sheen(&SharedString::from("play"), radius::LARGE))
+                    .child(keyboard_home_inside(main.rounded(px(corner)), on_accent))
+                    .child(ui::sheen(&SharedString::from("play"), corner))
             }
         };
         // Ready to play: the accent's glow comes up under the pointer, a press dims it.
         let primary = !any_game_active && busy_none;
         let soft = ui::color(self.look.accent_soft);
-        let group = group.id("play-group").when(primary, |d| {
+        let group = group.id("play-group").when(primary && !clean, |d| {
             d.hover(move |s| {
                 s.shadow(ui::glows(vec![
                     gpui::BoxShadow {
@@ -878,6 +930,40 @@ impl Launcher {
             })
             .active(|s| s.opacity(0.92).shadow(Vec::new()))
         });
+        if clean {
+            let stops = building || stop_pre_launch || stop_other || prepare_stop.is_some();
+            let cancel = stops.then(|| {
+                ui::word("play-cancel", tr("Cancel"), false).on_click(cx.listener(
+                    move |this, _: &ClickEvent, _, cx| {
+                        if building {
+                            if !this.native_stopping {
+                                this.stop_native_build();
+                            }
+                        } else if prepare_stop.is_some() {
+                            this.cancel_preparation();
+                        } else if stop_pre_launch {
+                            this.stop_pre_launch();
+                        } else {
+                            this.stop_client();
+                        }
+                        cx.notify();
+                    },
+                ))
+            });
+            let (over, held) = (
+                horizon_theme::glass::mix_oklab(0xffffff, self.look.accent, 0.12),
+                horizon_theme::glass::mix_oklab(0x000000, self.look.accent, 0.12),
+            );
+            return div()
+                .flex()
+                .items_center()
+                .gap(px(24.))
+                .children(cancel)
+                .child(group.when(primary && !self.clean_offline(), |d| {
+                    d.hover(move |s| s.bg(ui::color(over)))
+                        .active(move |s| s.bg(ui::color(held)))
+                }));
+        }
         // Play and its menu are each pressed on their own, so each takes the focus; the group,
         // which presses nothing, doesn't.
         let more = keyboard(more, &t);
@@ -1036,7 +1122,7 @@ impl Launcher {
     /// A Horizon instance's Minecraft version label (`"26.4 · Latest"` or `"26.3 · Dec 13"`) and,
     /// when it plays an outdated build (an earlier Minecraft version or a listed legacy untagged
     /// release in a grouped catalog), the warning reason.
-    fn minecraft_chip(
+    pub(super) fn minecraft_chip(
         &self,
         instance: &horizon_launcher::instances::Instance,
     ) -> Option<(String, Option<OutdatedChip>)> {
@@ -1635,7 +1721,7 @@ fn edition_pick(
 }
 
 /// How long an instance was played, as the mockup writes it: "41 hours", "1 hour", "25 min".
-fn played_for(played: Duration) -> String {
+pub(super) fn played_for(played: Duration) -> String {
     match played.as_secs() / 60 {
         0 => tr("under a minute").into(),
         m @ 1..=59 => trf("{count} min", &[("count", &m.to_string())]),
@@ -1679,7 +1765,7 @@ enum PlayItem {
 }
 
 /// The command that plays instance `id` without the window, as its desktop shortcut runs it.
-fn launch_command(id: &str) -> String {
+pub(super) fn launch_command(id: &str) -> String {
     format!("horizon-launcher play --instance {id}")
 }
 

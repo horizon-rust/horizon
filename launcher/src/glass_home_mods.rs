@@ -907,7 +907,7 @@ impl Launcher {
         let shown = self.home_tab_list(cx).into_iter().map(|(tab, _)| tab);
         let open = crate::glass_home_tabs::open_tab(shown, self.home_tab);
         let m = &self.instance_mods;
-        if !notice_above_tabs(open, m.fresh && !m.list.is_empty()) {
+        if !self.theme.clean && !notice_above_tabs(open, m.fresh && !m.list.is_empty()) {
             return None;
         }
         let card = self.native_build(cx)?;

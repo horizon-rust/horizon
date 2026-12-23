@@ -270,14 +270,47 @@ impl Launcher {
             .map(|s| self.shot_picture(&s.path, cx))
             .collect();
         let mut pictures = pictures.into_iter();
+        let captions: Vec<Option<Div>> = list
+            .iter()
+            .take(shown)
+            .map(|s| {
+                t.clean.then(|| {
+                    let name = self.clean_shot_world(s.taken);
+                    ui::words(14., ui::BODY)
+                        .flex()
+                        .justify_between()
+                        .gap(px(12.))
+                        .pt(px(8.))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .child(name.unwrap_or_else(|| s.name.clone())),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .text_color(ui::color(ui::MUTED))
+                                .child(glass_home::last_played(s.taken)),
+                        )
+                })
+            })
+            .collect();
+        let mut captions = captions.into_iter();
         let grid = div()
             .grid()
-            .grid_cols(if self.window_width >= 1280. { 4 } else { 2 })
-            .gap_x(px(12.))
-            .gap_y(px(16.))
+            .grid_cols(match (t.clean, self.window_width >= 1280.) {
+                (true, _) if self.window_width >= 1900. => 4,
+                (true, _) => 3,
+                (false, true) => 4,
+                (false, false) => 2,
+            })
+            .gap_x(px(if t.clean { 20. } else { 12. }))
+            .gap_y(px(if t.clean { 28. } else { 16. }))
             .mt(px(12.))
             .children(list.into_iter().take(shown).enumerate().map(|(i, shot)| {
                 let picture = pictures.next();
+                let caption = captions.next().flatten();
                 div()
                     .id(SharedString::from(format!("screenshot-{i}")))
                     .min_w_0()
@@ -286,17 +319,17 @@ impl Launcher {
                         div()
                             .w_full()
                             .aspect_ratio(16. / 9.)
-                            .rounded(px(radius::ROW))
+                            .rounded(px(if t.clean { 4. } else { radius::ROW }))
                             .bg(white(fill::HOVER))
                             .children(picture),
                     )
-                    .child(
+                    .child(caption.unwrap_or_else(|| {
                         ui::text(12., FontWeight::NORMAL, ink::NOTE)
                             .line_height(px(18.))
                             .pt(px(8.))
                             .truncate()
-                            .child(shot.name.clone()),
-                    )
+                            .child(shot.name.clone())
+                    }))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         this.screenshots.viewing = Some(i);
                         this.screenshots.confirm_delete = false;
@@ -335,7 +368,7 @@ impl Launcher {
         };
         Some(
             div()
-                .px(px(12.))
+                .px(ui::inset(12.))
                 .child(head)
                 .children(error)
                 .child(grid)

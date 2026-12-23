@@ -1062,7 +1062,10 @@ impl Launcher {
                             | Field::AddPlayer
                             | Field::DeleteServer
                     ),
-                    |d| d.h(px(36.)).px(px(12.)).rounded(px(radius::CONTROL)),
+                    |d| {
+                        d.h(px(36.))
+                            .when(!t.clean, |d| d.px(px(12.)).rounded(px(radius::CONTROL)))
+                    },
                 )
                 // The instance dialog's are the large `FIELD_LG`: 48 px, 15 px text, white at 6 %,
                 // 10 % while typed in.
@@ -1077,9 +1080,9 @@ impl Launcher {
                                 | Field::Seed
                         ),
                     |d| {
-                        d.h(px(48.))
-                            .text_size(px(15.))
-                            .bg(crate::glass_ui::white(if focused { 0.1 } else { 0.06 }))
+                        d.h(px(48.)).text_size(px(15.)).when(!t.clean, |d| {
+                            d.bg(crate::glass_ui::white(if focused { 0.1 } else { 0.06 }))
+                        })
                     },
                 )
                 // The accent's hex: `h-9 w-[96px] rounded-[10px] px-3 text-[13px] font-medium`.

@@ -204,7 +204,7 @@ impl Launcher {
     }
 
     /// A world's ⋯ menu: Back up, Copy, its data packs, Open folder, then Delete… (asked twice).
-    fn world_menu(&mut self, w: &World, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn world_menu(&mut self, w: &World, cx: &mut Context<Self>) -> Stateful<Div> {
         let t = self.theme;
         let confirm = self.list_menu.as_ref().is_some_and(|(_, c)| *c);
         let act = |this: &mut Self, action: Action, w: &World, cx: &mut Context<Self>| {
@@ -479,7 +479,7 @@ impl Launcher {
     }
 }
 
-fn world_menu_overlay(menu: impl IntoElement) -> impl IntoElement {
+pub(super) fn world_menu_overlay(menu: impl IntoElement) -> impl IntoElement {
     // Offset only the downward placement so the flipped menu ends above the button.
     deferred(
         div().absolute().top_0().right_0().child(

@@ -17,12 +17,23 @@ impl Render for Launcher {
         if std::mem::take(&mut self.restyle) {
             self.theme = self.settings_theme(window);
         }
+        let clean = self.theme.clean;
         glass_ui::set_on(self.theme.glass);
+        glass_ui::set_clean(clean);
+        glass::set_clean(clean);
         glass_ui::set_light(!self.theme.dark);
         glass::set_light(!self.theme.dark);
         self.look = self.theme.look;
         glass_ui::set_look(self.look);
-        glass_ui::set_effects(self.settings.effects);
+        glass_ui::set_effects(if clean {
+            horizon_launcher::effects::Effects {
+                glow: false,
+                gradients: false,
+                sheen: false,
+            }
+        } else {
+            self.settings.effects
+        });
         glass::set_look(self.look);
         // The mockup tints the scene with any accent but its violet.
         let tint = (self.theme.dark && self.look.accent != horizon_theme::glass::ACCENT)
@@ -43,7 +54,7 @@ impl Render for Launcher {
         cx.set_reduce_motion(motion::still());
         let blur = if performance { 0. } else { blur };
         // Hypr Neon's night rains, except in performance mode.
-        let rains = self.theme.dark && self.theme.edge.is_some() && !performance;
+        let rains = self.theme.dark && self.theme.edge.is_some() && !performance && !clean;
         let accent = self.look.accent;
         self.scale = window.scale_factor();
         self.perf.frame();
@@ -60,6 +71,7 @@ impl Render for Launcher {
         self.settings_query_focused = self.settings_query_focus.is_focused(window);
         let size = window.viewport_size();
         self.window_width = f32::from(size.width);
+        self.clean.height = f32::from(size.height);
         self.window_long_side = f32::from(size.width).max(f32::from(size.height));
         self.scale_factor = window.scale_factor();
         let shown = if t.glass && self.page == Page::Settings {
@@ -67,6 +79,9 @@ impl Render for Launcher {
         } else {
             self.page
         };
+        if clean {
+            self.clean_settle_tab();
+        }
         let content = match shown {
             Page::Play => self.play_page(cx),
             Page::Versions => self.versions_page(cx),
@@ -80,6 +95,7 @@ impl Render for Launcher {
         let content = div()
             .relative()
             .w_full()
+            .when(clean, |d| d.max_w(px(clean::column(self.window_width))))
             // Let the page shrink inside the padded flex row so long notices can wrap.
             .min_w_0()
             .child(content)
@@ -105,7 +121,7 @@ impl Render for Launcher {
             self.wardrobe_marks.free_replaced(window);
             self.shop.free_replaced(window);
         }
-        let painted = (!sunset).then(|| {
+        let painted = (!sunset && !clean).then(|| {
             let (night, size) = (t.night, (size.width.into(), size.height.into()));
             // A new blur, size or theme is blurred on a worker; the plates keep the last one
             // until it is ready, so dragging Blur never holds a frame.
@@ -137,6 +153,8 @@ impl Render for Launcher {
             back: window_root::Back {
                 side: t.side,
                 sunset,
+                flat: clean,
+                snows: self.clean_snows(),
                 rains,
                 // The sunset is Home's scenery; elsewhere it is dimmed behind the work.
                 dim: sunset && self.page != Page::Play,
@@ -158,7 +176,9 @@ impl Render for Launcher {
         }
         // Dark: the glass frame over the scene, grounded on one pane; Light keeps the night one
         // over the dawn.
-        let (topbar, sidebar) = if t.glass {
+        let (topbar, sidebar) = if clean {
+            (self.clean_header(cx), div().into_any_element())
+        } else if t.glass {
             (
                 self.glass_topbar(window, cx),
                 self.glass_rail(window, cx).into_any_element(),
@@ -166,7 +186,7 @@ impl Render for Launcher {
         } else {
             (self.topbar(cx), self.sidebar(window, cx).into_any_element())
         };
-        let row_menu = if t.glass {
+        let row_menu = if t.glass && !clean {
             self.row_menu(window, cx)
         } else {
             None
@@ -189,7 +209,12 @@ impl Render for Launcher {
                             .flex()
                             .w_full()
                             .min_w_0()
-                            .px(px(theme::PAGE_GUTTER))
+                            .when(clean, |d| d.justify_center())
+                            .px(px(if clean {
+                                clean::gutter(self.window_width)
+                            } else {
+                                theme::PAGE_GUTTER
+                            }))
                             // The glass look's page heads hold their
                             // own 40 px above the title.
                             .pt(px(if self.page == Page::Play || t.glass {
@@ -242,7 +267,7 @@ impl Render for Launcher {
             )
             .flex_1()
             .min_h_0()
-            .when(t.glass, |d| d.mt(px(crate::glass::CONTENT_INSET)))
+            .when(t.glass && !clean, |d| d.mt(px(crate::glass::CONTENT_INSET)))
             .child(self.rubber_lift(cx));
         let mut root = div()
             .id("root")
@@ -272,6 +297,9 @@ impl Render for Launcher {
                     "escape" if this.instance_escape() => {}
                     "escape" if this.settings_escape() => {}
                     "escape" if this.screenshot_escape() => {}
+                    "escape" if this.clean_escape() => {}
+                    "up" if this.clean_step(false) => {}
+                    "down" if this.clean_step(true) => {}
                     "left" if this.screenshot_step(false) => {}
                     "right" if this.screenshot_step(true) => {}
                     _ => return,
@@ -303,6 +331,10 @@ impl Render for Launcher {
                 crate::pad_nav::cancel_pointer_follow();
             })
             .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, window, cx| {
+                if this.theme.clean {
+                    this.clean_point(ev.position, cx);
+                    return;
+                }
                 let size = window.viewport_size();
                 this.scene
                     .update(cx, |scene, cx| scene.point(ev.position, size, cx));
@@ -312,12 +344,24 @@ impl Render for Launcher {
             .flex()
             .flex_col()
             .size_full()
-            .font_family(theme::FONT)
+            .font_family(if clean {
+                horizon_theme::glass::FONT
+            } else {
+                theme::FONT
+            })
             .text_color(t.ink)
             .overflow_hidden()
             // First, so it takes a wheel notch before any scroll area does.
             .child(glide::wheel())
-            .child(if t.glass {
+            .child(if clean {
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .size_full()
+                    .child(topbar)
+                    .child(div().flex().flex_col().flex_1().min_h_0().child(page))
+            } else if t.glass {
                 div()
                     .relative()
                     .flex()

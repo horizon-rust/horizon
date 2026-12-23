@@ -297,7 +297,7 @@ impl Launcher {
             .child(
                 div()
                     .mt(px(8.))
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(28.))
                     .line_height(px(35.))

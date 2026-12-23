@@ -309,7 +309,12 @@ impl Launcher {
         })
     }
 
-    fn smp_tooltip(&self, action: JoinAction, addr: &str, players: Option<u64>) -> String {
+    pub(crate) fn smp_tooltip(
+        &self,
+        action: JoinAction,
+        addr: &str,
+        players: Option<u64>,
+    ) -> String {
         match action {
             JoinAction::Join => match players {
                 Some(count) => trf(

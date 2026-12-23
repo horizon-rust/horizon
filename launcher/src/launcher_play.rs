@@ -543,6 +543,14 @@ impl Launcher {
     }
 
     pub(crate) fn play(&mut self) {
+        let aimed = self.clean_aim();
+        self.play_now();
+        if aimed && self.starting_client.is_none() {
+            self.quick_play = None;
+        }
+    }
+
+    fn play_now(&mut self) {
         if self.pending_build_import.is_some() {
             return;
         }

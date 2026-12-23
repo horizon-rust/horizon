@@ -20,6 +20,12 @@ fn purchase_live(p: &Purchase) -> bool {
 
 /// A small label: 24 px, round at 8, 12 px medium; green when `live`, else an outline.
 pub(super) fn chip(live: bool, label: impl Into<SharedString>) -> Div {
+    if ui::clean() {
+        return ui::words(13., ui::MUTED)
+            .flex_none()
+            .whitespace_nowrap()
+            .child(label.into());
+    }
     let d = div()
         .flex()
         .flex_none()
@@ -80,7 +86,8 @@ impl Launcher {
         });
         Some(
             glass::plate(radius::PANEL)
-                .p(px(24.))
+                .px(ui::inset(24.))
+                .py(px(24.))
                 .flex()
                 .flex_col()
                 .child(ui::text(17., FontWeight::SEMIBOLD, ink::FULL).child(tr("Your purchases")))

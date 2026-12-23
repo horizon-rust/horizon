@@ -50,6 +50,7 @@ pub enum Look {
     Painted,
     /// The square, solid Blocks look (Nord, kept as it was).
     Solid,
+    Flat,
 }
 
 /// A launcher theme: free for everyone in Settings › Appearance, never sold or claimed. Each
@@ -512,11 +513,56 @@ pub const TAIGA: Theme = Theme {
     look: Look::Painted,
 };
 
+pub const CLEAN_DARK: Night = Night {
+    sky: [0x121212; 6],
+    page: 0x121212,
+    side: 0x121212,
+    card: 0x1c1c1c,
+    card_alpha: 1.,
+    card_hi: 0x2a2a2a,
+    card_hi_alpha: 1.,
+    stroke: 0x3a3a3a,
+    stroke_alpha: 1.,
+    rule_alpha: 1.,
+    ink: 0xf2f2f2,
+    ink_soft: 0xd0d0d0,
+    muted: 0x9a9a9a,
+    accent: 0x6b4bff,
+    accent_hi: 0xf2f2f2,
+    on_accent: 0xffffff,
+    success: 0x5fd39a,
+    warn: 0xf5b45a,
+    danger: 0xff5a5a,
+    dark: true,
+    art: SkyArt {
+        sun: [0x121212; 3],
+        far: 0x121212,
+        near: 0x121212,
+        cloud: [0x121212; 3],
+        lit: [0x121212; 3],
+        shade: 0x121212,
+        star: 0x121212,
+        mood: Mood::Plain,
+        land: Land::Plain,
+    },
+};
+
+pub const CLEAN: Theme = Theme {
+    id: "clean",
+    name: "Clean",
+    description: "Flat dark grey",
+    sky: CLEAN_DARK.sky,
+    accent: ThemeAccent::Colour(0x6b4bff),
+    palette: Some(&CLEAN_DARK),
+    look: Look::Flat,
+};
+
 /// Horizon's own theme's line in Settings.
 pub const HORIZON_DESCRIPTION: &str = "The pixel sunset";
 
 /// The launcher themes past Horizon's own sky: the featured families first, then the older ones.
-pub const THEMES: [Theme; 10] = [
+pub const THEMES: [Theme; 11] = [
+    CLEAN,
     SUNRISE,
     HYPR_NEON,
     DEEP_OCEAN,

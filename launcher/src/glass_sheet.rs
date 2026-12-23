@@ -96,13 +96,9 @@ fn group(title: Option<SharedString>, rows: Div) -> Div {
                 .pb(px(7.))
                 .child(title)
         }))
-        .child(
-            rows.flex()
-                .flex_col()
-                .p(px(2.))
-                .rounded(px(14.))
-                .bg(white(0.03)),
-        )
+        .child(rows.flex().flex_col().when(!ui::clean(), |d| {
+            d.p(px(2.)).rounded(px(14.)).bg(white(0.03))
+        }))
 }
 
 /// What the dialog would keep, as typed or picked.
@@ -282,7 +278,7 @@ impl Launcher {
                     .min_w_0()
                     .child(
                         div()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(20.))
                             .line_height(px(26.))
@@ -389,7 +385,7 @@ impl Launcher {
                     .gap(px(3.))
                     .child(
                         div()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(19.))
                             .line_height(px(23.))
@@ -645,7 +641,7 @@ impl Launcher {
                             .gap(px(6.))
                             .child(
                                 div()
-                                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                                    .font_family(crate::glass_ui::display_font())
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_size(px(18.))
                                     .text_color(white(ink::FULL))
@@ -872,9 +868,10 @@ impl Launcher {
                 .flex()
                 .flex_col()
                 .mt(px(4.))
-                .p(px(14.))
-                .rounded(px(12.))
-                .bg(danger.opacity(0.05))
+                .when(ui::clean(), |d| d.py(px(14.)))
+                .when(!ui::clean(), |d| {
+                    d.p(px(14.)).rounded(px(12.)).bg(danger.opacity(0.05))
+                })
                 .child(
                     div()
                         .flex()

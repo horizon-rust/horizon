@@ -13,7 +13,7 @@ use std::sync::Arc;
 #[derive(Default)]
 pub(super) struct Multiplayer {
     /// The game folder the list is of, and the list as last read with each picture decoded.
-    home: Option<PathBuf>,
+    pub(super) home: Option<PathBuf>,
     pub(super) list: Vec<(Server, Option<Arc<Image>>)>,
     fresh: bool,
     /// Whether a read of `home` has arrived: until then the list is empty, not read.

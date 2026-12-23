@@ -18,6 +18,17 @@ mod a11y;
 mod agents_page;
 mod blocks;
 mod build_mode;
+mod clean;
+mod clean_choices;
+mod clean_festive;
+mod clean_idle;
+mod clean_player;
+mod clean_props;
+mod clean_sound;
+mod clean_sparks;
+mod clean_sprite;
+mod clean_tag;
+mod clean_tales;
 mod cli;
 mod cli_tools;
 mod collection;
@@ -646,6 +657,7 @@ struct Launcher {
     list_hover: Option<SharedString>,
     /// A Home list row's ⋯ menu, while open, and whether its Delete… was clicked once.
     list_menu: Option<(SharedString, bool)>,
+    clean: clean::Clean,
     /// The size of Home's tab strip, measured as it is laid out: the glass panel's plate cuts
     /// its corner around it.
     home_strip: std::rc::Rc<std::cell::Cell<Option<gpui::Size<Pixels>>>>,

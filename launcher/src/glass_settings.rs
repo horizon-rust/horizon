@@ -36,6 +36,10 @@ const SECTIONS: [(&str, &str); 10] = [
 const INDEX: [&[&str]; 10] = [
     &["Language", "While playing"],
     &[
+        "Holiday decorations",
+        "Stories",
+        "Story sounds",
+        "Story effects",
         "Theme",
         "Accent",
         "Glass",
@@ -127,12 +131,20 @@ fn card() -> Div {
         .flex()
         .flex_col()
         .gap(px(2.))
-        .p(px(6.))
+        .p(ui::inset(6.))
 }
 
 /// Section `i`'s card, under its heading: the section's icon in the accent and its name.
 fn section(i: usize) -> Div {
     let (label, icon) = SECTIONS[i];
+    if ui::clean() {
+        return card().pt(px(if i == 0 { 0. } else { 28. })).child(
+            ui::words(20., ui::PAPER)
+                .font_weight(FontWeight::MEDIUM)
+                .pb(px(4.))
+                .child(tr(label)),
+        );
+    }
     card().child(
         div()
             .flex()
@@ -144,7 +156,7 @@ fn section(i: usize) -> Div {
             .child(ui::icon(icon, 18., ui::color(ui::look().accent)))
             .child(
                 ui::text(17., FontWeight::SEMIBOLD, ink::FULL)
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .child(tr(label).to_string()),
             ),
     )
@@ -290,9 +302,9 @@ impl Launcher {
         let nav = if wide {
             card()
                 .flex_none()
-                .w(px(220.))
+                .w(px(if t.clean { 180. } else { 220. }))
                 .gap(px(4.))
-                .child(field.mb(px(6.)))
+                .child(field.mb(px(if t.clean { 12. } else { 6. })))
                 .when(!found, |d| {
                     d.child(
                         ui::text(13., FontWeight::NORMAL, ink::QUIET)
@@ -372,7 +384,7 @@ impl Launcher {
                 .flex()
                 .flex_row()
                 .items_start()
-                .gap(px(12.))
+                .gap(px(if t.clean { 56. } else { 12. }))
                 .flex_1()
                 .min_h_0()
                 .child(nav)
@@ -402,7 +414,7 @@ impl Launcher {
                     .pr(px(48.))
                     .child(
                         ui::text(22., FontWeight::SEMIBOLD, ink::FULL)
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .child(tr("Settings").to_string()),
                     ),
             )
@@ -460,7 +472,7 @@ impl Launcher {
             .max_w(px(960.))
             .h_full()
             .max_h(px(660.))
-            .px(px(18.))
+            .px(px(if t.clean { 32. } else { 18. }))
             .pb(px(16.))
             .child(
                 div()
@@ -684,6 +696,7 @@ impl Launcher {
             ));
         // No light or dark to pick: each theme is one look.
         let appearance = section(1)
+            .children(self.clean_rows(cx))
             .child(self.launcher_theme_row(cx))
             .child(self.glass_accent_row(cx))
             .child(self.look_slider_row(themes_page::LookKnob::Glass, cx))
@@ -818,6 +831,20 @@ pub(super) fn nav_item(
     t: &Theme,
 ) -> Stateful<Div> {
     let id = SharedString::from(id);
+    if ui::clean() {
+        let d = ui::words(15., if on { ui::PAPER } else { ui::MUTED })
+            .id(id.clone())
+            .flex()
+            .flex_col()
+            .flex_none()
+            .justify_center()
+            .min_h(px(34.))
+            .cursor_pointer()
+            .hover(|s| s.text_color(ui::color(ui::PAPER)))
+            .child(div().truncate().child(title))
+            .children(sub.map(|s| ui::words(13., ui::MUTED).truncate().child(s)));
+        return keyboard(track_hover(d, id), t);
+    }
     let accent = ui::look().accent;
     let soft = ui::look().accent_soft;
     let d = div()
@@ -893,16 +920,22 @@ impl Launcher {
             .gap(px(10.))
             .w_full()
             .h(px(ui::CONTROL_HEIGHT))
-            .pl(px(12.))
-            .pr(px(6.))
             .cut_straight()
-            .rounded(px(radius::CONTROL))
-            .bg(white(if focused {
-                fill::FIELD_FOCUS
-            } else {
-                fill::FIELD
-            }))
-            .child(ui::back_edge(radius::CONTROL, 0.))
+            .when(t.clean, |d| {
+                d.border_b_1()
+                    .border_color(ui::color(if focused { ui::PAPER } else { ui::EDGE }))
+            })
+            .when(!t.clean, |d| {
+                d.pl(px(12.))
+                    .pr(px(6.))
+                    .rounded(px(radius::CONTROL))
+                    .bg(white(if focused {
+                        fill::FIELD_FOCUS
+                    } else {
+                        fill::FIELD
+                    }))
+                    .child(ui::back_edge(radius::CONTROL, 0.))
+            })
             .cursor_text()
             .font_family(horizon_theme::glass::FONT)
             .text_size(px(14.))

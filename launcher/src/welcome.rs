@@ -77,7 +77,7 @@ impl Launcher {
             .pb(px(14.))
             .child(
                 div()
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(28.))
                     .line_height(px(34.))
@@ -93,7 +93,7 @@ impl Launcher {
             .flex_col()
             .flex_1()
             .min_h_0()
-            .px(px(16.))
+            .px(px(if crate::glass_ui::clean() { 28. } else { 16. }))
             .overflow_y_scroll()
             .children(rows);
         // A fade at the foot says the list goes on under it.
@@ -125,7 +125,7 @@ impl Launcher {
             .flex_none()
             .max_h(px(280.))
             .overflow_hidden()
-            .px(px(16.))
+            .px(px(if crate::glass_ui::clean() { 28. } else { 16. }))
             .py(px(8.))
             .child(ping);
         let foot = div()

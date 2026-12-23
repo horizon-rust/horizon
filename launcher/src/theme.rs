@@ -81,6 +81,7 @@ pub struct Theme {
     pub scene: bool,
     /// The solid plates' 1 px edge, when the theme draws one (Hypr Neon's night).
     pub edge: Option<u32>,
+    pub clean: bool,
 }
 
 /// The light appearance's look: the soft accent (links, ticks, the sliders) is the accent
@@ -171,6 +172,25 @@ impl Theme {
         };
         let night = *night;
         let accent = self.accent_choice;
+        if picked.look == themes::Look::Flat {
+            let base = Self::from(accent.apply(night.blocks()), night, accent).glass(accent);
+            return Self {
+                clean: true,
+                scene: false,
+                edge: Some(night.stroke),
+                page: c(night.page),
+                side: c(night.side),
+                surface: c(night.card),
+                ink: c(night.ink),
+                ink_soft: c(night.ink_soft),
+                muted: c(night.muted),
+                rule: c(night.card_hi),
+                accent: c(night.ink),
+                danger: c(night.danger),
+                night,
+                ..base
+            };
+        }
         if picked.look != themes::Look::Solid {
             // The same glass pages as Horizon's own: only the skies, the plates and the accent
             // change, so a theme never changes how a page is laid out or works.
@@ -216,6 +236,10 @@ impl Theme {
             // No sunset to frost: the plates are the theme's own solid card.
             self.look.plate = self.night.card;
             self.look.plate_alpha = 1.;
+            if self.clean {
+                self.look.base = self.night.card_hi;
+                self.look.accent_soft = self.night.ink;
+            }
         } else {
             let base = self.look.base;
             self.look = steady_plates(self.look, base);
@@ -315,6 +339,7 @@ impl Theme {
             glass: false,
             scene: true,
             edge: None,
+            clean: false,
         }
     }
 }

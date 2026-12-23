@@ -838,8 +838,9 @@ impl Launcher {
             .flex()
             .flex_wrap()
             .items_center()
-            .gap(px(8.))
-            .px(px(12.))
+            .gap(px(if t.clean { 20. } else { 8. }))
+            .px(ui::inset(12.))
+            .pt(px(if t.clean { 16. } else { 0. }))
             .pb(px(12.))
             .child(inert(
                 self.field(Field::ConsoleSearch, tr("Search the log"), 220., cx),
@@ -1013,7 +1014,7 @@ impl Launcher {
                 .log_box()
                 .flex_1()
                 .min_h_0()
-                .px(px(14.))
+                .px(ui::inset(14.))
                 .py(px(10.))
                 .line_height(px(20.))
                 .children(lines.into_iter().skip(shown).map(|line| {
@@ -1049,12 +1050,14 @@ impl Launcher {
             .flex()
             .flex_col()
             .h(px(380.))
-            .mx(px(12.))
             .mb(px(12.))
-            .rounded(px(12.))
             .cut_straight()
-            .bg(gpui::black().opacity(0.42))
-            .child(bar)
+            .when(!t.clean, |d| {
+                d.mx(px(12.))
+                    .rounded(px(12.))
+                    .bg(gpui::black().opacity(0.42))
+                    .child(bar)
+            })
             .child(log);
         Some(body.children(status).child(terminal))
     }

@@ -76,6 +76,10 @@ impl Launcher {
         }
     }
 
+    pub(super) fn horizon_logo(&mut self, size: f32) -> Option<Arc<RenderImage>> {
+        self.icon_image("mark:horizon".into(), size, false, || Some(MARK.to_vec()))
+    }
+
     /// A mod loader's logo by its id (`fabric`, `quilt`, `forge`, `neoforge`): None for another
     /// id.
     pub(super) fn loader_logo(&mut self, loader: &str, size: f32) -> Option<Arc<RenderImage>> {

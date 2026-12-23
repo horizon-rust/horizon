@@ -97,6 +97,7 @@ pub struct Stage {
     outfit: u64,
     /// Whether anything worn animates (and animations are wanted).
     animates: bool,
+    smooth: bool,
     clock: Clock,
     /// The emote playing, and the clock's ticks when it started.
     emote: Option<(Arc<dyn BodyMotion>, f32)>,
@@ -122,6 +123,10 @@ impl Stage {
     pub fn dress(&mut self, animates: bool) {
         self.outfit += 1;
         self.animates = animates;
+    }
+
+    pub fn set_smooth(&mut self, smooth: bool) {
+        self.smooth = smooth;
     }
 
     /// Plays `motion` once, from now.
@@ -162,7 +167,14 @@ impl Stage {
             .drawn
             .as_ref()
             .is_some_and(|(d, _)| d.camera != self.camera());
-        let gap = if camera_moved {
+        let pace = if self.smooth {
+            Duration::ZERO
+        } else {
+            ANIMATION_FRAME
+        };
+        let gap = if self.smooth {
+            Duration::ZERO
+        } else if camera_moved {
             MOVE_FRAME
         } else if moving {
             ANIMATION_FRAME
@@ -172,7 +184,7 @@ impl Stage {
         match self.drawn {
             Some((drawn, _)) if drawn == key => Frame {
                 shot: None,
-                wake: moving.then_some(ANIMATION_FRAME),
+                wake: moving.then_some(pace),
             },
             Some((_, at)) if now.saturating_duration_since(at) < gap => Frame {
                 shot: None,
@@ -192,7 +204,7 @@ impl Stage {
                         ticks,
                         body,
                     }),
-                    wake: moving.then_some(ANIMATION_FRAME),
+                    wake: moving.then_some(pace),
                 }
             }
         }
@@ -220,6 +232,20 @@ mod tests {
             t += every;
         }
         drawn
+    }
+
+    #[test]
+    fn a_smooth_view_draws_on_every_frame_and_rests_behind_other_windows() {
+        let start = Instant::now();
+        let mut stage = Stage::default();
+        stage.set_smooth(true);
+        stage.dress(true);
+        for i in 0..20 {
+            let frame = stage.frame(start + 6 * i * MS, 2.0, true);
+            assert!(frame.shot.is_some());
+            assert_eq!(frame.wake, Some(Duration::ZERO));
+        }
+        assert_eq!(stage.frame(start + 200 * MS, 2.0, false).wake, None);
     }
 
     #[test]

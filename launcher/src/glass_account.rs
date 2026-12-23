@@ -64,7 +64,7 @@ impl Launcher {
                 .gap(px(10.))
                 .child(
                     div()
-                        .font_family(horizon_theme::glass::DISPLAY_FONT)
+                        .font_family(crate::glass_ui::display_font())
                         .font_weight(FontWeight::SEMIBOLD)
                         // A compact summary: the top bar and the account rows name the
                         // player too, so this is no page headline.
@@ -170,7 +170,7 @@ impl Launcher {
             .child(
                 div()
                     .mt(px(20.))
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(22.))
                     .line_height(px(27.5))

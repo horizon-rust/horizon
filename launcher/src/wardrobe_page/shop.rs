@@ -144,6 +144,9 @@ fn tint(slot: &str) -> u32 {
 /// A tile's ground: the page's colour nearly solid (the sky doesn't show through), `colour`
 /// washing down from the top at `top`.
 fn ground(colour: Hsla, top: f32, r: f32) -> [Div; 2] {
+    if ui::clean() {
+        return [div().absolute(), div().absolute()];
+    }
     let solid = if ui::light() {
         gpui::white().opacity(0.86)
     } else {
@@ -294,7 +297,8 @@ impl Launcher {
             .items_center()
             .justify_between()
             .gap(px(16.))
-            .p(px(16.))
+            .px(ui::inset(16.))
+            .py(px(16.))
             .child(ui::text(14., FontWeight::NORMAL, ink::BODY).child(tr("The shop didn't load.")))
             .child(retry)
     }
@@ -576,7 +580,7 @@ impl Launcher {
                         .flex()
                         .flex_col()
                         .gap(px(2.))
-                        .px(px(14.))
+                        .px(ui::inset(14.))
                         .pb(px(12.))
                         .child(
                             ui::text(15., FontWeight::SEMIBOLD, ink::FULL)
@@ -758,19 +762,21 @@ impl Launcher {
             .rounded(px(radius::MODAL))
             .cursor_pointer()
             .children(ground(accent, 0.0, radius::MODAL).into_iter().take(1))
-            .child(
-                div()
-                    .absolute()
-                    .top_0()
-                    .left_0()
-                    .size_full()
-                    .rounded(px(radius::MODAL))
-                    .bg(gpui::linear_gradient(
-                        100.,
-                        gpui::linear_color_stop(warm.opacity(0.38), 0.),
-                        gpui::linear_color_stop(accent.opacity(0.34), 1.),
-                    )),
-            )
+            .when(!ui::clean(), |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .rounded(px(radius::MODAL))
+                        .bg(gpui::linear_gradient(
+                            100.,
+                            gpui::linear_color_stop(warm.opacity(0.38), 0.),
+                            gpui::linear_color_stop(accent.opacity(0.34), 1.),
+                        )),
+                )
+            })
             .child(
                 div()
                     .flex_none()
@@ -793,7 +799,7 @@ impl Launcher {
                     .pr(px(36.))
                     .child(
                         div()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(40.))
                             .line_height(px(44.))
@@ -883,7 +889,7 @@ impl Launcher {
             .min_w_0()
             .child(
                 div()
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(38.))
                     .line_height(px(42.))
@@ -972,7 +978,7 @@ impl Launcher {
             )
             .child(
                 ui::text(11., FontWeight::MEDIUM, ink::BODY)
-                    .px(px(8.))
+                    .px(ui::inset(8.))
                     .truncate()
                     .child(name),
             )

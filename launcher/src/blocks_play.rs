@@ -116,6 +116,9 @@ impl Launcher {
                 .children(memory);
         };
         let prepared = backend::is_prepared(&tag);
+        if t.clean && self.home_tab != home_tabs::HomeTab::Overview {
+            return self.clean_tab(cx);
+        }
         // Prepared without sounds (arismoko/horizon#1035): Prepare again is the fix, so it stands out.
         let silent = prepared && !backend::has_sounds(&tag);
         let version = java
@@ -322,7 +325,10 @@ impl Launcher {
 
         // The glass look's head (the mockup's `HomeView`) replaces the banner; the preparation's
         // steps stay right under it, where the player looks after pressing Play.
-        let banner = if t.glass {
+        let banner = if t.clean {
+            self.clean_home(&tag, &version, prepared, cx)
+                .children(self.glass_build_notice(cx))
+        } else if t.glass {
             div()
                 .flex()
                 .flex_col()
@@ -414,7 +420,7 @@ impl Launcher {
         let mut page = div()
             .flex()
             .flex_col()
-            .gap(px(28.))
+            .gap(px(if t.clean { 16. } else { 28. }))
             .child(banner)
             .children((!t.glass).then(|| self.prepare_notice(cx)).flatten());
         // Home's Stable Update failed, its one retry included: its offer is gone until the list
@@ -436,7 +442,9 @@ impl Launcher {
         }
         page = page.children(self.api_notice(cx));
         page = page.children(self.stale_list.clone().map(|text| notice(text, &t)));
-        page = if t.glass {
+        page = if t.clean {
+            page.child(self.clean_places(cx))
+        } else if t.glass {
             // What Play still needs (and an open export or launch panel), above the tabs.
             page.child(rows).child(self.glass_home_tabs(cx))
         } else {

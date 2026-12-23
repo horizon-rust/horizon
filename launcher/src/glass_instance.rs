@@ -39,11 +39,18 @@ pub(super) fn choice(id: impl Into<SharedString>, on: bool, t: &Theme) -> Statef
             .id(id.into())
             .relative()
             .flex()
-            .rounded(px(radius::POPOVER))
             .cursor_pointer()
-            .bg(white(if on { fill::ACTIVE } else { 0.04 }))
-            .when(!on, |d| {
-                d.child(ui::back_tint(radius::POPOVER, white(0.03)))
+            .when(ui::clean(), |d| {
+                d.rounded(px(6.))
+                    .when(on, |d| d.bg(ui::color(ui::LINE)))
+                    .when(!on, |d| d.hover(|s| s.bg(ui::color(ui::LINE).opacity(0.5))))
+            })
+            .when(!ui::clean(), |d| {
+                d.rounded(px(radius::POPOVER))
+                    .bg(white(if on { fill::ACTIVE } else { 0.04 }))
+                    .when(!on, |d| {
+                        d.child(ui::back_tint(radius::POPOVER, white(0.03)))
+                    })
             }),
         t,
     )
@@ -97,7 +104,7 @@ pub(super) fn list_choice(id: impl Into<SharedString>, on: bool, t: &Theme) -> S
             .items_center()
             .gap(px(16.))
             .px(px(16.))
-            .rounded(px(radius::ROW))
+            .rounded(px(if ui::clean() { 4. } else { radius::ROW }))
             .cursor_pointer()
             .when(on, |d| d.bg(white(0.11)))
             .when(!on, |d| {
@@ -126,9 +133,10 @@ pub(super) fn list_box(id: &'static str, max: f32) -> Stateful<Div> {
         .max_h(px(max))
         .overflow_y_scroll()
         .on_scroll(|_, _, cx| cx.stop_propagation())
-        .p(px(6.))
-        .rounded(px(radius::POPOVER))
-        .bg(white(0.04))
+        .when(ui::clean(), |d| d.mx(px(-16.)).pt(px(4.)))
+        .when(!ui::clean(), |d| {
+            d.p(px(6.)).rounded(px(radius::POPOVER)).bg(white(0.04))
+        })
 }
 
 /// A tile with a name's initial on `colour` (`ColorTile`), round at 26 %.
@@ -646,8 +654,12 @@ impl Launcher {
             .h_full()
             .p(px(28.))
             .overflow_y_scroll()
-            .rounded_l(px(radius::MODAL))
-            .bg(white(0.035))
+            .when(t.clean, |d| {
+                d.border_r_1().border_color(ui::color(ui::LINE))
+            })
+            .when(!t.clean, |d| {
+                d.rounded_l(px(radius::MODAL)).bg(white(0.035))
+            })
             .child(
                 ui::text(13., FontWeight::MEDIUM, ink::QUIET).child(tr(if editing.is_some() {
                     "Edit instance"
@@ -671,7 +683,7 @@ impl Launcher {
                 div()
                     .mt(px(20.))
                     .truncate()
-                    .font_family(horizon_theme::glass::DISPLAY_FONT)
+                    .font_family(crate::glass_ui::display_font())
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_size(px(30.))
                     .line_height(px(32.))
@@ -741,12 +753,19 @@ impl Launcher {
                         .gap(px(12.))
                         .p(px(12.))
                         .relative()
-                        .rounded(px(radius::LARGE))
                         .cursor_pointer()
-                        .when(on, |d| d.bg(ui::color(accent).opacity(0.14)))
-                        .when(!on, |d| {
-                            d.bg(white(0.035))
-                                .child(ui::back_edge(radius::LARGE, 0.025))
+                        .when(t.clean, |d| {
+                            d.rounded(px(6.))
+                                .when(on, |d| d.bg(ui::color(ui::LINE)))
+                                .when(!on, |d| d.hover(|s| s.bg(ui::color(ui::LINE).opacity(0.5))))
+                        })
+                        .when(!t.clean, |d| {
+                            d.rounded(px(radius::LARGE))
+                                .when(on, |d| d.bg(ui::color(accent).opacity(0.14)))
+                                .when(!on, |d| {
+                                    d.bg(white(0.035))
+                                        .child(ui::back_edge(radius::LARGE, 0.025))
+                                })
                         })
                         .child(
                             div()
@@ -754,13 +773,12 @@ impl Launcher {
                                 .flex_none()
                                 .items_center()
                                 .justify_center()
-                                .size(px(36.))
-                                .rounded(px(10.))
-                                .bg(white(0.07))
+                                .size(px(if t.clean { 24. } else { 36. }))
+                                .when(!t.clean, |d| d.rounded(px(10.)).bg(white(0.07)))
                                 .child(ui::icon(
                                     icon,
                                     18.,
-                                    if on {
+                                    if on && !t.clean {
                                         ui::color(accent)
                                     } else {
                                         white(ink::BODY)
@@ -914,7 +932,7 @@ impl Launcher {
                     .child(
                         div()
                             .truncate()
-                            .font_family(horizon_theme::glass::DISPLAY_FONT)
+                            .font_family(crate::glass_ui::display_font())
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_size(px(size))
                             .line_height(px(size * 1.25))
@@ -1052,12 +1070,12 @@ impl Launcher {
                 .flex()
                 .items_center()
                 .justify_center()
-                .h(px(48.))
-                .px(px(32.))
-                .rounded(px(radius::LARGE))
+                .h(px(if t.clean { 40. } else { 48. }))
+                .px(px(if t.clean { 24. } else { 32. }))
+                .rounded(px(if t.clean { 6. } else { radius::LARGE }))
                 .bg(accent)
                 .cursor_pointer()
-                .child(ui::back_tint(radius::LARGE, lit))
+                .child(ui::back_tint(if t.clean { 6. } else { radius::LARGE }, lit))
                 .font_family(horizon_theme::glass::FONT)
                 .text_size(px(15.))
                 .font_weight(FontWeight::SEMIBOLD)
@@ -1093,8 +1111,12 @@ impl Launcher {
             .gap(px(12.))
             .px(px(36.))
             .py(px(20.))
-            .rounded_br(px(radius::MODAL))
-            .bg(white(0.03))
+            .when(t.clean, |d| {
+                d.border_t_1().border_color(ui::color(ui::LINE))
+            })
+            .when(!t.clean, |d| {
+                d.rounded_br(px(radius::MODAL)).bg(white(0.03))
+            })
             // Why Create failed takes the folder's place, by the buttons.
             .child(match error {
                 Some(e) => ui::text(13., FontWeight::NORMAL, ink::FULL)

@@ -97,7 +97,7 @@ impl Launcher {
     pub(super) fn toast_float(&self) -> Option<Div> {
         let t = self.theme;
         let covered = self.asking_consent() || self.asking_owner();
-        if t.glass && self.window_width >= 1280. && !covered {
+        if t.glass && !t.clean && self.window_width >= 1280. && !covered {
             return None;
         }
         let (said, _, leaving) = current()?;
