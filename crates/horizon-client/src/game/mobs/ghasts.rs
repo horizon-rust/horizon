@@ -39,8 +39,9 @@ impl Game<'_> {
         })
     }
     /// Live collidable mod-declared general entities (`Entity.canBeCollidedWith`),
-    /// yielding `(id, mount, bounds)` from shown remote rows on a remote client or
-    /// resident rows locally/on the server.
+    /// yielding `(id, root_vehicle, bounds)` from shown remote rows on a remote
+    /// client or resident rows locally/on the server. `root_vehicle` is
+    /// `Some(getRootVehicle)` when the entity rides something.
     pub(super) fn collidable_general_entities(&self) -> Vec<(u32, Option<u32>, Aabb)> {
         if let Some(remote) = self.remote.as_ref() {
             let catalog = super::general::general_type_catalog();
@@ -57,8 +58,12 @@ impl Game<'_> {
                         Vec3::new(p[0] + half, p[1] + height, p[2] + half),
                     );
                     let id = row.id as u32;
-                    let mount = remote.entities.get(&row.id).and_then(|t| t.vehicle);
-                    (id, mount, bounds)
+                    let root = remote
+                        .entities
+                        .get(&row.id)
+                        .and_then(|t| t.vehicle)
+                        .map(|_| self.pick_root_vehicle(id));
+                    (id, root, bounds)
                 })
                 .collect();
         }
@@ -78,7 +83,10 @@ impl Game<'_> {
                         .removals
                         .contains(&super::commands::Target::General(row.id))
             })
-            .map(|row| (row.id, row.mount, row.bounds()))
+            .map(|row| {
+                let root = row.mount.map(|_| self.pick_root_vehicle(row.id));
+                (row.id, root, row.bounds())
+            })
             .collect()
     }
     /// Whether any entity stops movers at all (`stand_entity_collisions` would not be empty): a
@@ -202,9 +210,9 @@ impl Game<'_> {
             boxes.push(self.client_boat_bounds(b));
             roots.push(None);
         }
-        for (id, mount, bounds) in self.collidable_general_entities() {
+        for (_, root, bounds) in self.collidable_general_entities() {
             boxes.push(bounds);
-            roots.push(mount.map(|_| self.pick_root_vehicle(id)));
+            roots.push(root);
         }
         horizon_client::entities::ObstacleGrid::with_roots(boxes, roots)
     }
@@ -569,6 +577,26 @@ mod ghastling_hatch_tests {
                 assert_eq!(game.item_entity_collisions(), vec![expected]);
                 let ghost = game.entity(502).expect("the ghost row resolves");
                 assert!(game.entity_set_dimensions(ghost, 2.0, 2.0));
+
+                // Nested vehicle chain: cart (600) -> intermediate general (502) ->
+                // collidable general (501) must not block the cart's own movement.
+                let cart = super::super::minecarts::Minecart::new(
+                    600,
+                    super::super::minecarts::CartKind::Rideable,
+                    solid_pos,
+                );
+                game.carts.push(cart);
+                let cart_ref = game.carts[0].clone();
+                assert!(
+                    game.cart_entity_collisions(&cart_ref).contains(&expected),
+                    "unmounted collidable general entity should block a nearby cart"
+                );
+                game.resident_entities.general.rows[1].mount = Some(600);
+                game.resident_entities.general.rows[0].mount = Some(502);
+                assert!(
+                    !game.cart_entity_collisions(&cart_ref).contains(&expected),
+                    "nested collidable passenger must not block its root cart"
+                );
             });
         });
     }

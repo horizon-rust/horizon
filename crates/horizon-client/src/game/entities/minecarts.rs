@@ -226,10 +226,11 @@ impl Game<'_> {
         }
         if !self.resident_entities.general.rows.is_empty() {
             use super::entity::Entity as _;
+            let cart_root = self.pick_root_vehicle(c.id);
             for row in self.resident_entities.general.rows.iter() {
                 if row.id != 0
                     && row.is_collidable()
-                    && row.mount != Some(c.id)
+                    && self.pick_root_vehicle(row.id) != cart_root
                     && !self
                         .persist
                         .removals
