@@ -17,12 +17,16 @@ enum Path {
 pub(super) struct Grips {
     paths: Vec<(PadId, Path)>,
     /// Gilrs' vibrations playing (an effect stops when dropped) and when they end.
-    playing: Vec<(gilrs::ff::Effect, Instant)>,
+    playing: Vec<(PadId, gilrs::ff::Effect, Instant)>,
 }
 
 impl Grips {
     /// Play `pulse` on pad `id`. The first one logs how the pad vibrates, or why it doesn't.
     pub(super) fn play(&mut self, gilrs: &mut gilrs::Gilrs, id: PadId, pulse: Pulse) {
+        // A pad that went away unseen (another reader had it) is looked for again.
+        #[cfg(target_os = "linux")]
+        self.paths
+            .retain(|(pad, path)| *pad != id || !matches!(path, Path::Evdev(link) if link.ended()));
         let index = match self.paths.iter().position(|(pad, _)| *pad == id) {
             Some(index) => index,
             None => {
@@ -35,7 +39,7 @@ impl Grips {
         };
         match &self.paths[index].1 {
             Path::Gilrs => match play_pulse(gilrs, id, pulse) {
-                Ok(playing) => self.playing.push(playing),
+                Ok((effect, end)) => self.playing.push((id, effect, end)),
                 Err(e) => {
                     log::warn!("Controller vibration: gilrs refused it: {e}");
                     self.paths[index].1 = Path::None;
@@ -53,7 +57,20 @@ impl Grips {
 
     /// Let gilrs' finished vibrations go.
     pub(super) fn retain_playing(&mut self, now: Instant) {
-        self.playing.retain(|(_, end)| *end > now);
+        self.playing.retain(|(_, _, end)| *end > now);
+    }
+
+    /// Stop what plays on the pads `on` picks. They stay open for the next vibration.
+    pub(super) fn stop(&mut self, on: impl Fn(PadId) -> bool) {
+        self.playing.retain(|(pad, ..)| !on(*pad));
+        #[cfg(target_os = "linux")]
+        for (pad, path) in &self.paths {
+            if let Path::Evdev(link) = path
+                && on(*pad)
+            {
+                link.stop();
+            }
+        }
     }
 
     /// Pad `id` went away: its id and its event device may name another one next.
@@ -78,7 +95,8 @@ fn find_path(pad: &gilrs::Gamepad) -> Path {
         use gilrs::LinuxGamepadExt as _;
         let device = pad.devpath();
         if horizon_dualsense::output_allowed() {
-            match horizon_dualsense::evdev::Link::open(device) {
+            let ids = pad.vendor_id().zip(pad.product_id());
+            match horizon_dualsense::evdev::Link::open(device, ids, pad.os_name()) {
                 Ok(link) => {
                     log::info!(
                         "Controller vibration: {}: FF_RUMBLE on {}",

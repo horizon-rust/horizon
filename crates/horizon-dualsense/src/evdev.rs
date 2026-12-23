@@ -10,7 +10,7 @@ use std::fs::{File, OpenOptions};
 use std::io::{self, Write};
 use std::os::fd::AsRawFd;
 use std::path::Path;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 const EV_FF: u16 = 0x15;
@@ -18,6 +18,10 @@ const FF_RUMBLE: u16 = 0x50;
 /// Room for `FF_MAX` (0x7f).
 type FfBits = [u8; 16];
 const EVIOCGBIT_FF: libc::Ioctl = libc::_IOR::<FfBits>(b'E' as u32, 0x20 + EV_FF as u32);
+const EVIOCGID: libc::Ioctl = libc::_IOR::<libc::input_id>(b'E' as u32, 0x02);
+/// As long as gilrs reads it, so the two compare.
+type Name = [u8; 128];
+const EVIOCGNAME: libc::Ioctl = libc::_IOR::<Name>(b'E' as u32, 0x06);
 const EVIOCSFF: libc::Ioctl = libc::_IOW::<libc::ff_effect>(b'E' as u32, 0x80);
 
 /// One vibration: the two motors' levels and how long they run.
@@ -28,35 +32,128 @@ pub struct Pulse {
     pub length: Duration,
 }
 
+/// How long letting go of a pad waits for its last stop to be written.
+const LAST_STOP: Duration = Duration::from_millis(100);
+
 /// An open event device and the thread that writes to it: uploading an effect to a user-space
 /// pad waits for its maker's answer. Dropped, the vibration stops.
 pub struct Link {
-    pulses: Sender<Pulse>,
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    slot: Mutex<Slot>,
+    changed: Condvar,
+}
+
+/// What the thread should do next. It holds one vibration, the newest, so none pile up behind a
+/// pad that is slow to answer.
+#[derive(Default)]
+struct Slot {
+    pulse: Option<Pulse>,
+    /// Stop first, before `pulse`.
+    stop: bool,
+    /// The thread has started a vibration and not stopped it.
+    playing: bool,
+    closed: bool,
+    /// The thread is done: let go of, or the pad went away.
+    ended: bool,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Slot> {
+        self.slot.lock().unwrap_or_else(PoisonError::into_inner)
+    }
 }
 
 impl Link {
-    /// Open the event device at `path`; an error when it can't be written to or takes no
-    /// `FF_RUMBLE`.
-    pub fn open(path: &Path) -> io::Result<Link> {
+    /// Open the event device at `path`; an error when it can't be written to, takes no
+    /// `FF_RUMBLE`, or isn't the pad with these ids and this name: a path goes to another device
+    /// once its own is unplugged.
+    pub fn open(path: &Path, ids: Option<(u16, u16)>, name: &str) -> io::Result<Link> {
         let file = OpenOptions::new().write(true).open(path)?;
+        let (vendor, product, found) = identity(&file)?;
+        if ids != Some((vendor, product)) || name != found {
+            return Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                format!("it is another device now, {found} ({vendor:04x}:{product:04x})"),
+            ));
+        }
         if !takes_rumble(&ff_bits(&file)?) {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
                 "it lists no FF_RUMBLE",
             ));
         }
-        let (pulses, receiver) = mpsc::channel();
-        std::thread::Builder::new()
-            .name("pad rumble".into())
-            .spawn(move || run(&mut Device { file, effect: -1 }, &receiver))?;
-        Ok(Link { pulses })
+        Link::start(Device { file, effect: -1 })
     }
 
-    /// Add a vibration to those playing.
-    pub fn play(&self, pulse: Pulse) {
-        // A closed channel is a pad that went away; the thread has said so.
-        let _ = self.pulses.send(pulse);
+    fn start(mut motors: impl Motors + Send + 'static) -> io::Result<Link> {
+        let shared = Arc::new(Shared::default());
+        let link = Link {
+            shared: shared.clone(),
+        };
+        std::thread::Builder::new()
+            .name("pad rumble".into())
+            .spawn(move || {
+                run(&mut motors, &shared);
+                shared.lock().ended = true;
+                shared.changed.notify_all();
+            })?;
+        Ok(link)
     }
+
+    /// Play a vibration in place of the one playing.
+    pub fn play(&self, pulse: Pulse) {
+        self.shared.lock().pulse = Some(pulse);
+        self.shared.changed.notify_all();
+    }
+
+    /// Stop at once.
+    pub fn stop(&self) {
+        let mut slot = self.shared.lock();
+        slot.pulse = None;
+        slot.stop |= slot.playing;
+        self.shared.changed.notify_all();
+    }
+
+    /// Whether the pad went away: nothing more is written.
+    pub fn ended(&self) -> bool {
+        self.shared.lock().ended
+    }
+}
+
+impl Drop for Link {
+    fn drop(&mut self) {
+        let mut slot = self.shared.lock();
+        slot.closed = true;
+        self.shared.changed.notify_all();
+        // A pad that doesn't answer in time is left to the thread, or to the kernel, which
+        // removes the effect as the game's exit closes the file.
+        let _ = self
+            .shared
+            .changed
+            .wait_timeout_while(slot, LAST_STOP, |slot| !slot.ended);
+    }
+}
+
+/// The device's vendor, product and name.
+fn identity(file: &File) -> io::Result<(u16, u16, String)> {
+    // SAFETY: `input_id` is plain integers, for which zero is a value.
+    let mut id: libc::input_id = unsafe { std::mem::zeroed() };
+    let mut name: Name = [0; 128];
+    // SAFETY: each request carries its buffer's size, so the kernel writes at most that much.
+    let failed = unsafe {
+        libc::ioctl(file.as_raw_fd(), EVIOCGID, &raw mut id) < 0
+            || libc::ioctl(file.as_raw_fd(), EVIOCGNAME, name.as_mut_ptr()) < 0
+    };
+    if failed {
+        return Err(io::Error::last_os_error());
+    }
+    let end = name.iter().position(|b| *b == 0).unwrap_or(name.len());
+    let name = String::from_utf8_lossy(&name[..end]).into_owned();
+    Ok((id.vendor, id.product, name))
 }
 
 fn takes_rumble(bits: &FfBits) -> bool {
@@ -79,24 +176,21 @@ trait Motors {
     fn stop(&mut self) -> io::Result<()>;
 }
 
-/// Play what arrives until the sender or the pad is gone. Vibrations that overlap add up, as
-/// gilrs' do. The first failure is logged.
-fn run(motors: &mut impl Motors, pulses: &Receiver<Pulse>) {
-    let mut playing: Vec<(Pulse, Instant)> = Vec::new();
+/// Play what arrives until the link is let go of or the pad is gone. The first failure is logged.
+fn run(motors: &mut impl Motors, shared: &Shared) {
     let mut failed = false;
-    let mut next = pulses.recv().ok();
-    let mut open = next.is_some();
-    while open {
-        let now = Instant::now();
-        playing.extend(next.take().map(|pulse| (pulse, now + pulse.length)));
-        playing.retain(|(_, end)| *end > now);
-        let result = match playing.iter().map(|(_, end)| *end).max() {
-            Some(last) => motors.play(Pulse {
-                strong: sum(playing.iter().map(|(pulse, _)| pulse.strong)),
-                weak: sum(playing.iter().map(|(pulse, _)| pulse.weak)),
-                length: last - now,
-            }),
-            None => motors.stop(),
+    let mut end = None;
+    while let Some(next) = next(shared, end) {
+        let result = match next {
+            Some(pulse) => {
+                let result = motors.play(pulse);
+                end = Some(Instant::now() + pulse.length);
+                result
+            }
+            None => {
+                end = None;
+                motors.stop()
+            }
         };
         if let Err(e) = result {
             if !std::mem::replace(&mut failed, true) {
@@ -106,20 +200,38 @@ fn run(motors: &mut impl Motors, pulses: &Receiver<Pulse>) {
                 return;
             }
         }
-        let received = match playing.iter().map(|(_, end)| *end).min() {
-            Some(first) => pulses.recv_timeout(first.saturating_duration_since(Instant::now())),
-            None => pulses.recv().map_err(|_| RecvTimeoutError::Disconnected),
-        };
-        open = received != Err(RecvTimeoutError::Disconnected);
-        next = received.ok();
-    }
-    if !playing.is_empty() {
-        let _ = motors.stop();
     }
 }
 
-fn sum(levels: impl Iterator<Item = u16>) -> u16 {
-    levels.fold(0, u16::saturating_add)
+/// Wait for the next thing to write: a vibration, or `Some(None)` to stop the one that plays
+/// until `end`. `None` when the link was let go of and nothing plays.
+fn next(shared: &Shared, end: Option<Instant>) -> Option<Option<Pulse>> {
+    let mut slot = shared.lock();
+    loop {
+        let left = end.map(|end| end.saturating_duration_since(Instant::now()));
+        if slot.playing && (slot.stop || slot.closed || left == Some(Duration::ZERO)) {
+            slot.playing = false;
+            slot.stop = false;
+            return Some(None);
+        }
+        if slot.closed {
+            return None;
+        }
+        if let Some(pulse) = slot.pulse.take() {
+            slot.playing = true;
+            return Some(Some(pulse));
+        }
+        slot = match left {
+            Some(left) => {
+                let waited = shared.changed.wait_timeout(slot, left);
+                waited.unwrap_or_else(PoisonError::into_inner).0
+            }
+            None => {
+                let waited = shared.changed.wait(slot);
+                waited.unwrap_or_else(PoisonError::into_inner)
+            }
+        };
+    }
 }
 
 struct Device {
@@ -196,28 +308,49 @@ impl Motors for Device {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{self, Receiver, Sender};
 
-    /// The levels written, in order; `None` is a stop.
-    #[derive(Default)]
-    struct Written(Vec<Option<(u16, u16)>>);
+    /// A pad that reports each write, `None` for a stop, and answers it once `answers` has a
+    /// word for it.
+    struct Pad {
+        written: Sender<Option<u16>>,
+        answers: Option<Receiver<()>>,
+    }
 
-    impl Motors for Written {
-        fn play(&mut self, pulse: Pulse) -> io::Result<()> {
-            self.0.push(Some((pulse.strong, pulse.weak)));
-            Ok(())
-        }
-        fn stop(&mut self) -> io::Result<()> {
-            self.0.push(None);
+    impl Pad {
+        fn write(&self, what: Option<u16>) -> io::Result<()> {
+            let _ = self.written.send(what);
+            if let Some(answers) = &self.answers {
+                let _ = answers.recv();
+            }
             Ok(())
         }
     }
 
-    fn pulse(strong: u16, weak: u16, millis: u64) -> Pulse {
+    impl Motors for Pad {
+        fn play(&mut self, pulse: Pulse) -> io::Result<()> {
+            self.write(Some(pulse.strong))
+        }
+        fn stop(&mut self) -> io::Result<()> {
+            self.write(None)
+        }
+    }
+
+    fn pad(answers: Option<Receiver<()>>) -> (Link, Receiver<Option<u16>>) {
+        let (written, writes) = mpsc::channel();
+        (Link::start(Pad { written, answers }).unwrap(), writes)
+    }
+
+    fn pulse(strong: u16, millis: u64) -> Pulse {
         Pulse {
             strong,
-            weak,
+            weak: 0,
             length: Duration::from_millis(millis),
         }
+    }
+
+    fn next_write(writes: &Receiver<Option<u16>>) -> Option<u16> {
+        writes.recv_timeout(Duration::from_secs(10)).unwrap()
     }
 
     /// `B: FF=` in /proc/bus/input/devices, high word first.
@@ -241,48 +374,43 @@ mod tests {
 
     #[test]
     fn a_vibration_is_told_to_stop_when_its_time_is_up() {
-        let (sender, receiver) = mpsc::channel();
-        let game = std::thread::spawn(move || {
-            sender.send(pulse(60_000, 10_000, 20)).unwrap();
-            // Longer than the pulse, with the pad still in use.
-            std::thread::sleep(Duration::from_millis(400));
-        });
-        let mut written = Written::default();
-        run(&mut written, &receiver);
-        game.join().unwrap();
-        assert_eq!(written.0, [Some((60_000, 10_000)), None]);
+        let (link, writes) = pad(None);
+        link.play(pulse(7, 20));
+        assert_eq!(next_write(&writes), Some(7));
+        assert_eq!(next_write(&writes), None);
     }
 
     #[test]
-    fn overlapping_vibrations_add_up_and_the_longer_one_plays_on() {
-        let (sender, receiver) = mpsc::channel();
-        sender.send(pulse(40_000, 100, 600)).unwrap();
-        sender.send(pulse(40_000, 200, 200)).unwrap();
-        let game = std::thread::spawn(move || {
-            std::thread::sleep(Duration::from_millis(1500));
-            drop(sender);
-        });
-        let mut written = Written::default();
-        run(&mut written, &receiver);
-        game.join().unwrap();
-        assert_eq!(
-            written.0,
-            [
-                Some((40_000, 100)),
-                Some((65_535, 300)),
-                Some((40_000, 100)),
-                None
-            ]
-        );
+    fn a_stop_or_letting_go_ends_a_long_vibration_at_once() {
+        let (link, writes) = pad(None);
+        link.play(pulse(7, 60_000));
+        assert_eq!(next_write(&writes), Some(7));
+        link.stop();
+        assert_eq!(next_write(&writes), None);
+        link.play(pulse(8, 60_000));
+        assert_eq!(next_write(&writes), Some(8));
+        drop(link);
+        assert_eq!(next_write(&writes), None);
     }
 
     #[test]
-    fn letting_go_of_the_pad_stops_it_mid_vibration() {
-        let (sender, receiver) = mpsc::channel();
-        sender.send(pulse(1, 1, 60_000)).unwrap();
-        drop(sender);
-        let mut written = Written::default();
-        run(&mut written, &receiver);
-        assert_eq!(written.0, [Some((1, 1)), None]);
+    fn a_pad_that_stalls_gets_the_stop_first_and_then_only_the_newest_vibration() {
+        let (answer, answers) = mpsc::channel();
+        let (link, writes) = pad(Some(answers));
+        link.play(pulse(1, 60_000));
+        assert_eq!(next_write(&writes), Some(1));
+        link.play(pulse(2, 60_000));
+        link.stop();
+        link.play(pulse(3, 60_000));
+        link.play(pulse(4, 60_000));
+        for _ in 0..2 {
+            answer.send(()).unwrap();
+        }
+        assert_eq!(next_write(&writes), None);
+        assert_eq!(next_write(&writes), Some(4));
+        // It never answers this one: letting go doesn't wait for it.
+        let started = Instant::now();
+        drop(link);
+        assert!(started.elapsed() < Duration::from_secs(5));
     }
 }

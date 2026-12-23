@@ -877,6 +877,8 @@ Steam Input's virtual pad (28de:11ff) lists `FF_RUMBLE` alone, so
 `horizon-dualsense`'s `evdev` writes such a pad's effect to its event device
 itself, and the stop at its end, since Steam
 [ignores the effect's length](https://github.com/ValveSoftware/steam-for-linux/issues/13997).
+A newer vibration replaces the one playing. Turning vibration off, playing on
+with another pad and quitting stop it at once.
 A pad's first vibration logs `Controller vibration:` with the way it takes or
 why there is none; a write that fails is logged once.
 

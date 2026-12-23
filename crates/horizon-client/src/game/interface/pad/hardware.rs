@@ -39,6 +39,10 @@ pub(super) struct Devices {
     heard: Vec<gilrs::GamepadId>,
     /// Vibration for a pad without an output of its own.
     grips: Grips,
+    /// Vibration is off, for `PadRouter` to stop what it plays for this player.
+    vibration_off: bool,
+    /// The pad `PadRouter` last played this player's vibration on.
+    routed_pad: Option<PadId>,
     /// The active pad is a DualSense.
     dualsense: bool,
     /// Its own output over HID (rumble here; gilrs only reads it), started once this window
@@ -594,6 +598,7 @@ impl Pads {
             self.menu.drop_held();
             self.radial.cancel();
             // The output follows the pad in use: a new one must not keep writing to the old.
+            self.devices.grips.stop(|_| true);
             self.devices.xbox_output = None;
             self.devices.shown_light = None;
         }
@@ -872,6 +877,10 @@ impl PadRouter {
     ) {
         self.grips.retain_playing(Instant::now());
         let pulses = std::mem::take(&mut pads.devices.routed_rumbles);
+        let last = std::mem::replace(&mut pads.devices.routed_pad, id);
+        if last != id || pads.devices.vibration_off {
+            self.grips.stop(|pad| Some(pad) == last);
+        }
         let Some(id) = id else {
             return;
         };
@@ -988,6 +997,7 @@ impl PadRouter {
         // Its players' own outputs stop with it: dropping a link stops its motors.
         self.xbox.clear();
         self.lights.clear();
+        self.grips.clear();
         let heard = std::mem::take(&mut self.heard);
         pads.devices.routed = None;
         if let Some(gilrs) = self.gilrs.take() {
@@ -1190,6 +1200,8 @@ impl Game<'_> {
         self.pad.devices.output = None;
         self.pad.devices.drop_xbox_output();
         self.pad.devices.shown = None;
+        self.pad.devices.vibration_off = true;
+        self.pad.devices.grips.stop(|_| true);
     }
 
     /// After each poll: a pad's own output opens once this window has the pad in hand, then
@@ -1212,6 +1224,10 @@ impl Game<'_> {
         self.pad_haptics();
         self.pad_show();
         self.pad.devices.grips.retain_playing(Instant::now());
+        self.pad.devices.vibration_off = !self.settings.controller.vibration;
+        if self.pad.devices.vibration_off {
+            self.pad.devices.grips.stop(|_| true);
+        }
     }
 
     /// The Xbox pad's HID output, while it is the active pad, open, and this window has focus
@@ -1405,6 +1421,7 @@ impl Game<'_> {
         self.pad.devices.haptics = None;
         self.pad.devices.output = None;
         self.pad.devices.drop_xbox_output();
+        self.pad.devices.grips.clear();
     }
 
     /// Play a vibration on the active pad: a DualSense through its own report, an Xbox One pad
