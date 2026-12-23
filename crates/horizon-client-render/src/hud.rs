@@ -2694,6 +2694,7 @@ impl HudBatch {
             *range = moved(range.start)..moved(range.end);
             range.start < range.end
         });
+        self.blur_at = moved(self.blur_at);
         self.vertices.drain(vertices);
     }
     /// Draw the vertices added since `start` with the inverting blend.
@@ -8429,7 +8430,9 @@ texture=wide",
             }
         }
         // Cuts the end of the first run, the whole second and the start of the third.
+        batch.blur_at = 10;
         batch.remove(3..9);
+        assert_eq!(batch.blur_at, 4);
         let left: Vec<f32> = batch.vertices.iter().map(|v| v.pos[0]).collect();
         assert_eq!(left, [0.0, 1.0, 2.0, 9.0, 10.0, 11.0]);
         assert_eq!(batch.blends, [(1..3, Blend::Invert), (3..5, Blend::Invert)]);

@@ -234,6 +234,7 @@ fn pass(game: &mut super::Game<'_>, hidden: &[&'static str], drawn: &[&'static s
         });
     }
     game.end_hud_layers(&mut batch);
+    game.settle_hud_elements(&mut batch);
     game.hud_layers_drawn.next_frame();
     batch
         .vertices
@@ -292,6 +293,21 @@ fn an_element_shows_exactly_when_its_parent_draws() {
             pass(game, &["minecraft:chat"], &all),
             [20.0, 0.0, 100.0, 10.0]
         );
+        // The chat screen draws the chat after the HUD pass, over the blurred HUD.
+        HIDDEN.lock().unwrap().clear();
+        let mut batch = HudBatch::new([320, 240], game.settings.gui_scale_inputs());
+        let quad = |batch: &mut HudBatch, g: &super::Game<'_>, x| {
+            batch.fill(&g.gui.atlas, x, 0.0, 5.0, 5.0, u32::MAX);
+        };
+        game.begin_hud_layers(true);
+        game.gui_layer("minecraft:hotbar", &mut batch, |g, b| quad(b, g, 100.0));
+        game.end_hud_layers(&mut batch);
+        batch.blur_at = batch.vertices.len() as u32;
+        game.gui_layer("minecraft:chat", &mut batch, |g, b| quad(b, g, 101.0));
+        game.settle_hud_elements(&mut batch);
+        let left: Vec<f32> = batch.vertices.chunks(6).map(|q| q[0].pos[0]).collect();
+        assert_eq!(left, [20.0, 0.0, 100.0, 50.0, 10.0, 101.0]);
+        assert_eq!(batch.blur_at, 5 * 6);
         // The mount draws again.
         assert_eq!(
             pass(game, &[], &["minecraft:vehicle_health", "minecraft:chat"]),

@@ -729,6 +729,7 @@ impl Game<'_> {
             Screen::Chat => self.draw_chat_screen(batch),
             Screen::Playing | Screen::Options | Screen::Win => {}
         }
+        self.settle_hud_elements(batch);
         glyph_scratch.clear();
         self.hud_glyph_scratch = glyph_scratch;
         // An ordinary screen's Post follows its tooltips. Gameplay editors

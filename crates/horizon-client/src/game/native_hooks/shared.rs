@@ -2945,11 +2945,14 @@ impl Game<'_> {
         self.hud_layer_next = show_hud.then_some(0);
         self.hud_pass.begin();
     }
-    /// Draws the mod layers above the last vanilla layer drawn, then takes back what the elements
-    /// drew whose parent drew nothing in this pass (`register_hud_elements`).
+    /// Draws the mod layers above the last vanilla layer drawn.
     pub(super) fn end_hud_layers(&mut self, batch: &mut HudBatch) {
         self.draw_mod_gui_layers(None, batch);
         self.hud_layer_next = None;
+    }
+    /// Takes back what the elements drew whose parent drew nothing this frame
+    /// (`register_hud_elements`), once the open screen drew: the chat screen draws the chat layer.
+    pub(super) fn settle_hud_elements(&mut self, batch: &mut HudBatch) {
         let order = horizon_client::gui_layers::order();
         for (element, vertices) in self.hud_pass.hidden(order) {
             batch.remove(vertices);
