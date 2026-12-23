@@ -65,7 +65,8 @@ maintainers' vanilla data.
   Mac mini's game files and signing setup; their tokens are read-only.
   The merge queue skips `verify-lint` and therefore its native jobs too; each queued pull request was already linted.
   Windows moved off GitHub's `windows-latest` on 2026-12-23 (#27155): it finished last in most pull request runs.
-  Blacksmith's Windows runners are in public beta; going back is that one label.
+  Blacksmith's Windows runners are in public beta; going back means changing that matrix entry and the one
+  `test_native_lint_coverage_and_host_isolation` expects (`tests/test_ci_runners.py`).
 
 ## verify on Blacksmith
 
