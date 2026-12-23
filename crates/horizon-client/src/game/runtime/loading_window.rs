@@ -102,6 +102,7 @@ pub(super) fn build_renderer(
         atlas.sunrise_shader.as_deref(),
     );
     renderer.set_water_shader(atlas.water_shader.as_deref(), atlas);
+    renderer.set_weather_streaks(atlas);
     renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
     renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
@@ -137,7 +138,7 @@ pub(super) fn build_renderer(
 /// pack's GUI atlas is ready) over one opaque white block-sprite layer, an
 /// empty border texture and the title panorama once the menu bundle is ready.
 pub(super) fn loading_renderer(
-    window: Arc<Window>,
+    window: horizon_client::gfx::RendererWindow<'_>,
     offscreen: bool,
     atlas: Option<&horizon_client::hud::HudAtlas>,
     panorama: Option<&Arc<horizon_client::gfx::panorama::Faces>>,

@@ -5144,12 +5144,14 @@ impl Game<'_> {
         let living_cause = attacker.or(owner).is_some();
         // The native damage hook's causing entity: the one given, or the
         // owner of the projectile that hit (`projectile_owner` outlives a
-        // projectile's other hits), not the guessed melee attacker.
+        // projectile's other hits), not the guessed melee attacker. A caller that knows no mob
+        // did it leaves the attack it landed the hit in: a player's, or none.
         let owner = owner.filter(|_| projectile);
-        let causing = known.map_or_else(
-            || attacker.or(owner).map_or(attack.attacker, |id| id as i32),
-            |known| known.map_or(0, |id| id as i32),
-        );
+        let causing = match known {
+            Some(Some(id)) => id as i32,
+            Some(None) => self.combat.attack().attacker,
+            None => attacker.or(owner).map_or(attack.attacker, |id| id as i32),
+        };
         let mut outcome = horizon_client::health::BlockOutcome::default();
         // The hit's own push, held back until after the shield's (`hurtServer`
         // runs `applyItemBlocking` before `dealDefaultKnockback`).
@@ -5417,7 +5419,7 @@ impl Game<'_> {
         }
     }
 
-    pub(super) fn tick_projectiles_now(&mut self) -> Result<()> {
+    pub(in crate::game) fn tick_projectiles_now(&mut self) -> Result<()> {
         if self.creatures.projectiles.is_empty() {
             self.flush_lan_explosions();
             return self.flush_wind_bursts();
@@ -5476,6 +5478,8 @@ impl Game<'_> {
         } else {
             Vec::new()
         };
+        // Resolve online owners only if a surviving pearl needs a ticket.
+        let mut online_player_uuids: Option<horizon_client::fast_hash::FxHashSet<[i32; 4]>> = None;
         let mut hits = Vec::new();
         // Shulker bullets a fire hurt destroyed in their tick.
         let mut burned = Vec::new();
@@ -5617,6 +5621,8 @@ impl Game<'_> {
                     &mut winds,
                 );
             }
+            let pearl_chunk_before = matches!(projectiles[i].kind, ProjectileKind::EnderPearl)
+                .then(|| Self::chunk_of(at));
             let mut redirect = None;
             {
                 // A projectile's tick reads blocks, fluids and boxes, never the teams: their pass over
@@ -5850,6 +5856,70 @@ impl Game<'_> {
                     at,
                     keep_flags[i],
                 );
+            // `ThrownEnderpearl.tick`: decrement the per-pearl ticket timer
+            // after a surviving tick, and refresh the radius-2 ticket only
+            // when the timer runs out or the pearl crossed a chunk border.
+            let pearl_ticket_refresh = if keep_flags[i]
+                && !self.options.execution_role.is_client()
+                && matches!(projectiles[i].kind, ProjectileKind::EnderPearl)
+            {
+                let chunk = Self::chunk_of(projectiles[i].position);
+                let chunk_before = pearl_chunk_before.unwrap_or(chunk);
+                let timer = projectiles.update(i, |pearl| {
+                    pearl.ender_pearl_ticket_timer = pearl.ender_pearl_ticket_timer.wrapping_sub(1);
+                    pearl.ender_pearl_ticket_timer
+                });
+                (timer <= 0 || chunk_before != chunk).then_some(chunk)
+            } else {
+                None
+            };
+            let pearl_ticket_chunk = if let Some(chunk) = pearl_ticket_refresh
+                && let Some(owner) = projectiles[i].owner_uuid
+            {
+                let online =
+                    online_player_uuids.get_or_insert_with(|| {
+                        let mut owners = horizon_client::fast_hash::FxHashSet::default();
+                        // A local host has a player body but no guest connection.
+                        // Do not use the saved world owner's UUID when no host is present.
+                        if self.player.is_some()
+                            && self.lan_acting.is_none()
+                            && let Some(uuid) = self.level.player_uuid
+                        {
+                            owners.insert(uuid);
+                        }
+                        if let Some(host) = self.lan.as_ref() {
+                            owners.extend(
+                                host.hub
+                                    .guests
+                                    .iter()
+                                    .filter(|guest| guest.participates_online())
+                                    .map(|guest| {
+                                        horizon_client::lan::playerdata::uuid_ints(guest.uuid)
+                                    }),
+                            );
+                            // Other region games own their guests, but this level
+                            // still ticks pearls that entered its chunks.
+                            owners.extend(host.hub.roster_others_list().into_iter().map(|entry| {
+                                horizon_client::lan::playerdata::uuid_ints(entry.uuid)
+                            }));
+                        }
+                        owners
+                    });
+                if online.contains(&owner) {
+                    projectiles.update(i, |pearl| {
+                        pearl.ender_pearl_ticket_timer =
+                            horizon_client::ticket_levels::ENDER_PEARL_TICKET_REFRESH;
+                    });
+                    Some(chunk)
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            if let Some(chunk) = pearl_ticket_chunk {
+                self.tickets.add_ender_pearl(chunk);
+            }
             if each_here {
                 let proj_changed = self.projectile_yield_each(
                     &mut projectiles,
@@ -10741,6 +10811,7 @@ mod living_visibility_tests {
         mod_platform::testing::with_mods(mods, || {
             with_game(|game| {
                 open_to_lan(game);
+                crate::game::native_entity_refs::tests::bind_local_player(game, 1, 11);
                 let host_uuid = horizon_client::lan::playerdata::ints_uuid(
                     game.level.player_uuid.expect("host player uuid"),
                 );
@@ -11350,7 +11421,9 @@ mod tests {
             expiring.health = 0.0;
             expiring.last_damage = Some((Damage::fall(), 0));
             game.mobs.push(expiring);
+            // `setLastHurtByPlayer(player, 100)`: this hit's memory has five ticks left.
             game.remember_mob_player_credit(100);
+            game.mobs.last_mut().unwrap().ai.last_hurt_by_player = 5;
 
             let living_expiring = game.living(game.entity(100).unwrap()).unwrap();
             game.tick_creature_entities().unwrap();

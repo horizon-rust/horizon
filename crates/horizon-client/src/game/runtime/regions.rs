@@ -1416,6 +1416,10 @@ impl Game<'_> {
     pub(super) fn copy_tick_settings_from(&mut self, from: &Game<'_>) {
         self.copy_clock_from(from);
         self.tickets = from.tickets.clone();
+        // The pearls' tickets are of the game that ticks each pearl: this one's own, not `from`'s.
+        self.tickets.retain_ender_pearls(|_| false);
+        self.tickets
+            .adopt_ender_pearls(self.creatures.projectiles.iter());
     }
 
     /// [`Self::copy_tick_settings_from`] but the ticket levels, which a resident region keeps for its own players.
@@ -1781,6 +1785,8 @@ impl Game<'_> {
         // What the region remembers of entities that died there dies with them, before it is handed back: a
         // stale record would outlive its id and be inherited by whichever entity reuses it.
         w.prune_entity_memory();
+        // Live pearls moved here keep their ticking ticket across the merge or landing.
+        self.tickets.absorb_ender_pearls(&mut w.tickets);
         self.merge_region_scores(w);
         self.take_maps_back(w);
         self.take_raids_back(w);
@@ -2931,7 +2937,7 @@ impl Game<'_> {
     }
 
     /// Whether region multithreading or region state is active for this game.
-    /// When false (single-threaded mode with `[regions]` off), saves skip region entity
+    /// When false (single-threaded mode with `[regions]` off), live saves skip region entity
     /// reconciliation and inventory scans completely for zero overhead.
     pub(super) fn regions_active(&self) -> bool {
         self.regions.worker
@@ -4510,7 +4516,10 @@ impl Game<'_> {
             dragons = by_region(
                 regions,
                 |d: &super::dragon::Dragon| v3(&d.position),
-                |take| self.dragon.extract_if(|d| Some(d.id) != fight_dragon && take(d)),
+                |take| {
+                    self.dragon
+                        .extract_if(|d| Some(d.id) != fight_dragon && take(d))
+                },
             );
             breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
             tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));

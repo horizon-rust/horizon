@@ -2564,6 +2564,9 @@ trait SeededPipeline: Send + Sync {
     /// Whether the level is superflat (`FlatLevelSource`), whose `spawnOriginalMobs` places
     /// nothing.
     fn flat(&self) -> bool;
+    /// Whether the level is superflat with `features` off: its biome's own features, trees
+    /// among them, never decorate it.
+    fn flat_without_features(&self) -> bool;
     /// The level's build range (minimum Y, height).
     fn level(&self) -> (i32, i32);
     fn surface_sample(
@@ -2819,6 +2822,9 @@ where
     }
     fn flat(&self) -> bool {
         self.flat.is_some()
+    }
+    fn flat_without_features(&self) -> bool {
+        self.flat.as_ref().is_some_and(|flat| !flat.features)
     }
     fn level(&self) -> (i32, i32) {
         (self.settings.level_min_y, self.settings.level_height)
@@ -3988,6 +3994,11 @@ impl OverworldGenerator {
     /// stem's `minecraft:flat` generator.
     pub fn is_flat(&self) -> bool {
         self.pipeline.flat()
+    }
+    /// Whether the level is superflat with `features` off, so no biome feature (trees among
+    /// them) decorates it.
+    pub fn flat_without_features(&self) -> bool {
+        self.pipeline.flat_without_features()
     }
     /// The noise range the noise settings asked for and the part of it
     /// inside the dimension's build height, when the settings reach past it.

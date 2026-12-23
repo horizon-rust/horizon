@@ -266,6 +266,7 @@ fn expand(mut implementation: ItemImpl, export: bool) -> TokenStream {
 
 /// Generate host area defaults from each method's access declaration.
 /// The same declarations drive game forwarders in the build-time API generator.
+/// `#[deprecated]` goes to the handle method mods call, not to the backend's behind it.
 /// `#[default_on_unavailable]` opts into a default value in place of a panic.
 #[proc_macro_attribute]
 pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
@@ -330,6 +331,7 @@ pub fn host_area(_attribute: TokenStream, input: TokenStream) -> TokenStream {
                 && !attr.path().is_ident("forward_api_output")
                 && !attr.path().is_ident("default_on_unavailable")
                 && !attr.path().is_ident("published")
+                && !attr.path().is_ident("deprecated")
         });
         if method.default.is_some() {
             continue;

@@ -126,9 +126,13 @@ fn pet_team<'a>(board: &'a Scoreboard, own: &str, owner: Option<&str>) -> Option
         .players_team(own)
         .or_else(|| board.players_team(owner?))
 }
-/// A tamed pet's owner (`TamableAnimal.getOwnerReference` while `isTame`).
+/// A tamed pet's owner (`TamableAnimal.getOwnerReference` while `isTame`). Only a
+/// `TamableAnimal`: horses and allays use `tame` and `owner` too, but do not take the
+/// owner's team.
 fn tame_owner(m: &horizon_client::mobs::Mob) -> Option<[i32; 4]> {
-    m.extra.tame.then_some(m.extra.owner).flatten()
+    (m.extra.tame && crate::game::mace::is_tamable(m))
+        .then_some(m.extra.owner)
+        .flatten()
 }
 /// `OwnableEntity.getRootOwner`: the owner, or that owner's own root owner
 /// while it is a tamed pet itself, following owners until one is no tamed
@@ -838,9 +842,12 @@ impl Game<'_> {
         let owner = owner().and_then(|o| self.root_owner_name(o));
         pet_team(&self.score.board, &own, owner.as_deref())
     }
-    /// `TamableAnimal.getRootOwner().getScoreboardName`: a pet's owner, through
-    /// owners that are tamed pets themselves.
-    fn root_owner_name(&self, owner: [i32; 4]) -> Option<String> {
+    /// `OwnableEntity.getRootOwner` of a tamed mob, by UUID: None while it is not tamed.
+    pub(super) fn tame_root_owner(&self, m: &horizon_client::mobs::Mob) -> Option<[i32; 4]> {
+        self.root_owner_uuid(tame_owner(m)?)
+    }
+    /// A pet's `owner`, through owners that are tamed pets themselves.
+    fn root_owner_uuid(&self, owner: [i32; 4]) -> Option<[i32; 4]> {
         let pet_owner = |uuid: [i32; 4]| {
             let Target::Mob(pet) = self.target_by_uuid(ints_uuid(uuid))? else {
                 return None;
@@ -851,7 +858,11 @@ impl Game<'_> {
                 .extra
                 .owner
         };
-        let root = root_owner(owner, pet_owner)?;
+        root_owner(owner, pet_owner)
+    }
+    /// `TamableAnimal.getRootOwner().getScoreboardName`.
+    fn root_owner_name(&self, owner: [i32; 4]) -> Option<String> {
+        let root = self.root_owner_uuid(owner)?;
         Some(match self.target_by_uuid(ints_uuid(root))? {
             Target::Player => self.acting_player_name().to_owned(),
             Target::Guest(conn) => self.command_guest(conn)?.name.clone(),

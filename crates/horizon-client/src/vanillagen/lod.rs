@@ -796,7 +796,9 @@ impl VanillaLodSampler {
             let states = self.generator.generator.data().block_states();
             fill_under_surface(&mut column, |state| states.get(state).has_fluid());
         }
-        self.vegetation.apply(&mut column, x, z, width, light);
+        if self.generator.previews_vegetation() {
+            self.vegetation.apply(&mut column, x, z, width, light);
+        }
         self.islands.apply(&mut column, x, z, width, light);
         if !nether {
             shade_sky(
@@ -846,6 +848,78 @@ mod tests {
     }
 
     use super::*;
+    /// Superflat far columns, with the structure pipeline running (the classic flat preset with
+    /// structures on): no trees with `features` off, the biome's trees with it on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_superflat_lod_column_draws_flat_ground_without_trees() -> crate::Result<()> {
+        let root = std::path::PathBuf::from(
+            std::env::var_os("HORIZON_TEST_RESOURCES").expect("resources"),
+        );
+        let assets = crate::assets::Assets::load(&root)?;
+        let biomes = crate::biome::Biomes::load(
+            &horizon_assets::resource_source::ResourceRoot::directory(root.to_path_buf()),
+        )?;
+        let item_data = crate::test_resources::item_data(
+            &root,
+            horizon_world::native_load_context::DataLoadOrigin::ServerDataLoad,
+        )?;
+        let resources = crate::vanillagen::TerrainResources {
+            data: None,
+            dir: &root.join("worldgen"),
+            registry: assets.registry,
+            biomes: &biomes,
+            item_data: &item_data,
+        };
+        let mut flat = horizon_world::worldgen::generator::FlatSettings {
+            structure_candidates: None,
+            layers: vec![
+                ("minecraft:bedrock".into(), 1),
+                ("minecraft:dirt".into(), 2),
+                ("minecraft:grass_block".into(), 1),
+            ],
+            biome: "minecraft:plains".into(),
+            structure_overrides: Some(vec![
+                "minecraft:strongholds".into(),
+                "minecraft:villages".into(),
+            ]),
+            features: false,
+            lakes: false,
+        };
+        let columns = |flat: &horizon_world::worldgen::generator::FlatSettings| {
+            let terrain = VanillaTerrain::for_flat(
+                resources,
+                &Default::default(),
+                1234,
+                flat,
+                true,
+                &"minecraft:overworld".into(),
+            )?;
+            crate::Result::Ok(VanillaLodSampler::new(Arc::new(terrain)).grid(-32, -32, 1, 64))
+        };
+        for column in columns(&flat)? {
+            for span in &column.spans {
+                let name = assets.registry.state(span.state).unwrap().name.as_str();
+                assert!(
+                    !name.ends_with("_leaves") && !name.ends_with("_log"),
+                    "superflat LOD drew {name}"
+                );
+            }
+            let surface = column
+                .surface
+                .map(|s| assets.registry.state(s.state).unwrap().name.as_str());
+            assert_eq!(surface, Some("minecraft:grass_block"));
+        }
+        flat.biome = "minecraft:forest".into();
+        flat.features = true;
+        assert!(columns(&flat)?.iter().any(|column| {
+            column.spans.iter().any(|span| {
+                let name = assets.registry.state(span.state).unwrap().name.as_str();
+                name.ends_with("_log") || name.ends_with("_leaves")
+            })
+        }));
+        Ok(())
+    }
     /// What waits for the decoration threads shrinks with the memory left, and what is kept is
     /// what is nearest the player.
     #[test]

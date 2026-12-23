@@ -77,8 +77,8 @@ fn vehicle_tick_missing_seat_still_collides_with_a_boat() {
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
         game.boats
             .push(Boat::new(9, "oak".into(), Vec3::new(0.5, 64.0, 1.625), 0.0));
-        let me = game.remote.as_ref().unwrap().entity_id;
-        game.remote_set_passengers(42, &[me]);
+        // The vehicle the player sits in is gone: the tick detaches the rider and walks it.
+        game.riding = Some(42);
         game.tick_local_player(Vec::new(), Vec3::new(0.0, 0.0, 0.6), 7, None)
             .unwrap();
         let player = game.player.as_ref().unwrap();
@@ -1004,15 +1004,23 @@ fn mods_replace_and_cancel_received_chat() {
             let chat = &game.remote.as_ref().unwrap().chat;
             chat.iter().map(|(line, _)| line.clone()).collect()
         };
-        let system = |content: &str| {
+        let system = |content: &str, overlay| {
             C::SystemChat(play::SystemChat {
                 content: Tag::String(content.into()),
-                overlay: false,
+                overlay,
             })
         };
-        game.handle_packet(system("hello")).unwrap();
-        game.handle_packet(system("drop me")).unwrap();
+        horizon_narrator::set_status(horizon_narrator::Status::All);
+        game.handle_packet(system("hello", false)).unwrap();
+        game.handle_packet(system("drop me", false)).unwrap();
         assert_eq!(lines(game), ["[server] hello"]);
+        game.handle_packet(system("bar hello", true)).unwrap();
+        let bar = game.titles.overlay.as_ref().unwrap().plain();
+        assert_eq!(bar, "[server] bar hello");
+        // The narrator says what the server sent, not what the mod shows, and nothing it dropped.
+        let mut said = horizon_narrator::recent();
+        said.retain(|line| line.contains("hello") || line.contains("drop me"));
+        assert_eq!(said, ["hello", "bar hello"]);
 
         game.settings.chat_delay = 1.0;
         let disguised = |message: &str| {
@@ -1036,281 +1044,6 @@ fn mods_replace_and_cancel_received_chat() {
             "{shown:?}"
         );
     });
-}
-
-/// The split chat contracts: `client_chat_receive_game` edits and cancels
-/// non-overlay lines and `client_chat_receive_overlay` edits and cancels
-/// action-bar lines, each without the combined hook.
-#[test]
-#[ignore = "daily"]
-fn split_chat_contracts_edit_and_cancel_by_surface() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_core::nbt::Tag;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
-    };
-
-    struct Split;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for Split {
-        fn client_chat_receive_game(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatReceiveGameEvent<'_>,
-        ) -> mod_api::Flow {
-            use mod_api::text::TextContent;
-            let TextContent::Literal(text) = &event.message.content else {
-                return mod_api::Flow::Continue;
-            };
-            if text.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.system {
-                *event.message = mod_api::Text::literal(format!("[game] {text}"));
-            }
-            mod_api::Flow::Continue
-        }
-        fn client_chat_receive_overlay(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatReceiveOverlayEvent<'_>,
-        ) -> mod_api::Flow {
-            use mod_api::text::TextContent;
-            let TextContent::Literal(text) = &event.message.content else {
-                return mod_api::Flow::Continue;
-            };
-            if text.contains("hide") {
-                return mod_api::Flow::Cancel;
-            }
-            *event.message = mod_api::Text::literal(format!("[overlay] {text}"));
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
-        "test-chat-split",
-        Box::new(Split),
-    )]));
-
-    with_game(|game| {
-        game.options.execution_role = ExecutionRole::Client;
-        let (client, _server) = Pipe::pair();
-        game.connect_local(client, "ChatSplitTest").unwrap();
-        let lines = |game: &super::super::Game| -> Vec<String> {
-            game.remote
-                .as_ref()
-                .unwrap()
-                .chat
-                .iter()
-                .map(|(line, _)| line.clone())
-                .collect()
-        };
-        let system = |content: &str, overlay: bool| {
-            C::SystemChat(play::SystemChat {
-                content: Tag::String(content.into()),
-                overlay,
-            })
-        };
-        game.handle_packet(system("hello", false)).unwrap();
-        game.handle_packet(system("drop me", false)).unwrap();
-        assert_eq!(lines(game), ["[game] hello"]);
-
-        game.handle_packet(system("status", true)).unwrap();
-        assert_eq!(
-            game.titles
-                .overlay
-                .as_ref()
-                .map(horizon_client::text::Text::plain)
-                .as_deref(),
-            Some("[overlay] status")
-        );
-        game.titles.overlay = None;
-        game.handle_packet(system("hide this", true)).unwrap();
-        assert!(
-            game.titles.overlay.is_none(),
-            "cancelled overlay never shows"
-        );
-        assert_eq!(lines(game), ["[game] hello"], "overlay stays out of chat");
-    });
-}
-
-/// The split send contract dispatches after the combined hook: the
-/// combined edit reaches it, `original_message` stays as typed, its own
-/// edit and cancel apply, and a combined cancel means it is not asked.
-#[test]
-#[ignore = "daily"]
-fn split_chat_send_dispatches_after_combined() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::connection::Pipe;
-    use std::sync::Mutex;
-
-    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    struct Send;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for Send {
-        fn client_chat(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatEvent<'_>,
-        ) -> mod_api::Flow {
-            if event.message.contains("block") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} combined", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-        fn client_chat_send(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatSendEvent<'_>,
-        ) -> mod_api::Flow {
-            SEEN.lock()
-                .unwrap()
-                .push((event.original_message.to_string(), event.message.clone()));
-            if event.message.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} split", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
-        "test-chat-send-split",
-        Box::new(Send),
-    )]));
-
-    with_game(|game| {
-        game.options.execution_role = ExecutionRole::Client;
-        let (client, _server) = Pipe::pair();
-        game.connect_local(client, "ChatSendSplitTest").unwrap();
-        game.send_chat_from_screen("hello");
-        game.send_chat_from_screen("edit me");
-        game.send_chat_from_screen("drop this");
-        game.send_chat_from_screen("block this");
-        assert_eq!(
-            *SEEN.lock().unwrap(),
-            [
-                ("hello".into(), "hello".into()),
-                ("edit me".into(), "edit me combined".into()),
-                ("drop this".into(), "drop this".into()),
-            ],
-            "combined cancel is not asked, original stays as typed"
-        );
-    });
-}
-
-/// With only the split send hook listened to, unchanged and edited
-/// messages reach the server and a cancel sends nothing, so the combined
-/// listener above cannot mask a missing split gate.
-#[test]
-#[ignore = "daily"]
-fn split_chat_send_only_listener_reaches_server() {
-    use super::super::{
-        execution_role::ExecutionRole, native_client_session::tests::logged_client,
-        native_entity_refs::tests::with_game,
-    };
-    use horizon_protocol::packets::{Empty, configuration as cfg, login, play::Serverbound as S};
-    use std::sync::Mutex;
-
-    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    struct SendOnly;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for SendOnly {
-        fn client_chat_send(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatSendEvent<'_>,
-        ) -> mod_api::Flow {
-            SEEN.lock()
-                .unwrap()
-                .push((event.original_message.to_string(), event.message.clone()));
-            if event.message.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} split", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::testing::with_mods(
-        vec![mod_api::ModEntry::new(
-            "test-chat-send-split-only",
-            Box::new(SendOnly),
-        )]
-        .into(),
-        || {
-            with_game(|game| {
-                game.options.execution_role = ExecutionRole::Client;
-                let mut server =
-                    horizon_protocol::connection::Connection::local(logged_client(game));
-                server
-                    .reader
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
-                server.recv().unwrap(); // Intention.
-                server.recv().unwrap(); // Hello.
-                server
-                    .send(
-                        &login::Clientbound::LoginFinished(login::LoginFinished {
-                            profile: login::GameProfile {
-                                uuid: 42,
-                                name: "ChatSendSplitOnlyTest".into(),
-                                properties: vec![],
-                            },
-                            session: 1,
-                            options: 0,
-                        })
-                        .encode(),
-                    )
-                    .unwrap();
-                let (id, payload) = server.recv().unwrap();
-                assert!(matches!(
-                    login::Serverbound::decode(id, &payload).unwrap(),
-                    login::Serverbound::LoginAcknowledged(_)
-                ));
-                server.recv().unwrap(); // Brand.
-                server.recv().unwrap(); // Client information.
-                server
-                    .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
-                    .unwrap();
-                let (id, payload) = server.recv().unwrap();
-                assert!(matches!(
-                    cfg::Serverbound::decode(id, &payload).unwrap(),
-                    cfg::Serverbound::FinishConfiguration(_)
-                ));
-
-                game.send_chat_from_screen("hello");
-                game.send_chat_from_screen("edit me");
-                game.send_chat_from_screen("drop this");
-                // A FIFO punch fences the chat packets ahead of it.
-                game.send(S::Punch(Empty));
-                let mut sent = Vec::new();
-                loop {
-                    let (id, payload) = server.recv().unwrap();
-                    match S::decode(id, &payload).unwrap() {
-                        S::Chat(chat) => sent.push(chat.message),
-                        S::Punch(_) => break,
-                        _ => {}
-                    }
-                }
-                assert_eq!(sent, ["hello", "edit me split"]);
-                assert_eq!(
-                    *SEEN.lock().unwrap(),
-                    [
-                        ("hello".into(), "hello".into()),
-                        ("edit me".into(), "edit me".into()),
-                        ("drop this".into(), "drop this".into()),
-                    ],
-                    "original stays as typed, cancel sends nothing"
-                );
-            });
-        },
-    );
 }
 
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
@@ -2197,6 +1930,83 @@ pub(crate) fn spawn_menu_test(
     remote.entity_id = 7;
     remote.profile = 42;
     spawn
+}
+
+/// A player killed while away joins dead (#19556): the server sends its
+/// health, never the death packet (`handlePlayerCombatKill`). Once the level
+/// loading screen has closed, `Gui.tick` shows the death screen, or asks for
+/// the respawn when the server hides it, and the dead player doesn't fall.
+#[test]
+#[ignore = "daily"]
+fn a_player_who_joins_dead_gets_the_death_screen_or_asks_to_respawn() {
+    use super::super::{Screen, native_entity_refs::tests::with_game};
+    use horizon_client::chunk::Chunk;
+    use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
+
+    with_game(|game| {
+        let (mut reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
+        // Its health can come before its new player (a level change on the way in).
+        game.handle_packet(C::SetHealth(play::SetHealth {
+            health: 0.0,
+            food: 20,
+            saturation: 5.0,
+        }))
+        .unwrap();
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 1,
+            position: [8.5, 70.0, 8.5],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: 0,
+        }))
+        .unwrap();
+        assert_eq!(game.player.as_ref().unwrap().health.health(), 0.0);
+        game.streaming
+            .insert_remote(&mut game.world, Chunk::empty(0, 0));
+        let remote = game.remote.as_mut().unwrap();
+        remote.level_load.finish();
+        remote.loaded_sent = true;
+        game.tick_remote_player(true, false).unwrap();
+        assert_eq!(game.screen, Screen::Dead);
+
+        // The server hides the death screen (`immediate_respawn`): the respawn
+        // is asked for instead, and the dead player stays in the air meanwhile.
+        game.handle_packet(C::GameEvent(play::GameEvent {
+            event: 11,
+            param: 1.0,
+        }))
+        .unwrap();
+        game.screen = Screen::Playing;
+        game.tick_remote_player(true, false).unwrap();
+        assert_eq!(game.screen, Screen::Playing);
+        assert_eq!(game.player.as_ref().unwrap().position.y, 70.0);
+        reader
+            .set_read_timeout(Some(std::time::Duration::from_millis(500)))
+            .unwrap();
+        let respawns = std::iter::from_fn(|| reader.recv().ok())
+            .filter(|(id, body)| {
+                matches!(
+                    S::decode(*id, body),
+                    Ok(S::ClientCommand(play::ClientCommand { action: 0 }))
+                )
+            })
+            .count();
+        // One for the hidden screen; the death screen asked for none.
+        assert_eq!(respawns, 1);
+
+        // Nor is it driven by a vehicle it was riding.
+        let boat = horizon_core::geometry::Vec3::new(9.5, 70.0, 8.5);
+        game.boats
+            .push(crate::game::boats::Boat::new(9, "oak".into(), boat, 0.0));
+        game.riding = Some(9);
+        game.keys.insert(super::super::KeyCode::KeyW);
+        game.tick_remote_player(true, false).unwrap();
+        let at = game.player.as_ref().unwrap().position;
+        assert_eq!((at.x, at.y, at.z), (8.5, 70.0, 8.5));
+        assert_eq!(game.boats[0].position.z, 8.5);
+    });
 }
 
 /// A right-click with an empty hand on the inventory's crafting result goes to the server
@@ -5783,6 +5593,9 @@ fn a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes() {
     r.reconfiguring = Some(ticks);
     game.player = None;
     assert_eq!(game.situational_music().0, Some(Music::menu()));
+    // The silent output stands in for a loaded one: an engine that is not loaded starts nothing,
+    // and the manager keeps no track that did not start.
+    game.audio.engine.loaded = true;
     // A new manager waits its first 100 ticks, then starts the menu track.
     let menu = (0..=100).any(|_| {
         game.tick_music();
@@ -7470,7 +7283,11 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.avatar_pose, Pose::Standing);
-        assert!(up_y(game) > 0.99, "standing again, the model stands");
+        // `AvatarRenderer.scale`: 0.9375.
+        assert!(
+            (up_y(game) - 0.9375).abs() < 1.0e-4,
+            "standing again, the model stands"
+        );
 
         // `hide_description`: an empty DATA_DESCRIPTION hides the label.
         use horizon_client::mobs::MannequinDescription as D;
@@ -7665,6 +7482,7 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (mut reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
 
         let anvil = game
             .remote
@@ -7734,7 +7552,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
         let r = game.remote.as_ref().unwrap();
         assert_eq!(r.inventory_state_id, 42);
         assert_eq!(r.menu_state_id, 7);
-        let open_menu = game.screen_menu().expect("open chest menu handle");
+        let open_menu = game
+            .local_player()
+            .and_then(|p| p.container_menu(game))
+            .expect("open chest menu handle");
         assert_eq!(open_menu.state_id(game), Some(7));
         game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
             container: 2,

@@ -246,7 +246,9 @@ pub(in crate::game) mod tests {
             brand: "horizon".into(),
             sender,
             latency: std::sync::Arc::new(std::sync::atomic::AtomicI32::new(0)),
-            address: "127.0.0.1:25565".parse().unwrap(),
+            // Nothing answers its pings or drains its queue: only the memory
+            // connection is sent chunks without that (`chunk_pacing_cap`).
+            address: horizon_client::lan::conn::MEMORY_ADDRESS,
             expected: false,
         };
         game.next_entity += 1;

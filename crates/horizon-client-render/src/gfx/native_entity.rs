@@ -343,7 +343,7 @@ fn horizon_entity_own(in: horizon_entity_out) -> horizon_vanilla_Out {
     let tier = (in.flags >> 8u) & 0xffu;
     out.flat_data = vec4(
         (in.overlay & 0xffffu) | (cull << 16u) | (tier << 17u),
-        pack2x16unorm(in.wrap),
+        horizon_vanilla_pack_unorms(in.wrap),
         0u,
         0u,
     );

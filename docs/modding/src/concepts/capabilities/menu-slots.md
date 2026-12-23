@@ -479,8 +479,8 @@ from the layout table and content declaration, with one allocation.
 
 A native mod can register a survival inventory slot with `Registrar::inventory_slot`, using an
 `InventorySlotDefinition` to set its position relative to the inventory origin and its optional
-empty-slot sprite. Implement `InventorySlot::place` to resolve an `ItemPlace::Mod` provider
-and key for each player, and `may_place` to check the stack being inserted. Provider writes must
+empty-slot sprite; an `InventorySlotRefusal` says why a slot was not taken. Implement
+`InventorySlot::place` to give the `ModPlace` (provider and key of an `ItemPlace::Mod`) for each player, and `may_place` to check the stack being inserted. Provider writes must
 participate in the supplied transaction so a refused or redirected transfer can be rolled back.
 
 When provenance tracking is active, implement `provenance_place` with the concrete player slot
