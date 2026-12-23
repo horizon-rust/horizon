@@ -485,6 +485,35 @@ pub trait PlayersClientHost {
     #[access(ClientSetup)]
     fn local_selected_slot(&self) -> Option<u8>;
     /// Side: client.
+    /// Sets the local player's head yaw (`Entity.setYHeadRot`) without wrapping, leaving the
+    /// previous head yaw untouched. The local body model is built first if it has not been;
+    /// the view yaw and body yaw are not changed. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame head yaw (`Entity.yHeadRotO`) without wrapping,
+    /// leaving the current head yaw untouched. `NotFinite`, changing nothing, for a NaN or
+    /// infinite value; `NoWorld` outside a logged-in client world or without a local player.
+    /// Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_head_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping, leaving
+    /// the previous body yaw untouched. The local body model is built first if it has not been.
+    /// `NotFinite`, changing nothing, for a NaN or infinite value; `NoWorld` outside a logged-in
+    /// client world or without a local player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
+    /// Sets the local player's previous-frame body yaw (`LivingEntity.yBodyRotO`) without
+    /// wrapping, leaving the current body yaw untouched. `NotFinite`, changing nothing, for a
+    /// NaN or infinite value; `NoWorld` outside a logged-in client world or without a local
+    /// player. Sends nothing.
+    #[access(WorldOnly)]
+    fn set_local_body_yaw_previous(&mut self, yaw: f32) -> Result<(), LocalRotationError>;
+    /// Side: client.
     /// The local player's 36 main inventory slots (`Inventory.getItems`), hotbar first (0 to 8),
     /// the off hand, armor, the crafting grid and the cursor excluded; each slot `None` when it is
     /// empty. This is the client's own copy, as the hotbar and the inventory screen draw it, not
@@ -1048,10 +1077,10 @@ pub trait PlayersBackend {
     #[access(WorldOnly)]
     fn player_nickname(&self, player: PlayerRef) -> Option<Option<String>>;
     /// Side: server.
-    /// The server lines `player_hide_messages` keeps from the player, by name (empty when none).
+    /// The server lines `player_hide_messages` keeps from the player (empty when none).
     /// The outer None is a stale or offline player, or no server list.
     #[access(WorldOnly)]
-    fn player_hidden_messages(&self, player: PlayerRef) -> Option<Vec<String>>;
+    fn player_hidden_messages(&self, player: PlayerRef) -> Option<Vec<PlayerMessageKind>>;
     /// Side: both.
     /// `Player.hasCorrectToolForDrops(state)`: true when `state` needs no tool, else whether
     /// the stack in the player's selected hotbar slot is a correct tool for it
@@ -1343,16 +1372,12 @@ pub trait PlayersBackendMut {
     fn player_set_nickname(&mut self, player: PlayerRef, nickname: Option<&str>) -> bool;
     /// Side: server.
     /// Stops the server sending `player` the lines of the kinds in `kinds`, which replace what was set
-    /// before (empty: all are sent again): `"join"` and `"leave"` (another player's join and leave line),
-    /// `"death"` (another player's death message), `"advancement"` (another player's advancement message)
-    /// and `"whisper"` (a private message from another player, `/msg` and its aliases; the sender's own
-    /// line stays, and one from the console or a command block is still sent). Public chat is
-    /// `chat_recipient`'s. The player's own death and advancement lines are sent as before. Kept by UUID in
+    /// before (empty: all are sent again). Public chat is `chat_recipient`'s. The player's own death and advancement lines are sent as before. Kept by UUID in
     /// every region until a mod sets it again or the server stops, so a rejoining player is still covered.
-    /// False, changing nothing, when a name in `kinds` is not one of these, the server list is
-    /// unavailable, the handle is stale or the player isn't online.
+    /// False, changing nothing, when the server list is unavailable, the handle is stale or the player
+    /// isn't online.
     #[access(WorldOnly)]
-    fn player_hide_messages(&mut self, player: PlayerRef, kinds: &[&str]) -> bool;
+    fn player_hide_messages(&mut self, player: PlayerRef, kinds: &[PlayerMessageKind]) -> bool;
     /// Side: server.
     /// Shows `sidebar` on that player's screen in place of the one shown before, or takes it
     /// away (None): an objective only their client holds, displayed in the sidebar slot, its
@@ -1397,18 +1422,17 @@ pub trait PlayersBackendMut {
     ) -> Result<bool, TextFormError>;
     /// Side: server.
     /// Shows `score` under the name of `target` in `viewer`'s client only: in the Tab list next to
-    /// the name (`slot` 0, vanilla `DisplaySlot.LIST`) or under the name in the world (`slot` 2,
-    /// `BELOW_NAME`). Any other slot is refused with false. Only that client holds the objective
+    /// the name or under the name in the world, as `slot` says. Only that client holds the objective
     /// (`ClientboundSetObjectivePacket`, `SetDisplayObjective`, `SetScore`): the scoreboard,
     /// `/scoreboard` and the other players don't see it. `Some` sets the number, `None` takes the
     /// target's number out of that slot. TAB-style layouts use it per viewer; Paper has no
-    /// per-viewer display slot. False when either player is not online, the viewer is a fake
-    /// player (no client) or `slot` is not 0 or 2.
+    /// per-viewer display slot. False when either player is not online or the viewer is a fake
+    /// player (no client).
     #[access(WorldOnly)]
     fn player_set_display_score(
         &mut self,
         viewer: PlayerRef,
-        slot: u8,
+        slot: PlayerScoreSlot,
         target: PlayerRef,
         score: Option<i32>,
     ) -> bool;
@@ -2179,6 +2203,7 @@ pub trait PlayersBackendMut {
     /// `Client`, `Stale`, `NoConnection`, `NoObjective` (no such slot, or nothing shown in it),
     /// `EmptyTarget` and `TooLarge` (a text the network cannot carry).
     #[access(WorldOnly)]
+    #[deprecated(note = "use `PlayerRef::set_score_text`, which takes a `DisplaySlot`")]
     fn player_set_display_score_text(
         &mut self,
         player: PlayerRef,

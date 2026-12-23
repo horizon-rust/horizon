@@ -1004,15 +1004,23 @@ fn mods_replace_and_cancel_received_chat() {
             let chat = &game.remote.as_ref().unwrap().chat;
             chat.iter().map(|(line, _)| line.clone()).collect()
         };
-        let system = |content: &str| {
+        let system = |content: &str, overlay| {
             C::SystemChat(play::SystemChat {
                 content: Tag::String(content.into()),
-                overlay: false,
+                overlay,
             })
         };
-        game.handle_packet(system("hello")).unwrap();
-        game.handle_packet(system("drop me")).unwrap();
+        horizon_narrator::set_status(horizon_narrator::Status::All);
+        game.handle_packet(system("hello", false)).unwrap();
+        game.handle_packet(system("drop me", false)).unwrap();
         assert_eq!(lines(game), ["[server] hello"]);
+        game.handle_packet(system("bar hello", true)).unwrap();
+        let bar = game.titles.overlay.as_ref().unwrap().plain();
+        assert_eq!(bar, "[server] bar hello");
+        // The narrator says what the server sent, not what the mod shows, and nothing it dropped.
+        let mut said = horizon_narrator::recent();
+        said.retain(|line| line.contains("hello") || line.contains("drop me"));
+        assert_eq!(said, ["hello", "bar hello"]);
 
         game.settings.chat_delay = 1.0;
         let disguised = |message: &str| {
@@ -1036,281 +1044,6 @@ fn mods_replace_and_cancel_received_chat() {
             "{shown:?}"
         );
     });
-}
-
-/// The split chat contracts: `client_chat_receive_game` edits and cancels
-/// non-overlay lines and `client_chat_receive_overlay` edits and cancels
-/// action-bar lines, each without the combined hook.
-#[test]
-#[ignore = "daily"]
-fn split_chat_contracts_edit_and_cancel_by_surface() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_core::nbt::Tag;
-    use horizon_protocol::{
-        connection::Pipe,
-        packets::play::{self, Clientbound as C},
-    };
-
-    struct Split;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for Split {
-        fn client_chat_receive_game(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatReceiveGameEvent<'_>,
-        ) -> mod_api::Flow {
-            use mod_api::text::TextContent;
-            let TextContent::Literal(text) = &event.message.content else {
-                return mod_api::Flow::Continue;
-            };
-            if text.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.system {
-                *event.message = mod_api::Text::literal(format!("[game] {text}"));
-            }
-            mod_api::Flow::Continue
-        }
-        fn client_chat_receive_overlay(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatReceiveOverlayEvent<'_>,
-        ) -> mod_api::Flow {
-            use mod_api::text::TextContent;
-            let TextContent::Literal(text) = &event.message.content else {
-                return mod_api::Flow::Continue;
-            };
-            if text.contains("hide") {
-                return mod_api::Flow::Cancel;
-            }
-            *event.message = mod_api::Text::literal(format!("[overlay] {text}"));
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
-        "test-chat-split",
-        Box::new(Split),
-    )]));
-
-    with_game(|game| {
-        game.options.execution_role = ExecutionRole::Client;
-        let (client, _server) = Pipe::pair();
-        game.connect_local(client, "ChatSplitTest").unwrap();
-        let lines = |game: &super::super::Game| -> Vec<String> {
-            game.remote
-                .as_ref()
-                .unwrap()
-                .chat
-                .iter()
-                .map(|(line, _)| line.clone())
-                .collect()
-        };
-        let system = |content: &str, overlay: bool| {
-            C::SystemChat(play::SystemChat {
-                content: Tag::String(content.into()),
-                overlay,
-            })
-        };
-        game.handle_packet(system("hello", false)).unwrap();
-        game.handle_packet(system("drop me", false)).unwrap();
-        assert_eq!(lines(game), ["[game] hello"]);
-
-        game.handle_packet(system("status", true)).unwrap();
-        assert_eq!(
-            game.titles
-                .overlay
-                .as_ref()
-                .map(horizon_client::text::Text::plain)
-                .as_deref(),
-            Some("[overlay] status")
-        );
-        game.titles.overlay = None;
-        game.handle_packet(system("hide this", true)).unwrap();
-        assert!(
-            game.titles.overlay.is_none(),
-            "cancelled overlay never shows"
-        );
-        assert_eq!(lines(game), ["[game] hello"], "overlay stays out of chat");
-    });
-}
-
-/// The split send contract dispatches after the combined hook: the
-/// combined edit reaches it, `original_message` stays as typed, its own
-/// edit and cancel apply, and a combined cancel means it is not asked.
-#[test]
-#[ignore = "daily"]
-fn split_chat_send_dispatches_after_combined() {
-    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
-    use horizon_protocol::connection::Pipe;
-    use std::sync::Mutex;
-
-    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    struct Send;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for Send {
-        fn client_chat(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatEvent<'_>,
-        ) -> mod_api::Flow {
-            if event.message.contains("block") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} combined", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-        fn client_chat_send(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatSendEvent<'_>,
-        ) -> mod_api::Flow {
-            SEEN.lock()
-                .unwrap()
-                .push((event.original_message.to_string(), event.message.clone()));
-            if event.message.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} split", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::__private::install(std::sync::Arc::from([mod_api::ModEntry::new(
-        "test-chat-send-split",
-        Box::new(Send),
-    )]));
-
-    with_game(|game| {
-        game.options.execution_role = ExecutionRole::Client;
-        let (client, _server) = Pipe::pair();
-        game.connect_local(client, "ChatSendSplitTest").unwrap();
-        game.send_chat_from_screen("hello");
-        game.send_chat_from_screen("edit me");
-        game.send_chat_from_screen("drop this");
-        game.send_chat_from_screen("block this");
-        assert_eq!(
-            *SEEN.lock().unwrap(),
-            [
-                ("hello".into(), "hello".into()),
-                ("edit me".into(), "edit me combined".into()),
-                ("drop this".into(), "drop this".into()),
-            ],
-            "combined cancel is not asked, original stays as typed"
-        );
-    });
-}
-
-/// With only the split send hook listened to, unchanged and edited
-/// messages reach the server and a cancel sends nothing, so the combined
-/// listener above cannot mask a missing split gate.
-#[test]
-#[ignore = "daily"]
-fn split_chat_send_only_listener_reaches_server() {
-    use super::super::{
-        execution_role::ExecutionRole, native_client_session::tests::logged_client,
-        native_entity_refs::tests::with_game,
-    };
-    use horizon_protocol::packets::{Empty, configuration as cfg, login, play::Serverbound as S};
-    use std::sync::Mutex;
-
-    static SEEN: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
-    struct SendOnly;
-    #[mod_api::__subscriptions]
-    impl mod_api::Hooks for SendOnly {
-        fn client_chat_send(
-            &self,
-            _: &mut dyn mod_api::ClientHost,
-            event: &mut mod_api::ClientChatSendEvent<'_>,
-        ) -> mod_api::Flow {
-            SEEN.lock()
-                .unwrap()
-                .push((event.original_message.to_string(), event.message.clone()));
-            if event.message.contains("drop") {
-                return mod_api::Flow::Cancel;
-            }
-            if event.message.contains("edit") {
-                *event.message = format!("{} split", event.message);
-            }
-            mod_api::Flow::Continue
-        }
-    }
-    mod_platform::testing::with_mods(
-        vec![mod_api::ModEntry::new(
-            "test-chat-send-split-only",
-            Box::new(SendOnly),
-        )]
-        .into(),
-        || {
-            with_game(|game| {
-                game.options.execution_role = ExecutionRole::Client;
-                let mut server =
-                    horizon_protocol::connection::Connection::local(logged_client(game));
-                server
-                    .reader
-                    .set_read_timeout(Some(std::time::Duration::from_secs(5)))
-                    .unwrap();
-                server.recv().unwrap(); // Intention.
-                server.recv().unwrap(); // Hello.
-                server
-                    .send(
-                        &login::Clientbound::LoginFinished(login::LoginFinished {
-                            profile: login::GameProfile {
-                                uuid: 42,
-                                name: "ChatSendSplitOnlyTest".into(),
-                                properties: vec![],
-                            },
-                            session: 1,
-                            options: 0,
-                        })
-                        .encode(),
-                    )
-                    .unwrap();
-                let (id, payload) = server.recv().unwrap();
-                assert!(matches!(
-                    login::Serverbound::decode(id, &payload).unwrap(),
-                    login::Serverbound::LoginAcknowledged(_)
-                ));
-                server.recv().unwrap(); // Brand.
-                server.recv().unwrap(); // Client information.
-                server
-                    .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
-                    .unwrap();
-                let (id, payload) = server.recv().unwrap();
-                assert!(matches!(
-                    cfg::Serverbound::decode(id, &payload).unwrap(),
-                    cfg::Serverbound::FinishConfiguration(_)
-                ));
-
-                game.send_chat_from_screen("hello");
-                game.send_chat_from_screen("edit me");
-                game.send_chat_from_screen("drop this");
-                // A FIFO punch fences the chat packets ahead of it.
-                game.send(S::Punch(Empty));
-                let mut sent = Vec::new();
-                loop {
-                    let (id, payload) = server.recv().unwrap();
-                    match S::decode(id, &payload).unwrap() {
-                        S::Chat(chat) => sent.push(chat.message),
-                        S::Punch(_) => break,
-                        _ => {}
-                    }
-                }
-                assert_eq!(sent, ["hello", "edit me split"]);
-                assert_eq!(
-                    *SEEN.lock().unwrap(),
-                    [
-                        ("hello".into(), "hello".into()),
-                        ("edit me".into(), "edit me".into()),
-                        ("drop this".into(), "drop this".into()),
-                    ],
-                    "original stays as typed, cancel sends nothing"
-                );
-            });
-        },
-    );
 }
 
 /// `ChatListener.handleSystemMessage`: with Hide Matched Names on (its default), a system
@@ -7470,7 +7203,11 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.avatar_pose, Pose::Standing);
-        assert!(up_y(game) > 0.99, "standing again, the model stands");
+        // `AvatarRenderer.scale`: 0.9375.
+        assert!(
+            (up_y(game) - 0.9375).abs() < 1.0e-4,
+            "standing again, the model stands"
+        );
 
         // `hide_description`: an empty DATA_DESCRIPTION hides the label.
         use horizon_client::mobs::MannequinDescription as D;

@@ -891,7 +891,7 @@ impl Game<'_> {
 
     /// Primed TNT, falling blocks, projectiles, tridents, firework rockets and
     /// end crystals, as guests track them.
-    fn lan_projectile_states(&mut self, out: &mut States, after: u32) {
+    pub(super) fn lan_projectile_states(&mut self, out: &mut States, after: u32) {
         // Cloud particles resolve against the game (block sprite/state, item
         // layers); do it before the host borrow below is taken.
         let cloud_particles: Vec<(

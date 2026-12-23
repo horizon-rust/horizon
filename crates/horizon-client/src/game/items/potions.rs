@@ -4380,13 +4380,14 @@ mod tests {
         guest.load_timeout = 0;
         guest.health = 20.0;
         game.lan.as_mut().unwrap().hub.guests.push(guest);
-        // The guest's potion coming back down on them, already clear of the
-        // box it was thrown from (feet at 100, head at 101.8).
+        // The guest's potion coming back down on them (feet at 100, head at
+        // 101.8), from high enough to leave its owner first: its box widened
+        // by a block must clear theirs (`Projectile.checkLeftOwner`).
         let stack =
             ItemStack::new("minecraft:splash_potion", 1).with_potion("minecraft:regeneration");
         let mut potion = Projectile::new(
             ProjectileKind::Potion(Box::new(stack), false),
-            Vec3::new(0.5, 103.0, 0.5),
+            Vec3::new(0.5, 105.0, 0.5),
             Some(Who::Player),
         );
         potion.velocity = Vec3::new(0.0, -0.3, 0.0);

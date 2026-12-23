@@ -271,13 +271,33 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
     c
 }
 
-/// Bind `port` (0: any), waiting out a restart's old sockets.
+/// A port below every system's ephemeral range: a restarting game frees its port for a moment, and
+/// a test binding port 0 meanwhile would keep one from that range for the rest of the run.
+fn bind_outside_ephemeral() -> TcpListener {
+    static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    // Each process steps through a block of 100 ports of its own before entering the next one.
+    let block = std::process::id() % 100 * 100;
+    let mut last = None;
+    for _ in 0..10_000 {
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let port = 20_000 + (block.wrapping_add(next) % 10_000) as u16;
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(error) => last = Some((port, error)),
+        }
+    }
+    panic!("no free port in 20000..30000 after 10000 tries, last: {last:?}")
+}
+
+/// Bind `port` (0: a fresh one), waiting out a restart's old sockets.
 ///
 /// A restarted game rebinds the port its predecessor listened on: that game's
-/// connection threads can still hold sockets on it for a moment, and once it is
-/// free another test's ephemeral bind can take it. Both clear on their own, so
-/// retry rather than failing the run on the first `AddrInUse`.
+/// connection threads can still hold sockets on it for a moment. That clears on its
+/// own, so retry rather than failing the run on the first `AddrInUse`.
 fn bind_retrying(port: u16) -> TcpListener {
+    if port == 0 {
+        return bind_outside_ephemeral();
+    }
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
     loop {
         match TcpListener::bind(("127.0.0.1", port)) {

@@ -702,9 +702,10 @@ class CompareTests(unittest.TestCase):
                 with self.subTest(name, borrowed=arm is self.BORROWED_ARM):
                     self.assertEqual(self.compare_hook_addition(records, arm, edit), 1)
 
-    def compare_bumped_hook(self, edit, with_note=True, note_id="hook:dimension_transition_screen_draw"):
+    def compare_bumped_hook(self, edit, with_note=True, note_id="hook:dimension_transition_screen_draw",
+                            versions=(None, 2), published=lambda: ({"dimension_transition_screen_draw"}, {"other"})):
         """The gate's status for the base's dispatch against one whose first arm changed and whose later
-        records moved up by one, as a version bump's arm would."""
+        records moved up by one, as a version bump's arm would. `versions` are the hook's on each side."""
         snaps = Snapshots(self)
         base_root = Path(snaps.tmp.name, "base-root")
         head_root = Path(snaps.tmp.name, "head-root")
@@ -714,6 +715,13 @@ class CompareTests(unittest.TestCase):
         if with_note:
             (head_changes / "bumped-hook.toml").write_text(
                 f'ids = ["{note_id}"]\nwhy = "x"\nmigrate = "y"\n', encoding="utf-8")
+        for root, version in zip((base_root, head_root), versions):
+            declarations = root / gate.HOOK_DECLARATIONS
+            declarations.mkdir(parents=True)
+            written = f"        version = {version}\n" if version else ""
+            (declarations / "dimension_transition_screen_draw.rs").write_text(
+                f'pub trait Hooks {{\n    /// Mods ask for `hook_version = 9`.\n    #[hook(\n        side = "client",\n'
+                f"{written}    )]\n    fn dimension_transition_screen_draw();\n}}\n", encoding="utf-8")
         hooks = [{"name": name, "neoforge": "none"} for name in (
             "dimension_transition_screen_draw", "effect_particle_modification", "enchantment_level_set")]
         catalog = json.dumps({"hooks": hooks})
@@ -721,7 +729,24 @@ class CompareTests(unittest.TestCase):
                 "wire_guest_generated.rs": self.guest_dispatch((857, 858, 862, 861))}
         head = {"catalog.json": catalog,
                 "wire_guest_generated.rs": edit(self.guest_dispatch((857, 859, 863, 862)))}
-        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root)
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=base_root, head_root=head_root,
+                         published=published)
+
+    def test_a_noted_hook_changes_its_arm_only_with_a_higher_version_or_unpublished(self):
+        def edit(dispatch):
+            return dispatch.replace("let p1_0: f32", "let p1_0: mod_api::BlockPos")
+
+        def unreadable():
+            raise OSError("no releases")
+        for versions in ((None, None), (None, 1), (2, 2), (3, 2)):
+            with self.subTest(versions=versions):
+                status, text = self.compare_bumped_hook(edit, versions=versions)
+                self.assertEqual(status, 1, text)
+                self.assertIn("Published in an SDK", text)
+                self.assertEqual(self.compare_bumped_hook(edit, versions=versions, published=unreadable)[0], 1)
+                status, text = self.compare_bumped_hook(
+                    edit, versions=versions, published=lambda: ({"other"}, {"other"}))
+                self.assertEqual(status, 0, text)
 
     def test_a_version_bumped_hook_named_by_a_new_note_may_change_its_arm(self):
         for note_id in ("hook:dimension_transition_screen_draw", "method:Hooks::dimension_transition_screen_draw"):
@@ -803,6 +828,83 @@ class CompareTests(unittest.TestCase):
                 f"7 => {{ let receiver = super::hooks(); let p = crate::__wire_record_{first}(input.take()?);\n"
                 f" let q = mod_api::__wire_record_{second}(&p); let answer = receiver.existing(&host, &q); }}\n"
                 "_ => return Err(crate::wire::WireError::Tag(id)) }\n}\n")
+
+    def compare_noted(self, base, head, ids, published=lambda: ({"other"}, {"Players::other"})):
+        """The gate's status with a new change note that names `ids` and the names `published` reads of the last SDK."""
+        snaps = Snapshots(self)
+        roots = [Path(snaps.tmp.name, name) for name in ("base-root", "head-root")]
+        for root in roots:
+            (root / "crates/horizon-mod-vocab/changes").mkdir(parents=True)
+        if ids:
+            (roots[1] / "crates/horizon-mod-vocab/changes/taken-back.toml").write_text(
+                f"ids = {json.dumps(ids)}\nwhy = 'x'\nmigrate = 'y'\n", encoding="utf-8")
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=roots[0], head_root=roots[1],
+                         published=published)
+
+    def test_a_host_call_a_new_note_names_may_change_or_go(self):
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        changed = [("Players::online#ee", 1091), *self.BASE_CALLS[1:]]
+        removed = [("Players::kick#bb", 1091), ("Chunk::forced#cc", 1099)]
+        for calls in (changed, removed):
+            head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(calls, (41, 42))}
+            with self.subTest(calls=calls):
+                status, text = self.compare_noted(base, head, ["method:Players::online"])
+                self.assertEqual(status, 0, text)
+                self.assertIn("removed or changed with a change note (accepted): Players::online", text)
+                for ids in ([], ["method:Players::kick"], ["type:Players"]):
+                    self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+                # A published call stays, whatever the note says.
+                status, text = self.compare_noted(base, head, ["method:Players::online"],
+                                                  lambda: ({"other"}, {"Players::online"}))
+                self.assertEqual(status, 1)
+                self.assertIn("a change note cannot remove or change them: Players::online", text)
+
+    def test_nothing_may_go_when_the_last_sdk_cannot_be_read(self):
+        def broken():
+            raise subprocess.CalledProcessError(128, "git fetch")
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS[1:])}
+        for published in (broken, None):
+            status, text = self.compare_noted(base, head, ["call:Players::online"], published)
+            self.assertEqual(status, 1)
+            self.assertIn("The last published SDK could not be read", text)
+
+    def test_the_names_of_an_exported_surface(self):
+        surface = {"hooks": [{"id": "hook:join", "fields": [{"id": "hook:join.player"}]}],
+                   "traits": [{"id": "trait:MenusRegistrar", "methods": [{"id": "method:MenusRegistrar::menu"}]}]}
+        hooks, calls = gate.surface_names(surface, {"calls": [{"key": "BackendMut::kick"}]})
+        self.assertEqual(hooks, {"join"})
+        self.assertLessEqual({"BackendMut::kick", "MenusRegistrar::menu", "Registrar::menu"}, calls)
+        with self.assertRaises(ValueError):
+            gate.surface_names({"hooks": []}, {"calls": []})
+
+    def test_a_noted_call_does_not_excuse_another(self):
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS[2:])}
+        self.assertEqual(self.compare_noted(base, head, ["call:Players::online"])[0], 1)
+        self.assertEqual(self.compare_noted(base, head, ["call:Players::online", "call:Players::kick"])[0], 0)
+
+    def test_a_hook_a_new_note_names_may_go(self):
+        def side(names):
+            arms = "".join(f"{number} => {{ let receiver = super::hooks(); let q = crate::__wire_record_{number}(1); "
+                           f"let answer = receiver.{name}(&host, &q); }}\n" for number, name in enumerate(names, 7))
+            table = "".join(f'crate::HookId::{name.title()} => "{name}",' for name in names)
+            return {"catalog.json": json.dumps({"hooks": [{"name": name} for name in names]}),
+                    "wire_guest_generated.rs":
+                        f"pub fn hook_name(id: crate::HookId) -> &'static str {{ match id {{ {table} }} }}\n"
+                        f"{gate.GUEST_DISPATCH} input) {{ match id {{\n{arms}_ => return Err(x),\n}}\n"}
+        # The arm after the removed one keeps its export id; only its record number moves.
+        base, head = side(["kept", "taken", "last"]), side(["kept", "last"])
+        head["wire_guest_generated.rs"] = head["wire_guest_generated.rs"].replace("8 => {", "9 => {")
+        status, text = self.compare_noted(base, head, ["hook:taken"])
+        self.assertEqual(status, 0, text)
+        self.assertIn("removed or changed with a change note (accepted): taken", text)
+        for ids in ([], ["hook:last"]):
+            self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+        self.assertEqual(self.compare_noted(base, head, ["hook:taken"], lambda: ({"taken"}, {"Players::other"}))[0], 1)
 
     BASE_CALLS = [("Players::online#aa", 1091), ("Players::kick#bb", 1092), ("Chunk::forced#cc", 1100)]
 

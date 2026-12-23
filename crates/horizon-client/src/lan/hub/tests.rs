@@ -17,6 +17,7 @@ mod gravity_floating_tests;
 mod ground_claim_tests;
 mod heard_packet_tests;
 mod impulse_grace_tests;
+mod joined_tests;
 mod lag_credit_tests;
 mod latency_tick_tests;
 mod leave_line_tests;

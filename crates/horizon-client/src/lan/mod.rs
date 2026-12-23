@@ -1171,26 +1171,6 @@ impl SystemLine {
     pub const fn bit(self) -> u8 {
         1 << self as u8
     }
-    /// The name a mod uses: `join`, `leave`, `death`, `advancement` or `whisper`.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "join" => Self::Join,
-            "leave" => Self::Leave,
-            "death" => Self::Death,
-            "advancement" => Self::Advancement,
-            "whisper" => Self::Whisper,
-            _ => return None,
-        })
-    }
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Join => "join",
-            Self::Leave => "leave",
-            Self::Death => "death",
-            Self::Advancement => "advancement",
-            Self::Whisper => "whisper",
-        }
-    }
 }
 
 /// The most changes [`SharedNames`] keeps; a hub further behind copies the whole set.

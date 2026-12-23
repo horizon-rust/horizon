@@ -37,6 +37,17 @@ server change lose their command, dialog and custom clicks; links, copying and
 hover text stay. The hook is not asked about a
 mod's own `clear_chat`.
 
+### Fabric's chat events
+
+A chat mod ported from Fabric uses two hooks. Each both changes `message` and, with `Flow::Cancel`, keeps the line
+from being sent or shown, so an `ALLOW` and a `MODIFY` listener become one:
+
+| Fabric | Horizon |
+|---|---|
+| `ClientSendMessageEvents.ALLOW_CHAT`, `MODIFY_CHAT` | `client_chat`; `original_message` is the text as typed. Only chat typed on the chat screen, not commands. |
+| `ClientReceiveMessageEvents.ALLOW_CHAT` | `client_chat_received` with `system` false; `sender`, `chat_type` and `player_message` say who sent what |
+| `ClientReceiveMessageEvents.ALLOW_GAME`, `MODIFY_GAME` | `client_chat_received` with `system` true; `overlay` is true for the action bar |
+
 ### Client chat history
 
 Implement `Hooks::chat_history_capacity` to extend the local chat's history. The
@@ -234,11 +245,15 @@ and chat, name tags and commands keep the real name. The call returns `false` fo
 handle, an unavailable server list or a player who is not online.
 
 To show a number under one player's name on one client only, use
-`player.set_display_score(host, slot, target, Some(score))`: `slot` 0 is in the Tab list next to
-the name (`DisplaySlot.LIST`) and `slot` 2 is under the name in the world (`BELOW_NAME`). `None`
+`player.set_display_score(host, slot, target, Some(score))`: `PlayerScoreSlot::TabList` is next to
+the name in the Tab list and `PlayerScoreSlot::BelowName` is under the name in the world. `None`
 takes the target's number out of that slot. Only that viewer's client gets the scoreboard
 objective and display, so `/scoreboard` and the other players do not see it. It returns `false`
-for a stale or offline viewer or target, a fake viewer without a client, or any other slot.
+for a stale or offline viewer or target, or a fake viewer without a client.
+
+To keep join, leave, death, advancement or private message lines about other players from one player, use
+`player.hide_messages(host, &[PlayerMessageKind::Join, PlayerMessageKind::Leave])`. The list replaces the one
+set before, an empty one sends everything again, and `player.hidden_messages(host)` reads it back.
 
 To hide one entity, a player included, from one player's client only, call
 `entity.set_visible_to(host, viewer, false)` (Paper's `Player.hideEntity`): the entity tracker
@@ -265,9 +280,9 @@ Four calls change what one player's client shows and nothing on the server; each
 gives it back to the player; `StaleEntity`); `player.set_profile_name(host, Some(name))` sets the name
 the other clients' player list gives the player, 1 to 16 printable ASCII characters (`InvalidName`), which
 shows once the player is sent again with `player.refresh(host)`, while chat, commands and scoreboards keep the real
-name; `player.set_display_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
-number of `target`'s score in the objective shown in `slot` (`list`, `sidebar`, `below_name`; `NoObjective`,
-`EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
+name; `player.set_score_text(host, slot, target, score, Some(text))` shows `text` instead of the
+number of `target`'s score in the objective shown in `slot` (`DisplaySlot::List`, `Sidebar`, `BelowName` or
+`TeamSidebar(colour)`; `NoObjective`, `EmptyTarget`, `TooLarge`), and `None` sends the score with the objective's own format; and
 `player.show_block_entity(host, pos, state, nbt)` is `show_block` with a block entity's data for the
 client to draw (a sign's text, a banner, a skull), refusing `NoBlockEntity` for a state without one.
 

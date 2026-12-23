@@ -824,6 +824,8 @@ pub struct DataStore {
     /// `<kind-dir>/<ns>:<path>`, each id's files in pack order. The tables
     /// merge them over what they read from the resource root.
     pub files: BTreeMap<String, Vec<Vec<u8>>>,
+    /// Which of the loaded packs (its place in the list) supplied each version in `files`.
+    pub suppliers: BTreeMap<String, Vec<usize>>,
     /// Functions that failed to parse (id, message), for logging.
     pub errors: Vec<(String, String)>,
     /// The loaded packs' `pack.mcmeta` filters, lowest pack first. Each has
@@ -1028,7 +1030,7 @@ impl DataStore {
         // Ids with an entry in `s.errors`, so an override scans the errors only
         // when a lower pack's copy of that function failed.
         let mut failed_functions = std::collections::BTreeSet::<String>::new();
-        for pack in packs {
+        for (place, pack) in packs.iter().enumerate() {
             // `MultiPackResourceManager`: a pack's filter hides the matching
             // files of every pack pushed before it.
             if let Some(filter) = pack.filter() {
@@ -1068,6 +1070,7 @@ impl DataStore {
                     && (!builtin || s.files.contains_key(&id))
                     && let Some(bytes) = pack.read(&f)
                 {
+                    s.suppliers.entry(id.clone()).or_default().push(place);
                     s.files.entry(id).or_default().push(bytes);
                 }
                 if let Some(id) = resource_id(&f, "function", ".mcfunction") {
@@ -1171,6 +1174,7 @@ impl DataStore {
     /// pack and the packs above it start those ids afresh.
     fn hide_lower(&mut self, filter: &PackFilter) {
         self.files.retain(|key, _| !hides_content(filter, key));
+        self.suppliers.retain(|key, _| !hides_content(filter, key));
         self.functions
             .retain(|id, _| !filter.hides_resource("function", id, ".mcfunction"));
         self.errors

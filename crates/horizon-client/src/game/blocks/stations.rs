@@ -715,7 +715,9 @@ impl Game<'_> {
         let (player, name) = (self.own_uuid(), self.own_profile_name());
         let mut result = s.result.clone();
         self.native_prepare_smithing(player, &name, s.pos, &mut result);
-        self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        if let Some(player) = self.player_handle_of(player, self.own_entity_id() as u32) {
+            self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        }
         s.result = result;
     }
     /// `slotsChanged` / `createResult` for the open station.
@@ -899,7 +901,8 @@ impl Game<'_> {
                             stack.count -= amount;
                         }
                         if stack.count > 0 {
-                            let fits = fits_inside_container_items(&self.loop_context, items, &stack);
+                            let fits =
+                                fits_inside_container_items(&self.loop_context, items, &stack);
                             contents.try_insert(items, &mut stack, fits);
                             if stack.count > 0 {
                                 // The rest refused to go back inside (a mod

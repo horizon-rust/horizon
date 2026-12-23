@@ -13,14 +13,16 @@ pub struct ScreenExtras {
     /// unknown id refuses the screen with a diagnostic before drawing.
     pub slot_icons: Vec<Option<String>>,
     /// The top left of the armour column (head to feet, 18 GUI pixels apart), in GUI pixels
-    /// relative to the screen origin, when the menu declares `player_equipment`.
-    pub armor: [f32; 2],
-    /// The top left of the off-hand slot when the menu declares `player_equipment`.
-    pub offhand: [f32; 2],
+    /// relative to the screen origin, when the menu declares `player_equipment`. `None` leaves the
+    /// four slots off the screen; they stay in the menu, so a shift-click still equips an item.
+    pub armor: Option<[f32; 2]>,
+    /// The top left of the off-hand slot when the menu declares `player_equipment`; `None` leaves
+    /// it off the screen as for [`armor`](Self::armor).
+    pub offhand: Option<[f32; 2]>,
 }
 
 impl ScreenExtras {
-    /// No icons, and the equipment slots at the screen's origin.
+    /// No icons, and no equipment slots shown.
     pub fn new() -> Self {
         Self::default()
     }
@@ -36,8 +38,8 @@ impl ScreenExtras {
 
     /// Place the player's armour column and off-hand slot.
     pub fn equipment(mut self, armor: [f32; 2], offhand: [f32; 2]) -> Self {
-        self.armor = armor;
-        self.offhand = offhand;
+        self.armor = Some(armor);
+        self.offhand = Some(offhand);
         self
     }
 }

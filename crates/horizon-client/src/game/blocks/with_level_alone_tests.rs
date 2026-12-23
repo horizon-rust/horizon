@@ -59,13 +59,9 @@ fn game<'a>(resources: &'a mut Option<std::sync::Arc<crate::game::Resources>>) -
 fn the_rain_at_a_block_is_the_same_with_the_level_alone_or_with_its_guests() {
     let mut resources = None;
     let mut game = game(&mut resources);
+    assert!(game.run_command("setblock 8 66 4 minecraft:stone"));
     for weather in ["clear", "rain", "thunder"] {
-        for command in [
-            format!("weather {weather}"),
-            "setblock 8 66 4 minecraft:stone".to_owned(),
-        ] {
-            assert!(game.run_command(&command), "{command}");
-        }
+        assert!(game.run_command(&format!("weather {weather}")), "{weather}");
         for at in [[4, 64, 4], [8, 64, 4], [12, 70, 12]] {
             let p = horizon_core::position::BlockPos::new(at[0], at[1], at[2]);
             let up = p.offset(0, 1, 0);

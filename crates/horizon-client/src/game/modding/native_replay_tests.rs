@@ -1491,7 +1491,7 @@ fn a_screen_the_opening_snapshot_opens_stays_open() {
     use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play;
     // `minecraft:crafting` in the menu registry; checked against the session's below.
-    const CRAFTING: i32 = 12;
+    const CRAFTING: i32 = 13;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("bench.mcpr");
     write_packets(
@@ -2394,7 +2394,7 @@ fn mods_hear_input_key_and_mouse_button_pre_during_a_replay() {
 fn a_backward_seek_resets_difficulty_and_packet_opened_screen_backing_state() {
     use horizon_core::nbt::Tag;
     use horizon_protocol::packets::play;
-    const CRAFTING: i32 = 12;
+    const CRAFTING: i32 = 13;
     let root = tempfile::tempdir().unwrap();
     let path = root.path().join("extras_reset.mcpr");
     write_packets(

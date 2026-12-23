@@ -66,9 +66,18 @@ def gate(config: Path) -> bool:
 
 def allowed_shapes(config: Path) -> list[str]:
     """The ids of the published types' members that may change (`[allowed_shapes]`: id = reason)."""
-    allowed = tomllib.loads(config.read_text()).get("allowed_shapes", {})
+    return allowed_with_reason(config, "allowed_shapes")
+
+
+def allowed_new(config: Path) -> list[str]:
+    """The ids of new items that may break the rules for new API (`[allowed_new]`: id = reason)."""
+    return allowed_with_reason(config, "allowed_new")
+
+
+def allowed_with_reason(config: Path, table: str) -> list[str]:
+    allowed = tomllib.loads(config.read_text()).get(table, {})
     if not all(isinstance(why, str) and why.strip() for why in allowed.values()):
-        raise SystemExit(f"{config}: each of allowed_shapes needs a reason")
+        raise SystemExit(f"{config}: each of {table} needs a reason")
     return list(allowed)
 
 
@@ -105,16 +114,24 @@ def git(*args: str) -> str:
     return subprocess.run(["git", *args], cwd=ROOT, check=True, capture_output=True, text=True).stdout
 
 
-def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when there is none. The tags are always those of `origin`: a
-    checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history. A fetch or a
-    tag that cannot be read raises, as the answer would then be a guess."""
+def previous_sdk(base: str, run_git=git, api=None) -> str | None:
+    """The nearest published SDK release's commit on `base`, or None when there is none. The tags are always those of
+    `origin`: a checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history.
+    Raises when the releases or tags cannot be read, a release has no tag, or a tag is not of the commit in its name,
+    as the answer would then be a guess."""
+    published = {release["tag_name"] for release in (api or github_api)("releases?per_page=100")
+                 if release["tag_name"].startswith("sdk-") and not release["draft"]}
     shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
     run_git("fetch", "-q", "--no-tags", *(["--unshallow"] if shallow else []), "origin",
             "refs/tags/sdk-*:refs/tags/sdk-*")
+    listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
+    if untagged := published - set(run_git("for-each-ref", *listed).split()):
+        raise ValueError(f"published SDK releases without a tag: {', '.join(sorted(untagged))}")
     candidates = []
-    for tag in run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines():
+    for tag in published & set(run_git("for-each-ref", "--merged", base, *listed).split()):
         sha = run_git("rev-parse", f"{tag}^{{}}").strip()
+        if tag != f"sdk-{sha}":
+            raise ValueError(f"the tag {tag} is of commit {sha}")
         candidates.append((int(run_git("rev-list", "--count", f"{sha}..{base}")), sha))
     return min(candidates)[1] if candidates else None
 
@@ -295,6 +312,63 @@ def last_line(text: str) -> str:
     return lines[-1] if lines else "no message"
 
 
+def surface_items(surface) -> dict:
+    """Every item of an exported surface by its id."""
+    items = {}
+    if isinstance(surface, dict):
+        if isinstance(surface.get("id"), str):
+            items[surface["id"]] = surface
+        surface = surface.values()
+    elif not isinstance(surface, list):
+        return items
+    for value in surface:
+        items.update(surface_items(value))
+    return items
+
+
+# The hook arguments that name a player or an entity, by the last word: `hit_entity`, `player_uuid`, not `player_count`.
+RAW_ID = re.compile(r"(?:^|_)(?:entity|player|attacker|victim|owner|projectile|uuid)(?:_id|_uuid)?$")
+
+
+def unbuildable(items: dict) -> set[str]:
+    """The structs a call takes that a mod cannot make: no literal, constructor or `Default`, no call that returns one
+    and no hook that carries one."""
+    calls = {name: item["signature"] for name, item in items.items() if isinstance(item.get("signature"), str)}
+    made, taken = set(), set()
+    for name, signature in calls.items():
+        takes, _, gives = signature.partition(") -> ")
+        made |= {*re.findall(r"\w+", gives), *([name.split(":", 1)[1].split("::")[-2]] if "Self" in gives else [])}
+        owner = items.get(f"trait:{name.split(':', 1)[1].rpartition('::')[0]}", {})
+        if name.startswith("handle:") or owner.get("role") == "call":
+            taken |= set(re.findall(r"\w+", takes))
+    carried = {ref for name, item in items.items() if name.startswith("hook:") for ref in item.get("refs", [])}
+    return {name for name, item in items.items() if item.get("kind") == "struct" and item.get("non_exhaustive")
+            and (short := name.split(":", 1)[1].split("::")[-1]) in taken - made
+            and "Default" not in item.get("impls", []) and name not in carried}
+
+
+def new_api_problems(base: dict, head: dict, allowed) -> list[str]:
+    """What the head adds against the rules for new API (docs/design/mod-api/direction.md, "What new API looks like").
+    A reminder for authors and reviewers, not a guard: it goes by names and types as written, so a type alias or an
+    unusual argument name passes. An event's struct is left out, as the generator writes it, and so are the wire's own
+    forms."""
+    published, items, problems = surface_items(base), surface_items(head), []
+    closed = unbuildable(items)
+    for name, item in sorted(items.items()):
+        if name in published or name in allowed:
+            continue
+        if item.get("kind") == "struct" and item.get("constructible") \
+                and not name.endswith("Event") and not name.startswith("type:wire::") or name in closed:
+            problems.append(f"{name}: a new struct is #[non_exhaustive] with a constructor")
+        for argument in item.get("arguments", []) if name.startswith("hook:") else []:
+            kind = argument["type"].removeprefix("Option<").removesuffix(">")
+            if kind in ("u128", "i32", "u32") and RAW_ID.search(argument["name"]):
+                problems.append(f"{name}: `{argument['name']}` is a raw id; carry EntityRef, LivingRef or PlayerRef")
+        if re.search(r"-> Result<.*, String>$", str(item.get("signature", ""))):
+            problems.append(f"{name}: a new call refuses with an error type of its own, not a String")
+    return problems
+
+
 def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path, work: Path, gate_on: bool,
            layouts=None, historical: tuple[Path, Path] | None = None) -> tuple[int, str]:
     """Exports both trees at once, diffs them; (exit code, report text). `layouts()` writes both builds' compiled
@@ -333,7 +407,10 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
     if diff.returncode == 2 and base_schema in diff.stderr:
         return unchecked(gate_on, f"the head's horizon-stage cannot read the base surface ({last_line(diff.stderr)})")
     text = said + diff.stdout + diff.stderr
-    return (0 if diff.returncode == 0 else 1), text
+    problems = new_api_problems(json.loads((work / "base.json").read_text()), json.loads((work / "head.json").read_text()),
+                                allowed_new(ROOT / "tools/ci/surface.toml"))
+    text += "".join(f"New API: {problem} (docs/design/mod-api/direction.md)\n" for problem in problems)
+    return (0 if diff.returncode == 0 and not (gate_on and problems) else 1), text
 
 
 def unchecked(gate_on: bool, why: str) -> tuple[int, str]:
@@ -413,7 +490,7 @@ def main() -> int:
                         historical = historical_surface(tool, previous, work)
                     else:
                         unread = "no published SDK's tag was found"
-            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+            except (OSError, subprocess.CalledProcessError, KeyError, ValueError) as error:
                 unread = str(error)
             store = os.environ.get("WIRE_LAYOUTS_STORE")
             timed = []

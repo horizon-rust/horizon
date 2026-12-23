@@ -1003,10 +1003,11 @@ pub trait WorldDrawContext {
         unimplemented!("WorldDrawContext::draw_model_instances")
     }
     /// Supply a per-frame shader-pack uniform declared by a registered [`RenderPipeline`]'s
-    /// [`PackBinding`]. Unknown uniform names or mismatched value types are ignored without
-    /// panicking.
-    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) {
+    /// [`PackBinding`]. True when a kept pipeline declares `name` with the type of `value`, whether
+    /// or not a shader pack is active; false, changing nothing, for another name or type.
+    fn set_pack_uniform(&mut self, name: &str, value: PackUniformValue) -> bool {
         let _ = (name, value);
+        false
     }
     /// Report how the active shader pack (if any) is handling `pipeline` in this view.
     fn pack_override_state(&self, pipeline: RenderPipelineRef) -> PackOverrideState {
