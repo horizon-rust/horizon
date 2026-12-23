@@ -178,6 +178,8 @@ event.batch.fill(card, 0x4000_0000);
 - **Strength.** The blur's reach in framebuffer pixels, up to 64, as `menuBackgroundBlurriness` counts it.
   `None` takes the player's setting, so nothing blurs with their menu blur off; a number is used as given.
   The call returns `true` when the request is accepted; rendering can still be skipped if resources are unavailable.
+- **Limit.** A frame blurs four regions at most, over all mods and including ones off the screen. Further calls
+  draw nothing and return `false`, with one log line per mod. Draw a more opaque tint when the call returns `false`.
 - **Order.** Each call blurs what is under it at that point, so a later panel frosts an earlier one where they
   overlap. A tint drawn with square corners over rounded ones shows past them: keep the radius small, or draw
   the tint in the same shape.

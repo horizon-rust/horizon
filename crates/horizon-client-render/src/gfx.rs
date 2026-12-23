@@ -16669,8 +16669,8 @@ impl Renderer {
                 Some(hdr) => {
                     let (_, source) = blur.source(device, size);
                     hdr.composite(encoder, &source, timing.as_deref_mut());
-                    blur.copy_source(device, encoder, surfaces.view_target, size);
-                    blur.region(device, encoder, &region, timing.as_deref_mut());
+                    blur.copy_source(device, &self.queue, encoder, surfaces.view_target, size);
+                    blur.region(device, &self.queue, encoder, &region, timing.as_deref_mut());
                     hdr.hud_backdrop(encoder, timing.as_deref_mut());
                     if let Some(view) = surfaces.coverage {
                         hud_coverage::clear(encoder, view);
@@ -16678,7 +16678,7 @@ impl Renderer {
                 }
                 None => {
                     blur.copy_region(device, encoder, surfaces.target_texture, &region);
-                    blur.region(device, encoder, &region, timing.as_deref_mut());
+                    blur.region(device, &self.queue, encoder, &region, timing.as_deref_mut());
                 }
             }
         }
@@ -16951,6 +16951,9 @@ impl Renderer {
             target_texture,
             layered,
         };
+        if let Some(blur) = &mut self.region_blur {
+            blur.begin_regions();
+        }
         self.draw_hud_range(encoder, &surfaces, 0..blur_at, timing.as_mut());
         if let Some(radius) = menu_blur {
             let format = self.output.frame.overlay_format;

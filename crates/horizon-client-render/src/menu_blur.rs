@@ -35,15 +35,13 @@ fn inflate([x0, y0, x1, y1]: [f32; 4], by: u32, size: [u32; 2]) -> Option<[u32; 
     (x < x1 && y < y1).then(|| [x, y, x1 - x, y1 - y])
 }
 
-fn uniform_buffer(device: &wgpu::Device, data: Uniform) -> wgpu::Buffer {
-    wgpu::util::DeviceExt::create_buffer_init(
-        device,
-        &wgpu::util::BufferInitDescriptor {
-            label: Some("Region blur pass"),
-            contents: bytemuck::bytes_of(&data),
-            usage: wgpu::BufferUsages::UNIFORM,
-        },
-    )
+fn uniform_buffer(device: &wgpu::Device) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("Menu blur pass"),
+        size: std::mem::size_of::<Uniform>() as u64,
+        usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
 }
 
 /// `blur.json`: the passes' directions, ping-ponging between the copied
@@ -72,6 +70,9 @@ pub struct MenuBlur {
     sampler: wgpu::Sampler,
     /// One per pass, then the half-size copy's.
     uniforms: Vec<wgpu::Buffer>,
+    /// The region passes' buffers, kept for the next frame, and how many this frame took.
+    region_uniforms: Vec<wgpu::Buffer>,
+    regions_taken: usize,
     /// The copied frame (`minecraft:main`) and `swap`; at half size, then the
     /// frame copied at full size.
     targets: Vec<(wgpu::Texture, wgpu::TextureView)>,
@@ -197,22 +198,15 @@ impl MenuBlur {
             address_mode_v: wgpu::AddressMode::ClampToEdge,
             ..Default::default()
         });
-        let uniforms = (0..=PASSES.len())
-            .map(|_| {
-                device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("Menu blur pass"),
-                    size: std::mem::size_of::<Uniform>() as u64,
-                    usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                })
-            })
-            .collect();
+        let uniforms = (0..=PASSES.len()).map(|_| uniform_buffer(device)).collect();
         Self {
             layout,
             pipeline,
             composite,
             sampler,
             uniforms,
+            region_uniforms: Vec::new(),
+            regions_taken: 0,
             targets: Vec::new(),
             size: [0, 0],
             format,
@@ -380,10 +374,31 @@ impl MenuBlur {
             self.pass(device, encoder, uniform, source, output, None, timing);
         }
     }
+    /// Lets this frame's regions write the buffers the last frame's used.
+    pub(crate) fn begin_regions(&mut self) {
+        self.regions_taken = 0;
+    }
+    /// A buffer holding `data` that no other pass of this frame uses: a queue write to a
+    /// shared one would reach the passes of every region.
+    fn region_uniform(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        data: Uniform,
+    ) -> wgpu::Buffer {
+        if self.regions_taken == self.region_uniforms.len() {
+            self.region_uniforms.push(uniform_buffer(device));
+        }
+        let buffer = self.region_uniforms[self.regions_taken].clone();
+        self.regions_taken += 1;
+        queue.write_buffer(&buffer, 0, bytemuck::bytes_of(&data));
+        buffer
+    }
     /// Draws what `source` holds into `output` unchanged: a box blur of no width.
     pub(crate) fn copy_source(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         output: &wgpu::TextureView,
         size: [u32; 2],
@@ -395,7 +410,7 @@ impl MenuBlur {
             size_dir: [size[0] as f32, size[1] as f32, 0.0, 0.0],
             radius: [0.0; 4],
         };
-        let uniform = uniform_buffer(device, data);
+        let uniform = self.region_uniform(device, queue, data);
         let source = &self.targets[if self.half { 2 } else { 0 }].1;
         self.pass(device, encoder, &uniform, source, output, None, None);
     }
@@ -404,6 +419,7 @@ impl MenuBlur {
     pub(crate) fn region(
         &mut self,
         device: &wgpu::Device,
+        queue: &wgpu::Queue,
         encoder: &mut wgpu::CommandEncoder,
         region: &Region<'_>,
         mut timing: Option<&mut crate::gfx::pack_timing::PassTiming>,
@@ -441,7 +457,7 @@ impl MenuBlur {
                 size_dir: [size[0] as f32, size[1] as f32, 0.0, 0.0],
                 radius: [0.0; 4],
             };
-            let uniform = uniform_buffer(device, data);
+            let uniform = self.region_uniform(device, queue, data);
             let (source, output) = (&self.targets[2].1, &self.targets[0].1);
             self.pass(
                 device,
@@ -453,14 +469,12 @@ impl MenuBlur {
                 None,
             );
         }
-        // Buffers of their own: a frame may hold several regions, and a queue write to a
-        // shared one would reach the passes of every region.
         for (i, dir) in PASSES.iter().enumerate() {
             let data = Uniform {
                 size_dir: [work[0] as f32, work[1] as f32, dir[0], dir[1]],
                 radius: [radius, 0.0, 0.0, 0.0],
             };
-            let uniform = uniform_buffer(device, data);
+            let uniform = self.region_uniform(device, queue, data);
             let source = &self.targets[i % 2].1;
             let output = &self.targets[(i + 1) % 2].1;
             let timing = timing.as_deref_mut();
@@ -478,7 +492,7 @@ impl MenuBlur {
             size_dir: [size[0] as f32, size[1] as f32, region.pixels_per_gui, 0.0],
             radius: [0.0; 4],
         };
-        let uniform = uniform_buffer(device, data);
+        let uniform = self.region_uniform(device, queue, data);
         let group = self.group(device, &self.targets[0].1, &uniform);
         let mut pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
             label: Some("Region blur"),
@@ -846,7 +860,7 @@ mod tests {
             };
             let mut encoder = device.create_command_encoder(&Default::default());
             blur.copy_region(&device, &mut encoder, &frame, &region);
-            blur.region(&device, &mut encoder, &region, None);
+            blur.region(&device, &queue, &mut encoder, &region, None);
             encoder.copy_texture_to_buffer(
                 frame.as_image_copy(),
                 wgpu::TexelCopyBufferInfo {
