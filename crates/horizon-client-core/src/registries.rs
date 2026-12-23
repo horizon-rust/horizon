@@ -347,7 +347,14 @@ impl Registries {
             self.entity_types.dedup();
         }
         for (name, ids) in e.by_registry.iter() {
-            if RELOADED.contains(&name.as_str()) || self.by_registry.contains_key(name) {
+            if RELOADED.contains(&name.as_str()) {
+                continue;
+            }
+            if let Some(own) = self.by_registry.get_mut(name) {
+                // The world's damage types join before the export is read on its first open.
+                if own.tags.is_empty() {
+                    own.tags.clone_from(&ids.tags);
+                }
                 continue;
             }
             self.by_registry.insert(name.clone(), ids.clone());
