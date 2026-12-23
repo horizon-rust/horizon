@@ -1659,9 +1659,13 @@ pub struct ClientTargeting {
 #[non_exhaustive]
 #[derive(horizon_mod_api_macros::Wire)]
 pub struct ClientEntityFlags {
-    /// `Entity.isInvisible` as synced (`FLAG_INVISIBLE`): the model is not drawn.
+    /// The synced `FLAG_INVISIBLE` bit of `Entity.DATA_SHARED_FLAGS_ID`, and only that: it says
+    /// nothing of how the client draws the entity (an invisible teammate still renders
+    /// translucent) and nothing of an invisibility effect the server did not sync.
     pub invisible: bool,
-    /// `Entity.isCurrentlyGlowing` as synced (`FLAG_GLOWING`): the outline is drawn.
+    /// The synced `FLAG_GLOWING` bit of `Entity.DATA_SHARED_FLAGS_ID`, and only that: a
+    /// spectator's glowing highlight of players does not set it, and the outline's colour and
+    /// whether it is drawn are the client's.
     pub glowing: bool,
 }
 
