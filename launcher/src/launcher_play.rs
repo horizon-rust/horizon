@@ -1167,6 +1167,21 @@ impl Launcher {
         self.sign_in_state = Some(SignInState::Starting);
     }
 
+    /// Whether the sign-in failed because this launcher's files were replaced while it runs: its
+    /// button restarts the launcher instead of trying again.
+    pub(crate) fn sign_in_needs_restart(&self) -> bool {
+        matches!(&self.sign_in_state, Some(SignInState::Done(Err(e))) if account::needs_launcher_restart(e))
+    }
+
+    /// Restarts for [`Self::sign_in_needs_restart`], as Update does: a running game and the
+    /// servers started here go on. Why it couldn't is said where the sign-in's error was.
+    pub(crate) fn restart_for_sign_in(&mut self, cx: &mut App) {
+        self.apply_launcher_update(cx);
+        if let SelfUpdate::Failed(e) = &self.self_update {
+            self.sign_in_state = Some(SignInState::Done(Err(e.clone())));
+        }
+    }
+
     pub(crate) fn cancel_sign_in(&mut self) {
         if let Some(old) = self.sign_in.take() {
             old.cancel();

@@ -681,6 +681,10 @@ impl Game<'_> {
         }
         for event in events {
             match event {
+                // A vanished player cracks no ice.
+                MotionEvent::Fall(horizon_client::landing::FallEvent::BrittleIceStep {
+                    ..
+                }) if vanished => {}
                 MotionEvent::Health(horizon_client::health::HealthEvent::DamageBroadcast {
                     source,
                 }) => self.guest_damage_broadcast(conn, source),

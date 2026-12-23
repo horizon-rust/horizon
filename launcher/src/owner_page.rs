@@ -201,6 +201,14 @@ impl Launcher {
             }
             Shown::Starting(_) => None,
             Shown::Error(_) if !configured => None,
+            Shown::Error(_) if self.sign_in_needs_restart() => Some(
+                shell::action("owner-restart", shell::Action::Main, &t)
+                    .child(shell::label(tr("Restart now")))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.restart_for_sign_in(cx);
+                        cx.notify();
+                    })),
+            ),
             _ => Some(
                 microsoft::sign_in_button("owner-sign-in", &t).on_click(cx.listener(
                     |this, _: &ClickEvent, _, cx| {
@@ -441,6 +449,21 @@ impl Launcher {
             }
             Shown::Starting(_) => None,
             Shown::Error(_) if !configured => None,
+            Shown::Error(_) if self.sign_in_needs_restart() => Some(
+                ui::button(
+                    "owner-restart".into(),
+                    tr("Restart now").into(),
+                    Kind::Primary,
+                    &t,
+                )
+                .h(px(44.))
+                .px(px(24.))
+                .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                    this.restart_for_sign_in(cx);
+                    cx.notify();
+                }))
+                .into_any_element(),
+            ),
             _ => Some(
                 keyboard(
                     div()

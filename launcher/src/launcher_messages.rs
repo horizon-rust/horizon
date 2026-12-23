@@ -563,6 +563,8 @@ impl Launcher {
                         }
                         Err(e) => SelfUpdate::Failed(e),
                     };
+                    // A restart that failed had removed the router's ports.
+                    self.sync_router_ports();
                     self.follow_min_launcher(cx);
                 }
                 Msg::PackLine(line) => {

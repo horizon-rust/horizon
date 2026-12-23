@@ -1769,6 +1769,10 @@ impl Game<'_> {
                 self.streaming.purge_unknown_tickets();
             }
             horizon_client::spans::time("update_world", || self.update_world());
+            if running == Some(false) {
+                // ServerChunkCache clears its lookup cache even when ticket expiry is frozen.
+                self.streaming.clear_full_column_cache();
+            }
             self.regions
                 .prof
                 .add(super::region_profile::Step::Stream, entering);
@@ -3315,6 +3319,7 @@ mod tests {
         let (mut game, _alice, _bob) =
             commands::server_with_two_operators(dir.path(), &mut resources);
         vanilla::set_horizon_commands(true);
+        let _ = horizon_pregen_runner::register();
         game.ui.dispatcher = crate::game::chat::SessionDispatcher(Arc::new(
             vanilla::session_dispatcher(&game.level.rule_registry, &game.level.enabled_features),
         ));

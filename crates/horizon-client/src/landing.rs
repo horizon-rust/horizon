@@ -165,6 +165,11 @@ pub enum FallEvent {
         state: BlockStateId,
     },
     Statistic(i32),
+    /// `BrittleIceBlock.stepOn` by the server's player: the level cracks the
+    /// ice at `position`.
+    BrittleIceStep {
+        position: BlockPos,
+    },
     /// `Player.causeFallDamage` returned early for a player who may fly: the
     /// fall's distance and damage multiplier (`PlayerFlyableFallEvent`).
     FlyableFall {
@@ -241,6 +246,7 @@ impl FallEvent {
             ),
             Self::HitGround { position, state } => format!("hit {} {}", v(position), state.0),
             Self::Statistic(n) => format!("stat {n}"),
+            Self::BrittleIceStep { position } => format!("brittle ice step {position:?}"),
             Self::FlyableFall {
                 distance,
                 multiplier,
