@@ -148,10 +148,6 @@ impl Game<'_> {
                     r.position_sender
                         .update(pos, (yaw, pitch), on_ground, collision)
             {
-                if matches!(packet, S::MovePlayerPos(_) | S::MovePlayerPosRot(_)) {
-                    // The server has the position now, a client mod's move included.
-                    r.local_position_base = None;
-                }
                 out.push(packet);
                 moved_or_rotated = true;
             }
@@ -228,8 +224,27 @@ impl Game<'_> {
                 }
             }
         }
+        let (mut position_sent, mut position_canceled) = (false, false);
         for packet in out {
-            self.send(packet);
+            if matches!(packet, S::MovePlayerPos(_) | S::MovePlayerPosRot(_)) {
+                // A mod's `client_packet_send` may cancel the report.
+                if self.send_play(packet) {
+                    position_sent = true;
+                } else {
+                    position_canceled = true;
+                }
+            } else {
+                self.send(packet);
+            }
+        }
+        if let Some(r) = self.remote.as_mut() {
+            if position_canceled {
+                // The server has not heard of the position (a client mod's move included):
+                // keep what it still has and report again next tick.
+                r.position_sender.request_position();
+            } else if position_sent {
+                r.local_position_base = None;
+            }
         }
         for (slot, stack) in creative_slots {
             self.send_creative_slot(slot, stack);

@@ -8303,6 +8303,7 @@ fn client_chat_clear_can_keep_the_chat() {
 fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_position() {
     use super::super::native_entity_refs::tests::with_client_game;
     use horizon_protocol::packets::play::{self, Clientbound as C, relative as rel};
+    use horizon_protocol::player_displacement::{self, Displacement};
 
     with_client_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
@@ -8313,18 +8314,27 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
             .registry
             .default_state("minecraft:stone")
             .unwrap();
-        let start = game.player.as_ref().unwrap().position;
-        let target = [start.x + 5.0, 70.5, start.z];
-        for x in [start.x, target[0]] {
-            let key = ((x.floor() as i32) >> 4, (start.z.floor() as i32) >> 4);
-            if !game.world.chunks.contains_key(&key) {
-                game.world.chunks.insert(
-                    key,
-                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(key.0, key.1)),
-                );
-            }
+        for x in [0, 1] {
+            game.world.chunks.insert(
+                (x, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(x, 0)),
+            );
         }
-        // Stone under the destination, and contacts left from where the player was.
+        // The server's first position packet creates the player.
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 1,
+            position: [8.5, 70.0, 8.5],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: 0,
+        }))
+        .unwrap();
+        let start = game.player.as_ref().unwrap().position;
+        assert_eq!([start.x, start.y, start.z], [8.5, 70.0, 8.5]);
+        // Feet exactly on the top of stone under the destination, and contacts left from
+        // where the player was.
+        let target = [start.x + 3.0, 70.0, start.z];
         game.world
             .set(target[0].floor() as i32, 69, target[2].floor() as i32, stone)
             .unwrap();
@@ -8344,7 +8354,7 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         // The server moves the player it has (at `start`) 10 along x, and puts y and z
         // exactly: x lands 10 from where the server had the player, not from the prediction.
         game.handle_packet(C::PlayerPosition(play::PlayerPosition {
-            teleport: 1,
+            teleport: 2,
             position: [10.0, 80.0, 3.5],
             delta: [0.0; 3],
             yaw: 0.0,
@@ -8355,15 +8365,21 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         let at = game.player.as_ref().unwrap().position;
         assert_eq!([at.x, at.y, at.z], [start.x + 10.0, 80.0, 3.5]);
         assert_eq!(game.previous_position.x, start.x + 10.0);
+        assert!(game.remote.as_ref().unwrap().local_position_base.is_none());
 
-        // Once the server has the position, a relative teleport counts from the player again.
+        // A move of the mod's, then a displacement of the server's before the report: the
+        // server's base moves by the displacement too, and a relative teleport counts from it.
         assert!(<dyn mod_api::ClientHost>::set_local_player_position(
             game,
-            [at.x + 2.0, at.y, at.z]
+            [at.x + 4.0, at.y, at.z]
         ));
-        game.remote.as_mut().unwrap().local_position_base = None;
+        // Its acknowledgement may not be deliverable in this fixture; the move is what counts.
+        let _ = game.remote_player_displacement(&player_displacement::encode(Displacement {
+            sequence: 1,
+            delta: [2.0, 0.0, 0.0],
+        }));
         game.handle_packet(C::PlayerPosition(play::PlayerPosition {
-            teleport: 2,
+            teleport: 3,
             position: [10.0, 0.0, 0.0],
             delta: [0.0; 3],
             yaw: 0.0,
