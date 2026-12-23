@@ -71,7 +71,8 @@ fn publish(partial: &Path, dir: &Path, progress: &dyn Fn(Step)) -> Result<(), St
         |pause| {
             if !std::mem::replace(&mut told, true) {
                 progress(Step::Held);
-                append_log(&Step::Held.label())?;
+                // Only a note: a log that can't be written doesn't end the wait.
+                let _ = append_log(&Step::Held.label());
             }
             check_cancelled()?;
             std::thread::sleep(pause);
@@ -115,23 +116,27 @@ enum Refused {
 }
 
 /// `attempt`, made again while it fails with an error that is `held`: first after 100 ms, each
-/// wait twice the last up to 2 s, until the waits add up to `limit`. `pause` waits each time and
-/// can end the waiting with an error.
+/// wait twice the last up to 2 s, until `limit` is spent: by the clock, tries included, or by the
+/// waits asked of `pause` (which waits each time and can end the waiting with an error).
 fn while_held(
     limit: Duration,
     held: impl Fn(&io::Error) -> bool,
     mut attempt: impl FnMut() -> io::Result<()>,
     mut pause: impl FnMut(Duration) -> Result<(), String>,
 ) -> Result<(), Refused> {
+    let started = std::time::Instant::now();
     let mut waited = Duration::ZERO;
     let mut next = Duration::from_millis(100);
     loop {
         match attempt() {
             Ok(()) => return Ok(()),
             Err(error) if !held(&error) => return Err(Refused::Failed(error)),
-            Err(error) if waited >= limit => return Err(Refused::Held(error)),
-            Err(_) => {
-                let wait = next.min(limit - waited);
+            Err(error) => {
+                let spent = waited.max(started.elapsed());
+                if spent >= limit {
+                    return Err(Refused::Held(error));
+                }
+                let wait = next.min(limit - spent);
                 pause(wait).map_err(Refused::Stopped)?;
                 waited += wait;
                 next = (next * 2).min(Duration::from_secs(2));
@@ -233,6 +238,24 @@ mod tests {
         );
         assert!(!partial.exists());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// Time spent in the tries counts toward the limit too, not only the waits.
+    #[test]
+    fn slow_tries_count_toward_the_limit() {
+        let mut tries = 0;
+        let moved = while_held(
+            Duration::from_millis(50),
+            busy,
+            || {
+                tries += 1;
+                std::thread::sleep(Duration::from_millis(30));
+                Err(io::ErrorKind::PermissionDenied.into())
+            },
+            |_| Ok(()),
+        );
+        assert!(matches!(moved, Err(Refused::Held(_))), "{moved:?}");
+        assert_eq!(tries, 2, "the second try ends past the limit");
     }
 
     /// Only a held file is waited for; a cancel ends the waiting at once.
