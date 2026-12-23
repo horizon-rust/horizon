@@ -76,6 +76,7 @@ pub(in crate::game) enum Target {
         options: StartOptions,
         trigger: Trigger,
         dir: PathBuf,
+        on_finish: Option<Sender<String>>,
     },
 }
 
@@ -190,7 +191,8 @@ impl Game<'_> {
                     .join_capture(t, origin, join.sender, join.path, capture);
                 (began.map(|()| path), window)
             }
-            Target::Own { dir, .. } => {
+            Target::Own { dir, on_finish, .. } => {
+                side.reply = on_finish;
                 let window = match options.seconds {
                     Some(s) => (t + f64::from(s), StopReason::Normal),
                     None => (t + MAX_WINDOW_S, StopReason::WindowCap),

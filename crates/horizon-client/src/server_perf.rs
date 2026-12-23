@@ -24,7 +24,9 @@ mod tests;
 pub(crate) static SAMPLED_TESTS: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 mod regions;
+mod report;
 pub use regions::RegionFeed;
+pub use report::FrameStats;
 mod samples;
 pub mod spans;
 mod system;
@@ -152,6 +154,8 @@ pub struct CaptureEnd {
 pub struct Saved {
     pub path: PathBuf,
     pub deleted: Vec<PathBuf>,
+    pub frames: Option<FrameStats>,
+    pub elapsed_s: f64,
 }
 
 /// Where a running capture is, for `profile status`.
@@ -185,6 +189,9 @@ struct Session {
     gpu_log: perf_gpu::FrameLog,
     gpu_block_t: f64,
     timeline: Option<TimelineRecorder>,
+    detailed: bool,
+    report: Option<report::Report>,
+    frames: Option<FrameStats>,
     warned_def_drop: bool,
     warned_writer_closed: bool,
 }
@@ -473,6 +480,11 @@ impl ServerPerf {
             gpu_log: perf_gpu::FrameLog::default(),
             gpu_block_t: 0.0,
             timeline,
+            detailed: options.trigger == Trigger::Command
+                && options.timeline.is_some()
+                && options.file.is_none(),
+            report: None,
+            frames: None,
             warned_def_drop: false,
             warned_writer_closed: false,
         };
@@ -766,6 +778,12 @@ impl Session {
         if let Some(block) = last_block {
             self.tx.send(Field::SpanBlock(block));
         }
+        if self.detailed && self.writer.is_some() {
+            self.report = Some(report::Report::new(&summary, &self.strings));
+        }
+        if self.unit == Unit::Frame && self.dir.is_some() {
+            self.frames = FrameStats::from_summary(&summary);
+        }
         self.tx.send(Field::Spans(summary));
         self.drain_regions(rel, true);
         self.tx.send(Field::Workers(workers));
@@ -915,6 +933,8 @@ impl Session {
             tx,
             path,
             dir,
+            report,
+            frames,
             ..
         } = self;
         drop(tx);
@@ -926,8 +946,10 @@ impl Session {
                 ))));
             }
             return Ok(Saved {
+                elapsed_s: stop_t,
                 path,
                 deleted: Vec::new(),
+                frames: None,
             });
         };
         if let Err(e) = writer.finish() {
@@ -939,7 +961,20 @@ impl Session {
                 .map_err(FinishError::Other)?,
             None => Vec::new(),
         };
-        Ok(Saved { path, deleted })
+        if let Some(report) = report
+            && let Err(e) = report.save(&path)
+        {
+            log::warn!(
+                "Horizon: could not save summary for {}: {e}",
+                path.display()
+            );
+        }
+        Ok(Saved {
+            elapsed_s: stop_t,
+            path,
+            deleted,
+            frames,
+        })
     }
 }
 

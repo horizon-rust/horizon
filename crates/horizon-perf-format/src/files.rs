@@ -124,6 +124,7 @@ pub fn retain(
             continue;
         }
         fs::remove_file(&path)?;
+        let _ = fs::remove_file(path.with_extension("hzperf.summary.json"));
         count -= 1;
         bytes -= len;
         deleted.push(path);
