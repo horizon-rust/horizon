@@ -2720,6 +2720,47 @@ fn content_root_with_only_an_item_checks_its_identity() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A mod that adds only a potion moves the potion network ids, so a game without
+/// it must fail the content check too.
+#[test]
+#[ignore = "daily"]
+fn content_root_with_only_a_potion_checks_its_identity() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("horizon-mod-potion-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let m = folder_mod(
+        &scratch.join("gem"),
+        &[
+            ("horizon-mod.toml", &manifest("gem", "")),
+            (
+                "data/gem/horizon/potion/haste.json",
+                r#"{"effects": [{"id": "minecraft:haste", "duration": 3600}]}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(
+        &base,
+        Path::new(""),
+        std::slice::from_ref(&m),
+        &scratch.join("cache"),
+    )
+    .unwrap();
+    let ids = |root: &Path| {
+        horizon_protocol::registry::Builtin::load(&root.join("registries.json")).unwrap()
+    };
+    let (vanilla, ids) = (ids(&base), ids(&root));
+    let vanilla = vanilla.get("minecraft:potion").unwrap();
+    let count = (0..).take_while(|&i| vanilla.name(i).is_some()).count() as i32;
+    assert_eq!(
+        ids.get("minecraft:potion").unwrap().id("gem:haste"),
+        Some(count)
+    );
+    assert!(root.join(crate::content_identity::MARKER).exists());
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// a living mod type's row in `entity-types.json` is its template's with `template`,
 /// attribute bases and passenger attachments; other values keep the template's text.
 /// a mod's thrown entity type gets the network id after vanilla's last, the

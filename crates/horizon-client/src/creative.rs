@@ -365,6 +365,16 @@ fn add_mod_potions(items: &mut Vec<ItemStack>, item: &str, potions: &[String]) -
     Some(after)
 }
 
+/// The mods' potions in the category tab that lists the item's vanilla ones.
+fn add_mod_potions_to_tab(tab: &str, items: &mut Vec<ItemStack>, potions: &[String]) {
+    if potions.is_empty() {
+        return;
+    }
+    for (_, item) in POTION_ITEMS.iter().filter(|(id, _)| *id == tab) {
+        add_mod_potions(items, item, potions);
+    }
+}
+
 fn splice_tab_group(
     items: &mut Vec<ItemStack>,
     matches_group: impl Fn(&ItemStack) -> bool,
@@ -1082,6 +1092,7 @@ impl Creative {
                         books,
                     );
                 }
+                add_mod_potions_to_tab(&e.tab.id, &mut items, &mod_potions);
                 let stacks = added
                     .iter()
                     .filter(|(tab, _)| *tab == e.tab.id)
@@ -2308,6 +2319,23 @@ mod tests {
             None
         );
         assert_eq!(items.len(), 4);
+        // Each category tab gets its own items only.
+        let vanilla = [
+            stack("minecraft:potion", "minecraft:luck"),
+            stack("minecraft:tipped_arrow", "minecraft:luck"),
+        ];
+        let added = |tab: &str| {
+            let mut items = vanilla.to_vec();
+            add_mod_potions_to_tab(tab, &mut items, &mods);
+            items
+                .iter()
+                .filter(|s| s.potion() == Some("gems:haste"))
+                .map(|s| s.item.to_string())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(added("minecraft:food_and_drinks"), ["minecraft:potion"]);
+        assert_eq!(added("minecraft:combat"), ["minecraft:tipped_arrow"]);
+        assert!(added("minecraft:ingredients").is_empty());
     }
 
     #[test]
