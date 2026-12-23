@@ -301,9 +301,9 @@ fn an_element_shows_exactly_when_its_parent_draws() {
         };
         game.begin_hud_layers(true);
         game.gui_layer("minecraft:hotbar", &mut batch, |g, b| quad(b, g, 100.0));
-        game.end_hud_layers(&mut batch);
         batch.blur_at = batch.vertices.len() as u32;
         game.gui_layer("minecraft:chat", &mut batch, |g, b| quad(b, g, 101.0));
+        game.end_hud_layers(&mut batch);
         game.settle_hud_elements(&mut batch);
         let left: Vec<f32> = batch.vertices.chunks(6).map(|q| q[0].pos[0]).collect();
         assert_eq!(left, [20.0, 0.0, 100.0, 50.0, 10.0, 101.0]);
@@ -313,5 +313,99 @@ fn an_element_shows_exactly_when_its_parent_draws() {
             pass(game, &[], &["minecraft:vehicle_health", "minecraft:chat"]),
             [50.0, 100.0, 30.0, 101.0]
         );
+    });
+}
+
+/// Registers a layer right below and right above every vanilla layer.
+struct Bracket;
+#[mod_api::__subscriptions]
+impl Hooks for Bracket {
+    fn register_gui_layers(
+        &self,
+        _: &mod_api::RegistrationContext,
+        event: &mut RegisterGuiLayersEvent<'_>,
+    ) {
+        for vanilla in horizon_client::gui_layers::VANILLA {
+            let name = vanilla.trim_start_matches("minecraft:");
+            event.layers.push(GuiLayer {
+                id: format!("under:{name}").into(),
+                placement: GuiLayerPlacement::Below(vanilla.into()),
+            });
+            event.layers.push(GuiLayer {
+                id: format!("over:{name}").into(),
+                placement: GuiLayerPlacement::Above(vanilla.into()),
+            });
+        }
+    }
+    fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
+        log(event.layer.to_string());
+        Flow::Continue
+    }
+}
+
+/// The HUD draws vanilla's layers in the order the layer list says, so a layer placed next to any
+/// of them draws on that side of it: playing on a mount, as a spectator, and with the chat open.
+#[test]
+#[ignore = "daily"]
+fn the_hud_draws_every_layer_in_the_order_of_the_list() {
+    use super::Screen;
+    use horizon_client::{command::args::GameMode, gui_layers::VANILLA, mobs::Mob};
+    use horizon_core::geometry::Vec3;
+    // The layer order is kept once per process.
+    if run_fresh_cases(
+        "game::gui_layer_tests::the_hud_draws_every_layer_in_the_order_of_the_list",
+        "HORIZON_HUD_ORDER_FIXTURE",
+        &["run"],
+    ) {
+        return;
+    }
+    with_client_game(|game| {
+        mod_platform::__private::install(vec![ModEntry::new("bracket", Box::new(Bracket))].into());
+        mods::register_gui_layers(ExecutionRole::Client);
+        game.title = None;
+        game.player =
+            Some(horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap());
+        let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        game.mobs.push(Mob::new(42, pig, Vec3::ZERO, 0.0));
+        game.riding = Some(42);
+
+        let mut seen = std::collections::BTreeSet::new();
+        for (screen, mode, missing) in [
+            (
+                Screen::Playing,
+                GameMode::Survival,
+                &["minecraft:spectator_tooltip"][..],
+            ),
+            (
+                Screen::Playing,
+                GameMode::Spectator,
+                &[
+                    "minecraft:crosshair",
+                    "minecraft:vehicle_health",
+                    "minecraft:player_health",
+                    "minecraft:selected_item_name",
+                ],
+            ),
+            // The chat screen shows no tab list.
+            (
+                Screen::Chat,
+                GameMode::Survival,
+                &["minecraft:spectator_tooltip", "minecraft:tab_list"],
+            ),
+        ] {
+            game.screen = screen;
+            game.mode = mode;
+            take();
+            game.hud_layers([320, 240]);
+            let drawn = take();
+            let listed: Vec<&str> = horizon_client::gui_layers::order()
+                .ids()
+                .filter(|id| !missing.contains(id))
+                .collect();
+            assert_eq!(drawn, listed, "{screen:?} {mode:?}");
+            seen.extend(drawn);
+        }
+        // Between them the frames drew every vanilla layer.
+        assert!(VANILLA.iter().all(|id| seen.contains(*id)), "{seen:?}");
     });
 }
