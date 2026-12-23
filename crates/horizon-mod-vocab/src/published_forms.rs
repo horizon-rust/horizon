@@ -185,18 +185,23 @@ pub struct Screen {
     pub slots: Vec<Option<ScreenSlotOrPosition>>,
     pub inventory_y: f32,
     pub inventory_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    // Not a number: a mod from before sends no place at all.
+    #[wire(since = 3, absent = f32::NAN)]
     pub armor_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub armor_y: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub offhand_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub offhand_y: f32,
     pub own_labels: bool,
     pub own_background: bool,
     pub recipe_book: Option<crate::RecipeBookTypeKey>,
     pub recipe_book_toggle: Option<[f32; 2]>,
+    /// Whether the armour column and the off-hand slot have no place, which that SDK couldn't say:
+    /// whatever it sends, the origin too, is where its mod wants them.
+    #[wire(since = 4, absent = [false; 2])]
+    pub unplaced: [bool; 2],
 }
 
 thread_local! {
@@ -220,11 +225,13 @@ pub fn answered_screen<R>(ask: impl FnOnce() -> R) -> (R, Option<crate::ScreenEx
 impl Screen {
     /// The parts today's API has it in.
     fn split(self) -> (crate::Screen, crate::ScreenExtras) {
-        // That SDK had no way to leave a slot out: a mod that set nothing sends the origin.
-        let placed = |x: f32, y: f32| (x != 0.0 || y != 0.0).then_some([x, y]);
+        let placed = |unplaced: bool, at: [f32; 2]| {
+            (!unplaced && !at.iter().all(|at| at.is_nan())).then_some(at)
+        };
+        let [no_armor, no_offhand] = self.unplaced;
         let mut extras = crate::ScreenExtras::new();
-        extras.armor = placed(self.armor_x, self.armor_y);
-        extras.offhand = placed(self.offhand_x, self.offhand_y);
+        extras.armor = placed(no_armor, [self.armor_x, self.armor_y]);
+        extras.offhand = placed(no_offhand, [self.offhand_x, self.offhand_y]);
         let mut slots = Vec::with_capacity(self.slots.len());
         for (index, slot) in self.slots.into_iter().enumerate() {
             slots.push(slot.map(|ScreenSlotOrPosition(slot)| {
@@ -255,6 +262,7 @@ impl From<&crate::Screen> for Screen {
     fn from(now: &crate::Screen) -> Self {
         let now = now.clone();
         let extras = ANSWERED.with_borrow(Clone::clone);
+        let unplaced = [extras.armor, extras.offhand].map(|at| at.is_none());
         let [armor_x, armor_y] = extras.armor.unwrap_or_default();
         let [offhand_x, offhand_y] = extras.offhand.unwrap_or_default();
         let mut icons = extras.slot_icons.into_iter();
@@ -281,6 +289,7 @@ impl From<&crate::Screen> for Screen {
             own_background: now.own_background,
             recipe_book: now.recipe_book,
             recipe_book_toggle: now.recipe_book_toggle,
+            unplaced,
         }
     }
 }
