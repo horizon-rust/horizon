@@ -213,20 +213,31 @@ def main():
     p.add_argument('--band', type=int, metavar='TARGET', help='check the data fixes up to this DataVersion only (not the '
                    'file fixes), on the sample worlds saved before it, for developing the fixes of a range of versions')
     args = p.parse_args()
+    if args.band and not args.versions and os.environ.get('PARITY_SHARD'):
+        p.error('--band picks its worlds from all of them: run it without PARITY_SHARD')
     import datafix_worlds
     import file_lock
     WORLDS.parent.mkdir(parents=True, exist_ok=True)
     with open(WORLDS.parent / 'generate.lock', 'w') as handle:
         file_lock.lock(handle)  # another process may be generating them
-        missing = [v for v in [*datafix_worlds.VERSIONS, *datafix_worlds.VARIANTS] if not (datafix_worlds.worlds_dir(v) / v / 'level.dat').exists()]
+        # A shard makes only its own worlds: on a fresh runner that is a sixth of them.
+        wanted = args.versions or parity_shard.shard(datafix_worlds.WORLDS)
+        missing = list(dict.fromkeys(datafix_worlds.MADE_WITH.get(v, v) for v in wanted if v in datafix_worlds.WORLDS
+                                     and not (datafix_worlds.worlds_dir(v) / v / 'level.dat').exists()))
         if missing:
             print('generating sample worlds:', ' '.join(missing), flush=True)
             subprocess.run([sys.executable, str(ROOT / 'tools' / 'datafix_worlds.py'), *missing], cwd=ROOT, check=True)
-    worlds = sorted(p.name for d in (WORLDS, LOCAL / 'worlds-pre-1.17') if d.is_dir() for p in d.iterdir() if p.is_dir())
+    present = {p.name for d in (WORLDS, LOCAL / 'worlds-pre-1.17') if d.is_dir() for p in d.iterdir()
+               if (p / 'datafix-source.json').is_file()}
     band = args.band
     if band and not args.versions:  # worlds in the layout of before 1.16, saved before the target
-        worlds = [w for w in worlds if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
-    versions = parity_shard.shard(args.versions or worlds)
+        versions = [w for w in sorted(present)
+                    if json.loads((world_path(w) / 'datafix-source.json').read_text())['data_version'] < band]
+    else:
+        # The shard's part of the list, not of what is there: a shard that made only its own must check exactly those.
+        # Worlds put there by hand are checked with the first ones.
+        versions = args.versions or parity_shard.shard(
+            [*datafix_worlds.WORLDS, *sorted(present - set(datafix_worlds.WORLDS))])
     classpath = java_classpath()
     binary = None if args.vanilla_only else Path(args.binary) if args.binary else build_rust()
     total = 0

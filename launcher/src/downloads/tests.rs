@@ -1242,6 +1242,8 @@ fn sweep_partials_removes_stale_and_mismatched_without_touching_recent_valid() {
     let (corrupt_part, corrupt_meta) = write_pair(&"5".repeat(32), b"abc", Some("{not json"));
     let unrelated = dir.path().join("keep.txt");
     std::fs::write(&unrelated, b"user").unwrap();
+    let staged = recent_meta.with_extension("meta.next");
+    std::fs::write(&staged, b"cut short").unwrap();
 
     // Sweep at current time: keeps recent valid partial and unrelated file, drops orphans/mismatches.
     sweep_partials_at(dir.path(), SystemTime::now(), STALE_PARTIAL_AGE);
@@ -1250,6 +1252,7 @@ fn sweep_partials_removes_stale_and_mismatched_without_touching_recent_valid() {
     assert!(!orphan_meta.exists());
     assert!(!oversized_part.exists() && !oversized_meta.exists());
     assert!(!corrupt_part.exists() && !corrupt_meta.exists());
+    assert!(!staged.exists());
     assert!(unrelated.exists());
 
     // Sweep after max_age has elapsed: removes the now-stale partial, keeps unrelated file.

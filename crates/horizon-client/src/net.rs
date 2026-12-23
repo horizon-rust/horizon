@@ -1835,6 +1835,7 @@ fn run(
     // join in place instead ([`login_once`]).
     let mut local = local;
     let mut rate_limit_waits = 0usize;
+    crate::chunk_ref_net::connect(address);
     let mut asked = None;
     let (mut c, profile) = loop {
         if cancelled.load(Ordering::Acquire) {
@@ -1967,7 +1968,11 @@ fn emit(send: &ingress::Producer<Event>, batch: &mut Option<Vec<Event>>, event: 
 }
 
 fn bundle_refusal(refused: ingress::Refused<Event>) -> Reason {
-    match refused.reason {
+    refusal_reason(refused.reason)
+}
+
+fn refusal_reason(refusal: ingress::Refusal) -> Reason {
+    match refusal {
         ingress::Refusal::Pressure => Reason::plain("bundle exceeds the incoming byte budget"),
         ingress::Refusal::Closed => Reason::plain("Disconnected"),
     }
@@ -2327,13 +2332,16 @@ fn receive_play(
                 match bundling.take() {
                     Some(bundle) if bundle.is_empty() => {}
                     Some(bundle) => {
+                        // `bundle_bytes` stays: what its references expand to adds to it.
                         batch = Some(Vec::with_capacity(bundle.len()));
                         batch_left = bundle.len();
                         pending.extend(bundle);
                     }
-                    None => bundling = Some(Vec::new()),
+                    None => {
+                        bundling = Some(Vec::new());
+                        bundle_bytes = 0;
+                    }
                 }
-                bundle_bytes = 0;
                 continue;
             }
             if let Some(bundle) = bundling.as_mut() {
@@ -2347,10 +2355,11 @@ fn receive_play(
                     ));
                 }
                 let entry = bundle_entry_bytes(payload.capacity(), &packet);
-                let retained = send.stats().reserved_bytes.saturating_add(bundle_bytes);
-                if retained.saturating_add(entry) > send.capacity() {
-                    return Err(Reason::plain("bundle exceeds the incoming byte budget"));
-                }
+                // The queue's backlog is the game's to drain, so wait for it
+                // as other packets do. Only a bundle that could never fit is
+                // refused.
+                send.wait_for_bytes(bundle_bytes.saturating_add(entry))
+                    .map_err(refusal_reason)?;
                 if bundle.len() >= 4096 {
                     return Err(Reason::exception(
                         "Too many packets in a bundle",
@@ -2362,6 +2371,31 @@ fn receive_play(
                 continue;
             }
             (id, payload, packet)
+        };
+        // A reference becomes its chunk here, before anything records or applies it.
+        let (id, payload, packet) = match crate::chunk_ref_net::ingress(&payload, &packet) {
+            crate::chunk_ref_net::Ingress::Pass => (id, payload, packet),
+            crate::chunk_ref_net::Ingress::Chunk(payload, packet) => {
+                // In a closed bundle the chunk is staged like any entry of it.
+                if batch.is_some() {
+                    bundle_bytes = bundle_bytes
+                        .saturating_add(bundle_entry_bytes(payload.capacity(), &packet));
+                    if send.stats().reserved_bytes.saturating_add(bundle_bytes) > send.capacity() {
+                        return Err(Reason::plain("bundle exceeds the incoming byte budget"));
+                    }
+                }
+                (
+                    horizon_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+                    payload,
+                    *packet,
+                )
+            }
+            crate::chunk_ref_net::Ingress::Miss(miss) => {
+                if let Some(w) = shared_writer.lock().unwrap().as_mut() {
+                    let _ = w.send(&miss.encode());
+                }
+                (id, payload, packet)
+            }
         };
         if let Some(rec) = recorder.lock().unwrap().as_ref()
             && rec.is_active()
@@ -2540,6 +2574,9 @@ fn receive_play(
                     receive_brand(&p, send);
                 }
             }
+            // Read already, above (`chunk_ref_net`).
+            play::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::chunk_ref::CHANNEL => {}
             // A far tile, straight to the sampler waiting for it.
             play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
                 far.deliver(p.data);
@@ -2759,6 +2796,7 @@ fn configure(
     let mut content_verified = false;
     let mut reset_chat = false;
     payloads.begin_configuration();
+    crate::chunk_ref_net::close();
     let mut negotiation =
         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
     crate::datapack_net::clear_received();
@@ -2838,6 +2876,13 @@ fn configure(
                     channel: crate::content_identity::CHANNEL.into(),
                     data: hash.to_vec(),
                 }))?;
+            }
+            cfg::Clientbound::CustomPayload(p) if crate::chunk_ref_net::asked(&p) => {
+                if let Some(answer) =
+                    crate::chunk_ref_net::answer(&p.data).map_err(Reason::plain)?
+                {
+                    reply(answer)?;
+                }
             }
             cfg::Clientbound::CustomPayload(p) if crate::viewed_levels_net::asked(&p) => {
                 reply(crate::viewed_levels_net::answer(&p.data).map_err(Reason::plain)?)?
@@ -5411,6 +5456,122 @@ mod tests {
         assert!(play.shut().is_err());
     }
 
+    /// #26733: behind a proxy, a server that never asked for the chunk cache must not write to
+    /// the store of the one before it, whatever hash it names.
+    #[test]
+    fn a_server_that_does_not_ask_leaves_the_last_ones_chunks_alone() {
+        use horizon_protocol::{
+            chunk::{ChunkData, LightData},
+            chunk_ref::{self, Message},
+        };
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        fn next(play: &mut PlayLoop) -> play::Clientbound {
+            loop {
+                let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+                if let Event::Packet(packet) = event {
+                    return *packet;
+                }
+            }
+        }
+        /// Configured again, by a server that asks for `world`'s chunks or does not ask: the answer.
+        fn configured(play: &mut PlayLoop, world: Option<u64>) -> Option<Vec<u32>> {
+            play.send(play::Clientbound::StartConfiguration(Empty));
+            assert_eq!(
+                play.reply(),
+                play::Serverbound::ConfigurationAcknowledged(Empty)
+            );
+            let held = world.map(|world| {
+                let query = cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                    channel: chunk_ref::CHANNEL.into(),
+                    data: chunk_ref::query(world),
+                });
+                play.server.send(&query.encode()).unwrap();
+                match play.configuration_reply() {
+                    cfg::Serverbound::CustomPayload(p) => chunk_ref::read_answer(&p.data).unwrap(),
+                    other => panic!("{other:?}"),
+                }
+            });
+            play.server
+                .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
+                .unwrap();
+            assert_eq!(
+                play.configuration_reply(),
+                cfg::Serverbound::FinishConfiguration(Empty)
+            );
+            // Taken as the game takes them: the queue holds one `Reconfiguring` at a time.
+            loop {
+                let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+                if matches!(event, Event::Reconfigured(..)) {
+                    return held;
+                }
+            }
+        }
+        let terrain = |byte: u8| {
+            play::Clientbound::LevelChunkWithLight(play::LevelChunkWithLight {
+                x: 3,
+                z: -4,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: vec![byte; 64],
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+        let message = |m: Message| {
+            play::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: chunk_ref::CHANNEL.into(),
+                data: chunk_ref::encode(&m),
+            })
+        };
+        let at = chunk_ref::Chunk {
+            x: 3,
+            z: -4,
+            hash: 77,
+        };
+        // The payload after the one-byte packet id.
+        let payload = terrain(1).encode()[1..].to_vec();
+        let tags = chunk_ref::tags_range(&payload).unwrap();
+        let digest = crate::chunk_store::digest(&payload[..tags.start], &payload[tags.end..]);
+        let reference = message(Message::Reference(
+            at,
+            digest,
+            payload[tags.clone()].to_vec(),
+        ));
+
+        let mut play = PlayLoop::start("chunk-cache-proxy", 1 << 24);
+        assert_eq!(configured(&mut play, Some(5)), Some(Vec::new()));
+        play.send(message(Message::Store(at, tags.clone())));
+        play.send(terrain(1));
+        assert_eq!(next(&mut play), terrain(1));
+        play.send(reference.clone());
+        assert_eq!(next(&mut play), terrain(1));
+
+        // Another server of the proxy, with other terrain at the same place.
+        configured(&mut play, None);
+        play.send(message(Message::Store(at, tags)));
+        play.send(terrain(2));
+        assert_eq!(next(&mut play), terrain(2));
+
+        // Back, once the closed store's writer has written the chunk.
+        let deadline = std::time::Instant::now() + WAIT;
+        while configured(&mut play, Some(5)) != Some(vec![77]) {
+            assert!(std::time::Instant::now() < deadline, "never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        play.send(reference);
+        assert_eq!(next(&mut play), terrain(1));
+        assert!(play.shut().is_err());
+        let _ = std::fs::remove_dir_all(crate::chunk_store::root().unwrap());
+    }
+
     /// #18380: waiting for room ends when the game drops its end, and a packet that could
     /// never fit is refused with that reason instead of a bare "Disconnected".
     #[test]
@@ -6054,6 +6215,55 @@ mod tests {
         assert!(reg.entries[2].data.is_none());
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    /// A client behind a busy server has a full queue: a bundle arriving then
+    /// waits for the game to drain it, it does not end the connection.
+    #[test]
+    fn a_bundle_waits_for_room_in_a_full_queue() {
+        let (root, data) = empty_item_data("bundle-full-queue");
+        let (client, server) = horizon_protocol::connection::Pipe::pair();
+        let (mut reader, writer) = Connection::local(client).split();
+        let writer = Arc::new(Mutex::new(Some(QueuedWriter::new(writer).unwrap())));
+        let filler = Event::Packet(Box::new(play::Clientbound::Unknown(1, vec![0; 64 * 1024])));
+        let capacity = filler.ingress_charge()
+            + horizon_mod_runtime::byte_channel::message_overhead::<Event>();
+        let (send, events) = event_channel_with_capacity(capacity);
+        send.send(filler).unwrap();
+        let thread_writer = writer.clone();
+        let thread = std::thread::spawn(move || {
+            receive_play(
+                &mut reader,
+                &thread_writer,
+                &Arc::new(AtomicBool::new(false)),
+                &Arc::new(AtomicU64::new(0)),
+                &Language::new(),
+                &send,
+                &Cookies::default(),
+                &crate::lod_net::Inbox::default(),
+                &data,
+                &Arc::new(Mutex::new(None)),
+                &crate::raw_payloads::Transport::empty(),
+            )
+        });
+        let mut server = Connection::local(server);
+        let delimiter = play::Clientbound::BundleDelimiter(Empty).encode();
+        server.send(&delimiter).unwrap();
+        server
+            .send(&play::Clientbound::Ping(cfg::Ping { id: 7 }).encode())
+            .unwrap();
+        server.send(&delimiter).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!thread.is_finished(), "a full queue ended the connection");
+        drop(events.try_recv_owned().unwrap());
+        let (event, _credit) = events
+            .recv_timeout_owned(Duration::from_secs(5))
+            .unwrap()
+            .into_parts();
+        assert!(matches!(event, Event::Bundle(bundle) if bundle.len() == 1));
+        writer.lock().unwrap().take().unwrap().shutdown();
+        assert!(thread.join().unwrap().is_err());
+        std::fs::remove_dir_all(root).unwrap();
     }
 
     #[test]

@@ -380,7 +380,9 @@ fn validate_one_pack_binding(
     depth_ids: &HashMap<String, String>,
     uniforms: &HashMap<String, (String, Option<String>, PackUniformType)>,
 ) -> Result<(), String> {
-    binding.validate_syntax()?;
+    binding
+        .validate_syntax()
+        .map_err(|error| error.to_string())?;
     for (name, value) in &binding.defines {
         if let Some((other, prev_value)) = defines.get(name) {
             if other != owner {

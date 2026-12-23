@@ -1418,6 +1418,8 @@ fn a_world_level_unload_is_refused_until_the_mod_can_hold_the_place_and_nobody_i
 #[ignore = "daily"]
 fn a_world_level_unload_saves_closes_and_reopens_the_vanilla_level() {
     with_opener("uwl2", "uwl2:hold", flat(), |game, seen| {
+        // The world opened in the Overworld: only a level whose open was heard is closed to the mods.
+        game.native_world_opened(super::Dim::Overworld);
         tick_post(game);
         game.apply_runtime_levels();
         let hold = super::Dim::extra("uwl2:hold").unwrap();
@@ -1618,7 +1620,9 @@ fn a_native_reset_refused_for_a_save_in_use_is_refused_until_it_closes() {
         write_file(&region);
         let seed_on_disk = |game: &super::Game<'_>| {
             horizon_client::save::read_saved_dat(
-                &game.world_root.join("data/minecraft/world_gen_settings.dat"),
+                &game
+                    .world_root
+                    .join("data/minecraft/world_gen_settings.dat"),
             )
             .and_then(|t| t.get("data")?.get("seed").cloned())
         };
@@ -1627,7 +1631,11 @@ fn a_native_reset_refused_for_a_save_in_use_is_refused_until_it_closes() {
             game.apply_runtime_levels();
             assert!(region.exists(), "{attempt}: the terrain stays");
             assert_eq!(game.level.seed, 7, "{attempt}");
-            assert_eq!(seed_on_disk(game), Some(horizon_core::nbt::Tag::Long(7)), "{attempt}");
+            assert_eq!(
+                seed_on_disk(game),
+                Some(horizon_core::nbt::Tag::Long(7)),
+                "{attempt}"
+            );
         }
         assert!(seen.resets.lock().unwrap().is_empty());
         drop(reader);

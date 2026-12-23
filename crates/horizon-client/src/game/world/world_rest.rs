@@ -13,6 +13,28 @@ pub(super) fn content_files(
         .collect()
 }
 
+/// `overlay`'s files ([`content_files`] of `changes`) without the invalid recipes in them.
+pub(super) fn without_invalid_recipes<'a>(
+    root: &std::path::Path,
+    overlay: &horizon_world::loot::PackOverlay<'a>,
+    items: &Items,
+    changes: &horizon_assets::resource_source::ResourceSource,
+) -> Result<std::borrow::Cow<'a, [(String, Vec<Vec<u8>>)]>> {
+    let skipped = horizon_client::crafting::mod_recipes::SkippedRecipes::find(
+        root,
+        overlay,
+        items,
+        changes,
+        |_| true,
+    )?;
+    if skipped.is_empty() {
+        return Ok(overlay.files.into());
+    }
+    let mut files = overlay.files.to_vec();
+    files.retain_mut(|(key, versions)| skipped.retain(key, versions));
+    Ok(files.into())
+}
+
 pub(super) fn load_world_rest(
     resource_root: &horizon_assets::resource_source::ResourceRoot,
     resources: &Resources,
@@ -58,6 +80,13 @@ pub(super) fn load_world_rest(
         // The recipe tables, the stations and the recipe book read one folder:
         // hold its files so it is read once.
         let _recipe_files = horizon_client::json_folder::read(&root.join("data/minecraft/recipe"));
+        let files = startup::time("rest.mod_recipes", || {
+            without_invalid_recipes(root, overlay, &items, resource_root.data_changes())
+        })?;
+        let overlay = &horizon_world::loot::PackOverlay {
+            files: &files,
+            ..*overlay
+        };
         let sources = startup::time("rest.recipe_sources", || {
             lan::sync::initial_sources(root, &resources.core.item_data, overlay)
         })?;

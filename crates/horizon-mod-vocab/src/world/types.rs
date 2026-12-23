@@ -164,10 +164,13 @@ impl FluidState {
     }
     /// Match carried vanilla properties locally. Unknown names or noncanonical values
     /// do not match. Validate against `host.fluid_states()` separately for indexed errors.
+    /// `source` is `true` or `false` and `level` is the amount, `1` to `8` (`8` for a source);
+    /// every state but the empty fluid's has both.
     pub fn matches(self, constraints: &[StateConstraint]) -> bool {
         constraints.iter().all(|c| match c.name.as_str() {
             "falling" if !self.is_empty() => c.value == if self.falling { "true" } else { "false" },
-            "level" if !self.is_empty() && !self.source => {
+            "source" if !self.is_empty() => c.value == if self.source { "true" } else { "false" },
+            "level" if !self.is_empty() => {
                 (1..=8).contains(&self.amount) && c.value.as_bytes() == [b'0' + self.amount]
             }
             _ => false,
@@ -1701,6 +1704,16 @@ pub trait LevelRandomHost: LevelHost {
     fn swept_entity(&self) -> Option<SweptEntity> {
         None
     }
+    /// The hurt entity of the running `living_incoming_damage`, as a read-only snapshot of
+    /// [`HitEntity`]: its id, position, health and maximum health, absorption and whether it is
+    /// alive, as they were when the hit reached the hook. The entity is in the middle of its own
+    /// tick, so the hook cannot hand out a handle to it. Read it to decide the hit from the
+    /// victim's own state, for example to scale damage by its health fraction. `None` in every
+    /// other hook, the other damage hooks (`living_damage_pre`, `living_damage_post`,
+    /// `living_knockback` and the rest) included.
+    fn hit_entity(&self) -> Option<HitEntity> {
+        None
+    }
     /// The holders' server-owned attachments; `TYPE.get(host, holder)` reads one through it.
     fn attachments(&mut self) -> &mut dyn AttachmentStore {
         unimplemented!("LevelRandomHost::attachments")
@@ -2122,6 +2135,32 @@ impl StructureAt {
             structure,
             in_box,
             in_piece,
+        }
+    }
+}
+
+/// A structure start a chunk refers to, from `LevelRef::structure_starts`: the structure, the
+/// chunk that owns the start, and its pieces as a save writes them (`id`, `BB`, a template
+/// piece's `Template`, `TPX`, `TPY`, `TPZ` and `Rot`).
+#[derive(Clone, Debug, PartialEq)]
+#[non_exhaustive]
+#[derive(horizon_mod_api_macros::Wire)]
+pub struct StructureStartAt {
+    /// Registry id of the structure.
+    pub structure: String,
+    /// The chunk that owns the start.
+    pub chunk: [i32; 2],
+    /// Its pieces (`StructurePiece.createTag`); a piece Horizon cannot save is left out.
+    pub pieces: Vec<Compound>,
+}
+
+impl StructureStartAt {
+    /// A start of `structure` owned by `chunk`.
+    pub fn new(structure: String, chunk: [i32; 2], pieces: Vec<Compound>) -> Self {
+        Self {
+            structure,
+            chunk,
+            pieces,
         }
     }
 }

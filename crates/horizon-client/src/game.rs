@@ -2438,6 +2438,9 @@ struct Game<'a> {
     provenance_finished_guests: Vec<u32>,
     /// Outer vehicle(s) displaced by nested guest turns, outer first.
     lan_outer_ridings: Vec<Option<u32>>,
+    /// The players whose place a guest took for a turn, outer first: a hit in that turn can
+    /// still lend the body of the one who caused it (`outer_body_of!`).
+    lan_outer_players: Vec<lan_actions::OuterPlayer>,
     /// Guests whose turn a panic inside its swap left open inside another turn: that turn's
     /// restore forgets them while their record is still displaced (`leave_guest`), and crash
     /// teardown keeps their last saved file (`keep_interrupted_players`).
@@ -4973,6 +4976,17 @@ impl Game<'_> {
             .as_ref()
             .is_some_and(|(h, (honey, _))| !h.bees.is_empty() || honey.is_some_and(|l| l > 0));
         let creative = self.creative;
+        // `DoublePlantBlock.playerWillDestroy` drops before the removal, while
+        // its loot table still finds the other half; its `playerDestroy` drops
+        // nothing more.
+        let double_plant = !creative
+            && self
+                .res
+                .behaviours()
+                .data(state)
+                .is(horizon_world::level::classes::Class::DoublePlant);
+        let plant_drops =
+            double_plant.then(|| self.block_loot_at(pos, state, held.as_ref(), None, None));
         // The block's parts first, then playerWillDestroy and Level.removeBlock.
         let (removed, state, harvest) =
             self.player_destroy_block_removal(pos, state, &facts, held.as_ref(), filled_hive);
@@ -4988,7 +5002,9 @@ impl Game<'_> {
                 if let Some(p) = self.player.as_mut() {
                     p.cause_food_exhaustion(0.005);
                 }
-                let stacks = self.block_loot_at(pos, state, held.as_ref(), loot_entity, implicit);
+                let stacks = plant_drops.unwrap_or_else(|| {
+                    self.block_loot_at(pos, state, held.as_ref(), loot_entity, implicit)
+                });
                 let silk = held
                     .as_ref()
                     .is_some_and(|h| h.enchantment_level("minecraft:silk_touch") > 0);
@@ -6277,7 +6293,7 @@ impl Game<'_> {
         self.mark_material(particles, "", particle);
         let world = &self.world;
         let particle_mode = self.settings.horizon.particle_culling;
-        // Where the renderer expands them (`HORIZON_PARTICLES_GPU`, `Renderer::expands_particles`),
+        // Where the renderer expands them (`Renderer::expands_particles`),
         // the camera-facing quads go to it as records instead of into `out`.
         let mut quads = std::mem::take(&mut self.particle_quads);
         let records = self
@@ -11481,6 +11497,10 @@ impl Game<'_> {
                     } else {
                         Vec::new()
                     };
+                    // The profiler's pie chart (F3+1) collects the frame from the same spans.
+                    self.debug_charts
+                        .profiler
+                        .frame(self.debug, now.elapsed(), &frame_spans);
                     let mut perf_times = None;
                     if let Some(r) = self.renderer.as_mut() {
                         let cpu = now.elapsed().saturating_sub(r.last_wait);
@@ -12486,6 +12506,7 @@ impl<'a> Game<'a> {
             provenance_gone: Vec::new(),
             provenance_finished_guests: Vec::new(),
             lan_outer_ridings: Vec::new(),
+            lan_outer_players: Vec::new(),
             lan_interrupted_turns: Vec::new(),
             keep_owner_files: false,
             tick_loop_crashed: false,

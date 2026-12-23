@@ -25,6 +25,10 @@ mod player_armor_weapon_tests;
 #[path = "tests/mace_player_smash_tests.rs"]
 mod mace_player_smash_tests;
 
+#[cfg(test)]
+#[path = "tests/mace_dragon_smash_tests.rs"]
+mod mace_dragon_smash_tests;
+
 /// `MaceItem.SMASH_ATTACK_FALL_THRESHOLD`.
 const FALL_THRESHOLD: f64 = 1.5;
 /// `MaceItem.SMASH_ATTACK_HEAVY_THRESHOLD`.
@@ -42,17 +46,21 @@ pub(super) fn ally_of_player(m: &Mob, player: Option<[i32; 4]>) -> bool {
     tamed_by(m, player) || m.species() == Species::Allay && m.extra.tame
 }
 
-/// A `TamableAnimal` that `isTame()` and `isOwnedBy` the player `owner` (its UUID).
-fn tamed_by(m: &Mob, owner: Option<[i32; 4]>) -> bool {
-    let tamable = matches!(
+/// A mob whose class is a `TamableAnimal`.
+pub(super) fn is_tamable(m: &Mob) -> bool {
+    matches!(
         m.species(),
         Species::Wolf
             | Species::Cat
             | Species::Parrot
             | Species::Nautilus
             | Species::ZombieNautilus
-    );
-    tamable && m.extra.tame && m.extra.owner.is_some() && m.extra.owner == owner
+    )
+}
+
+/// A `TamableAnimal` that `isTame()` and `isOwnedBy` the player `owner` (its UUID).
+fn tamed_by(m: &Mob, owner: Option<[i32; 4]>) -> bool {
+    is_tamable(m) && m.extra.tame && m.extra.owner.is_some() && m.extra.owner == owner
 }
 
 /// The player a server player's blow landed on, as `MaceItem.hurtEnemy` reads it for a smash.
@@ -753,20 +761,45 @@ impl Game<'_> {
     /// away, and the Wind Burst (a `post_attack` explosion on the attacker)
     /// launches the attacker.
     pub(super) fn weapon_hit_stand(&mut self, id: u32, center: Vec3, on_ground: bool) {
+        self.weapon_hit_special(
+            "minecraft:armor_stand",
+            Spared::Stand(id),
+            center,
+            on_ground,
+        );
+    }
+    /// `Player.itemAttackInteraction` after the player's hit hurt a part of the
+    /// dragon `id`: `hurtEnemy` and `postHurtEnemy` take the part's
+    /// `parentMob`, so the weapon hits the dragon at its own position.
+    pub(super) fn weapon_hit_dragon(&mut self, id: u32) {
+        const KIND: &str = "minecraft:ender_dragon";
+        let Some(center) = self.dragon.get(id).map(|d| d.position) else {
+            return;
+        };
+        if let Some(stack) = self.held().cloned() {
+            self.native_hurt_enemy(&stack, id, KIND);
+        }
+        // `EnderDragon` has no physics, so it is never on the ground. The
+        // knockback walks the mobs, which do not hold the dragon: nothing to spare.
+        self.weapon_hit_special(KIND, Spared::Nothing, center, false);
+    }
+    /// The held weapon's `hurtEnemy`, post-attack effects and `postHurtEnemy`
+    /// against a living target of type `kind` that is not one of the mobs.
+    fn weapon_hit_special(&mut self, kind: &str, target: Spared, center: Vec3, on_ground: bool) {
         let Some(stack) = self.held().cloned() else {
             return;
         };
         if self.smash_attack()
             && let Some(fall) = self.mace_smash_self(on_ground)
         {
-            self.smash_knockback(center, Spared::Stand(id), None, fall);
+            self.smash_knockback(center, target, None, fall);
         }
         if self.res.items().weapon_damage(&stack).is_some() {
             self.award_stat("used", &stack.item, 1);
         }
         self.post_attack_bursts(
             &stack,
-            "minecraft:armor_stand",
+            kind,
             Some([center.x, center.y, center.z]),
             Some("minecraft:player"),
             "minecraft:player",

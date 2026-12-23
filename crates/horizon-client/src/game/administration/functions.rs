@@ -17,6 +17,7 @@ use super::{
 use horizon_assets::resource_source::{Resource, ResourceSource};
 use horizon_client::{
     command::{Arg, Context},
+    crafting::mod_recipes::SkippedRecipes,
     creative::Creative,
     datapack::{self, DataPack, DataStore, Function},
     save,
@@ -276,6 +277,9 @@ pub(super) struct PackStack {
     pub(super) feature_flags: Box<[String]>,
     /// The predicate tags `PackStack::validate` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
+    /// The content mods' invalid recipes `PackStack::validate` found (loading.rs): no table
+    /// built from this stack reads them.
+    skipped_recipes: std::sync::OnceLock<SkippedRecipes>,
 }
 impl PackStack {
     /// The enabled packs in `enabled` (the selected) order, later overriding
@@ -314,6 +318,11 @@ impl PackStack {
         }
         below.push(&self.content);
         (below, above)
+    }
+    fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            files.retain(|key, versions| skipped.retain(key, versions));
+        }
     }
 }
 pub(super) fn pack_stack(
@@ -365,6 +374,7 @@ pub(super) fn pack_stack_with(
         below_vanilla,
         feature_flags: enabled_features.into(),
         tags: Default::default(),
+        skipped_recipes: Default::default(),
     }
 }
 
@@ -374,7 +384,9 @@ pub(super) fn pack_stack_with(
 pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> {
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
-    DataStore::load(&packs).files.into_iter().collect()
+    let mut files = DataStore::load(&packs).files;
+    stack.drop_skipped_recipes(&mut files);
+    files.into_iter().collect()
 }
 
 /// The files the content tables load from: the world's enabled packs'
@@ -397,6 +409,7 @@ pub(super) fn overlay_files(
     // retain the highest priority.
     let (base, above) = stack.overlay_layers();
     let mut files = DataStore::load(&base).files;
+    stack.drop_skipped_recipes(&mut files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
@@ -638,7 +651,9 @@ impl Game<'_> {
         // validate before anything is published, so a refusal keeps the live library, tables
         // and timer queue.
         drop(stack_step);
-        let prepared = horizon_client::spans::startup::time("dp.conditions", || self.begin_condition_reload(&stack, &resources))?;
+        let prepared = horizon_client::spans::startup::time("dp.conditions", || {
+            self.begin_condition_reload(&stack, &resources)
+        })?;
         let context_step = horizon_client::spans::startup::step("dp.loop_context");
         let context = self
             .prepare_loop_context(&resources)
@@ -685,8 +700,10 @@ impl Game<'_> {
         // Explicit reloads and fresh world opens both bind the content tables
         // before admission. A library-only load keeps the caller's world tables.
         if mode == PackLoad::OpenWorld {
-            horizon_client::spans::startup::time("dp.world_tables", || self.open_world_tables(&stack, &resources))
-                .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
+            horizon_client::spans::startup::time("dp.world_tables", || {
+                self.open_world_tables(&stack, &resources)
+            })
+            .map_err(|error| ReloadStageError::DataSource(error.to_string()))?;
         }
         self.fns.loaded = true;
         self.fns.load_pending = true;
@@ -697,9 +714,15 @@ impl Game<'_> {
                 self.refresh_creative_catalog();
             }
         }
-        horizon_client::spans::startup::time("dp.native_commands", || self.build_native_commands(enabled_features));
-        horizon_client::spans::startup::time("dp.apply_reload", || self.apply_server_reload(prepared, &stack));
-        horizon_client::spans::startup::time("dp.advancement_grants", || self.run_native_advancement_grants());
+        horizon_client::spans::startup::time("dp.native_commands", || {
+            self.build_native_commands(enabled_features)
+        });
+        horizon_client::spans::startup::time("dp.apply_reload", || {
+            self.apply_server_reload(prepared, &stack)
+        });
+        horizon_client::spans::startup::time("dp.advancement_grants", || {
+            self.run_native_advancement_grants()
+        });
         // The schedule is the world's live `TimerQueue` `SavedData`, not pack
         // content: firing an event (`TimerQueue.tick`) and `/schedule clear`
         // (`TimerQueue.remove`) drop it from the queue, and a reload only
@@ -758,7 +781,9 @@ impl Game<'_> {
         registries.loot_tables.dedup();
         // The candidate's recipes and advancements (`/recipe`, `/advancement`
         // parse against them while their functions compile, as `ResourceArgument`
-        // resolves at parse in 26.4).
+        // resolves at parse in 26.4). `files` leaves out what only the built-in pack has,
+        // the mods' own ones among it.
+        let hidden = pack_filters(stack);
         for (field, kind) in [
             (&mut registries.recipes, "recipe/"),
             (&mut registries.advancements, "advancement/"),
@@ -769,6 +794,14 @@ impl Game<'_> {
                     .keys()
                     .filter_map(|id| id.strip_prefix(kind).map(str::to_owned)),
             );
+            let selected = |id: &String| {
+                let key = format!("{kind}{id}");
+                let skipped = stack.skipped_recipes.get();
+                !skipped.is_some_and(|skipped| skipped.contains(&key))
+                    && !hidden.iter().any(|filter| datapack::hides_content(filter, &key))
+            };
+            let content = stack.content.ids(kind.trim_end_matches('/'));
+            field.extend(content.into_iter().filter(selected));
             field.sort();
             field.dedup();
         }
@@ -4093,7 +4126,13 @@ mod required_tag_tests {
             let source = game.player_source();
             if let Err(error) = game.execute_line(line, source) {
                 assert!(line.contains("function #h145:"), "{line}: {error:?}");
-                assert_eq!(error.key, "commands.function.scheduled.no_functions");
+                // `FunctionArgument.getFunctionTag`: a tag that failed to load is unknown.
+                let key = if line.contains("#h145:empty") {
+                    "commands.function.scheduled.no_functions"
+                } else {
+                    "arguments.function.tag.unknown"
+                };
+                assert_eq!(error.key, key, "{line}");
             }
         };
         run(&mut game, "scoreboard objectives add h145 dummy");

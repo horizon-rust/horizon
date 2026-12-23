@@ -4,7 +4,7 @@
 //! moment vanilla draws them. The item entities they make are added to the
 //! world as soon as the behaviour returns, within the same tick.
 use super::api_values::TryIntoApi;
-use super::{Game, GameLevel};
+use super::{Game, GameLevel, commands::terrain_cmds::loot_location_block};
 use horizon_client::{
     block_entity_item, block_entity_nbt,
     containers::{Banner, BlockEntity},
@@ -133,9 +133,7 @@ impl Pending {
     pub(super) fn attach(&mut self, items: &Items, pos: [i32; 3], stack: &mut ItemStack) {
         // By the block the item places: a mod's box item may have another id than its block.
         let shulker = places_shulker_box(items, &stack.item);
-        if shulker
-            && let Some(id) = self.shulker_ids.remove(&pos)
-        {
+        if shulker && let Some(id) = self.shulker_ids.remove(&pos) {
             stack.stack_id = id;
         }
         if shulker
@@ -1041,7 +1039,7 @@ impl GameLevel<'_> {
                     furnace: false,
                 }
             }
-            _ => removal::pre_remove(&name, self.behaviours.is_shulker_box(old)),
+            _ => removal::pre_remove(self.behaviours, old),
         };
         let mut neighbour_updates = 0;
         if side_effects {
@@ -1211,7 +1209,7 @@ impl GameLevel<'_> {
             return true;
         }
         let name = self.facts.get(old).name.clone();
-        let items = match removal::pre_remove(&name, self.behaviours.is_shulker_box(old)) {
+        let items = match removal::pre_remove(self.behaviours, old) {
             PreRemove::Contents { slots, .. } if &*name == "minecraft:decorated_pot" => {
                 // Containers.dropContents reads getTheItem, which unpacks the loot table.
                 let mut tag = tag;
@@ -1303,8 +1301,17 @@ impl Game<'_> {
             let entity = self.loot_entity_ref(entity);
             return self.with_level(|_, level, _| level.roll_block_loot(at, state, entity, roll));
         }
-        world_items!(self).block_drops(
-            self.pack.assets.registry,
+        let (items, registry) = (world_items!(self), self.pack.assets.registry);
+        let chunks = &self.world.chunks;
+        let location = |condition: &serde_json::Value| {
+            loot_location_block(condition, pos, chunks, registry, items)
+        };
+        let roll = BlockLootRoll {
+            location: Some(&location),
+            ..roll
+        };
+        items.block_drops(
+            registry,
             state,
             roll,
             &mut self.world.random,
@@ -1540,6 +1547,10 @@ impl Game<'_> {
 #[cfg(test)]
 #[path = "tests/mod_shulker_break_tests.rs"]
 mod mod_shulker_break_tests;
+
+#[cfg(test)]
+#[path = "tests/double_plant_drop_tests.rs"]
+mod double_plant_drop_tests;
 
 #[cfg(test)]
 mod tests {

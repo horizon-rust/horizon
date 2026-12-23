@@ -6,7 +6,7 @@ name: checks
 # pull requests skip it. Disposable hosted runners keep forks away from the Mac mini's release and parity data.
 # parity: the vanilla harnesses a pull request's changes can affect, on the Mac mini's runner, which holds the
 # maintainer's own Minecraft files (Horizon never downloads the game); .github/workflows/parity.yml. Only for a pull
-# request that changes a harness, oracle, probe or the runner: the rest are checked on main by parity-main. Automatic
+# request that changes a harness, oracle, probe or the runner: the rest are checked on main by hosted parity and parity-main. Automatic
 # parity queues only with SELF_HOSTED_PARITY=true (no horizon-game runner is registered now, so an automatic job
 # would wait a day for nobody, #21695); a run-parity or frame-identity label still runs it on purpose. A fork's pull
 # request runs it only when a maintainer adds the run-parity label (.github/workflows/run-parity.yml), so labels
@@ -45,7 +45,9 @@ concurrency:
   # A new push to a pull request replaces its running checks. On main, the running check finishes and only the
   # newest push waits behind it: GitHub cancels a waiting run when a newer one joins the group. A burst of merges
   # queued ~100 main runs on 2026-11-09; the release follows the newest finished main run (docs/release-flow.md).
-  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && 'main') || github.sha }}
+  # A main push's run started again has a group of its own, so no later merge ends it: tools/parity_gate.py --catch-up
+  # does that for a commit whose waiting run was cancelled and which hosted parity runs in full.
+  group: checks-${{ github.event.pull_request.number || (github.event_name == 'push' && (github.run_attempt == 1 && 'main' || format('main-rerun-{0}', github.sha))) || github.sha }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   # Test runs never reach the telemetry server: no live-count ping, no uploads (docs/telemetry.md).
@@ -213,6 +215,11 @@ jobs:
         env:
           BASE: ${{ github.event_name == 'pull_request' && 'HEAD^1' || '' }}
         run: python3 tools/check_addresses.py ${BASE:+--base "$BASE"}
+      # tools/check_health.py: a pull request adds no #[allow], no skipped test that isn't daily and no paint-only button.
+      # Only its own change counts, never main's old ones; a file growing past 1,500 lines is just a warning.
+      - name: No new silenced lints or skipped tests
+        if: github.event_name == 'pull_request'
+        run: python3 tools/check_health.py --base HEAD^1
       # docs/port-ledger.md#the-verdict-map: every verdict-map row's Rust file exists and declares the named fn;
       # known-stale rows in tools/port_map/known-stale.txt only shrink.
       - name: Verdict-map rows point at defining Rust files
@@ -685,6 +692,7 @@ jobs:
         if: github.event_name == 'pull_request'
         env:
           HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+          GH_TOKEN: ${{ github.token }} # Reads which SDKs are published.
         run: |
           if [ "$HOSTED" = true ]; then
             python3 tools/check_mod_api_unchanged.py --base HEAD^1 --allow-added --snapshots "$CARGO_TARGET_DIR/mod-points-snapshots"
@@ -703,6 +711,7 @@ jobs:
         if: ${{ !cancelled() && github.event_name == 'pull_request' }}
         env:
           EVENT: ${{ github.event_name }}
+          GH_TOKEN: ${{ github.token }} # Reads which SDKs are published.
         run: |
           cargo build --locked --quiet -p horizon-stage --bin horizon-stage
           HORIZON_STAGE_TOOL="${CARGO_TARGET_DIR:-$PWD/target}/debug/horizon-stage" \
@@ -1038,8 +1047,8 @@ jobs:
           export HORIZON_LAUNCHER_TRASH="$scratch/trash" HORIZON_LAUNCHER_CLIPBOARD="$scratch/clipboard"
           export HORIZON_LAUNCHER_DESKTOP="$scratch/desktop"
           cargo +stable test --release --locked
-  # Most pull requests leave the harnesses to parity-main, which runs them on main a batch of merges at a time
-  # (.github/workflows/parity-main.yml; releases wait for it). A pull request still runs them itself when it changes
+  # Most pull requests leave the harnesses to main, where hosted parity runs them (releases wait for it) and
+  # parity-main does once a night (docs/release-flow.md#parity-on-main). A pull request still runs them itself when it changes
   # a harness, an oracle, a probe or the runner, or carries the run-parity label (run-parity.yml, when it is added).
   parity-scope:
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
@@ -1081,7 +1090,7 @@ jobs:
           else
             echo "run=false" >> "$GITHUB_OUTPUT"
             echo "explicit=false" >> "$GITHUB_OUTPUT"
-            echo "No harness, oracle, probe or runner change: parity-main checks this on main"
+            echo "No harness, oracle, probe or runner change: hosted parity checks this on main"
           fi
   parity:
     needs: parity-scope
