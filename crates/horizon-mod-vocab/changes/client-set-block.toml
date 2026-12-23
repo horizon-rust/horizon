@@ -1,0 +1,6 @@
+ids = [
+    "trait:prelude::ClientBlocksClientHost",
+    "method:prelude::ClientBlocksClientHost::client_set_block",
+    "method:prelude::ClientBlocksClientHost::client_reset_block",
+]
+why = "Additive client host methods client_set_block(pos, state) -> bool (a ghost block: the client's own copy of the world only, for rendering and collision, sent to no one, replaced by the server's next write, column resend, unload or level change) and client_reset_block(pos) -> bool (puts back the server's state) (#27477)."

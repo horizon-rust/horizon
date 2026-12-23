@@ -8297,3 +8297,64 @@ fn client_chat_clear_can_keep_the_chat() {
         assert_eq!(*ASKED.lock().unwrap(), [true, false]);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn client_only_blocks_yield_to_the_server_and_leave_with_their_column() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+
+    with_client_game(|game| {
+        let (_reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
+        let registry = &game.pack.assets.registry;
+        let stone = registry.default_state("minecraft:stone").unwrap();
+        let dirt = registry.default_state("minecraft:dirt").unwrap();
+        let air = game.world.block(1, 64, 1);
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
+        let at = [1, 64, 1];
+        let ghosts = |game: &crate::game::Game<'_>| game.remote.as_ref().unwrap().ghost_blocks.len();
+
+        // Unloaded column, and a predicted change waiting for its ack: refused.
+        assert!(!game.client_set_block([100, 64, 100], stone));
+        game.remote.as_mut().unwrap().predictions.insert(
+            at,
+            super::Prediction {
+                sequence: 1,
+                state: 0,
+                player_pos: [0.0; 3],
+            },
+        );
+        assert!(!game.client_set_block(at, stone));
+        game.remote.as_mut().unwrap().predictions.clear();
+        assert_eq!(ghosts(game), 0);
+
+        // A ghost reads back, and reset puts back the server's state, once.
+        assert!(game.client_set_block(at, stone));
+        assert_eq!(game.world.block(1, 64, 1), stone);
+        assert!(game.client_set_block(at, dirt));
+        assert!(game.client_reset_block(at));
+        assert_eq!(game.world.block(1, 64, 1), air);
+        assert!(!game.client_reset_block(at));
+
+        // The server's next update for the position wins and ends the ghost.
+        assert!(game.client_set_block(at, stone));
+        game.handle_packet(C::BlockUpdate(play::BlockUpdate {
+            pos: at,
+            state: dirt.0 as i32,
+        }))
+        .unwrap();
+        assert_eq!(game.world.block(1, 64, 1), dirt);
+        assert!(!game.client_reset_block(at));
+
+        // The column leaving takes its ghosts with it.
+        assert!(game.client_set_block(at, stone));
+        assert_eq!(ghosts(game), 1);
+        game.handle_packet(C::ForgetLevelChunk(play::ForgetLevelChunk { pos: [0, 0] }))
+            .unwrap();
+        assert_eq!(ghosts(game), 0);
+    });
+}

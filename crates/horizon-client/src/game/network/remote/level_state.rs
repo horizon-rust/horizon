@@ -210,6 +210,7 @@ impl Game<'_> {
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
         r.predictions.clear();
+        r.ghost_blocks.clear();
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
         // previousGameType.orElse(null))` takes the server's previous mode as it is,
@@ -419,6 +420,10 @@ impl Game<'_> {
         }
         horizon_client::chunk::free_columns(freed, gone.len());
         let gone_chunks: Vec<(i32, i32)> = gone.iter().copied().collect();
+        if let Some(r) = self.remote.as_mut() {
+            r.ghost_blocks
+                .retain(|pos, _| !gone.contains(&(pos[0] >> 4, pos[2] >> 4)));
+        }
         self.world.block_entities.unload_chunks(&gone_chunks);
         if let Some(r) = self.remote.as_mut() {
             let view_distance = r.view_distance;
