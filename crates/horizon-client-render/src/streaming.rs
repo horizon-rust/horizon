@@ -3004,6 +3004,10 @@ impl Streaming {
     pub fn pending(&self) -> usize {
         self.shared.queue.lock().unwrap().len()
     }
+    /// Whether any section is being meshed.
+    pub fn is_meshing_any(&self) -> bool {
+        !self.meshing.is_empty()
+    }
     /// Whether any chunk is queued or on its way from generation to a mesh.
     pub fn busy(&self) -> bool {
         self.edge_since.is_some()
@@ -3894,6 +3898,8 @@ impl Streaming {
                 .unwrap()
                 .tables
                 .has_section_geometry();
+            self.deferral
+                .seen_first(&mut candidates, room, &self.meshed, world);
             // `self.meshing.len()` is the in-flight job proxy for admission: a
             // resubmitted section replaces its pending job but keeps one
             // `meshing` entry, so this is a section count, not a job count.

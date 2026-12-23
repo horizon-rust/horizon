@@ -29,6 +29,15 @@ pub(super) struct Deferred {
 }
 
 impl Deferred {
+    /// Whether a finished pass has handed out every section `occlusion` reaches,
+    /// and no search is due that could reach more.
+    fn settled(&self, occlusion: &occlusion::Occlusion) -> bool {
+        self.columns.is_empty()
+            || (occlusion.is_current()
+                && self.scan.is_empty()
+                && !self.added
+                && self.passed.is_some_and(|p| p.0 == occlusion.generation()))
+    }
     pub(super) fn add(&mut self, (x, sy, z): SectionKey, search: u64) {
         let column = self.columns.entry((x, z)).or_default();
         column.sections.insert(sy as usize);
@@ -135,9 +144,14 @@ impl Renderer {
             || self.pack_post.as_ref().is_some_and(|(_, p)| p.is_some())
             || self.ray_looks
             || self.ray_scene.is_some()
-            || (self.world_views.sections.any_view() && !self.cube_capture_busy())
+            || (self.world_views.sections.any_view() && !self.cube.drawing())
             || self.capture_copies.is_some()
             || self.frame_export.is_some()
+    }
+    /// Whether no deferred section still has to be taken for the last camera
+    /// (`take_reached_sections`).
+    pub fn deferred_sections_settled(&self) -> bool {
+        self.deferred_sections.settled(&self.occlusion)
     }
     /// The deferred sections to mesh in full now: those cave culling reaches,
     /// or neighbours one it reaches, or near `camera`; with `all`, every one.
@@ -201,9 +215,13 @@ mod tests {
     fn a_deferred_section_wakes_once_the_graph_reaches_it() {
         let (mut occlusion, mut deferred) = shut_in();
         assert!(pass(&mut deferred, &occlusion, false).0.is_empty());
+        assert!(deferred.settled(&occlusion));
         occlusion.set((1, 1, 0), crate::mesher::ALL_VISIBLE);
+        assert!(!deferred.settled(&occlusion), "a search is due");
         occlusion.settle(EYE, 16);
+        assert!(!deferred.settled(&occlusion), "a pass is due");
         assert_eq!(pass(&mut deferred, &occlusion, false).0, [FAR]);
+        assert!(deferred.settled(&occlusion));
         assert!(pass(&mut deferred, &occlusion, true).0.is_empty());
     }
 

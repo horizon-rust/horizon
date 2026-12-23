@@ -1315,6 +1315,10 @@ impl Occlusion {
     pub fn landed_search(&self) -> u64 {
         self.landed
     }
+    /// Whether the graph is the last camera's, with no search running or due.
+    pub fn is_current(&self) -> bool {
+        self.graph.is_some() && self.running.is_none() && !self.dirty
+    }
     /// The graph `contains` reads; `None` while every section counts as
     /// visible.
     pub fn reach(&self) -> Option<Reach<'_>> {
