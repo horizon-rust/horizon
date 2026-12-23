@@ -3976,8 +3976,7 @@ mod hurt_broadcast_tests {
         let far = Who::Mob(3);
         let position = |who, _current| match who {
             Who::Mob(2) => Some(Vec3::new(2.0, 0.0, 0.0)),
-            Who::Mob(3) => Some(Vec3::new(4.0, 0.0, 0.0)),
-            Who::Player => Some(Vec3::new(4.0, 0.0, 0.0)),
+            Who::Mob(3) | Who::Player => Some(Vec3::new(4.0, 0.0, 0.0)),
             _ => None,
         };
         assert_eq!(receive_attack_target(&receiver, far, position), Some(far));
@@ -5526,6 +5525,7 @@ mod crossbow_tests {
             mob_drops: true,
             world_seed: 0,
             raid_at: false,
+            custom_data: None,
         };
         let mut apple = piglin();
         hold_in_offhand(
