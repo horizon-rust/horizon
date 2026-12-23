@@ -666,8 +666,8 @@ class HostedParityTests(unittest.TestCase):
         # leave main without a verdict while it merges every few minutes.
         concurrency = self.workflow["concurrency"]
         self.assertIs(concurrency["cancel-in-progress"], False)
-        self.assertEqual(concurrency["group"], "${{ github.event.inputs && format('parity-hosted-dispatch-{0}', "
-                                               "github.run_id) || 'parity-hosted-main' }}")
+        self.assertEqual(concurrency["group"], "${{ github.event.inputs && !inputs.spaced && format("
+                                               "'parity-hosted-dispatch-{0}', github.run_id) || 'parity-hosted-main' }}")
         for name, job in self.workflow["jobs"].items():
             self.assertNotIn("concurrency", job, name)
 
@@ -955,9 +955,9 @@ class HostedParityTests(unittest.TestCase):
         literal = {name: str(value) for name, value in step["env"].items() if "${{" not in str(value)}
         self.assertEqual(literal, {"SPACING_HOURS": "3", "MARKER": "parity-hosted-full-start",
                                    "WORKFLOW": ".github/workflows/parity-hosted.yml"})
-        # The marker's own run is asked for: this workflow file, a push, main, this repository.
+        # The marker's own run is asked for: this workflow file, a push or start by hand, main, this repository.
         for check in ('.workflow_run.head_branch == \\"main\\"', ".workflow_run.head_repository_id == $REPO_ID",
-                      '.path == \\"$WORKFLOW\\"', '.event == \\"push\\"', '.head_branch == \\"main\\"',
+                      '.path == \\"$WORKFLOW\\"', '(.event == \\"push\\" or .event == \\"workflow_dispatch\\")', '.head_branch == \\"main\\"',
                       ".repository.id == $REPO_ID", ".head_repository.id == $REPO_ID",
                       'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1"'):
             self.assertIn(check, run)
@@ -982,7 +982,7 @@ class HostedParityTests(unittest.TestCase):
                 env = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": folder,
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": f"{folder}/summary",
                        "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "a" * 40, "GH_TOKEN": "token",
-                       "EVENT": "push", "REPO_ID": "123", "RUN_ID": "456", **literal,
+                       "EVENT": "push", "SPACED": "", "REPO_ID": "123", "RUN_ID": "456", **literal,
                        "GH_LIST": markers if isinstance(markers, str) else "\n".join(markers), "GH_OURS": ours,
                        **values}
                 subprocess.run([BASH, "-c", run], env=env, check=True, capture_output=True)
@@ -990,6 +990,10 @@ class HostedParityTests(unittest.TestCase):
                 return lines["go"], lines["marker"], lines["why"]
             self.assertEqual(due("FAIL", EVENT="workflow_dispatch")[:2], ("true", "false"))
             self.assertEqual(due("")[:2], ("true", "true"))
+            # The hourly catch-up's run keeps the pushes' rhythm.
+            for hours, wanted in ((1, ("false", "false")), (4, ("true", "true"))):
+                self.assertEqual(due([f"{stamp(-hours * 3600)} 11"], "11", EVENT="workflow_dispatch",
+                                     SPACED="true")[:2], wanted)
             self.assertEqual(due([f"{stamp(-4 * 3600)} 11"], "11")[:2], ("true", "true"))
             go, marker, why = due([f"{stamp(-4 * 3600)} 11", f"{stamp(-3600)} 12"], "11 12")
             self.assertEqual((go, marker), ("false", "false"))
@@ -1027,7 +1031,7 @@ class HostedParityTests(unittest.TestCase):
 
     def test_no_required_check_waits_for_it(self):
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path.name != "parity-hosted.yml":
+            if path.name not in ("parity-hosted.yml", "parity-catch-up.yml"):  # the second starts the first
                 self.assertNotIn("parity-hosted", path.read_text(), path.name)
         verify = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["verify"]
         self.assertNotIn("hosted", verify)

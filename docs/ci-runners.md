@@ -215,10 +215,11 @@ plan had nothing to run.
   Otherwise its first job, `hosted parity spacing`, ends it: `hosted parity verdict` passes with one line saying
   when the last full run started and after when the next push runs in full, and leaves no verdict. A full push run
   uploads a `parity-hosted-full-start` artifact (kept a day). The spacing job reads the newest one whose run the
-  runs API names as this workflow file's, on a push to main of this repository (another workflow's marker holds
+  runs API names as this workflow file's, a push or hand start on main of this repository (another workflow's marker holds
   nothing back), with `actions: read`, the only permission any job has beyond `contents: read`; it checks nothing
   out, restores nothing and holds no secret. What it cannot read skips the run. A hand start (`-f full=true`, as the
-  Nightly cut uses) is never spaced.
+  Nightly cut uses) is never spaced. When no push follows, `parity-catch-up.yml` asks every hour for a full run of
+  main's head if it has none, running, waiting or finished; that one is spaced as a push is.
 - **A failure in a full run** is judged as parity-main judges it: `tools/parity_main.py verdict` runs the shard's failed
   harnesses once more at the same commit, on the same runner, and the shard passes only when they all pass then. Each
   harness that needed it is named in the verdict, and again wherever a Nightly takes the commit. Runs by name or by

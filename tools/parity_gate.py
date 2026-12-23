@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Whether the vanilla harnesses passed on a commit of main: what a Nightly and an SDK may be published from.
 
-    python3 tools/parity_gate.py SHA     # exit 0 when they did, else 1, and why
+    python3 tools/parity_gate.py SHA         # exit 0 when they did, else 1, and why
+    python3 tools/parity_gate.py --catch-up  # start hosted parity's full run for main's head when it has none
 
 A commit is green when hosted parity's full run (.github/workflows/parity-hosted.yml) at exactly that commit is. A commit
 from before that rule (2026-12) is also green when parity-main's run of its push is. parity-main's nightly runs are a
@@ -20,9 +21,10 @@ Hosted parity's run counts only when all of this holds; anything missing, unread
 A harness that failed and passed when run again at the same commit counts as passed (parity-main's rule), and is named
 wherever a commit is taken as green, so a real fault that shows only now and then is not lost.
 
-Nothing is read by an artifact's, a cache's or a status's name alone: a pull request can make those. The one listing by
-name (candidates) only proposes commits, and each goes through the checks above.
+Nothing is found by an artifact's, a cache's or a status's name: a pull request can make those. Every search starts from
+this workflow file's runs, by the events that only main's own code can start.
 """
+import datetime as dt
 import io
 import json
 import os
@@ -39,13 +41,16 @@ except ImportError:
 WORKFLOW = ".github/workflows/parity-hosted.yml"
 VERDICT = "parity-hosted-verdict"
 BRANCH = "main"
-EVENTS = {"push", "workflow_dispatch"}
+EVENTS = ("push", "workflow_dispatch")
 SHARD = re.compile(r"hosted parity (\d+)/(\d+) \([a-z+]+\)")
 JOBS = ("hosted parity plan", "hosted parity verdict")
 DETROIT = "hosted parity on Detroit"
 # Why tools/parity_plan.py left a harness out, where parity-main doesn't run it or wait for it either.
 NOT_GATING = ("named only: ", "deep tier: ", "known failing: ")
 MAX_VERDICT = 1 << 20
+# A push the spacing job ended is over in a minute or two, a full run never in ten.
+FULL_RUN_MINUTES = 10
+PAGES = 5  # of 100 runs an event: several days of pushes
 
 
 class NotGreen(Exception):
@@ -92,6 +97,19 @@ def ours(run, sha, repository):
     return (run.get("path") == WORKFLOW and run.get("event") in EVENTS and run.get("head_branch") == BRANCH
             and run.get("head_sha") == sha and (run.get("repository") or {}).get("id") == repository
             and (run.get("head_repository") or {}).get("id") == repository)
+
+
+def runs_of_main(query, pages=PAGES):
+    """This workflow file's runs on main by its own events, as GitHub filters them, newest first."""
+    found = []
+    for event in EVENTS:
+        for page in range(1, pages + 1):
+            listed = api(f"actions/workflows/parity-hosted.yml/runs?branch={BRANCH}&event={event}&{query}"
+                         f"&per_page=100&page={page}")["workflow_runs"]
+            found += listed
+            if len(listed) < 100:
+                break
+    return sorted(found, key=lambda run: run["id"], reverse=True)
 
 
 def verdict(run):
@@ -148,11 +166,8 @@ def hosted(sha):
         require(re.fullmatch(r"[0-9a-f]{40}", sha), "not a full commit SHA")
         repository = api("")["id"]
         require(isinstance(repository, int), "the repository could not be read")
-        found = api(f"actions/workflows/parity-hosted.yml/runs?branch={BRANCH}&head_sha={sha}&per_page=100")
-        runs = sorted((run for run in found["workflow_runs"] if ours(run, sha, repository)),
-                      key=lambda run: run["id"], reverse=True)
-        for run in runs:
-            if run["status"] != "completed":
+        for run in runs_of_main(f"head_sha={sha}"):
+            if not ours(run, sha, repository) or run["status"] != "completed":
                 continue
             record = verdict(run)
             if record is None and run["conclusion"] == "success":
@@ -193,40 +208,67 @@ def passed(sha):
     return train.passed_on("parity-main", sha)
 
 
-def hosted_candidates(limit=20):
-    """Commits hosted parity's verdicts name, newest first: proposals, each still to be checked."""
-    found = api(f"actions/artifacts?name={VERDICT}&per_page=100")["artifacts"]
-    heads = [(entry["id"], (entry.get("workflow_run") or {})) for entry in found if not entry["expired"]]
-    return list(dict.fromkeys(run["head_sha"] for _, run in sorted(heads, key=lambda pair: -pair[0])
-                              if run.get("head_branch") == BRANCH))[:limit]
+def hosted_candidates():
+    """The commits of main whose hosted full run may have passed: proposals, each still to be checked."""
+    repository = api("")["id"]
+
+    def minutes(run):
+        times = [dt.datetime.fromisoformat(run[key]) for key in ("run_started_at", "updated_at")]
+        return (times[1] - times[0]).total_seconds() / 60
+    return {run["head_sha"] for run in runs_of_main("status=success")
+            if ours(run, run["head_sha"], repository) and minutes(run) >= FULL_RUN_MINUTES}
+
+
+def published():
+    """The commit of the published Nightly, or None."""
+    try:
+        return api("commits/refs/tags/nightly")["sha"] if train.published_nightly() else None
+    except (SystemExit, LookupError, TypeError):
+        return None
 
 
 def newest_green(also=lambda sha: True):
-    """The newest commit of main the harnesses passed on, and that `also` accepts, or None."""
-    here = record = None
-    for sha in hosted_candidates():
-        if also(sha):
+    """The newest commit of main the harnesses passed on, and that `also` accepts, or None. Newest by its place on
+    main, whenever its run ended, and none older than the published Nightly's."""
+    legacy = {run["headSha"] for run in train.gh_json(
+        "run", "list", "--repo", train.REPO, "--workflow", "parity-main", "--branch", BRANCH, "--event", "push",
+        "--status", "success", "--limit", "20", "--json", "headSha,status,conclusion")
+        if run["status"] == "completed" and run["conclusion"] == "success"}
+    proposed, last = hosted_candidates() | legacy, published()
+    for sha in train.run("git", "rev-list", "--first-parent", f"origin/{BRANCH}").split():
+        if sha in proposed and also(sha):
             problem, record = hosted(sha)
             if problem is None:
-                here = sha
-                break
-    runs = train.gh_json("run", "list", "--repo", train.REPO, "--workflow", "parity-main", "--branch", BRANCH,
-                         "--event", "push", "--status", "success", "--limit", "20", "--json",
-                         "headSha,status,conclusion")
-    before = next((run["headSha"] for run in runs if run["status"] == "completed" and run["conclusion"] == "success"
-                   and also(run["headSha"])), None)
-    # Of two, the later one on main: it contains the other.
-    if here and before and subprocess.run(["git", "merge-base", "--is-ancestor", before, here],
-                                          cwd=train.ROOT).returncode:
-        return before
-    if here:
-        report(here, record)
-    return here or before
+                report(sha, record)
+            if problem is None or sha in legacy:
+                return sha
+        if sha == last:
+            break
+    return None
+
+
+def catch_up():
+    """Start hosted parity's full run for main's head when none ran, runs or waits there: the last push of a busy hour
+    is ended by the spacing job, and nothing starts a run when no push follows. The run is spaced as a push's is."""
+    repository, head = api("")["id"], api(f"git/ref/heads/{BRANCH}")["object"]["sha"]
+    for run in runs_of_main(f"head_sha={head}"):
+        if not ours(run, head, repository):
+            continue
+        if run["status"] != "completed":
+            return f"{head[:9]}: run {run['id']} is going on or waits"
+        if (verdict(run) or {}).get("selection") == "full":
+            return f"{head[:9]}: run {run['id']} ran it in full ({run['conclusion']})"
+    train.run("gh", "workflow", "run", WORKFLOW.rsplit("/", 1)[1], "--repo", train.REPO, "--ref", BRANCH,
+              "-f", "full=true", "-f", "spaced=true")
+    return f"{head[:9]}: no full run yet, asked for one"
 
 
 def main():
     if len(sys.argv) != 2:
-        sys.exit("usage: tools/parity_gate.py SHA")
+        sys.exit("usage: tools/parity_gate.py SHA | --catch-up")
+    if sys.argv[1] == "--catch-up":
+        print(catch_up())
+        return 0
     green = passed(sys.argv[1])
     print("green" if green else "not green")
     return 0 if green else 1

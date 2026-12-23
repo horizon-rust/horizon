@@ -10,6 +10,7 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
+import urllib.parse
 import zipfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -33,7 +34,8 @@ class World:
     def __init__(self):
         self.run = {"id": 70, "run_attempt": 1, "path": gate.WORKFLOW, "event": "push", "head_branch": "main",
                     "head_sha": SHA, "status": "completed", "conclusion": "success", "repository": {"id": REPOSITORY},
-                    "head_repository": {"id": REPOSITORY}}
+                    "head_repository": {"id": REPOSITORY},
+                    "run_started_at": "2026-12-23T10:00:00Z", "updated_at": "2026-12-23T11:00:00Z"}
         self.runs = [self.run]
         self.jobs = [{"name": name, "conclusion": "success"} for name in (
             "hosted parity spacing", "hosted parity plan", "hosted parity 1/2 (game)", "hosted parity 2/2 (world)",
@@ -43,8 +45,8 @@ class World:
                        "harnesses": ["food", "light", "sculk", "music"], "detroit": ["music"], "harnesses_passed": 3,
                        "failed": [], "did_not_finish": [], "known_failing_failed": ["sculk"], "passed_on_rerun": [],
                        "left_out": {"lan_integration": "named only: long"}}
-        self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {
-            "id": 70, "head_branch": "main", "head_sha": SHA}}]
+        self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {"id": 70}}]
+        self.main, self.published, self.started = [SHA], None, []
         self.tree = {"food", "light", "sculk", "music", "lan_integration"}
         self.parity_main = []
 
@@ -55,11 +57,18 @@ class World:
         if path == "":
             return {"id": REPOSITORY}
         if path.startswith("actions/workflows/parity-hosted.yml/runs"):
-            return {"workflow_runs": copy.deepcopy(self.runs)}
+            query = dict(urllib.parse.parse_qsl(path.split("?", 1)[1]))
+            found = [run for run in self.runs if run["event"] == query["event"] and run["head_branch"] == query["branch"]
+                     and query.get("head_sha") in (None, run["head_sha"])
+                     and query.get("status") in (None, run["conclusion"])]
+            first = 100 * (int(query["page"]) - 1)
+            return {"workflow_runs": copy.deepcopy(found[first:first + 100])}
+        if path == "git/ref/heads/main":
+            return {"object": {"sha": self.main[0]}}
         if path.startswith("actions/runs/70/jobs"):
             return {"total_count": len(self.jobs), "jobs": copy.deepcopy(self.jobs)}
-        if "artifacts" in path:
-            return {"artifacts": copy.deepcopy(self.artifacts)}
+        if "/artifacts?" in path:
+            return {"artifacts": copy.deepcopy(self.artifacts) if path.startswith("actions/runs/70/") else []}
         raise AssertionError(path)
 
     def gh_json(self, *arguments):
@@ -69,11 +78,21 @@ class World:
                 for head, event, ended in self.parity_main if sha in (None, head) and event == self_event
                 and ("--status" not in arguments or ended == "success")]
 
+    def command(self, *arguments):
+        if arguments[:2] == ("git", "rev-list"):
+            return "\n".join(self.main)
+        if arguments[:3] == ("gh", "workflow", "run"):
+            self.started.append(arguments)
+            return ""
+        raise AssertionError(arguments)
+
     @contextlib.contextmanager
     def answers(self):
         with mock.patch.object(gate, "api", self.api), mock.patch.object(train, "gh_json", self.gh_json), \
                 mock.patch.object(gate, "download", lambda artifact: zipped(self.record)), \
                 mock.patch.object(gate, "tree_harnesses", lambda sha: self.tree), \
+                mock.patch.object(gate, "published", lambda: self.published), \
+                mock.patch.object(train, "run", self.command), \
                 mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "", "GITHUB_STEP_SUMMARY": ""}):
             yield
 
@@ -193,7 +212,7 @@ class ParityGateTests(unittest.TestCase):
     def test_parity_mains_runs_count_only_for_a_push(self):
         # The gate before 2026-12; since then its nightly runs are a second look, never proof.
         world = World()
-        world.runs, world.artifacts = [], []
+        world.runs = []
         with world.answers(), contextlib.redirect_stderr(io.StringIO()):
             for event, ended, green in (("push", "success", True), ("schedule", "success", False),
                                         ("workflow_dispatch", "success", False), ("push", "failure", False)):
@@ -206,6 +225,47 @@ class ParityGateTests(unittest.TestCase):
         with World().answers():
             self.assertEqual(gate.newest_green(), SHA)
             self.assertIsNone(gate.newest_green(also=lambda sha: False))
+
+    def test_no_other_runs_can_crowd_a_green_one_out(self):
+        # A fork's pull request from a branch called main makes runs, and artifacts, of any name and number.
+        world = World()
+        world.runs = [{**world.run, "id": 1000 + index, "event": "pull_request", "head_repository": {"id": 12}}
+                      for index in range(700)] + [world.run]
+        with world.answers():
+            self.assertEqual(gate.newest_green(), SHA)
+            self.assertIsNone(gate.hosted(SHA)[0])
+
+    def test_the_newest_green_commit_is_by_its_place_on_main_not_by_when_its_run_ended(self):
+        first, second, third = (letter * 40 for letter in "123")
+        world = World()
+        world.main = [third, second, first]
+        # The oldest commit's run is the newest.
+        world.runs = [{**world.run, "head_sha": sha, "id": number} for sha, number in ((first, 90), (second, 80))]
+        green = {first, second}
+        with world.answers(), mock.patch.object(gate, "hosted", lambda sha: (None if sha in green else "red", {})):
+            self.assertEqual(gate.newest_green(), second)
+            green.discard(second)
+            self.assertEqual(gate.newest_green(), first)
+            world.published = second
+            self.assertIsNone(gate.newest_green(), "never one older than the published Nightly's")
+            world.published = None
+            world.main.remove(first)
+            self.assertIsNone(gate.newest_green(), "a commit main doesn't hold")
+
+    def test_mains_head_gets_a_full_run_when_it_has_none(self):
+        def started(change=lambda world: None):
+            world = World()
+            change(world)
+            with world.answers():
+                gate.catch_up()
+            return len(world.started)
+        self.assertEqual(started(), 0, "it ran in full")
+        self.assertEqual(started(lambda world: world.runs.clear()), 1)
+        self.assertEqual(started(lambda world: world.run.update(status="queued", conclusion=None)), 0)
+        self.assertEqual(started(lambda world: world.artifacts.clear()), 1, "the spacing job ended it")
+        self.assertEqual(started(lambda world: world.record.update(selection="subset")), 1)
+        self.assertEqual(started(lambda world: world.run.update(head_repository={"id": 12})), 1)
+        self.assertEqual(started(lambda world: world.run.update(conclusion="failure")), 0, "red: not again")
 
     def test_the_commits_harnesses_are_read_as_tools_parity_py_finds_them(self):
         with tempfile.TemporaryDirectory() as folder:

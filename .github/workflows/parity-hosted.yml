@@ -27,12 +27,16 @@ on:
         description: Or every harness hosted runners can run, the known failing included, as a push to main runs
         type: boolean
         default: false
+      spaced:
+        description: Only when main's last full run started 3 hours ago or more, as a push to main (parity-catch-up.yml)
+        type: boolean
+        default: false
 # Main's runs share one group: a run in progress is never cancelled, and of those waiting only the newest push's
 # stays, so each finished run is followed by one for the newest main. A hand-started run has a group of its own and
-# never displaces one of main's. A dispatch's event carries `inputs`, a push's does not (an event-name comparison in
+# never displaces one of main's; the hourly catch-up's (`spaced`) is one of main's. A dispatch's event carries `inputs`, a push's does not (an event-name comparison in
 # an expression is kept out of this file: see the gate in the plan job).
 concurrency:
-  group: ${{ github.event.inputs && format('parity-hosted-dispatch-{0}', github.run_id) || 'parity-hosted-main' }}
+  group: ${{ github.event.inputs && !inputs.spaced && format('parity-hosted-dispatch-{0}', github.run_id) || 'parity-hosted-main' }}
   cancel-in-progress: false
 permissions:
   contents: read
@@ -42,10 +46,11 @@ env:
 
 jobs:
   # A push runs in full only when main's last full push run started at least SPACING_HOURS ago (about 8 a day);
-  # otherwise the run ends here, green, saying when the next is due. A hand start is never spaced. Main's full push
-  # runs leave a marker artifact, read back through the artifacts API: the one job with `actions: read`, which checks
+  # otherwise the run ends here, green, saying when the next is due. So does the hourly catch-up's (`spaced`). A hand
+  # start is never spaced. Main's spaced full runs
+  # leave a marker artifact, read back through the artifacts API: the one job with `actions: read`, which checks
   # nothing out, restores nothing and sees no secret. A marker counts only when the run it belongs to is this
-  # workflow file's, on a push to main of this repository (asked of the runs API for that run): another workflow, or
+  # workflow file's, a push or a start by hand on main of this repository (asked of the runs API for that run): another workflow, or
   # a fork's pull request naming its branch main, cannot hold parity back. Anything it cannot read or parse skips
   # the run, never runs one.
   spacing:
@@ -63,6 +68,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
+          SPACED: ${{ inputs.spaced }}
           REPO_ID: ${{ github.repository_id }}
           RUN_ID: ${{ github.run_id }}
           SPACING_HOURS: "3"
@@ -78,15 +84,15 @@ jobs:
                     .workflow_run.head_repository_id == $REPO_ID and .workflow_run.id != $RUN_ID)
                     | \"\(.created_at) \(.workflow_run.id)\""
           }
-          # Prints ours when run $1 is this workflow file's, on a push to main of this repository.
+          # Prints ours when run $1 is this workflow file's, on main of this repository, by a push or by hand.
           ours() {
             gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1" \
-              --jq "select(.path == \"$WORKFLOW\" and .event == \"push\" and .head_branch == \"main\" and
+              --jq "select(.path == \"$WORKFLOW\" and (.event == \"push\" or .event == \"workflow_dispatch\") and .head_branch == \"main\" and
                     .repository.id == $REPO_ID and .head_repository.id == $REPO_ID) | \"ours\""
           }
           decide() {
             go=false marker=false
-            if [ "$EVENT" != push ]; then
+            if [ "$EVENT" != push ] && [ "$SPACED" != true ]; then
               go=true why="started by hand: never spaced"; return
             fi
             if ! [[ "$REPO_ID" =~ ^[0-9]+$ && "$RUN_ID" =~ ^[0-9]+$ && "$SPACING_HOURS" =~ ^[0-9]+$ ]]; then
