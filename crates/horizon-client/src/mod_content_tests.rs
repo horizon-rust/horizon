@@ -1098,6 +1098,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         items: Vec::new(),
         vanilla_items: tab.items.iter().cloned().collect(),
         effects: Vec::new(),
+        potions: Vec::new(),
         fluids: Vec::new(),
         entity_types: Vec::new(),
         block_entity_types: Vec::new(),
@@ -1447,6 +1448,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             "minecraft:iron_block":{"protocol_id":11}}},
             "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
             "minecraft:luck":{"protocol_id":25}}},
+            "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
             "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
             "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
             "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1475,6 +1477,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             (
                 "data/ruby/horizon/mob_effect/glow.json",
                 r#"{"category":"beneficial","color":16711680}"#,
+            ),
+            (
+                "data/ruby/horizon/potion/haste.json",
+                r#"{"effects":[{"id":"ruby:glow","duration":100}]}"#,
             ),
             (
                 "data/ruby/horizon/fluid/honey.json",
@@ -1549,6 +1555,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
                 "minecraft:iron_block":{"protocol_id":11}}},
                 "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
                 "minecraft:luck":{"protocol_id":25}}},
+                "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
                 "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
                 "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
                 "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1584,6 +1591,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(id("minecraft:mob_effect", "alpha:dull"), 26);
         assert_eq!(id("minecraft:mob_effect", "alpha:zap"), 27);
         assert_eq!(id("minecraft:mob_effect", "ruby:glow"), 28);
+        assert_eq!(id("minecraft:potion", "ruby:haste"), 1);
         // Each mod fluid after vanilla's, by id: its source, then its flowing form.
         assert_eq!(id("minecraft:fluid", "minecraft:lava"), 4);
         assert_eq!(id("minecraft:fluid", "alpha:molten/tin"), 5);
@@ -1595,6 +1603,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         let mut commands: J = serde_json::from_str(
             r#"{"blocks":[],"items":[],"effects":["minecraft:speed"],
                 "by_registry":{"minecraft:mob_effect":{"ids":["minecraft:speed"]},
+                "minecraft:potion":{"ids":["minecraft:water"]},
                 "minecraft:fluid":{"ids":["minecraft:water"]}}}"#,
         )
         .unwrap();
@@ -1606,6 +1615,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(
             commands["by_registry"]["minecraft:mob_effect"]["ids"],
             serde_json::json!(want)
+        );
+        assert_eq!(
+            commands["by_registry"]["minecraft:potion"]["ids"],
+            serde_json::json!(["minecraft:water", "ruby:haste"])
         );
         // Fluid tag files and fluid arguments check ids against this table.
         assert_eq!(

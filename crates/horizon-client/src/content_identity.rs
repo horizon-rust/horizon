@@ -182,9 +182,10 @@ fn hash_facts(bytes: &[u8]) -> Result<[u8; 32], IdentityError> {
 }
 
 /// The built-in registries whose network ids content mods extend besides blocks.
-const REGISTRIES: [&str; 7] = [
+const REGISTRIES: [&str; 8] = [
     "minecraft:item",
     "minecraft:mob_effect",
+    "minecraft:potion",
     "minecraft:fluid",
     "minecraft:entity_type",
     "minecraft:menu",
