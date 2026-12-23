@@ -138,6 +138,8 @@ impl Renderer {
             packed::pack_quads(false);
             self.narrow_quads = false;
             narrow::narrow_quads(false);
+            self.far_narrow_quads = false;
+            crate::lod::packed::far_narrow_quads(false);
         }
         self.arena.set_attributes(attributes);
         if let Some(arena) = &mut self.translucent_arena {

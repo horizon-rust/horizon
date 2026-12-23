@@ -809,6 +809,7 @@ mod native_material;
 mod native_pack;
 mod native_pack_async;
 pub use native_pack_async::{NativePackData, NativePackOutcome};
+mod motion_guide;
 mod native_post;
 use crate::render_slots as native_render;
 mod deferred;
@@ -1288,7 +1289,12 @@ impl SectionGpu {
             return self.start as u32;
         }
         if self.narrow {
-            return narrow::NARROW_BASE + 8 * self.start as u32;
+            let base = if self.packed_far {
+                crate::lod::packed::FAR_NARROW_BASE
+            } else {
+                narrow::NARROW_BASE
+            };
+            return base + 8 * self.start as u32;
         }
         let base = if self.packed_far {
             crate::lod::packed::FAR_BASE
@@ -2081,6 +2087,10 @@ pub struct Renderer {
     /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
     /// data of them.
     narrow_quads: bool,
+    /// Far tiles' records are the 12-byte ones (`lod::packed::narrow`): no looks and no
+    /// visibility buffer (safe with flat shader packs, which decode `FAR_NARROW_BASE` and
+    /// never populate far `solid_sources`).
+    far_narrow_quads: bool,
     /// The running 0.2 pack's terrain pipelines take the quads' looks (`looks::wanted`):
     /// sections upload them (`follow_terrain_looks`).
     terrain_looks: bool,
@@ -2544,6 +2554,8 @@ pub struct Renderer {
     pack_metadata: Option<native_pack::Metadata>,
     /// What `external` does in the renderer's place, kept from its install on (`replace_executor`).
     executor: Option<external::Capabilities>,
+    /// The motion guide of a pack with `[motion]` (`Capabilities::motion`), made on its first frame.
+    motion_guide: Option<motion_guide::MotionGuide>,
     /// Time the shader pack's passes on the GPU (F3, or a capture made with `--gpu`).
     pass_timing: bool,
     /// Times the parts of passes too (`set_pass_detail`).
@@ -5466,6 +5478,8 @@ impl Renderer {
         // The visibility buffer's ids name 24-byte records.
         let narrow_quads = packed_quads && !visbuffer::wanted(&device);
         narrow::narrow_quads(narrow_quads);
+        let far_narrow_quads = narrow_quads;
+        crate::lod::packed::far_narrow_quads(far_narrow_quads);
         let visbuf = flat
             .as_ref()
             .filter(|_| visbuffer::wanted(&device))
@@ -5720,6 +5734,7 @@ impl Renderer {
             flat_on: flat.is_some(),
             packed_quads,
             narrow_quads,
+            far_narrow_quads,
             terrain_looks: false,
             ray_looks: false,
             look_groups: None,
@@ -5981,6 +5996,7 @@ impl Renderer {
             native_pack_loader: native_pack_async::NativePackLoader::default(),
             pack_metadata: None,
             executor: None,
+            motion_guide: None,
             pass_timing: false,
             pass_detail: false,
             pass_timing_gap: std::time::Duration::ZERO,
@@ -6324,6 +6340,8 @@ impl Renderer {
     /// row the game ends, as running out of memory did before.
     fn frame_given_up(&mut self) {
         self.static_entity_pool.clear();
+        // Its last frame may be this one, never shown, and its target one that failed to be made.
+        self.motion_guide = None;
         self.given_up += 1;
         if self.given_up >= GIVEN_UP_LIMIT {
             panic!(
@@ -7006,10 +7024,15 @@ impl Renderer {
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
         // A narrow layout meshed before the renderer left it goes up as vertices.
+        let narrow_ok = if mesh.packed_far {
+            self.far_narrow_quads && !self.terrain_looks
+        } else {
+            self.narrow_quads && !self.terrain_looks
+        };
         let packed = self.packed_quads
             && !mesh.packed.is_empty()
             && solid > 0
-            && (!mesh.narrow || (self.narrow_quads && !self.terrain_looks));
+            && (!mesh.narrow || narrow_ok);
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -7947,6 +7970,7 @@ impl Renderer {
             self.packed_on,
         );
         self.follow_narrow_layout(want && !pack);
+        self.follow_far_narrow_layout(want);
         if want == self.packed_quads {
             return;
         }
@@ -7975,6 +7999,21 @@ impl Renderer {
         self.narrow_quads = want;
         narrow::narrow_quads(want);
         if !want && self.sections.values().any(|s| s.narrow) {
+            self.sections_dropped = true;
+            self.clear_sections(self.layout);
+        }
+    }
+    /// Meshes compact far records in their 12-byte form (`lod::packed::narrow`) while no
+    /// looks or visibility buffer read per-slot side data. Flat shader packs stay enabled
+    /// because far tiles carry no `solid_sources` and `PULL_FLAT` decodes `FAR_NARROW_BASE`.
+    fn follow_far_narrow_layout(&mut self, compact: bool) {
+        let want = compact && !self.terrain_looks && self.visbuf.is_none();
+        if want == self.far_narrow_quads {
+            return;
+        }
+        self.far_narrow_quads = want;
+        crate::lod::packed::far_narrow_quads(want);
+        if !want && self.lods.values().any(|t| t.holds_narrow()) {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -8457,6 +8496,8 @@ impl Renderer {
         self.entity_skin.is_some()
             // The ray scene's entity BLAS is built from the CPU-posed vertices.
             && !self.traces_entities()
+            // So is the motion guide's entities' motion (#16011, until it matches posed ones).
+            && !self.executor.is_some_and(|c| c.motion)
             && entity_skin::poses(
                 self.frame_gen.on,
                 (self.pack_post.as_ref())
@@ -11731,6 +11772,14 @@ impl Renderer {
                 frame.camera,
             );
         }
+        if !frame.title && self.executor.is_some_and(|c| c.motion) {
+            let atlas = &self.entity_atlas;
+            let device = &self.device;
+            (self
+                .motion_guide
+                .get_or_insert_with(|| motion_guide::MotionGuide::new(device, atlas)))
+            .track(frame.entities, frame.entity_motion, frame.camera);
+        }
         let hand_quads = (frame.hand.len() / 4) as u32;
         let additive_quads = (frame.additive.len() / 4) as u32 - self.entity_batch.moved_additive;
         let see_through_quads = (frame.see_through.len() / 4) as u32;
@@ -14948,6 +14997,23 @@ impl Renderer {
                 });
             }
         }
+        // The `[motion]` pack's guide, at the world's size, before its post passes read it.
+        let motion_view = match (&scaled, &mut self.motion_guide) {
+            (Some((_, depth)), Some(guide)) if native_post => Some(guide.draw(
+                &self.device,
+                &self.queue,
+                &mut encoder,
+                &motion_guide::GuideFrame {
+                    depth,
+                    size: self.world_post.size().unwrap_or([1, 1]),
+                    jittered,
+                    view_proj,
+                    camera: frame.camera,
+                    sky_view_proj: views.primary().view_proj(pose),
+                },
+            )),
+            _ => None,
+        };
         if let Some((color, depth)) = &scaled
             && pack_post
             && let Some((dimension, Some(mut post))) = self.pack_post.take()
@@ -15278,6 +15344,7 @@ impl Renderer {
                 display: self.world_post.resolved_size().unwrap_or([1, 1]),
                 window: [target_texture.width(), target_texture.height()],
                 scene: self.ray_scene.as_ref().map(|s| (s, frame.camera)),
+                motion: motion_view.as_ref(),
             });
             // The engine's resolve of the pack's world goes here, between its chain and its
             // output (#16126), where no chain draws the picture: the player's TAA, whose
@@ -15331,6 +15398,7 @@ impl Renderer {
                     display: self.world_post.resolved_size().unwrap_or([1, 1]),
                     window: [target_texture.width(), target_texture.height()],
                     scene: self.ray_scene.as_ref().map(|s| (s, frame.camera)),
+                    motion: motion_view.as_ref(),
                 });
             }
             let camera = frame_gen::Camera {
