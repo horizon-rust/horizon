@@ -229,8 +229,7 @@ fn rejected_mace_blow(prev: Option<(Vec3, i32)>) -> Mob {
     p.health.hurt.last_hurt = 100.0;
     let type_ = g.res.mob_types().get("minecraft:zombie").unwrap().clone();
     let mut m = Mob::new(41, type_, Vec3::new(2.5, 64.0, 0.5), 0.0);
-    m.extra
-        .set_main_hand(Some(Arc::from("minecraft:mace")));
+    m.extra.set_main_hand(Some(Arc::from("minecraft:mace")));
     m.fall_distance = 2.0;
     m.velocity = Vec3::new(0.0, -0.5, 0.0);
     if let Some((impact, grace)) = prev {

@@ -4236,7 +4236,10 @@ mod tests {
             super::super::DamageKind::Fall,
         ));
         assert_eq!(landed.health, 30.0);
-        assert_eq!(landed.impulse_impact_pos, None, "landing clears the context");
+        assert_eq!(
+            landed.impulse_impact_pos, None,
+            "landing clears the context"
+        );
         assert_eq!(landed.impulse_grace_time, 0);
     }
 }

@@ -1531,14 +1531,20 @@ mod weapon_guest_routing_tests {
         let mut guests = Vec::new();
         route_player_events(&mut events, 0, Some(12), &[], &mut guests, 9000);
         assert_eq!(guests.len(), 2, "the guest-targeted pair routes out");
-        assert!(matches!(guests[0].2, MobEvent::MaceHurtEnemyIfHit {
-            target: Who::Player,
-            ..
-        }));
-        assert!(matches!(guests[1].2, MobEvent::PostPiercingAttack {
-            player_target: true,
-            ..
-        }));
+        assert!(matches!(
+            guests[0].2,
+            MobEvent::MaceHurtEnemyIfHit {
+                target: Who::Player,
+                ..
+            }
+        ));
+        assert!(matches!(
+            guests[1].2,
+            MobEvent::PostPiercingAttack {
+                player_target: true,
+                ..
+            }
+        ));
         assert_eq!(events.len(), 2, "the mob-targeted pair stays put");
     }
 }
