@@ -2412,19 +2412,78 @@ mod tests {
             w.string(s);
             w.data
         };
+        // (parser, registry, has_child, expected fallback parser or None when kept native)
         let cases = [
-            (resource_id, "minecraft:advancement", true),
-            (resource_id, "minecraft:recipe", true),
-            (resource_id, "minecraft:loot_table", true),
-            (resource_id, "minecraft:predicate", true),
-            (resource_id, "minecraft:item_modifier", true),
-            (resource_or_tag_id, "minecraft:worldgen/structure", true),
-            (resource_id, "minecraft:worldgen/template_pool", true),
-            (resource_id, "minecraft:worldgen/feature", true),
-            (resource_id, "minecraft:dispense_behavior", true),
-            (resource_or_tag_id, "minecraft:mob_effect", false),
-            (resource_or_tag_id, "minecraft:worldgen/biome", false),
+            (
+                resource_id,
+                "minecraft:advancement",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:advancement",
+                true,
+                Some("minecraft:resource_location"),
+            ),
+            (
+                resource_id,
+                "minecraft:recipe",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:loot_table",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:predicate",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:item_modifier",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_or_tag_id,
+                "minecraft:worldgen/structure",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_or_tag_id,
+                "minecraft:worldgen/structure",
+                true,
+                Some("minecraft:function"),
+            ),
+            (
+                resource_id,
+                "minecraft:worldgen/template_pool",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:worldgen/feature",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (
+                resource_id,
+                "minecraft:dispense_behavior",
+                false,
+                Some("minecraft:greedy_string"),
+            ),
+            (resource_or_tag_id, "minecraft:mob_effect", false, None),
+            (resource_or_tag_id, "minecraft:worldgen/biome", false, None),
         ];
+        let child_idx = (cases.len() + 1) as i32;
         let mut nodes = vec![play::CommandNode {
             kind: 0,
             executable: false,
@@ -2435,18 +2494,32 @@ mod tests {
             parser: None,
             suggestions: None,
         }];
-        for (i, &(parser, registry, _)) in cases.iter().enumerate() {
+        for (i, &(parser, registry, has_child, _)) in cases.iter().enumerate() {
             nodes.push(play::CommandNode {
                 kind: 2,
-                executable: true,
+                executable: !has_child,
                 restricted: false,
-                children: Vec::new(),
+                children: if has_child {
+                    vec![child_idx]
+                } else {
+                    Vec::new()
+                },
                 redirect: None,
                 name: format!("arg{i}"),
                 parser: Some((parser, str_bytes(registry))),
                 suggestions: None,
             });
         }
+        nodes.push(play::CommandNode {
+            kind: 1,
+            executable: true,
+            restricted: false,
+            children: Vec::new(),
+            redirect: None,
+            name: "criterion".into(),
+            parser: None,
+            suggestions: None,
+        });
         let mut w = Writer::new();
         play::Commands::write(&play::Commands { nodes, root: 0 }, &mut w);
         for version in [
@@ -2466,22 +2539,29 @@ mod tests {
             let _up = ids::renumbering(version.ids().unwrap(), Way::Up);
             let decoded = play::Commands::read(&mut r).unwrap();
             assert_eq!(r.remaining(), 0, "{}", version.name());
-            for (i, &(_, registry, expect_string)) in cases.iter().enumerate() {
+            for (i, &(_, registry, has_child, expected)) in cases.iter().enumerate() {
                 let node = &decoded.nodes[i + 1];
-                if expect_string {
+                if let Some(expected_parser) = expected {
                     assert_eq!(
                         node.suggestions,
                         Some(play::NodeSuggestions::ask_server()),
-                        "{} {registry}",
+                        "{} {registry} (child={has_child})",
                         version.name()
                     );
-                    let parser = node.parser.as_ref().unwrap().0;
+                    let (parser, props) = node.parser.as_ref().unwrap();
                     assert_eq!(
-                        play::ARGUMENT_TYPES[parser as usize],
-                        "minecraft:greedy_string",
-                        "{} {registry}",
+                        play::ARGUMENT_TYPES[*parser as usize],
+                        expected_parser,
+                        "{} {registry} (child={has_child})",
                         version.name()
                     );
+                    if has_child {
+                        assert!(
+                            props.is_empty(),
+                            "{} {registry} fallback should carry no properties",
+                            version.name()
+                        );
+                    }
                 } else {
                     assert!(
                         node.suggestions.is_none(),
