@@ -80,6 +80,8 @@ pub(super) enum Spared {
 fn sweep_base_damage(ratio: f32, attack_damage: f32, scale: f32) -> f32 {
     1.0 + ratio * attack_damage * (0.2 + scale * scale * 0.8)
 }
+/// `SmashPush::attacker` of a mob's smash: no guest has this connection.
+const MOB_ATTACKER: u32 = u32::MAX;
 /// A smash's knockback on the players, put off while a guest's turn holds
 /// the other players.
 pub(super) struct SmashPush {
@@ -537,7 +539,7 @@ impl Game<'_> {
     /// `if (wasHurt)`, target living): the ground or air smash sounds at
     /// the attacker's feet, and the knockback around the target spares the
     /// attacker, the target, whatever is allied to the attacker and a
-    /// tamable owned by the target. The fall stop and waiver themselves ran
+    /// tamable owned by the target (a player: no mob owns one). The fall stop and waiver themselves ran
     /// in the tick at blow time (see `do_hurt_target`), before this tick's
     /// travel; a blow that did not land takes the waiver back there.
     /// `fall` is the fall distance the blow was struck at. A mob is no
@@ -551,7 +553,7 @@ impl Game<'_> {
                 let Some(m) = self.mobs.iter().find(|m| m.id == id) else {
                     return;
                 };
-                (m.position, m.on_ground, Spared::Mob(id), m.extra.owner)
+                (m.position, m.on_ground, Spared::Mob(id), None)
             }
             Who::Player => {
                 let Some(p) = self.player.as_ref() else {
@@ -621,13 +623,12 @@ impl Game<'_> {
         for s in self.armor_stands.iter_mut().filter(|s| !s.marker) {
             smash_push(target_pos, heavy, s.position, &mut s.velocity, 0.0);
         }
-        // The players are pushed like a guest's smash pushes them: the mob
-        // is nobody's connection, so the host and every guest are bystanders
-        // (`u32::MAX` is no connection, so the sweep spares none of them).
+        // The players are pushed like a guest's smash pushes them, the host
+        // and every guest being bystanders.
         let push = SmashPush {
             center: target_pos,
             heavy,
-            attacker: Some(u32::MAX),
+            attacker: Some(MOB_ATTACKER),
             target: spared,
             team,
         };
@@ -853,7 +854,9 @@ impl Game<'_> {
     }
     /// `MaceItem.knockback` on the players but the attacker and the target:
     /// the host unless it attacked, and every guest but the attacker.
+    /// `AttackEntity` hears of a player's attack only, never of a mob's.
     fn smash_push_players(&mut self, push: &SmashPush) {
+        let by_mob = push.attacker == Some(MOB_ATTACKER);
         // Timed as a span of its own, so a capture names it.
         let _span = horizon_client::spans::guard("smash_push");
         if let Some(conn) = push.attacker
@@ -861,7 +864,7 @@ impl Game<'_> {
             && push.target != Spared::Player(p.entity_id)
             && !self.spectator()
             && p.position.distance_squared(push.center) < KNOCKBACK_RADIUS.powi(2)
-            && self.secondary_hit_on_host_allowed(conn)
+            && (by_mob || self.secondary_hit_on_host_allowed(conn))
         {
             self.smash_push_player(push);
         }
@@ -871,7 +874,7 @@ impl Game<'_> {
         // move this tick), as the splash potion's reach does.
         let reach = KNOCKBACK_RADIUS + 2.0;
         let area = Aabb::new(push.center, push.center).inflate(Vec3::new(reach, reach, reach));
-        if !mod_api::__private::listened(mod_api::HookId::AttackEntity) {
+        if by_mob || !mod_api::__private::listened(mod_api::HookId::AttackEntity) {
             self.each_guest_hit_meeting_except(area, push.attacker, |g| g.smash_push_player(push));
             return;
         }

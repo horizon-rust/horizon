@@ -554,6 +554,7 @@ impl Game<'_> {
             direct_attacker: Some(&kind),
             is_direct: true,
             damage_type: Some(&damage_type),
+            attacker_motion: Some(motion),
             direct_motion: Some(motion),
             origin,
             ..Default::default()
