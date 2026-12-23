@@ -820,6 +820,9 @@ struct WorldTableInputs {
     conditions: horizon_world::conditions::LoadConditions,
     registry: &'static horizon_world::registry::BlockRegistry,
     recipes_use_class_tags: bool,
+    /// The tables hold what a mod enabled at this load put there; one disabled since would
+    /// leave it in them.
+    mods_shape_recipes: bool,
 }
 
 /// Movement and climbing state tables rebound from `server_items` (remote
@@ -6543,6 +6546,7 @@ impl Game<'_> {
         Ok(())
     }
 
+    #[cfg(test)]
     fn finish_open_world(&mut self, prepared: world_loading::PreparedWorld) -> Result<()> {
         self.finish_open_world_with_sync(prepared, None)
     }
@@ -6628,13 +6632,6 @@ impl Game<'_> {
         )
         .map_err(|e| format!("world registries: {e}"))?;
         drop(sync_step);
-        // Adopt the no-pack preload before mod hooks below call `registry_sync()`;
-        // otherwise `sync_data` misses the cache and builds network recipes twice (#25257).
-        if let Some(sync) = sync {
-            horizon_client::spans::startup::time("server.sync_adopt", || {
-                sync.adopt(&pack_files(&self.world_tables))
-            });
-        }
         // Warm this world's pack-aware loot data before gameplay can unpack
         // a container's pending table on its first inventory access.
         startup::time("open.loot", || self.load_server_loot());
@@ -6647,6 +6644,14 @@ impl Game<'_> {
         // server event; their randoms are seeded on the first raid tick.
         if self.remote.is_none() {
             self.read_raids();
+        }
+        // Adopt the no-pack preload before mod hooks below call `registry_sync()`;
+        // otherwise `sync_data` misses the cache and builds network recipes twice (#25257).
+        // No earlier: it waits for the preload, which has the work above to finish beside.
+        if let Some(sync) = sync {
+            horizon_client::spans::startup::time("server.sync_adopt", || {
+                sync.adopt(&pack_files(&self.world_tables))
+            });
         }
         self.announce_data_bound(mod_api::TagsUpdateCause::ServerDataLoad { reload: false });
         self.announce_loot_tables_all_loaded(false);
@@ -12835,10 +12840,16 @@ pub(crate) fn run_with(
         pack_error = Some(e.to_string());
         mods::content_root(&vanilla_root, &options.mods)
     })?;
+    let world = launch_world(&options);
+    if options.execution_role.is_dedicated_server()
+        && let Some(dir) = world.as_deref()
+    {
+        dedicated::preload_provenance(std::path::Path::new(dir));
+    }
     let mut loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),
-        launch_world(&options).as_deref(),
+        world.as_deref(),
         &vanilla_root,
         &early_settings,
         started,
