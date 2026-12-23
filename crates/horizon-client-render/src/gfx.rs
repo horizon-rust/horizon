@@ -773,7 +773,6 @@ pub use frame_export::{ExportFrame, FRAME_EXPORT_STALL_TIMEOUT};
 pub(crate) mod frame_targets;
 mod frustum;
 mod gpu_culling;
-mod quad_cull;
 mod hdr;
 mod hdr_icc;
 mod hdr_start;
@@ -783,6 +782,7 @@ mod in_flight;
 mod material_animate;
 #[cfg(test)]
 mod material_animation_tests;
+mod quad_cull;
 pub mod safe_start;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
@@ -13248,9 +13248,9 @@ impl Renderer {
                 && let Some(hiz) = cull.hiz_read_group()
             {
                 let device = &self.device;
-                let quads = self
-                    .quad_cull
-                    .get_or_insert_with(|| quad_cull::QuadCull::new(device, &terrain_shader(), layout));
+                let quads = self.quad_cull.get_or_insert_with(|| {
+                    quad_cull::QuadCull::new(device, &terrain_shader(), layout)
+                });
                 if let Some(quads) = quads {
                     let depth = world_depth.texture();
                     quads_culled = quads.prepare(

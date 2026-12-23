@@ -167,7 +167,12 @@ pub struct QuadCull {
     first_chunks: u32,
 }
 
-fn buffer(device: &wgpu::Device, label: &str, size: u64, usage: wgpu::BufferUsages) -> wgpu::Buffer {
+fn buffer(
+    device: &wgpu::Device,
+    label: &str,
+    size: u64,
+    usage: wgpu::BufferUsages,
+) -> wgpu::Buffer {
     device.create_buffer(&wgpu::BufferDescriptor {
         label: Some(label),
         size,
@@ -247,8 +252,7 @@ impl QuadCull {
         let vertices_layout = layout("Quad culling vertices", &[entry(19, read)]);
         let mut run = entry(8, Uniform);
         if let wgpu::BindingType::Buffer {
-            has_dynamic_offset,
-            ..
+            has_dynamic_offset, ..
         } = &mut run.ty
         {
             *has_dynamic_offset = true;
@@ -540,12 +544,7 @@ impl QuadCull {
         }
     }
 
-    fn dispatch(
-        &self,
-        pass: &mut wgpu::ComputePass<'_>,
-        hiz: &wgpu::BindGroup,
-        runs: &[Run],
-    ) {
+    fn dispatch(&self, pass: &mut wgpu::ComputePass<'_>, hiz: &wgpu::BindGroup, runs: &[Run]) {
         let Some((_, globals)) = &self.shared else {
             return;
         };
