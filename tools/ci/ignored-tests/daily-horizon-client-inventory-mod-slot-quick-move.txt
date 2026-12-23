@@ -1,0 +1,11 @@
+horizon-client game::native_inventory_slots::tests::armour_shift_click_still_equips_when_a_registered_slot_also_accepts lib daily game-boot
+horizon-client game::native_inventory_slots::tests::bound_armour_and_refused_pickup_stay_on_shift_click lib daily game-boot
+horizon-client game::native_inventory_slots::tests::capacity_limited_registered_slot_tries_the_next_then_vanilla lib daily game-boot
+horizon-client game::native_inventory_slots::tests::client_revision_two_swallows_quick_move_and_revision_three_forwards_it lib daily game-boot
+horizon-client game::native_inventory_slots::tests::full_registered_slot_leaves_shift_clicked_stack_in_inventory lib daily game-boot
+horizon-client game::native_inventory_slots::tests::registered_quick_move_insert_caps_to_destination_room lib daily game-boot
+horizon-client game::native_inventory_slots::tests::registered_quick_move_refuses_merge_into_quarantined_inventory_stack lib daily game-boot
+horizon-client game::native_inventory_slots::tests::revision_two_peer_keeps_pickup_and_ignores_shift_click lib daily game-boot
+horizon-client game::native_inventory_slots::tests::shift_click_inventory_stack_equips_empty_accepting_registered_slot lib daily game-boot
+horizon-client game::native_inventory_slots::tests::shift_click_registered_slot_returns_stack_to_main_inventory_before_hotbar lib daily game-boot
+horizon-client game::native_inventory_slots::tests::stale_generation_quick_move_is_refused_and_resyncs lib daily game-boot

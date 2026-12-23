@@ -5,13 +5,14 @@
 use super::Game;
 use super::api_values::TryIntoEngine;
 use horizon_client::items::ItemStack;
+use horizon_client::menu::{Kind, Menu};
 use horizon_protocol::{
     menu_extra,
     menu_extra_inventory::{self, Snapshot},
     packets::{custom_payload::CustomPayload, play, play::Clientbound as C},
 };
 use mod_api::{
-    HostTransaction, InventorySlot, ItemPlace, ItemResource, MenuRef, PlayerRef, ServerHost,
+    Host, HostTransaction, InventorySlot, ItemPlace, ItemResource, MenuRef, PlayerRef, ServerHost,
 };
 
 /// Internal slot index base for mod inventory slots (`2000..2064`, above `Creative::DISPLAY` and
@@ -566,6 +567,32 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         }
+        let matching_dests: Vec<ItemStack> = slot_stack
+            .as_ref()
+            .and_then(|source| {
+                self.lan.as_ref()?.hub.guest(conn).map(|guest| {
+                    guest
+                        .inventory
+                        .iter()
+                        .flatten()
+                        .filter(|dest| dest.same_item_same_components(source))
+                        .cloned()
+                        .collect()
+                })
+            })
+            .unwrap_or_default();
+        if matching_dests
+            .iter()
+            .any(|dest| self.quarantine_holds(dest))
+        {
+            if let Some(lan) = self.lan.as_mut()
+                && let Some(gi) = lan.hub.guests.connection_index(conn)
+            {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
         let at = ItemPlace::Mod { provider, key };
         let was = at.resource(self);
         let mut observation = self.provenance_player_before(conn, None);
@@ -648,7 +675,9 @@ impl Game<'_> {
 
     /// Intercept a window-0 inventory quick move so a stack can land in a registered slot.
     /// Returns true when this path handled the click (moved, or refused after a revision-3
-    /// attempt). Armour for an empty armour slot stays on the vanilla path.
+    /// attempt). Armour for an empty armour slot stays on the vanilla path. A capacity or
+    /// landing refusal tries the next eligible registered slot, then returns false so vanilla
+    /// quick move can run. A provenance refusal still consumes the click.
     pub(in crate::game) fn inventory_extra_from_inventory_quick_move(
         &mut self,
         conn: u32,
@@ -672,6 +701,9 @@ impl Game<'_> {
         let Ok(engine) = api_stack.try_into_engine(self.items()) else {
             return false;
         };
+        if !self.guest_window0_slot_gives(conn, p.slot) {
+            return false;
+        }
         if engine_stack_equips_empty_armour(self, conn, &engine) {
             return false;
         }
@@ -687,69 +719,100 @@ impl Game<'_> {
         let Some(player) = self.player(uuid) else {
             return false;
         };
-        let Some((id, provider, key, behavior)) =
-            self.first_empty_accepting_extra_slot(conn, player, &api_stack)
-        else {
+        let candidates = self.empty_accepting_extra_slots(conn, player, &api_stack);
+        if candidates.is_empty() {
             return false;
-        };
-        let backing = mod_api::__private::parts_installation::inventory_slots()
-            .into_iter()
-            .find(|(slot_id, _)| slot_id == &id)
-            .and_then(|(_, def)| def.behavior.provenance_place(self, player));
+        }
         let mut observation = self.provenance_player_before(conn, None);
-        if observation.is_some() {
-            let valid = match backing {
-                Some(
-                    ref place @ ItemPlace::PlayerSlot {
-                        player: owner,
-                        slot,
-                    },
-                ) if owner == uuid && matches!(slot, 0..=35 | 100..=103 | -106) => {
-                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+        let mut moved = false;
+        for (id, provider, key, behavior) in candidates {
+            let backing = mod_api::__private::parts_installation::inventory_slots()
+                .into_iter()
+                .find(|(slot_id, _)| slot_id == &id)
+                .and_then(|(_, def)| def.behavior.provenance_place(self, player));
+            if observation.is_some() {
+                let valid = match backing {
+                    Some(
+                        ref place @ ItemPlace::PlayerSlot {
+                            player: owner,
+                            slot,
+                        },
+                    ) if owner == uuid && matches!(slot, 0..=35 | 100..=103 | -106) => {
+                        matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                    }
+                    Some(
+                        ref place @ ItemPlace::BlockEntity {
+                            level,
+                            pos,
+                            side: None,
+                            slot,
+                        },
+                    ) if player.level(self) == Some(level) => {
+                        matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
+                            && observation.as_mut().is_some_and(|before| {
+                                self.provenance_inventory_block_before(before, pos, slot)
+                            })
+                    }
+                    _ => false,
+                };
+                if !valid {
+                    if let Some(observation) = observation {
+                        self.provenance_player_after(
+                            observation,
+                            horizon_core::provenance::Cause::Click { menu: 0, mode: 1 },
+                            None,
+                        );
+                    }
+                    self.sync_guest_inventory_extra_slots(conn, true);
+                    if let Some(lan) = self.lan.as_mut()
+                        && let Some(gi) = lan.hub.guests.connection_index(conn)
+                    {
+                        lan.hub.send_inventory(gi);
+                    }
+                    return true;
                 }
-                Some(
-                    ref place @ ItemPlace::BlockEntity {
-                        level,
-                        pos,
-                        side: None,
-                        slot,
-                    },
-                ) if player.level(self) == Some(level) => {
-                    matching_provenance_stacks(self, place, &ItemPlace::Mod { provider, key })
-                        && observation.as_mut().is_some_and(|before| {
-                            self.provenance_inventory_block_before(before, pos, slot)
-                        })
+            }
+            moved = if observation.is_some() {
+                let place = backing.as_ref().expect("validated provenance backing");
+                match self.transaction(|host, _| {
+                    if !click_inventory_extra_quick_move_from_place(
+                        host, player, &*behavior, provider, key, &source,
+                    ) {
+                        return Ok(false);
+                    }
+                    if matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key }) {
+                        Ok(true)
+                    } else {
+                        Err(())
+                    }
+                }) {
+                    Ok(landed) => landed,
+                    Err(()) => {
+                        if let Some(observation) = observation {
+                            self.provenance_player_after(
+                                observation,
+                                horizon_core::provenance::Cause::Click { menu: 0, mode: 1 },
+                                None,
+                            );
+                        }
+                        self.sync_guest_inventory_extra_slots(conn, true);
+                        if let Some(lan) = self.lan.as_mut()
+                            && let Some(gi) = lan.hub.guests.connection_index(conn)
+                        {
+                            lan.hub.send_inventory(gi);
+                        }
+                        return true;
+                    }
                 }
-                _ => false,
+            } else {
+                click_inventory_extra_quick_move_from_place(
+                    self, player, &*behavior, provider, key, &source,
+                )
             };
-            if !valid {
-                self.sync_guest_inventory_extra_slots(conn, true);
-                if let Some(lan) = self.lan.as_mut()
-                    && let Some(gi) = lan.hub.guests.connection_index(conn)
-                {
-                    lan.hub.send_inventory(gi);
-                }
-                return true;
+            if moved {
+                break;
             }
         }
-        let moved = if observation.is_some() {
-            let place = backing.as_ref().expect("validated provenance backing");
-            self.transaction(|host, _| {
-                if click_inventory_extra_quick_move_from_place(
-                    host, player, &*behavior, provider, key, &source,
-                ) && matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key })
-                {
-                    Ok(())
-                } else {
-                    Err(())
-                }
-            })
-            .is_ok()
-        } else {
-            click_inventory_extra_quick_move_from_place(
-                self, player, &*behavior, provider, key, &source,
-            )
-        };
         if let Some(observation) = observation {
             self.provenance_player_after(
                 observation,
@@ -757,25 +820,64 @@ impl Game<'_> {
                 None,
             );
         }
+        if !moved {
+            return false;
+        }
         if let Some(lan) = self.lan.as_mut()
             && let Some(gi) = lan.hub.guests.connection_index(conn)
         {
             lan.hub.send_inventory(gi);
         }
-        self.sync_guest_inventory_extra_slots(conn, !moved);
+        self.sync_guest_inventory_extra_slots(conn, false);
         true
     }
 
-    fn first_empty_accepting_extra_slot(
+    fn guest_window0_slot_gives(&mut self, conn: u32, slot: i16) -> bool {
+        let Ok(slot) = usize::try_from(slot) else {
+            return false;
+        };
+        let Some(gi) = self
+            .lan
+            .as_ref()
+            .and_then(|lan| lan.hub.guests.connection_index(conn))
+        else {
+            return false;
+        };
+        let mut menu = self
+            .lan
+            .as_mut()
+            .and_then(|lan| {
+                lan.menus
+                    .entry(conn)
+                    .or_default()
+                    .crafting
+                    .inventory
+                    .take()
+            })
+            .unwrap_or_else(|| Box::new(Menu::new(Kind::Inventory)));
+        let gives = self
+            .guest_menu_op(gi, &mut menu, |menu, env| menu.slot_gives(env, slot))
+            .unwrap_or(false);
+        if let Some(lan) = self.lan.as_mut() {
+            *lan.menus.entry(conn).or_default().crafting.inventory = Some(menu);
+        }
+        gives
+    }
+
+    fn empty_accepting_extra_slots(
         &mut self,
         conn: u32,
         player: PlayerRef,
         stack: &mod_api::ItemStack,
-    ) -> Option<(String, &'static str, u64, std::sync::Arc<dyn InventorySlot>)> {
-        let advertised = self
+    ) -> Vec<(String, &'static str, u64, std::sync::Arc<dyn InventorySlot>)> {
+        let Some(advertised) = self
             .lan
             .as_ref()
-            .and_then(|lan| lan.menus.get(&conn)?.inventory_extra_bindings.clone())?;
+            .and_then(|lan| lan.menus.get(&conn)?.inventory_extra_bindings.clone())
+        else {
+            return Vec::new();
+        };
+        let mut slots = Vec::new();
         for (id, def) in mod_api::__private::parts_installation::inventory_slots() {
             let Some((provider, key)) = def.behavior.place(self, player) else {
                 continue;
@@ -792,10 +894,10 @@ impl Game<'_> {
                 continue;
             }
             if def.behavior.may_place(self, player, stack) {
-                return Some((id, provider, key, def.behavior.clone()));
+                slots.push((id, provider, key, def.behavior.clone()));
             }
         }
-        None
+        slots
     }
 }
 
@@ -1100,7 +1202,12 @@ fn insert_into_player_inventory(
         if !held.matches(&here) {
             continue;
         }
-        let put = place.insert(host, tx, held, left);
+        let room = stack_max_stack_size(host, &here).saturating_sub(here.count());
+        let want = left.min(room);
+        if want == 0 {
+            continue;
+        }
+        let put = place.insert(host, tx, held, want);
         left = left.saturating_sub(put);
     }
     for slot in slots {
@@ -1111,10 +1218,33 @@ fn insert_into_player_inventory(
         if place.stack(host).is_some() {
             continue;
         }
-        let put = place.insert(host, tx, held, left);
+        let room = stack_max_stack_size(host, held.as_stack());
+        let want = left.min(room);
+        if want == 0 {
+            continue;
+        }
+        let put = place.insert(host, tx, held, want);
         left = left.saturating_sub(put);
     }
     left
+}
+
+/// `ItemStack.getMaxStackSize`: the stack's own `minecraft:max_stack_size`, else the item's.
+fn stack_max_stack_size(host: &dyn ServerHost, stack: &mod_api::ItemStack) -> u32 {
+    let item_max = host.max_stack_size(stack.item()).unwrap_or(64);
+    let Some(patch) = stack.components() else {
+        return item_max;
+    };
+    let patch = patch.as_nbt();
+    let removed: horizon_core::nbt::JavaString = "!minecraft:max_stack_size".into();
+    if patch.get(&removed).is_some() {
+        return 1;
+    }
+    let limit: horizon_core::nbt::JavaString = "minecraft:max_stack_size".into();
+    match patch.get(&limit) {
+        Some(horizon_core::nbt::Tag::Int(n)) if (1..=99).contains(n) => *n as u32,
+        _ => item_max,
+    }
 }
 
 #[cfg(test)]

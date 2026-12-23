@@ -18,8 +18,9 @@ use horizon_protocol::{
     },
 };
 use mod_api::{
-    Hooks, Host, InventorySlot, InventorySlotDefinition, ItemPlace, MenuSlotPlace, ModEntry,
-    PlaceProvider, PlayerRef, Registrar, RegistrationContext, ServerHost, Transaction,
+    Hooks, Host, InventorySlot, InventorySlotDefinition, ItemPlace, MenuContainer, MenuPart,
+    MenuSlotPickupEvent, MenuSlotPlace, ModEntry, PlaceProvider, PlayerRef, Registrar,
+    RegistrationContext, ServerHost, Transaction,
 };
 use std::{
     cell::Cell,
@@ -70,6 +71,7 @@ const BACK_PROVIDER: &str = "inv_slot_fixture:back";
 const REDIRECT_PROVIDER: &str = "inv_slot_fixture:redirect";
 const OWN_PROVIDER: &str = "inv_slot_fixture:own";
 const LEAK_PROVIDER: &str = "inv_slot_fixture:leak";
+const WIDE_PROVIDER: &str = "inv_slot_fixture:wide";
 
 thread_local! {
     static DYNAMIC_OPEN: Cell<bool> = const { Cell::new(false) };
@@ -77,6 +79,8 @@ thread_local! {
     static OWN_OPEN: Cell<bool> = const { Cell::new(false) };
     static WRONG_BACKING: Cell<bool> = const { Cell::new(false) };
     static LEAK_OPEN: Cell<bool> = const { Cell::new(false) };
+    static WIDE_OPEN: Cell<bool> = const { Cell::new(false) };
+    static PICKUP_REFUSE: Cell<Option<(MenuContainer, usize)>> = const { Cell::new(None) };
 }
 
 /// Per-player journaled back-slot storage in player slot 20 (distinct from redirect's slot 21)
@@ -318,6 +322,68 @@ impl InventorySlot for DynamicSlot {
     }
 }
 
+/// Uncapped player-slot backing so a later registered slot can take a whole stack the
+/// first capacity-limited slot refused.
+struct WideProvider;
+impl WideProvider {
+    fn slot(key: u64) -> ItemPlace {
+        ItemPlace::PlayerSlot {
+            player: key as u128,
+            slot: 19,
+        }
+    }
+}
+impl PlaceProvider for WideProvider {
+    fn stack(&self, host: &mut dyn ServerHost, key: u64) -> Option<mod_api::ItemStack> {
+        Self::slot(key).stack(host)
+    }
+    fn insert(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        key: u64,
+        resource: &mod_api::ItemResource,
+        amount: u32,
+    ) -> u32 {
+        Self::slot(key).insert(host, tx, resource, amount)
+    }
+    fn extract(
+        &self,
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        key: u64,
+        resource: &mod_api::ItemResource,
+        amount: u32,
+    ) -> u32 {
+        Self::slot(key).extract(host, tx, resource, amount)
+    }
+}
+
+struct WideSlot;
+impl InventorySlot for WideSlot {
+    fn place(&self, _: &mut dyn ServerHost, player: PlayerRef) -> Option<(&'static str, u64)> {
+        WIDE_OPEN
+            .get()
+            .then_some((WIDE_PROVIDER, player.uuid() as u64))
+    }
+    fn provenance_place(&self, _: &mut dyn ServerHost, player: PlayerRef) -> Option<ItemPlace> {
+        Some(WideProvider::slot(player.uuid() as u64))
+    }
+    fn may_place(&self, _: &dyn Host, _: PlayerRef, _: &mod_api::ItemStack) -> bool {
+        true
+    }
+}
+
+struct PickupLock;
+#[mod_api::horizon_part]
+impl MenuPart for PickupLock {
+    fn menu_slot_pickup(&self, _: &dyn Host, event: &mut MenuSlotPickupEvent<'_>) {
+        if PICKUP_REFUSE.get() == Some((event.container, event.slot)) {
+            event.may_pickup = false;
+        }
+    }
+}
+
 struct OwnSlot;
 impl InventorySlot for OwnSlot {
     fn provenance_place(&self, host: &mut dyn ServerHost, player: PlayerRef) -> Option<ItemPlace> {
@@ -343,6 +409,8 @@ impl Hooks for InventoryMod {
         r.place_provider(REDIRECT_PROVIDER, Arc::new(RedirectProvider));
         r.place_provider(OWN_PROVIDER, Arc::new(OwnBackProvider));
         r.place_provider(LEAK_PROVIDER, Arc::new(LeakProvider));
+        r.place_provider(WIDE_PROVIDER, Arc::new(WideProvider));
+        r.menu_part("horizon:player_inventory", PickupLock);
         r.inventory_slot(
             "inv_slot_fixture:leak",
             InventorySlotDefinition::new(Arc::new(LeakSlot)).with_position([77, 8]),
@@ -370,6 +438,11 @@ impl Hooks for InventoryMod {
             InventorySlotDefinition::new(Arc::new(OwnSlot)).with_position([77, 26]),
         )
         .unwrap();
+        r.inventory_slot(
+            "inv_slot_fixture:wide",
+            InventorySlotDefinition::new(Arc::new(WideSlot)).with_position([77, 62]),
+        )
+        .unwrap();
     }
 }
 
@@ -379,6 +452,8 @@ fn with_inv_mod(test: impl FnOnce(&mut Game<'_>)) {
     OWN_OPEN.set(false);
     WRONG_BACKING.set(false);
     LEAK_OPEN.set(false);
+    WIDE_OPEN.set(false);
+    PICKUP_REFUSE.set(None);
     let mods: mod_api::Mods =
         vec![ModEntry::new("inv_slot_fixture", Box::new(InventoryMod))].into();
     mod_platform::testing::with_mods(mods, || with_base_game(test));
@@ -1757,5 +1832,201 @@ fn client_revision_two_swallows_quick_move_and_revision_three_forwards_it() {
             })
         );
         let _ = writer;
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn capacity_limited_registered_slot_tries_the_next_then_vanilla() {
+    with_inv_mod(|game| {
+        DYNAMIC_OPEN.set(true);
+        WIDE_OPEN.set(true);
+        open_to_lan(game);
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        p.inventory[9] = Some(ItemStack::new("minecraft:dirt", 2));
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_inventory_quick_move(game, 1, 9);
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert!(g.inventory[9].is_none(), "source leaves the main slot");
+        assert!(
+            g.inventory[20].is_none(),
+            "capacity-1 dynamic slot cannot take the whole stack"
+        );
+        assert_eq!(
+            g.inventory[19].as_ref().map(|s| (&*s.item, s.count)),
+            Some(("minecraft:dirt", 2)),
+            "the next eligible registered slot takes the whole stack"
+        );
+    });
+    with_inv_mod(|game| {
+        DYNAMIC_OPEN.set(true);
+        open_to_lan(game);
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        p.inventory[9] = Some(ItemStack::new("minecraft:dirt", 2));
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_inventory_quick_move(game, 1, 9);
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert!(
+            g.inventory[20].is_none(),
+            "capacity refusal does not consume the click"
+        );
+        assert_eq!(
+            g.inventory[0]
+                .as_ref()
+                .or(g.inventory[9].as_ref())
+                .map(|s| (&*s.item, s.count)),
+            Some(("minecraft:dirt", 2)),
+            "vanilla quick move runs after every registered slot refuses"
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn registered_quick_move_refuses_merge_into_quarantined_inventory_stack() {
+    use horizon_core::provenance::{Actor, Loaded, Location, MintSource, Minted, Query, StackId};
+
+    with_inv_mod(|game| {
+        open_to_lan(game);
+        let dir = tempfile::tempdir().unwrap();
+        let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+            "[antidupe]\nenabled=true\nmode='quarantine'\nlog=''",
+            dir.path(),
+        ) else {
+            panic!("expected quarantine ledger");
+        };
+        let mut held = ItemStack::new("minecraft:shulker_box", 1);
+        held.stack_id = StackId::from_raw(sink.reserve(1).start);
+        sink.minted(&Minted {
+            tick: 0,
+            id: held.stack_id,
+            item: held.item.clone(),
+            count: held.count,
+            actor: Actor::Server,
+            source: MintSource::Command,
+            at: Location::PlayerSlot {
+                player: 123,
+                slot: 9,
+            },
+        });
+        assert!(
+            sink.query_as(0, &Query::Quarantine(held.stack_id), 1, Actor::Server)
+                .lines[0]
+                .ends_with("held.")
+        );
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        p.inventory[9] = Some(held.clone());
+        p.inventory[20] = Some(ItemStack::new("minecraft:shulker_box", 1));
+        {
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.set_provenance(Some(sink));
+            hub.guests.push(p);
+        }
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_extra(
+            game,
+            1,
+            menu_extra_inventory::encode_quick_move(&menu_extra_inventory::QuickMove {
+                generation: 0,
+                id: "inv_slot_fixture:back".into(),
+            })
+            .unwrap(),
+        );
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(g.inventory[9].as_ref(), Some(&held));
+        assert_eq!(
+            g.inventory[20].as_ref().map(|s| &*s.item),
+            Some("minecraft:shulker_box"),
+            "held destination stack stays unchanged and the source is not merged"
+        );
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn bound_armour_and_refused_pickup_stay_on_shift_click() {
+    with_inv_mod(|game| {
+        DYNAMIC_OPEN.set(true);
+        open_to_lan(game);
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        let mut helmet = ItemStack::new("minecraft:iron_helmet", 1);
+        helmet
+            .data_mut()
+            .enchantments
+            .push(("minecraft:binding_curse".into(), 1));
+        p.armor[0] = Some(helmet.clone());
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_inventory_quick_move(game, 1, 5);
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(g.armor[0].as_ref(), Some(&helmet));
+        assert!(g.inventory[20].is_none());
+        assert!(g.inventory[9].is_none());
+    });
+    with_inv_mod(|game| {
+        DYNAMIC_OPEN.set(true);
+        PICKUP_REFUSE.set(Some((MenuContainer::Player, 9)));
+        open_to_lan(game);
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        p.inventory[9] = Some(ItemStack::new("minecraft:dirt", 1));
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_inventory_quick_move(game, 1, 9);
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(
+            g.inventory[9].as_ref().map(|s| &*s.item),
+            Some("minecraft:dirt")
+        );
+        assert!(g.inventory[20].is_none());
+    });
+}
+
+#[test]
+#[ignore = "daily"]
+fn registered_quick_move_insert_caps_to_destination_room() {
+    with_inv_mod(|game| {
+        open_to_lan(game);
+        let (mut p, _rx) = lan_guest_rev(1, 3);
+        for slot in 0..36 {
+            p.inventory[slot] = Some(ItemStack::new("minecraft:cobblestone", 64));
+        }
+        p.inventory[9] = Some(ItemStack::new("minecraft:stone", 63));
+        p.inventory[21] = Some(ItemStack::new("minecraft:stone", 64));
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        game.sync_guest_inventory_extra_slots(1, true);
+        send_extra(
+            game,
+            1,
+            menu_extra_inventory::encode_quick_move(&menu_extra_inventory::QuickMove {
+                generation: 0,
+                id: "inv_slot_fixture:redirect".into(),
+            })
+            .unwrap(),
+        );
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!(
+            g.inventory[9].as_ref().map(|s| s.count),
+            Some(64),
+            "merge fills only the destination slot's remaining room"
+        );
+        assert_eq!(
+            g.inventory[21].as_ref().map(|s| s.count),
+            Some(63),
+            "leftover returns to the registered slot"
+        );
+        assert!(
+            game.dropped.is_empty(),
+            "capped insert does not spill or drop"
+        );
+        let stone: u32 = g
+            .inventory
+            .iter()
+            .flatten()
+            .filter(|s| s.item.as_ref() == "minecraft:stone")
+            .map(|s| s.count)
+            .sum();
+        assert_eq!(stone, 127);
     });
 }
