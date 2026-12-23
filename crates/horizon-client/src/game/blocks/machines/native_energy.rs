@@ -141,15 +141,12 @@ mod tests {
     use mod_api::ServerHost;
 
     fn buffer(capacity: i32, max_insert: i32, max_extract: i32) -> ModEnergyBuffer {
-        {
-            let mut __value = ModEnergyBuffer::default();
-            __value.capacity = capacity;
-            __value.max_insert = max_insert;
-            __value.max_extract = max_extract;
-            __value.insert_faces = [true; 6];
-            __value.extract_faces = [true; 6];
-            __value.facing = None;
-            __value
+        ModEnergyBuffer {
+            capacity,
+            max_insert,
+            max_extract,
+            insert_faces: [true; 6],
+            extract_faces: [true; 6],
         }
     }
 
@@ -323,10 +320,9 @@ mod tests {
             // giving at most 500 an extract, by every side.
             let mut fills = [true; 6];
             fills[Direction::Up as usize] = false;
-            let buffer = {
-                let mut __value = buffer(1000, 300, 500);
-                __value.insert_faces = fills;
-                __value
+            let buffer = ModEnergyBuffer {
+                insert_faces: fills,
+                ..buffer(1000, 300, 500)
             };
             let tables = FxHashMap::from_iter([(block.0, Arc::new(buffer))]);
             game.world.block_entities.set_mod_energy(tables);

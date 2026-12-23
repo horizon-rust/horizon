@@ -47,27 +47,16 @@ impl mod_api::Hooks for BoundBookMod {
                     slots: vec![0],
                     result: 1,
                 },
-                {
-                    let mut __value = mod_api::Screen::default();
-                    __value.width = 176.0;
-                    __value.height = 166.0;
-                    __value.slots = vec![
-                        Some({
-                            let mut __value = mod_api::ScreenSlot::default();
-                            __value.position = [8.0, 18.0];
-                            __value.no_item_icon = None;
-                            __value
-                        }),
-                        Some({
-                            let mut __value = mod_api::ScreenSlot::default();
-                            __value.position = [80.0, 18.0];
-                            __value.no_item_icon = None;
-                            __value
-                        }),
-                    ];
-                    __value.recipe_book = Some(key.clone());
-                    __value.recipe_book_toggle = Some([153.0, 60.0]);
-                    __value
+                mod_api::Screen {
+                    width: 176.0,
+                    height: 166.0,
+                    slots: vec![
+                        Some([8.0, 18.0]),
+                        Some([80.0, 18.0]),
+                    ],
+                    recipe_book: Some(key.clone()),
+                    recipe_book_toggle: Some([153.0, 60.0]),
+                    ..Default::default()
                 },
             )
             .unwrap();
@@ -94,7 +83,7 @@ fn entering_inventory_requests_catalogue_for_preinstalled_bound_screen() {
                 block_origin: None,
                 window: 1,
                 block: Some("bound:block".into()),
-                player_equipment: false,
+                equipment: None,
                 data: Vec::new(),
                 extra: None,
                 screen: mod_api::RecipeBookLayout::registered_screen("bound:menu").unwrap(),
@@ -162,30 +151,19 @@ fn authoritative_custom_book_rebuilds_cached_geometry_without_observe_screen() {
                 block_origin: None,
                 window: 1,
                 block: Some("minecraft:stone".into()),
-                player_equipment: false,
+                equipment: None,
                 data: Vec::new(),
                 extra: None,
-                screen: {
-                    let mut __value = mod_api::Screen::default();
-                    __value.width = 176.0;
-                    __value.height = 166.0;
-                    __value.slots = vec![Some({
-                        let mut __value = mod_api::ScreenSlot::default();
-                        __value.position = [8.0, 18.0];
-                        __value.no_item_icon = None;
-                        __value
-                    })];
-                    __value.inventory_y = 84.0;
-                    __value.inventory_x = 8.0;
-                    __value.armor_x = 0.0;
-                    __value.armor_y = 0.0;
-                    __value.offhand_x = 0.0;
-                    __value.offhand_y = 0.0;
-                    __value.own_labels = false;
-                    __value.own_background = false;
-                    __value.recipe_book = Some(key.clone());
-                    __value.recipe_book_toggle = None;
-                    __value
+                screen: mod_api::Screen {
+                    width: 176.0,
+                    height: 166.0,
+                    slots: vec![Some([8.0, 18.0])],
+                    inventory_y: 84.0,
+                    inventory_x: 8.0,
+                    own_labels: false,
+                    own_background: false,
+                    recipe_book: Some(key.clone()),
+                    recipe_book_toggle: None,
                 },
                 slot_icons: Vec::new(),
             });

@@ -704,11 +704,13 @@ pub(super) fn register_render_pipelines(role: ExecutionRole) {
 }
 
 /// The native mods' meshing registrations, kept once at start, before resources load: colour
-/// resolvers, then the block tint sources that read them, then section geometry renderers.
+/// resolvers, then the block tint sources that read them, then section geometry renderers and
+/// face sprite pickers.
 pub(super) fn register_meshing(role: ExecutionRole) {
     register_color_resolvers(role);
     register_block_tint_sources(role);
     add_section_geometry(role);
+    register_face_sprite_pickers(role);
     register_skin_processors(role);
 }
 
@@ -742,6 +744,17 @@ fn add_section_geometry(role: ExecutionRole) {
     let mut registry = mod_api::SectionGeometryRegistry::default();
     Game::native_add_section_geometry(&RegistrationContext::new(), &mut registry);
     horizon_client::mesher::register_section_geometry(registry.into_renderers());
+}
+/// The native mods' face sprite pickers (`native_register_face_sprite_pickers`), kept once at
+/// start, before resources load; every resource load puts their sprites in the block atlas and
+/// every mesh of a section asks them for their blocks' faces.
+fn register_face_sprite_pickers(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    let mut registry = mod_api::FaceSpritePickerRegistry::default();
+    Game::native_register_face_sprite_pickers(&RegistrationContext::new(), &mut registry);
+    horizon_client::mesher::register_face_sprite_pickers(registry.into_registrations());
 }
 /// The native mods' entity render-state modifiers, kept once at start, before resources load.
 fn register_entity_render_state_modifiers(role: ExecutionRole) {
@@ -1263,8 +1276,14 @@ pub(in crate::game) fn register_iterated_registries(
     let path = Builtin::find(root).ok_or("registries.json not found")?;
     let builtin = Builtin::load(&path)?;
     if let Some(ids) = builtin.get("minecraft:entity_type") {
-        mod_api::__private::resolve_entity_types(ids.names.iter().map(String::as_str))
-            .map_err(|errors| errors.join("\n"))?;
+        let general_ids = mod_api::__private::general_entity_type_declarations()
+            .iter()
+            .map(|decl| decl.id.as_str())
+            .filter(|id| !ids.names.iter().any(|existing| existing == id));
+        mod_api::__private::resolve_entity_types(
+            ids.names.iter().map(String::as_str).chain(general_ids),
+        )
+        .map_err(|errors| errors.join("\n"))?;
     }
     if let Some(ids) = builtin.get("minecraft:game_event") {
         mod_api::__private::resolve_game_events(ids.names.iter().map(String::as_str))
@@ -1820,7 +1839,7 @@ impl Game<'_> {
         &self,
         context: horizon_world::native_load_context::LoopContext,
     ) -> PreparedLoopContext {
-        let game = Arc::new(context);
+        let game = Arc::new(context.with_attributes(Arc::clone(&self.motion.attributes)));
         let audio = self
             .options
             .execution_role
@@ -2067,6 +2086,7 @@ impl Game<'_> {
         self.prepared_world_texts
             .borrow_mut()
             .retire_disabled(&disabled);
+        self.close_udp_sockets_of_disabled(&disabled);
         self.mods.apply_code_switches(&disabled);
     }
 }

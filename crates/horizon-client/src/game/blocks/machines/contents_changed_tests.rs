@@ -910,11 +910,12 @@ fn mod_container_writes_mark_chunks_and_notify_once_on_commit() {
             game.world.block_entities.set_mod_containers(
                 [(
                     state.0,
-                    Arc::new({
-                        let mut __value = ModContainer::default();
-                        __value.slots = 2;
-                        __value.inputs = vec![1];
-                        __value
+                    Arc::new(ModContainer {
+                        slots: 2,
+                        // The capability writes below use slot 1; `accepts` refuses a slot the
+                        // container doesn't list as an input.
+                        inputs: vec![1],
+                        ..Default::default()
                     }),
                 )]
                 .into_iter()

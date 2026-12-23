@@ -3,8 +3,9 @@ use horizon_world::worldgen::overrides::{LevelHeight, ModDimension};
 use mod_api::{BiomeSourceKind, DimensionSettings};
 use serde_json::{Value, json};
 
-/// The dimension type's fields these settings set.
-fn dimension_type(settings: &DimensionSettings) -> Value {
+/// The dimension type's fields these settings set. `level_id` names the clock a held time runs
+/// on: the level's own id, so it never shares a clock that other levels follow.
+fn dimension_type(level_id: &str, settings: &DimensionSettings) -> Value {
     let mut json = json!({
         "min_y": settings.min_y,
         "height": settings.height,
@@ -81,6 +82,13 @@ fn dimension_type(settings: &DimensionSettings) -> Value {
     if let Some(clock) = clock {
         json["default_clock"] = json!(clock);
     }
+    if let Some(time) = settings.fixed_time {
+        // 26.3's type has no value: the level's time stands still by holding a clock of its
+        // own at it, so a level with a held time follows that clock, not the Overworld's.
+        json["has_fixed_time"] = json!(true);
+        json["horizon"]["fixed_time"] = json!(time);
+        json["default_clock"] = json!(level_id);
+    }
     json
 }
 /// The level stem's `biome_source`.
@@ -156,7 +164,7 @@ fn generator(settings: &DimensionSettings) -> Value {
 
 /// The actual engine dimension-type codec, called before registration is installed.
 pub(in crate::game) fn valid_shape(settings: &DimensionSettings) -> bool {
-    LevelHeight::of_json(&dimension_type(settings)).is_some()
+    LevelHeight::of_json(&dimension_type("", settings)).is_some()
 }
 
 pub(in crate::game) fn installed_dimensions() -> Vec<ModDimension> {
@@ -164,10 +172,11 @@ pub(in crate::game) fn installed_dimensions() -> Vec<ModDimension> {
         .into_iter()
         .map(|(id, settings)| {
             let stem = json!({"type": id, "generator": generator(&settings)});
+            let dimension_type = dimension_type(&id, &settings).to_string();
             ModDimension {
                 id,
                 stem: stem.to_string(),
-                dimension_type: dimension_type(&settings).to_string(),
+                dimension_type,
                 sea_level: settings.sea_level,
             }
         })
@@ -246,29 +255,37 @@ mod tests {
                 r.register_dimension("pocket", DimensionSettings::default());
                 r.register_dimension("other:pocket", DimensionSettings::default());
                 r.register_dimension("", DimensionSettings::default());
-                r.register_dimension("uneven", {
-                    let mut __value = DimensionSettings::default();
-                    __value.height = 40;
-                    __value.logical_height = 40;
-                    __value
-                });
-                r.register_dimension("low_ceiling", {
-                    let mut __value = DimensionSettings::default();
-                    __value.height = 64;
-                    __value
-                });
-                r.register_dimension("too_tall", {
-                    let mut __value = DimensionSettings::default();
-                    __value.min_y = 2016;
-                    __value.height = i32::MAX - 15;
-                    __value.logical_height = 0;
-                    __value
-                });
-                r.register_dimension("custom", {
-                    let mut __value = DimensionSettings::default();
-                    __value.generator = "test:void".into();
-                    __value
-                });
+                r.register_dimension(
+                    "uneven",
+                    DimensionSettings {
+                        height: 40,
+                        logical_height: 40,
+                        ..Default::default()
+                    },
+                );
+                r.register_dimension(
+                    "low_ceiling",
+                    DimensionSettings {
+                        height: 64,
+                        ..Default::default()
+                    },
+                );
+                r.register_dimension(
+                    "too_tall",
+                    DimensionSettings {
+                        min_y: 2016,
+                        height: i32::MAX - 15,
+                        logical_height: 0,
+                        ..Default::default()
+                    },
+                );
+                r.register_dimension(
+                    "custom",
+                    DimensionSettings {
+                        generator: "test:void".into(),
+                        ..Default::default()
+                    },
+                );
             }
         }
         let errors = install_parts(&[ModEntry::new("test", Box::new(Invalid))]).unwrap_err();
@@ -340,26 +357,30 @@ mod tests {
         #[mod_api::__subscriptions]
         impl Hooks for Flat {
             fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
-                r.register_dimension("plain", {
-                    let mut __value = mod_api::DimensionSettings::default();
-                    __value.generator = mod_api::FLAT_GENERATOR.into();
-                    __value.biome = "minecraft:desert".into();
-                    __value.flat = mod_api::FlatGenerator {
-                        layers: vec![
-                            mod_api::FlatLayer::new("minecraft:bedrock", 1),
-                            mod_api::FlatLayer::new("minecraft:sandstone", 3),
-                        ],
-                        features: true,
-                        structure_sets: vec!["minecraft:villages".into()],
+                r.register_dimension(
+                    "plain",
+                    mod_api::DimensionSettings {
+                        generator: mod_api::FLAT_GENERATOR.into(),
+                        biome: "minecraft:desert".into(),
+                        flat: mod_api::FlatGenerator {
+                            layers: vec![
+                                mod_api::FlatLayer::new("minecraft:bedrock", 1),
+                                mod_api::FlatLayer::new("minecraft:sandstone", 3),
+                            ],
+                            features: true,
+                            structure_sets: vec!["minecraft:villages".into()],
+                            ..Default::default()
+                        },
                         ..Default::default()
-                    };
-                    __value
-                });
-                r.register_dimension("void", {
-                    let mut __value = mod_api::DimensionSettings::default();
-                    __value.generator = mod_api::FLAT_GENERATOR.into();
-                    __value
-                });
+                    },
+                );
+                r.register_dimension(
+                    "void",
+                    mod_api::DimensionSettings {
+                        generator: mod_api::FLAT_GENERATOR.into(),
+                        ..Default::default()
+                    },
+                );
             }
         }
         install_parts(&[ModEntry::new("test", Box::new(Flat))]).unwrap();
@@ -405,14 +426,13 @@ mod tests {
     #[test]
     fn a_flat_dimension_the_codec_refuses_refuses_registration() {
         fn flat(layers: Vec<mod_api::FlatLayer>) -> mod_api::DimensionSettings {
-            {
-                let mut __value = mod_api::DimensionSettings::default();
-                __value.generator = mod_api::FLAT_GENERATOR.into();
-                __value.flat = mod_api::FlatGenerator {
+            mod_api::DimensionSettings {
+                generator: mod_api::FLAT_GENERATOR.into(),
+                flat: mod_api::FlatGenerator {
                     layers,
                     ..Default::default()
-                };
-                __value
+                },
+                ..Default::default()
             }
         }
         struct Bad;
@@ -429,12 +449,14 @@ mod tests {
                     ]),
                 );
                 r.register_dimension("nameless", flat(vec![mod_api::FlatLayer::new("", 1)]));
-                r.register_dimension("checkered", {
-                    let mut __value = flat(Vec::new());
-                    __value.biome_source = mod_api::BiomeSourceKind::Checkerboard;
-                    __value.biomes = vec!["minecraft:plains".into()];
-                    __value
-                });
+                r.register_dimension(
+                    "checkered",
+                    mod_api::DimensionSettings {
+                        biome_source: mod_api::BiomeSourceKind::Checkerboard,
+                        biomes: vec!["minecraft:plains".into()],
+                        ..flat(Vec::new())
+                    },
+                );
                 r.register_chunk_generator("flat", Void);
             }
         }
@@ -484,11 +506,13 @@ mod tests {
         #[mod_api::__subscriptions]
         impl Hooks for Dimension {
             fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
-                r.register_dimension("pocket", {
-                    let mut __value = mod_api::DimensionSettings::default();
-                    __value.generator = "later:void".into();
-                    __value
-                });
+                r.register_dimension(
+                    "pocket",
+                    mod_api::DimensionSettings {
+                        generator: "later:void".into(),
+                        ..Default::default()
+                    },
+                );
             }
         }
         struct Generator;
@@ -685,17 +709,19 @@ mod tests {
         #[mod_api::__subscriptions]
         impl Hooks for Pocket {
             fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
-                r.register_dimension("test:pocket", {
-                    let mut __value = mod_api::DimensionSettings::default();
-                    __value.min_y = -128;
-                    __value.height = 448;
-                    __value.logical_height = 320;
-                    __value.has_skylight = false;
-                    __value.has_ceiling = true;
-                    __value.noise_settings = "minecraft:caves".into();
-                    __value.biome = "minecraft:lush_caves".into();
-                    __value
-                });
+                r.register_dimension(
+                    "test:pocket",
+                    mod_api::DimensionSettings {
+                        min_y: -128,
+                        height: 448,
+                        logical_height: 320,
+                        has_skylight: false,
+                        has_ceiling: true,
+                        noise_settings: "minecraft:caves".into(),
+                        biome: "minecraft:lush_caves".into(),
+                        ..Default::default()
+                    },
+                );
             }
         }
         install_parts(&[ModEntry::new("test", Box::new(Pocket))]).unwrap();
@@ -730,6 +756,104 @@ mod tests {
             })
         );
     }
+    /// A dimension type that holds a time runs on a clock of its own standing at that time:
+    /// ticking and `/time` in it leave it there while the Overworld's clock runs on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_mod_level_with_a_fixed_time_keeps_it_while_the_overworld_runs() {
+        use crate::game::native_entity_refs::tests::with_game;
+        use crate::game::world_loading::WorldRequest;
+        use std::sync::Arc;
+        struct FixedPocket;
+        #[mod_api::__subscriptions]
+        impl Hooks for FixedPocket {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_dimension(
+                    "pocket",
+                    mod_api::DimensionSettings {
+                        generator: mod_api::FLAT_GENERATOR.into(),
+                        has_fixed_time: true,
+                        fixed_time: Some(18_000),
+                        ..Default::default()
+                    },
+                );
+            }
+        }
+        fn write(path: &std::path::Path, bytes: impl AsRef<[u8]>) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytes).unwrap();
+        }
+        let scratch = tempfile::tempdir().unwrap();
+        let (major, minor) = horizon_core::version::DATA_PACK_FORMAT;
+        let meta = serde_json::json!({"pack": {
+            "description": "fixed time dimension",
+            "min_format": [major, minor],
+            "max_format": [major, minor],
+        }});
+        let pack = scratch.path().join("datapacks/fixedtime");
+        write(&pack.join("pack.mcmeta"), meta.to_string());
+        write(
+            &scratch.path().join("datapacks.json"),
+            r#"{"enabled":["vanilla","file/fixedtime"],"disabled":[]}"#,
+        );
+        let mods: mod_api::Mods =
+            vec![ModEntry::new("fixed_time_test", Box::new(FixedPocket))].into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let pocket = installed_dimensions()
+                    .into_iter()
+                    .find(|dimension| dimension.id == "fixed_time_test:pocket")
+                    .expect("the test mod registered its dimension");
+                write(
+                    &pack.join("data/fixed_time_test/dimension/pocket.json"),
+                    pocket.stem,
+                );
+                write(
+                    &pack.join("data/fixed_time_test/dimension_type/pocket.json"),
+                    pocket.dimension_type,
+                );
+                write(
+                    &pack.join("data/fixed_time_test/world_clock/pocket.json"),
+                    "{}",
+                );
+                let mut request = WorldRequest::new(
+                    "fixed_time",
+                    Some("Fixed Time"),
+                    Some(12_345),
+                    true,
+                    None,
+                    Arc::new(horizon_client::gamerules::RuleRegistry::vanilla()),
+                )
+                .unwrap();
+                request.save_root = scratch.path().to_owned();
+                game.load_world(request).unwrap();
+                game.set_allow_commands(true);
+
+                let overworld = game.level("minecraft:overworld").unwrap();
+                let pocket = crate::game::Dim::from_id("fixed_time_test:pocket");
+                game.enter_level(pocket).unwrap();
+                let level = game.level("fixed_time_test:pocket").unwrap();
+                let facts = level.dimension_type(game).unwrap();
+                assert_eq!(facts.fixed_time, Some(18_000));
+                assert!(facts.has_fixed_time);
+                assert_eq!(level.clock_time(game), Some(18_000));
+                // the sky's timelines name the Overworld's clock, yet read the held midnight
+                assert_eq!(game.sky_darken_in(&game.world, pocket), 11);
+                let before = overworld.day_time(game).unwrap();
+
+                assert!(game.run_command("time add 1000"));
+                assert_eq!(level.clock_time(game), Some(18_000));
+                for _ in 0..5 {
+                    game.tick_server(false).unwrap();
+                }
+                assert_eq!(level.clock_time(game), Some(18_000));
+                assert!(
+                    overworld.day_time(game).unwrap() > before,
+                    "the Overworld's clock runs on"
+                );
+            });
+        });
+    }
     #[test]
     fn dimension_shape_edges_refuse_before_install_with_exact_mod_message() {
         struct Shape(DimensionSettings);
@@ -745,12 +869,11 @@ mod tests {
             (2016, 16, 16),
             (-64, 384, 384),
         ] {
-            let settings = {
-                let mut __value = DimensionSettings::default();
-                __value.min_y = min_y;
-                __value.height = height;
-                __value.logical_height = logical_height;
-                __value
+            let settings = DimensionSettings {
+                min_y,
+                height,
+                logical_height,
+                ..Default::default()
             };
             install_parts(&[ModEntry::new(
                 "shape_mod",
@@ -773,12 +896,11 @@ mod tests {
             (2016, 32, 0),
             (2016, 2147483632, 0),
         ] {
-            let settings = {
-                let mut __value = DimensionSettings::default();
-                __value.min_y = min_y;
-                __value.height = height;
-                __value.logical_height = logical_height;
-                __value
+            let settings = DimensionSettings {
+                min_y,
+                height,
+                logical_height,
+                ..Default::default()
             };
             let error = install_parts(&[ModEntry::new("shape_mod", Box::new(Shape(settings)))])
                 .unwrap_err();
@@ -874,7 +996,7 @@ mod main_dimension_tests {
         let settings = DimensionSettings::default();
         assert!(valid_shape(&settings));
         assert_eq!(settings.invalid_field(), None);
-        let json = dimension_type(&settings);
+        let json = dimension_type("test:clock", &settings);
         assert_eq!(json["coordinate_scale"], 1.0);
         assert_eq!(json["infiniburn"], "#minecraft:infiniburn_overworld");
         assert_eq!(json["monster_spawn_light_level"]["max_inclusive"], 7);
@@ -887,20 +1009,21 @@ mod main_dimension_tests {
 
     #[test]
     fn sky_visibility_settings_reach_the_dimension_type_json() {
-        let settings = {
-            let mut __value = DimensionSettings::default();
-            __value.hide_sun = true;
-            __value.hide_moon = false;
-            __value.hide_sunrise = true;
-            __value
+        let settings = DimensionSettings {
+            hide_sun: true,
+            hide_moon: false,
+            hide_sunrise: true,
+            ..Default::default()
         };
-        let json = dimension_type(&settings);
+        let json = dimension_type("test:clock", &settings);
         assert_eq!(json["horizon"]["sky"]["hide_sun"], true);
         assert_eq!(json["horizon"]["sky"]["hide_moon"], false);
         assert_eq!(json["horizon"]["sky"]["hide_sunrise"], true);
-        assert!(dimension_type(&DimensionSettings::default())
-            .get("horizon")
-            .is_none());
+        assert!(
+            dimension_type("test:clock", &DimensionSettings::default())
+                .get("horizon")
+                .is_none()
+        );
     }
 
     #[test]
@@ -941,16 +1064,15 @@ mod rule_tests {
     fn the_day_cycle_reaches_the_games_facts() {
         use horizon_world::dimension_type::DimensionFacts;
         let facts = |cycle: &str| {
-            let settings = {
-                let mut __value = DimensionSettings::default();
-                __value.day_cycle = cycle.into();
-                __value
+            let settings = DimensionSettings {
+                day_cycle: cycle.into(),
+                ..Default::default()
             };
             assert_eq!(settings.invalid_field(), None);
             DimensionFacts::patched(
                 DimensionFacts::overworld(),
                 "test:cycle",
-                &dimension_type(&settings),
+                &dimension_type("test:clock", &settings),
             )
             .unwrap()
         };
@@ -966,12 +1088,39 @@ mod rule_tests {
         assert_eq!(end.default_clock.as_deref(), Some("minecraft:the_end"));
         let none = facts("none");
         assert!(none.timelines.is_empty() && none.default_clock.is_none());
-        let bad = {
-            let mut __value = DimensionSettings::default();
-            __value.day_cycle = "forever".into();
-            __value
+        let bad = DimensionSettings {
+            day_cycle: "forever".into(),
+            ..Default::default()
         };
         assert!(bad.invalid_field().unwrap().contains("day_cycle"));
+    }
+
+    /// A held time gives the level a clock of its own, which the game's facts read back as the
+    /// same time, so every time-of-day read of that level answers it.
+    #[test]
+    fn the_fixed_time_reaches_the_games_facts() {
+        use horizon_world::dimension_type::DimensionFacts;
+        let settings = DimensionSettings {
+            fixed_time: Some(7500),
+            ..Default::default()
+        };
+        assert_eq!(settings.invalid_field(), None);
+        let json = dimension_type("test:fixed", &settings);
+        assert_eq!(json["has_fixed_time"], true);
+        assert_eq!(json["horizon"]["fixed_time"], 7500);
+        assert_eq!(json["default_clock"], "test:fixed");
+        let facts =
+            DimensionFacts::patched(DimensionFacts::overworld(), "test:fixed", &json).unwrap();
+        assert_eq!(facts.fixed_time, Some(7500));
+        assert!(facts.has_fixed_time);
+        assert_eq!(facts.default_clock.as_deref(), Some("test:fixed"));
+        // the level does not share the Overworld's clock, whose time keeps running
+        assert_ne!(facts.default_clock.as_deref(), Some("minecraft:overworld"));
+        let bad = DimensionSettings {
+            fixed_time: Some(-1),
+            ..Default::default()
+        };
+        assert!(bad.invalid_field().unwrap().contains("fixed_time"));
     }
 
     /// The bed rule goes into the dimension type as vanilla's `bed_rule` attribute, and the game's
@@ -979,19 +1128,18 @@ mod rule_tests {
     #[test]
     fn the_bed_rule_reaches_the_games_facts() {
         use horizon_world::dimension_type::{BedRuleTest, DimensionFacts};
-        let settings = {
-            let mut __value = DimensionSettings::default();
-            __value.bed_can_sleep = "never".into();
-            __value.bed_can_set_spawn = "when_dark".into();
-            __value.bed_destroy_on_use = true;
-            __value.bed_destroy_on_leave = true;
-            __value
+        let settings = DimensionSettings {
+            bed_can_sleep: "never".into(),
+            bed_can_set_spawn: "when_dark".into(),
+            bed_destroy_on_use: true,
+            bed_destroy_on_leave: true,
+            ..Default::default()
         };
         assert_eq!(settings.invalid_field(), None);
         let facts = DimensionFacts::patched(
             DimensionFacts::overworld(),
             "test:bedless",
-            &dimension_type(&settings),
+            &dimension_type("test:clock", &settings),
         )
         .unwrap();
         assert_eq!(facts.bed_rule.can_sleep, BedRuleTest::Never);
@@ -1000,25 +1148,23 @@ mod rule_tests {
         // the straw bed has its own rule, vanilla's by default
         assert_eq!(facts.straw_bed_rule.can_set_spawn, BedRuleTest::Never);
         assert!(!facts.straw_bed_rule.destroy_on_use && facts.straw_bed_rule.destroy_on_leave);
-        let straw = {
-            let mut __value = DimensionSettings::default();
-            __value.straw_bed_can_sleep = "always".into();
-            __value.straw_bed_destroy_on_use = true;
-            __value.straw_bed_destroy_on_leave = false;
-            __value
+        let straw = DimensionSettings {
+            straw_bed_can_sleep: "always".into(),
+            straw_bed_destroy_on_use: true,
+            straw_bed_destroy_on_leave: false,
+            ..Default::default()
         };
         let facts = DimensionFacts::patched(
             DimensionFacts::overworld(),
             "test:straw",
-            &dimension_type(&straw),
+            &dimension_type("test:clock", &straw),
         )
         .unwrap();
         assert_eq!(facts.straw_bed_rule.can_sleep, BedRuleTest::Always);
         assert!(facts.straw_bed_rule.destroy_on_use && !facts.straw_bed_rule.destroy_on_leave);
-        let bad = {
-            let mut __value = DimensionSettings::default();
-            __value.bed_can_sleep = "sometimes".into();
-            __value
+        let bad = DimensionSettings {
+            bed_can_sleep: "sometimes".into(),
+            ..Default::default()
         };
         assert!(bad.invalid_field().unwrap().contains("bed_can_sleep"));
     }
@@ -1153,11 +1299,10 @@ mod biome_source_tests {
         let points = |edit: fn(&mut BiomePoint)| {
             let mut p = point();
             edit(&mut p);
-            {
-                let mut __value = DimensionSettings::default();
-                __value.biome_source = BiomeSourceKind::Points;
-                __value.biome_points = vec![p];
-                __value
+            DimensionSettings {
+                biome_source: BiomeSourceKind::Points,
+                biome_points: vec![p],
+                ..Default::default()
             }
             .invalid_biome_source()
             .unwrap_or_default()
@@ -1173,12 +1318,11 @@ mod biome_source_tests {
         assert!(points(|p| p.biome.clear()).contains("biome point"));
         // A valid points source still refuses a chunk generator of the mod's own.
         assert!(
-            {
-                let mut __value = DimensionSettings::default();
-                __value.biome_source = BiomeSourceKind::Points;
-                __value.biome_points = vec![point()];
-                __value.generator = "mymod:void".into();
-                __value
+            DimensionSettings {
+                biome_source: BiomeSourceKind::Points,
+                biome_points: vec![point()],
+                generator: "mymod:void".into(),
+                ..Default::default()
             }
             .invalid_biome_source()
             .unwrap_or_default()
@@ -1193,21 +1337,20 @@ mod visual_tests {
 
     #[test]
     fn the_sky_fog_and_clouds_are_written_only_when_set() {
-        let plain = dimension_type(&DimensionSettings::default());
+        let plain = dimension_type("test:plain", &DimensionSettings::default());
         assert!(
             plain["attributes"]
                 .get("minecraft:visual/sky_color")
                 .is_none()
         );
-        let settings = {
-            let mut __value = DimensionSettings::default();
-            __value.sky_color = Some("#112233".into());
-            __value.fog_color = Some("#445566".into());
-            __value.cloud_height = Some(192.0);
-            __value
+        let settings = DimensionSettings {
+            sky_color: Some("#112233".into()),
+            fog_color: Some("#445566".into()),
+            cloud_height: Some(192.0),
+            ..Default::default()
         };
         assert_eq!(settings.invalid_field(), None);
-        let attributes = &dimension_type(&settings)["attributes"];
+        let attributes = &dimension_type("test:clock", &settings)["attributes"];
         assert_eq!(attributes["minecraft:visual/sky_color"], "#112233");
         assert_eq!(attributes["minecraft:visual/fog_color"], "#445566");
         assert_eq!(attributes["minecraft:visual/cloud_height"], 192.0);
@@ -1216,10 +1359,9 @@ mod visual_tests {
     #[test]
     fn a_colour_that_is_not_rrggbb_is_refused() {
         for bad in ["112233", "#12345", "#12345g", "#1234567"] {
-            let settings = {
-                let mut __value = DimensionSettings::default();
-                __value.sky_color = Some(bad.into());
-                __value
+            let settings = DimensionSettings {
+                sky_color: Some(bad.into()),
+                ..Default::default()
             };
             assert!(
                 settings.invalid_field().unwrap().contains("#rrggbb"),

@@ -133,6 +133,17 @@ impl mod_api::LevelHost for FireOddsView<'_, '_> {
             .name;
         super::native_block_entity_refs::save_without_metadata(self.world, key, block_entity, block)
     }
+    fn block_entity_data_at(&self, pos: [i32; 3]) -> Option<mod_api::Compound> {
+        let [x, y, z] = pos;
+        let block = &self
+            .game
+            .pack
+            .assets
+            .registry
+            .state(self.world.block(x, y, z))?
+            .name;
+        super::native_block_entity_refs::block_entity_data_at(self.world, block, pos)
+    }
     fn block_state(&self, [x, y, z]: [i32; 3]) -> Option<mod_api::BlockState> {
         use super::api_values::TryIntoApi;
         self.world.block(x, y, z).try_into_api().ok()
@@ -434,7 +445,8 @@ impl Game<'_> {
         let world = self.native_level_read_world(level)?;
         // A 26.4 server's columns hold a biome per block, zoomed already: the block's, or for the noise
         // biome its quart cell's centre block (`chunk::noise_biomes_of`).
-        if let Some(chunk) = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4))
+        let chunk_here = world.chunks.get(&(pos[0] >> 4, pos[2] >> 4));
+        if let Some(chunk) = chunk_here
             && chunk.block_biomes()
         {
             let y = pos[1].clamp(world.shape.min_y, world.shape.max_y() - 1);
@@ -448,6 +460,16 @@ impl Game<'_> {
             } else {
                 self.levels.parked_streaming_of(level.dimension_id())?
             };
+            if let Some(chunk) = chunk_here
+                && horizon_core::biome::BiomeZoom::stays_in_column(block_pos(pos))
+                && let Some(biome) = chunk.uniform_zoomed_biome_y(
+                    pos[1],
+                    world.shape.min_y,
+                    world.shape.max_y() - 1,
+                )
+            {
+                return Some(biome);
+            }
             streaming.biome_zoom.quart_at_block(block_pos(pos))
         } else {
             pos.map(|v| v >> 2)
@@ -520,6 +542,43 @@ impl Game<'_> {
     ) -> Option<mod_api::BiomeProperties> {
         self.native_level_read_world(level)?;
         world_biomes!(self).properties(biome)
+    }
+
+    /// `Biome.getHeightAdjustedTemperature` for the zoomed biome at `pos` using the level's sea level.
+    pub(super) fn level_temperature_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<f32> {
+        let biome = self.native_biome_index(level, pos, true)?;
+        let sea_level = crate::game::Dim::sea_level_of_id(level.dimension_id());
+        Some(
+            world_biomes!(self)
+                .get(biome)
+                .temperature_at(block_pos(pos), sea_level),
+        )
+    }
+
+    /// `Biome.getPrecipitationAt` for the zoomed biome at `pos` using the level's sea level.
+    pub(super) fn level_precipitation_at(
+        &self,
+        level: LevelRef,
+        pos: [i32; 3],
+    ) -> Option<mod_api::BiomePrecipitation> {
+        let biome = self.native_biome_index(level, pos, true)?;
+        let sea_level = crate::game::Dim::sea_level_of_id(level.dimension_id());
+        Some(
+            match world_biomes!(self)
+                .get(biome)
+                .precipitation_at(block_pos(pos), sea_level)
+            {
+                horizon_world::worldgen::biome_temperature::Precipitation::None => {
+                    mod_api::BiomePrecipitation::None
+                }
+                horizon_world::worldgen::biome_temperature::Precipitation::Rain => {
+                    mod_api::BiomePrecipitation::Rain
+                }
+                horizon_world::worldgen::biome_temperature::Precipitation::Snow => {
+                    mod_api::BiomePrecipitation::Snow
+                }
+            },
+        )
     }
 
     /// `ServerLevel.getLogicalHeight`: the dimension's logical height, not its build height.
@@ -718,7 +777,7 @@ impl Game<'_> {
         let mut push = |kind: &str, level| direct.push(ChunkTicket::new(kind.into(), level));
         tickets.visit_direct_tickets(pos, &mut push);
         let forced_level = i32::from(ticket_levels::ENTITY_TICKING);
-        if streaming.commanded().contains(&pos) {
+        if streaming.is_commanded(pos.0, pos.1) {
             push("forced", forced_level);
         }
         for controller in streaming
@@ -787,11 +846,8 @@ impl Game<'_> {
     /// loaded or not; a mod's own ticket on it does not count. None for a stale handle or on a client.
     pub(super) fn chunk_forced(&self, chunk: ChunkRef) -> Option<bool> {
         let [x, z] = chunk.pos();
-        Some(
-            self.native_level_streaming(chunk.level())?
-                .commanded()
-                .contains(&(x, z)),
-        )
+        // Kept by stored chunk: a chunk named at any alias is forced as its stored one is.
+        Some(self.native_level_streaming(chunk.level())?.is_commanded(x, z))
     }
     /// `/forceload add` or `remove` of one chunk (`ServerLevel.setChunkForced`):
     /// true when the forced set changed. A forced chunk is kept loaded and
@@ -847,7 +903,9 @@ impl Game<'_> {
             }
         }
         for ticket in loaded {
-            self.streaming.set_mod_forced(ticket, true);
+            let footprint = TicketController::from_slot(ticket.controller)
+                .map_or(mod_api::TicketFootprint::Vanilla, TicketController::footprint);
+            self.streaming.set_mod_forced(ticket, footprint, true);
         }
     }
     /// The chunk ticket of `controller` for `owner` on `chunk`
@@ -863,8 +921,8 @@ impl Game<'_> {
     /// scoped by (controller, owner, chunk), so two owners in one chunk, or
     /// two controllers, release separately. They are saved in
     /// `data/horizon/mod_chunk_tickets.dat` under the controller's id; when
-    /// the world loads, those of a controller no loaded mod registers are
-    /// discarded. False outside a mod's hook, for another mod's controller, on
+    /// the world loads, those of a controller no loaded mod registers stay
+    /// in the file and force nothing. False outside a mod's hook, for another mod's controller, on
     /// a client, for a chunk outside the world and for a level the server has
     /// not opened.
     pub(super) fn chunk_set_mod_forced(
@@ -882,8 +940,9 @@ impl Game<'_> {
             chunk: (x, z),
             natural_spawning,
         };
+        let footprint = controller.footprint();
         self.mod_ticket_streaming(chunk, controller)
-            .is_some_and(|streaming| streaming.set_mod_forced(ticket, forced))
+            .is_some_and(|streaming| streaming.set_mod_forced(ticket, footprint, forced))
     }
     /// A runtime-only ticket of `controller` for `operation` on `chunk`, as
     /// `chunk_set_mod_forced` holds a saved one, with the same refusals. Kept
@@ -904,8 +963,32 @@ impl Game<'_> {
             chunk: (x, z),
             natural_spawning,
         };
+        let footprint = controller.footprint();
         self.mod_ticket_streaming(chunk, controller)
-            .is_some_and(|streaming| streaming.set_transient_forced(ticket, forced))
+            .is_some_and(|streaming| streaming.set_transient_forced(ticket, footprint, forced))
+    }
+    /// `chunk_set_transient_forced` with natural spawning for the loader block `loader`.
+    pub(super) fn chunk_set_transient_loader(
+        &mut self,
+        chunk: ChunkRef,
+        controller: TicketController,
+        operation: u128,
+        loader: mod_api::ChunkLoader,
+        forced: bool,
+    ) -> bool {
+        if !forced {
+            return self.chunk_set_transient_forced(chunk, controller, operation, false, true);
+        }
+        let [x, z] = chunk.pos();
+        let ticket = horizon_client::mod_chunk_tickets::TransientTicket {
+            controller: controller.slot(),
+            operation,
+            chunk: (x, z),
+            natural_spawning: true,
+        };
+        let footprint = controller.footprint();
+        self.mod_ticket_streaming(chunk, controller)
+            .is_some_and(|streaming| streaming.hold_transient_loader(ticket, footprint, loader))
     }
     /// The streaming of `chunk`'s level for a ticket of `controller`: None
     /// outside the calling mod's own controller, for a chunk outside the
@@ -3753,6 +3836,144 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn saved_tickets_open_unopened_dimensions_on_startup() {
+        mod_platform::testing::with_mods(mods(), || {
+            with_game(|game| {
+                let (mod_dim, forced_dim) = match game.dim {
+                    Dim::Overworld => (Dim::Nether, Dim::End),
+                    Dim::Nether => (Dim::End, Dim::Overworld),
+                    _ => (Dim::Nether, Dim::Overworld),
+                };
+                let back = game.dim;
+                let world_dir = tempfile::tempdir().unwrap();
+                let world = world_dir.path().to_path_buf();
+                game.world_root = world.clone();
+                // An unregistered controller alone must not open its dimension.
+                let mod_save = horizon_client::save::SaveDir::new(
+                    horizon_client::save::dimension_dir(&world, mod_dim.id()),
+                    mod_dim.shape(),
+                );
+                let mut dead = horizon_client::mod_chunk_tickets::ModTickets::default();
+                dead.insert(ModTicket {
+                    controller: 0,
+                    owner: TicketOwner::Block([1, 64, 1]),
+                    chunk: (5, 5),
+                    natural_spawning: false,
+                });
+                mod_save
+                    .save_mod_tickets(&dead, |_| Some("missing:controller"))
+                    .unwrap();
+                game.open_saved_portal_levels().unwrap();
+                assert!(!game.levels.parked.contains_key(&mod_dim));
+                assert!(!game.levels.parked.contains_key(&forced_dim));
+                // Saved registered mod tickets and /forceload chunks both open
+                // their dimensions, validate mod tickets, and schedule ticks.
+                let mut tickets = horizon_client::mod_chunk_tickets::ModTickets::default();
+                tickets.insert(saved("machines:quarry", [1, 64, 1], (7, 7)));
+                tickets.insert(saved("machines:quarry", [9, 64, 9], (8, 8)));
+                let absent = ModTicket {
+                    controller: u32::MAX,
+                    owner: TicketOwner::Entity(42),
+                    chunk: (5, 5),
+                    natural_spawning: true,
+                };
+                tickets.insert(absent.clone());
+                mod_save
+                    .save_mod_tickets(&tickets, |slot| {
+                        if slot == u32::MAX {
+                            Some("missing:controller")
+                        } else {
+                            TicketController::from_slot(slot).map(TicketController::id)
+                        }
+                    })
+                    .unwrap();
+                let forced_save = horizon_client::save::SaveDir::new(
+                    horizon_client::save::dimension_dir(&world, forced_dim.id()),
+                    forced_dim.shape(),
+                );
+                forced_save
+                    .save_chunk_tickets(&std::collections::HashSet::from([(3, 4)]), &[])
+                    .unwrap();
+                SEEN.take();
+                game.open_saved_portal_levels().unwrap();
+                assert_eq!(game.dim, back);
+                let mod_parked = game.levels.parked_streaming_of(mod_dim.id()).unwrap();
+                assert!(!mod_parked.forced.contains(&(5, 5)));
+                assert!(!mod_parked.forced.contains(&(7, 7)));
+                assert!(mod_parked.forced.contains(&(8, 8)));
+                let forced_parked = game.levels.parked_streaming_of(forced_dim.id()).unwrap();
+                assert!(forced_parked.commanded().contains(&(3, 4)));
+                assert!(forced_parked.forced.contains(&(3, 4)));
+                let seen = SEEN.take();
+                assert!(seen.contains(&("machines:quarry", vec![[1, 64, 1], [9, 64, 9]])));
+                let ticking = game.levels_to_tick();
+                assert!(ticking.contains(&mod_dim));
+                assert!(ticking.contains(&forced_dim));
+                // Saving the automatically opened level keeps an absent mod's
+                // tickets exactly once, but doesn't revive a rejected ticket.
+                game.enter_level(mod_dim).unwrap();
+                game.save_chunk_tickets().unwrap();
+                game.save_chunk_tickets().unwrap();
+                assert_eq!(
+                    mod_save.load_mod_tickets(known_slot),
+                    [saved("machines:quarry", [9, 64, 9], (8, 8))]
+                );
+                assert_eq!(
+                    mod_save
+                        .load_mod_tickets(|id| (id == "missing:controller").then_some(u32::MAX)),
+                    [absent]
+                );
+                game.enter_level(back).unwrap();
+            });
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_failed_ticketed_level_does_not_block_the_next_one() {
+        with_game(|game| {
+            let world = tempfile::tempdir().unwrap();
+            game.world_root = world.path().to_path_buf();
+            let back = game.dim;
+            assert_eq!(back, Dim::Overworld);
+            for dim in [Dim::Nether, Dim::End] {
+                let save = horizon_client::save::SaveDir::new(
+                    horizon_client::save::dimension_dir(world.path(), dim.id()),
+                    dim.shape(),
+                );
+                save.save_chunk_tickets(&std::collections::HashSet::from([(1, 2)]), &[])
+                    .unwrap();
+                if dim == Dim::Nether {
+                    let journal = horizon_world::world_storage::DIMENSION_CONVERT_JOURNALS[0];
+                    std::fs::write(save.root.join(journal), []).unwrap();
+                    assert!(game.open_level(dim).is_err());
+                }
+            }
+            game.open_saved_portal_levels().unwrap();
+            assert_eq!(game.dim, back);
+            assert!(!game.levels.parked.contains_key(&Dim::Nether));
+            assert!(game.levels_to_tick().contains(&Dim::End));
+
+            // A built-in level with portal tickets has to open.
+            let nether = horizon_client::save::SaveDir::new(
+                horizon_client::save::dimension_dir(world.path(), Dim::Nether.id()),
+                Dim::Nether.shape(),
+            );
+            let portal = horizon_client::ticket_levels::PortalTicket {
+                chunk: (1, 2),
+                level: 30,
+                ticks_left: 300,
+            };
+            nether
+                .save_chunk_tickets(&Default::default(), &[portal])
+                .unwrap();
+            assert!(game.open_saved_portal_levels().is_err());
+            assert_eq!(game.dim, back);
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn validation_sees_the_saved_tickets_not_ones_added_after_the_load() {
         with_machines(|game| {
             let level = game.level(game.dim.id()).unwrap();
@@ -3768,6 +3989,98 @@ mod tests {
             game.validate_mod_chunk_tickets(game.dim);
             assert!(!game.streaming.forced.contains(&(7, 7)), "saved one pruned");
             assert!(game.streaming.forced.contains(&(6, 6)), "fresh one kept");
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn compact_ticket_footprints_control_exact_ticking_area() {
+        struct Loaders;
+        #[mod_api::__subscriptions]
+        impl Hooks for Loaders {
+            fn register(&self, r: &mut dyn Registrar, _: &mod_api::RegistrationContext) {
+                r.register_ticket_controller_with_footprint(
+                    "single",
+                    false,
+                    mod_api::TicketFootprint::Compact1x1,
+                );
+                r.register_ticket_controller_with_footprint(
+                    "grid3",
+                    false,
+                    mod_api::TicketFootprint::Compact3x3,
+                );
+            }
+        }
+        let mods: mod_api::Mods = vec![ModEntry::new("loaders", Box::new(Loaders))].into();
+        mod_platform::testing::with_mods(mods, || {
+            with_game(|game| {
+                let single = controller("loaders:single");
+                let grid3 = controller("loaders:grid3");
+                let level = game.level(game.dim.id()).unwrap();
+                let c1 = game.level_chunk_ref(level, [50, 0]).unwrap();
+                let c3 = game.level_chunk_ref(level, [80, 0]).unwrap();
+
+                {
+                    let _guard = in_mod("loaders");
+                    assert!(c1.set_transient_forced(game, single, 1, true, false));
+                    assert!(c3.set_mod_forced(
+                        game,
+                        grid3,
+                        TicketOwner::Block([1280, 64, 0]),
+                        true,
+                        false
+                    ));
+                }
+                game.update_chunk_tickets();
+
+                // Compact1x1 at (50, 0): center entity-ticks, ±1 is FULL (not block-ticking), ±2 is unloaded.
+                let levels = game.tickets.levels();
+                assert!(levels.entity_ticking(50, 0));
+                assert!(!levels.block_ticking(51, 0) && !levels.entity_ticking(51, 0));
+                assert_eq!(
+                    game.tickets.loading_level(51, 0),
+                    horizon_client::ticket_levels::FULL
+                );
+                assert_eq!(
+                    game.tickets.loading_level(52, 0),
+                    horizon_client::ticket_levels::UNLOADED
+                );
+
+                // Compact3x3 at (80, 0): ±1 entity-ticks, ±2 is FULL (not block-ticking), ±3 is unloaded.
+                assert!(levels.entity_ticking(80, 0));
+                assert!(levels.entity_ticking(81, -1));
+                assert!(!levels.block_ticking(82, 0) && !levels.entity_ticking(82, 0));
+                assert_eq!(
+                    game.tickets.loading_level(82, 0),
+                    horizon_client::ticket_levels::FULL
+                );
+                assert_eq!(
+                    game.tickets.loading_level(83, 0),
+                    horizon_client::ticket_levels::UNLOADED
+                );
+
+                // Overlapping /forceload on (50, 0) adds vanilla BLOCK_TICKING at ±1 without losing compact state.
+                game.streaming.set_forced(50, 0, true);
+                game.update_chunk_tickets();
+                assert!(game.tickets.levels().block_ticking(51, 0));
+                game.streaming.set_forced(50, 0, false);
+                game.update_chunk_tickets();
+                assert!(game.tickets.levels().entity_ticking(50, 0));
+                assert!(!game.tickets.levels().block_ticking(51, 0));
+
+                // Reloading a saved compact ticket restores its compact footprint.
+                let saved_c3 = vec![saved("loaders:grid3", [1280, 64, 0], (100, 0))];
+                game.streaming.load_forced(Default::default(), saved_c3);
+                game.validate_mod_chunk_tickets(game.dim);
+                game.update_chunk_tickets();
+                let reloaded = game.tickets.levels();
+                assert!(reloaded.entity_ticking(101, 1));
+                assert!(!reloaded.block_ticking(102, 0));
+                assert_eq!(
+                    game.tickets.loading_level(102, 0),
+                    horizon_client::ticket_levels::FULL
+                );
+            });
         });
     }
 
@@ -4279,6 +4592,7 @@ mod tests {
 mod environment_read_tests {
     use crate::game::{Dim, native_entity_refs::tests::with_game};
     use horizon_client::chunk::Chunk;
+    use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
     use mod_api::{BiomeSearch, LevelRef, WorldEpoch};
     use std::sync::Arc;
 
@@ -4667,27 +4981,34 @@ mod environment_read_tests {
         });
     }
 
+    fn terrain_locator(
+        game: &crate::game::Game<'_>,
+        seed: i64,
+        dimension: &str,
+    ) -> Arc<VanillaTerrain> {
+        let directory = game.options.resources.join("worldgen");
+        let terrain = VanillaTerrain::for_dimension(
+            TerrainResources {
+                data: Some(&game.pack.data_changes),
+                dir: &directory,
+                registry: game.pack.assets.registry,
+                biomes: world_biomes!(game),
+                item_data: &game.res.core.item_data,
+            },
+            seed,
+            dimension,
+        )
+        .unwrap();
+        Arc::new(terrain)
+    }
+
     #[test]
     #[ignore = "daily"]
     fn closest_biome_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
-
         with_game(|game| {
             game.enter_level(Dim::Nether).unwrap();
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:the_nether",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:the_nether");
+            game.end.set_locator(Some(terrain));
             let nether = game.level("minecraft:the_nether").unwrap();
             let parameters = BiomeSearch::new([8, 64, 8], 0, 32, 64);
             let before = (game.world.chunks.len(), game.streaming.pending());
@@ -4779,24 +5100,11 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn nearest_structure_uses_the_named_generator_without_loading_resident_chunks() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::StructureSearch;
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            game.end.set_locator(Some(Arc::new(terrain)));
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
+            game.end.set_locator(Some(terrain));
             let overworld = game.level("minecraft:overworld").unwrap();
             let before = (game.world.chunks.len(), game.streaming.pending());
             let search = StructureSearch::new([0, 64, 0], 100);
@@ -4877,24 +5185,10 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn structures_at_names_the_starts_whose_box_holds_a_position() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use mod_api::{StructureAt, StructureSearch};
 
         with_game(|game| {
-            let directory = game.options.resources.join("worldgen");
-            let terrain = VanillaTerrain::for_dimension(
-                TerrainResources {
-                    data: Some(&game.pack.data_changes),
-                    dir: &directory,
-                    registry: game.pack.assets.registry,
-                    biomes: world_biomes!(game),
-                    item_data: &game.res.core.item_data,
-                },
-                12345,
-                "minecraft:overworld",
-            )
-            .unwrap();
-            let terrain = Arc::new(terrain);
+            let terrain = terrain_locator(game, 12345, "minecraft:overworld");
             game.end.set_locator(Some(terrain.clone()));
             let overworld = game.level("minecraft:overworld").unwrap();
             let village = "minecraft:village_plains";
@@ -4971,7 +5265,6 @@ mod environment_read_tests {
     #[test]
     #[ignore = "daily"]
     fn level_environment_reads_match_vanilla_vectors() {
-        use horizon_client::vanillagen::{TerrainResources, VanillaTerrain};
         use serde_json::{Value, json};
         use std::collections::HashMap;
 
@@ -5062,22 +5355,9 @@ mod environment_read_tests {
                     "search" => {
                         let seed = input["seed"].as_i64().unwrap();
                         let key = (dimension.to_owned(), seed);
-                        let generator = generators.entry(key).or_insert_with(|| {
-                            let directory = game.options.resources.join("worldgen");
-                            let terrain = VanillaTerrain::for_dimension(
-                                TerrainResources {
-                                    data: Some(&game.pack.data_changes),
-                                    dir: &directory,
-                                    registry: game.pack.assets.registry,
-                                    biomes: world_biomes!(game),
-                                    item_data: &game.res.core.item_data,
-                                },
-                                seed,
-                                dimension,
-                            )
-                            .unwrap();
-                            Arc::new(terrain)
-                        });
+                        let generator = generators
+                            .entry(key)
+                            .or_insert_with(|| terrain_locator(game, seed, dimension));
                         game.end.set_locator(Some(generator.clone()));
                     }
                     "logical_height" => {}

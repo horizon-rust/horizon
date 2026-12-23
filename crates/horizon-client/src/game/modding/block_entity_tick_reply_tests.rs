@@ -135,10 +135,9 @@ fn native_and_compiled_wasm_tick_reply_matrix() {
                 game.world.block_entities.set_mod_containers(
                     [(
                         state,
-                        Arc::new({
-                            let mut __value = horizon_client::containers::ModContainer::default();
-                            __value.slots = 1;
-                            __value
+                        Arc::new(horizon_client::containers::ModContainer {
+                            slots: 1,
+                            ..Default::default()
                         }),
                     )]
                     .into_iter()
@@ -312,10 +311,9 @@ fn unsubscribed_block_entity_tick_skips_snapshot_and_writeback() {
             game.world.block_entities.set_mod_containers(
                 [(
                     state,
-                    Arc::new({
-                        let mut __value = horizon_client::containers::ModContainer::default();
-                        __value.slots = 3;
-                        __value
+                    Arc::new(horizon_client::containers::ModContainer {
+                        slots: 3,
+                        ..Default::default()
                     }),
                 )]
                 .into_iter()

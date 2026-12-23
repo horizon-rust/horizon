@@ -28,9 +28,13 @@ pub mod terrain {
         fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
             let stone = registrar.block_key("minecraft:stone");
             registrar.register_chunk_generator("floor", Floor { stone });
-            let mut settings = DimensionSettings::default();
-            settings.generator = "mymod:floor".into();
-            registrar.register_dimension("floor", settings);
+            registrar.register_dimension(
+                "floor",
+                DimensionSettings {
+                    generator: "mymod:floor".into(),
+                    ..Default::default()
+                },
+            );
         }
     }
     // ANCHOR_END: terrain
@@ -61,9 +65,13 @@ pub mod biome_source {
     impl Hooks for ChaosMod {
         fn register(&self, registrar: &mut dyn Registrar, _: &RegistrationContext) {
             registrar.register_biome_source("chaos", Chaos);
-            let mut settings = DimensionSettings::default();
-            settings.mod_biome_source = Some("mymod:chaos".into());
-            registrar.register_dimension("chaos", settings);
+            registrar.register_dimension(
+                "chaos",
+                DimensionSettings {
+                    mod_biome_source: Some("mymod:chaos".into()),
+                    ..Default::default()
+                },
+            );
         }
     }
     // ANCHOR_END: biome_source

@@ -302,7 +302,7 @@ impl Hooks for Probe {
         ] {
             let key = r.block_key(block);
             let probe = self.clone();
-            r.block_capability_before_game(&ITEMS, &key, move |_, pos, side, _, _, offer| {
+            r.block_capability_offer_before_game(&ITEMS, &key, move |_, pos, side, _, _, offer| {
                 if pos == SINK || pos == OTHER {
                     return;
                 }
@@ -365,15 +365,12 @@ fn fixture(name: &str, test: impl FnOnce(&mut Game<'_>, LevelRef, Probe)) {
             game.world.block_entities.set_mod_containers(
                 [(
                     barrel.0,
-                    Arc::new({
-                        let mut __value = ModContainer::default();
-                        __value.slots = 2;
-                        __value.inputs = vec![0, 1];
-                        __value.outputs = vec![0, 1];
-                        __value.faces = std::array::from_fn(|_| vec![0, 1]);
-                        __value.menu = None;
-                        __value.facing = None;
-                        __value
+                    Arc::new(ModContainer {
+                        slots: 2,
+                        inputs: vec![0, 1],
+                        outputs: vec![0, 1],
+                        faces: std::array::from_fn(|_| vec![0, 1]),
+                        menu: None,
                     }),
                 )]
                 .into_iter()
@@ -903,15 +900,12 @@ fn extract_notifications_cross_signal_each_tick_and_comparator_ticks_every_secon
             game.world.block_entities.set_mod_containers(
                 [(
                     game.world.block(8, 65, 8).0,
-                    Arc::new({
-                        let mut __value = ModContainer::default();
-                        __value.slots = 1;
-                        __value.inputs = vec![0];
-                        __value.outputs = vec![0];
-                        __value.faces = std::array::from_fn(|_| vec![0]);
-                        __value.menu = None;
-                        __value.facing = None;
-                        __value
+                    Arc::new(ModContainer {
+                        slots: 1,
+                        inputs: vec![0],
+                        outputs: vec![0],
+                        faces: std::array::from_fn(|_| vec![0]),
+                        menu: None,
                     }),
                 )]
                 .into_iter()

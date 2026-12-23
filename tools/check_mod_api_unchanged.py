@@ -71,10 +71,11 @@ NOTE_UPDATES = "tools/mod_api_hook_notes_updates.txt"
 # Files the generator writes into the output folder that are not output: phase timings (and incremental-*/ or, from
 # older builds, interfaces-*/, its cache).
 SCRATCH_FILES = {"points-timing.txt"}
-# Files the head has to write, compared exactly: the published loops and the exposed internals (internals.json passes an
-# addition or a change with --allow-added; see internals_diff).
+# Files the head has to write, compared strictly: the published loops (new entries pass with --allow-added) and the
+# exposed internals (internals.json passes an addition or a change with --allow-added; see internals_diff).
 INTERNALS = "internals.json"
-STRICT_FILES = {"loops.json", INTERNALS}
+LOOPS = "loops.json"
+STRICT_FILES = {LOOPS, INTERNALS}
 HOOK_CATALOG = "catalog.json"
 GUEST_WIRE = "wire_guest_generated.rs"
 PARTS_REGISTRATION = "parts_registration_modules.rs"
@@ -107,6 +108,10 @@ GUEST_HOOK_ARM = re.compile(
 GUEST_HOOK_CALL = re.compile(r"\blet answer = receiver\.([a-zA-Z0-9_]+)\(")
 HOOK_NAMES = re.compile(r"\bpub fn hook_name\(id: crate::HookId\) -> &'static str \{ match id \{ ([^\n]*) \} \}")
 HOOK_NAME = re.compile(r'crate::HookId::\w+ => "(\w+)",')
+HOOK_DECLARATIONS = "crates/horizon-mod-vocab/src/hooks"
+# A declaration's wire name and the hook it is of.
+HOOK_WIRE = re.compile(r'^        wire = "(\w+)",$(?:(?!^    fn ).)*^    fn (\w+)\(', re.MULTILINE | re.DOTALL)
+HOOK_OWNERS = ("Hooks", "BlockPart", "BlockEntityPart", "ItemPart", "MenuPart", "FluidPart", "EntityPart")
 WIRE_RECORD = re.compile(r"\b__wire_record_(\d+)\b")
 # A guest forwarder's host call: the import's name (with its signature hash) and the generator's position number for it.
 HOST_IMPORT = re.compile(r'host_import!\("([^"]+)", \d+u32')
@@ -180,6 +185,33 @@ def diff_files(base_dir, head_dir, base_root=None, head_root=None):
             diffs.append((name, list(difflib.unified_diff(
                 old.splitlines(), new.splitlines(), f"base/{name}", f"head/{name}", lineterm="", n=1))))
     return sorted(head_files - base_files), sorted(base_files - head_files), diffs
+
+
+def added_loops(base_dir, head_dir):
+    """Names of loops newly added to loops.json when every existing loop and top-level field
+    matches base identically; None when anything else changed or the JSON is invalid."""
+    try:
+        base = json.loads((base_dir / LOOPS).read_text(encoding="utf-8"))
+        head = json.loads((head_dir / LOOPS).read_text(encoding="utf-8"))
+        if not isinstance(base, dict) or not isinstance(head, dict):
+            return None
+        base_loops = base["loops"]
+        head_loops = head["loops"]
+        if not isinstance(base_loops, list) or not isinstance(head_loops, list):
+            return None
+        before = [loop["name"] for loop in base_loops]
+        after = [loop["name"] for loop in head_loops]
+    except (TypeError, KeyError, ValueError):
+        return None
+    if not all(isinstance(name, str) for name in before + after):
+        return None
+    if len(set(before)) != len(before) or len(set(after)) != len(after):
+        return None
+    before_set = set(before)
+    retained = [loop for loop in head_loops if loop["name"] in before_set]
+    if {**head, "loops": retained} != base:
+        return None
+    return set(after) - before_set
 
 
 def added_catalog_hooks(base_dir, head_dir):
@@ -698,6 +730,50 @@ def noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision=N
     return named & before & after
 
 
+def hook_wire_names(root, revision=None):
+    """The hooks of the tree at `root` that wasm mods know by another name (`wire = "..."` in the declaration). With a
+    `revision` they are that commit's: a stored snapshot's root may be gone, or hold another commit by now."""
+    if revision:
+        # One call that names no file: a command line with every declaration's path is too long for Windows.
+        # The trait's line keeps the first wire name's indent, as git() strips what it returns.
+        declared = git("grep", "-h", "--no-color", "--no-line-number", "--no-column", "-E",
+                       "^pub trait |^        wire = |^    fn ", revision, "--", f":(glob){HOOK_DECLARATIONS}/*.rs"
+                       ) if git("ls-tree", revision, "--", HOOK_DECLARATIONS) else ""
+    else:
+        declared = "".join(path.read_text(encoding="utf-8")
+                           for path in sorted((Path(root) / HOOK_DECLARATIONS).glob("*.rs"))) if root else ""
+    return {name: wire for wire, name in HOOK_WIRE.findall(declared)}
+
+
+def export_id(owner, name):
+    """An export's id, as `export_id` of the generator's wire/names.rs makes it."""
+    value = 0xcbf29ce484222325
+    for byte in f"{owner}::{name}".encode():
+        value = ((value ^ byte) * 0x100000001b3) & 0xffffffffffffffff
+    return value & 0x3fffffff
+
+
+def guest_wire_by_rust_names(guest, renamed):
+    """The guest wire with the hooks `renamed` (Rust name to wire name) known by their Rust names again. That a wire
+    name moved is the surface report's verdict, which compares every call's hash."""
+    for name, wire in renamed.items():
+        variant = "".join(word[:1].upper() + word[1:] for word in name.split("_"))
+        guest = guest.replace(f'crate::HookId::{variant} => "{wire}",', f'crate::HookId::{variant} => "{name}",')
+
+    def by_rust_name(arm):
+        call = GUEST_HOOK_CALL.search(arm[0]) if GUEST_HOOK_ARM.match(arm[0]) else None
+        if not call or call[1] not in renamed:
+            return arm[0]
+        number, body = arm[0].split(" ", 1)
+        for owner in HOOK_OWNERS:
+            if int(number) == export_id(owner, renamed[call[1]]):
+                return f"{export_id(owner, call[1])} {body}"
+        return arm[0]
+
+    dispatch = max(guest.find(GUEST_DISPATCH), 0)
+    return guest[:dispatch] + GUEST_ARM.sub(by_rust_name, guest[dispatch:])
+
+
 def first_difference(head, base):
     """The first line of `head` that differs from `base`, for the report."""
     for new, old in zip(head.splitlines(), base.splitlines()):
@@ -770,7 +846,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
     explained_bumped = set()
     if GUEST_WIRE in changed:
         base = canonical_guest_wire(read_text(base_dir / GUEST_WIRE, [base_root] if base_root else []))
+        base = guest_wire_by_rust_names(base, hook_wire_names(base_root, base_revision))
         head = canonical_guest_wire(read_text(head_dir / GUEST_WIRE, [head_root] if head_root else []))
+        head = guest_wire_by_rust_names(head, hook_wire_names(head_root))
         full, base_full = head, base
         head, held_calls = guest_wire_without_held_additions(head, base)
         if head is None:
@@ -784,6 +862,13 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             return nothing
         taken = handlers_taken_by_calls(full, calls)
         taken |= registered_handler_traits(head_root)
+        # An existing forwarder can already take a callback whose export was missing.
+        # Require both its published parameter and the vocabulary's explicit export.
+        # The forwarder itself and every existing handler still have to match below.
+        if head_root is not None:
+            roles = Path(head_root) / "crates/horizon-mod-vocab/src/wire/traits"
+            existing = handlers_taken_by_calls(base, set(HOST_IMPORT.findall(base)))
+            taken.update(name for name in existing if (roles / f"{name}.export").is_file())
         head, handlers = guest_wire_without_handlers(head, base, taken)
         head, base, calls = guest_wire_without_calls(head, base)
         if head is None:
@@ -800,6 +885,13 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
             if calls:
                 base = records_in_order(base)
         elif calls or handlers:
+            if bumped:
+                # A version bump that also adds calls: the bumped hooks' arms go on both sides.
+                head, found_head = guest_wire_without_named_hooks(head, bumped)
+                base, found_base = guest_wire_without_named_hooks(base, bumped)
+                if found_head != bumped or found_base != bumped:
+                    return nothing
+                explained_bumped = bumped
             head, base = records_in_order(head), records_in_order(base)
             explained = head
         elif bumped:
@@ -975,8 +1067,9 @@ def summary(files_added, files_removed, diffs, max_lines=MAX_DIFF_LINES, max_lis
 
 def verdict(files_added, files_removed, diffs, explained, allow_added=False, internals=None, failing=(), stale=()):
     """0 when the generated API is as it was, or differs only in ways accepted: catalog hooks added (`explained`, with
-    allow_added), internals added or changed (with allow_added) and internals removed that the removal file lists. An
-    unlisted removal or a stale listing always fails, and so does a loops.json difference."""
+    allow_added), internals added or changed (with allow_added), loops added (with allow_added, handled before verdict)
+    and internals removed that the removal file lists. An unlisted removal or a stale listing always fails, and so does
+    any non-additive loops.json difference."""
     if failing or stale:
         return 1
     if internals is not None and (internals[0] or internals[2]) and not allow_added:
@@ -1012,6 +1105,12 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     files_added = [n for n in files_added if n not in STRICT_FILES]
     for name in skipped:
         print(f"note: {name} exists on one side only, not compared.")
+    loops_added = None
+    if allow_added and any(name == LOOPS for name, _ in diffs):
+        loops_added = added_loops(base_dir, head_dir)
+        if loops_added:
+            print("Published loops added (accepted): " + ", ".join(sorted(loops_added)))
+            diffs = [(name, lines) for name, lines in diffs if name != LOOPS]
     internals = None
     ambiguous = []
     if any(name == INTERNALS for name, _ in diffs):
@@ -1060,7 +1159,10 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
                     ambiguous=ambiguous)
     if not lines:
-        print("Mod API unchanged: the loops, internals, hook catalog and generated dispatch are the same.")
+        if loops_added:
+            print("Mod API check passed: only accepted additions.")
+        else:
+            print("Mod API unchanged: the loops, internals, hook catalog and generated dispatch are the same.")
         return 0
     print("\n".join(lines))
     if status:
@@ -1076,7 +1178,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
         if internals is not None and (internals[0] or internals[2]) and not allow_added:
             print("internals.json may add or change entries only with --allow-added.")
         if any(name in STRICT_FILES for name, _ in diffs) or any(name in STRICT_FILES for name in files_removed):
-            print("loops.json has to match the base exactly, and the head has to write it and internals.json.")
+            print("loops.json may only add entries with --allow-added, and the head has to write it and internals.json.")
         if (diffs or files_added or files_removed) and not explained:
             print("The generated API differs from the base with no added catalog hook, noted version-bumped "
                   "hook, or host call to explain it.")

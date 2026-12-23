@@ -113,22 +113,26 @@ impl Hooks for DimProbe {
             },
         );
         r.register_structure_candidate_selector("painted", PaintedCandidates);
-        r.register_dimension("pocket", {
-            let mut __value = DimensionSettings::default();
-            __value.min_y = -128;
-            __value.height = 448;
-            __value.logical_height = 448;
-            __value
-        });
-        r.register_dimension("slabs", {
-            let mut __value = DimensionSettings::default();
-            __value.min_y = -32;
-            __value.height = 128;
-            __value.logical_height = 128;
-            __value.generator = "dimprobe:slab".into();
-            __value.biome = "minecraft:desert".into();
-            __value
-        });
+        r.register_dimension(
+            "pocket",
+            DimensionSettings {
+                min_y: -128,
+                height: 448,
+                logical_height: 448,
+                ..Default::default()
+            },
+        );
+        r.register_dimension(
+            "slabs",
+            DimensionSettings {
+                min_y: -32,
+                height: 128,
+                logical_height: 128,
+                generator: "dimprobe:slab".into(),
+                biome: "minecraft:desert".into(),
+                ..Default::default()
+            },
+        );
     }
 
     fn register_commands(&self, _: &mut dyn ServerHost, event: &mut RegisterCommandsEvent<'_>) {

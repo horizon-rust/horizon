@@ -19,7 +19,7 @@ not load a level or allocate.
 
 `level.dimension_type(host)` reads a level's dimension type (`Level.dimensionType()` and its
 gameplay attributes) as a `LevelDimensionType`: the build range, `coordinate_scale`, `ambient_light`,
-`has_fixed_time`, `infiniburn`, the monster spawn light range, the sky and the gameplay switches. A
+`has_fixed_time`, `fixed_time`, `infiniburn`, the monster spawn light range, the sky and the gameplay switches. A
 level on a vanilla type returns that type's values, a registered dimension returns what its
 `DimensionSettings` set, and a data pack's dimension type counts the same way. It returns `None` for
 a stale handle. On a client, it reads the displayed level's received dimension type,
@@ -38,7 +38,10 @@ being in clouds. Omitting either attribute keeps that value from the base dimens
 #[mod_api::horizon_mod]
 impl Hooks for MyMod {
     fn register(&self, r: &mut dyn Registrar, _: &RegistrationContext) {
-        r.register_dimension("pocket", DimensionSettings::new(-128, 448, 448));
+        r.register_dimension(
+            "pocket",
+            DimensionSettings { min_y: -128, height: 448, logical_height: 448, ..Default::default() },
+        );
     }
 }
 ```
@@ -73,6 +76,15 @@ no clock), `end` or `none`. It sets how the level's sky and light change over th
 world, whether monsters burn in daylight, and which clock `/time` reads there. `level.dimension_type(host)`
 gives the timelines and `default_clock` back. Use `level.clock_time(host)` for the dimension's default clock and `level.day_time(host)` for the Overworld clock.
 
+`fixed_time` holds the level at one time of day, in ticks (`Some(6000)` noon, `Some(7500)` morning,
+`Some(18000)` midnight), as a 1.20.1 dimension type's `fixed_time` did. 26.3's dimension type keeps
+only `has_fixed_time`; a held time is a clock that stands still, so a level with `fixed_time` gets a
+clock of its own and that clock stands at the value: the level's sky, light, mobs, `/time` and
+`level.clock_time(host)` answer it, and `/time` there cannot move it, while the Overworld's clock
+runs on. It also sets `has_fixed_time`, which keeps the level from counting as bright or dark
+outside. `None`, the default, leaves the level on its `day_cycle` clock; a bare `has_fixed_time` with
+no value does the same and only turns those checks off.
+
 The level's biomes are the one `biome` everywhere unless `biome_source` says otherwise:
 `BiomeSourceKind::Checkerboard` alternates the `biomes` in cells `2^biome_scale` chunks wide,
 `MultiNoise` uses the Overworld's or the Nether's biomes (`biome_preset`) and `End` the End's islands.
@@ -95,18 +107,20 @@ flowers) and `lakes` decorate it, and the `structure_sets` that may generate on 
 list is empty). Its one biome is the settings' `biome`. With no layers the level is void:
 
 ```rust,ignore
-let mut void = DimensionSettings::default();
-void.generator = FLAT_GENERATOR.into();
-void.biome = "minecraft:the_void".into();
-r.register_dimension("void", void);
-let mut sandy = DimensionSettings::default();
-sandy.generator = FLAT_GENERATOR.into();
-sandy.biome = "minecraft:desert".into();
-sandy.flat = FlatGenerator {
-    layers: vec![FlatLayer::new("minecraft:bedrock", 1), FlatLayer::new("minecraft:sandstone", 3)],
+r.register_dimension("void", DimensionSettings {
+    generator: FLAT_GENERATOR.into(),
+    biome: "minecraft:the_void".into(),
     ..Default::default()
-};
-r.register_dimension("sandy", sandy);
+});
+r.register_dimension("sandy", DimensionSettings {
+    generator: FLAT_GENERATOR.into(),
+    biome: "minecraft:desert".into(),
+    flat: FlatGenerator {
+        layers: vec![FlatLayer::new("minecraft:bedrock", 1), FlatLayer::new("minecraft:sandstone", 3)],
+        ..Default::default()
+    },
+    ..Default::default()
+});
 ```
 
 A flat level's sea level is -63, as a superflat world's, unless `sea_level`

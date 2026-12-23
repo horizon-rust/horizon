@@ -137,7 +137,7 @@ impl Game<'_> {
             title: None,
             rect: [0.0, 0.0, batch.width, batch.height],
             slots: 0,
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         }))
     }
@@ -446,6 +446,11 @@ impl Game<'_> {
         }
         let had_grab = self.native_screen_pointer.grab;
         self.native_screen_pointer.screen_changed(screen);
+        if screen == Screen::Playing {
+            // Back to the world, which grabs the pointer (`MouseHandler.grabMouse`): a move a
+            // mod asked for and not yet made is gone, as the grab leaves vanilla's pointer.
+            self.pointer_request.set(None);
+        }
         if had_grab && !matches!(screen, Screen::Mod | Screen::Playing) {
             // Another screen replaced a grabbing mod screen: it takes a free pointer.
             self.capture(false);
@@ -525,7 +530,7 @@ impl Game<'_> {
             } else {
                 self.slot_count()
             },
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         })
     }
@@ -1021,7 +1026,9 @@ pub(super) struct OpenNativeScreen {
     block: Option<String>,
     block_origin: Option<Pos>,
     screen: mod_api::Screen,
-    player_equipment: bool,
+    /// The armour column's and the off-hand slot's top left, when the menu declares
+    /// `player_equipment`.
+    equipment: Option<[[f32; 2]; 2]>,
     slot_icons: Vec<Option<String>>,
     data: Vec<i32>,
     extra: Option<horizon_protocol::menu_extra::Message>,
@@ -1371,7 +1378,7 @@ impl Game<'_> {
             } else {
                 self.slot_count()
             },
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         })
     }
@@ -1388,7 +1395,7 @@ impl Game<'_> {
             title: None,
             rect: [0.0, 0.0, batch.width, batch.height],
             slots: 0,
-            mouse: self.cursor(),
+            mouse: self.screen_mouse(),
             partial_tick: self.clock.fraction() as f32,
         }))
     }
@@ -1425,10 +1432,8 @@ impl Game<'_> {
         let button = if self.pad_synthetic_input() {
             if self.pad.menu.held[1] {
                 Some(MouseButton::Right)
-            } else if self.pad.menu.held[0] {
-                Some(MouseButton::Left)
             } else {
-                None
+                self.pad.menu.held[0].then_some(MouseButton::Left)
             }
         } else {
             self.drag_button
@@ -1998,17 +2003,20 @@ pub(super) fn incoming_damage(
         return false;
     };
     let mut snapshot = (*container).try_into_api().expect("scalar damage snapshot");
-    HitLevel::for_hit(level.reborrow(), mob, source.causing).native_living_incoming_damage(
-        mod_api::__private::LivingIncomingDamageCall {
-            entity,
-            kind,
-            source: &source,
-            victim: &victim,
-            weapon: weapon.as_ref(),
-            container: &mut snapshot,
-            canceled: &mut canceled,
-        },
-    );
+    let snapshot_hit = level.hit_entity();
+    let mut hit_level = HitLevel::for_hit(level.reborrow(), mob, source.causing);
+    if let Some(hit) = snapshot_hit {
+        hit_level.0.set_hit_entity(hit);
+    }
+    hit_level.native_living_incoming_damage(mod_api::__private::LivingIncomingDamageCall {
+        entity,
+        kind,
+        source: &source,
+        victim: &victim,
+        weapon: weapon.as_ref(),
+        container: &mut snapshot,
+        canceled: &mut canceled,
+    });
     *container = snapshot
         .try_into_engine(&())
         .expect("scalar damage snapshot");
@@ -2448,10 +2456,8 @@ pub(super) fn mod_container_zero_crossing_event(
 ) -> Option<&'static str> {
     if previous == 0 && count > 0 {
         Some("minecraft:container_open")
-    } else if previous > 0 && count == 0 && block_present {
-        Some("minecraft:container_close")
     } else {
-        None
+        (previous > 0 && count == 0 && block_present).then_some("minecraft:container_close")
     }
 }
 
@@ -3712,15 +3718,15 @@ impl Game<'_> {
         self.with_level(|_, level, _| level.new_block_entity_for_state(state))
     }
     /// The tables of the mod blocks' block entities of one kind, by block state: `table` of each
-    /// mod block, made once, shared by its states. A table naming a `facing` property (written
-    /// for the block facing north) is turned for each state by that property's value
-    /// (`machines::turned_faces`); a block whose states don't all give a direction there has
-    /// none, with a warning.
+    /// mod block, made once, shared by its states. A table with a `facing` property (given the
+    /// block; the table is written for the block facing north) is turned for each state by that
+    /// property's value (`machines::turned_faces`); a block whose states don't all give a
+    /// direction there keeps it unturned, with a warning.
     fn mod_tables_by_state<T>(
         &self,
         kind: &str,
         mut table: impl FnMut(&str) -> Option<T>,
-        facing: impl Fn(&T) -> Option<&str>,
+        facing: impl Fn(&str, &T) -> Option<String>,
         turn: impl Fn(&T, Direction) -> T,
     ) -> FxHashMap<u32, Arc<T>> {
         use crate::game::machines::dir_from_name;
@@ -3741,7 +3747,7 @@ impl Game<'_> {
             let Some(base) = table(block) else {
                 continue;
             };
-            let Some(property) = facing(&base) else {
+            let Some(property) = facing(block, &base) else {
                 let base = Arc::new(base);
                 out.extend(states.iter().map(|&(i, _)| (i, Arc::clone(&base))));
                 continue;
@@ -3749,7 +3755,7 @@ impl Game<'_> {
             let faced: Option<Vec<(u32, Direction)>> = states
                 .iter()
                 .map(|&(i, properties)| {
-                    let value = properties.get(property)?;
+                    let value = properties.get(&property)?;
                     Some((i, dir_from_name(value)?))
                 })
                 .collect();
@@ -3789,11 +3795,10 @@ impl Game<'_> {
                 }
                 container.and_then(|c| checked_block_container(block, c))
             },
-            |c| c.facing.as_deref(),
-            |c, toward| {
-                let mut __value = c.clone();
-                __value.faces = crate::game::machines::turned_faces(&c.faces, toward);
-                __value
+            |block, _| mod_api::__private::parts_installation::block_container_facing(block),
+            |c, toward| ModContainer {
+                faces: crate::game::machines::turned_faces(&c.faces, toward),
+                ..c.clone()
             },
         )
     }
@@ -3826,7 +3831,7 @@ impl Game<'_> {
                     f
                 })
             },
-            |f| f.facing.as_deref(),
+            |_, f| f.facing.clone(),
             |f, toward| {
                 let mut turned = f.clone();
                 turned.faces = crate::game::machines::turned_faces(&f.faces, toward);
@@ -3848,13 +3853,11 @@ impl Game<'_> {
                     e
                 })
             },
-            |e| e.facing.as_deref(),
-            |e, toward| {
-                let mut __value = e.clone();
-                __value.insert_faces = crate::game::machines::turned_faces(&e.insert_faces, toward);
-                __value.extract_faces =
-                    crate::game::machines::turned_faces(&e.extract_faces, toward);
-                __value
+            |block, _| mod_api::__private::parts_installation::block_energy_facing(block),
+            |e, toward| ModEnergyBuffer {
+                insert_faces: crate::game::machines::turned_faces(&e.insert_faces, toward),
+                extract_faces: crate::game::machines::turned_faces(&e.extract_faces, toward),
+                ..e.clone()
             },
         )
     }
@@ -3997,7 +4000,9 @@ impl Game<'_> {
         if self.container == Some(pos) && !self.spectator() {
             count = count.saturating_add(1);
         }
-        if let Some(&(golems, _)) = self.world.chest_openers.get(&pos) {
+        // The golems' openers are kept at the container's stored position.
+        let stored = self.world.block_entities.stored(pos);
+        if let Some(&(golems, _)) = self.world.chest_openers.get(&stored) {
             count = count.saturating_add(golems.max(0) as u32);
         }
         count
@@ -4059,7 +4064,7 @@ impl Game<'_> {
             .slots
             .get(slot)?
             .as_ref()
-            .map(|s| (s.position[0], s.position[1]))
+            .map(|s| (s[0], s[1]))
     }
     /// The container slots the open mod screen shows (300.. ids), plus
     /// 560..565 when the menu declares `player_equipment`.
@@ -4070,7 +4075,7 @@ impl Game<'_> {
             .filter(|(_, p)| p.is_some())
             .map(|(i, _)| 300 + i)
             .collect();
-        if s.player_equipment {
+        if s.equipment.is_some() {
             out.extend(560..565);
         }
         Some(out)
@@ -4081,20 +4086,20 @@ impl Game<'_> {
         let s = self.shown_native_screen()?;
         Some(
             s.screen.slots.iter().filter(|p| p.is_some()).count()
-                + if s.player_equipment { 5 } else { 0 },
+                + if s.equipment.is_some() { 5 } else { 0 },
         )
     }
     /// Top-left of the armour column on the open mod screen, when the menu
     /// declares `player_equipment`.
     pub(super) fn native_screen_armor(&self) -> Option<(f32, f32)> {
-        let s = self.shown_native_screen().filter(|s| s.player_equipment)?;
-        Some((s.screen.armor_x, s.screen.armor_y))
+        let [[x, y], _] = self.shown_native_screen()?.equipment?;
+        Some((x, y))
     }
     /// Top-left of the off-hand slot on the open mod screen, when the menu
     /// declares `player_equipment`.
     pub(super) fn native_screen_offhand(&self) -> Option<(f32, f32)> {
-        let s = self.shown_native_screen().filter(|s| s.player_equipment)?;
-        Some((s.screen.offhand_x, s.screen.offhand_y))
+        let [_, [x, y]] = self.shown_native_screen()?.equipment?;
+        Some((x, y))
     }
     /// The first row of the player's inventory on the open mod screen.
     pub(super) fn native_screen_inventory_y(&self) -> Option<f32> {
@@ -4617,15 +4622,12 @@ fn checked_block_container(block: &str, mut c: ModContainer) -> Option<ModContai
 /// block has none.
 fn content_container(block: &str) -> Option<ModContainer> {
     let (id, size) = mod_menu(horizon_client::containers::mod_block_menu(block)?)?;
-    Some({
-        let mut __value = ModContainer::default();
-        __value.slots = size;
-        __value.faces = [const { Vec::new() }; 6];
-        __value.inputs = Vec::new();
-        __value.outputs = Vec::new();
-        __value.menu = Some(id.to_owned());
-        __value.facing = None;
-        __value
+    Some(ModContainer {
+        slots: size,
+        faces: [const { Vec::new() }; 6],
+        inputs: Vec::new(),
+        outputs: Vec::new(),
+        menu: Some(id.to_owned()),
     })
 }
 
@@ -4899,21 +4901,19 @@ mod tests {
     #[test]
     fn checked_block_container_refuses_over_256_slots_and_accepts_256_slots() {
         use mod_api::ModContainer;
-        let oversized = {
-            let mut __value = ModContainer::default();
-            __value.slots = 257;
-            __value
+        let oversized = ModContainer {
+            slots: 257,
+            ..Default::default()
         };
         assert_eq!(
             super::checked_block_container("ruby:vault", oversized),
             None
         );
 
-        let exact = {
-            let mut __value = ModContainer::default();
-            __value.slots = 256;
-            __value.inputs = vec![0, 255, 256];
-            __value
+        let exact = ModContainer {
+            slots: 256,
+            inputs: vec![0, 255, 256],
+            ..Default::default()
         };
         let checked = super::checked_block_container("ruby:chest", exact).unwrap();
         assert_eq!(checked.slots, 256);
@@ -5242,12 +5242,12 @@ mod tests {
                 registrar
                     .block_entity_part(&kind, Press)
                     .expect("native type");
-                registrar.block_entity_capability(&PROBE, &kind, |_, _, _, offer| {
+                registrar.block_entity_capability_offer(&PROBE, &kind, |_, _, _, offer| {
                     offer.offer(|_, _| Box::new(Marker(6300)));
                 });
                 record_key(&self.keys.shared, kind);
                 let vanilla = registrar.block_entity_type_key("minecraft:chest");
-                registrar.block_entity_capability(&PROBE, &vanilla, |_, _, _, offer| {
+                registrar.block_entity_capability_offer(&PROBE, &vanilla, |_, _, _, offer| {
                     offer.offer(|_, _| Box::new(Marker(26)));
                 });
                 record_key(&self.keys.vanilla, vanilla);
@@ -6215,7 +6215,7 @@ mod tests {
             block_origin: None,
             block: Some("gtmod:machine".into()),
             screen: mod_api::Screen::default(),
-            player_equipment: false,
+            equipment: None,
             slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,
@@ -7211,6 +7211,7 @@ color = [0.0, 1.0, 0.0]
                 .unwrap()
                 .set_native_shader_pack(Some((
                     report,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),

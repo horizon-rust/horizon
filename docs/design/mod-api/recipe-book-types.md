@@ -223,19 +223,22 @@ and a category selected in another book cannot be reused as a tab here.
 
 ### Hosting the panel in a mod screen
 
-Construct `Screen` with the geometry your menu needs from `Screen::default()` or
-`Screen::new(width, height)`, then set its public fields. `Screen` is
-`#[non_exhaustive]`, so optional fields can be added later without breaking mods;
-the default geometry still may not suit your menu.
+Construct `Screen` with the geometry your menu needs and use struct update syntax
+for fields you do not set. This keeps the literal compiling when optional fields
+are added; it does not make the default geometry suitable for your menu.
 
 ```rust
-let mut screen = mod_api::Screen::new(176.0, 166.0);
-screen.slots = vec![
-    Some(mod_api::ScreenSlot::new([44.0, 35.0])),
-    Some(mod_api::ScreenSlot::new([116.0, 35.0])),
-];
-screen.inventory_x = 8.0;
-screen.inventory_y = 84.0;
+let screen = mod_api::Screen {
+    width: 176.0,
+    height: 166.0,
+    slots: vec![
+        Some([44.0, 35.0]),
+        Some([116.0, 35.0]),
+    ],
+    inventory_x: 8.0,
+    inventory_y: 84.0,
+    ..mod_api::Screen::default()
+};
 ```
 
 Set `Screen.recipe_book` to `Some(key.clone())` in the existing `native_screen`

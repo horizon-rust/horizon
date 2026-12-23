@@ -145,7 +145,10 @@ impl Game<'_> {
                 .chunks
                 .get(&(k.0 >> 4, k.2 >> 4))
                 .and_then(|c| c.saved.as_ref())
-                .is_some_and(|s| s.pending_loot.contains_key(&k))
+                .is_some_and(|s| {
+                    s.pending_loot
+                        .contains_key(&self.world.block_entities.stored(k))
+                })
         };
         let partner = self.chest_partner(key).map(|(other, _)| other);
         if has_pending_loot(key) || partner.is_some_and(has_pending_loot) {
@@ -359,7 +362,10 @@ pub(super) fn chest_connected_pos(
 impl Game<'_> {
     /// The other half of the open double chest and whether the open one is
     /// the right half (`ChestBlock.getConnectedDirection`).
-    pub(super) fn chest_partner(&self, key: (i32, i32, i32)) -> Option<((i32, i32, i32), bool)> {
+    pub(in crate::game) fn chest_partner(
+        &self,
+        key: (i32, i32, i32),
+    ) -> Option<((i32, i32, i32), bool)> {
         let registry = self.pack.assets.registry;
         let state = registry.state(self.world.block(key.0, key.1, key.2))?;
         if !is_chest_block(&state.name) {
@@ -934,11 +940,10 @@ mod tests {
         game.world.block_entities.set_mod_containers(
             [(
                 state.0,
-                std::sync::Arc::new({
-                    let mut __value = horizon_client::containers::ModContainer::default();
-                    __value.slots = 27;
-                    __value.menu = Some("minecraft:generic_9x3".to_owned());
-                    __value
+                std::sync::Arc::new(horizon_client::containers::ModContainer {
+                    slots: 27,
+                    menu: Some("minecraft:generic_9x3".to_owned()),
+                    ..Default::default()
                 }),
             )]
             .into_iter()

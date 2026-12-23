@@ -101,6 +101,7 @@ pub(super) fn build_renderer(
         atlas.stars_shader.as_deref(),
         atlas.sunrise_shader.as_deref(),
     );
+    renderer.set_water_shader(atlas.water_shader.as_deref(), atlas);
     renderer.set_lightmap_shader(atlas.lightmap_shader.as_deref());
     renderer.set_light_palettes(assets.lightmaps.clone());
     renderer.set_custom_sky(&*pack.custom_sky);
@@ -290,7 +291,6 @@ pub(super) fn loading_frame(hud: &HudBatch) -> Frame<'_> {
 /// options, packs, mods, control socket, benchmark and world selection the
 /// old `run` did after loading. `None` means a harness or dedicated run
 /// finished here instead.
-#[allow(clippy::too_many_arguments)]
 pub(super) fn start_game<'a>(
     res: &'a Arc<Resources>,
     pack: PackResources,

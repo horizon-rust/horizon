@@ -95,10 +95,9 @@ impl Pending {
                 "minecraft:note_block_sound",
                 "minecraft:custom_name",
             ],
-            BlockEntity::Skull(_) => &["minecraft:custom_name"],
             BlockEntity::Beehive(_) => &["minecraft:bees"],
             // The statue loot tables copy the custom name of the golem it was.
-            BlockEntity::CopperGolemStatue(_) => &["minecraft:custom_name"],
+            BlockEntity::Skull(_) | BlockEntity::CopperGolemStatue(_) => &["minecraft:custom_name"],
             _ => &[],
         };
         if !include.is_empty() {
@@ -229,13 +228,7 @@ impl Pending {
         }
         let sherds = tag.get("sherds");
         let side = |name: &str| match sherds.and_then(|s| s.get(name)) {
-            Some(Tag::String(id)) => Some(ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
-                item: std::sync::Arc::from(id.to_string_lossy().as_str()),
-                count: 1,
-                damage: 0,
-                extra: None,
-            }),
+            Some(Tag::String(id)) => Some(ItemStack::new(id.to_string_lossy().as_str(), 1)),
             Some(t) => horizon_client::save::item_from_nbt(t),
             None => None,
         };
@@ -1737,10 +1730,9 @@ mod tests {
                 let registry = &game.pack.assets.registry;
                 let press = registry.default_state("test:press").unwrap();
                 let bin = registry.default_state("test:void_bin").unwrap();
-                let container = Arc::new({
-                    let mut __value = ModContainer::default();
-                    __value.slots = 1;
-                    __value
+                let container = Arc::new(ModContainer {
+                    slots: 1,
+                    ..Default::default()
                 });
                 game.world.block_entities.set_mod_containers(
                     [(press.0, container.clone()), (bin.0, container)]
@@ -1802,10 +1794,9 @@ mod tests {
             game.world.block_entities.set_mod_containers(
                 [(
                     stone.0,
-                    Arc::new({
-                        let mut __value = ModContainer::default();
-                        __value.slots = 1;
-                        __value
+                    Arc::new(ModContainer {
+                        slots: 1,
+                        ..Default::default()
                     }),
                 )]
                 .into_iter()
@@ -1909,10 +1900,9 @@ mod tests {
                 game.world.block_entities.set_mod_containers(
                     [(
                         press.0,
-                        Arc::new({
-                            let mut __value = ModContainer::default();
-                            __value.slots = 1;
-                            __value
+                        Arc::new(ModContainer {
+                            slots: 1,
+                            ..Default::default()
                         }),
                     )]
                     .into_iter()

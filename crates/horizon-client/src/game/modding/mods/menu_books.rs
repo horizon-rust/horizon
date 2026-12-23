@@ -54,20 +54,14 @@ fn validate(
 mod tests {
     use super::*;
     fn screen() -> mod_api::Screen {
-        {
-            let mut __value = mod_api::Screen::default();
-            __value.width = 176.0;
-            __value.height = 166.0;
-            __value.slots = vec![
-                Some({
-                    let mut __value = mod_api::ScreenSlot::default();
-                    __value.position = [8.0, 8.0];
-                    __value.no_item_icon = None;
-                    __value
-                });
+        mod_api::Screen {
+            width: 176.0,
+            height: 166.0,
+            slots: vec![
+                Some([8.0, 8.0]);
                 3
-            ];
-            __value
+            ],
+            ..Default::default()
         }
     }
     fn menu() -> MenuType {
@@ -107,12 +101,7 @@ mod tests {
     fn screen_cannot_define_slots_outside_actual_storage() {
         let menu = menu();
         let mut geometry = screen();
-        geometry.slots.push(Some({
-            let mut __value = mod_api::ScreenSlot::default();
-            __value.position = [8.0, 26.0];
-            __value.no_item_icon = None;
-            __value
-        }));
+        geometry.slots.push(Some([8.0, 26.0]));
         let roles = RecipeBookLayout::Furnace {
             input: 0,
             fuel: 1,
@@ -131,18 +120,12 @@ mod tests {
             results: vec![6],
             ..menu()
         };
-        let geometry = {
-            let mut __value = screen();
-            __value.slots = vec![
-                Some({
-                    let mut __value = mod_api::ScreenSlot::default();
-                    __value.position = [8.0, 8.0];
-                    __value.no_item_icon = None;
-                    __value
-                });
+        let geometry = mod_api::Screen {
+            slots: vec![
+                Some([8.0, 8.0]);
                 8
-            ];
-            __value
+            ],
+            ..screen()
         };
         let roles = RecipeBookLayout::Crafting {
             width: 3,

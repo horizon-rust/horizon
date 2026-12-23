@@ -35,10 +35,9 @@ fn actual_game_stage_refuses_nested_frame_and_mutated_actor() {
         game.world.block_entities.set_mod_containers(
             [(
                 game.world.block(pos.0, pos.1, pos.2).0,
-                std::sync::Arc::new({
-                    let mut __value = horizon_client::containers::ModContainer::default();
-                    __value.slots = 3;
-                    __value
+                std::sync::Arc::new(horizon_client::containers::ModContainer {
+                    slots: 3,
+                    ..Default::default()
                 }),
             )]
             .into_iter()

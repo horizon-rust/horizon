@@ -226,10 +226,9 @@ fn native_tick_publishes_or_rejects_item_proposals_with_writeback() {
                 game.world.block_entities.set_mod_containers(
                     [(
                         state,
-                        Arc::new({
-                            let mut __value = horizon_client::containers::ModContainer::default();
-                            __value.slots = 1;
-                            __value
+                        Arc::new(horizon_client::containers::ModContainer {
+                            slots: 1,
+                            ..Default::default()
                         }),
                     )]
                     .into_iter()

@@ -603,10 +603,9 @@ mod tests {
             parts: vec![((0, 0, 0), slots)],
             kind,
             container: (kind == Kind::Mod).then(|| {
-                Arc::new({
-                    let mut __value = ModContainer::default();
-                    __value.slots = slots;
-                    __value
+                Arc::new(ModContainer {
+                    slots,
+                    ..Default::default()
                 })
             }),
         }
@@ -691,7 +690,7 @@ mod tests {
                 let lodestone = r.block_key("minecraft:lodestone");
                 let built = Arc::clone(&self.built);
                 let panics = Arc::clone(&self.panics);
-                r.block_capability_before_game(
+                r.block_capability_offer_before_game(
                     &mod_api::ITEMS,
                     &lodestone,
                     move |_, pos, _, _, _, _| {
@@ -701,7 +700,7 @@ mod tests {
                         }
                     },
                 );
-                r.block_capability(
+                r.block_capability_offer(
                     &mod_api::ITEMS,
                     &lodestone,
                     move |_, _, side, _, _, offer| {
@@ -917,10 +916,9 @@ mod tests {
             brewing.slot_backing(level, Some(Direction::East), 3)
         );
 
-        let mut mod_container = {
-            let mut __value = ModContainer::default();
-            __value.slots = 4;
-            __value
+        let mut mod_container = ModContainer {
+            slots: 4,
+            ..Default::default()
         };
         mod_container.faces[Direction::Up as usize] = vec![2, 0];
         mod_container.faces[Direction::North as usize] = vec![0];
