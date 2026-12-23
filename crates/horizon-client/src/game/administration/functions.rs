@@ -4093,7 +4093,13 @@ mod required_tag_tests {
             let source = game.player_source();
             if let Err(error) = game.execute_line(line, source) {
                 assert!(line.contains("function #h145:"), "{line}: {error:?}");
-                assert_eq!(error.key, "commands.function.scheduled.no_functions");
+                // `FunctionArgument.getFunctionTag`: a tag that failed to load is unknown.
+                let key = if line.contains("#h145:empty") {
+                    "commands.function.scheduled.no_functions"
+                } else {
+                    "arguments.function.tag.unknown"
+                };
+                assert_eq!(error.key, key, "{line}");
             }
         };
         run(&mut game, "scoreboard objectives add h145 dummy");

@@ -131,7 +131,7 @@ fn start_then_stop_reports_the_run_and_saves_the_zip() {
     // `findAvailableName` sanitizes first: the version's dot is an
     // underscore, and no other dot than the extension's survives.
     assert!(
-        name.contains("-26_3.zip") && !name.contains("26.3"),
+        name.contains("-26_4_1.zip") && !name.contains("26.4"),
         "{name}"
     );
     assert_eq!(name.matches('.').count(), 1, "{name}");
@@ -248,7 +248,7 @@ fn the_report_name_takes_vanillas_counter_suffix() {
             // `findAvailableName` to underscores like every other dot.
             let stamp =
                 (chrono::Utc::now() + chrono::Duration::seconds(ahead)).format("%Y-%m-%d_%H_%M_%S");
-            let path = dir.join(format!("{stamp}-{}-26_3.zip", game.level.name));
+            let path = dir.join(format!("{stamp}-{}-26_4_1.zip", game.level.name));
             std::fs::write(&path, b"").unwrap();
             taken.push(path);
         }
@@ -286,7 +286,7 @@ fn a_console_starts_tick_end_lines_reach_the_console_log_on_stop() {
         "{lines:?}"
     );
     let name = take_report_from_log(&lines);
-    assert!(name.contains("-26_3.zip"), "{name}");
+    assert!(name.contains("-26_4_1.zip"), "{name}");
 }
 
 /// The same at the ten-second deadline, with no `/perf stop` at all.
