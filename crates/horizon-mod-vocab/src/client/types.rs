@@ -1416,12 +1416,15 @@ pub struct ClientLivingSnapshot {
     /// The entity's type (`Entity.getType`), when the client can name it.
     pub kind: Option<EntityTypeKey>,
     /// Current health (`LivingEntity.getHealth`) as synced to this client.
+    /// The server leaves out a health of 1, so an entity whose other data
+    /// arrived without one has 1.
     pub health: Option<f32>,
     /// Maximum health (`LivingEntity.getMaxHealth`) as this client holds it.
-    /// The server sends only a changed one, so once the entity's data has
-    /// arrived an unsent maximum is its type's default.
+    /// The server leaves out one it never touched, so once the entity's data
+    /// or attributes have arrived an unsent maximum is its type's default.
     pub max_health: Option<f32>,
-    /// Absorption (`LivingEntity.getAbsorptionAmount`) as synced to this client.
+    /// Absorption (`LivingEntity.getAbsorptionAmount`) as synced to this client,
+    /// which happens for the local player alone.
     pub absorption: Option<f32>,
     /// Whether the entity is alive (`LivingEntity.isAlive`): a dying entity
     /// mid death animation is not, and still answers while tracked.

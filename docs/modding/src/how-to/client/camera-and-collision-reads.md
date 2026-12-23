@@ -180,8 +180,10 @@ for entities the server tracks to this window, on any server, from state
 already sent for rendering; it asks the server for nothing. `None` means
 a stale handle, an untracked or non-living entity, or no client world. A
 `None` field inside the snapshot means unknown here, never zero, empty or
-false: a kind that cannot be tamed reads `tamed: None`, an armor stand
-reads no health, and a tracked mob's effects read `None` until the server
+false: a kind that cannot be tamed reads `tamed: None`, everything about an
+entity reads `None` until the server's data for it arrived (the local
+player's health until its first health packet, its equipment until its
+inventory), and a tracked mob's effects read `None` until the server
 sends effect state (it does so for its riders), while the local player's
 empty effect list is `Some` because the client knows it. The snapshot is
 a plain read-only value with no conversion into `LivingRef`;
