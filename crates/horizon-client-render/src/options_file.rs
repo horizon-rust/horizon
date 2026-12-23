@@ -37,6 +37,8 @@ pub enum Spec {
     WheelSensitivity,
     /// `UnitDouble`.
     Unit,
+    /// Brightness accepts the vanilla unit codec and extended numeric values.
+    Gamma,
     /// `UnitDouble.xmap(square, sqrt)` with an explicit `doubleRange(0, 1)` codec.
     UnitSquare,
     /// `UnitDouble.xmap(square, sqrt)` using the value set's own codec.
@@ -149,11 +151,7 @@ static TABLE: LazyLock<Vec<Def>> = LazyLock::new(|| {
         b("fullscreen", false),
         b("exclusiveFullscreen", false),
         b("macFullscreenMenuVisibility", false),
-        def(
-            "gamma",
-            O(Scaled(0, 1500, 100.0, 0.0, 15.0)),
-            V::Double(0.5),
-        ),
+        def("gamma", O(Spec::Gamma), V::Double(0.5)),
         def("guiScale", O(LazyInt(0)), V::Int(0)),
         def("debugGuiScale", O(LazyInt(-1)), V::Int(0)),
         i("maxAnisotropyBit", 1, 3, 2),
@@ -339,6 +337,10 @@ impl Spec {
                 double_range(codec_double(json)?, log_mouse(-200), log_mouse(100)).map(V::Double)
             }
             Spec::Unit => unit_alt(json).map(V::Double),
+            Spec::Gamma => codec_double(json)
+                .and_then(|v| double_range(v, 0.0, 15.0))
+                .or_else(|| codec_bool(json).map(|b| if b { 1.0 } else { 0.0 }))
+                .map(V::Double),
             Spec::UnitSquare => double_range(codec_double(json)?, 0.0, 1.0).map(V::Double),
             Spec::UnitSquareImplicit => unit_alt(json).map(|v| V::Double(v * v)),
             Spec::Named(names) => {
@@ -380,6 +382,7 @@ impl Spec {
                 (-200..=100).contains(&i).then(|| V::Double(log_mouse(i)))
             }
             (Spec::Unit, V::Double(x)) => (*x >= 0.0 && *x <= 1.0).then(|| v.clone()),
+            (Spec::Gamma, V::Double(x)) => double_range(*x, 0.0, 15.0).map(V::Double),
             (Spec::UnitSquare | Spec::UnitSquareImplicit, V::Double(x)) => {
                 let root = x.sqrt();
                 (0.0..=1.0)
@@ -441,6 +444,10 @@ impl Spec {
             (Spec::Fov, V::Int(x)) => double((f64::from(*x) - 70.0) / 40.0),
             (Spec::WheelSensitivity, V::Double(x)) => {
                 double_range(*x, log_mouse(-200), log_mouse(100))?;
+                double(*x)
+            }
+            (Spec::Gamma, V::Double(x)) => {
+                double_range(*x, 0.0, 15.0)?;
                 double(*x)
             }
             (Spec::Unit, V::Double(x)) => {
@@ -787,6 +794,7 @@ fn accepts(kind: Kind) -> serde_json::Value {
         Kind::Option(Spec::WheelSensitivity) => {
             json!({ "type": "double", "min": log_mouse(-200), "max": log_mouse(100) })
         }
+        Kind::Option(Spec::Gamma) => json!({ "type": "double", "min": 0.0, "max": 15.0 }),
         Kind::Option(Spec::Unit | Spec::UnitSquare | Spec::UnitSquareImplicit) => {
             json!({ "type": "double", "min": 0.0, "max": 1.0 })
         }
@@ -875,6 +883,24 @@ impl OptionsFile {
 #[cfg(test)]
 mod control_tests {
     use super::*;
+
+    #[test]
+    fn gamma_preserves_precision_and_boolean_values() {
+        for (input, expected) in [
+            ("0.29", 0.29),
+            ("0.12345", 0.12345),
+            ("15.0", 15.0),
+            ("true", 1.0),
+            ("false", 0.0),
+        ] {
+            let file = OptionsFile::parse(&format!("gamma:{input}\n"));
+            assert_eq!(file.double("gamma"), expected);
+            assert_eq!(
+                OptionsFile::parse(&file.serialize()).double("gamma"),
+                expected
+            );
+        }
+    }
 
     #[test]
     fn describes_values_with_what_they_accept() {

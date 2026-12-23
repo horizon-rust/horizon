@@ -586,7 +586,9 @@ impl Opt {
                 (pos - delta).max(0.0)
             }
         };
-        self.set_slider(s, next_pos);
+        if next_pos != pos {
+            self.set_slider(s, next_pos);
+        }
     }
     /// The widget message (OptionInstance.toString / CycleButton full name).
     pub fn label(self, s: &Settings) -> Text {
@@ -1042,6 +1044,7 @@ impl Opt {
             Opt::WheelSensitivity => s.mouse_wheel_sensitivity = wheel::from_slider(v),
             Opt::Volume(0) => s.master_volume = v,
             Opt::Volume(i) => s.volumes[i] = v,
+            Opt::Gamma if s.gamma > 1.0 && v >= 1.0 => {}
             Opt::Gamma => s.gamma = v,
             Opt::MaxFps => s.max_fps = (step(1.0, 26.0) as u32) * 10,
             Opt::CloudRange => s.cloud_range = step(2.0, 128.0) as i32,
@@ -5083,6 +5086,18 @@ mod tests {
             stale.is_empty(),
             "the cached layout is stale after: {stale:?}"
         );
+    }
+
+    #[test]
+    fn gamma_slider_preserves_extended_value_until_moved() {
+        let mut s = Settings::default();
+        s.gamma = 15.0;
+        Opt::Gamma.step_slider(&mut s, true, 150.0);
+        assert_eq!(s.gamma, 15.0);
+        Opt::Gamma.set_slider(&mut s, 1.0);
+        assert_eq!(s.gamma, 15.0);
+        Opt::Gamma.step_slider(&mut s, false, 150.0);
+        assert!(s.gamma < 1.0);
     }
 
     #[test]
