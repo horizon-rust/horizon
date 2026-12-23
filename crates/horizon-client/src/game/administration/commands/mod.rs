@@ -4963,7 +4963,7 @@ mod query_feedback_tests {
             "gamerule keep_inventory",
             "difficulty",
             "list",
-            "help seed",
+            "help kill",
         ];
         // A function's source (silent, like `run_command_quietly`) is told nothing.
         for command in queries {

@@ -3012,7 +3012,7 @@ mod lid_push_tests {
                 game.res.facts(),
                 game.collision,
                 None,
-                false,
+                true,
                 &mut || 0.0,
                 None,
                 &game.motion.fluids,
