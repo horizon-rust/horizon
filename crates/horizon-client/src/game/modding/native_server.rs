@@ -572,7 +572,7 @@ impl Game<'_> {
     /// The player `uuid` with the entity id `id`, both as the caller knows them: for a hook told
     /// of a player [`Self::player`] doesn't find, such as a fake one or another player on a
     /// client. None with no world open.
-    pub(in crate::game) fn player_named(&self, uuid: u128, id: u32) -> Option<PlayerRef> {
+    pub(in crate::game) fn player_handle_of(&self, uuid: u128, id: u32) -> Option<PlayerRef> {
         let entity = mod_api::EntityRef::new(self.native_lifecycle.epoch()?, id);
         Some(mod_api::__private::game::player_ref(entity, uuid))
     }

@@ -81,7 +81,7 @@ impl Game<'_> {
         partial: f32,
     ) -> Option<Box<anim::ModPose>> {
         let id = render_id(m.id, who.local, self.own_entity_id());
-        let player_ref = self.player_named(uuid, id)?;
+        let player_ref = self.player_handle_of(uuid, id)?;
         let (key, _) = render::body(m);
         let model = m.kind.layer(&key).unwrap_or(&m.kind.model);
         let mut poses = anim::Poses::pooled();

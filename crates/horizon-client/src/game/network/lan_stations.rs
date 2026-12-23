@@ -275,7 +275,7 @@ impl Game<'_> {
             let mut result = menu.slot(3).cloned();
             self.native_prepare_smithing(uuid, &name, pos, &mut result);
             if mod_api::__private::listened(mod_api::HookId::PrepareSmithingResult)
-                && let Some(player) = self.player_named(uuid, id as u32)
+                && let Some(player) = self.player_handle_of(uuid, id as u32)
             {
                 let inputs = [0, 1, 2].map(|slot| menu.slot(slot).cloned());
                 self.native_prepare_smithing_result(player, &name, pos, &inputs, &mut result);

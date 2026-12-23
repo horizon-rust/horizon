@@ -363,7 +363,7 @@ impl Game<'_> {
     ) -> bool {
         let mut result = menu.crafting_recipe_result().cloned();
         self.native_prepare_item_craft(uuid, name, pos, &mut result);
-        if let Some(player) = self.player_named(uuid, entity_id as u32) {
+        if let Some(player) = self.player_handle_of(uuid, entity_id as u32) {
             let inputs = menu.crafting_inputs();
             self.native_prepare_item_craft_result(player, name, pos, inputs, &mut result);
         }
@@ -422,7 +422,7 @@ impl Game<'_> {
             let (id, name) = (g.entity_id, g.name.clone());
             let inputs = g.craft_grid.clone();
             self.native_prepare_item_craft(uuid, &name, None, &mut result);
-            if let Some(player) = self.player_named(uuid, id as u32) {
+            if let Some(player) = self.player_handle_of(uuid, id as u32) {
                 self.native_prepare_item_craft_result(player, &name, None, &inputs, &mut result);
             }
         }
@@ -484,8 +484,7 @@ impl Game<'_> {
         if self.guest_window_open(conn) {
             return true;
         }
-        if input(p.input) == Input::QuickMove
-            && self.quick_move_into_inventory_extra(conn, p.slot)
+        if input(p.input) == Input::QuickMove && self.quick_move_into_inventory_extra(conn, p.slot)
         {
             return true;
         }
