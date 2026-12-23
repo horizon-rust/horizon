@@ -102,7 +102,15 @@ fn a_name_the_stack_already_had_comes_back_as_it_was() {
     let ids = ServerVersion::V26_3.ids().unwrap();
     let key = "block.minecraft.snow_bricks";
     let snow_bricks = LACKED_NAMES.iter().find(|n| n.1 == key).unwrap().0;
-    for own in [name(key, "Snow Bricks"), bare(key)] {
+    let mut bare = Compound::default();
+    bare.insert(java("translate"), Tag::String(java(key)));
+    let mut styled = bare.clone();
+    styled.insert(java("color"), Tag::String(java("red")));
+    for own in [
+        name(key, "Snow Bricks"),
+        Tag::Compound(bare),
+        Tag::Compound(styled),
+    ] {
         let mut real = Stack::new(snow_bricks, 1);
         real.added = vec![(ITEM_NAME, Component::Text(own))];
         let mut sent = Writer::new();

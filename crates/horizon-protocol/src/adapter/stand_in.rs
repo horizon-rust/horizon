@@ -20,7 +20,7 @@ use crate::item::{Component, Stack};
 /// The custom data key naming the item a stand-in stack stands for.
 const MARKER: &str = "horizon:stand_in";
 /// Set beside [`MARKER`] when [`mark`] wrote the stack's name, for [`restore`] to undo: [`ADDED`] a name, or
-/// put the fallback on a [`bare`] one.
+/// put the fallback on the stack's own translation of the item's name.
 const NAMED: &str = "horizon:stand_in_named";
 const ADDED: i8 = 1;
 const COMPLETED: i8 = 2;
@@ -37,11 +37,14 @@ fn name(key: &str, english: &str) -> Tag {
     Tag::Compound(tag)
 }
 
-/// The item's own translation and nothing else.
-fn bare(key: &str) -> Tag {
-    let mut tag = Compound::default();
-    tag.insert(java("translate"), Tag::String(java(key)));
-    Tag::Compound(tag)
+/// The compound of `text` when it translates `key`.
+fn translating<'a>(text: &'a mut Tag, key: &str) -> Option<&'a mut Compound> {
+    match text {
+        Tag::Compound(text) if text.get(&java("translate")) == Some(&Tag::String(java(key))) => {
+            Some(text)
+        }
+        _ => None,
+    }
 }
 
 /// `stack` as it is written for the client: renamed and marked if its item goes out as a stand-in.
@@ -63,12 +66,15 @@ pub(crate) fn mark(stack: &Stack) -> Cow<'_, Stack> {
         _ => Compound::default(),
     };
     data.insert(java(MARKER), Tag::String(java(key)));
-    // Another name of the stack's own goes as it is: it could not be given back unchanged.
+    // A name of the stack's own keeps its style; one that translates the item's name without a fallback gets
+    // one, and any other goes as it is.
     let how = match marked.added.iter_mut().find(|(kind, _)| *kind == ITEM_NAME) {
-        Some((_, Component::Text(own))) if *own == bare(key) => {
-            *own = name(key, english);
-            Some(COMPLETED)
-        }
+        Some((_, Component::Text(own))) => translating(own, key)
+            .filter(|own| !own.contains_key(&java("fallback")))
+            .map(|own| {
+                own.insert(java("fallback"), Tag::String(java(english)));
+                COMPLETED
+            }),
         Some(_) => None,
         None => {
             marked
@@ -144,8 +150,11 @@ pub(crate) fn restore(stack: &mut Stack) {
     });
     if named == Some(Tag::Byte(COMPLETED)) {
         for (kind, value) in &mut stack.added {
-            if *kind == ITEM_NAME {
-                *value = Component::Text(bare(key));
+            if *kind == ITEM_NAME
+                && let Component::Text(own) = value
+                && let Some(own) = translating(own, key)
+            {
+                own.remove(&java("fallback"));
             }
         }
     }
