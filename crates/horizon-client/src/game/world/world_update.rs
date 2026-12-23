@@ -420,6 +420,24 @@ impl Game<'_> {
         self.streaming.extra.truncate(areas);
         result
     }
+    /// Far sections are meshed only once cave culling reaches them, unless
+    /// something draws without its graph; `HORIZON_DEFER_HIDDEN=0` turns that
+    /// off. Asks for the waiting ones that are now due.
+    pub(crate) fn defer_hidden_meshes(&mut self, camera: glam::DVec3, cave_culling: bool) {
+        static ENABLED: std::sync::LazyLock<bool> =
+            std::sync::LazyLock::new(|| std::env::var_os("HORIZON_DEFER_HIDDEN").is_none_or(|v| v != "0"));
+        let Some(renderer) = self.renderer.as_mut() else {
+            self.streaming.defer_hidden(false);
+            return;
+        };
+        let on = *ENABLED && cave_culling && !renderer.draws_hidden_sections();
+        // Without a graph nothing new waits, and what waits stays until one lands.
+        self.streaming
+            .defer_hidden(on && renderer.has_occlusion_graph());
+        for key in renderer.take_reached_sections(camera, !on) {
+            self.streaming.wake_deferred(&mut self.world, key);
+        }
+    }
     /// Run just the server's chunk lifecycle. A parked level has no camera,
     /// pregeneration or player spawn search: don't consume another level's
     /// `spawn_wait` or add it to this level's empty view.
@@ -848,7 +866,7 @@ impl Game<'_> {
                 let upload_span = horizon_client::spans::guard("upload_queue");
                 while !pending.is_empty() {
                     if (limit > 0 && count >= limit)
-                        || auto.is_some_and(|time| count > 0 && started.elapsed() >= time)
+                        || auto.is_some_and(|time| !spent.is_empty() && started.elapsed() >= time)
                     {
                         break;
                     }
@@ -861,8 +879,9 @@ impl Game<'_> {
                     }
                     let (key, mesh) = pending.pop_nearest().expect("checked above");
                     renderer.upload(key, &mesh);
+                    // A deferred section uploads nothing: not a chunk update.
+                    count += usize::from(!mesh.deferred);
                     spent.push((key, mesh));
-                    count += 1;
                     bytes += size;
                 }
                 drop(upload_span);
