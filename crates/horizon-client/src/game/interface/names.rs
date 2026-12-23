@@ -296,7 +296,7 @@ impl Game<'_> {
                 // measured to the entity: check distance before emitting the mob.
                 let at = glam::DVec3::new(m.position.x, m.position.y, m.position.z);
                 let max = m.name_tag_distance();
-                (at.distance_squared(camera) < max * max).then(|| (m, name, false))
+                (at.distance_squared(camera) < max * max).then_some((m, name, false))
             });
             let own_id = own.as_ref().map(|(m, _)| m.id);
             let players = players
@@ -345,7 +345,7 @@ impl Game<'_> {
                 };
                 // A player's scores and team go by name, a mob's by UUID.
                 let team = if player {
-                    self.score.board.players_team(&*name)
+                    self.score.board.players_team(&name)
                 } else {
                     self.mob_team_of(m)
                 };
@@ -451,7 +451,7 @@ impl Game<'_> {
                 } else if has_below_name && distance_sqr < m.below_name_distance().powi(2) {
                     // A player's scores go by name, a mob's by UUID.
                     let score = if player {
-                        self.below_name_text(&*name)
+                        self.below_name_text(&name)
                     } else {
                         self.persist
                             .uuids

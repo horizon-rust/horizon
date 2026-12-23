@@ -35,8 +35,8 @@ jobs:
       - name: Install Linux dependencies
         run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libasound2-dev libudev-dev mold
 
-      - name: Install the pinned Rust toolchain
-        run: bash tools/ci/rustup_install.sh --profile minimal --component rustfmt --component clippy
+      - name: Install the current stable Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy && rustup default stable
 
       - name: Run pr_ready
         env:
