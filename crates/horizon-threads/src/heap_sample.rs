@@ -49,7 +49,8 @@ pub fn ignore_this_thread() {
 /// mimalloc, sampling allocations while a [`Session`] runs.
 pub struct SamplingAllocator;
 
-/// The process is about to exit: from now on [`SamplingAllocator`] frees nothing, for good.
+/// The process is about to exit: from now on [`SamplingAllocator`]'s `dealloc` does nothing,
+/// for good. A `realloc` that moves its block still frees the old one.
 ///
 /// Destructors still run, so every thread they join, write they wait for and file they close
 /// happens as before. Only the memory stays mapped until the process is gone, which takes the
