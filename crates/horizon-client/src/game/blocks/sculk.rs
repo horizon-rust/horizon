@@ -2482,8 +2482,11 @@ impl Game<'_> {
         } else {
             0.7 + ((duration as f32 - partial) * std::f32::consts::PI * 0.2).sin() * 0.3
         };
+        if !mod_api::__private::listened(mod_api::HookId::NightVisionScale) {
+            return vanilla;
+        }
         let mut scale = vanilla;
-        self.native_night_vision_scale(self.own_entity_id(), partial, &mut scale);
+        self.native_night_vision_scale(partial, &mut scale);
         // NaN is in no range, so it is refused too.
         if (0.0..=1.0).contains(&scale) {
             scale

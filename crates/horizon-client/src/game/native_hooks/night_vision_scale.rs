@@ -3,13 +3,8 @@ use super::*;
 /// The hook points. Each does nothing in Horizon.
 impl Game<'_> {
     /// The `night_vision_scale` hook point.
-    pub(in crate::game) fn native_night_vision_scale(
-        &self,
-        entity: i32,
-        partial: f32,
-        scale: &mut f32,
-    ) {
-        self.fire_night_vision_scale(entity, partial, scale);
+    pub(in crate::game) fn native_night_vision_scale(&self, partial: f32, scale: &mut f32) {
+        self.fire_night_vision_scale(partial, scale);
     }
 }
 
