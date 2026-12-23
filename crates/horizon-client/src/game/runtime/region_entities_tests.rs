@@ -121,6 +121,41 @@ fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
     });
 }
 
+/// `ThrownTrident.playerTouch`: a trident whose thrower went to another region is still theirs, and one with
+/// Loyalty flies after them; anybody may take it once the thrower has left the server (`getOwner() == null`).
+#[test]
+#[ignore = "daily"]
+fn a_trident_stays_its_throwers_while_another_region_holds_them() {
+    use horizon_client::lan::playerdata::uuid_ints;
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.lan.as_ref().unwrap().hub.publish_roster();
+            let hub = &a.lan.as_ref().unwrap().hub;
+            assert!(hub.guest(13).is_none(), "the thrower is in the other region");
+            let [x, y, z] = hub.guest(12).unwrap().position;
+            for (id, loyalty) in [(701, 0), (702, 3)] {
+                let mut t =
+                    super::trident::ThrownTrident::remote(id, Vec3::new(x, y + 0.5, z), 0.0, 0.0);
+                t.stack = horizon_client::items::ItemStack::new("minecraft:trident", 1);
+                (t.owner_uuid, t.guest) = (Some(uuid_ints(13)), Some(13));
+                (t.no_physics, t.dealt_damage, t.loyalty) = (true, true, loyalty);
+                t.pickup = horizon_client::arrows::Pickup::Allowed;
+                a.tridents.push(t);
+            }
+            a.tick_tridents();
+            assert_eq!(a.tridents.len(), 2, "player 12 must not take them");
+            assert_eq!(a.tridents[0].velocity.x, 0.0);
+            assert!(a.tridents[1].velocity.x > 0.0, "back to the thrower");
+
+            a.lan.as_ref().unwrap().hub.lan.shared.roster_remove(13);
+            a.tick_tridents();
+            assert!(a.tridents.is_empty(), "the thrower has left");
+        });
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubled() {
