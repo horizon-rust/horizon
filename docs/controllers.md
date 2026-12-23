@@ -93,9 +93,11 @@ The read is main-thread-only, which the game's poll already is.
   and "Xbox One and DualShock 4 output" below). The log says `Controller
   output off` when the reader starts. Gilrs' force feedback is not part of
   it: vibration still plays through the system's driver, and the Vibration
-  option turns that off. It is for a pad whose input stops after a press or
-  two: with the switch set and Vibration off the game only reads the pad, so
-  a pad that then keeps working was stopped by the game's writes, and one
+  option turns that off. A pad gilrs can't vibrate (Steam Input's on Linux,
+  "Rumble" below) doesn't vibrate with the switch set. It is for a pad whose
+  input stops after a press or two: with the switch set and Vibration off the
+  game only reads the pad, so a pad that then keeps working was stopped by
+  the game's writes, and one
   that still stops was not.
 
 ## Default mapping
