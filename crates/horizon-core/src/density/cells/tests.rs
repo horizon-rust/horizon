@@ -142,15 +142,10 @@ fn slabs_give_the_whole_volumes_bits_from_smaller_buffers() {
 #[test]
 fn slabs_reuse_the_lattice_a_neighbour_captured() {
     // An interpolation reuses only a pointwise input's samples.
-    let input = noise(7);
-    let axes = [4, 8, 4].map(|cell_size| graph::UpscaleAxis {
-        mode: graph::UpscaleMode::InterpolateLinear,
-        cell_size,
-    });
-    let upscale = UpscaleSampler::new(input, axes)
+    let interpolation = InterpolatedSampler::new(noise(7), 4, 8)
         .unwrap()
         .with_identity(1, 7);
-    let sampler = binary(Arc::new(upscale), height_gradient(), BinaryOp::Add);
+    let sampler = binary(Arc::new(interpolation), height_gradient(), BinaryOp::Add);
     let mut capture = SamplerContext::cached();
     capture.capture_lattice();
     let known = DensityVolume::new([4, 48, 4], [-16, -64, 32], [4, 8, 4]).unwrap();
