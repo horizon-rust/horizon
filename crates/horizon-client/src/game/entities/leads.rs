@@ -1140,6 +1140,19 @@ impl Game<'_> {
         }
         attached
     }
+    /// Adds the fences of the level's knots that no drawn lead hangs on: summoned and loaded ones,
+    /// and a server's.
+    fn add_loose_knots(&self, knots: &mut Vec<[i32; 3]>) {
+        let summoned = (self.others.iter())
+            .filter(|o| o.knot_check.is_some())
+            .map(|o| o.position.components().map(|v| v.floor() as i32));
+        let mut seen: FxHashSet<[i32; 3]> = knots.iter().copied().collect();
+        knots.extend(
+            summoned
+                .chain(self.remote_knots.values().copied())
+                .filter(|p| seen.insert(*p)),
+        );
+    }
     /// `LeashFeatureRenderer` for every lead and `LeashKnotRenderer` for the knots.
     pub(super) fn leash_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
         // The player's rope hold is the same for every rope this frame: ask it once.
@@ -1151,13 +1164,19 @@ impl Game<'_> {
                     .map(|p| self.player_rope_hold(p, alpha))
             })
         };
-        let (ropes, knots) = leash_ends(
+        let (ropes, mut knots) = leash_ends(
             &self.mobs,
             &self.boats,
             alpha,
             |id| self.render_canceled(id),
             &mut hold,
         );
+        self.add_loose_knots(&mut knots);
+        // LeashFenceKnotEntity.shouldRenderAtSqrDistance: within 32 blocks at any view scale.
+        knots.retain(|&p| {
+            glam::DVec3::from(leash::knot_state(p).position.components()).distance_squared(camera)
+                < 1024.0
+        });
         if ropes.is_empty() && knots.is_empty() {
             return;
         }
@@ -1355,6 +1374,10 @@ mod attach_tests;
 #[cfg(test)]
 #[path = "tests/leash_knot_uuid_tests.rs"]
 mod leash_knot_uuid_tests;
+
+#[cfg(test)]
+#[path = "leads/loose_knot_tests.rs"]
+mod loose_knot_tests;
 
 #[cfg(test)]
 #[path = "leads/holder_index_tests.rs"]
