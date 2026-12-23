@@ -7470,7 +7470,11 @@ fn a_servers_mannequin_is_drawn_in_its_pose() {
             game.tick_remote_entities(true);
         }
         assert_eq!(mannequin(game).extra.avatar_pose, Pose::Standing);
-        assert!(up_y(game) > 0.99, "standing again, the model stands");
+        // `AvatarRenderer.scale`: 0.9375.
+        assert!(
+            (up_y(game) - 0.9375).abs() < 1.0e-4,
+            "standing again, the model stands"
+        );
 
         // `hide_description`: an empty DATA_DESCRIPTION hides the label.
         use horizon_client::mobs::MannequinDescription as D;

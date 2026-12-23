@@ -836,6 +836,9 @@ fn a_bullet_a_mob_shot_saves_its_owner() {
             Some(Who::Mob(shooter)),
         );
         bullet.velocity = Vec3::ZERO;
+        // A command finds an entity by its id.
+        game.next_entity += 1;
+        bullet.id = game.next_entity;
         game.creatures.projectiles.push(bullet);
         let index = game.creatures.projectiles.len() - 1;
         assert_eq!(game.projectile_owner_uuid(index), Some([114, 0, 0, 99]));
