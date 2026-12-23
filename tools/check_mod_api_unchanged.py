@@ -14,8 +14,9 @@ the hook catalog (catalog.json, hook-notes.md) and the guest's generated hook di
   a new ItemPart arm sharing an unchanged global hook, or an added host call's guest forwarder and generated
   numbering, with --allow-added. A version-bumped hook named by a new surface change note in
   crates/horizon-mod-vocab/changes/ may change its own dispatch arm (the surface report checks its breaking
-  change is noted); every other arm must still match. An additive change
-  may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
+  change is noted); every other arm must still match. A hook or host call such a note names may also be
+  removed, or a named call change its signature: an API no SDK has published yet can still be taken back.
+  An additive change may also make an exact prose revision listed in tools/mod_api_hook_notes_updates.txt.
 The injection points' outputs (points.json, points_generated.rs) are never compared: `[[inject]]` and its points are
 removed (#19576), and a base that still writes them compares without them. The mod API's types and calls are the surface report's
 (tools/ci/surface_report.py), which runs beside this check.
@@ -689,24 +690,15 @@ def guest_wire_without_named_hooks(guest, names):
     return guest, removed
 
 
-def noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision=None):
-    """Hooks a new surface change note names that are in both catalogs: a version bump.
-
-    The catalog carries no version, so this only names the hooks whose own dispatch arm the
-    bumped explanation may let differ; that the bump is breaking and noted is the surface
-    report's verdict (tools/ci/surface_report.py), which runs beside this check."""
+def new_note_ids(base_root, head_root, base_revision=None):
+    """The ids the surface change notes the head adds name."""
     if base_root is None or head_root is None:
         return set()
     head_root, base_root = Path(head_root), Path(base_root)
     head_changes = head_root / "crates/horizon-mod-vocab/changes"
     if not head_changes.is_dir():
         return set()
-    try:
-        before = {hook["name"] for hook in json.loads((base_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
-        after = {hook["name"] for hook in json.loads((head_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
-    except (OSError, ValueError, KeyError, TypeError):
-        return set()
-    named = set()
+    ids = set()
     for path in sorted(head_changes.glob("*.toml")):
         relative = path.relative_to(head_root)
         if base_revision:
@@ -722,14 +714,50 @@ def noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision=N
             note = tomllib.loads(path.read_text(encoding="utf-8"))
         except (OSError, tomllib.TOMLDecodeError):
             continue
-        for entry in note.get("ids", []):
-            if not isinstance(entry, str):
-                continue
-            if entry.startswith("hook:"):
-                named.add(entry[len("hook:"):].split(".", 1)[0])
-            elif entry.startswith("method:Hooks::"):
-                named.add(entry[len("method:Hooks::"):].split(".", 1)[0])
-    return named & before & after
+        ids.update(entry for entry in note.get("ids", []) if isinstance(entry, str))
+    return ids
+
+
+def noted_hooks(ids):
+    """The hooks among a note's `ids`."""
+    return {entry.removeprefix(prefix).split(".", 1)[0] for entry in ids
+            for prefix in ("hook:", "method:Hooks::") if entry.startswith(prefix)}
+
+
+def noted_calls(ids):
+    """The host calls among a note's `ids`, by the names the guest imports them under: an area of the registrar
+    (`MenusRegistrar::inventory_slot`) is one `Registrar`."""
+    calls = {entry.partition(":")[2] for entry in ids if entry.startswith(("call:", "method:"))}
+    return calls | {f"Registrar::{call.partition('::')[2]}" for call in calls
+                    if call.partition("::")[0].endswith("Registrar")}
+
+
+def noted_bumped_hooks(base_dir, head_dir, ids):
+    """Hooks a new surface change note names (`ids`) that are in both catalogs: a version bump.
+
+    The catalog carries no version, so this only names the hooks whose own dispatch arm the
+    bumped explanation may let differ; that the bump is breaking and noted is the surface
+    report's verdict (tools/ci/surface_report.py), which runs beside this check."""
+    try:
+        before = {hook["name"] for hook in json.loads((base_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
+        after = {hook["name"] for hook in json.loads((head_dir / HOOK_CATALOG).read_text(encoding="utf-8"))["hooks"]}
+    except (OSError, ValueError, KeyError, TypeError):
+        return set()
+    return noted_hooks(ids) & before & after
+
+
+def guest_wire_without_noted_calls(guest, calls):
+    """The guest wire with the forwarders of the host calls `calls` removed, and those found."""
+    kept, found = [], set()
+    for line in guest.splitlines(keepends=True):
+        names = [name.partition("#")[0] for name in HOST_IMPORT.findall(line)]
+        if not names and (stub := GUEST_UNSUPPORTED.match(line)):
+            names = [stub[1]]
+        if len(names) == 1 and names[0] in calls:
+            found.add(names[0])
+        else:
+            kept.append(line)
+    return "".join(kept), found
 
 
 def hook_wire_names(root, revision=None):
@@ -816,9 +844,10 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
 
 def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_revision=None):
     """The catalog hooks, host calls, handler traits, parts modules, change-noted version-bumped hooks and
-    shared item overrides the head adds or bumps, when they explain every generated difference, and whether
-    a listed exact hook-notes revision was used; empty sets and False when they don't."""
-    nothing = set(), set(), set(), set(), set(), set(), False
+    shared item overrides the head adds or bumps, when they explain every generated difference, whether
+    a listed exact hook-notes revision was used, and the hooks and host calls it removes or changes under a new
+    change note; empty sets and False when they don't."""
+    nothing = set(), set(), set(), set(), set(), set(), False, set()
     changed = {name for name, _ in diffs}
     if not changed or changed - HOOK_FILES - {PARTS_REGISTRATION}:
         return nothing
@@ -829,9 +858,12 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         if not parts:
             return nothing
     hooks = added_catalog_hooks(base_dir, head_dir) if HOOK_CATALOG in changed else set()
-    if HOOK_CATALOG in changed and not hooks:
+    ids = new_note_ids(base_root, head_root, base_revision)
+    removed_hooks = added_catalog_hooks(head_dir, base_dir) if HOOK_CATALOG in changed and not hooks else set()
+    if HOOK_CATALOG in changed and not hooks and (not removed_hooks or removed_hooks - noted_hooks(ids)):
         return nothing
-    bumped = set() if hooks else noted_bumped_hooks(base_dir, head_dir, base_root, head_root, base_revision)
+    noted = set(removed_hooks)
+    bumped = set() if hooks else noted_bumped_hooks(base_dir, head_dir, ids)
     notes_revised = False
     if "hook-notes.md" in changed:
         revisions = load_note_updates(Path(head_root or ROOT) / NOTE_UPDATES)
@@ -851,6 +883,17 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
         base = guest_wire_by_rust_names(base, hook_wire_names(base_root, base_revision))
         head = canonical_guest_wire(read_text(head_dir / GUEST_WIRE, [head_root] if head_root else []))
         head = guest_wire_by_rust_names(head, hook_wire_names(head_root))
+        # What a new note names may be gone or changed: it is left out on both sides, and everything else has to
+        # match as ever. That the note is right is the surface report's verdict.
+        if removed_hooks:
+            base, found = guest_wire_without_named_hooks(base, removed_hooks)
+            if found != removed_hooks:
+                return nothing
+            base = HOOK_NAME.sub(lambda name: "" if name[1] in removed_hooks else name[0], base)
+        calls_noted = noted_calls(ids)
+        head, found_head = guest_wire_without_noted_calls(head, calls_noted)
+        base, found_base = guest_wire_without_noted_calls(base, calls_noted)
+        noted |= found_head | found_base
         full, base_full = head, base
         head, held_calls = guest_wire_without_held_additions(head, base)
         if head is None:
@@ -904,6 +947,9 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 explained_bumped = bumped
             else:
                 explained = None
+        elif noted:
+            head, base = records_in_order(head), records_in_order(base)
+            explained = head
         else:
             explained = head if shared else None
         if explained != base:
@@ -911,7 +957,7 @@ def explained_additions(base_dir, head_dir, diffs, base_root, head_root, base_re
                 print(f"{GUEST_WIRE} differs after the added or version-bumped hooks and host calls, first at: "
                       + first_difference(explained, base)[:300])
             return nothing
-    return hooks, calls, handlers, parts, explained_bumped, shared, notes_revised
+    return hooks, calls, handlers, parts, explained_bumped, shared, notes_revised, noted
 
 
 def internal_entries(text):
@@ -1136,7 +1182,7 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
     # A new named hook or host call changes its generated files; nothing else may.
     if allow_added and not files_added and not files_removed:
         (hook_additions, call_additions, handler_additions, parts_additions,
-         bumped_hooks, shared, notes_revised) = explained_additions(
+         bumped_hooks, shared, notes_revised, noted) = explained_additions(
             base_dir, head_dir, diffs, base_root, head_root, base_revision)
         if hook_additions:
             print("Catalog hooks added (accepted): " + ", ".join(sorted(hook_additions)))
@@ -1153,9 +1199,11 @@ def compare(base_dir, head_dir, allow_added=False, base_root=None, head_root=Non
             print("ItemPart overrides sharing global hooks (accepted): " + ", ".join(sorted(shared)))
         if notes_revised:
             print(f"Hook notes revised under a listed exact revision (accepted): {NOTE_UPDATES}")
+        if noted:
+            print("Hooks and host calls removed or changed with a change note (accepted): " + ", ".join(sorted(noted)))
         explained = bool(
             hook_additions or bumped_hooks or call_additions or handler_additions or parts_additions
-            or shared or notes_revised
+            or shared or notes_revised or noted
         )
     status = verdict(files_added, files_removed, diffs, explained, allow_added, internals, failing + ambiguous, stale)
     lines = summary(files_added, files_removed, diffs, internals=internals, accepted=accepted, stale=stale,
