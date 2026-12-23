@@ -649,9 +649,40 @@ impl At<'_> {
     }
 }
 
+/// Whether the light source at cell `i` of a section (unpacked `info` of all its cells) cannot raise
+/// any of its six neighbours, so the flood need not visit it: each one, by its own light alone,
+/// already fails the flood's `level > cur + damp`, and the flood only ever raises `cur`. Face shapes
+/// can only block more. Brighter light that reaches the source later queues it again at that level.
+/// False on the section's faces, where a neighbour is outside `info`.
+#[inline]
+fn is_buried_source(info: &[u32; 4096], i: usize, level: u8) -> bool {
+    let inside = |v: usize| (1..15).contains(&v);
+    if !(inside(i & 15) && inside((i >> 4) & 15) && inside(i >> 8)) {
+        return false;
+    }
+    let holds = |q: usize| {
+        let info = info[q];
+        // What a `dynamic_light` neighbour emits is its chunk's to say: count on none.
+        let own = if info & DYNAMIC == 0 {
+            (info >> 16) & 15
+        } else {
+            0
+        };
+        own + (info & 15).max(1) >= u32::from(level)
+    };
+    // Up first: a lava pool's surface is open there.
+    holds(i + 256)
+        && holds(i - 256)
+        && holds(i - 16)
+        && holds(i + 16)
+        && holds(i - 1)
+        && holds(i + 1)
+}
+
 /// Copy one section's block states into the region's `states` as the packed
-/// light info `light_chunk` floods over, seed `buckets` (and the block
-/// nibble of `light`) with the cells that emit light, and return the section's
+/// light info `light_chunk` floods over, write the light its cells emit to the
+/// block nibble of `light`, seed `buckets` with those that can raise a
+/// neighbour ([`is_buried_source`]), and return the section's
 /// sky-scan flags (`SECTION_ALL_SKY_TRANSPARENT` / `SECTION_ANY_SHAPED`).
 /// The values are mapped to that info in one pass over the section's packed
 /// storage into `stage` (index order), then copied a row of 16 along x at a
@@ -692,7 +723,10 @@ fn states_of(
                 if let Some(em) = uniform_emission {
                     light[p..p + 16].fill(em);
                     if em > 1 {
-                        for x in 0..16 {
+                        // Cells inside the section have only equal sources around them, and
+                        // raise none: a row away from its faces seeds just its two ends.
+                        let inner = (1..15).contains(&ly) && (1..15).contains(&lz);
+                        for x in (0..16).step_by(if inner { 15 } else { 1 }) {
                             buckets[(em - 2) as usize].push(pack_pos(at.x + x, y, z));
                         }
                     }
@@ -786,7 +820,7 @@ fn states_of(
                     let cell_info = scratch.stage32[base_i + x];
                     let em = at.emission(cell_info, base_i + x).min(15);
                     light[p + x] = em;
-                    if em > 1 {
+                    if em > 1 && !is_buried_source(&scratch.stage32, base_i + x, em) {
                         buckets[(em - 2) as usize].push(pack_pos(at.x + x, y, z));
                     }
                     m &= m - 1;
@@ -2436,6 +2470,8 @@ fn relight_layer(
 pub(crate) mod tests {
     use super::*;
     use crate::chunk::{HEIGHT, MIN_Y, SECTIONS};
+
+    mod buried_sources;
 
     #[test]
     fn changed_cells_dirty_only_the_sections_within_a_block() {
@@ -4172,7 +4208,8 @@ pub(crate) mod tests {
     /// `states_of` writes what walking the section's `unpack`ed state ids
     /// writes, for every palette the collector can hold: one value, a list of
     /// up to 256 (four to eight bits wide) and the global palette beyond it,
-    /// with and without a light source in the palette.
+    /// with and without a light source in the palette. The sources all emit 14, so only those on the
+    /// section's faces, whose neighbours it does not know, wait for the flood.
     #[test]
     fn section_states_match_the_unpacked_ids() {
         let tables = info_tables();
@@ -4218,7 +4255,10 @@ pub(crate) mod tests {
                     want_low16_or |= info as u16;
                     if info > 0xFFFF {
                         let em = ((info >> 16) & 15) as u8;
-                        if em > 1 {
+                        let on_face = [i & 15, (i >> 4) & 15, i >> 8]
+                            .into_iter()
+                            .any(|v| v == 0 || v == 15);
+                        if em > 1 && on_face {
                             want_buckets[(em - 2) as usize].push(pack_pos(
                                 at.x + (i & 15),
                                 at.y + (i >> 8),
