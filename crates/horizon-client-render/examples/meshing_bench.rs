@@ -432,6 +432,7 @@ fn run(opts: &Opts) -> Result<(u64, Vec<Row>), String> {
     // The renderer reads the compact layout in the game, so `sort_solid`
     // builds it on the workers: match that here.
     horizon_client_render::mesher::packed::pack_quads(true);
+    horizon_client_render::mesher::narrow::narrow_quads(true);
     let palette = palette(&assets)?;
     let mut mesher = Mesher {
         nether_shading: false,

@@ -479,6 +479,9 @@ const PACKED_BASE: u32 = 0x10000000u;
 // Far tiles' own compact layout (`lod/packed.rs`), read apart from a section's by the base
 // its draws use: from FAR_BASE on, a corner of the quad whose far record is at that slot.
 const FAR_BASE: u32 = 0x20000000u;
+// The narrow layout (`mesher/narrow.rs`): from NARROW_BASE on, a corner of the quad whose
+// 12-byte record is that one of the page's (two a slot).
+const NARROW_BASE: u32 = 0x40000000u;
 // `TerrainVertex::tiled`: a far tile's UVs are in blocks from the face's corner, this many
 // fixed-point steps each (`mesher::TILED_UV_STEPS`).
 const TILED_UV_STEPS: f32 = 32.0;
@@ -654,6 +657,50 @@ fn far_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     // Word 1 is the layer with the light, word 0 the colour, as a vertex holds them.
     return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x), false);
 }
+// The 24-byte record of a quad, and the slot its distances count from.
+struct Record {
+    lo: vec3<u32>,
+    hi: vec3<u32>,
+    slot: u32,
+}
+fn slot_record(slot: u32) -> Record {
+    let a = arena_page[slot * 3u];
+    let b = arena_page[slot * 3u + 1u];
+    let c = arena_page[slot * 3u + 2u];
+    return Record(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), slot);
+}
+fn arena_word(w: u32) -> u32 {
+    let pair = arena_page[w >> 1u];
+    return select(pair.x, pair.y, (w & 1u) != 0u);
+}
+// `narrow::wide_record`: the page's `r`th 12-byte record.
+fn narrow_record(r: u32) -> Record {
+    let w = 3u * r;
+    let w0 = arena_word(w);
+    let w1 = arena_word(w + 1u);
+    let w2 = arena_word(w + 2u);
+    let slot = r >> 1u;
+    if (w2 & 0x80000000u) != 0u {
+        return slot_record(slot + w0);
+    }
+    let base = 6u * ((slot & ~3u) + 4u * ((w2 >> 21u) & 0x3ffu));
+    let material = base - 3u * ((w0 >> 24u) + 1u);
+    let gray = base + ((w1 >> 24u) | (((w2 >> 18u) & 7u) << 8u));
+    let lo = vec3(arena_word(material), arena_word(gray), arena_word(material + 1u));
+    let hi = vec3(
+        arena_word(material + 2u) | ((w0 & 0xfffu) << 16u),
+        ((w0 >> 12u) & 0xfffu) | ((w1 & 0xfffu) << 12u),
+        ((w1 >> 12u) & 0xfffu) | ((w2 & 0x3ffffu) << 12u));
+    return Record(lo, hi, slot);
+}
+// The record a section's compact draw vertex names (from PACKED_BASE to FAR_BASE, or from
+// NARROW_BASE on).
+fn vertex_record(vertex: u32) -> Record {
+    if vertex >= NARROW_BASE {
+        return narrow_record((vertex - NARROW_BASE) >> 2u);
+    }
+    return slot_record((vertex - PACKED_BASE) >> 2u);
+}
 // A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 64
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
 struct SectionCorner {
@@ -665,7 +712,7 @@ fn section_corner(vertex: u32) -> SectionCorner {
     if vertex < PACKED_BASE {
         return SectionCorner(arena_vertex(vertex), vertex, false);
     }
-    if vertex >= FAR_BASE {
+    if vertex >= FAR_BASE && vertex < NARROW_BASE {
         let far_slot = (vertex - FAR_BASE) >> 2u;
         let a = arena_page[far_slot * 3u];
         let b = arena_page[far_slot * 3u + 1u];
@@ -677,18 +724,13 @@ fn section_corner(vertex: u32) -> SectionCorner {
         return SectionCorner(far_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), vertex & 3u),
             far_slot, true);
     }
-    let slot = (vertex - PACKED_BASE) >> 2u;
     let corner = vertex & 3u;
-    let a = arena_page[slot * 3u];
-    let b = arena_page[slot * 3u + 1u];
-    let c = arena_page[slot * 3u + 2u];
+    let q = vertex_record(vertex);
     // `packed::FULL`: a box quad, or the quad's four vertices.
-    if (c.y & 0x80000000u) != 0u {
-        return SectionCorner(full_corner(slot, vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), corner),
-            slot, true);
+    if (q.hi.z & 0x80000000u) != 0u {
+        return SectionCorner(full_corner(q.slot, q.lo, q.hi, corner), q.slot, true);
     }
-    return SectionCorner(packed_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), corner), slot,
-        true);
+    return SectionCorner(packed_corner(q.lo, q.hi, corner), q.slot, true);
 }
 // The colour as the vertex fetch converts a Unorm8x4 attribute, bit for bit (Apple's M1:
 // times 1/255; `unpack4x8unorm` and the correctly rounded c / 255 each differ from it for

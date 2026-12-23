@@ -6,7 +6,7 @@ use crate::{
     fast_hash::FxHashMap,
     graphics::GraphicsApi,
     hud::{HudBatch, HudRenderer},
-    mesher::{Part as Quads, SectionMesh, Sides, TerrainVertex, Vertex, packed},
+    mesher::{Part as Quads, SectionMesh, Sides, TerrainVertex, Vertex, narrow, packed},
     section_mask::SectionMask,
     sprites::SpriteAnimation,
 };
@@ -1194,6 +1194,8 @@ struct SectionGpu {
     /// Its records are a far tile's (`lod::packed`), not a section's: the two
     /// layouts are told apart by the base vertex its draws use.
     packed_far: bool,
+    /// Its records are the 12-byte ones (`mesher::narrow`), told apart the same way.
+    narrow: bool,
     /// Where the solid quads' buckets by facing side end (`mesher::Sides`).
     sides: Sides,
     translucent: u32,
@@ -1283,6 +1285,9 @@ impl SectionGpu {
     fn solid_base(&self) -> u32 {
         if !self.packed {
             return self.start as u32;
+        }
+        if self.narrow {
+            return narrow::NARROW_BASE + 8 * self.start as u32;
         }
         let base = if self.packed_far {
             crate::lod::packed::FAR_BASE
@@ -2072,6 +2077,9 @@ pub struct Renderer {
     /// Sections upload their solid quads in the compact layout (`mesher::packed`): the solid
     /// passes read the arena themselves (`flat`) and no shader pack reads it as vertices.
     packed_quads: bool,
+    /// Their records are the 12-byte ones (`mesher::narrow`): nothing reads per-slot side
+    /// data of them.
+    narrow_quads: bool,
     /// The running 0.2 pack's terrain pipelines take the quads' looks (`looks::wanted`):
     /// sections upload them (`follow_terrain_looks`).
     terrain_looks: bool,
@@ -5440,6 +5448,9 @@ impl Renderer {
         // frames settle it for the picked pack (`follow_packed_layout`).
         let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
         packed::pack_quads(packed_quads);
+        // The visibility buffer's ids name 24-byte records.
+        let narrow_quads = packed_quads && !visbuffer::wanted(&device);
+        narrow::narrow_quads(narrow_quads);
         let visbuf = flat
             .as_ref()
             .filter(|_| visbuffer::wanted(&device))
@@ -5693,6 +5704,7 @@ impl Renderer {
             translucent,
             flat_on: flat.is_some(),
             packed_quads,
+            narrow_quads,
             terrain_looks: false,
             ray_looks: false,
             look_groups: None,
@@ -6947,7 +6959,11 @@ impl Renderer {
         // an arena of their own. With video and system memory both full, the
         // section is not drawn. The solid ones in the compact layout where the
         // mesher made it and the passes read it (`packed_quads`).
-        let packed = self.packed_quads && !mesh.packed.is_empty() && solid > 0;
+        // A narrow layout meshed before the renderer left it goes up as vertices.
+        let packed = self.packed_quads
+            && !mesh.packed.is_empty()
+            && solid > 0
+            && (!mesh.narrow || (self.narrow_quads && !self.terrain_looks));
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -7051,7 +7067,10 @@ impl Renderer {
             }
         } else if solid_slots > 0 {
             let expanded_sources;
-            let solid_sources = if packed {
+            let solid_sources = if packed && mesh.narrow {
+                // Nothing reads them (`follow_narrow_layout`).
+                &[]
+            } else if packed {
                 expanded_sources = arena::expand_packed_sources(&mesh.packed, &mesh.solid_sources);
                 expanded_sources.as_slice()
             } else {
@@ -7144,6 +7163,7 @@ impl Renderer {
             solid_slots,
             packed,
             packed_far: packed && mesh.packed_far,
+            narrow: packed && mesh.narrow,
             sides: if mesh.sides.quads() == solid {
                 mesh.sides
             } else {
@@ -7875,6 +7895,7 @@ impl Renderer {
             self.pack_terrain_flat,
             self.packed_on,
         );
+        self.follow_narrow_layout(want && !pack);
         if want == self.packed_quads {
             return;
         }
@@ -7888,6 +7909,21 @@ impl Renderer {
         let laid_out = self.sections.values().any(|s| s.packed)
             || self.lods.values().any(|t| t.holds_packed());
         if !want && laid_out {
+            self.sections_dropped = true;
+            self.clear_sections(self.layout);
+        }
+    }
+    /// Meshes compact records in their 12-byte form (`mesher::narrow`) while nothing reads
+    /// per-slot side data: no shader pack, no looks, no visibility buffer. Leaving it drops
+    /// narrow sections for the game to mesh again.
+    fn follow_narrow_layout(&mut self, compact: bool) {
+        let want = compact && !self.terrain_looks && self.visbuf.is_none();
+        if want == self.narrow_quads {
+            return;
+        }
+        self.narrow_quads = want;
+        narrow::narrow_quads(want);
+        if !want && self.sections.values().any(|s| s.narrow) {
             self.sections_dropped = true;
             self.clear_sections(self.layout);
         }
@@ -8572,6 +8608,8 @@ impl Renderer {
         if attributes {
             self.packed_quads = false;
             packed::pack_quads(false);
+            self.narrow_quads = false;
+            narrow::narrow_quads(false);
         }
         self.arena.set_attributes(attributes);
         if let Some(arena) = &mut self.translucent_arena {
@@ -18843,6 +18881,7 @@ mod tests {
             solid,
             solid_slots: u64::from(solid) * 4,
             packed_far: false,
+            narrow: false,
             packed: false,
             sides: crate::mesher::Sides::unsorted(solid),
             translucent,
