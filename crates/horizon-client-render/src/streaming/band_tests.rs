@@ -163,12 +163,27 @@ fn overlap(a: Key, b: Key) -> bool {
     (a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2
 }
 
+/// The ranks of the whole sweep: strip after strip, row by row. The streamer forgets those behind
+/// the band.
+fn ranks() -> DecorationOrder {
+    let mut ranks = DecorationOrder::default();
+    for (x0, x1) in STRIPS {
+        for z in ROWS.0 - 2..=ROWS.1 + 2 {
+            for x in x0 - 2..=x1 + 2 {
+                ranks.rank_or_append(x, z);
+            }
+        }
+    }
+    ranks
+}
+
 /// No chunk is decorated twice, or before a lower-ranked one it overlaps.
-fn assert_decorated_by_rank(streaming: &Streaming, generator: &NotingGenerator) {
+fn assert_decorated_by_rank(generator: &NotingGenerator) {
+    let ranks = ranks();
     let decorations = generator.decorations.lock().unwrap();
     for (i, &later) in decorations.iter().enumerate() {
         for &earlier in decorations[..i].iter().filter(|&&key| overlap(key, later)) {
-            let rank = |key: Key| streaming.decoration_order.rank(key.0, key.1).unwrap();
+            let rank = |key: Key| ranks.rank(key.0, key.1).unwrap();
             assert!(
                 rank(earlier) < rank(later),
                 "{earlier:?} was decorated before {later:?}"
@@ -212,7 +227,7 @@ fn a_band_decorates_in_rank_order_with_any_number_of_workers() {
             true
         });
         assert!(narrowed > 0, "every update looked at every proto chunk");
-        assert_decorated_by_rank(&streaming, &generator);
+        assert_decorated_by_rank(&generator);
         let writes = area_writes(&generator);
         assert_eq!(expected.get_or_insert_with(|| writes.clone()), &writes);
     }
@@ -291,7 +306,7 @@ fn a_band_stopped_and_started_again_changes_no_chunk() {
         sweep_to(&mut streaming, &mut world, stop);
         streaming.save(&mut world, true);
         streaming.abort_generation();
-        assert_decorated_by_rank(&streaming, &generator);
+        assert_decorated_by_rank(&generator);
         drop(streaming);
 
         let mut streaming = streamer(&generator, 11);
@@ -325,7 +340,7 @@ fn a_band_aborted_with_decorations_out_still_updates_and_saves() {
             let _ = streaming.update(&mut world);
             streaming.wait(Duration::from_millis(1));
         }
-        assert_decorated_by_rank(&streaming, &generator);
+        assert_decorated_by_rank(&generator);
         let started = Instant::now();
         streaming.save(&mut world, true);
         assert!(started.elapsed() < Duration::from_secs(10));
