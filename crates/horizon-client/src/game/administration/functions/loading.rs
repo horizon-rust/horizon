@@ -4,7 +4,7 @@ use horizon_client::{
     crafting::mod_recipes::{SkippedRecipes, check_file},
     items::Items,
 };
-use horizon_items::recipe_sources::{collect_sources, source_path};
+use horizon_items::recipe_sources::{collect_sources, qualified};
 use horizon_world::{conditions::LoadConditions, loot::PackOverlay, pack_filter::PackFilter};
 use mod_api::__private::reload::ReloadStageError;
 
@@ -63,29 +63,29 @@ impl PackStack {
         hidden: &[PackFilter],
         items: &Items,
     ) -> Vec<String> {
-        let mut files = super::content_overlay(self);
-        let content = self.content.source();
-        let (_, above) = self.overlay_layers();
+        let (mut packs, above) = self.overlay_layers();
+        // The content mods are the highest of the lower layers.
+        let content = packs.len() - 1;
+        packs.extend(above);
+        let DataStore {
+            files, suppliers, ..
+        } = DataStore::load(&packs);
+        let mut files: Vec<_> = files.into_iter().collect();
         let from_mod = |id: &str| {
-            let path = source_path(id);
-            content.contains(&path) && !above.iter().any(|pack| pack.source().contains(&path))
+            let supplier = suppliers.get(&format!("recipe/{id}"));
+            supplier.and_then(|places| places.last()) == Some(&content)
         };
         let overlay = PackOverlay {
             files: &files,
             hidden,
             conditions,
         };
-        let skipped = match SkippedRecipes::find(root, &overlay, items, content, from_mod) {
+        let source = self.content.source();
+        let skipped = match SkippedRecipes::find(root, &overlay, items, source, from_mod) {
             Ok(skipped) => self.skipped_recipes.get_or_init(|| skipped),
             Err(error) => return vec![error.to_string()],
         };
-        // What is left to check: the mods' other recipes just passed.
-        files.retain_mut(|(key, versions)| {
-            if skipped.contains(key) {
-                return skipped.retain(key, versions);
-            }
-            !key.strip_prefix("recipe/").is_some_and(from_mod)
-        });
+        files.retain_mut(|(key, versions)| skipped.retain(key, versions));
         let overlay = PackOverlay {
             files: &files,
             hidden,
@@ -96,6 +96,11 @@ impl PackStack {
             Ok(files) => errors.extend(
                 files
                     .iter()
+                    // The mods' recipes that were not skipped just passed.
+                    .filter(|(name, _)| {
+                        let id = qualified(name);
+                        !from_mod(&id) || skipped.contains(&format!("recipe/{id}"))
+                    })
                     .filter_map(|(name, file)| check_file(name, file, items).err()),
             ),
             Err(error) => errors.push(error.to_string()),

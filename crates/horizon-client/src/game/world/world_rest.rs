@@ -15,7 +15,7 @@ pub(super) fn content_files(
 
 /// `overlay`'s files ([`content_files`] of `changes`) without the invalid recipes in them.
 pub(super) fn without_invalid_recipes<'a>(
-    root: &Path,
+    root: &std::path::Path,
     overlay: &horizon_world::loot::PackOverlay<'a>,
     items: &Items,
     changes: &horizon_assets::resource_source::ResourceSource,
