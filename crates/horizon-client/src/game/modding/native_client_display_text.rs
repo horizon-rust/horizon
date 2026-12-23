@@ -1,10 +1,7 @@
 //! The text of a text display a client sees (`ClientHost::client_display_text`): read from the
 //! entity data the server sent this client, the same data the display is drawn from.
 use super::Game;
-use horizon_client::{
-    scoreboard::{comp_text, tag_to_json},
-    text::Text as EngineText,
-};
+use horizon_client::{entity_nbt::name_text, text::Text as EngineText};
 use horizon_protocol::entity_data::Value;
 use mod_api::EntityRef;
 
@@ -19,7 +16,9 @@ fn text_display_text(kind: &str, data: Option<&[(u8, i32, Value)]>) -> Option<En
         return None;
     }
     let sent = data.into_iter().flatten().find_map(|(index, _, value)| match value {
-        Value::Text(tag) if *index == DATA_TEXT => Some(comp_text(&tag_to_json(tag))),
+        // Decoded as the renderer does: a string keeps its legacy `§` codes, which colour
+        // what follows them and are not drawn.
+        Value::Text(tag) if *index == DATA_TEXT => Some(name_text(tag).resolve_legacy()),
         _ => None,
     });
     Some(sent.unwrap_or_else(EngineText::empty))
@@ -52,6 +51,21 @@ mod tests {
         ];
         let text = text_display_text("minecraft:text_display", Some(&data)).unwrap();
         assert_eq!(text.plain(), "Boss: 42");
+    }
+
+    #[test]
+    fn a_legacy_string_keeps_its_colour_and_loses_its_codes() {
+        let data = [(
+            23,
+            5,
+            Value::Text(horizon_core::nbt::Tag::String("§6Boss".into())),
+        )];
+        let text = text_display_text("minecraft:text_display", Some(&data)).unwrap();
+        assert_eq!(text.plain(), "Boss");
+        assert!(
+            text.chars().all(|(_, style)| style.color.is_some()),
+            "§6 colours the words it precedes"
+        );
     }
 
     #[test]
