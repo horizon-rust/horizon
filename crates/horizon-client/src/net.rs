@@ -2833,8 +2833,9 @@ fn configure(
     };
     // A failed negotiation names the missing mod, or both builds when they differ.
     let refused = |error: horizon_protocol::payload_negotiation::Error,
+                   negotiation: &horizon_protocol::payload_negotiation::Negotiation,
                    server_build: &Option<String>| {
-        negotiation_refused(initial, server_build.as_deref(), &error)
+        negotiation_refused(initial, server_build.as_deref(), negotiation, &error)
     };
     // Wait for the server to initiate negotiation (either via a Query on horizon:payloads
     // or by identifying itself as Horizon via minecraft:brand) so vanilla servers receive
@@ -2852,10 +2853,10 @@ fn configure(
                 if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
             {
                 let control = horizon_protocol::payload_negotiation::Control::decode(&p.data)
-                    .map_err(|error| refused(error, &server_build))?;
+                    .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if let Some(control) = negotiation
                     .receive(control)
-                    .map_err(|error| refused(error, &server_build))?
+                    .map_err(|error| refused(error, &negotiation, &server_build))?
                 {
                     send_control(control, &mut build_sent)?;
                 }
@@ -3020,7 +3021,7 @@ fn configure(
                 } else {
                     negotiation.finish_without_offer().map(|()| false)
                 }
-                .map_err(|error| refused(error, &server_build))?;
+                .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if silent {
                     log::info!(
                         "The server did not answer horizon:payloads: Horizon's negotiated extensions are off"
@@ -3092,16 +3093,18 @@ fn horizon_server_brand(brand: &str) -> bool {
 fn negotiation_refused(
     initial: bool,
     server_build: Option<&str>,
+    negotiation: &horizon_protocol::payload_negotiation::Negotiation,
     error: &horizon_protocol::payload_negotiation::Error,
 ) -> Reason {
     let detail = error.to_string();
     let mods = mod_api::__private::loaded_mods();
-    let text = crate::build_mismatch::missing_mod(error, false, mods.iter()).or_else(|| {
-        let this = crate::build_mismatch::this_build();
-        initial
-            .then(|| crate::build_mismatch::refusal(server_build, Some(&this), &detail))
-            .flatten()
-    });
+    let text =
+        crate::build_mismatch::missing_mod(negotiation, error, false, mods.iter()).or_else(|| {
+            let this = crate::build_mismatch::this_build();
+            initial
+                .then(|| crate::build_mismatch::refusal(server_build, Some(&this), &detail))
+                .flatten()
+        });
     match text {
         Some(text) => Reason {
             text: text.plain(),
@@ -4024,7 +4027,7 @@ mod tests {
         assert_eq!(
             error.text.lines().next(),
             Some(
-                "This server doesn't have the mod smart_inventory, which needs it. Turn the mod off to join."
+                "This server doesn't have the mod smart_inventory, and the mod only works if the server has it too. Turn the mod off to join."
             )
         );
         assert!(
