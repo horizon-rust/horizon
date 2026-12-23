@@ -1731,7 +1731,6 @@ impl Hub {
     }
 
     /// `prediction`: guest `conn`'s ticks that landed off the replay, with effective thresholds.
-    #[allow(clippy::too_many_arguments)]
     pub fn anticheat_prediction_with_thresholds(
         &mut self,
         conn: u32,
@@ -1865,7 +1864,6 @@ impl Hub {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn flag_with_evidence(
         &mut self,
         i: usize,
