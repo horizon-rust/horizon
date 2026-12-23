@@ -669,28 +669,30 @@ fn slot_record(slot: u32) -> Record {
     let c = arena_page[slot * 3u + 2u];
     return Record(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), slot);
 }
-fn arena_word(w: u32) -> u32 {
-    let pair = arena_page[w >> 1u];
-    return select(pair.x, pair.y, (w & 1u) != 0u);
+// Three words from word `w` of the page, in the two loads they span.
+fn arena_three(w: u32) -> vec3<u32> {
+    let i = w >> 1u;
+    let a = arena_page[i];
+    let b = arena_page[i + 1u];
+    let odd = (w & 1u) != 0u;
+    return vec3(select(a.x, a.y, odd), select(a.y, b.x, odd), select(b.x, b.y, odd));
 }
 // `narrow::wide_record`: the page's `r`th 12-byte record.
 fn narrow_record(r: u32) -> Record {
-    let w = 3u * r;
-    let w0 = arena_word(w);
-    let w1 = arena_word(w + 1u);
-    let w2 = arena_word(w + 2u);
+    let w = arena_three(3u * r);
     let slot = r >> 1u;
-    if (w2 & 0x80000000u) != 0u {
-        return slot_record(slot + w0);
+    if (w.z & 0x80000000u) != 0u {
+        return slot_record(slot + w.x);
     }
-    let base = 6u * ((slot & ~3u) + 4u * ((w2 >> 21u) & 0x3ffu));
-    let material = base - 3u * ((w0 >> 24u) + 1u);
-    let gray = base + ((w1 >> 24u) | (((w2 >> 18u) & 7u) << 8u));
-    let lo = vec3(arena_word(material), arena_word(gray), arena_word(material + 1u));
+    let base = 6u * ((slot & ~3u) + 4u * ((w.z >> 21u) & 0x3ffu));
+    let material = arena_three(base - 3u * ((w.x >> 24u) + 1u));
+    let gray_at = base + ((w.y >> 24u) | (((w.z >> 18u) & 7u) << 8u));
+    let grays = arena_page[gray_at >> 1u];
+    let lo = vec3(material.x, select(grays.x, grays.y, (gray_at & 1u) != 0u), material.y);
     let hi = vec3(
-        arena_word(material + 2u) | ((w0 & 0xfffu) << 16u),
-        ((w0 >> 12u) & 0xfffu) | ((w1 & 0xfffu) << 12u),
-        ((w1 >> 12u) & 0xfffu) | ((w2 & 0x3ffffu) << 12u));
+        material.z | ((w.x & 0xfffu) << 16u),
+        ((w.x >> 12u) & 0xfffu) | ((w.y & 0xfffu) << 12u),
+        ((w.y >> 12u) & 0xfffu) | ((w.z & 0x3ffffu) << 12u));
     return Record(lo, hi, slot);
 }
 // The record a section's compact draw vertex names (from PACKED_BASE to FAR_BASE, or from
