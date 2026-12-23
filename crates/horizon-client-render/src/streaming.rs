@@ -1532,7 +1532,15 @@ pub struct Streaming {
 /// `Streaming::update` while a world loaded.
 #[derive(Default)]
 struct GenerationScan {
+    /// The last full scan found no missing column, and none can be missing since: a job's
+    /// result clears it only when nothing holds its column (`Streaming::column_settled`).
     exhausted: bool,
+    /// The level's ground is shared with other streamers (`own` or `lent`), whose changes are
+    /// not seen here: every result has the areas scanned again.
+    shared: bool,
+    /// Something happened since the last scan that skipping the next one relies on being
+    /// harmless: debug builds check it against a full scan.
+    unchecked: bool,
     center: (i32, i32),
     radius: i32,
     extra: Vec<((i32, i32), i32)>,
@@ -1554,10 +1562,28 @@ impl GenerationScan {
             && self.forced == *ranges.forced
             && self.band.as_ref() == ranges.band
     }
-    fn unchanged(&self, ranges: &Ranges<'_>, world: &World) -> bool {
-        self.exhausted
-            && self.same_ranges(ranges)
-            && self.chunk_revision == world.chunks.membership_revision()
+    /// Whether the last scan's empty answer still holds: same ranges, no result that left its
+    /// column missing, and no column gone from the chunk map.
+    fn unchanged(&mut self, ranges: &Ranges<'_>, world: &World) -> bool {
+        if !self.exhausted || !self.same_ranges(ranges) {
+            return false;
+        }
+        let revision = world.chunks.membership_revision();
+        if revision != self.chunk_revision {
+            if self.shared || !only_gained_columns(world, self.chunk_revision) {
+                return false;
+            }
+            self.chunk_revision = revision;
+            self.unchecked = true;
+        }
+        true
+    }
+    /// Keep track of whether other streamers share the level's ground.
+    fn set_shared(&mut self, shared: bool) {
+        if self.shared != shared {
+            self.shared = shared;
+            self.invalidate();
+        }
     }
     /// A column may be wanted again (a proto chunk was dropped): the next
     /// call scans the areas again.
@@ -1571,25 +1597,15 @@ impl GenerationScan {
         if self.plan_basis != Some(input.decorates) || !self.same_ranges(&input.ranges) {
             return false;
         }
-        let revision = input.world.chunks.membership_revision();
-        if revision != self.chunk_revision {
-            let Some(mut changes) = input.world.chunks.deltas_since(self.chunk_revision) else {
-                return false;
-            };
-            if !changes.all(|(_, change)| {
-                matches!(
-                    change,
-                    ChunkMembershipDelta::Added(_) | ChunkMembershipDelta::Returned(_)
-                )
-            }) {
-                return false;
-            }
-            self.chunk_revision = revision;
+        if !only_gained_columns(input.world, self.chunk_revision) {
+            return false;
         }
+        self.chunk_revision = input.world.chunks.membership_revision();
         true
     }
     fn remember(&mut self, ranges: Ranges<'_>, world: &World) {
         self.exhausted = true;
+        self.unchecked = false;
         self.center = ranges.center;
         self.radius = ranges.radius;
         self.extra.clear();
@@ -1607,6 +1623,21 @@ impl GenerationScan {
         self.extra.shrink_to_fit();
         self.forced.shrink_to_fit();
     }
+}
+/// Whether the chunk map lost no column since `revision`.
+fn only_gained_columns(world: &World, revision: u64) -> bool {
+    revision == world.chunks.membership_revision()
+        || world
+            .chunks
+            .deltas_since(revision)
+            .is_some_and(|mut changes| {
+                changes.all(|(_, change)| {
+                    matches!(
+                        change,
+                        ChunkMembershipDelta::Added(_) | ChunkMembershipDelta::Returned(_)
+                    )
+                })
+            })
 }
 struct GenerationInputs<'a> {
     ranges: Ranges<'a>,
@@ -1633,11 +1664,14 @@ impl GenerationScan {
         capacity: usize,
     ) -> Option<Vec<(i64, i32, i32)>> {
         // Generation (load or proto), closest first, bounded in flight.
-        let (margin, reach) = Ranges::margins(input.decorates);
-        if input.remote
-            || input.generating.len() >= capacity
-            || self.unchanged(&input.ranges, input.world)
-        {
+        if input.remote || input.generating.len() >= capacity {
+            return None;
+        }
+        if self.unchanged(&input.ranges, input.world) {
+            debug_assert!(
+                !std::mem::take(&mut self.unchecked) || Self::missing_columns(&input).is_empty(),
+                "a missing column was not asked for"
+            );
             return None;
         }
         let missing = |&(_, x, z): &(i64, i32, i32)| {
@@ -1667,36 +1701,93 @@ impl GenerationScan {
                 return Some(batch);
             }
         }
+        let mut wanted = Self::missing_columns(&input);
+        let ranges = Ranges {
+            center: input.ranges.center,
+            radius: input.ranges.radius,
+            extra: input.ranges.extra,
+            forced: input.ranges.forced,
+            cover: input.ranges.cover,
+            forced_cover: None,
+            band: input.ranges.band,
+            alias: input.ranges.alias,
+        };
+        self.remember(ranges, input.world);
+        if wanted.is_empty() {
+            self.plan_basis = None;
+        } else {
+            // A bounded batch may leave candidates behind: the next calls
+            // take them from the plan as capacity opens.
+            self.exhausted = false;
+            self.plan_basis = Some(input.decorates);
+        }
+        self.plan.clear();
+        self.plan.extend_from_slice(&wanted);
+        self.next = 0;
+        wanted.truncate(capacity - input.generating.len());
+        Some(wanted)
+    }
+    /// Every column the areas want that nothing holds, in the order they are asked for.
+    fn missing_columns(input: &GenerationInputs<'_>) -> Vec<(i64, i32, i32)> {
+        let (margin, reach) = Ranges::margins(input.decorates);
+        let mut wanted = Vec::new();
+        // Each area's square of columns, as one run per row. Players'
+        // areas overlap (a server's players often stand together), so
+        // the runs of a row are merged and each column is looked at once.
+        let mut runs: Vec<(i32, i32, i32)> = Vec::new();
+        for (center, radius) in (input.ranges.radius >= 0)
+            .then_some((input.ranges.center, input.ranges.radius))
+            .into_iter()
+            .chain(input.ranges.extra.iter().copied())
         {
-            let mut wanted = Vec::new();
-            // Each area's square of columns, as one run per row. Players'
-            // areas overlap (a server's players often stand together), so
-            // the runs of a row are merged and each column is looked at once.
-            let mut runs: Vec<(i32, i32, i32)> = Vec::new();
-            for (center, radius) in (input.ranges.radius >= 0)
-                .then_some((input.ranges.center, input.ranges.radius))
-                .into_iter()
-                .chain(input.ranges.extra.iter().copied())
+            let r = radius + margin.max(reach + 1);
+            runs.extend((center.1 - r..=center.1 + r).map(|z| (z, center.0 - r, center.0 + r)));
+        }
+        if let Some(band) = input.ranges.band {
+            let r = margin.max(reach + 1);
+            runs.extend((band.z0 - r..=band.z1 + r).map(|z| (z, band.x0 - r, band.x1 + r)));
+        }
+        runs.sort_unstable();
+        let mut runs = runs.into_iter().peekable();
+        while let Some((z, x0, mut x1)) = runs.next() {
+            while let Some((_, _, next_x1)) =
+                runs.next_if(|&(nz, nx0, _)| nz == z && nx0 <= x1.saturating_add(1))
             {
-                let r = radius + margin.max(reach + 1);
-                runs.extend((center.1 - r..=center.1 + r).map(|z| (z, center.0 - r, center.0 + r)));
+                x1 = x1.max(next_x1);
             }
-            if let Some(band) = input.ranges.band {
-                let r = margin.max(reach + 1);
-                runs.extend((band.z0 - r..=band.z1 + r).map(|z| (z, band.x0 - r, band.x1 + r)));
-            }
-            runs.sort_unstable();
-            let mut runs = runs.into_iter().peekable();
-            while let Some((z, x0, mut x1)) = runs.next() {
-                while let Some((_, _, next_x1)) =
-                    runs.next_if(|&(nz, nx0, _)| nz == z && nx0 <= x1.saturating_add(1))
+            for x in x0..=x1 {
+                let (x, z) = input.ranges.stored(x, z);
+                if !input.ranges.requested(x, z, input.decorates)
+                    || input.world.chunks.contains_key(&(x, z))
+                    || input.lent.is_some_and(|l| l.contains(&(x, z)))
+                    || input.foreign.is_some_and(|f| f.contains(&(x, z)))
+                    || input.generating.contains(&(x, z))
+                    || input.failed.contains(&(x, z))
+                    || input.protos.contains_key(&(x, z))
+                    || input.finishing.contains(&(x, z))
                 {
-                    x1 = x1.max(next_x1);
+                    continue;
                 }
-                for x in x0..=x1 {
-                    let (x, z) = input.ranges.stored(x, z);
-                    if !input.ranges.requested(x, z, input.decorates)
-                        || input.world.chunks.contains_key(&(x, z))
+                wanted.push((input.ranges.job_priority(x, z), x, z));
+            }
+        }
+        // Forced chunks and their generation neighbourhood: the ring that
+        // is decorated (or finished, without decoration) and the one its
+        // 3x3 needs.
+        let reach = if input.decorates {
+            FORCED_TERRAIN_RING
+        } else {
+            FORCED_FEATURES_RING
+        };
+        for &(fx, fz) in input.ranges.forced {
+            for dz in -reach..=reach {
+                for dx in -reach..=reach {
+                    let (x, z) = input.ranges.stored(fx + dx, fz + dz);
+                    // As in the sweep above: a failed generation is one
+                    // attempt until the sweep drops its mark (neither the
+                    // area nor any forced chunk's ring asks for the
+                    // column), not one per scan.
+                    if input.world.chunks.contains_key(&(x, z))
                         || input.lent.is_some_and(|l| l.contains(&(x, z)))
                         || input.foreign.is_some_and(|f| f.contains(&(x, z)))
                         || input.generating.contains(&(x, z))
@@ -1709,64 +1800,10 @@ impl GenerationScan {
                     wanted.push((input.ranges.job_priority(x, z), x, z));
                 }
             }
-            // Forced chunks and their generation neighbourhood: the ring that
-            // is decorated (or finished, without decoration) and the one its
-            // 3x3 needs.
-            let reach = if input.decorates {
-                FORCED_TERRAIN_RING
-            } else {
-                FORCED_FEATURES_RING
-            };
-            for &(fx, fz) in input.ranges.forced {
-                for dz in -reach..=reach {
-                    for dx in -reach..=reach {
-                        let (x, z) = input.ranges.stored(fx + dx, fz + dz);
-                        // As in the sweep above: a failed generation is one
-                        // attempt until the sweep drops its mark (neither the
-                        // area nor any forced chunk's ring asks for the
-                        // column), not one per scan.
-                        if input.world.chunks.contains_key(&(x, z))
-                            || input.lent.is_some_and(|l| l.contains(&(x, z)))
-                            || input.foreign.is_some_and(|f| f.contains(&(x, z)))
-                            || input.generating.contains(&(x, z))
-                            || input.failed.contains(&(x, z))
-                            || input.protos.contains_key(&(x, z))
-                            || input.finishing.contains(&(x, z))
-                        {
-                            continue;
-                        }
-                        wanted.push((input.ranges.job_priority(x, z), x, z));
-                    }
-                }
-            }
-            let ranges = Ranges {
-                center: input.ranges.center,
-                radius: input.ranges.radius,
-                extra: input.ranges.extra,
-                forced: input.ranges.forced,
-                cover: input.ranges.cover,
-                forced_cover: None,
-                band: input.ranges.band,
-                alias: input.ranges.alias,
-            };
-            self.remember(ranges, input.world);
-            if wanted.is_empty() {
-                self.plan.clear();
-                self.plan_basis = None;
-            } else {
-                // A bounded batch may leave candidates behind: the next calls
-                // take them from the plan as capacity opens.
-                self.exhausted = false;
-                self.plan_basis = Some(input.decorates);
-            }
-            wanted.sort_unstable();
-            wanted.dedup();
-            self.plan.clear();
-            self.plan.extend_from_slice(&wanted);
-            self.next = 0;
-            wanted.truncate(capacity - input.generating.len());
-            Some(wanted)
         }
+        wanted.sort_unstable();
+        wanted.dedup();
+        wanted
     }
 }
 /// The generator's worker of each pool worker: one set for a streamer and its forks, so
@@ -2700,6 +2737,27 @@ impl Streaming {
             self.jobs.notify_all();
         }
     }
+    /// A job's result came. While other streamers share the level's ground, a column may have
+    /// become missing unseen, so the areas are scanned again.
+    fn result_arrived(&mut self) {
+        self.generation_scan.unchecked = true;
+        if self.generation_scan.shared {
+            self.generation_scan.exhausted = false;
+        }
+    }
+    /// The job that generated or finished column `key` is over. Unless something holds the
+    /// column now, it may have to be asked for again: the next update scans the areas.
+    fn column_settled(&mut self, key: (i32, i32), world: &World) {
+        self.result_arrived();
+        let held = world.chunks.contains_key(&key)
+            || self.protos.contains_key(&key)
+            || self.finishing.contains(&key)
+            || self.generating.contains(&key)
+            || self.failed.contains(&key);
+        if !held {
+            self.generation_scan.invalidate();
+        }
+    }
     fn receive_decorated(
         &mut self,
         x: i32,
@@ -2709,7 +2767,7 @@ impl Streaming {
         writes: FinalWrites,
         world: &mut World,
     ) {
-        self.generation_scan.exhausted = false;
+        self.result_arrived();
         // A crash stop clears the counter while a decoration is still out
         // (`abort_generation`): its late result must not take it below zero.
         self.decorating = self.decorating.saturating_sub(1);
@@ -2762,7 +2820,7 @@ impl Streaming {
     /// Saved proto chunks come back; those now out of range are dropped by
     /// the next `update`.
     fn receive_saved(&mut self, protos: Vec<((i32, i32), Proto)>, world: &World) {
-        self.generation_scan.exhausted = false;
+        self.result_arrived();
         self.saving -= 1;
         for (key, proto) in protos {
             self.light_views.remove(&key);
@@ -2814,11 +2872,21 @@ impl Streaming {
     }
     fn receive_generated(
         &mut self,
+        chunk: Chunk,
+        read: Option<u64>,
+        world: &mut World,
+    ) -> Option<Chunk> {
+        let key = (chunk.x, chunk.z);
+        let left = self.take_generated(chunk, read, world);
+        self.column_settled(key, world);
+        left
+    }
+    fn take_generated(
+        &mut self,
         mut chunk: Chunk,
         read: Option<u64>,
         world: &mut World,
     ) -> Option<Chunk> {
-        self.generation_scan.exhausted = false;
         let key = (chunk.x, chunk.z);
         self.generating.remove(&key);
         self.finishing.remove(&key);
@@ -3279,13 +3347,10 @@ impl Streaming {
         {
             match done {
                 Done::Proto(x, z, proto, decorated) => {
-                    self.generation_scan.exhausted = false;
                     self.generating.remove(&(x, z));
                     if world.chunks.contains_key(&(x, z)) {
                         self.light_views.remove(&(x, z));
-                        continue;
-                    }
-                    if !self.generated(&proto) {
+                    } else if !self.generated(&proto) {
                         // The generation failed (`VanillaTerrain::proto` logs
                         // it): the column is not generated, so the record goes
                         // no further. It is not asked for again while the area
@@ -3302,6 +3367,7 @@ impl Streaming {
                             self.decorated.insert((x, z));
                         }
                     }
+                    self.column_settled((x, z), world);
                 }
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
@@ -4019,6 +4085,8 @@ impl Streaming {
     }
     /// Generation, closest first, up to `capacity` jobs in flight.
     fn schedule_generation(&mut self, world: &World, capacity: usize) {
+        self.generation_scan
+            .set_shared(self.own.is_some() || self.lent.is_some());
         let input = GenerationInputs {
             ranges: Ranges {
                 center: self.center,
@@ -4187,6 +4255,7 @@ impl Streaming {
         }
         self.generating.clear();
         self.failed.clear();
+        self.generation_scan.invalidate();
         self.decorating = 0;
         self.decorating_finals.clear();
         self.finishing.clear();
@@ -4772,6 +4841,7 @@ impl Streaming {
     pub fn set_alias(&mut self, alias: LevelAlias) {
         *self.lod_alias.lock().unwrap_or_else(|e| e.into_inner()) = alias.clone();
         self.alias = alias;
+        self.generation_scan.invalidate();
     }
     /// The level's chunk alias.
     pub fn alias(&self) -> &LevelAlias {
@@ -9062,12 +9132,12 @@ mod tests {
                         continue;
                     }
                     f.generating.remove(&key);
-                    if rand(2) == 0 {
-                        f.protos.insert(key, None);
-                    } else {
-                        f.world.chunks.insert(key, chunk.clone());
+                    match rand(5) {
+                        0 | 1 => drop(f.protos.insert(key, None)),
+                        2 | 3 => drop(f.world.chunks.insert(key, chunk.clone())),
+                        // Dropped: missing again, which only its result tells.
+                        _ => gate.invalidate(),
                     }
-                    gate.exhausted = false;
                 }
                 // Now and then a column or a proto chunk leaves.
                 if rand(20) == 0 {
