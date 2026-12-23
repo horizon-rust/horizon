@@ -1,6 +1,6 @@
 //! Vibration for a pad without an output of its own (docs/controllers.md "Rumble"): gilrs' force
 //! feedback, or on Linux the pad's event device itself where gilrs offers none.
-use super::{PadId, describe};
+use super::{PadId, describe, play_pulse};
 use horizon_client::gamepad::Pulse;
 use std::time::{Duration, Instant};
 
@@ -39,11 +39,9 @@ impl Grips {
         };
         match &self.paths[index].1 {
             Path::Gilrs => match play_pulse(gilrs, id, pulse) {
-                Ok((effect, end)) => self.playing.push((id, effect, end)),
-                Err(e) => {
-                    log::warn!("Controller vibration: gilrs refused it: {e}");
-                    self.paths[index].1 = Path::None;
-                }
+                Some((effect, end)) => self.playing.push((id, effect, end)),
+                // The log has said why.
+                None => self.paths[index].1 = Path::None,
             },
             #[cfg(target_os = "linux")]
             Path::Evdev(link) => link.play(horizon_dualsense::evdev::Pulse {
@@ -122,37 +120,4 @@ fn find_path(pad: &gilrs::Gamepad) -> Path {
 
 fn magnitude(level: f32) -> u16 {
     (level.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16
-}
-
-/// A vibration on pad `id` through gilrs' force feedback, kept alive until its end.
-fn play_pulse(
-    gilrs: &mut gilrs::Gilrs,
-    id: PadId,
-    pulse: Pulse,
-) -> Result<(gilrs::ff::Effect, Instant), gilrs::ff::Error> {
-    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
-    let length = Ticks::from_ms(pulse.millis);
-    let motor = |kind| BaseEffect {
-        kind,
-        scheduling: Replay {
-            play_for: length,
-            ..Default::default()
-        },
-        envelope: Default::default(),
-    };
-    let effect = EffectBuilder::new()
-        .add_effect(motor(BaseEffectType::Strong {
-            magnitude: magnitude(pulse.strong),
-        }))
-        .add_effect(motor(BaseEffectType::Weak {
-            magnitude: magnitude(pulse.weak),
-        }))
-        .repeat(Repeat::For(length))
-        .gamepads(&[id])
-        .finish(gilrs)?;
-    effect.play()?;
-    Ok((
-        effect,
-        Instant::now() + Duration::from_millis(u64::from(pulse.millis) + 50),
-    ))
 }

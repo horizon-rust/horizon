@@ -38,7 +38,7 @@ pub(super) struct Devices {
     /// The pads whose first input the log has named.
     heard: Vec<gilrs::GamepadId>,
     /// Vibration for a pad without an output of its own.
-    grips: Grips,
+    rumbles: Grips,
     /// Vibration is off, for `PadRouter` to stop what it plays for this player.
     vibration_off: bool,
     /// The pad `PadRouter` last played this player's vibration on.
@@ -329,6 +329,52 @@ fn ff_pad(gilrs: &gilrs::Gilrs, id: PadId) -> PadId {
         .map_or(id, |(other, _)| other)
 }
 
+/// A vibration on pad `id` through gilrs' force feedback, kept alive until its end. Platforms
+/// without it (gilrs on macOS) skip it.
+fn play_pulse(
+    gilrs: &mut gilrs::Gilrs,
+    id: PadId,
+    pulse: gamepad::Pulse,
+) -> Option<(gilrs::ff::Effect, Instant)> {
+    if !gilrs
+        .connected_gamepad(id)
+        .is_some_and(|g| g.is_ff_supported())
+    {
+        return None;
+    }
+    use gilrs::ff::{BaseEffect, BaseEffectType, EffectBuilder, Repeat, Replay, Ticks};
+    let length = Ticks::from_ms(pulse.millis);
+    let motor = |kind| BaseEffect {
+        kind,
+        scheduling: Replay {
+            play_for: length,
+            ..Default::default()
+        },
+        envelope: Default::default(),
+    };
+    let magnitude = |v: f32| (v.clamp(0.0, 1.0) * f32::from(u16::MAX)) as u16;
+    let effect = EffectBuilder::new()
+        .add_effect(motor(BaseEffectType::Strong {
+            magnitude: magnitude(pulse.strong),
+        }))
+        .add_effect(motor(BaseEffectType::Weak {
+            magnitude: magnitude(pulse.weak),
+        }))
+        .repeat(Repeat::For(length))
+        .gamepads(&[id])
+        .finish(gilrs);
+    match effect.and_then(|e| e.play().map(|()| e)) {
+        Ok(effect) => Some((
+            effect,
+            Instant::now() + Duration::from_millis(u64::from(pulse.millis) + 50),
+        )),
+        Err(e) => {
+            log::warn!("Controller vibration: gilrs refused it: {e}");
+            None
+        }
+    }
+}
+
 /// The steps an Xbox One pad's own output plays, with the triggers zeroed when the player turned
 /// Impulse Triggers off. A broken block starts its handles 150 ms before adding the triggers; a
 /// hit gives its weaker-feeling grips 220 ms. On a wired pad, starting all four together made the
@@ -421,7 +467,7 @@ impl Pads {
             self.devices.known.clear();
             self.devices.heard.clear();
             self.device = None;
-            self.devices.grips.clear();
+            self.devices.rumbles.clear();
             self.devices.dualsense = false;
             self.devices.output = None;
             self.devices.xbox = false;
@@ -486,7 +532,7 @@ impl Pads {
                     self.devices.known.retain(|known| *known != id);
                     self.played.gone(id);
                     self.devices.heard.retain(|heard| *heard != id);
-                    self.devices.grips.gone(id);
+                    self.devices.rumbles.gone(id);
                     let was_active_pair = self
                         .devices
                         .active
@@ -598,7 +644,7 @@ impl Pads {
             self.menu.drop_held();
             self.radial.cancel();
             // The output follows the pad in use: a new one must not keep writing to the old.
-            self.devices.grips.stop(|_| true);
+            self.devices.rumbles.stop(|_| true);
             self.devices.xbox_output = None;
             self.devices.shown_light = None;
         }
@@ -789,7 +835,7 @@ pub(in crate::game) struct PadRouter {
     gilrs: Option<gilrs::Gilrs>,
     started: bool,
     /// Vibration while several play, for a pad without an output of its own.
-    grips: Grips,
+    rumbles: Grips,
     /// The furthest each pad's sticks leant since the last `events` (`Pads::peaks`).
     peaks: Vec<(PadId, [[f32; 2]; 2])>,
     /// What each pad's events passed through since the last `events` (`Pads::seen`).
@@ -875,11 +921,11 @@ impl PadRouter {
         id: Option<PadId>,
         impulse: bool,
     ) {
-        self.grips.retain_playing(Instant::now());
+        self.rumbles.retain_playing(Instant::now());
         let pulses = std::mem::take(&mut pads.devices.routed_rumbles);
         let last = std::mem::replace(&mut pads.devices.routed_pad, id);
         if last != id || pads.devices.vibration_off {
-            self.grips.stop(|pad| Some(pad) == last);
+            self.rumbles.stop(|pad| Some(pad) == last);
         }
         let Some(id) = id else {
             return;
@@ -949,7 +995,7 @@ impl PadRouter {
     fn play_grips(&mut self, id: PadId, pulses: Vec<gamepad::Pulse>) {
         if let Some(gilrs) = self.gilrs.as_mut() {
             for pulse in pulses {
-                self.grips.play(gilrs, id, pulse);
+                self.rumbles.play(gilrs, id, pulse);
             }
         }
     }
@@ -997,7 +1043,7 @@ impl PadRouter {
         // Its players' own outputs stop with it: dropping a link stops its motors.
         self.xbox.clear();
         self.lights.clear();
-        self.grips.clear();
+        self.rumbles.clear();
         let heard = std::mem::take(&mut self.heard);
         pads.devices.routed = None;
         if let Some(gilrs) = self.gilrs.take() {
@@ -1029,7 +1075,7 @@ impl PadRouter {
             .and_then(|g| xbox_target(g, id))
             .unwrap_or(xbox::Target::ANY);
         if pads.devices.active != Some(id) || pads.devices.xbox_target != target {
-            pads.devices.grips.clear();
+            pads.devices.rumbles.clear();
             pads.devices.output = None;
             pads.devices.drop_xbox_output();
             pads.devices.shown = None;
@@ -1112,7 +1158,7 @@ impl PadRouter {
                     self.xbox.retain(|(pad, ..)| *pad != id);
                     self.lights.retain(|(pad, _)| *pad != id);
                     self.heard.retain(|heard| *heard != id);
-                    self.grips.gone(id);
+                    self.rumbles.gone(id);
                     // The others' links that gave up get their tries back, as the solo reader's.
                     self.xbox.iter().for_each(|(_, _, link, ..)| link.scan());
                     // It may be back under its id before these events end.
@@ -1201,7 +1247,7 @@ impl Game<'_> {
         self.pad.devices.drop_xbox_output();
         self.pad.devices.shown = None;
         self.pad.devices.vibration_off = true;
-        self.pad.devices.grips.stop(|_| true);
+        self.pad.devices.rumbles.stop(|_| true);
     }
 
     /// After each poll: a pad's own output opens once this window has the pad in hand, then
@@ -1223,10 +1269,10 @@ impl Game<'_> {
         }
         self.pad_haptics();
         self.pad_show();
-        self.pad.devices.grips.retain_playing(Instant::now());
+        self.pad.devices.rumbles.retain_playing(Instant::now());
         self.pad.devices.vibration_off = !self.settings.controller.vibration;
         if self.pad.devices.vibration_off {
-            self.pad.devices.grips.stop(|_| true);
+            self.pad.devices.rumbles.stop(|_| true);
         }
     }
 
@@ -1421,7 +1467,7 @@ impl Game<'_> {
         self.pad.devices.haptics = None;
         self.pad.devices.output = None;
         self.pad.devices.drop_xbox_output();
-        self.pad.devices.grips.clear();
+        self.pad.devices.rumbles.clear();
     }
 
     /// Play a vibration on the active pad: a DualSense through its own report, an Xbox One pad
@@ -1511,7 +1557,7 @@ impl Game<'_> {
         };
         describe("force feedback");
         let id = ff_pad(gilrs, id);
-        self.pad.devices.grips.play(gilrs, id, pulse);
+        self.pad.devices.rumbles.play(gilrs, id, pulse);
     }
 
     pub(super) fn pad_devices_status(&self) -> Value {
