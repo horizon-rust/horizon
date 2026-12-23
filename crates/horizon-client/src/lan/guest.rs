@@ -324,9 +324,14 @@ pub struct Guest {
     /// A mod's personal sidebar is on this client (`Game::native_sidebar`); it is gone with the
     /// connection.
     pub personal_sidebar: bool,
+    /// The number of the last personal sidebar sent or taken away, 0 before the first
+    /// (`Game::sidebar_send`).
+    pub personal_sidebar_number: u64,
     /// A mod's one-shot sidebar objective is on this client (`Game::native_send_sidebar`),
     /// apart from the personal one; it is gone with the connection.
     pub sent_sidebar_exists: bool,
+    /// As `personal_sidebar_number`, of the one-shot sidebar.
+    pub sent_sidebar_number: u64,
     /// The one-shot sidebar uses slot 1 or is waiting for the managed sidebar to clear.
     /// A world write to slot 1 ends that claim without removing the objective.
     pub sent_sidebar_claims_slot: bool,
@@ -1115,7 +1120,9 @@ impl Guest {
             disconnect_pending: false,
             leaving: false,
             personal_sidebar: false,
+            personal_sidebar_number: 0,
             sent_sidebar_exists: false,
+            sent_sidebar_number: 0,
             sent_sidebar_claims_slot: false,
             display_objectives: crate::fast_hash::FxHashMap::default(),
             uuid: j.uuid,
