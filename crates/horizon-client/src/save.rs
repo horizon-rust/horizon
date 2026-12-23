@@ -4964,6 +4964,13 @@ impl SaveDir {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert((x, z));
     }
+    /// Whether an entity save leaves the chunk's record as it is, because it could not be read.
+    pub fn keeps_unread_entities(&self, x: i32, z: i32) -> bool {
+        self.failed_entity_reads
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .contains(&(x, z))
+    }
     fn forget_entity_read_failure(&self, x: i32, z: i32) {
         self.failed_entity_reads
             .lock()

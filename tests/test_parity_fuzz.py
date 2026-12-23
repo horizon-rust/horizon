@@ -50,7 +50,11 @@ class DispenserSyncTests(unittest.TestCase):
         ops = fuzz.render(pulse, 0)
         syncs = [i for i, op in enumerate(ops) if op['op'] == 'sync_randoms']
         self.assertEqual(len(syncs), 2)  # the scenario's own, then the one at the fire
-        self.assertEqual(ops[syncs[0]], ops[syncs[1]])  # the same state, drawn from again at the fire
+        initial, resync = (ops[index] for index in syncs)
+        self.assertEqual(initial['uniquifier'], resync['uniquifier'])
+        self.assertEqual(initial['level_seed'], resync['level_seed'])
+        self.assertGreater(resync['entity_id'], initial['entity_id'])
+        self.assertEqual(resync['entity_id'] % 4, initial['entity_id'] % 4)
         self.assertEqual(ops[syncs[1] + 1]['op'], 'tick')  # the firing tick is the next op
         quiet = next(s for s in scenarios if not fires_a_dispenser(s))
         self.assertEqual(sum(op['op'] == 'sync_randoms' for op in fuzz.render(quiet, 0)), 1)
