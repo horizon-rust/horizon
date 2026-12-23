@@ -93,8 +93,8 @@ impl Page {
     /// What the page holds, in the strip while no setting is pointed at.
     pub fn about(self) -> &'static str {
         match self {
-            Page::General => "The preset, how far you see and the HUD.",
-            Page::Display => "The window, the frame rate and the resolution.",
+            Page::General => "The preset, how far you see, the window and the frame rate.",
+            Page::Display => "Frame timing, the resolution and the HUD.",
             Page::Quality => "The sky, lighting, plants, water, textures and effects.",
             Page::Performance => "Power use, distant terrain, chunk loading and culling.",
             Page::Shaders => "Shader packs, Horizon's and shaders/ folder ones, and their options.",
@@ -290,25 +290,6 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                     ],
                 ),
                 (
-                    "Interface",
-                    vec![
-                        v(Opt::GuiScale, None, "Size of menus and the HUD."),
-                        v(Opt::MenuBlur, Low, "Blurs the world behind menus."),
-                        v(Opt::AttackIndicator, None, "Shows attack cooldown."),
-                        v(Opt::Autosave, None, "Shows when the world saves."),
-                        h(
-                            H::Overlay,
-                            None,
-                            "Frame rate and frame times over the game, with a graph.",
-                        ),
-                    ],
-                ),
-            ],
-        ),
-        (
-            Page::Display,
-            vec![
-                (
                     "Screen",
                     vec![
                         h(
@@ -321,12 +302,8 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "The display mode exclusive fullscreen uses. Applies when you leave.",
                         ),
+                        v(Opt::GuiScale, None, "Size of menus and the HUD."),
                         v(Opt::Gamma, None, "Brightens dark places."),
-                    ],
-                ),
-                (
-                    "Frame rate",
-                    vec![
                         v(
                             Opt::MaxFps,
                             None,
@@ -337,6 +314,16 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             None,
                             "Waits for the display's refresh: no tearing, a little latency.",
                         ),
+                    ],
+                ),
+            ],
+        ),
+        (
+            Page::Display,
+            vec![
+                (
+                    "Frame rate",
+                    vec![
                         h(
                             H::PresentMode,
                             None,
@@ -396,6 +383,19 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::ScreenshotQuality,
                             None,
                             "F2 screenshots at this many times the game's resolution. Higher takes longer.",
+                        ),
+                    ],
+                ),
+                (
+                    "Interface",
+                    vec![
+                        v(Opt::MenuBlur, Low, "Blurs the world behind menus."),
+                        v(Opt::AttackIndicator, None, "Shows attack cooldown."),
+                        v(Opt::Autosave, None, "Shows when the world saves."),
+                        h(
+                            H::Overlay,
+                            None,
+                            "Frame rate and frame times over the game, with a graph.",
                         ),
                     ],
                 ),
@@ -2321,10 +2321,7 @@ mod tests {
         assert!(found.contains(&general(Item::Horizon(H::Preset))));
         // The window choice answers what vanilla calls it.
         ui.set_search("fullscreen");
-        assert_eq!(
-            ui.listed(&s, SIZE),
-            [(Page::Display, Item::Horizon(H::Window))]
-        );
+        assert_eq!(ui.listed(&s, SIZE), [general(Item::Horizon(H::Window))]);
         ui.set_search("hdr");
         let hdr = Page::ALL
             .iter()
@@ -2477,9 +2474,7 @@ mod tests {
         assert_eq!((scales.choices.len(), scales.picked), (5, Some(0)));
         ui.screen.pick(&mut s, Item::Vanilla(Opt::GuiScale), 3);
         assert_eq!((s.gui_scale, s.horizon.preset), (3, Preset::Ultra));
-        ui.show(Page::Display);
-        let borderless = widget(&mut ui, &s, "Window: Borderless").expect("every window shows");
-        ui.click(&mut s, borderless, size, false, false, false);
+        ui.screen.pick(&mut s, Item::Horizon(H::Window), 1);
         assert!(s.fullscreen && !s.file.bool("exclusiveFullscreen"));
     }
 
@@ -2536,11 +2531,11 @@ mod tests {
         let mut s = Settings::default();
         let mut ui = ui();
         // General's last row, against the bottom of the view, then Up: the row over it.
-        let last = Item::Horizon(H::Overlay);
+        let last = Item::Vanilla(Opt::Vsync);
         row(&mut ui, &s, last);
         focus_on(&mut ui, last);
         key(&mut ui, &mut s, K::ArrowUp);
-        let over = Item::Vanilla(Opt::Autosave);
+        let over = Item::Vanilla(Opt::MaxFps);
         assert_eq!(ui.focused_row(), Some(over));
         assert!(ui.in_view(&s, SIZE, over));
         // Left leaves the plate.

@@ -7,7 +7,7 @@ Horizon's graphics settings are one screen, and **Options → Video Settings...*
 The screen holds vanilla's video options and Horizon's own together, built from Minecraft's own screen patterns in the design system's Blocks palette (`docs/design-system.md`), on see-through panels so the world stays in view:
 
 - Down the left, under the Horizon mark: the search field, the pages (General, Display, Quality, Performance, Shaders, Advanced and HDR) as a column of names, and **Done** at the foot.
-- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Interface, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a slider's thin track with the value beside it, or every choice side by side (the presets, the GUI scales, the window). The strip says a setting's default. A setting that can't be used now is greyed.
+- On the right, a plate shows the open page alone, under its name: its settings in titled groups (Distance, Screen, Culling...), each group on a panel of its own. A row has the setting's name on the left and its control on the right: a tick box for on and off, a value between arrows that a press steps through, a slider's thin track with the value beside it, or every choice side by side (the presets, the GUI scales, the window). The strip says a setting's default. A setting that can't be used now is greyed.
 - The search field shows the settings of every page whose name or description has the words typed, under their page's name; picking a page then scrolls to its matches.
 - A strip under the plate holds the hovered or focused setting's name, its cost in frame time (no cost, low, medium, high, or saves time for culling that makes frames faster) and what it does; with none, what the open page holds.
 
@@ -53,10 +53,10 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 
 | Page | Setting | Stored in |
 | --- | --- | --- |
-| General | render distance, simulation distance, entity distance, GUI scale, menu background blur, attack indicator, autosave indicator | `options.txt` (vanilla keys) |
-| | preset, LOD distance, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
-| Display | window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, brightness, max framerate, VSync, inactivity framerate | `options.txt` |
-| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality | `horizon-graphics.txt` |
+| General | render distance, simulation distance, entity distance, window (vanilla's fullscreen and exclusive fullscreen) and the exclusive mode, GUI scale, brightness, max framerate, VSync | `options.txt` (vanilla keys) |
+| | preset, LOD distance | `horizon-graphics.txt` |
+| Display | inactivity framerate, menu background blur, attack indicator, autosave indicator | `options.txt` |
+| | present mode, frame pacing, frame generation, resolution scale, dynamic resolution and its target FPS, anti-aliasing (FXAA or TAA), TAA upscaling, screenshot quality, performance overlay (FPS, frame/CPU/GPU times, the render thread's wait on the GPU and the display, frame-time graph) | `horizon-graphics.txt` |
 | Quality | clouds, cloud distance, weather radius, smooth lighting, entity shadows, cutout leaves, biome blend, improved transparency, mipmap levels, texture filtering, max anisotropy, particles, chunk fade, vignette | `options.txt` |
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
