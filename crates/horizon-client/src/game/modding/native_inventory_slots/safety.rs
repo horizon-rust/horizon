@@ -310,22 +310,40 @@ fn shift_click_respects_a_held_stack_and_an_open_drag() {
         assert_eq!(slots(game), [1, 0], "held by a mod");
         HELD.set(None);
 
-        game.lan_guest_packet(
-            1,
-            S::ContainerClick(play::ContainerClick {
-                container: 0,
-                state: 0,
-                slot: -999,
-                button: 0,
-                input: 5,
-                changed: Vec::new(),
-                carried: None,
-            }),
-        );
+        let start_drag = |game: &mut Game<'_>| {
+            game.lan_guest_packet(
+                1,
+                S::ContainerClick(play::ContainerClick {
+                    container: 0,
+                    state: 0,
+                    slot: -999,
+                    button: 0,
+                    input: 5,
+                    changed: Vec::new(),
+                    carried: None,
+                }),
+            );
+        };
+        start_drag(game);
         send_inventory_quick_move(game, 1, 9);
         assert_eq!(slots(game), [1, 0], "only ends the drag");
         send_inventory_quick_move(game, 1, 9);
         assert_eq!(slots(game), [0, 1]);
+
+        // Out of the registered slot as well.
+        let out = |game: &mut Game<'_>| {
+            let quick = menu_extra_inventory::QuickMove {
+                generation: 0,
+                id: "inv_slot_fixture:dynamic".into(),
+            };
+            let data = menu_extra_inventory::encode_quick_move(&quick).unwrap();
+            send_extra(game, 1, data);
+        };
+        start_drag(game);
+        out(game);
+        assert_eq!(slots(game), [0, 1], "only ends the drag");
+        out(game);
+        assert_eq!(slots(game), [1, 0]);
     });
 }
 

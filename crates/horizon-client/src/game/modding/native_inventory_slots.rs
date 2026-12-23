@@ -299,6 +299,19 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         }
+        // As in `AbstractContainerMenu.doClick`: the next click of a drag only ends it.
+        if let Some(lan) = self.lan.as_mut()
+            && let Some(menu) = (lan.menus.get_mut(&conn))
+                .and_then(|menus| menus.crafting.inventory.as_mut())
+                .filter(|menu| menu.quick_crafting())
+        {
+            menu.reset_quick_craft();
+            if let Some(gi) = lan.hub.guests.connection_index(conn) {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
         let Some((_, def)) = mod_api::__private::parts_installation::inventory_slots()
             .into_iter()
             .find(|(slot, _)| *slot == id)
