@@ -18,9 +18,8 @@ pub struct GuiLayer {
 /// when a mod canceled the parent, the parent had nothing to draw (vehicle health off a mount),
 /// or the parent is itself an element that does not show. Its placement says where it is drawn,
 /// below or above the parent, and never whether it shows.
-#[derive(Clone, Debug, PartialEq, Eq)]
-// exhaustive: a mod builds it with a literal, an id, a placement and a parent
-#[derive(horizon_mod_api_macros::Wire)]
+#[derive(Clone, Debug, PartialEq, Eq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
 pub struct HudElement {
     /// `<namespace>:<path>` in a namespace other than vanilla's, like `mymod:badge`.
     pub id: String,
@@ -30,6 +29,21 @@ pub struct HudElement {
     /// `HudElement`. An element whose parent is not registered or depends on the element
     /// is logged and left out.
     pub parent: String,
+}
+
+impl HudElement {
+    /// The element `id`, drawn at `placement` and shown with the layer `parent`.
+    pub fn new(
+        id: impl Into<String>,
+        placement: GuiLayerPlacement,
+        parent: impl Into<String>,
+    ) -> Self {
+        Self {
+            id: id.into(),
+            placement,
+            parent: parent.into(),
+        }
+    }
 }
 
 /// Where a mod's HUD layer goes, the four orderings of `RegisterGuiLayersEvent`.

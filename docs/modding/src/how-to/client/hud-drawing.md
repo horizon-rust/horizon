@@ -275,11 +275,11 @@ fn register_hud_elements(
     _: &RegistrationContext,
     event: &mut RegisterHudElementsEvent<'_>,
 ) {
-    event.elements.push(HudElement {
-        id: "mymod:badge".into(),
-        placement: GuiLayerPlacement::Below("minecraft:hotbar".into()),
-        parent: "minecraft:hotbar".into(),
-    });
+    event.elements.push(HudElement::new(
+        "mymod:badge",
+        GuiLayerPlacement::Below("minecraft:hotbar".into()),
+        "minecraft:hotbar",
+    ));
 }
 ```
 

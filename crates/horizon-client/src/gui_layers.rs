@@ -121,6 +121,7 @@ impl GuiLayers {
                     id,
                     placement,
                     parent,
+                    ..
                 } = element;
                 let own = Identifier::parse_namespaced(id)
                     .is_some_and(|id| id.namespace() != "minecraft");
@@ -362,11 +363,7 @@ mod tests {
     }
 
     fn element(id: &str, placement: GuiLayerPlacement, parent: &str) -> HudElement {
-        HudElement {
-            id: id.into(),
-            placement,
-            parent: parent.into(),
-        }
+        HudElement::new(id, placement, parent)
     }
 
     fn mods(order: &GuiLayers) -> Vec<&str> {

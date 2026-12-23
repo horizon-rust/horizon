@@ -152,13 +152,33 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
 /// Elements with vanilla parents, each drawing one quad at its own x.
 struct Badges;
 const BADGES: [(&str, Side, &str); 6] = [
-    ("badges:under", Side::Below("minecraft:hotbar"), "minecraft:hotbar"),
-    ("badges:over", Side::Above("minecraft:hotbar"), "minecraft:hotbar"),
+    (
+        "badges:under",
+        Side::Below("minecraft:hotbar"),
+        "minecraft:hotbar",
+    ),
+    (
+        "badges:over",
+        Side::Above("minecraft:hotbar"),
+        "minecraft:hotbar",
+    ),
     // On a parent that is drawn after it, itself on the hotbar.
     ("badges:deep", Side::Below("badges:under"), "badges:over"),
-    ("badges:mount", Side::Below("minecraft:chat"), "minecraft:vehicle_health"),
-    ("badges:title", Side::Below("minecraft:title"), "minecraft:title"),
-    ("badges:chat", Side::Above("minecraft:hotbar"), "minecraft:chat"),
+    (
+        "badges:mount",
+        Side::Below("minecraft:chat"),
+        "minecraft:vehicle_health",
+    ),
+    (
+        "badges:title",
+        Side::Below("minecraft:title"),
+        "minecraft:title",
+    ),
+    (
+        "badges:chat",
+        Side::Above("minecraft:hotbar"),
+        "minecraft:chat",
+    ),
 ];
 
 #[derive(Clone, Copy)]
@@ -174,14 +194,11 @@ impl Hooks for Badges {
         event: &mut RegisterHudElementsEvent<'_>,
     ) {
         for (id, side, parent) in BADGES {
-            event.elements.push(HudElement {
-                id: id.into(),
-                placement: match side {
-                    Side::Below(other) => GuiLayerPlacement::Below(other.into()),
-                    Side::Above(other) => GuiLayerPlacement::Above(other.into()),
-                },
-                parent: parent.into(),
-            });
+            let placement = match side {
+                Side::Below(other) => GuiLayerPlacement::Below(other.into()),
+                Side::Above(other) => GuiLayerPlacement::Above(other.into()),
+            };
+            event.elements.push(HudElement::new(id, placement, parent));
         }
     }
     fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
@@ -193,7 +210,9 @@ impl Hooks for Badges {
     }
     fn gui_layer_draw(&self, _: &dyn ClientHost, event: &mut GuiLayerDrawEvent<'_>) {
         if let Some(at) = BADGES.iter().position(|(id, ..)| *id == event.layer) {
-            event.draw.fill([10.0 * at as f32, 0.0, 5.0, 5.0], 0xffff_ffff);
+            event
+                .draw
+                .fill([10.0 * at as f32, 0.0, 5.0, 5.0], 0xffff_ffff);
         }
     }
 }
@@ -216,7 +235,11 @@ fn pass(game: &mut super::Game<'_>, hidden: &[&'static str], drawn: &[&'static s
     }
     game.end_hud_layers(&mut batch);
     game.hud_layers_drawn.next_frame();
-    batch.vertices.chunks(6).map(|quad| quad[0].pos[0]).collect()
+    batch
+        .vertices
+        .chunks(6)
+        .map(|quad| quad[0].pos[0])
+        .collect()
 }
 
 #[test]
@@ -231,9 +254,7 @@ fn an_element_shows_exactly_when_its_parent_draws() {
         return;
     }
     with_client_game(|game| {
-        mod_platform::__private::install(
-            vec![ModEntry::new("badges", Box::new(Badges))].into(),
-        );
+        mod_platform::__private::install(vec![ModEntry::new("badges", Box::new(Badges))].into());
         mods::register_gui_layers(ExecutionRole::Client);
         let all = ["minecraft:hotbar", "minecraft:title", "minecraft:chat"];
 
@@ -267,7 +288,10 @@ fn an_element_shows_exactly_when_its_parent_draws() {
             pass(game, &["badges:over"], &all),
             [0.0, 100.0, 50.0, 102.0]
         );
-        assert_eq!(pass(game, &["minecraft:chat"], &all), [20.0, 0.0, 100.0, 10.0]);
+        assert_eq!(
+            pass(game, &["minecraft:chat"], &all),
+            [20.0, 0.0, 100.0, 10.0]
+        );
         // The mount draws again.
         assert_eq!(
             pass(game, &[], &["minecraft:vehicle_health", "minecraft:chat"]),
