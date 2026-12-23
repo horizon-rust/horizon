@@ -102,7 +102,7 @@ fn play_packets() -> Vec<(&'static str, usize, play::Clientbound)> {
             "map decoration",
             1,
             P::MapItemData(play::MapItemData {
-                id: 0,
+                map_id: 0,
                 scale: 0,
                 locked: false,
                 decorations: Some(vec![play::MapDecoration {
