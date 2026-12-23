@@ -722,9 +722,9 @@ impl Game<'_> {
         if !self.adv.tree.list.is_empty() {
             return self.adv.tree.clone();
         }
-        self.adv.pending_tree.wait(|| {
-            Tree::shared(&self.options.resources.join("data"), &self.pack_files())
-        })
+        self.adv
+            .pending_tree
+            .wait(|| Tree::shared(&self.options.resources.join("data"), &self.pack_files()))
     }
     /// The advancement tree, loaded once.
     pub(super) fn advancement_tree(&mut self) -> Arc<Tree> {
