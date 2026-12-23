@@ -75,7 +75,7 @@ impl PalettedContainer {
         order.shrink_to_fit();
         let renumber = |word| {
             let marks = marks(word, width);
-            (0..4).fold(0, |out, slot| out | marks[slot] * ids[slot])
+            (0..4).fold(0, |out, slot| out | (marks[slot] * ids[slot]))
         };
         let first = order[0];
         Some(Self {
