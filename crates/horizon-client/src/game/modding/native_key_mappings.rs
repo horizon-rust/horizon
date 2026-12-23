@@ -2,8 +2,8 @@
 //! their binding is down and counting its presses for `consume_click`. Keys reach them on one
 //! route with `input_key`, from the window and the control socket alike; mouse buttons from the
 //! window and the control socket's `mouse`.
-use super::key_codes::{gameplay_has_keyboard, glfw_modifiers};
 use super::Game;
+use super::key_codes::{gameplay_has_keyboard, glfw_modifiers};
 use horizon_client::keymapping::{KeyAction, MappingContext, ModBinding};
 use mod_api::KeyConflictContext;
 use winit::{event::MouseButton, keyboard::KeyCode};
@@ -94,7 +94,6 @@ impl Game<'_> {
     }
     /// The same as a key's for a mouse button (`MouseHandler.onButton`).
     pub(super) fn mod_mappings_button(&mut self, button: MouseButton, pressed: bool) {
-        self.sync_mod_mappings_screen();
         let action = if pressed {
             KeyAction::Press
         } else {
@@ -107,15 +106,13 @@ impl Game<'_> {
             .button(button, action, screen_open, held);
     }
     fn mod_mappings_input(&mut self, input: &str, action: KeyAction, mouse: bool) {
-        self.sync_mod_mappings_screen();
         let screen_open = self.mod_mappings_screen_open();
         let held = glfw_modifiers(self.modifiers);
         self.native_input
             .mappings
             .input(input, action, mouse, screen_open, held);
     }
-    /// A screen or overlay is open: the mappings hear presses only in the
-    /// `Gui` context, and the others are released.
+    /// A screen or overlay is open: the mappings hear no presses and are released.
     pub(in crate::game) fn mod_mappings_screen_open(&self) -> bool {
         !gameplay_has_keyboard(
             self.screen,
@@ -123,27 +120,57 @@ impl Game<'_> {
             self.screen_over_playing(),
         )
     }
-    /// Tells the mappings whether a screen is open, so a change releases the
-    /// contexts that no longer apply and resets the ones that become active.
-    pub(in crate::game) fn sync_mod_mappings_screen(&mut self) {
-        let open = self.mod_mappings_screen_open();
-        self.native_input.mappings.screen_changed(open);
-    }
-    /// `KeyMapping.isDown`: held, while its conflict context and modifiers are
-    /// active. Behind a screen the context decides: `Gui` and `Universal`
-    /// mappings still count, `InGame` mappings are released.
+    /// `KeyMapping.isDown`: held, while its conflict context and modifiers are active. Nothing is
+    /// down behind a screen, which released them all.
     pub(in crate::game) fn is_down(&self, mod_id: &str, id: &str) -> bool {
-        self.native_input.mappings.is_down(
-            mod_id,
-            id,
-            glfw_modifiers(self.modifiers),
-            self.mod_mappings_screen_open(),
-        )
+        !self.mod_mappings_screen_open()
+            && self
+                .native_input
+                .mappings
+                .is_down(mod_id, id, glfw_modifiers(self.modifiers), false)
     }
-    /// `KeyMapping.consumeClick`: syncs the screen transition, which releases
-    /// the mappings it ends, then takes one pending click.
+    /// Whether a screen's key event (`key` as it names it) is mod `mod_id`'s mapping `id`.
+    pub(in crate::game) fn key_mapping_matches(
+        &self,
+        mod_id: &str,
+        id: &str,
+        key: &str,
+        modifiers: u32,
+    ) -> bool {
+        let screen_open = self.mod_mappings_screen_open();
+        self.native_input
+            .mappings
+            .matches(mod_id, id, key, modifiers, screen_open)
+    }
+    /// The same for a mouse event's `button`, GLFW's index.
+    pub(in crate::game) fn key_mapping_matches_mouse(
+        &self,
+        mod_id: &str,
+        id: &str,
+        button: i32,
+        modifiers: u32,
+    ) -> bool {
+        let button = match button {
+            0 => MouseButton::Left,
+            1 => MouseButton::Right,
+            2 => MouseButton::Middle,
+            3 => MouseButton::Back,
+            4 => MouseButton::Forward,
+            // `mouse_name` counts from 1.
+            n => match u16::try_from(n) {
+                Ok(n) if n < u16::MAX => MouseButton::Other(n),
+                _ => return false,
+            },
+        };
+        let name = horizon_client::keybinds::mouse_name(button);
+        self.key_mapping_matches(mod_id, id, &name, modifiers)
+    }
+    /// `KeyMapping.consumeClick`. Behind a screen there is none: the screen released them all.
     pub(in crate::game) fn consume_click(&mut self, mod_id: &str, id: &str) -> bool {
-        self.sync_mod_mappings_screen();
+        if self.mod_mappings_screen_open() {
+            self.native_input.mappings.release_all();
+            return false;
+        }
         self.native_input.mappings.consume_click(mod_id, id)
     }
 }
@@ -181,7 +208,7 @@ mod tests {
             assert_eq!(game.screen, Screen::Overlay("emote_wheel"));
             game.close_overlay();
             assert_eq!(game.screen, Screen::Playing);
-            // The overlay opening and closing released the InGame mapping and dropped its click.
+            // Behind any screen, consume_click itself clears the mappings and returns false.
             assert!(!game.mod_mappings_screen_open());
             assert!(!game.consume_click("test", "pending"));
         });

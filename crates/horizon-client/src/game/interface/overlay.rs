@@ -20,8 +20,8 @@ impl Game<'_> {
     }
 
     pub(in crate::game) fn open_overlay_screen(&mut self, screen: &'static dyn OverlayScreen) {
+        self.native_input.mappings.release_all();
         self.screen = Screen::Overlay(screen.id());
-        self.sync_mod_mappings_screen();
         self.keys.clear();
         self.left = false;
         self.right = false;
@@ -36,7 +36,6 @@ impl Game<'_> {
             screen.closed();
         }
         self.screen = Screen::Playing;
-        self.sync_mod_mappings_screen();
         self.audio.resume();
         self.capture(true);
     }
@@ -44,7 +43,6 @@ impl Game<'_> {
     /// The screen was already replaced (a server-driven close): deliver
     /// `closed` to the dismissed screen itself, not the current one.
     pub(in crate::game) fn overlay_dismissed(&mut self, id: &'static str) {
-        self.sync_mod_mappings_screen();
         if let Some(screen) = horizon_hooks::screens::engine::find(id) {
             screen.closed();
         }

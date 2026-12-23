@@ -59,13 +59,13 @@ impl Game<'_> {
         if self.player.is_none() || self.title.is_some() {
             return;
         }
+        self.native_input.mappings.release_all();
         self.keys.clear();
         self.pvp.editor = Some(HudEditor {
             from_options,
             ..HudEditor::default()
         });
         self.screen = Screen::HudEditor;
-        self.sync_mod_mappings_screen();
         self.capture(false);
     }
     pub(super) fn close_hud_editor(&mut self) {
@@ -78,7 +78,6 @@ impl Game<'_> {
             self.audio.resume();
             self.capture(true);
         }
-        self.sync_mod_mappings_screen();
     }
     /// The editor key, from the game.
     pub(super) fn hud_editor_key_press(&mut self, name: &str) -> bool {
