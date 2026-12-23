@@ -1,3 +1,3 @@
-ids = ["method:KeyConflictContext::is_active_and_matches", "method:KeyConflictContext::is_active_and_matches_mouse"]
+ids = ["handle:KeyConflictContext::is_active_and_matches", "handle:KeyConflictContext::is_active_and_matches_mouse"]
 why = "A Gui key mapping can be matched inside the screen key or mouse event, after a focused field had its turn, as NeoForge's isActiveAndMatches and matchesMouse do; is_down and consume_click keep their no-screen-open meaning for every context, Universal included."
 migrate = "Nothing to change: additive. A mod that compared host.mod_key with the event by hand can call the helper instead."
