@@ -238,6 +238,7 @@ gh workflow run parity-hosted.yml --ref <branch> -f full=true                   
   private repository of the maintainers' own Minecraft files.
   - It holds them encrypted (AES-256, zstd) in datasets made with `lab.py prepare`. The current dataset,
     `26.4.1-linux-x64`, contains jars and libraries without sources, sounds or other languages.
+    `tools/ci/vanilla-data.sh` adds the sounds and languages, checked against the version's asset index.
   - A read-only deploy key (`VANILLA_DATA_DEPLOY_KEY`) clones it. Workflows pass
     `VANILLA_DATA_PASSPHRASE_26_4_1` to the isolated fetch and cache scripts as `VANILLA_DATA_PASSPHRASE`.
     Older branches still use the original secret and `26.3-linux-x64`.
@@ -308,8 +309,7 @@ gh workflow run parity-hosted.yml --ref <branch> -f full=true                   
     records its own run finished (the restored state holds main's earlier ones). A harness without one, a shard
     stopped mid-run or mid-retry included, is listed as not finished, never as passed.
 - **Not run on hosted runners.** These are listed with their reason, never counted as passed:
-  - the harnesses the `hosted` entry of `tools/parity_hosts.json` excludes: sounds, other languages, sources, older
-    servers' worlds, the network;
+  - the harness the `hosted` entry of `tools/parity_hosts.json` excludes: `datafix`, for its older servers' worlds;
   - `named_only` and `local_only` ones, and known-failing registry ones except in a full run.
 - **A full run (main's pushes), 2026-11-23.** 659 harnesses (17 of them known failing; 42 left out), in 14 shards
   of about 50, then about 20-30 min a shard (a 50-harness shard took 29 min on 2026-11-22): about 280-420 minutes
