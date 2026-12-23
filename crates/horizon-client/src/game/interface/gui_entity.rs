@@ -790,7 +790,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "daily"]
     fn title_profile_previews_draw_a_cached_skin_without_opening_a_world() {
         use crate::game::host::draw::GameDrawContext;
         use mod_api::DrawContext;
@@ -860,9 +860,14 @@ mod tests {
                     Some("fixture".into()),
                 )],
             };
-            let (name, _, slim) = game.resolved_profile_sprite(signed.clone()).unwrap();
+            let (name, _, slim) = game.profile_texture_sprite(signed.id, &textures).unwrap();
             assert_eq!(name, location);
             assert!(slim);
+            // No key vouches for this signature.
+            assert!(matches!(
+                game.resolved_profile_sprite(signed.clone()),
+                Err(GuiPlayerProfileError::BadTexture),
+            ));
             let mut malformed = signed;
             malformed.properties[0].1 = "not a texture property".into();
             assert!(matches!(

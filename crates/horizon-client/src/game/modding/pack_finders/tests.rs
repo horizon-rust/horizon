@@ -423,7 +423,7 @@ fn contributed_experiments_supply_the_chosen_world_flags() {
 }
 
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn registered_data_commands_respect_flags_required_packs_and_default_priority() {
     let mut ran = 0;
     for (feature, required) in [(false, false), (false, true), (true, false)] {
@@ -463,6 +463,8 @@ fn registered_data_commands_respect_flags_required_packs_and_default_priority() 
                     ];
                     game.level.enabled_features = flags.clone().into();
                     game.reload_datapacks(false, &flags).unwrap();
+                    // The flag's own vanilla pack comes on by itself, the mod's when asked.
+                    assert!(game.run_command(&enable));
                     assert!(game.fns.enabled().contains(&fixture.data_id()));
                     assert!(!game.run_command(&disable));
                     assert!(game.fns.enabled().contains(&fixture.data_id()));

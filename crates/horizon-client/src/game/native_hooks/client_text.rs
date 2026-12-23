@@ -197,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    #[ignore]
+    #[ignore = "daily"]
     fn the_active_languages_direction_reads_outside_a_world() {
         struct RtlPack;
         impl horizon_client::lang::ResourceSource for RtlPack {
@@ -206,6 +206,9 @@ mod tests {
                     br#"{"language":{"ar_sa":{"name":"Arabic","region":"Saudi Arabia","bidirectional":true}}}"#
                         .to_vec()
                 })
+            }
+            fn exists(&self, path: &str) -> bool {
+                path == "assets/minecraft/lang/ar_sa.json"
             }
         }
 

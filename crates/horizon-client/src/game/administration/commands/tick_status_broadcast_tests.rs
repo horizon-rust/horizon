@@ -111,12 +111,14 @@ fn lan_game<'a>(
     guest.placed = true;
     guest.loaded = true;
     guest.permission = 2;
+    // An operator is who `ops.json` lists (`PlayerList.isOp`).
+    game.lan.as_mut().unwrap().hub.ops.insert(7, 2);
     game.lan.as_mut().unwrap().hub.guests.push(guest);
     (game, rx)
 }
 
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn tick_status_lines_reach_the_other_operators() {
     let mut resources = None;
     let (mut game, rx) = lan_game(&mut resources);

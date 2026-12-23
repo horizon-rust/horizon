@@ -648,7 +648,7 @@ mod tests {
     /// What a listener edits through the editor is on the mob that joins the
     /// level, and the handle reads the edits back inside the call.
     #[test]
-    #[ignore]
+    #[ignore = "daily"]
     fn edits_through_the_editor_are_on_the_mob_that_joins() {
         type Seen = (
             Result<Identifier, UnspawnedMobError>,
@@ -658,9 +658,12 @@ mod tests {
         let seen: Arc<Mutex<Option<Seen>>> = Arc::new(Mutex::new(None));
         let saw = seen.clone();
         let max_health = id("minecraft:max_health");
+        let made = Arc::new(Mutex::new(None));
+        let kept = made.clone();
         listening(
             move |host, event| {
                 let (mob, edits) = (event.mob, event.edits);
+                *kept.lock().unwrap() = Some(pumpkin());
                 edits
                     .set_equipment(mob, EquipmentSlot::Head, Some(pumpkin()))
                     .unwrap();
@@ -709,7 +712,7 @@ mod tests {
         let (kind, base, head) = seen.lock().unwrap().take().expect("the hook ran");
         assert_eq!(kind, Ok(id("minecraft:pig")));
         assert_eq!(base, Ok(20.0));
-        assert_eq!(head, Ok(Some(pumpkin())));
+        assert_eq!(head, Ok(made.lock().unwrap().take()));
     }
 
     /// A handle kept past its hook reads `Expired`, and the next call's

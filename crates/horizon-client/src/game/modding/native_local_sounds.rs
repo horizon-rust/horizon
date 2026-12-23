@@ -669,7 +669,7 @@ mod tests {
     /// slider settings, and pause/resume all audio composing cleanly with game pause and
     /// per-source pauses.
     #[test]
-    #[ignore]
+    #[ignore = "daily"]
     fn a_client_mod_scales_sound_sources_and_pauses_all_audio() {
         use horizon_client::sound_engine::MUSIC;
         use mod_api::SoundSource;
@@ -702,6 +702,7 @@ mod tests {
             assert!(game.audio.engine.all_paused());
 
             // Game pause and resume never end a mod's pause-all.
+            game.screen = super::super::Screen::Paused;
             game.pause = true;
             game.tick_sound_engine();
             assert!(game.audio.engine.game_paused());

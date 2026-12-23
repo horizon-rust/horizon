@@ -78,7 +78,7 @@ fn read_encoding_keeps_nonresident_stack_limits() {
 // encoding is covered above; here a strict-conversion mutant must suppress the
 // predicate/draw command and fail independently at each handwritten consumer.
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn read_consumers_forward_nonresident_stacks_and_mutants() {
     fn body(source: &str, marker: &str) -> String {
         let source = &source[source.find(marker).unwrap()..];
@@ -132,6 +132,7 @@ impl Engine {
 }
 struct Context<'a> { game: &'a Engine, engine: &'a Engine, surface: &'a mut Vec<Stack> }
 impl Context<'_> {
+    fn translated_at(&self, at: [f32; 2]) -> [f32; 2] { at }
     fn fire(&mut self, stack: &Stack) -> bool {
         let at = [0.; 2]; let size = 16.; let text: Option<&str> = None;
         let display = Display; let owner_yaw: Option<f32> = None; let seed = 0;

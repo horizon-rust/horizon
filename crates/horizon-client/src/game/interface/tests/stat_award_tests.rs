@@ -31,7 +31,8 @@ impl Hooks for Rewrite {
     ) -> Flow {
         match self.0.load(Ordering::Relaxed) {
             0 => event.value *= 2,
-            1 => {
+            // Only the jump: the statistics that count every tick stay as they are.
+            1 if *event.stat == "minecraft:jump" => {
                 *event.stat_type = "minecraft:custom".into();
                 *event.stat = "rewrite:steps".into();
                 event.value = 3;
@@ -63,6 +64,7 @@ impl Hooks for Rewrite {
                     "scoreboard objectives add listener_created minecraft.custom:minecraft.jump",
                 );
             }
+            1 => {}
             _ => return Flow::Cancel,
         }
         Flow::Continue
@@ -159,13 +161,14 @@ fn an_award_without_objectives_counts_without_queueing_a_criteria_event() {
 /// An award whose listener creates the first objective still queues its criteria event:
 /// the board is read after the listener returns, not before it ran.
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn a_listener_created_objective_receives_the_awards_criteria_event() {
     let mode = Arc::new(AtomicUsize::new(8));
     let mods: mod_api::Mods =
         vec![mod_api::ModEntry::new("rewrite", Box::new(Rewrite(mode)))].into();
     mod_platform::testing::with_mods(mods, || {
-        crate::game::native_entity_refs::tests::with_game(|game| {
+        // A mod's commands run on a server that has its players' hub.
+        crate::game::native_guest_turn_tests::with_guests(|game| {
             game.build_registries();
             game.set_allow_commands(true);
             game.lan_acting_uuid = Some(12);
@@ -562,7 +565,7 @@ fn lan_real_break_and_jump(mods: mod_api::Mods, custom: &str, mode: Option<&Atom
 }
 
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn real_lan_break_and_jump_use_registered_rewrite_targets() {
     let mode = Arc::new(AtomicUsize::new(0));
     let mods = vec![mod_api::ModEntry::new(

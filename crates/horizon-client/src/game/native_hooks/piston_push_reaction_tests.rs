@@ -185,7 +185,7 @@ fn exercise(
         assert_eq!(level.block_state(start), block, "refused block stays");
     }
     if popped {
-        assert_ne!(level.block_state(start), block, "bed pops");
+        assert_ne!(level.block_state(start), block, "popped");
     }
     if moved {
         if client {
@@ -224,7 +224,7 @@ fn exercise(
     }
 }
 #[test]
-#[ignore]
+#[ignore = "daily"]
 fn piston_push_reaction_parts_cache_reload_and_replay() {
     const NAME: &str = "game::native_hooks::piston_push_reaction_tests::piston_push_reaction_parts_cache_reload_and_replay";
     const FLAG: &str = "HORIZON_PISTON_REACTION_CASE";
@@ -308,7 +308,8 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                         false,
                     );
                     let bedrock = registry.default_state("minecraft:bedrock").unwrap();
-                    // Every reaction loses to the hardness refusal, including popped.
+                    // Every reaction loses to the hardness refusal but popped, which
+                    // `PistonStructureResolver.resolve` asks for after it.
                     for reaction in 0..5 {
                         unbreakable.store(reaction, Ordering::Relaxed);
                         game.resolve_parts().unwrap();
@@ -318,7 +319,7 @@ fn piston_push_reaction_parts_cache_reload_and_replay() {
                             bedrock,
                             client,
                             false,
-                            false,
+                            reaction == 2,
                             false,
                         );
                     }
