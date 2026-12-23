@@ -308,23 +308,23 @@ impl Game<'_> {
         if let Some(d) = &dragon
             && d.id != 0
         {
-                for id in d.id..=d.id.saturating_add(8) {
-                    let live = self
-                        .persist
-                        .live
-                        .binary_search_by_key(&id, |entry| entry.0)
-                        .ok()
-                        .map(|i| self.persist.live.remove(i).1);
-                    memory.push((
-                        id,
-                        DragonMemory {
-                            uuid: self.persist.uuids.remove(&id),
-                            raw: self.persist.raw.remove(&id),
-                            attached: self.entity_attachments.remove(&id),
-                            live,
-                        },
-                    ));
-                }
+            for id in d.id..=d.id.saturating_add(8) {
+                let live = self
+                    .persist
+                    .live
+                    .binary_search_by_key(&id, |entry| entry.0)
+                    .ok()
+                    .map(|i| self.persist.live.remove(i).1);
+                memory.push((
+                    id,
+                    DragonMemory {
+                        uuid: self.persist.uuids.remove(&id),
+                        raw: self.persist.raw.remove(&id),
+                        attached: self.entity_attachments.remove(&id),
+                        live,
+                    },
+                ));
+            }
         }
         let pending_gateways = std::mem::take(&mut self.end.pending_gateways);
         FightMove {
