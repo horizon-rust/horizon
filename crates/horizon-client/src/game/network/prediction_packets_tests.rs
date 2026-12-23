@@ -205,6 +205,23 @@ pub(super) fn live(log: &std::path::Path) -> horizon_anticheat::Config {
         ..Default::default()
     };
     c.alerts = false;
+    // The replay's share of a tick is wall clock too.
+    (
+        c.budget.max_replay_ticks_per_server_tick,
+        c.budget.max_tick_budget_us,
+    ) = (0, 0);
+    // A flight is judged from its first tick, inside what a join or a teleport is given.
+    c.grace = horizon_anticheat::GraceConfig {
+        join_ms: 0.0,
+        respawn_ms: 0.0,
+        teleport_ms: 0.0,
+        dimension_change_ms: 0.0,
+        gamemode_change_ms: 0.0,
+        chunk_load_ms: 0.0,
+        server_lag_ms: 0.0,
+        knockback_ms: 0.0,
+        vehicle_transition_ms: 0.0,
+    };
     // The timer measures the wall clock: a test ticks as fast as it can.
     c.timer.enabled = false;
     c.prediction.mode = horizon_anticheat::CheckMode::LogOnly;
