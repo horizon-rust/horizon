@@ -3088,7 +3088,8 @@ mod tests {
             assert_eq!(r.varint().unwrap(), 1);
             assert_eq!(r.string(32767).unwrap(), "minecraft:a");
             assert!(!r.bool().unwrap() && r.bool().unwrap());
-            (r.nbt().unwrap(), r.nbt().unwrap());
+            r.nbt().unwrap();
+            r.nbt().unwrap();
             // The item, its count, then how many components are added and removed.
             let head = [(); 4].map(|_| r.varint().unwrap());
             (head, r.rest().to_vec())
@@ -3158,7 +3159,8 @@ mod tests {
         for _ in 0..3 {
             r.f64().unwrap();
         }
-        (r.f32().unwrap(), r.i32().unwrap());
+        r.f32().unwrap();
+        r.i32().unwrap();
         assert!(!r.bool().unwrap(), "no knockback");
         assert_eq!(r.varint().unwrap(), particle_type::EXPLOSION);
         assert_eq!(
