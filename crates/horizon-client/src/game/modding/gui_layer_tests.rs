@@ -45,52 +45,6 @@ impl Hooks for Compass {
             });
         }
     }
-    fn register_hud_elements(
-        &self,
-        _: &mod_api::RegistrationContext,
-        event: &mut RegisterHudElementsEvent<'_>,
-    ) {
-        use GuiLayerPlacement::*;
-        for (id, placement, parent) in [
-            (
-                "compass:badge",
-                Above("compass:bar".into()),
-                "compass:bar",
-            ),
-            (
-                "compass:badge_child",
-                Above("compass:badge".into()),
-                "compass:badge",
-            ),
-            (
-                "compass:early",
-                Below("minecraft:crosshair".into()),
-                "compass:bar",
-            ),
-            (
-                "compass:orphan_badge",
-                Above("minecraft:hotbar".into()),
-                "minecraft:vehicle_health",
-            ),
-            ("compass:root", AboveAll, "compass:top"),
-            (
-                "compass:mid",
-                Below("compass:root".into()),
-                "compass:root",
-            ),
-            (
-                "compass:leaf",
-                Below("compass:mid".into()),
-                "compass:mid",
-            ),
-        ] {
-            event.elements.push(HudElement {
-                id: id.into(),
-                placement,
-                parent: parent.into(),
-            });
-        }
-    }
     fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
         log(format!("pre {}", event.layer));
         Flow::Continue
@@ -110,7 +64,7 @@ struct Hider;
 #[mod_api::__subscriptions]
 impl Hooks for Hider {
     fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
-        if event.layer == "compass:bar" || event.layer == "compass:root" {
+        if event.layer == "compass:bar" {
             Flow::Cancel
         } else {
             Flow::Continue
@@ -151,31 +105,22 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
 
         // A frame where the crosshair is not drawn (third person): the layer under it still
         // draws, before the hotbar. The bar is hidden by the other mod, so it is not drawn,
-        // but its `post` still fires, as a vanilla layer's does. Elements inherit that cancel:
-        // `early`, placed before its parent `bar`, and `badge` and `badge_child` all skip pre,
-        // draw and post by inheritance, while `orphan_badge` still draws because its
-        // absent parent `minecraft:vehicle_health` was not canceled. The `leaf` before `mid`
-        // before the canceled `root` chain also skips pre: ancestors resolve first, so `mid`
-        // never fires pre before `root` cancel is known, and only `root` posts.
-        game.begin_hud_layers(true, &mut batch);
+        // but its `post` still fires, as a vanilla layer's does.
+        game.begin_hud_layers(true);
         vanilla(game, &mut batch, "minecraft:hotbar");
         vanilla(game, &mut batch, "minecraft:effects");
         vanilla(game, &mut batch, "minecraft:chat");
-        game.draw_mod_gui_layers(None, &mut batch);
+        game.end_hud_layers(&mut batch);
         assert_eq!(
             take(),
             [
-                "pre compass:bar",
-                "pre compass:root",
                 "pre compass:under_crosshair",
                 "draw compass:under_crosshair",
                 "post compass:under_crosshair",
                 "pre minecraft:hotbar",
                 "vanilla minecraft:hotbar",
                 "post minecraft:hotbar",
-                "pre compass:orphan_badge",
-                "draw compass:orphan_badge",
-                "post compass:orphan_badge",
+                "pre compass:bar",
                 "post compass:bar",
                 "pre minecraft:effects",
                 "vanilla minecraft:effects",
@@ -186,12 +131,11 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
                 "pre compass:top",
                 "draw compass:top",
                 "post compass:top",
-                "post compass:root",
             ]
         );
 
         // With the HUD hidden (F1), vanilla's sleep overlay still draws, and no mod layer.
-        game.begin_hud_layers(false, &mut batch);
+        game.begin_hud_layers(false);
         vanilla(game, &mut batch, "minecraft:sleep_overlay");
         game.draw_mod_gui_layers(None, &mut batch);
         assert_eq!(
@@ -201,6 +145,133 @@ fn mod_layers_draw_in_their_place_and_hide_like_vanilla_layers() {
                 "vanilla minecraft:sleep_overlay",
                 "post minecraft:sleep_overlay",
             ]
+        );
+    });
+}
+
+/// Elements with vanilla parents, each drawing one quad at its own x.
+struct Badges;
+const BADGES: [(&str, Side, &str); 6] = [
+    ("badges:under", Side::Below("minecraft:hotbar"), "minecraft:hotbar"),
+    ("badges:over", Side::Above("minecraft:hotbar"), "minecraft:hotbar"),
+    // On a parent that is drawn after it, itself on the hotbar.
+    ("badges:deep", Side::Below("badges:under"), "badges:over"),
+    ("badges:mount", Side::Below("minecraft:chat"), "minecraft:vehicle_health"),
+    ("badges:title", Side::Below("minecraft:title"), "minecraft:title"),
+    ("badges:chat", Side::Above("minecraft:hotbar"), "minecraft:chat"),
+];
+
+#[derive(Clone, Copy)]
+enum Side {
+    Below(&'static str),
+    Above(&'static str),
+}
+#[mod_api::__subscriptions]
+impl Hooks for Badges {
+    fn register_hud_elements(
+        &self,
+        _: &mod_api::RegistrationContext,
+        event: &mut RegisterHudElementsEvent<'_>,
+    ) {
+        for (id, side, parent) in BADGES {
+            event.elements.push(HudElement {
+                id: id.into(),
+                placement: match side {
+                    Side::Below(other) => GuiLayerPlacement::Below(other.into()),
+                    Side::Above(other) => GuiLayerPlacement::Above(other.into()),
+                },
+                parent: parent.into(),
+            });
+        }
+    }
+    fn gui_layer_pre(&self, _: &dyn ClientHost, event: &mut GuiLayerPreEvent<'_>) -> Flow {
+        log(format!("pre {}", event.layer));
+        match HIDDEN.lock().unwrap().contains(&event.layer) {
+            true => Flow::Cancel,
+            false => Flow::Continue,
+        }
+    }
+    fn gui_layer_draw(&self, _: &dyn ClientHost, event: &mut GuiLayerDrawEvent<'_>) {
+        if let Some(at) = BADGES.iter().position(|(id, ..)| *id == event.layer) {
+            event.draw.fill([10.0 * at as f32, 0.0, 5.0, 5.0], 0xffff_ffff);
+        }
+    }
+}
+/// The layers `Badges` cancels.
+static HIDDEN: Mutex<Vec<&str>> = Mutex::new(Vec::new());
+
+/// The x of each quad left after a HUD pass over the vanilla layers `drawn`, in drawing order;
+/// vanilla's own are at 100 and up. `minecraft:title` runs and draws nothing.
+fn pass(game: &mut super::Game<'_>, hidden: &[&'static str], drawn: &[&'static str]) -> Vec<f32> {
+    *HIDDEN.lock().unwrap() = hidden.to_vec();
+    let mut batch = HudBatch::new([320, 240], game.settings.gui_scale_inputs());
+    game.hud_layers_drawn.next_frame();
+    game.begin_hud_layers(true);
+    for (n, id) in drawn.iter().enumerate() {
+        game.gui_layer(id, &mut batch, |g, batch| {
+            if *id != "minecraft:title" {
+                batch.fill(&g.gui.atlas, 100.0 + n as f32, 0.0, 5.0, 5.0, u32::MAX);
+            }
+        });
+    }
+    game.end_hud_layers(&mut batch);
+    game.hud_layers_drawn.next_frame();
+    batch.vertices.chunks(6).map(|quad| quad[0].pos[0]).collect()
+}
+
+#[test]
+#[ignore = "daily"]
+fn an_element_shows_exactly_when_its_parent_draws() {
+    // The layer order is kept once per process.
+    if run_fresh_cases(
+        "game::gui_layer_tests::an_element_shows_exactly_when_its_parent_draws",
+        "HORIZON_HUD_ELEMENT_FIXTURE",
+        &["run"],
+    ) {
+        return;
+    }
+    with_client_game(|game| {
+        mod_platform::__private::install(
+            vec![ModEntry::new("badges", Box::new(Badges))].into(),
+        );
+        mods::register_gui_layers(ExecutionRole::Client);
+        let all = ["minecraft:hotbar", "minecraft:title", "minecraft:chat"];
+
+        // Off a mount and with no title, those two do not show. The rest are at their places:
+        // `deep` and `under` under the hotbar, `chat` and `over` over it.
+        assert_eq!(pass(game, &[], &all), [20.0, 0.0, 100.0, 50.0, 10.0, 102.0]);
+        // Each hook fired once, at the layer's own place.
+        assert_eq!(
+            take(),
+            [
+                "pre badges:deep",
+                "pre badges:under",
+                "pre minecraft:hotbar",
+                "pre badges:chat",
+                "pre badges:over",
+                "pre badges:title",
+                "pre minecraft:title",
+                "pre badges:mount",
+                "pre minecraft:chat",
+            ]
+        );
+        assert!(game.hud_layer_bounds("badges:under").is_some());
+        assert!(game.hud_layer_bounds("badges:mount").is_none());
+
+        // Canceled, or not drawn at all: the same, below and above the parent.
+        assert_eq!(pass(game, &["minecraft:hotbar"], &all), [50.0, 102.0]);
+        assert_eq!(pass(game, &[], &["minecraft:chat"]), [50.0, 100.0]);
+        assert!(game.hud_layer_bounds("badges:under").is_none());
+        // `over` canceled takes `deep` with it, though `deep` drew before it.
+        assert_eq!(
+            pass(game, &["badges:over"], &all),
+            [0.0, 100.0, 50.0, 102.0]
+        );
+        assert_eq!(pass(game, &["minecraft:chat"], &all), [20.0, 0.0, 100.0, 10.0]);
+        // The mount draws again.
+        assert_eq!(
+            pass(game, &[], &["minecraft:vehicle_health", "minecraft:chat"]),
+            [50.0, 100.0, 30.0, 101.0]
         );
     });
 }

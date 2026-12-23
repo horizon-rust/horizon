@@ -1,7 +1,8 @@
 //! The HUD's layer order (NeoForge's `GuiLayerManager`): vanilla's layers in the order Horizon
 //! draws them, with the layers native mods register (`register_gui_layers`) placed among them
-//! once at start, as `RegisterGuiLayersEvent` inserts them. Also where each layer drew in the
-//! last frame ([`LayerBounds`]), for `hud_layer_bounds`.
+//! once at start, as `RegisterGuiLayersEvent` inserts them. Also which elements show with their
+//! parents ([`HudPass`]), and where each layer drew in the last frame ([`LayerBounds`]), for
+//! `hud_layer_bounds`.
 
 use crate::hud::HudVertex;
 use mod_api::{GuiLayer, GuiLayerPlacement, HudElement, Identifier};
@@ -33,9 +34,8 @@ pub const VANILLA: [&str; 16] = [
 pub struct GuiLayers {
     /// Every layer, bottom first: a vanilla id from [`VANILLA`] or a mod's id.
     layers: Vec<String>,
-    /// Each element's parent: `(element id, parent id)` for the elements in `layers`
-    /// that inherit a parent's cancel (`register_hud_elements`).
-    parents: Vec<(String, String)>,
+    /// Each element's index in `layers` and its parent's (`register_hud_elements`).
+    parents: Vec<(usize, usize)>,
     /// Whether any mod layer is in `layers`.
     mods: bool,
 }
@@ -50,17 +50,10 @@ static NONE: GuiLayers = GuiLayers {
 /// The order with the native mods' layers, kept once at start (`register`).
 static ORDER: OnceLock<GuiLayers> = OnceLock::new();
 
-/// Places the layers native mods registered among vanilla's, once at start.
-pub fn register(layers: Vec<GuiLayer>) {
-    register_with_elements(layers, Vec::new());
-}
-
-/// Places the layers and HUD elements native mods registered among vanilla's, once at start.
-pub fn register_with_elements(layers: Vec<GuiLayer>, elements: Vec<HudElement>) {
-    if ORDER
-        .set(GuiLayers::place_with_elements(layers, elements))
-        .is_err()
-    {
+/// Places the layers and elements native mods registered among vanilla's, once at start.
+pub fn register(layers: Vec<GuiLayer>, elements: Vec<HudElement>) {
+    let order = GuiLayers::place(layers).with_elements(elements);
+    if ORDER.set(order).is_err() {
         log::warn!("HUD layers were registered already; these are left out");
     }
 }
@@ -76,14 +69,6 @@ impl GuiLayers {
     /// `<namespace>:<path>` in a mod's namespace, is in the list already, or is placed against
     /// a layer that is not is logged and left out.
     pub fn place(registered: Vec<GuiLayer>) -> Self {
-        Self::place_with_elements(registered, Vec::new())
-    }
-
-    /// [`GuiLayers::place`] for the layers and HUD elements a mod registered. Elements merge
-    /// after the layers, in declaration order across passes so they can be placed against
-    /// layers and elements declared after them, and inherit a parent's cancel when their
-    /// parent is valid and not part of a cycle.
-    pub fn place_with_elements(registered: Vec<GuiLayer>, elements: Vec<HudElement>) -> Self {
         let mut layers: Vec<String> = VANILLA.iter().map(|&id| id.to_owned()).collect();
         let mut mods = false;
         for GuiLayer { id, placement } in registered {
@@ -115,99 +100,72 @@ impl GuiLayers {
                 ),
             }
         }
-        let mut parents: Vec<(String, String)> = Vec::new();
-        let mut seen_elements: Vec<String> = Vec::new();
-        let mut pending: Vec<HudElement> = Vec::new();
-        for element in elements {
-            let own = Identifier::parse_namespaced(&element.id)
-                .is_some_and(|id| id.namespace() != "minecraft");
-            if !own {
-                log::warn!(
-                    "HUD element {:?} is not <namespace>:<path> in a mod's namespace",
-                    element.id
-                );
-                continue;
-            }
-            if layers.iter().any(|layer| layer == &element.id) {
-                log::warn!(
-                    "HUD element {} is a layer already; it is left out",
-                    element.id
-                );
-                continue;
-            }
-            if seen_elements.iter().any(|id| id == &element.id) {
-                log::warn!(
-                    "HUD element {} is registered twice; the first is kept",
-                    element.id
-                );
-                continue;
-            }
-            seen_elements.push(element.id.clone());
-            pending.push(element);
-        }
-        loop {
-            let mut inserted = false;
-            let mut next = Vec::new();
-            for element in pending {
-                let index = |other: &str| layers.iter().position(|layer| layer == other);
-                let at = match &element.placement {
-                    GuiLayerPlacement::BelowAll => Some(0),
-                    GuiLayerPlacement::AboveAll => Some(layers.len()),
-                    GuiLayerPlacement::Below(other) => index(other),
-                    GuiLayerPlacement::Above(other) => index(other).map(|i| i + 1),
-                };
-                let Some(at) = at else {
-                    next.push(element);
-                    continue;
-                };
-                layers.insert(at, element.id.clone());
-                parents.push((element.id, element.parent));
-                inserted = true;
-            }
-            pending = next;
-            if !inserted {
-                break;
-            }
-        }
-        for element in pending {
-            log::warn!(
-                "HUD element {} is placed against {:?}, which is not registered; \
-                 it is left out",
-                element.id,
-                element.placement
-            );
-        }
-        loop {
-            let mut offenders: Vec<String> = Vec::new();
-            for (id, parent) in &parents {
-                if parent == id {
-                    log::warn!("HUD element {id} is its own parent; it is left out");
-                    offenders.push(id.clone());
-                } else if !layers.iter().any(|layer| layer == parent) {
-                    log::warn!(
-                        "HUD element {id} has parent {parent}, which is not registered; \
-                         it is left out"
-                    );
-                    offenders.push(id.clone());
-                } else if on_parent_cycle(id, parent, &parents) {
-                    log::warn!("HUD element {id} is on a parent cycle; it is left out");
-                    offenders.push(id.clone());
-                }
-            }
-            if offenders.is_empty() {
-                break;
-            }
-            layers.retain(|layer| !offenders.contains(layer));
-            parents.retain(|(id, _)| !offenders.contains(id));
-        }
-        if !parents.is_empty() {
-            mods = true;
-        }
         Self {
             layers,
-            parents,
+            parents: Vec::new(),
             mods,
         }
+    }
+
+    /// Adds the elements in push order, each once its parent and the layer it is placed against
+    /// are in the list, so both may be pushed after it. An element with an id that is taken or
+    /// not a mod's, or whose parent or place never comes (it is unknown, or waits for itself), is
+    /// logged and left out.
+    pub fn with_elements(mut self, elements: Vec<HudElement>) -> Self {
+        let mut waiting = elements;
+        let mut parents: Vec<(String, String)> = Vec::new();
+        loop {
+            let before = waiting.len();
+            waiting.retain(|element| {
+                let HudElement {
+                    id,
+                    placement,
+                    parent,
+                } = element;
+                let own = Identifier::parse_namespaced(id)
+                    .is_some_and(|id| id.namespace() != "minecraft");
+                if !own || self.position(id).is_some() || self.position(parent).is_none() {
+                    return true;
+                }
+                let at = match placement {
+                    GuiLayerPlacement::BelowAll => Some(0),
+                    GuiLayerPlacement::AboveAll => Some(self.len()),
+                    GuiLayerPlacement::Below(other) => self.position(other),
+                    GuiLayerPlacement::Above(other) => self.position(other).map(|i| i + 1),
+                };
+                let Some(at) = at else { return true };
+                self.layers.insert(at, id.clone());
+                parents.push((id.clone(), parent.clone()));
+                false
+            });
+            if waiting.len() == before {
+                break;
+            }
+        }
+        for element in waiting {
+            log::warn!(
+                "{element:?} is left out: its id is taken or not <namespace>:<path> in a mod's \
+                 namespace, or its parent or the layer it is placed against is not registered"
+            );
+        }
+        self.mods |= !parents.is_empty();
+        self.parents = parents
+            .iter()
+            .filter_map(|(id, parent)| Some((self.position(id)?, self.position(parent)?)))
+            .collect();
+        self
+    }
+
+    /// Whether a mod registered any element.
+    pub fn has_elements(&self) -> bool {
+        !self.parents.is_empty()
+    }
+
+    /// The parent of the element at `index`; `None` for a layer.
+    fn parent(&self, index: usize) -> Option<usize> {
+        self.parents
+            .iter()
+            .find_map(|&(at, parent)| (at == index).then_some(parent))
     }
 
     /// Whether a mod registered any layer.
@@ -242,51 +200,54 @@ impl GuiLayers {
     pub fn ids(&self) -> impl Iterator<Item = &str> {
         self.layers.iter().map(String::as_str)
     }
-
-    /// The parent element `id` inherits its cancel from; `None` when it has no parent.
-    pub fn parent(&self, id: &str) -> Option<&str> {
-        self.parents
-            .iter()
-            .find(|(element, _)| element == id)
-            .map(|(_, parent)| parent.as_str())
-    }
-
-    /// Whether any element inherits a parent's cancel.
-    pub fn has_parents(&self) -> bool {
-        !self.parents.is_empty()
-    }
-
-    /// Whether any ancestor of `id` is in `canceled`: the element itself being canceled does
-    /// not count.
-    pub fn ancestor_canceled(&self, id: &str, canceled: &[String]) -> bool {
-        let mut next = self.parent(id);
-        for _ in 0..self.parents.len() {
-            let Some(parent) = next else {
-                return false;
-            };
-            if canceled.iter().any(|other| other == parent) {
-                return true;
-            }
-            next = self.parent(parent);
-        }
-        false
-    }
 }
 
-/// Whether following `parent` from `id` through elements reaches `id` again: a parent that is
-/// a vanilla layer or a plain layer ends the chain.
-fn on_parent_cycle(id: &str, parent: &str, parents: &[(String, String)]) -> bool {
-    let mut cur = parent;
-    for _ in 0..=parents.len() {
-        if cur == id {
-            return true;
-        }
-        let Some((_, next)) = parents.iter().find(|(element, _)| element == cur) else {
-            return false;
-        };
-        cur = next.as_str();
+/// What drew in one HUD pass, by index in [`GuiLayers`]. An element's parent may draw after it,
+/// so what elements drew is taken back at the pass's end where the parent drew nothing.
+#[derive(Debug, Default)]
+pub struct HudPass {
+    drew: Vec<usize>,
+    /// Each element's vertices, its pre and post hooks' included, in drawing order.
+    elements: Vec<(usize, std::ops::Range<usize>)>,
+}
+
+impl HudPass {
+    /// Forgets the last pass.
+    pub fn begin(&mut self) {
+        self.drew.clear();
+        self.elements.clear();
     }
-    false
+
+    /// The layer at `index` itself drew something.
+    pub fn drew(&mut self, index: usize) {
+        self.drew.push(index);
+    }
+
+    /// The mod layer at `index` and its hooks added `vertices`; kept only for an element.
+    pub fn added(&mut self, order: &GuiLayers, index: usize, vertices: std::ops::Range<usize>) {
+        if order.parent(index).is_some() {
+            self.elements.push((index, vertices));
+        }
+    }
+
+    /// Whether every layer above `index` in its parent chain drew.
+    fn shows(&self, order: &GuiLayers, index: usize) -> bool {
+        std::iter::successors(order.parent(index), |&at| order.parent(at))
+            .all(|at| self.drew.contains(&at))
+    }
+
+    /// The elements that do not show and their vertices, last first, so each range is still right
+    /// when the ones before it in this list are gone.
+    pub fn hidden<'a>(
+        &'a self,
+        order: &'a GuiLayers,
+    ) -> impl Iterator<Item = (&'a str, std::ops::Range<usize>)> {
+        self.elements
+            .iter()
+            .rev()
+            .filter(|(index, _)| !self.shows(order, *index))
+            .map(|(index, vertices)| (order.layers[*index].as_str(), vertices.clone()))
+    }
 }
 
 /// Where each HUD layer drew, measured from the vertices it pushed: the box of what it drew so far
@@ -363,6 +324,13 @@ impl LayerBounds {
         *drawing = Some(grow(*drawing, drew));
     }
 
+    /// What layer `id` drew this frame was taken back.
+    pub fn forget(&mut self, id: &str) {
+        if let Some(layer) = self.layers.iter_mut().find(|layer| layer.id == id) {
+            layer.drawing = None;
+        }
+    }
+
     /// `[x, y, w, h]` in GUI pixels of what layer `id` drew in the last frame; none when it drew
     /// nothing there.
     pub fn get(&self, id: &str) -> Option<[f32; 4]> {
@@ -399,6 +367,10 @@ mod tests {
             placement,
             parent: parent.into(),
         }
+    }
+
+    fn mods(order: &GuiLayers) -> Vec<&str> {
+        order.ids().filter(|id| !VANILLA.contains(id)).collect()
     }
 
     /// The order around each mod layer: the layer under it and the one over it.
@@ -491,128 +463,49 @@ mod tests {
     }
 
     #[test]
-    fn an_element_is_merged_at_its_placement_with_its_parent() {
+    fn elements_wait_for_a_parent_and_place_pushed_after_them() {
         use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            vec![layer("compass:bar", Above("minecraft:hotbar".into()))],
-            vec![element(
-                "compass:badge",
-                Above("minecraft:hotbar".into()),
-                "compass:bar",
-            )],
-        );
-        assert!(order.has_mod_layers());
-        assert!(order.has_parents());
-        assert_eq!(order.parent("compass:badge"), Some("compass:bar"));
-        assert_eq!(order.parent("compass:bar"), None);
-        assert_eq!(
-            around(&order, "compass:badge"),
-            (Some("minecraft:hotbar"), Some("compass:bar"))
-        );
-    }
-
-    #[test]
-    fn an_element_before_its_parent_element_and_target_still_resolves() {
-        use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            vec![layer("compass:bar", Above("minecraft:hotbar".into()))],
-            vec![
-                element("compass:badge", Below("compass:top".into()), "compass:bar"),
+        let order = GuiLayers::place(vec![layer("compass:bar", Above("minecraft:hotbar".into()))])
+            .with_elements(vec![
+                element("compass:badge", Below("compass:top".into()), "compass:top"),
                 element("compass:top", Above("compass:bar".into()), "compass:bar"),
-            ],
-        );
+            ]);
         assert_eq!(
             around(&order, "compass:badge"),
             (Some("compass:bar"), Some("compass:top"))
         );
-        assert_eq!(order.parent("compass:badge"), Some("compass:bar"));
-        assert_eq!(order.parent("compass:top"), Some("compass:bar"));
+        assert_eq!(
+            around(&order, "compass:top"),
+            (Some("compass:badge"), Some("minecraft:effects"))
+        );
     }
 
     #[test]
-    fn an_element_with_an_unknown_parent_is_refused_and_its_sibling_kept() {
+    fn elements_with_a_bad_id_parent_or_place_are_left_out() {
         use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            Vec::new(),
-            vec![
-                element("compass:orphan", AboveAll, "compass:nowhere"),
-                element("compass:fine", AboveAll, "minecraft:hotbar"),
-            ],
-        );
-        let mods: Vec<&str> = order.ids().filter(|id| !VANILLA.contains(id)).collect();
-        assert_eq!(mods, ["compass:fine"]);
-        assert_eq!(order.parent("compass:orphan"), None);
-        assert_eq!(order.parent("compass:fine"), Some("minecraft:hotbar"));
-    }
-
-    #[test]
-    fn a_self_parented_element_is_refused() {
-        use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            Vec::new(),
-            vec![element("compass:self", AboveAll, "compass:self")],
-        );
-        assert_eq!(order.len(), VANILLA.len());
-        assert!(!order.has_parents());
-        assert!(!order.has_mod_layers());
-    }
-
-    #[test]
-    fn a_parent_cycle_and_its_child_are_refused() {
-        use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            Vec::new(),
-            vec![
-                element("compass:a", AboveAll, "compass:b"),
-                element("compass:b", AboveAll, "compass:a"),
-                element("compass:child", AboveAll, "compass:a"),
-            ],
-        );
-        assert_eq!(order.len(), VANILLA.len());
-        assert!(!order.has_parents());
-        assert!(!order.has_mod_layers());
-    }
-
-    #[test]
-    fn ancestor_canceled_follows_parents_only_for_canceled_ancestors() {
-        use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            vec![layer("compass:root", AboveAll)],
-            vec![
-                element("compass:mid", AboveAll, "compass:root"),
-                element("compass:leaf", AboveAll, "compass:mid"),
-                element("compass:other", AboveAll, "compass:root"),
-                element("compass:sibling_leaf", AboveAll, "compass:other"),
-            ],
-        );
-        let root = vec!["compass:root".to_owned()];
-        assert!(order.ancestor_canceled("compass:leaf", &root));
-        assert!(order.ancestor_canceled("compass:mid", &root));
-        assert!(!order.ancestor_canceled("compass:root", &root));
-        let mid = vec!["compass:mid".to_owned()];
-        assert!(order.ancestor_canceled("compass:leaf", &mid));
-        assert!(!order.ancestor_canceled("compass:other", &mid));
-        assert!(!order.ancestor_canceled("compass:leaf", &[]));
-        let sibling = vec!["compass:other".to_owned()];
-        assert!(!order.ancestor_canceled("compass:leaf", &sibling));
-        assert!(order.ancestor_canceled("compass:sibling_leaf", &sibling));
-    }
-
-    #[test]
-    fn duplicate_and_vanilla_element_ids_are_refused() {
-        use GuiLayerPlacement::*;
-        let order = GuiLayers::place_with_elements(
-            Vec::new(),
-            vec![
-                element("compass:badge", AboveAll, "minecraft:hotbar"),
-                element("compass:badge", BelowAll, "minecraft:hotbar"),
-                element("minecraft:badge", AboveAll, "minecraft:hotbar"),
-                element("no_namespace", AboveAll, "minecraft:hotbar"),
-            ],
-        );
-        let mods: Vec<&str> = order.ids().filter(|id| !VANILLA.contains(id)).collect();
-        assert_eq!(mods, ["compass:badge"]);
-        assert_eq!(order.parent("compass:badge"), Some("minecraft:hotbar"));
-        assert_eq!(order.position("compass:badge"), Some(VANILLA.len()));
+        let order = GuiLayers::place(Vec::new()).with_elements(vec![
+            element("compass:fine", AboveAll, "minecraft:hotbar"),
+            element("compass:fine", BelowAll, "minecraft:hotbar"),
+            element("minecraft:badge", AboveAll, "minecraft:hotbar"),
+            element("no_namespace", AboveAll, "minecraft:hotbar"),
+            element("compass:orphan", AboveAll, "compass:nowhere"),
+            element(
+                "compass:lost",
+                Above("compass:nowhere".into()),
+                "minecraft:hotbar",
+            ),
+            element("compass:itself", AboveAll, "compass:itself"),
+            element("compass:a", AboveAll, "compass:b"),
+            element("compass:b", AboveAll, "compass:a"),
+            element("compass:under_a", AboveAll, "compass:a"),
+        ]);
+        assert_eq!(mods(&order), ["compass:fine"]);
+        assert_eq!(order.position("compass:fine"), Some(VANILLA.len()));
+        let none = GuiLayers::place(Vec::new()).with_elements(vec![element(
+            "compass:a",
+            AboveAll,
+            "compass:a",
+        )]);
+        assert!(!none.has_mod_layers() && !none.has_elements());
     }
 }

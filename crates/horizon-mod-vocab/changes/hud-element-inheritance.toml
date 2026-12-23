@@ -1,3 +1,3 @@
 ids = ["hook:register_hud_elements", "method:Hooks::register_hud_elements", "type:HudElement", "type:RegisterHudElementsEvent"]
-why = "Additive HUD element declaration: a mod pushes HudElement values with a placement and a parent layer or element, and a parent canceled in gui_layer_pre hides the element that frame. GuiLayer and GuiLayerPlacement are untouched."
-migrate = "Additive. Existing mods and layers are unchanged. Push HudElement values from register_hud_elements to parent an element to a layer or another element; inheritance follows cancel only, not a parent that simply does not draw."
+why = "A mod could not attach HUD drawing to a layer so that it shows only with it: whether a vanilla layer draws, or another mod cancels it, is not known when something below it draws. A HudElement has a parent and shows exactly when the parent draws."
+migrate = "Additive. GuiLayer, GuiLayerPlacement and the gui_layer hooks are unchanged. Push HudElement values from register_hud_elements."

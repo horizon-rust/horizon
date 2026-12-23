@@ -525,7 +525,7 @@ pub(super) fn register_gui_layers(role: ExecutionRole) {
     Game::native_register_gui_layers(&RegistrationContext::new(), &mut layers);
     let mut elements = Vec::new();
     Game::native_register_hud_elements(&RegistrationContext::new(), &mut elements);
-    horizon_client::gui_layers::register_with_elements(layers, elements);
+    horizon_client::gui_layers::register(layers, elements);
 }
 /// The native mods' debug renderers now (`native_register_debug_renderers`), asked at each
 /// refresh of the list (`Game::refresh_debug_renderers`).

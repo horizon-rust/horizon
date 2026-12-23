@@ -316,8 +316,8 @@ impl Game<'_> {
             show_hud,
             !dialog && in_game_ui(self.screen, self.book.is_some() || self.sign_edit.is_some()),
         );
-        // The mods' layers and elements (`register_gui_layers`) draw among vanilla's while the HUD shows.
-        self.begin_hud_layers(show_hud, batch);
+        // The mods' layers (`register_gui_layers`) draw among vanilla's while the HUD shows.
+        self.begin_hud_layers(show_hud);
         self.ui.room = self.hud_room(w, h, show_hud);
         let mut guide_from = 0;
         let mut draws = std::mem::take(&mut self.hud_draws);
@@ -662,8 +662,7 @@ impl Game<'_> {
             self.skins_frame_without_tab_list();
         }
         // The mod layers above the last vanilla layer drawn.
-        self.draw_mod_gui_layers(None, batch);
-        self.hud_layer_next = None;
+        self.end_hud_layers(batch);
         // Screen.extractBlurredBackground blurs the world and HUD, while the
         // screen's background, widgets, toasts and debug overlay stay sharp.
         batch.blur_at = batch.vertices.len() as u32;

@@ -2,42 +2,31 @@
 
 // catalog-order: append
 pub trait Hooks {
-    /// The HUD elements a mod adds with a parent (Fabric's `HudElementRegistry` attach): push a
-    /// `HudElement` per element, its id `<mod id>:<path>`, its `GuiLayerPlacement` and its
-    /// parent, the layer or element id whose cancel hides it. Asked once at start, on the
-    /// client. `gui_layer_draw` draws each element between `gui_layer_pre` and
-    /// `gui_layer_post` like a layer; canceling the parent in `gui_layer_pre` hides the element
-    /// that frame, while canceling the element leaves the parent untouched. A child placed
-    /// before a mod layer or element parent still skips when that parent is canceled; a child
-    /// placed before a vanilla parent keeps drawing in order, and vanilla cancel applies to
-    /// children placed after it. Inheritance follows cancel only, not a parent that simply
-    /// does not draw this frame. An unknown
-    /// parent, the element itself or a parent cycle is logged and the element is left out.
-    /// Registration order between layers and elements does not matter: resolution happens
-    /// after all are collected.
+    /// The HUD elements a mod adds (Fabric's `HudElementRegistry` attach): push a `HudElement`
+    /// per element, its id `<mod id>:<path>`, its `GuiLayerPlacement` and its parent, the layer
+    /// it shows with. Asked once at start, on the client. `gui_layer_draw` draws each element
+    /// between `gui_layer_pre` and `gui_layer_post`, like a layer; what these drew is taken back
+    /// when the parent drew nothing in the frame. An element with an id in use, or whose parent
+    /// or place is not registered, is logged and left out.
     #[notes = r#"## HUD elements
 
-`Hooks::register_hud_elements` is the client registration-phase counterpart of Fabric's
-`HudElementRegistry` attach. It receives a `RegistrationContext`, once at client startup, and
-collects a `HudElement` per element: an id `<mod id>:<path>`, a `GuiLayerPlacement` and a
-`parent`, the id of a layer or element whose cancel hides it. `GuiLayerPlacement` keeps its
-existing meaning: it changes only where the element sits in the layer order, never whether it
-draws. A parent names a vanilla layer (the ids `Hooks::gui_layer_pre` lists), a registered
-`GuiLayer`, or another `HudElement`. An id in vanilla's namespace, not of that form, registered
-already, or with a parent that is unknown, the element itself or a cycle is logged and left
-out.
+`Hooks::register_hud_elements` is the counterpart of Fabric's `HudElementRegistry` attach. Asked
+once at client startup, with a `RegistrationContext`, it collects a `HudElement` per element: an id
+`<mod id>:<path>`, a `GuiLayerPlacement` and a `parent`. The parent is a vanilla layer (the ids
+`Hooks::gui_layer_pre` lists), a `GuiLayer` or another `HudElement`. Elements join the layer order
+after every `GuiLayer`, and may be pushed before the parent or element they refer to. One with an id
+that is in use or not of that form, or whose parent or place is not registered or waits for the
+element itself, is logged and left out.
 
-Each frame the HUD shows, every element is drawn in the layer order. Cancel the parent in
-`Hooks::gui_layer_pre` and the element skips pre, draw and post that frame; cancel the element
-and the parent is untouched. A child placed before a mod layer or element parent still skips
-when that parent is canceled; a child placed before a vanilla parent keeps drawing in order,
-and vanilla cancel applies to children placed after it. Grandchildren inherit through the
-chain, while sibling subtrees are independent.
-Inheritance follows cancel only: a parent that simply does not draw this frame, such as
-vehicle health off a mount, leaves the element drawing. Existing `gui_layer_pre` handlers need
-no knowledge of children. Camera overlays are not GUI layers and cannot be parents.
-Registration order between layers and elements does not matter, since resolution happens after
-all are collected."#]
+An element shows in a frame exactly when its parent drew something in it. It does not show when a
+mod canceled the parent, when the parent had nothing to draw (vehicle health off a mount), or when
+the parent is an element that does not show. Whether it is placed below or above the parent makes
+no difference.
+
+`Hooks::gui_layer_pre`, `Hooks::gui_layer_draw` and `Hooks::gui_layer_post` fire for every element
+at its own place each frame the HUD shows, also when it turns out not to show: the parent may draw
+after it. What they drew is then taken back. Keep state in these hooks only that does not depend on
+the element being seen."#]
     #[hook(
         side = "client",
         contract = "collect",

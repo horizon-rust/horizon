@@ -11,16 +11,13 @@ pub struct GuiLayer {
     pub placement: GuiLayerPlacement,
 }
 
-/// A HUD element a native mod registers once at start (Fabric's `HudElement`): a layer
-/// like a `GuiLayer`, plus the layer or element it inherits its visibility from. When
-/// the parent is canceled in `gui_layer_pre` for a frame, this element skips pre, draw
-/// and post that frame. A child placed before a mod layer or element parent still skips
-/// when that parent is canceled; a child placed before a vanilla parent keeps drawing in
-/// order, and vanilla cancel applies to children placed after it. Inheritance follows
-/// cancel only: a parent that simply does not
-/// draw this frame, such as vehicle health off a mount, leaves the element drawing.
-/// Placement keeps its existing meaning and changes only where the element sits in the
-/// layer order, never whether it draws.
+/// A HUD element a native mod registers once at start (Fabric's `HudElement`): a [`GuiLayer`]
+/// that shows only with its parent.
+///
+/// What the element draws is kept in a frame exactly when its parent drew something in it: not
+/// when a mod canceled the parent, the parent had nothing to draw (vehicle health off a mount),
+/// or the parent is itself an element that does not show. Its placement says where it is drawn,
+/// below or above the parent, and never whether it shows.
 #[derive(Clone, Debug, PartialEq, Eq)]
 // exhaustive: a mod builds it with a literal, an id, a placement and a parent
 #[derive(horizon_mod_api_macros::Wire)]
@@ -29,9 +26,9 @@ pub struct HudElement {
     pub id: String,
     /// Where it goes in the layer order.
     pub placement: GuiLayerPlacement,
-    /// The layer or element id whose cancel hides this element: a vanilla layer, a
-    /// registered `GuiLayer`, or another `HudElement`. An unknown parent, the element
-    /// itself, or a parent cycle is logged and the element is left out.
+    /// The id of the layer it shows with: a vanilla layer, a `GuiLayer`, or another
+    /// `HudElement`. An element whose parent is not registered or depends on the element
+    /// is logged and left out.
     pub parent: String,
 }
 

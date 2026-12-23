@@ -2940,80 +2940,26 @@ impl Game<'_> {
             self.clear_client_particles();
         }
     }
-    /// Starts the HUD pass's mod layers: clears this pass's cancel state and, while the HUD
-    /// shows, resolves parent cancel before drawing so a child placed before a mod layer or
-    /// element parent still skips when the parent is canceled; vanilla parents are not fired
-    /// early, so a child placed before one keeps drawing in order. Inheritance follows cancel
-    /// only, not absence.
-    pub(super) fn begin_hud_layers(&mut self, show_hud: bool, batch: &mut HudBatch) {
-        self.hud_layers_canceled.clear();
-        self.hud_layers_pre_fired.clear();
+    /// Starts the HUD pass for the mods' layers and elements; none draw while the HUD is hidden.
+    pub(super) fn begin_hud_layers(&mut self, show_hud: bool) {
         self.hud_layer_next = show_hud.then_some(0);
-        if !show_hud {
-            return;
-        }
+        self.hud_pass.begin();
+    }
+    /// Draws the mod layers above the last vanilla layer drawn, then takes back what the elements
+    /// drew whose parent drew nothing in this pass (`register_hud_elements`).
+    pub(super) fn end_hud_layers(&mut self, batch: &mut HudBatch) {
+        self.draw_mod_gui_layers(None, batch);
+        self.hud_layer_next = None;
         let order = horizon_client::gui_layers::order();
-        if !order.has_parents() {
-            return;
-        }
-        let mut resolve: Vec<String> = Vec::new();
-        for id in order.ids() {
-            let Some(id_at) = order.position(id) else {
-                continue;
-            };
-            let mut next = order.parent(id);
-            for _ in 0..order.len() {
-                let Some(parent) = next else {
-                    break;
-                };
-                if order.position(parent).is_some_and(|parent_at| parent_at > id_at)
-                    && !horizon_client::gui_layers::VANILLA.contains(&parent)
-                    && !resolve.iter().any(|other| other == parent)
-                {
-                    resolve.push(parent.to_owned());
-                }
-                next = order.parent(parent);
-            }
-        }
-        // Ancestors before descendants, so a descendant Pre never fires before an
-        // inherited cancel from a mod ancestor is known; paint order breaks ties.
-        let depth = |id: &str| {
-            let mut depth = 0;
-            let mut next = order.parent(id);
-            for _ in 0..order.len() {
-                let Some(parent) = next else {
-                    break;
-                };
-                depth += 1;
-                next = order.parent(parent);
-            }
-            depth
-        };
-        resolve.sort_by_key(|ancestor| {
-            (
-                depth(ancestor),
-                order.position(ancestor).unwrap_or(usize::MAX),
-            )
-        });
-        for ancestor in resolve {
-            if order.ancestor_canceled(&ancestor, &self.hud_layers_canceled) {
-                self.hud_layers_canceled.push(ancestor.clone());
-                self.hud_layers_pre_fired.push(ancestor);
-                continue;
-            }
-            let mut canceled = false;
-            self.native_gui_layer_pre(&ancestor, batch, &mut canceled);
-            self.hud_layers_pre_fired.push(ancestor.clone());
-            if canceled {
-                self.hud_layers_canceled.push(ancestor);
-            }
+        for (element, vertices) in self.hud_pass.hidden(order) {
+            batch.remove(vertices);
+            self.hud_layers_drawn.forget(element);
         }
     }
-    /// Draws one vanilla HUD layer between the mods' hooks: first the mods' layers and elements
-    /// placed below it (`draw_mod_gui_layers`), then `native_gui_layer_pre` (which may hide it,
-    /// and which cancel resolution may have already fired for an element's parent), the layer,
-    /// then `native_gui_layer_post`. `None` when a mod hid the layer. Where the layer itself drew
-    /// is kept for `hud_layer_bounds`.
+    /// Draws one vanilla HUD layer between the mods' hooks: first the mods' layers
+    /// placed below it (`draw_mod_gui_layers`), then `native_gui_layer_pre` (which
+    /// may hide it), the layer, then `native_gui_layer_post`. `None` when a mod hid
+    /// the layer. Where the layer itself drew is kept for `hud_layer_bounds`.
     pub(super) fn gui_layer<R>(
         &mut self,
         layer: &str,
@@ -3021,44 +2967,29 @@ impl Game<'_> {
         draw: impl FnOnce(&mut Self, &mut HudBatch) -> R,
     ) -> Option<R> {
         self.draw_mod_gui_layers(Some(layer), batch);
-        // The pre-fired cache is scoped to a HUD pass, which begin_hud_layers clears;
-        // a direct dispatch outside a pass fires Pre every time.
-        let in_pass = self.hud_layer_next.is_some();
-        let canceled = if in_pass
-            && self
-                .hud_layers_pre_fired
-                .iter()
-                .any(|fired| fired == layer)
-        {
-            self.hud_layers_canceled
-                .iter()
-                .any(|other| other == layer)
-        } else {
-            let mut canceled = false;
-            self.native_gui_layer_pre(layer, batch, &mut canceled);
-            if in_pass {
-                self.hud_layers_pre_fired.push(layer.to_owned());
-                if canceled {
-                    self.hud_layers_canceled.push(layer.to_owned());
-                }
-            }
-            canceled
-        };
+        let mut canceled = false;
+        self.native_gui_layer_pre(layer, batch, &mut canceled);
         let start = batch.vertices.len();
         let drawn = (!canceled).then(|| draw(self, batch));
         let vertices = batch.vertices.get(start..).unwrap_or_default();
         self.hud_layers_drawn.record(layer, vertices);
+        let order = horizon_client::gui_layers::order();
+        if order.has_elements()
+            && !vertices.is_empty()
+            && let Some(at) = order.position(layer)
+        {
+            self.hud_pass.drew(at);
+        }
         self.native_gui_layer_post(layer, batch);
         drawn
     }
-    /// `GuiLayerManager.renderInner` for the mods' layers and elements
-    /// (`native_register_gui_layers`, `native_register_hud_elements`) not drawn yet this frame
-    /// and placed below vanilla layer `until`, or for all that are left with `None`, at the
-    /// HUD's end. Each fires `native_gui_layer_pre` (which may hide it), `native_gui_layer_draw`,
-    /// then `native_gui_layer_post`, as a vanilla layer does; an element whose ancestor was
-    /// canceled skips all three. So a vanilla layer that is not drawn this frame keeps its place:
-    /// the mods' layers around it draw at the next layer that is. Nothing while the HUD is
-    /// hidden, and nothing to look up when no mod registered a layer.
+    /// `GuiLayerManager.renderInner` for the mods' layers (`native_register_gui_layers`,
+    /// `native_register_hud_elements`) not drawn yet this frame and placed below vanilla layer `until`, or for all that are left
+    /// with `None`, at the HUD's end. Each fires `native_gui_layer_pre` (which may hide it),
+    /// `native_gui_layer_draw`, then `native_gui_layer_post`, as a vanilla layer does. So a
+    /// vanilla layer that is not drawn this frame keeps its place: the mods' layers around it
+    /// draw at the next layer that is. Nothing while the HUD is hidden, and nothing to look up
+    /// when no mod registered a layer.
     pub(super) fn draw_mod_gui_layers(&mut self, until: Option<&str>, batch: &mut HudBatch) {
         let order = horizon_client::gui_layers::order();
         let Some(next) = self.hud_layer_next.filter(|_| order.has_mod_layers()) else {
@@ -3075,36 +3006,20 @@ impl Game<'_> {
             let Some(layer) = order.mod_layer(at) else {
                 continue;
             };
-            if order.ancestor_canceled(layer, &self.hud_layers_canceled) {
-                if !self.hud_layers_canceled.iter().any(|other| other == layer) {
-                    self.hud_layers_canceled.push(layer.to_owned());
-                }
-                continue;
-            }
-            let canceled = if self
-                .hud_layers_pre_fired
-                .iter()
-                .any(|fired| fired == layer)
-            {
-                self.hud_layers_canceled
-                    .iter()
-                    .any(|other| other == layer)
-            } else {
-                let mut canceled = false;
-                self.native_gui_layer_pre(layer, batch, &mut canceled);
-                self.hud_layers_pre_fired.push(layer.to_owned());
-                if canceled {
-                    self.hud_layers_canceled.push(layer.to_owned());
-                }
-                canceled
-            };
+            let first = batch.vertices.len();
+            let mut canceled = false;
+            self.native_gui_layer_pre(layer, batch, &mut canceled);
             if !canceled {
                 let start = batch.vertices.len();
                 self.native_gui_layer_draw(layer, batch);
                 let vertices = batch.vertices.get(start..).unwrap_or_default();
                 self.hud_layers_drawn.record(layer, vertices);
+                if !vertices.is_empty() {
+                    self.hud_pass.drew(at);
+                }
             }
             self.native_gui_layer_post(layer, batch);
+            self.hud_pass.added(order, at, first..batch.vertices.len());
         }
         // Past `until` itself: it is drawn next, by `gui_layer`.
         self.hud_layer_next = Some(next.max(end + usize::from(until.is_some())));
