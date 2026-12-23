@@ -1202,6 +1202,7 @@
   "horizon.perf.compare": "Last two client captures (%s → %s frames). Mean frame time %s → %s ms.",
   "horizon.perf.compare_tail": " Slowest 1%% mean %s → %s ms.",
   "horizon.perf.compare_missing": "Save two client captures with frames in this session to compare them.",
+  "horizon.perf.summary_failed": "The capture was saved, but its JSON summary could not be written.",
   "horizon.perf.saved": "Profile saved (%s s). %s",
   "horizon.perf.open_button": "[Open]",
   "horizon.perf.open_hover": "Open this profile in your browser. It is served once to your own browser and goes nowhere else.",

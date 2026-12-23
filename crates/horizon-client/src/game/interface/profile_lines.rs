@@ -242,6 +242,10 @@ pub(super) fn upload_failed(error: &str, file: &Path) -> Notice {
     ))
 }
 
+pub(super) fn summary_failed() -> Notice {
+    fail(tr("horizon.perf.summary_failed", &[]))
+}
+
 pub(super) fn error(error: &str) -> Notice {
     fail(tr("horizon.perf.error", &[Text::literal(error)]))
 }

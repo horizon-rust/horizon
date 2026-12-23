@@ -405,6 +405,7 @@ fn server_saved(side: &mut ServerSide, saved: io::Result<server_perf::Saved>) ->
                     ok: true,
                     sides: vec![ProfileSide::Server],
                     path: shown(&saved.path),
+                    summary_saved: saved.summary_saved,
                     open_at: horizon_client::client_perf::request::viewer(),
                     removed: removed.clone(),
                 }));

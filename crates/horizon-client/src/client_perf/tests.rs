@@ -1111,6 +1111,7 @@ fn detailed_chat_capture_saves_frame_costs_and_spikes_beside_the_capture() {
     run(&mut perf, 0, 1, 3, 100.0);
     assert!(perf.stop(1.0, R::Normal));
     let saved = perf.take_saved(true).pop().unwrap().unwrap();
+    assert_eq!(saved.summary_saved, Some(true));
     let report: serde_json::Value = serde_json::from_slice(
         &fs::read(saved.path.with_extension("hzperf.summary.json")).unwrap(),
     )
@@ -1122,4 +1123,32 @@ fn detailed_chat_capture_saves_frame_costs_and_spikes_beside_the_capture() {
     assert_eq!(report["worst"][0]["largest_span_ms"], 80.0);
     assert_eq!(report["phases"][0]["seen"], 1);
     assert!(report["worst"][1]["cpu_ms"].is_null());
+}
+
+#[test]
+fn detailed_summary_collision_preserves_the_capture_and_reports_partial_success() {
+    let _timeline = crate::server_perf::timeline::test_lock();
+    let scratch = Scratch::new("summary-collision");
+    let mut perf = ClientPerf::new(SLOW_FRAME_MS);
+    let options = StartOptions {
+        timeline: true,
+        ..no_samples()
+    };
+    let path = perf
+        .start(
+            0.0,
+            &scratch.0,
+            Trigger::Command,
+            &options,
+            Start::default(),
+            Vec::new(),
+        )
+        .unwrap();
+    let summary = path.with_extension("hzperf.summary.json");
+    fs::write(&summary, b"existing").unwrap();
+    assert!(perf.stop(1.0, R::Normal));
+    let saved = perf.take_saved(true).pop().unwrap().unwrap();
+    assert_eq!(saved.summary_saved, Some(false));
+    assert_eq!(read(&saved.path).stop[0].t, 1.0);
+    assert_eq!(fs::read(summary).unwrap(), b"existing");
 }

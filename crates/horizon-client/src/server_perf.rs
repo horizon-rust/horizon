@@ -155,6 +155,7 @@ pub struct Saved {
     pub path: PathBuf,
     pub deleted: Vec<PathBuf>,
     pub frames: Option<FrameStats>,
+    pub summary_saved: Option<bool>,
     pub elapsed_s: f64,
 }
 
@@ -950,6 +951,7 @@ impl Session {
                 path,
                 deleted: Vec::new(),
                 frames: None,
+                summary_saved: None,
             });
         };
         if let Err(e) = writer.finish() {
@@ -961,15 +963,18 @@ impl Session {
                 .map_err(FinishError::Other)?,
             None => Vec::new(),
         };
-        if let Some(report) = report
-            && let Err(e) = report.save(&path)
-        {
-            log::warn!(
-                "Horizon: could not save summary for {}: {e}",
-                path.display()
-            );
-        }
+        let summary_saved = report.map(|report| match report.save(&path) {
+            Ok(()) => true,
+            Err(e) => {
+                log::warn!(
+                    "Horizon: could not save summary for {}: {e}",
+                    path.display()
+                );
+                false
+            }
+        });
         Ok(Saved {
+            summary_saved,
             elapsed_s: stop_t,
             path,
             deleted,

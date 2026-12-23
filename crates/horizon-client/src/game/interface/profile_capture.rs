@@ -286,6 +286,15 @@ impl Profile {
         (client, server)
     }
 
+    /// A short server capture may finish before chat polls the start
+    /// acknowledgement. Queue both replies on the same channel from the outset.
+    pub(super) fn remote_started(&mut self, waiting: Sender<String>, started: Started) {
+        if started.seconds.is_some() && self.chat_answer.is_some() {
+            self.server_reply = Some(waiting.clone());
+        }
+        let _ = waiting.send(reply_text(&started));
+    }
+
     /// The sides a capture is writing, server first.
     fn sides(&self) -> Vec<ProfileSide> {
         let server = self.server_live() || self.server_only_live() || self.server_link.running();
@@ -350,6 +359,7 @@ struct ChatAnswer {
     error: Option<String>,
     path: Option<String>,
     removed: Option<Vec<String>>,
+    summary_saved: Option<bool>,
     seconds: Option<u32>,
 }
 
@@ -884,12 +894,15 @@ impl Game<'_> {
         }
     }
 
-    fn profiler_saved(&mut self, path: &str) {
+    fn profiler_saved(&mut self, path: &str, summary_saved: Option<bool>) {
         let full = horizon_client::logging::game_home().join(path);
         self.profile.last_capture = Some(full.clone());
         let secs = self.profile.stopped_after.take().unwrap_or_default();
         let can_open_and_share = horizon_hooks::engine::captures().is_some();
         self.notify(lines::saved(secs, &full, path, can_open_and_share));
+        if summary_saved == Some(false) {
+            self.notify(lines::summary_failed());
+        }
     }
 
     fn capture_named(&self, id: Option<&str>) -> std::result::Result<PathBuf, Notice> {
@@ -989,23 +1002,21 @@ impl Game<'_> {
                 return;
             }
         };
-        self.profile.chat_answer = None;
+        let pending = self.profile.chat_answer.take();
         self.profiler_done(Working::Saving);
         match serde_json::from_str::<ChatAnswer>(&text) {
             Ok(ChatAnswer { error: Some(e), .. }) => self.notify(lines::error(&e)),
             Ok(ChatAnswer {
                 removed: Some(_),
                 path: Some(path),
+                summary_saved,
                 ..
-            }) => self.profiler_saved(&path),
+            }) => self.profiler_saved(&path, summary_saved),
             Ok(ChatAnswer {
                 seconds: Some(seconds),
                 ..
             }) => {
-                // A timed remote capture sends its file without a separate stop request.
-                let (reply, answer) = std::sync::mpsc::channel();
-                self.profile.server_reply = Some(reply);
-                self.profile.chat_answer = Some(answer);
+                self.profile.chat_answer = pending;
                 self.profile.stopped_after = Some(f64::from(seconds));
                 self.notify(lines::started(Some(ProfileSide::Server)));
             }
@@ -1156,6 +1167,7 @@ impl Game<'_> {
                         .flatten()
                         .collect(),
                         path: shown(&saved.path),
+                        summary_saved: saved.summary_saved,
                         open_at: horizon_client::client_perf::request::viewer(),
                         removed: saved.deleted.iter().map(|p| shown(p)).collect(),
                     }));
@@ -1163,7 +1175,7 @@ impl Game<'_> {
                 if in_chat {
                     self.profile.stopped_after.get_or_insert(saved.elapsed_s);
                     self.profiler_done(Working::Saving);
-                    self.profiler_saved(&shown(&saved.path));
+                    self.profiler_saved(&shown(&saved.path), saved.summary_saved);
                 }
             }
             Err(e) => {
@@ -1205,6 +1217,39 @@ mod tests {
         let owned = profiler_words(context);
         let words: Vec<&str> = owned.iter().map(String::as_str).collect();
         request::parse(&words).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn timed_remote_completion_can_arrive_before_chat_reads_the_start() {
+        let mut profile = Profile::new(50.0);
+        let (send, receive) = std::sync::mpsc::channel();
+        profile.chat_answer = Some(receive);
+        profile.remote_started(
+            send,
+            Started {
+                ok: true,
+                sides: vec![ProfileSide::Server],
+                path: "server.hzperf".into(),
+                seconds: Some(1),
+                samples: true,
+                gpu: GpuSwitch::Off,
+            },
+        );
+        let transfer = profile.server_reply.take().unwrap();
+        transfer
+            .send(reply_text(&Stopped {
+                ok: true,
+                sides: vec![ProfileSide::Server],
+                path: "local.hzperf".into(),
+                summary_saved: None,
+                open_at: None,
+                removed: vec![],
+            }))
+            .unwrap();
+        let messages = profile.chat_answer.unwrap();
+        let next = || serde_json::from_str::<ChatAnswer>(&messages.try_recv().unwrap()).unwrap();
+        assert_eq!(next().seconds, Some(1));
+        assert_eq!(next().path.as_deref(), Some("local.hzperf"));
     }
 
     #[test]

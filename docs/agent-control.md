@@ -426,7 +426,7 @@ A recording is one folder, a bundle is that folder plus the logs in one zip:
   Keep the scene, settings, capture mode and duration alike when comparing.
 - Read the local `.hzperf.summary.json` for a quick look at the recording owner's phases and worst frames or ticks.
   Run `horizon-perf summary latest --json` for both sides, including sampled functions, waits, allocations, GPU passes,
-  workload and warnings. Follow a function ID with `horizon-perf query callers ID latest` and compare saved profiles with
+  workload and warnings. Follow a client function with `horizon-perf query callers ID latest --side client` or use `--side server` for a server ID. Compare saved profiles with
   `horizon-perf diff BEFORE.hzperf AFTER.hzperf --calls --json`. See [capture coverage](perf-platform.md#5-the-agent-report-horizon-perf-summary).
 - `record-replay NAME [--stop] [--in-place] [--keep-world] [--timeout S]` is the best effort
   replay: it copies the recording's world into `saves/`, opens it, restores the recorded player

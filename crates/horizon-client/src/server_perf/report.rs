@@ -2,7 +2,7 @@
 //! aggregates so saving never needs to inflate the timeline or decode the file.
 use horizon_perf_format::{Interner, v1::SpanSummary};
 use serde::Serialize;
-use std::{fs::File, io, path::Path};
+use std::{io, path::Path};
 
 #[derive(Clone, Copy, Serialize)]
 pub struct FrameStats {
@@ -100,7 +100,9 @@ impl Report {
 
     pub(super) fn save(&self, path: &Path) -> io::Result<()> {
         let data = serde_json::to_vec_pretty(self)?;
-        let mut file = File::create_new(path.with_extension("hzperf.summary.json"))?;
-        io::Write::write_all(&mut file, &data)
+        let mut file = tempfile::NamedTempFile::new_in(path.parent().unwrap_or(Path::new(".")))?;
+        io::Write::write_all(&mut file, &data)?;
+        file.persist_noclobber(path.with_extension("hzperf.summary.json"))?;
+        Ok(())
     }
 }
