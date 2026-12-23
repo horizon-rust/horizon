@@ -275,13 +275,18 @@ pub fn join(port: u16, name: &str, said: &[(i32, Vec<u8>)]) -> Connection {
 /// a test binding port 0 meanwhile would keep one from that range for the rest of the run.
 fn bind_outside_ephemeral() -> TcpListener {
     static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-    loop {
+    // Each process steps through a block of 100 ports of its own before entering the next one.
+    let block = std::process::id() % 100 * 100;
+    let mut last = None;
+    for _ in 0..10_000 {
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let port = 20_000 + (std::process::id().wrapping_add(next) % 10_000) as u16;
-        if let Ok(listener) = TcpListener::bind(("127.0.0.1", port)) {
-            return listener;
+        let port = 20_000 + (block.wrapping_add(next) % 10_000) as u16;
+        match TcpListener::bind(("127.0.0.1", port)) {
+            Ok(listener) => return listener,
+            Err(error) => last = Some((port, error)),
         }
     }
+    panic!("no free port in 20000..30000 after 10000 tries, last: {last:?}")
 }
 
 /// Bind `port` (0: a fresh one), waiting out a restart's old sockets.
