@@ -1,12 +1,12 @@
 //! The text of a text display a client sees (`ClientHost::client_display_text`): read from the
 //! entity data the server sent this client, the same data the display is drawn from.
-use super::{Game, api_values::TryIntoApi};
+use super::Game;
 use horizon_client::{
     scoreboard::{comp_text, tag_to_json},
     text::Text as EngineText,
 };
 use horizon_protocol::entity_data::Value;
-use mod_api::{EntityRef, Text};
+use mod_api::EntityRef;
 
 /// `TextDisplay.DATA_TEXT_ID`.
 const DATA_TEXT: u8 = 23;
@@ -27,17 +27,12 @@ fn text_display_text(kind: &str, data: Option<&[(u8, i32, Value)]>) -> Option<En
 
 impl Game<'_> {
     /// `TextDisplay.getText` as this client holds it; `None` for a stale handle, an entity this
-    /// client is not shown, or another kind of entity. A text too deep for the API reads as its
-    /// plain words.
-    pub(super) fn client_display_text(&self, entity: EntityRef) -> Option<Text> {
+    /// client is not shown, or another kind of entity.
+    pub(super) fn client_display_text(&self, entity: EntityRef) -> Option<EngineText> {
         let (kind, _) = self.native_client_tracked(entity)?;
         let id = super::entity_id_to_wire(entity.id());
         let data = self.remote.as_ref()?.entity_mirror.data(id);
-        let text = text_display_text(kind, data)?;
-        Some(
-            text.try_into_api()
-                .unwrap_or_else(|_| Text::literal(text.plain())),
-        )
+        text_display_text(kind, data)
     }
 }
 
