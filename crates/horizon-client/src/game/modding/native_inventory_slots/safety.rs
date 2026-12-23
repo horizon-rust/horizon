@@ -290,3 +290,82 @@ fn a_panicking_slot_callback_fails_the_click_and_keeps_the_items() {
         }
     });
 }
+
+/// A shift-click moves nothing out of a slot whose stack a mod holds there, and only ends a drag
+/// in progress; the same click then moves the stack.
+#[test]
+#[ignore = "daily"]
+fn shift_click_respects_a_held_stack_and_an_open_drag() {
+    with_inv_mod(|game| {
+        quick_move_guest(game, |p| {
+            p.inventory[9] = Some(ItemStack::new("minecraft:dirt", 1));
+            p.carried = Some(ItemStack::new("minecraft:stone", 5));
+        });
+        let slots = |game: &Game<'_>| {
+            let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+            [9, 20].map(|i| count_of(&g.inventory[i]))
+        };
+        HELD.set(Some(9));
+        send_inventory_quick_move(game, 1, 9);
+        assert_eq!(slots(game), [1, 0], "held by a mod");
+        HELD.set(None);
+
+        let start_drag = |game: &mut Game<'_>| {
+            game.lan_guest_packet(
+                1,
+                S::ContainerClick(play::ContainerClick {
+                    container: 0,
+                    state: 0,
+                    slot: -999,
+                    button: 0,
+                    input: 5,
+                    changed: Vec::new(),
+                    carried: None,
+                }),
+            );
+        };
+        start_drag(game);
+        send_inventory_quick_move(game, 1, 9);
+        assert_eq!(slots(game), [1, 0], "only ends the drag");
+        send_inventory_quick_move(game, 1, 9);
+        assert_eq!(slots(game), [0, 1]);
+
+        // Out of the registered slot as well.
+        let out = |game: &mut Game<'_>| {
+            let quick = menu_extra_inventory::QuickMove {
+                generation: 0,
+                id: "inv_slot_fixture:dynamic".into(),
+            };
+            let data = menu_extra_inventory::encode_quick_move(&quick).unwrap();
+            send_extra(game, 1, data);
+        };
+        start_drag(game);
+        out(game);
+        assert_eq!(slots(game), [0, 1], "only ends the drag");
+        out(game);
+        assert_eq!(slots(game), [1, 0]);
+    });
+}
+
+/// A registered slot kept in the player's own inventory is not its own destination.
+#[test]
+#[ignore = "daily"]
+fn shift_click_out_of_a_slot_skips_the_slot_that_backs_it() {
+    with_inv_mod(|game| {
+        quick_move_guest(game, |p| {
+            p.inventory[9..20].fill(Some(ItemStack::new("minecraft:dirt", 64)));
+            p.inventory[20] = Some(ItemStack::new("minecraft:shulker_box", 1));
+        });
+        let quick = menu_extra_inventory::QuickMove {
+            generation: 0,
+            id: "inv_slot_fixture:back".into(),
+        };
+        send_extra(
+            game,
+            1,
+            menu_extra_inventory::encode_quick_move(&quick).unwrap(),
+        );
+        let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+        assert_eq!([20, 21].map(|i| count_of(&g.inventory[i])), [0, 1]);
+    });
+}

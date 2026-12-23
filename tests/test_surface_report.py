@@ -83,6 +83,45 @@ class BaseCommitTests(unittest.TestCase):
         self.assertEqual(why, "no base for a push run")
 
 
+class NewApiTests(unittest.TestCase):
+    def test_only_what_the_head_adds_must_follow_the_rules_for_new_api(self):
+        old = [{"id": "hook:old", "arguments": [{"name": "player", "type": "u128"}]},
+               {"id": "method:Host::old", "signature": "fn old(&self) -> Result<(), String>"}]
+        new = [{"id": "hook:clicked", "arguments": [{"name": "player", "type": "u128"},
+                                                    {"name": "entity", "type": "Option<i32>"},
+                                                    {"name": "slot", "type": "i32"},
+                                                    {"name": "player_count", "type": "u32"},
+                                                    {"name": "max_players", "type": "i32"},
+                                                    {"name": "pack", "type": "u128"},
+                                                    {"name": "target", "type": "EntityRef"}]},
+               {"id": "type:Options", "kind": "struct", "constructible": True},
+               {"id": "type:Closed", "kind": "struct", "constructible": False},
+               {"id": "type:ClickedEvent", "kind": "struct", "constructible": True},
+               {"id": "method:Host::fails", "signature": "fn fails(&self) -> Result<Vec<u8>, String>"},
+               {"id": "method:Host::typed", "signature": "fn typed(&self, _: String) -> Result<String, Refusal>"}]
+        for name in ("attacker", "victim", "owner", "projectile", "hit_entity", "player_entity_id", "player_uuid"):
+            hook = [{"id": "hook:hit", "arguments": [{"name": name, "type": "u32"}]}]
+            self.assertEqual(len(surface_report.new_api_problems({}, {"items": hook}, [])), 1, name)
+        base, head = {"items": old}, {"items": old + new}
+        self.assertEqual([problem.split(": ")[0] for problem in surface_report.new_api_problems(base, head, [])],
+                         ["hook:clicked", "hook:clicked", "method:Host::fails", "type:Options"])
+        allowed = ["hook:clicked", "method:Host::fails", "type:Options"]
+        self.assertEqual(surface_report.new_api_problems(base, head, allowed), [])
+
+    def test_a_struct_a_call_takes_needs_a_way_to_make_it(self):
+        def problems(*more, impls=()):
+            items = [{"id": "type:Options", "kind": "struct", "constructible": False, "non_exhaustive": True,
+                      "impls": list(impls)}, {"id": "trait:Host", "role": "call"},
+                     {"id": "method:Host::open", "signature": "fn open(&self, _: &Options) -> bool"}, *more]
+            return surface_report.new_api_problems({}, {"items": items}, [])
+        self.assertEqual([problem.split(": ")[0] for problem in problems()], ["type:Options"])
+        self.assertEqual(problems(impls=["Default"]), [])
+        for made in ({"id": "handle:Options::new", "signature": "fn new(_: u32) -> Self"},
+                     {"id": "method:Host::options", "signature": "fn options(&self) -> Option<Options>"},
+                     {"id": "hook:opened", "arguments": [], "refs": ["type:Options"]}):
+            self.assertEqual(problems(made), [], made)
+
+
 class GateTests(unittest.TestCase):
     def test_the_tracked_switch_is_read_and_must_be_a_boolean(self):
         self.assertIs(surface_report.gate(ROOT / "tools/ci/surface.toml"), True)

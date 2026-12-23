@@ -175,6 +175,10 @@ fn each_slot_counts_only_its_own_mods_block_entities() {
         let d = (9, 64, 1);
         assert!(horizon_client::block_entity_types::additional_valid(A, B));
         place_mod_entity(game, d, A, B);
+        // An empty hopper with nothing to take sleeps and is not visited.
+        if let Some(BlockEntity::Chest(items)) = game.world.block_entities.get_mut(&(7, 64, 1)) {
+            items[0] = Some(horizon_client::items::ItemStack::new("minecraft:stone", 1));
+        }
         let mut slots = (
             Count::new(&[A]),
             (Count::new(&[B]), Count::new(&["own_a:missing"])),

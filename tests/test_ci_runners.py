@@ -659,8 +659,8 @@ class HostedParityTests(unittest.TestCase):
         # leave main without a verdict while it merges every few minutes.
         concurrency = self.workflow["concurrency"]
         self.assertIs(concurrency["cancel-in-progress"], False)
-        self.assertEqual(concurrency["group"], "${{ github.event.inputs && format('parity-hosted-dispatch-{0}', "
-                                               "github.run_id) || 'parity-hosted-main' }}")
+        self.assertEqual(concurrency["group"], "${{ github.event.inputs && !inputs.spaced && format("
+                                               "'parity-hosted-dispatch-{0}', github.run_id) || 'parity-hosted-main' }}")
         for name, job in self.workflow["jobs"].items():
             self.assertNotIn("concurrency", job, name)
 
@@ -687,11 +687,45 @@ class HostedParityTests(unittest.TestCase):
             self.assertEqual(plan(FULL="true")[1], f"{hosted} --known-failing --plan {folder}/plan.json -- --all")
             self.assertEqual(plan(HARNESSES="food light", FULL="true"),
                              (0, f"{hosted} --plan {folder}/plan.json -- food light", "full=false\n"))
+            self.assertEqual(plan(FULL="true")[2], "full=true\n")
+            for typed in ("--all", "--all --exclude food"):
+                self.assertEqual(plan(HARNESSES=typed)[2], "full=false\n", "typed, not a full run")
             self.assertEqual(plan(BASE_SHA="abc")[1], f"{hosted} --plan {folder}/plan.json -- --changed abc")
             self.assertEqual(plan()[0], 1)
         merge = self.step("The head merged into main (what merging it would land)", self.plan)
         self.assertEqual(merge["env"]["EVENT"], "${{ github.event_name }}")
-        self.assertIn('if [ "$EVENT" = push ]; then\n  { echo "base="; echo "main="; }', merge["run"])
+        self.assertEqual((merge["env"]["FULL"], merge["env"]["SAVES"]),
+                         ("${{ inputs.full }}", "${{ steps.gate.outputs.saves }}"))
+        # Which commit is tested, with git and the summary answered by stubs: a full run of main never merges a newer
+        # main in, since its verdict and a Nightly name the commit alone.
+        with tempfile.TemporaryDirectory() as folder:
+            stub = Path(folder) / "git"
+            stub.write_text(f'#!/bin/sh\n[ "$1" = rev-parse ] && echo {"b" * 40}\nexit 0\n')
+            stub.chmod(0o755)
+            for event, full, saves, alone in (("push", "", "true", True), ("workflow_dispatch", "true", "true", True),
+                                              ("workflow_dispatch", "true", "false", False),
+                                              ("workflow_dispatch", "", "true", False)):
+                with self.subTest(event=event, full=full, saves=saves):
+                    output = Path(folder) / "output"
+                    output.write_text("")
+                    env = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "BASE_SHA": "",
+                           "HEAD_SHA": "a" * 40, "EVENT": event, "FULL": full, "SAVES": saves,
+                           "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": f"{folder}/summary"}
+                    subprocess.run([BASH, "-c", merge["run"]], env=env, check=True, capture_output=True)
+                    main = "" if alone else "b" * 40
+                    self.assertEqual(output.read_text(), f"base={main}\nmain={main}\n")
+
+    def test_a_full_run_reruns_its_failures_by_parity_mains_rule_and_any_other_run_does_not(self):
+        harnesses, again = self.step("The shard's harnesses"), self.step("The failed harnesses again, the shard's verdict")
+        self.assertEqual(harnesses["continue-on-error"], "${{ needs.plan.outputs.full == 'true' }}")
+        self.assertIn("needs.plan.outputs.full == 'true' && steps.harnesses.outcome == 'failure'", again["if"])
+        self.assertIn("python3 tools/parity_main.py verdict", again["run"])
+        self.assertNotIn("continue-on-error", again, "it decides the job")
+        self.assertEqual(self.workflow["jobs"]["run"]["env"]["PARITY_RUN_ID"],
+                         "${{ github.run_id }}-${{ github.run_attempt }}")
+        # Hosted runners alone: nothing of a Nightly's gate waits for a machine of ours.
+        for name, job in self.workflow["jobs"].items():
+            self.assertRegex(str(job["runs-on"]), r"^blacksmith-", name)
 
     def result_program(self):
         steps = self.workflow["jobs"]["result"]["steps"]
@@ -709,7 +743,8 @@ class HostedParityTests(unittest.TestCase):
             for shard, records in results.items():
                 (Path(folder) / "logs" / f"results-{shard}.json").write_text(json.dumps(records))
             env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-                   "RUNNER_TEMP": folder, "GITHUB_RUN_ID": "7", "PLAN": "success", "DATA": "true", "RUN": "success",
+                   "RUNNER_TEMP": folder, "GITHUB_RUN_ID": "7", "GITHUB_RUN_ATTEMPT": "1", "PLAN": "success",
+                   "DATA": "true", "RUN": "success",
                    "SHARDS": "2", "LEFT_OUT": json.dumps({"music": "needs the vanilla sounds"}),
                    "MATRIX": json.dumps(matrix), "KNOWN_FAILING": json.dumps(self.KNOWN),
                    "FULL": "true", "HEAD_SHA": "a" * 40, "MAIN_SHA": "", "EVENT": "push", "REF": "refs/heads/main",
@@ -762,6 +797,14 @@ class HostedParityTests(unittest.TestCase):
         self.assertEqual((code, record["planned"]), (1, 0))
         self.assertIn("no access to the data", summary)
 
+    def test_what_passed_only_when_run_again_is_named_with_the_verdict(self):
+        results = self.every()
+        results[1]["light"] = {"status": "pass", "retried": False, "rerun": "pass"}
+        code, summary, record = self.verdict(results)
+        self.assertEqual((code, record["passed"], record["passed_on_rerun"]), (0, True, ["light"]))
+        self.assertTrue(record["verdict"].endswith("Passed only when run again: light."), record["verdict"])
+        self.assertIn("passed only when run again at this commit: light", summary)
+
     def test_every_shard_green_is_not_a_pass_without_every_planned_result(self):
         # The shards' files did not download: nothing is known, so the verdict is incomplete, never a pass.
         code, summary, record = self.verdict(self.every(), LOGS="failure")
@@ -797,10 +840,10 @@ class HostedParityTests(unittest.TestCase):
     def test_a_shard_reports_only_the_records_its_own_run_finished(self):
         # The restored state holds main's earlier records: one finished before this run's harnesses started is not
         # this run's, and a harness with none does not appear (the verdict says it did not finish).
-        program = re.search(r"<<'EOF'\n(.*)\nEOF", self.step("The logs to keep")["run"], re.S).group(1)
         with tempfile.TemporaryDirectory() as folder:
             folder = Path(folder)
-            (folder / ".local/parity-runner/logs").mkdir(parents=True)
+            runner, kept = folder / ".local/parity-runner", folder / "kept"
+            (runner / "logs").mkdir(parents=True)
             marker = folder / "harnesses-started"
             marker.touch()
             started = marker.stat().st_mtime
@@ -810,18 +853,29 @@ class HostedParityTests(unittest.TestCase):
                        "light": {"status": "fail", "finished": at(5)},
                        "sculk": {"status": "pass", "finished": at(-3600)},
                        "other": {"status": "pass", "finished": at(5)}}
-            (folder / ".local/parity-runner/state.json").write_text(json.dumps({"harnesses": records}))
-            env = {"PATH": os.environ.get("PATH", ""), "SYSTEMROOT": os.environ.get("SYSTEMROOT", ""),
-                   "RUNNER_TEMP": str(folder), "HARNESSES": "food light sculk crafter", "SHARD": "3"}
-            if "TZ" in os.environ:
-                env["TZ"] = os.environ["TZ"]
-            subprocess.run([sys.executable, "-c", program], cwd=folder, env=env, check=True)
-            written = json.loads((folder / "parity-hosted-logs/results-3.json").read_text())
-            self.assertEqual(written, {"food": {"status": "pass", "retried": True},
-                                       "light": {"status": "fail", "retried": False}})
+            def report(run_id="7-1"):
+                (runner / "state.json").write_text(json.dumps({"harnesses": records}))
+                subprocess.run([sys.executable, str(ROOT / "tools/parity_results.py"), "3", str(kept), str(marker),
+                                "food", "light", "sculk", "crafter"], cwd=folder, check=True,
+                               env={**os.environ, "PARITY_RUN_ID": run_id})
+                return json.loads((kept / "results-3.json").read_text())
+            food = {"status": "pass", "retried": True, "rerun": None}
+            self.assertEqual(report(), {"food": food, "light": {"status": "fail", "retried": False, "rerun": None}})
+            # Run again: this attempt's report says how it ended; its first log is kept beside the rerun's result.
+            (runner / "batch-logs").mkdir()
+            (runner / "batch-logs/light.log").write_text("the batch's")
+            records["light"] = {"status": "pass", "finished": at(9)}
+            tries = {"harnesses": {"light": [{"try": "batch", "result": "fail"},
+                                             {"try": "rerun at HEAD", "result": "pass"}]}}
+            (runner / "verdict-7-1.json").write_text(json.dumps(tries))
+            self.assertEqual(report()["light"], {"status": "pass", "retried": False, "rerun": "pass"})
+            self.assertEqual((kept / "light.batch.log").read_text(), "the batch's")
+            tries["harnesses"]["light"][1]["result"] = "fail"
+            (runner / "verdict-7-1.json").write_text(json.dumps(tries))
+            self.assertEqual(report()["light"]["status"], "fail")
+            self.assertIsNone(report("8-1")["light"]["rerun"], "another run's report says nothing here")
             marker.unlink()
-            subprocess.run([sys.executable, "-c", program], cwd=folder, env=env, check=True)
-            self.assertEqual(json.loads((folder / "parity-hosted-logs/results-3.json").read_text()), {})
+            self.assertEqual(report(), {})
 
     def test_a_run_the_spacing_job_skips_passes_with_one_line_and_leaves_no_verdict(self):
         why = "skipped: the last full run on main started at 2026-11-23T10:00:00Z, less than 3 h ago"
@@ -855,9 +909,9 @@ class HostedParityTests(unittest.TestCase):
         literal = {name: str(value) for name, value in step["env"].items() if "${{" not in str(value)}
         self.assertEqual(literal, {"SPACING_HOURS": "3", "MARKER": "parity-hosted-full-start",
                                    "WORKFLOW": ".github/workflows/parity-hosted.yml"})
-        # The marker's own run is asked for: this workflow file, a push, main, this repository.
+        # The marker's own run is asked for: this workflow file, a push or start by hand, main, this repository.
         for check in ('.workflow_run.head_branch == \\"main\\"', ".workflow_run.head_repository_id == $REPO_ID",
-                      '.path == \\"$WORKFLOW\\"', '.event == \\"push\\"', '.head_branch == \\"main\\"',
+                      '.path == \\"$WORKFLOW\\"', '(.event == \\"push\\" or .event == \\"workflow_dispatch\\")', '.head_branch == \\"main\\"',
                       ".repository.id == $REPO_ID", ".head_repository.id == $REPO_ID",
                       'gh api "repos/$GITHUB_REPOSITORY/actions/runs/$1"'):
             self.assertIn(check, run)
@@ -882,7 +936,7 @@ class HostedParityTests(unittest.TestCase):
                 env = {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}", "RUNNER_TEMP": folder,
                        "GITHUB_OUTPUT": str(output), "GITHUB_STEP_SUMMARY": f"{folder}/summary",
                        "GITHUB_REPOSITORY": "owner/repo", "GITHUB_SHA": "a" * 40, "GH_TOKEN": "token",
-                       "EVENT": "push", "REPO_ID": "123", "RUN_ID": "456", **literal,
+                       "EVENT": "push", "SPACED": "", "REPO_ID": "123", "RUN_ID": "456", **literal,
                        "GH_LIST": markers if isinstance(markers, str) else "\n".join(markers), "GH_OURS": ours,
                        **values}
                 subprocess.run([BASH, "-c", run], env=env, check=True, capture_output=True)
@@ -890,6 +944,10 @@ class HostedParityTests(unittest.TestCase):
                 return lines["go"], lines["marker"], lines["why"]
             self.assertEqual(due("FAIL", EVENT="workflow_dispatch")[:2], ("true", "false"))
             self.assertEqual(due("")[:2], ("true", "true"))
+            # The hourly catch-up's run keeps the pushes' rhythm.
+            for hours, wanted in ((1, ("false", "false")), (4, ("true", "true"))):
+                self.assertEqual(due([f"{stamp(-hours * 3600)} 11"], "11", EVENT="workflow_dispatch",
+                                     SPACED="true")[:2], wanted)
             self.assertEqual(due([f"{stamp(-4 * 3600)} 11"], "11")[:2], ("true", "true"))
             go, marker, why = due([f"{stamp(-4 * 3600)} 11", f"{stamp(-3600)} 12"], "11 12")
             self.assertEqual((go, marker), ("false", "false"))
@@ -927,7 +985,7 @@ class HostedParityTests(unittest.TestCase):
 
     def test_no_required_check_waits_for_it(self):
         for path in sorted(WORKFLOWS.glob("*.yml")):
-            if path.name != "parity-hosted.yml":
+            if path.name not in ("parity-hosted.yml", "parity-catch-up.yml"):  # the second starts the first
                 self.assertNotIn("parity-hosted", path.read_text(), path.name)
         verify = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["verify"]
         self.assertNotIn("hosted", verify)

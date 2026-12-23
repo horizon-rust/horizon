@@ -1418,6 +1418,8 @@ fn a_world_level_unload_is_refused_until_the_mod_can_hold_the_place_and_nobody_i
 #[ignore = "daily"]
 fn a_world_level_unload_saves_closes_and_reopens_the_vanilla_level() {
     with_opener("uwl2", "uwl2:hold", flat(), |game, seen| {
+        // The world opened in the Overworld: only a level whose open was heard is closed to the mods.
+        game.native_world_opened(super::Dim::Overworld);
         tick_post(game);
         game.apply_runtime_levels();
         let hold = super::Dim::extra("uwl2:hold").unwrap();
