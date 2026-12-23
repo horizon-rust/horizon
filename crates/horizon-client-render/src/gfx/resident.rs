@@ -774,7 +774,11 @@ pub(super) fn sort_by_distance<T, K: Ord>(
     distance: impl Fn(&T) -> u64,
     key: impl Fn(&T) -> K,
 ) {
-    let order = |a: &T, b: &T| distance(a).cmp(&distance(b)).then_with(|| key(a).cmp(&key(b)));
+    let order = |a: &T, b: &T| {
+        distance(a)
+            .cmp(&distance(b))
+            .then_with(|| key(a).cmp(&key(b)))
+    };
     if out.len() <= 1 {
         return;
     }
