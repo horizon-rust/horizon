@@ -67,13 +67,9 @@ pub trait ClientInputClientHost {
     /// Side: client.
     /// Takes one click off mod `mod_id`'s registered mapping `id` (`KeyMapping.consumeClick`):
     /// true when it had one. A press, each auto-repeat while its key is held, and a mouse press
-    /// add one while its conflict context is active (`InGame` with no screen open, `Gui` with a
-    /// screen open, `Universal` in both) and its modifiers are held, from the window or the
-    /// control socket alike; opening a screen drops `InGame` and `Universal` clicks, closing
-    /// drops `Gui` and `Universal` clicks, and a pending click survives its modifiers being let
-    /// go. A held key whose context becomes active across a screen transition (`Gui` when a
-    /// screen opens, `InGame` when one closes, `Universal` either way) adds no click on repeat
-    /// until freshly pressed. False for an unregistered id.
+    /// add one, with no screen open and its conflict context and modifiers active, from the
+    /// window or the control socket alike; a screen opening drops them all. False for an
+    /// unregistered id.
     #[access(ClientSetup)]
     fn consume_click(&mut self, mod_id: &str, id: &str) -> bool;
     /// Side: client.

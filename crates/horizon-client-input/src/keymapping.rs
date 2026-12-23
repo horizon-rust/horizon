@@ -258,11 +258,6 @@ struct ModKey {
     input: Option<Arc<str>>,
     modifiers: u32,
     context: MappingContext,
-    /// The bound key or button is physically held, whatever the context.
-    held: bool,
-    /// Held across a screen transition into this context: repeats count
-    /// nothing until a fresh press.
-    awaiting_press: bool,
 }
 impl ModKey {
     /// `isConflictContextAndModifierActive`: its context's screens are showing
@@ -278,15 +273,6 @@ impl ModKey {
     }
 }
 
-/// Whether a screen transition into `screen_open` releases mappings in `context`.
-fn release_on_transition(context: MappingContext, screen_open: bool) -> bool {
-    match context {
-        MappingContext::Universal => true,
-        MappingContext::InGame => screen_open,
-        MappingContext::Gui => !screen_open,
-    }
-}
-
 /// The plain `KeyMapping`s mods register (`Registrar::register_key_mapping`):
 /// bound once at registration and again when a binding changes, with an index
 /// from each key to its mappings, so an input touches only the mappings bound
@@ -299,8 +285,6 @@ pub struct ModKeys {
     by_mouse: HashMap<winit::event::MouseButton, Vec<usize>>,
     /// Each mod's mappings, by id.
     by_id: HashMap<Box<str>, HashMap<Box<str>, usize>>,
-    /// Whether a screen is open, as last reported to `screen_changed`.
-    screen_open: bool,
     /// Every mapping is up with no clicks, so `release_all` has nothing to do.
     idle: bool,
 }
@@ -338,21 +322,12 @@ impl ModKeys {
                 input,
                 modifiers: binding.modifiers,
                 context: binding.context,
-                held: false,
-                awaiting_press: false,
             };
             match self.keys.get_mut(index) {
                 Some(old) => {
-                    let changed = old.input != key.input
-                        || old.modifiers != key.modifiers
-                        || old.context != key.context;
                     old.input = key.input;
                     old.modifiers = key.modifiers;
                     old.context = key.context;
-                    if changed {
-                        old.held = false;
-                        old.awaiting_press = false;
-                    }
                 }
                 None => self.keys.push(key),
             }
@@ -364,10 +339,10 @@ impl ModKeys {
         self.keys.truncate(count);
     }
     /// `KeyboardHandler.keyPress` (`mouse` false) or `MouseHandler.onButton`
-    /// (`mouse` true) for the mappings bound to `input`: a press or repeat
-    /// sets and clicks each one whose conflict context and modifiers are
-    /// active (NeoForge's `isActiveAndMatches`), a release lets go of every
-    /// one. `held` is the modifier word now.
+    /// (`mouse` true) for the mappings bound to `input`: a press sets and
+    /// clicks each one whose conflict context and modifiers are active
+    /// (NeoForge's `isActiveAndMatches`), a release lets go of every one.
+    /// `held` is the modifier word now.
     pub fn input(
         &mut self,
         input: &str,
@@ -389,9 +364,7 @@ impl ModKeys {
             held,
         );
     }
-    /// Dispatch a mouse event by the identity resolved at binding time:
-    /// a press or repeat sets and clicks each mapping whose conflict context
-    /// and modifiers are active, a release lets go of every one.
+    /// Dispatch a mouse event by the identity resolved at binding time.
     pub fn button(
         &mut self,
         button: winit::event::MouseButton,
@@ -411,41 +384,25 @@ impl ModKeys {
             );
         }
     }
-    /// A release always lets go; a press or repeat sets and clicks only when
-    /// the mapping's conflict context and modifiers are active. A repeat
-    /// held across a screen transition waits for a fresh press.
     fn dispatch(
         keys: &mut [ModKey],
         idle: &mut bool,
         indices: &[usize],
         action: KeyAction,
-        _mouse: bool,
+        mouse: bool,
         screen_open: bool,
         held: u32,
     ) {
         for &index in indices {
             let key = &mut keys[index];
-            match action {
-                KeyAction::Release => {
-                    key.held = false;
-                    key.awaiting_press = false;
-                    key.state.set_down(false, false);
-                }
-                KeyAction::Press => {
-                    key.held = true;
-                    key.awaiting_press = false;
-                    if key.active(held, screen_open) {
-                        key.state.set_down(true, false);
-                        key.state.click();
-                    }
-                }
-                KeyAction::Repeat => {
-                    key.held = true;
-                    if key.active(held, screen_open) && !key.awaiting_press {
-                        key.state.set_down(true, false);
-                        key.state.click();
-                    }
-                }
+            if action != KeyAction::Release && !key.active(held, screen_open) {
+                continue;
+            }
+            if mouse {
+                key.state
+                    .button(action != KeyAction::Release, screen_open, false);
+            } else {
+                key.state.key(action, screen_open, false);
             }
             *idle = false;
         }
@@ -459,14 +416,10 @@ impl ModKeys {
         Some((key.input.as_deref()?, key.modifiers))
     }
     /// `isDown` of mod `owner`'s mapping `id`: held, while its conflict context
-    /// and modifiers are active. A transition that releases the mapping reports
-    /// it up until `screen_changed` catches up.
+    /// and modifiers are active.
     pub fn is_down(&self, owner: &str, id: &str, held: u32, screen_open: bool) -> bool {
         self.index(owner, id).is_some_and(|index| {
             let key = &self.keys[index];
-            if screen_open != self.screen_open && release_on_transition(key.context, screen_open) {
-                return false;
-            }
             key.state.is_down && key.active(held, screen_open)
         })
     }
@@ -475,31 +428,8 @@ impl ModKeys {
         self.index(owner, id)
             .is_some_and(|index| self.keys[index].state.consume_click())
     }
-    /// Reports whether a screen is open, releasing the mappings its transition
-    /// drops and holding the others up until a fresh press.
-    pub fn screen_changed(&mut self, screen_open: bool) {
-        if self.screen_open == screen_open {
-            return;
-        }
-        self.screen_open = screen_open;
-        for key in &mut self.keys {
-            if release_on_transition(key.context, screen_open) {
-                if key.held {
-                    key.awaiting_press = true;
-                }
-                key.state.release(false);
-            } else if key.held {
-                key.awaiting_press = true;
-                key.state.set_down(false, false);
-            }
-        }
-        self.idle = !self
-            .keys
-            .iter()
-            .any(|key| key.held || key.state.is_down || key.state.pending_clicks() > 0);
-    }
-    /// `KeyMapping.releaseAll`: every mapping is up and its pending clicks are
-    /// gone.
+    /// `KeyMapping.releaseAll` (a screen opened): every mapping is up and its
+    /// pending clicks are gone.
     pub fn release_all(&mut self) {
         if self.idle {
             return;
@@ -573,117 +503,20 @@ mod tests {
             [true, true, true, false]
         );
     }
-    /// a screen opening drops Universal pending clicks and held state; a
-    /// fresh Universal press behind the screen counts.
+    /// A screen opening drops every pending click and lets go; presses behind
+    /// it count nothing, its releases still let go.
     #[test]
-    fn a_screen_opening_releases_and_universal_fires_behind_it() {
+    fn a_screen_opening_zeroes_the_clicks() {
         let mut keys = keys();
         keys.input("key.keyboard.z", KeyAction::Press, false, false, 0);
         keys.input("key.keyboard.z", KeyAction::Repeat, false, false, 0);
         keys.input("key.mouse.left", KeyAction::Press, true, false, 0);
-        keys.screen_changed(true);
-        assert!(!keys.is_down("m", "zoom", 0, true));
-        assert!(!keys.is_down("m", "grab", 0, true));
-        assert!(!keys.consume_click("m", "zoom"));
-        assert!(!keys.consume_click("m", "grab"));
+        keys.release_all();
+        assert!(!keys.is_down("m", "zoom", 0, true) && !keys.is_down("m", "grab", 0, true));
+        assert!(!keys.consume_click("m", "zoom") && !keys.consume_click("m", "grab"));
         keys.input("key.keyboard.z", KeyAction::Press, false, true, 0);
         keys.input("key.mouse.left", KeyAction::Press, true, true, 0);
-        assert!(keys.is_down("m", "zoom", 0, true));
-        assert!(keys.is_down("m", "grab", 0, true));
-        assert!(keys.consume_click("m", "zoom"));
-        assert!(!keys.consume_click("m", "zoom"));
-        assert!(keys.consume_click("m", "grab"));
-        assert!(!keys.consume_click("m", "grab"));
-        keys.input("key.keyboard.z", KeyAction::Release, false, true, 0);
-        keys.input("key.mouse.left", KeyAction::Release, true, true, 0);
-        assert!(!keys.is_down("m", "zoom", 0, true));
-        assert!(!keys.is_down("m", "grab", 0, true));
-    }
-    /// GUI, Universal and InGame mappings each fire only in their context,
-    /// with Universal firing behind a screen and dropped when it closes.
-    #[test]
-    fn gui_mappings_fire_behind_a_screen() {
-        let mut keys = ModKeys::default();
-        keys.bind([
-            binding("game", "key.keyboard.r", 0, MappingContext::InGame),
-            binding("gui", "key.keyboard.r", 0, MappingContext::Gui),
-            binding("uni", "key.keyboard.r", 0, MappingContext::Universal),
-            binding("guimouse", "key.mouse.right", 0, MappingContext::Gui),
-        ]);
-        keys.input("key.keyboard.r", KeyAction::Press, false, false, 0);
-        assert!(keys.is_down("m", "game", 0, false));
-        assert!(!keys.is_down("m", "gui", 0, false));
-        assert!(keys.is_down("m", "uni", 0, false));
-        keys.input("key.keyboard.r", KeyAction::Release, false, false, 0);
-        assert!(keys.consume_click("m", "game"));
-        assert!(keys.consume_click("m", "uni"));
-        assert!(!keys.consume_click("m", "gui"));
-        keys.screen_changed(true);
-        keys.input("key.keyboard.r", KeyAction::Press, false, true, 0);
-        assert!(keys.is_down("m", "gui", 0, true));
-        assert!(!keys.is_down("m", "game", 0, true));
-        assert!(keys.is_down("m", "uni", 0, true));
-        keys.input("key.keyboard.r", KeyAction::Repeat, false, true, 0);
-        assert!(keys.consume_click("m", "gui"));
-        assert!(keys.consume_click("m", "gui"));
-        assert!(!keys.consume_click("m", "gui"));
-        keys.input("key.mouse.right", KeyAction::Press, true, true, 0);
-        assert!(keys.is_down("m", "guimouse", 0, true));
-        assert!(keys.consume_click("m", "guimouse"));
-        assert!(!keys.consume_click("m", "guimouse"));
-        keys.input("key.mouse.right", KeyAction::Release, true, true, 0);
-        assert!(!keys.is_down("m", "guimouse", 0, true));
-        keys.input("key.keyboard.r", KeyAction::Release, false, true, 0);
-        assert!(!keys.is_down("m", "gui", 0, true));
-        keys.input("key.keyboard.r", KeyAction::Press, false, true, 0);
-        assert!(keys.is_down("m", "gui", 0, true));
-        assert!(keys.is_down("m", "uni", 0, true));
-        keys.screen_changed(false);
-        assert!(!keys.is_down("m", "gui", 0, false));
-        assert!(!keys.consume_click("m", "gui"));
-        assert!(!keys.consume_click("m", "uni"));
-    }
-    /// A key held across a screen transition ignores repeats and waits for a
-    /// fresh press in the new context.
-    #[test]
-    fn a_key_held_across_a_screen_transition_waits_for_a_fresh_press() {
-        let mut keys = ModKeys::default();
-        keys.bind([
-            binding("game", "key.keyboard.r", 0, MappingContext::InGame),
-            binding("gui", "key.keyboard.r", 0, MappingContext::Gui),
-            binding("uni", "key.keyboard.r", 0, MappingContext::Universal),
-        ]);
-        keys.input("key.keyboard.r", KeyAction::Press, false, false, 0);
-        assert!(keys.is_down("m", "game", 0, false));
-        keys.screen_changed(true);
-        assert!(!keys.is_down("m", "game", 0, true));
-        assert!(!keys.is_down("m", "gui", 0, true));
-        assert!(!keys.consume_click("m", "game"));
-        assert!(!keys.consume_click("m", "uni"));
-        keys.input("key.keyboard.r", KeyAction::Repeat, false, true, 0);
-        assert!(!keys.is_down("m", "gui", 0, true));
-        assert!(!keys.consume_click("m", "gui"));
-        assert!(!keys.consume_click("m", "uni"));
-        keys.input("key.keyboard.r", KeyAction::Release, false, true, 0);
-        keys.input("key.keyboard.r", KeyAction::Press, false, true, 0);
-        assert!(keys.is_down("m", "gui", 0, true));
-        assert!(keys.consume_click("m", "gui"));
-        assert!(keys.consume_click("m", "uni"));
-        keys.screen_changed(false);
-        assert!(!keys.is_down("m", "gui", 0, false));
-        assert!(!keys.is_down("m", "game", 0, false));
-        assert!(!keys.consume_click("m", "gui"));
-        assert!(!keys.consume_click("m", "uni"));
-        keys.input("key.keyboard.r", KeyAction::Repeat, false, false, 0);
-        assert!(!keys.is_down("m", "game", 0, false));
-        assert!(!keys.consume_click("m", "game"));
-        assert!(!keys.consume_click("m", "uni"));
-        keys.input("key.keyboard.r", KeyAction::Release, false, false, 0);
-        keys.input("key.keyboard.r", KeyAction::Press, false, false, 0);
-        assert!(keys.is_down("m", "game", 0, false));
-        assert!(keys.consume_click("m", "game"));
-        assert!(!keys.consume_click("m", "game"));
-        assert!(keys.consume_click("m", "uni"));
+        assert!(!keys.consume_click("m", "zoom") && !keys.consume_click("m", "grab"));
     }
     /// A rebinding moves a mapping to its new key and keeps its pending clicks.
     #[test]

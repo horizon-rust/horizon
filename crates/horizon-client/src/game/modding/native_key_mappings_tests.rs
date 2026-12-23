@@ -1,8 +1,7 @@
 //! A mod's registered mapping read through the client host, fed by the control socket as by the
 //! window: a tap is one click and one `input_key` press, each repeat one more click, a screen or
-//! overlay opening drops InGame and Universal clicks, Gui mappings fire behind a screen and
-//! closing drops theirs, a binding's modifier must be held, a rebinding moves the mapping, and a
-//! mouse press counts for a mapping on its button.
+//! overlay opening drops them at once, a binding's modifier must be held, a rebinding moves the
+//! mapping, and a mouse press counts for a mapping on its button.
 use super::event_loop::EventLoopCtl;
 use super::{Game, Screen};
 use crate::game::native_entity_refs::tests::{run_fresh_cases, with_client_game};
@@ -32,9 +31,6 @@ impl Hooks for Keys {
             KeyRegistration::new("boost", "key.keyboard.z").modifiers(ClientModifiers::new(1)),
         );
         r.register_key_mapping(KeyRegistration::new("grab", "key.mouse.left"));
-        r.register_key_mapping(
-            KeyRegistration::new("sort", "key.keyboard.r").context(KeyConflictContext::Gui),
-        );
     }
     fn input_key(&self, _: &mut dyn ClientHost, event: &mut InputKeyEvent<'_>) {
         HEARD
@@ -112,7 +108,7 @@ fn a_control_socket_key_counts_as_a_window_key() {
         assert!(!click(game, "zoom"));
         line(game, "key z tap");
         game.set_screen(Screen::Playing);
-        assert!(!click(game, "zoom"), "Universal released on close");
+        assert!(!click(game, "zoom"), "pressed behind the screen");
         line(game, "key z down");
         game.set_screen(Screen::Inventory);
         game.set_screen(Screen::Playing);
@@ -126,16 +122,6 @@ fn a_control_socket_key_counts_as_a_window_key() {
         });
         game.link_prompt = None;
         assert!(!click(game, "zoom"));
-        game.set_screen(Screen::Inventory);
-        line(game, "key r down");
-        assert!(down(game, "sort"));
-        line(game, "key r up");
-        assert!(click(game, "sort"));
-        assert!(!click(game, "sort"));
-        line(game, "key r tap");
-        game.set_screen(Screen::Playing);
-        assert!(!down(game, "sort"));
-        assert!(!click(game, "sort"), "closing dropped the Gui click");
 
         // Shift + Z counts only with shift held; Z alone counts with it too.
         line(game, "key z tap");

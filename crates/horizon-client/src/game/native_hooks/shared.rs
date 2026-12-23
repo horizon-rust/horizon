@@ -226,7 +226,6 @@ impl Game<'_> {
         if owner.is_some() {
             self.native_replaced_screen = replaced;
         }
-        self.sync_mod_mappings_screen();
         // Returning to the title already ran Opening too. Announce its init
         // without letting the overlay observer repeat the transition.
         if screen == Screen::Playing && self.title.is_some() && self.screen_hooks_heard() {
