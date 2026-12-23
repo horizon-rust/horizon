@@ -145,7 +145,7 @@ impl Hooks for HorizonInventory {
         if host.key_mapping_matches(
             settings::MOD_ID,
             settings::KEYBIND_SORT,
-            &event.key,
+            event.key,
             event.modifiers,
         ) {
             let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
