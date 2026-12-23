@@ -34,7 +34,7 @@ VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "
 WINDOWS_WASM_JOB = "verify-windows-wasm-cache"
 # The Linux ARM64 cross-check runs on GitHub's hosted Ubuntu, as the Windows part does.
 LINUX_ARM64_JOB = "verify-linux-arm64"
-# native-clippy runs on hosted Windows/macOS, so verify judges it alongside the pooled parts above.
+# native-clippy runs on Blacksmith Windows/macOS, so verify judges it alongside the pooled parts above.
 VERIFY_NEEDS = (*VERIFY_PARTS, WINDOWS_WASM_JOB, LINUX_ARM64_JOB, "native-clippy")
 BASH = workflow_bash()
 
@@ -1016,7 +1016,7 @@ class VerifyGateTests(unittest.TestCase):
                          "(github.event_name == 'pull_request' || github.event_name == 'push') && "
                          "needs.verify-scope.outputs.windows_wasm_cache != 'false'")
         self.assertEqual(job["name"], "verify (Windows Wasm cache, ${{ matrix.leg }})")
-        self.assertEqual(job["runs-on"], "windows-latest")
+        self.assertEqual(job["runs-on"], "blacksmith-8vcpu-windows-2025")
         self.assertEqual(job["permissions"], {"contents": "read"})
         self.assertEqual(job["strategy"], {"fail-fast": False, "matrix": {"include": [
             {"leg": "mod-wasm", "cache-key": "windows-mod-wasm-cache"},
@@ -1279,15 +1279,32 @@ class TryRunTests(unittest.TestCase):
         self.assertIn("HORIZON_STAGE_TOOL=", report[0])
         self.assertIn("EVENT: ${{ github.event_name }}\n", report[0])
         self.assertNotIn("continue-on-error", report[0])
-        # The base's compiled layouts come from the store main's runs fill (wire-layouts, by commit).
+        # The base's compiled layouts come from the store main and the merge queue fill (wire-layouts, by commit).
         self.assertIn('WIRE_LAYOUTS_STORE="${CARGO_TARGET_DIR:-$PWD/target}/wire-layouts"', report[0])
         store = [step for step in steps if "--store-layouts" in step]
         self.assertEqual(len(store), 1)
         self.assertIn("if: github.event_name != 'pull_request'", store[0])
+        # Keeping the results is optional, so it never fails the merge queue's required check; the builds are not.
+        self.assertIn("continue-on-error: true", store[0])
+        warm = [step for step in steps if "--store-snapshot" in step]
+        self.assertEqual(len(warm), 1)
+        self.assertIn("cargo build --locked -p horizon-mod-api --example wire_layouts", warm[0])
+        self.assertNotIn("continue-on-error", warm[0])
         self.assertIn('--store-layouts "$CARGO_TARGET_DIR/wire-layouts"', store[0])
-        # Only a push to main stores one: the merge queue saves the disk too.
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then\n'
-                      '              python3 tools/ci/surface_report.py --store-layouts', store[0])
+        # What those runs store reaches pull requests as an artifact of the commit, fetched before both comparisons.
+        self.assertIn('mod_api_baseline.py stage "$CARGO_TARGET_DIR" "$GITHUB_SHA" "$RUNNER_TEMP/mod-api-base"',
+                      store[0])
+        upload = [step for step in steps if "name: mod-api-base-${{ github.sha }}\n" in step]
+        self.assertEqual(len(upload), 1)
+        self.assertIn("if: steps.stage.outcome == 'success'", upload[0])
+        fetch = [step for step in steps if "mod_api_baseline.py fetch" in step]
+        self.assertEqual(len(fetch), 1)
+        self.assertIn("github.event_name == 'pull_request'", fetch[0])
+        self.assertIn('fetch "$CARGO_TARGET_DIR" --commit HEAD^1', fetch[0])
+        compare = [step for step in steps if "check_mod_api_unchanged.py --base HEAD^1" in step]
+        self.assertEqual(len(compare), 1)
+        self.assertLess(steps.index(fetch[0]), steps.index(compare[0]))
+        self.assertLess(steps.index(fetch[0]), steps.index(report[0]))
 
     def test_the_windows_build_runs_by_hand_and_saves_no_cache(self):
         block = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["windows-x64"]
@@ -1302,7 +1319,7 @@ class TryRunTests(unittest.TestCase):
 
 
 class LinuxArm64Tests(unittest.TestCase):
-    """verify-linux-arm64 cross-checks the engine for aarch64-unknown-linux-gnu on GitHub's hosted Ubuntu. The
+    """verify-linux-arm64 cross-checks the engine for aarch64-unknown-linux-gnu on Blacksmith's Ubuntu. The
     workflow is a machine-consumed contract: the target, the C cross compiler and what is checked must stay."""
 
     @classmethod
@@ -1311,9 +1328,9 @@ class LinuxArm64Tests(unittest.TestCase):
         import yaml
         cls.jobs = yaml.safe_load((WORKFLOWS / "ci.yml").read_text())["jobs"]
 
-    def test_the_cross_check_runs_on_hosted_ubuntu(self):
+    def test_the_cross_check_runs_on_blacksmith_ubuntu(self):
         job = self.jobs[LINUX_ARM64_JOB]
-        self.assertEqual(job["runs-on"], "ubuntu-24.04")
+        self.assertEqual(job["runs-on"], "blacksmith-4vcpu-ubuntu-2404")
         self.assertEqual(job["needs"], "verify-scope")
         self.assertEqual(job["if"],
                          "github.event_name != 'merge_group' && needs.verify-scope.outputs.rust != 'false'")
@@ -1336,7 +1353,7 @@ class LinuxArm64Tests(unittest.TestCase):
 
 
 class NativeClippyTests(unittest.TestCase):
-    """native-clippy lints the platform-specific crates on hosted Windows and Blacksmith macOS. It follows verify-scope's Rust
+    """native-clippy lints the platform-specific crates on Blacksmith Windows and macOS. It follows verify-scope's Rust
     answer directly, beside verify-lint rather than after it, and the required verify aggregate judges it like the other parts
     that may be left out."""
 
@@ -1358,7 +1375,7 @@ class NativeClippyTests(unittest.TestCase):
         self.assertIn("if: github.event_name != 'merge_group' && needs.verify-scope.outputs.rust != 'false'", native)
         self.assertEqual(parsed["runs-on"], "${{ matrix.runner }}")
         self.assertEqual(parsed["strategy"]["matrix"]["include"], [
-            {"os": "windows-latest", "runner": "windows-latest"},
+            {"os": "windows-2025", "runner": "blacksmith-8vcpu-windows-2025"},
             {"os": "macos-15", "runner": "blacksmith-6vcpu-macos-15"},
         ])
         self.assertIn("contents: read", native)

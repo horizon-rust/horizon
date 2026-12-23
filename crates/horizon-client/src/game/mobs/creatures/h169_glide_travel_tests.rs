@@ -263,7 +263,10 @@ fn mobs_past_the_simulation_distance_are_still_checked_for_despawning() {
         return;
     };
     assert!(listed);
-    assert!(!kept, "a zombie past 128 blocks despawns in the tick list (#20587)");
+    assert!(
+        !kept,
+        "a zombie past 128 blocks despawns in the tick list (#20587)"
+    );
     let (kept, _) = distant_zombie_kept(20, 24, 4, true, false).unwrap();
     assert!(kept, "a persistent zombie stays");
     let (kept, _) = distant_zombie_kept(5, 24, 4, false, false).unwrap();

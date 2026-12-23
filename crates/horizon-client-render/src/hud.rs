@@ -1404,7 +1404,54 @@ impl HudAtlas {
     /// much unused is tried again with each image in the first shelf with
     /// room: a pack of thousands of mixed sizes (server packs with custom
     /// items) fits where the shelves' ragged ends would not.
-    fn layout(images: &[PackedImage], max: u32) -> Result<(u32, Vec<(u32, u32)>, u32)> {
+    fn layout(
+        images: &[PackedImage],
+        pinned: &HashSet<String>,
+        max: u32,
+    ) -> Result<(u32, Vec<(u32, u32)>, u32)> {
+        // Identical images share one place: a modpack's thousands of textures repeat (a mod
+        // copies vanilla's, recolours share a template, variants of a block differ in no
+        // pixel). Only the sizes are laid out; each repeat gets its first copy's place, so
+        // the repeats' sprites draw the same texels from the same rect.
+        let (shells, first) = Self::deduplicated(images, pinned);
+        let (width, placements, glyph_region) = Self::layout_unique(&shells, max)?;
+        let placements = first.iter().map(|&i| placements[i]).collect();
+        Ok((width, placements, glyph_region))
+    }
+    /// The images that are not repeats of an earlier one, as empty-pixel shells of their
+    /// sizes (all a layout reads), and for each image the shell holding its place. Run-time
+    /// slots (no pixels yet) and `pinned` sprites are never shared.
+    fn deduplicated(
+        images: &[PackedImage],
+        pinned: &HashSet<String>,
+    ) -> (Vec<PackedImage>, Vec<usize>) {
+        use std::hash::Hasher;
+        let mut shells: Vec<PackedImage> = Vec::new();
+        let mut first = Vec::with_capacity(images.len());
+        // (width, height, hash of the pixels) -> (shell, the image it stands for)
+        let mut seen: HashMap<(u32, u32, u64), Vec<(usize, usize)>> = HashMap::new();
+        for (at, (name, w, h, data)) in images.iter().enumerate() {
+            let mut place = None;
+            if !data.is_empty() && !pinned.contains(name) {
+                let mut hasher = crate::fast_hash::FxHasher::default();
+                hasher.write(data);
+                let same = seen.entry((*w, *h, hasher.finish())).or_default();
+                place = same
+                    .iter()
+                    .find(|(_, image)| images[*image].3 == *data)
+                    .map(|(shell, _)| *shell);
+                if place.is_none() {
+                    same.push((shells.len(), at));
+                }
+            }
+            first.push(place.unwrap_or_else(|| {
+                shells.push((String::new(), *w, *h, Vec::new()));
+                shells.len() - 1
+            }));
+        }
+        (shells, first)
+    }
+    fn layout_unique(images: &[PackedImage], max: u32) -> Result<(u32, Vec<(u32, u32)>, u32)> {
         let mut width = 4096.min(max);
         loop {
             let wide_enough = images.iter().all(|i| i.1 < width);
@@ -1937,14 +1984,27 @@ impl HudAtlas {
             crate::gfx::await_adapter();
             atlas_limit()
         });
-        let (width, placements, glyph_region) =
-            Self::layout_leaving_out(&mut images, &mut animated, &cit_names, atlas_limit)
+        // Sprites written after packing (animations) or read by place with something of their
+        // own (material maps, a sampler from `blur` or `clamp`) never share one.
+        let sampled = flags.iter().filter(|(_, f)| **f != TextureFlags::default());
+        let pinned: HashSet<String> = (animated.iter().chain(maps.keys()))
+            .chain(sampled.map(|(name, _)| name))
+            .cloned()
+            .collect();
+        let (width, placements, glyph_region) = Self::layout_leaving_out(
+            &mut images,
+            &mut animated,
+            &cit_names,
+            &pinned,
+            atlas_limit,
+        )
                 .or_else(|error| -> Result<_> {
                     let models = reducible_model_sprites(root, &images, &bordered);
                     let reduced = Self::layout_reducing_models(
                         &mut images,
                         &mut gui_sizes,
                         &models,
+                        &pinned,
                         atlas_limit,
                     );
                     let layout = match reduced {
@@ -1957,6 +2017,7 @@ impl HudAtlas {
                                 &mut gui_sizes,
                                 &keep,
                                 &mod_namespaces(),
+                                &pinned,
                                 atlas_limit,
                             );
                             match capped {
@@ -1970,6 +2031,7 @@ impl HudAtlas {
                                     match Self::layout_reducing_hires(
                                         &mut images,
                                         &gui_sizes,
+                                        &pinned,
                                         atlas_limit,
                                     ) {
                                         Ok(layout) => {
@@ -1985,6 +2047,7 @@ impl HudAtlas {
                                                 &bordered,
                                                 &keep,
                                                 &bitmap_fonts,
+                                                &pinned,
                                                 atlas_limit,
                                             )?;
                                             log::warn!(
@@ -2002,6 +2065,13 @@ impl HudAtlas {
                     );
                     Ok(layout)
                 })?;
+        let places: HashSet<&(u32, u32)> = placements.iter().collect();
+        log::info!(
+            "Horizon: HUD atlas packing: {} images in {} places ({} repeats share one)",
+            images.len(),
+            places.len(),
+            images.len() - places.len()
+        );
         // A multiple of 1024 rather than a power of two: the default resources
         // need 4096x5120 (8192 rows before), Faithful 32x 4096x12288 (16384).
         let height = (glyph_region + GLYPH_ROWS).next_multiple_of(1024);
@@ -2435,6 +2505,9 @@ pub enum Blend {
     /// A baked GUI item material, with `Lighting.Entry.ITEMS_3D` when true
     /// and `ITEMS_FLAT` when false.
     ItemModel(bool),
+    /// [`HudBatch::blur_region`]: not drawn with the batch. The renderer blurs what was drawn
+    /// before it under these quads, by the strength whose bits this holds.
+    Region(u32),
 }
 
 /// The blend selected by `GuiGraphicsExtractor.fill` and `textHighlight`.
@@ -2686,6 +2759,17 @@ impl HudBatch {
         self.pictures.append(&mut other.pictures);
         self.inline_profiles.append(&mut other.inline_profiles);
     }
+    /// Takes back the geometry in `vertices`: what follows moves down, with its blends.
+    pub fn remove(&mut self, vertices: std::ops::Range<usize>) {
+        let (start, end) = (vertices.start as u32, vertices.end as u32);
+        let moved = |at: u32| at.min(start) + at.saturating_sub(end);
+        self.blends.retain_mut(|(range, _)| {
+            *range = moved(range.start)..moved(range.end);
+            range.start < range.end
+        });
+        self.blur_at = moved(self.blur_at);
+        self.vertices.drain(vertices);
+    }
     /// Draw the vertices added since `start` with the inverting blend.
     pub fn invert_since(&mut self, start: usize) {
         self.blend_since(start, Blend::Invert);
@@ -2697,7 +2781,11 @@ impl HudBatch {
             return;
         }
         match self.blends.last_mut() {
-            Some((last, b)) if last.end == range.start && *b == blend => last.end = range.end,
+            Some((last, b))
+                if last.end == range.start && *b == blend && !matches!(blend, Blend::Region(_)) =>
+            {
+                last.end = range.end
+            }
             _ => self.blends.push((range, blend)),
         }
     }
@@ -2719,6 +2807,53 @@ impl HudBatch {
             );
         }
         self.fill_with(atlas, [x, y, w, h], rgba(0, 0, 255, 255), GuiFill::Additive);
+    }
+    /// Blurs what is drawn so far under `rect` (`[x, y, w, h]`), its corners rounded by
+    /// `corner_radius`, by `strength` framebuffer pixels (`menuBackgroundBlurriness`'s unit).
+    /// Draws nothing for a rectangle without area.
+    pub fn blur_region(&mut self, rect: [f32; 4], corner_radius: f32, strength: f32) {
+        let [x, y, w, h] = rect;
+        if !(w > 0.0 && h > 0.0) {
+            return;
+        }
+        let half = [w / 2.0, h / 2.0];
+        let radius = corner_radius.clamp(0.0, half[0].min(half[1]));
+        let start = self.vertices.len();
+        // `uv` is the offset from the centre and `glint_uv` the half size, so a pose that
+        // moves or scales the quad, or a clip that cuts it, keeps its corners.
+        for [sx, sy] in [
+            [-1.0, -1.0],
+            [1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, -1.0],
+            [1.0, 1.0],
+            [-1.0, 1.0],
+        ] {
+            let offset = [sx * half[0], sy * half[1]];
+            self.vertices.push(HudVertex {
+                pos: [x + half[0] + offset[0], y + half[1] + offset[1]],
+                uv: offset,
+                color: u32::MAX,
+                depth: radius,
+                glint_uv: half,
+                cit_tint: u32::MAX,
+                text: 0,
+            });
+        }
+        self.blend_since(start, Blend::Region(strength.to_bits()));
+    }
+    /// The [`Self::blur_region`] runs of `vertices`, in order, each with its strength.
+    pub(crate) fn blur_regions(
+        &self,
+        vertices: std::ops::Range<u32>,
+    ) -> impl Iterator<Item = (std::ops::Range<u32>, f32)> + '_ {
+        self.blends.iter().filter_map(move |(run, blend)| {
+            let Blend::Region(strength) = *blend else {
+                return None;
+            };
+            let run = run.start.max(vertices.start)..run.end.min(vertices.end);
+            (!run.is_empty()).then(|| (run, f32::from_bits(strength)))
+        })
     }
     /// The vertex ranges in order, each with its blend.
     pub fn runs(&self) -> Vec<(std::ops::Range<u32>, Blend)> {
@@ -4743,6 +4878,10 @@ impl HudRenderer {
             None,
         );
     }
+    /// The prepared vertices and the zoom they are drawn at, for the renderer's region blur.
+    pub(crate) fn prepared_vertices(&self) -> (&wgpu::Buffer, f32) {
+        (&self.buffer, self.zoom)
+    }
     /// Draw part of the prepared batch, preserving its blend/depth runs.
     pub fn draw_range(
         &self,
@@ -4825,6 +4964,7 @@ impl HudRenderer {
                     pass.set_scissor_rect(0, 0, size[0], size[1]);
                 }
                 let pipeline = match blend {
+                    Blend::Region(_) => continue,
                     Blend::Picture(id) => {
                         self.draw_picture(&mut pass, *id, range.clone(), coverage.is_some());
                         continue;
@@ -4974,6 +5114,37 @@ mod tests {
         assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
     use super::*;
+
+    #[test]
+    fn consecutive_blur_calls_keep_separate_snapshots() {
+        let mut hud = HudBatch::scratch([640, 480]);
+        hud.blur_region([5.0, 5.0, 40.0, 40.0], 0.0, 5.0);
+        hud.blur_region([5.0, 5.0, 40.0, 40.0], 0.0, 5.0);
+        assert_eq!(
+            hud.blur_regions(0..u32::MAX).collect::<Vec<_>>(),
+            [(0..6, 5.0), (6..12, 5.0)]
+        );
+    }
+
+    #[test]
+    fn a_blur_region_is_clipped_and_appended_with_its_corners() {
+        let mut hud = HudBatch::scratch([640, 480]);
+        hud.blur_region([0.0, 0.0, 40.0, 20.0], 99.0, 5.0);
+        let mut other = HudBatch::scratch([640, 480]);
+        other.blur_region([0.0, 0.0, 40.0, 20.0], 4.0, 8.0);
+        other.clip_since(0, 20.0, 0.0, 40.0, 20.0);
+        hud.append(&mut other);
+        let regions: Vec<_> = hud.blur_regions(0..u32::MAX).collect();
+        assert_eq!(regions, [(0..6, 5.0), (6..12, 8.0)]);
+        assert_eq!(hud.vertices[0].depth, 10.0, "the radius fits the height");
+        // The cut quad's left edge is at the rectangle's centre.
+        let cut = &hud.vertices[6..];
+        assert!(
+            cut.iter()
+                .all(|v| v.pos[0] >= 20.0 && v.glint_uv == [20.0, 10.0])
+        );
+        assert!(cut.iter().all(|v| v.uv[0] == v.pos[0] - 20.0));
+    }
 
     #[test]
     fn an_appended_batch_keeps_its_scenes_apart() {
@@ -5929,6 +6100,35 @@ mod tests {
         assert_eq!(rect.texels((atlas.width, atlas.height)), (2048, 64));
         assert_eq!(texel_at(&atlas, rect, 2047, 63), [1, 2, 3, 255]);
         fs::remove_dir_all(&root).unwrap();
+    }
+    /// Core entity shaders find a texture's sampler by its place in the atlas, so a repeat
+    /// with a `clamp` of its own can't stand at the plain one's.
+    #[test]
+    fn a_repeat_shares_its_place_unless_it_is_sampled_another_way() {
+        let temp = tempfile::tempdir().unwrap();
+        let defaults = temp.path().join("defaults");
+        let pack = temp.path().join("pack");
+        let gui = pack.join("assets/minecraft/textures/gui");
+        fs::create_dir_all(&gui).unwrap();
+        for name in ["plain", "repeat", "clamped"] {
+            let file = gui.join(format!("{name}.png"));
+            write_strip(&file, 16, 16, &[[1, 2, 3, 255]], None);
+        }
+        let meta = r#"{"texture":{"clamp":true}}"#;
+        fs::write(gui.join("clamped.png.mcmeta"), meta).unwrap();
+        write_png(&defaults, "gui/panel", 16, 16);
+        let atlas = HudAtlas::build_over(
+            &ResourceSource::directory(pack),
+            &ResourceSource::directory(defaults),
+        )
+        .unwrap();
+        let place = |name: &str| {
+            let rect = atlas.sprites[name];
+            assert_eq!(texel_at(&atlas, rect, 15, 15), [1, 2, 3, 255], "{name}");
+            [rect.u0, rect.v0]
+        };
+        assert_eq!(place("gui/plain"), place("gui/repeat"));
+        assert_ne!(place("gui/plain"), place("gui/clamped"));
     }
     #[test]
     fn unfit_gui_sprites_fall_back_without_losing_other_large_sprites() {
@@ -7085,15 +7285,19 @@ texture=wide",
         let mut images = vec![image("item/stick", 16), image("horizon_cit:big", 1100)];
         let mut animated = vec!["horizon_cit:big".to_owned()];
         let extras = HashSet::from(["horizon_cit:big".to_owned()]);
-        assert!(HudAtlas::layout(&images, 1024).is_err());
-        HudAtlas::layout_leaving_out(&mut images, &mut animated, &extras, 1024).unwrap();
+        assert!(HudAtlas::layout(&images, &HashSet::new(), 1024).is_err());
+        HudAtlas::layout_leaving_out(&mut images, &mut animated, &extras, &HashSet::new(), 1024)
+            .unwrap();
         let names: Vec<_> = images.iter().map(|i| i.0.as_str()).collect();
         assert_eq!(names, ["item/stick"]);
         assert!(animated.is_empty());
         // Without extras to leave out, it fails as before.
         let mut alone = vec![image("item/big", 1100)];
         let none = HashSet::new();
-        assert!(HudAtlas::layout_leaving_out(&mut alone, &mut animated, &none, 1024).is_err());
+        assert!(
+            HudAtlas::layout_leaving_out(&mut alone, &mut animated, &none, &HashSet::new(), 1024)
+                .is_err()
+        );
     }
     #[test]
     fn a_root_without_cit_rules_packs_the_same_sprites() {
@@ -7415,7 +7619,8 @@ texture=wide",
     #[test]
     fn the_default_textures_keep_a_4096_wide_atlas() {
         let images = sized(400, 64, 64);
-        let (width, placements, free) = HudAtlas::layout(&images, MAX_ATLAS_SIZE).unwrap();
+        let (width, placements, free) =
+            HudAtlas::layout(&images, &HashSet::new(), MAX_ATLAS_SIZE).unwrap();
         assert_eq!(width, 4096);
         assert_inside(&images, width, &placements, free);
     }
@@ -7424,10 +7629,108 @@ texture=wide",
         // 34 rows of three 1024x512 GUI textures: 17442 rows at 4096 wide,
         // past the 16384 GPUs allow (Faithful 64x needed 32768).
         let images = sized(100, 1024, 512);
-        let (width, placements, free) = HudAtlas::layout(&images, MAX_ATLAS_SIZE).unwrap();
+        let (width, placements, free) =
+            HudAtlas::layout(&images, &HashSet::new(), MAX_ATLAS_SIZE).unwrap();
         assert_eq!(width, 8192);
         assert!(free + GLYPH_ROWS <= MAX_ATLAS_SIZE);
         assert_inside(&images, width, &placements, free);
+    }
+    /// Every image's own pixels at its place after all of them are copied in, as `pack` does:
+    /// a repeat shares its place with an identical image, so nothing is overwritten with
+    /// other texels.
+    fn assert_each_image_reads_back(
+        images: &[PackedImage],
+        width: u32,
+        placements: &[(u32, u32)],
+        free: u32,
+    ) {
+        let height = free + GLYPH_ROWS;
+        let mut canvas = vec![0u8; width as usize * height as usize * 4];
+        for ((_, w, h, data), (px, py)) in images.iter().zip(placements) {
+            if data.is_empty() {
+                continue;
+            }
+            for row in 0..*h {
+                let src = &data[(row * w * 4) as usize..((row + 1) * w * 4) as usize];
+                let dst = (((py + row) * width + px) * 4) as usize;
+                canvas[dst..dst + (w * 4) as usize].copy_from_slice(src);
+            }
+        }
+        for ((name, w, h, data), (px, py)) in images.iter().zip(placements) {
+            for row in 0..*h {
+                let dst = (((py + row) * width + px) * 4) as usize;
+                assert_eq!(
+                    &canvas[dst..dst + (w * 4) as usize],
+                    &data[(row * w * 4) as usize..((row + 1) * w * 4) as usize],
+                    "{name} row {row}"
+                );
+            }
+        }
+    }
+    /// Pixels `fill` in a square of `side`.
+    fn flat(name: &str, side: u32, fill: u8) -> PackedImage {
+        (
+            name.to_owned(),
+            side,
+            side,
+            vec![fill; (side * side * 4) as usize],
+        )
+    }
+    #[test]
+    fn identical_images_share_one_place_but_pinned_and_empty_ones_do_not() {
+        let images = vec![
+            flat("a", 16, 7),
+            flat("copy_of_a", 16, 7),
+            flat("other", 16, 8),
+            flat("same_size_other_pixels", 16, 9),
+            flat("animated_copy_of_a", 16, 7),
+            flat("bigger_but_same_fill", 32, 7),
+            ("slot0".into(), 16, 16, Vec::new()),
+            ("slot1".into(), 16, 16, Vec::new()),
+        ];
+        let pinned: HashSet<String> = ["animated_copy_of_a".to_owned()].into();
+        let (width, placements, free) = HudAtlas::layout(&images, &pinned, MAX_ATLAS_SIZE).unwrap();
+        assert_each_image_reads_back(
+            &images
+                .iter()
+                .filter(|i| !i.3.is_empty())
+                .cloned()
+                .collect::<Vec<_>>(),
+            width,
+            &placements
+                .iter()
+                .zip(&images)
+                .filter(|(_, i)| !i.3.is_empty())
+                .map(|(p, _)| *p)
+                .collect::<Vec<_>>(),
+            free,
+        );
+        assert_eq!(
+            placements[0], placements[1],
+            "a repeat takes its first copy's place"
+        );
+        assert_ne!(placements[0], placements[2]);
+        assert_ne!(placements[2], placements[3]);
+        for pinned_or_distinct in [4, 5, 6, 7] {
+            assert!(
+                (0..pinned_or_distinct).all(|i| placements[i] != placements[pinned_or_distinct]),
+                "image {pinned_or_distinct} keeps a place of its own"
+            );
+        }
+        // Without the repeat the atlas is no larger than with it, and the places that are
+        // distinct still keep their room apart.
+        let distinct: Vec<PackedImage> = [0, 2, 3, 4, 5, 6, 7]
+            .iter()
+            .map(|&i| images[i].clone())
+            .collect();
+        let distinct_places: Vec<(u32, u32)> = [0, 2, 3, 4, 5, 6, 7]
+            .iter()
+            .map(|&i| placements[i])
+            .collect();
+        assert_apart(&distinct, width, &distinct_places, free);
+        let (_, alone, alone_free) = HudAtlas::layout(&distinct, &pinned, MAX_ATLAS_SIZE).unwrap();
+        assert_eq!(alone, distinct_places);
+        assert_eq!(alone_free, free);
     }
     /// No two placed images touch (each keeps a texel of room right of and below it) and every
     /// one is inside the atlas and above the glyph rows.
@@ -7496,7 +7799,8 @@ texture=wide",
         assert!(free <= 6401, "the skyline fits beside the strip: {free}");
         assert_apart(&images, 4096, &placements, free);
         // `layout` takes it: the atlas is as small as the skyline makes it.
-        let (width, placements, free) = HudAtlas::layout(&images, MAX_ATLAS_SIZE).unwrap();
+        let (width, placements, free) =
+            HudAtlas::layout(&images, &HashSet::new(), MAX_ATLAS_SIZE).unwrap();
         assert_eq!((width, free), (4096, 6401));
         assert_apart(&images, width, &placements, free);
     }
@@ -7517,7 +7821,7 @@ texture=wide",
         // Each in a gap, it is 15.
         let mut images = sized(15, 9000, 1000);
         images.extend(sized(15, 4000, 1000));
-        let (width, placements, free) = HudAtlas::layout(&images, 16384).unwrap();
+        let (width, placements, free) = HudAtlas::layout(&images, &HashSet::new(), 16384).unwrap();
         assert_eq!(width, 16384);
         assert!(free + GLYPH_ROWS <= 16384);
         assert_inside(&images, width, &placements, free);
@@ -7580,9 +7884,15 @@ texture=wide",
         ];
         let models = HashSet::from(["nexo:hash".to_owned(), "horizon/map".to_owned()]);
         let mut sizes = HashMap::new();
-        assert!(HudAtlas::layout(&images, 1024).is_err());
-        let (width, placements, free) =
-            HudAtlas::layout_reducing_models(&mut images, &mut sizes, &models, 1024).unwrap();
+        assert!(HudAtlas::layout(&images, &HashSet::new(), 1024).is_err());
+        let (width, placements, free) = HudAtlas::layout_reducing_models(
+            &mut images,
+            &mut sizes,
+            &models,
+            &HashSet::new(),
+            1024,
+        )
+        .unwrap();
         assert_inside(&images, width, &placements, free);
         assert!(free + GLYPH_ROWS <= 1024);
         let model = images.iter().find(|i| i.0 == "nexo:hash").unwrap();
@@ -7631,10 +7941,16 @@ texture=wide",
         let keep = HashSet::from(["big:font/glyphs".to_owned()]);
         let mods = HashSet::from(["big".to_owned()]);
         let mut sizes = HashMap::new();
-        assert!(HudAtlas::layout(&images, 1024).is_err());
-        let (width, placements, free) =
-            HudAtlas::layout_capping_mod_textures(&mut images, &mut sizes, &keep, &mods, 1024)
-                .unwrap();
+        assert!(HudAtlas::layout(&images, &HashSet::new(), 1024).is_err());
+        let (width, placements, free) = HudAtlas::layout_capping_mod_textures(
+            &mut images,
+            &mut sizes,
+            &keep,
+            &mods,
+            &HashSet::new(),
+            1024,
+        )
+        .unwrap();
         assert_inside(&images, width, &placements, free);
         let find = |name: &str| images.iter().find(|i| i.0 == name).unwrap().clone();
         let book = find("big:gui/book");
@@ -7667,17 +7983,32 @@ texture=wide",
             ),
             ("m:gui/dot".into(), 31, 31, [2, 2, 2, 255].repeat(31 * 31)),
         ];
-        assert!(HudAtlas::layout(&images, 1024).is_err());
+        assert!(HudAtlas::layout(&images, &HashSet::new(), 1024).is_err());
         let mut sizes = HashMap::new();
         // `m` is no mod's (a resource pack's own namespace): its texture stays whole.
         let none = HashSet::new();
         assert!(
-            HudAtlas::layout_capping_mod_textures(&mut images, &mut sizes, &none, &none, 1024)
-                .is_err()
+            HudAtlas::layout_capping_mod_textures(
+                &mut images,
+                &mut sizes,
+                &none,
+                &none,
+                &HashSet::new(),
+                1024
+            )
+            .is_err()
         );
         assert!(sizes.is_empty());
         let mods = HashSet::from(["m".to_owned()]);
-        HudAtlas::layout_capping_mod_textures(&mut images, &mut sizes, &none, &mods, 1024).unwrap();
+        HudAtlas::layout_capping_mod_textures(
+            &mut images,
+            &mut sizes,
+            &none,
+            &mods,
+            &HashSet::new(),
+            1024,
+        )
+        .unwrap();
         let dot = images.iter().find(|i| i.0 == "m:gui/dot").unwrap();
         assert_eq!((dot.1, dot.2), (16, 16));
         assert_eq!(sizes["m:gui/dot"], (31, 31));
@@ -7688,22 +8019,33 @@ texture=wide",
         let original = images.clone();
         let mut sizes = HashMap::from([("item/gem".to_owned(), (16, 16))]);
         let models = HashSet::from(["item/gem".to_owned()]);
-        HudAtlas::layout_reducing_models(&mut images, &mut sizes, &models, 1024).unwrap();
+        HudAtlas::layout_reducing_models(&mut images, &mut sizes, &models, &HashSet::new(), 1024)
+            .unwrap();
         assert_eq!(images, original);
         assert_eq!(sizes["item/gem"], (16, 16));
         // Protected oversized images remain an error; no unbounded retry or
         // silent removal of GUI/font resources when shrinking cannot help.
         images.push(("font/sheet".into(), 1024, 1024, Vec::new()));
-        assert!(HudAtlas::layout_reducing_models(&mut images, &mut sizes, &models, 1024).is_err());
+        assert!(
+            HudAtlas::layout_reducing_models(
+                &mut images,
+                &mut sizes,
+                &models,
+                &HashSet::new(),
+                1024
+            )
+            .is_err()
+        );
         assert_eq!((images[0].1, images[0].2), (1024, 1024));
         assert_eq!(sizes["item/gem"], (16, 16));
     }
     #[test]
     fn textures_that_cannot_fit_are_an_error_not_a_gpu_panic() {
-        let error = HudAtlas::layout(&sized(300, 1024, 1024), MAX_ATLAS_SIZE).unwrap_err();
+        let error =
+            HudAtlas::layout(&sized(300, 1024, 1024), &HashSet::new(), MAX_ATLAS_SIZE).unwrap_err();
         assert!(error.to_string().contains("do not fit a 16384x16384 atlas"));
         // One image wider than the largest atlas.
-        assert!(HudAtlas::layout(&sized(1, 2048, 16), 2048).is_err());
+        assert!(HudAtlas::layout(&sized(1, 2048, 16), &HashSet::new(), 2048).is_err());
     }
 
     #[test]
@@ -8396,6 +8738,35 @@ texture=wide",
                 .collect();
             assert_eq!(actual, expected, "blur at {split}");
         }
+    }
+    #[test]
+    fn removing_geometry_moves_the_rest_down_with_its_blends() {
+        let vertex = |n: usize| HudVertex {
+            pos: [n as f32, 0.0],
+            uv: [0.0; 2],
+            color: u32::MAX,
+            depth: 0.0,
+            glint_uv: [0.0; 2],
+            cit_tint: u32::MAX,
+            text: 0,
+        };
+        let mut batch = HudBatch::scratch([320, 240]);
+        for n in 0..12 {
+            batch.vertices.push(vertex(n));
+            match n {
+                3 => batch.blend_since(1, Blend::Invert),
+                6 => batch.blend_since(5, Blend::Additive),
+                10 => batch.blend_since(8, Blend::Invert),
+                _ => {}
+            }
+        }
+        // Cuts the end of the first run, the whole second and the start of the third.
+        batch.blur_at = 10;
+        batch.remove(3..9);
+        assert_eq!(batch.blur_at, 4);
+        let left: Vec<f32> = batch.vertices.iter().map(|v| v.pos[0]).collect();
+        assert_eq!(left, [0.0, 1.0, 2.0, 9.0, 10.0, 11.0]);
+        assert_eq!(batch.blends, [(1..3, Blend::Invert), (3..5, Blend::Invert)]);
     }
     #[test]
     fn container_origins_use_java_integer_division() {

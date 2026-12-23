@@ -722,10 +722,10 @@ impl Game<'_> {
     /// draw here to put something below the layer, or set `canceled` to hide
     /// it. `layer` is the layer's id, in the order Horizon draws them:
     /// `minecraft:crosshair`, `hotbar`, `effects`, `boss_overlay`,
-    /// `vehicle_health` (only riding a mount), `contextual_info_bar` (the
+    /// `vehicle_health` (only riding a mount), `player_health` (the health,
+    /// armor, food and air rows, drawn in one pass), `contextual_info_bar` (the
     /// mount's jump bar, the locator bar or the experience bar, with the level
-    /// number when the shared HUD status layout permits it), `player_health` (the
-    /// health, armor, food and air rows, drawn in one pass), `selected_item_name` or, for
+    /// number when the shared HUD status layout permits it), `selected_item_name` or, for
     /// a spectator, `spectator_tooltip`
     /// (the spectator menu's prompt or selected entry), `sleep_overlay`,
     /// `overlay_message` (the action bar), `title`, `scoreboard_sidebar`,
@@ -4945,7 +4945,14 @@ impl Game<'_> {
         }
         // What `screen_hooks_open` would refuse: the mod's
         // screen would be up with no hook to draw or click it.
-        let blocked = self.renderer.is_none() || self.mod_screen_blocked();
+        if self.renderer.is_none() {
+            return self.mod_screen() == Some(mod_id);
+        }
+        self.open_mod_screen(mod_id)
+    }
+    /// [`Self::mod_screen_open`] once a window is known to draw the screen.
+    fn open_mod_screen(&mut self, mod_id: &str) -> bool {
+        let blocked = self.mod_screen_blocked();
         let owner = self.mod_screen();
         if let Some(open) = mod_screen_opens(self.screen, blocked, owner, mod_id) {
             return open;
@@ -5106,7 +5113,11 @@ impl Game<'_> {
         }
         self.list_native_mods();
         let Some(index) = self.settings.mods.installed.iter().position(|row| {
-            row.id == mod_id && row.native.as_ref().is_some_and(|page| !page.settings.is_empty())
+            row.id == mod_id
+                && row
+                    .native
+                    .as_ref()
+                    .is_some_and(|page| !page.settings.is_empty())
         }) else {
             return false;
         };
@@ -5565,7 +5576,7 @@ mod held_break_slot_tests {
     #[test]
     #[ignore = "daily"]
     fn held_durability_retains_the_stack_hand_and_explicit_break_slot() {
-        use crate::game::{load_resources, Audio, Game, Hand, Options, Progress, Settings};
+        use crate::game::{Audio, Game, Hand, Options, Progress, Settings, load_resources};
         use horizon_client::{items::ItemStack, motion::PlayerMotion};
         use horizon_core::equipment_slot::EquipmentSlot;
         use horizon_core::geometry::Vec3;
