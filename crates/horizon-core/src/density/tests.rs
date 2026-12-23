@@ -2284,7 +2284,7 @@ fn a_masked_choice_samples_each_branch_only_where_it_is_chosen() {
                 };
                 assert_eq!(value.to_bits(), expected.to_bits(), "{minimum:?} {index}");
             }
-            assert_eq!(*selector.1.lock().unwrap(), [needed.clone()]);
+            assert_eq!(selector.1.lock().unwrap().as_slice(), std::slice::from_ref(&needed));
             assert_eq!(*inside.1.lock().unwrap(), [chosen(true)]);
             if kind == 0 {
                 assert_eq!(*outside.1.lock().unwrap(), [chosen(false)]);
