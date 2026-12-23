@@ -183,7 +183,7 @@ A jar reference supplies assets and data, not the original Java behavior: port t
 A content mod has capability `registries` and carries `assets/` and `data/` in the `.hmod`. It adds blocks and items
 by declaring them in `data/<id>/horizon/block/*.json` and `data/<id>/horizon/item/*.json`, each copying a vanilla
 template ([modpacks.md](https://github.com/horizon-rust/horizon/blob/main/docs/modpacks.md#registries-02-data-driven-blocks-items-and-mob-effects)), and creative tabs, mob
-effects, entity types and menu types (each below) in `creative_tab/`, `mob_effect/`, `entity_type/` and `menu/` beside
+effects, potions, entity types and menu types (each below) in `creative_tab/`, `mob_effect/`, `potion/`, `entity_type/` and `menu/` beside
 them. `fluid/` gives a fluid a client look (`sprite`, an atlas sprite id, and `tint`, `0xAARRGGBB`, both optional), as
 NeoForge's `IClientFluidTypeExtensions`; the fluid needs no block, and a recipe page draws its well from it. Its `world`
 object makes it exist in the world: `{"world": {}}` adds the block `<id>:<path>`, a copy of `minecraft:water` that flows
@@ -199,8 +199,8 @@ content is refused when it joins, with the reason.
 Every Horizon server checks loaded mods in the configuration phase (`horizon_protocol::mod_list`, channel
 `horizon:mod_list`), including when its own list is empty. Only the ids and versions of `side = "both"` mods cross
 this channel. Missing mods, extra both-side mods and version differences refuse the join, naming every id and
-version in a translated, wrapped disconnect. Client-only mods stay private and never block a join. A manifest
-with no `side` line is `client`, so a mod meant for both halves must say `side = "both"`. `side = "server"` is a mod
+version in a translated, wrapped disconnect. Client-only mods stay private, and block a join only when they
+add content (below). A manifest with no `side` line is `client`, so a mod meant for both halves must say `side = "both"`. `side = "server"` is a mod
 only the server needs: it installs and runs like any mod (in single player and on a LAN host it runs in the integrated
 server), but it is never compared at join, so players joining need not have it. A server mod is refused by name at
 load when it carries what every joining client must know: registry declarations (`data/<id>/horizon/`, or blocks,
@@ -209,8 +209,13 @@ or a required payload the server sends to clients. Assets, lang and data vanilla
 are allowed. Where a hook runs is still the hook's own side: the manifest says what a client must have, not where a
 hook runs. A vanilla or other
 non-Horizon client is refused when the server needs both-side mods, with their names and versions and an English
-fallback for clients without Horizon translations. The content registry identity check remains separate; the
-mod list does not hash package bytes. Native build inventory validation is a separate server-export concern.
+fallback for clients without Horizon translations.
+
+A mod of any side that adds blocks, items, effects, potions, fluids, entities, block entities or menus also keeps
+vanilla clients out, on LAN too, as they could not read the new ids, and so does code that registers item components
+or statistics. Tags, recipes, loot, sounds, data packs and code that registers none of these don't. A Horizon client
+joins such a world only with the same content. The content registry identity check remains separate; the mod list does
+not hash package bytes. Native build inventory validation is a separate server-export concern.
 
 A payload that breaks the format (an oversized list, a duplicate id, trailing bytes) is refused the same way a
 mismatch is: the join ends in a translated disconnect naming the decode error, never in play, and never as a
@@ -702,7 +707,7 @@ own, a core and an arm to each joined side.
 Content-only, native, and Wasm mods all declare new creative inventory tabs in
 `data/<id>/horizon/creative_tab/*.json`. A file such as `creative_tab/gems.json`
 defines `<id>:gems`. It supplies a title, the item on the tab's button, and the
-item IDs to display in order. Items the game doesn't have are left out.
+items to display in order. Items the game doesn't have are left out.
 
 ```json
 { "title": "Ruby", "icon": "ruby:ruby", "items": ["ruby:ruby", "ruby:ruby_block"] }
@@ -726,6 +731,35 @@ listed in `items` or its defaults elsewhere.
   "before": "gem_tools:extras"
 }
 ```
+
+Each `items` entry may be a plain item ID or the same `{id, components}`
+object as the icon. An object with no `components`, or an empty map, is the
+plain item. Mix both forms in one list: a plain item and a variant of that
+item can both appear, and duplicates stay in file order. Items the game
+doesn't have are left out, whether the entry is a plain ID or an object.
+
+```json
+{
+  "title": "Ruby Gems",
+  "icon": "ruby:ruby",
+  "items": [
+    "ruby:ruby",
+    {
+      "id": "minecraft:potion",
+      "components": {
+        "minecraft:potion_contents": { "potion": "ruby:haste" },
+        "minecraft:custom_name": { "text": "Ruby Haste" }
+      }
+    },
+    "ruby:ruby_block"
+  ]
+}
+```
+
+Object `items` entries are an addition to content API `0.2`. Object entries
+need a build with this reader; older builds cannot read them, and an older
+`0.2` reader rejects the package's content. Keep the string form while older
+readers are supported.
 
 Custom tabs appear after vanilla's tabs, ten to a page. The buttons above the
 inventory turn the pages. Use `before` or `after` (or both) to name another
@@ -775,6 +809,7 @@ displaying an item and its components. Tab entries expose `display_name`,
 reads the client's unfiltered Search stacks in order.
 
 Unknown component types in block and item declarations fail content loading unless a code mod registers them.
+A creative tab stack with one is left out with a warning in the log, and an icon is shown without its components.
 Item-id-specific behaviour does not follow a template: a copy of the trident does not throw.
 
 A mod effect is declared in `data/<id>/horizon/mob_effect/<name>.json` with what vanilla's `MobEffect` takes: its
@@ -820,6 +855,33 @@ Code mods read a registered type's classification with `effect_key.category(host
 which returns `EffectCategory::Beneficial`, `Harmful` or `Neutral`. For an active
 instance, use `active_effect.id.category(host)`. The read works on both sides and
 returns `None` before the effect registry is complete; it never guesses a category.
+
+A potion is declared in `data/<id>/horizon/potion/<name>.json` with what vanilla's `Potion` takes: a name and its
+effects. Each effect has an `id` (vanilla's or a mod's), a `duration` in ticks (-1 for ever) and an optional
+`amplifier` (0 to 255, default 0):
+
+```json
+{ "effects": [{ "id": "minecraft:haste", "duration": 3600 }] }
+```
+
+It is the potion `<id>:<name>`: `minecraft:potion_contents` can name it in recipes, loot tables and commands
+(`/give @s minecraft:potion[minecraft:potion_contents={potion:"ruby:haste"}]`), and the potion, splash potion, lingering
+potion and tipped arrow of it are in the creative inventory. Arrows are crafted from its lingering potion as from
+vanilla's. `name` (default: the file's name) is the end of its translation keys, such as
+`item.minecraft.potion.effect.<name>` and `item.minecraft.splash_potion.effect.<name>`, so a long or strong version can
+share its base potion's name. A list with no `effects` makes a base potion, as `minecraft:awkward` is.
+
+Brewing it takes `minecraft:brewing` recipes in the mod's `data/<id>/recipe/`. As vanilla's recipes are one per potion,
+gunpowder and dragon's breath need their own to make the splash and lingering potions:
+
+```json
+{
+  "type": "minecraft:brewing",
+  "input": { "item": "minecraft:potion", "potion_contents": { "potions": "minecraft:awkward" } },
+  "reagent": { "item": "minecraft:emerald" },
+  "output": { "id": "minecraft:potion", "components": { "minecraft:potion_contents": { "potion": "ruby:haste" } } }
+}
+```
 
 A mod entity type is declared in `data/<id>/horizon/entity_type/<name>.json`. It copies a vanilla type:
 `minecraft:snowball`, a thrown item projectile, or a living mob (below). A thrown type's `item` is one of the mod's own

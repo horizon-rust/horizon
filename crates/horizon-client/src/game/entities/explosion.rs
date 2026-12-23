@@ -1362,7 +1362,7 @@ impl Game<'_> {
             if !spectator
                 && hurtable
                 && let Ok(o) = p.hurt_caused_by(
-                    crate::game::entity::damage_level_of!(self, scoped),
+                    crate::game::entity::damage_level_of!(self, scoped on player),
                     &self.motion.health,
                     rules,
                     id,
@@ -1393,6 +1393,8 @@ impl Game<'_> {
                 p.shoulder_removal_pending = false;
             }
         }
+        // Up before the push: getting up stops the player where they stand.
+        self.wake_hurt_sleeper();
         if !spectator {
             let mut push = [dir[0] * power, dir[1] * power, dir[2] * power];
             self.native_explosion_knockback(self.dim.id(), center, blocks, None, &mut push);

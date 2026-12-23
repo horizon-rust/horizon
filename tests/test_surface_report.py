@@ -30,10 +30,12 @@ SINGLE = "tree t\nparent aaaa\nauthor x\n\nA commit\n"
 
 class BaseCommitTests(unittest.TestCase):
     def test_previous_sdk_is_the_nearest_published_ancestor(self):
+        listed = ("--format=%(refname:strip=2)", "refs/tags/sdk-*")
         answers = {
             ("rev-parse", "--is-shallow-repository"): "false\n",
             ("fetch", "-q", "--no-tags", "origin", "refs/tags/sdk-*:refs/tags/sdk-*"): "",
-            ("for-each-ref", "--merged", "base", "--format=%(refname:strip=2)", "refs/tags/sdk-*"): "sdk-a\nsdk-b\n",
+            ("for-each-ref", *listed): "sdk-a\nsdk-b\nsdk-draft\nsdk-later\n",
+            ("for-each-ref", "--merged", "base", *listed): "sdk-a\nsdk-b\nsdk-draft\n",
             ("rev-parse", "sdk-a^{}"): "a\n",
             ("rev-parse", "sdk-b^{}"): "b\n",
             ("rev-list", "--count", "a..base"): "4\n",
@@ -43,7 +45,16 @@ class BaseCommitTests(unittest.TestCase):
         def git(*args):
             return answers[args]
 
-        self.assertEqual(surface_report.previous_sdk("base", git), "b")
+        def releases(*tags):
+            return lambda path: [{"tag_name": tag, "draft": tag == "sdk-draft"} for tag in tags]
+
+        published = ("launcher@1", "sdk-later", "sdk-draft", "sdk-b", "sdk-a")
+        self.assertEqual(surface_report.previous_sdk("base", git, releases(*published)), "b")
+        with self.assertRaisesRegex(ValueError, "without a tag: sdk-gone"):
+            surface_report.previous_sdk("base", git, releases("sdk-gone", *published))
+        answers[("rev-parse", "sdk-b^{}")] = "a\n"
+        with self.assertRaisesRegex(ValueError, "sdk-b is of commit a"):
+            surface_report.previous_sdk("base", git, releases(*published))
 
     def test_a_pull_request_compares_against_its_merge_commits_first_parent(self):
         sha, _ = surface_report.base_commit("pull_request", "", lambda *a: MERGE, None)
@@ -70,6 +81,45 @@ class BaseCommitTests(unittest.TestCase):
         sha, why = surface_report.base_commit("push", "", None, None)
         self.assertIsNone(sha)
         self.assertEqual(why, "no base for a push run")
+
+
+class NewApiTests(unittest.TestCase):
+    def test_only_what_the_head_adds_must_follow_the_rules_for_new_api(self):
+        old = [{"id": "hook:old", "arguments": [{"name": "player", "type": "u128"}]},
+               {"id": "method:Host::old", "signature": "fn old(&self) -> Result<(), String>"}]
+        new = [{"id": "hook:clicked", "arguments": [{"name": "player", "type": "u128"},
+                                                    {"name": "entity", "type": "Option<i32>"},
+                                                    {"name": "slot", "type": "i32"},
+                                                    {"name": "player_count", "type": "u32"},
+                                                    {"name": "max_players", "type": "i32"},
+                                                    {"name": "pack", "type": "u128"},
+                                                    {"name": "target", "type": "EntityRef"}]},
+               {"id": "type:Options", "kind": "struct", "constructible": True},
+               {"id": "type:Closed", "kind": "struct", "constructible": False},
+               {"id": "type:ClickedEvent", "kind": "struct", "constructible": True},
+               {"id": "method:Host::fails", "signature": "fn fails(&self) -> Result<Vec<u8>, String>"},
+               {"id": "method:Host::typed", "signature": "fn typed(&self, _: String) -> Result<String, Refusal>"}]
+        for name in ("attacker", "victim", "owner", "projectile", "hit_entity", "player_entity_id", "player_uuid"):
+            hook = [{"id": "hook:hit", "arguments": [{"name": name, "type": "u32"}]}]
+            self.assertEqual(len(surface_report.new_api_problems({}, {"items": hook}, [])), 1, name)
+        base, head = {"items": old}, {"items": old + new}
+        self.assertEqual([problem.split(": ")[0] for problem in surface_report.new_api_problems(base, head, [])],
+                         ["hook:clicked", "hook:clicked", "method:Host::fails", "type:Options"])
+        allowed = ["hook:clicked", "method:Host::fails", "type:Options"]
+        self.assertEqual(surface_report.new_api_problems(base, head, allowed), [])
+
+    def test_a_struct_a_call_takes_needs_a_way_to_make_it(self):
+        def problems(*more, impls=()):
+            items = [{"id": "type:Options", "kind": "struct", "constructible": False, "non_exhaustive": True,
+                      "impls": list(impls)}, {"id": "trait:Host", "role": "call"},
+                     {"id": "method:Host::open", "signature": "fn open(&self, _: &Options) -> bool"}, *more]
+            return surface_report.new_api_problems({}, {"items": items}, [])
+        self.assertEqual([problem.split(": ")[0] for problem in problems()], ["type:Options"])
+        self.assertEqual(problems(impls=["Default"]), [])
+        for made in ({"id": "handle:Options::new", "signature": "fn new(_: u32) -> Self"},
+                     {"id": "method:Host::options", "signature": "fn options(&self) -> Option<Options>"},
+                     {"id": "hook:opened", "arguments": [], "refs": ["type:Options"]}):
+            self.assertEqual(problems(made), [], made)
 
 
 class GateTests(unittest.TestCase):
@@ -563,9 +613,12 @@ class MainTests(unittest.TestCase):
             # By its address, as a clone by path ignores the depth of a fetch.
             git("clone", "-q", origin.as_uri(), str(clone), cwd=directory)
 
+            def releases(path):
+                return [{"tag_name": tag, "draft": False} for tag in git("tag", cwd=origin).split()]
+
             seen = []
             code, out, _ = self.run_main(
-                ROOT=clone, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
+                ROOT=clone, github_api=releases, base_commit=lambda *a: (base, ""), gate_changed=lambda sha: "", gate=lambda _: True,
                 historical_surface=lambda tool, sha, work: (surface_report.fetch_commit(sha), seen.append(sha)),
                 report=lambda *a: (0, "Surface: additive\n"))
             self.assertEqual((code, seen), (0, [sdk]), out)
@@ -575,7 +628,7 @@ class MainTests(unittest.TestCase):
             newer = commit("pub a: u32,\n// Two more.\n")
             git("tag", f"sdk-{newer}", cwd=origin)
             git("fetch", "-q", "--no-tags", "origin")
-            with mock.patch.object(surface_report, "ROOT", clone):
+            with mock.patch.multiple(surface_report, ROOT=clone, github_api=releases):
                 self.assertEqual(surface_report.previous_sdk(newer), newer)
                 git("remote", "set-url", "origin", (Path(directory) / "gone").as_uri())
                 with self.assertRaises(subprocess.CalledProcessError):
@@ -584,7 +637,7 @@ class MainTests(unittest.TestCase):
             # So it is in a shallow checkout, which lacks the base as well.
             shallow = Path(directory) / "shallow"
             git("clone", "-q", "--depth", "1", "--no-tags", origin.as_uri(), str(shallow), cwd=directory)
-            with mock.patch.object(surface_report, "ROOT", shallow):
+            with mock.patch.multiple(surface_report, ROOT=shallow, github_api=releases):
                 surface_report.fetch_commit(base)
                 self.assertEqual(surface_report.previous_sdk(base), sdk)
 

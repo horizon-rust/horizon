@@ -1088,7 +1088,10 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
             "minecraft:written_book",
             "minecraft:knowledge_book",
         ]
-        .map(str::to_owned)
+        .map(|id| horizon_mod_package::content::CreativeTabItem {
+            id: id.into(),
+            components: None,
+        })
         .into(),
         before: None,
         after: None,
@@ -1096,8 +1099,9 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
     let plan = Plan {
         blocks: Vec::new(),
         items: Vec::new(),
-        vanilla_items: tab.items.iter().cloned().collect(),
+        vanilla_items: tab.items.iter().map(|item| item.id.clone()).collect(),
         effects: Vec::new(),
+        potions: Vec::new(),
         fluids: Vec::new(),
         entity_types: Vec::new(),
         block_entity_types: Vec::new(),
@@ -1108,7 +1112,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         states: 0,
         defaults: BTreeMap::new(),
         sounds: BTreeMap::new(),
-        tabs: vec![&tab],
+        tabs: vec![tab.clone()],
         names: BTreeMap::new(),
         stew_effects: BTreeMap::new(),
     };
@@ -1126,6 +1130,91 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
             "{count:1,id:\"minecraft:written_book\"}",
             "{count:1,id:\"minecraft:knowledge_book\"}",
         ])
+    );
+}
+
+#[test]
+fn creative_tab_item_variants_emit_component_stacks() {
+    let named = Tag::Compound(BTreeMap::from([(
+        "minecraft:custom_name".into(),
+        Tag::Compound(BTreeMap::from([(
+            "text".into(),
+            Tag::String("Named".into()),
+        )])),
+    )]));
+    let tab = horizon_mod_package::content::CreativeTab {
+        id: "test:variants".into(),
+        title: "Variants".into(),
+        icon: "minecraft:barrier".into(),
+        icon_components: None,
+        items: vec![
+            horizon_mod_package::content::CreativeTabItem {
+                id: "minecraft:barrier".into(),
+                components: None,
+            },
+            horizon_mod_package::content::CreativeTabItem {
+                id: "minecraft:barrier".into(),
+                components: Some(named.clone()),
+            },
+            horizon_mod_package::content::CreativeTabItem {
+                id: "minecraft:missing".into(),
+                components: None,
+            },
+            horizon_mod_package::content::CreativeTabItem {
+                id: "minecraft:missing".into(),
+                components: Some(named.clone()),
+            },
+            horizon_mod_package::content::CreativeTabItem {
+                id: "minecraft:barrier".into(),
+                components: None,
+            },
+        ],
+        before: None,
+        after: None,
+    };
+    let plan = Plan {
+        blocks: Vec::new(),
+        items: Vec::new(),
+        vanilla_items: BTreeSet::from(["minecraft:barrier".into()]),
+        effects: Vec::new(),
+        potions: Vec::new(),
+        fluids: Vec::new(),
+        entity_types: Vec::new(),
+        block_entity_types: Vec::new(),
+        block_entity_factories: BTreeMap::new(),
+        menu_types: Vec::new(),
+        vanilla_contexts: BTreeMap::new(),
+        warnings: Vec::new(),
+        states: 0,
+        defaults: BTreeMap::new(),
+        sounds: BTreeMap::new(),
+        tabs: vec![tab.clone()],
+        names: BTreeMap::new(),
+        stew_effects: BTreeMap::new(),
+    };
+    let mut doc: J = serde_json::from_str(
+        r#"{"tabs":[{"type":"SEARCH","items":["{count:1,id:\"minecraft:stone\"}"]}]}"#,
+    )
+    .unwrap();
+    plan.creative_tabs(&mut doc).unwrap();
+    let doc: serde_json::Value = serde_json::to_value(doc).unwrap();
+    let items = doc["tabs"][1]["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    assert_eq!(items[0], r#"{count:1,id:"minecraft:barrier"}"#);
+    assert_eq!(items[2], r#"{count:1,id:"minecraft:barrier"}"#);
+    let variant = items[1].as_str().unwrap();
+    let (tag, consumed) = nbt::parse_snbt(variant).unwrap();
+    assert_eq!(consumed, variant.len());
+    assert_eq!(
+        tag.get("id"),
+        Some(&Tag::String("minecraft:barrier".into()))
+    );
+    assert_eq!(tag.get("count"), Some(&Tag::Int(1)));
+    assert_eq!(
+        tag.get("components")
+            .and_then(|components| components.get("minecraft:custom_name"))
+            .and_then(|name| name.get("text")),
+        Some(&Tag::String("Named".into()))
     );
 }
 
@@ -1245,6 +1334,133 @@ fn creative_tab_ordering_and_rich_icons_merge_across_packages() {
     let error = Plan::new(&base, &mods).err().unwrap().to_string();
     assert!(error.contains("ordering cycle"), "{error}");
     assert!(error.contains("alpha:other") && error.contains("zeta:a"));
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// A creative tab leaves out the stacks it cannot show, and only those: unknown component types,
+/// and a second use for an item with `shrink_after_ticks`, here another mod's.
+#[test]
+fn creative_tabs_leave_out_only_the_stacks_they_cannot_show() {
+    let scratch = std::env::temp_dir().join(format!("horizon-tab-stacks-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states":[{"item":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    let ruby = folder_mod(
+        &scratch.join("ruby"),
+        &[
+            ("horizon-mod.toml", &manifest("ruby", "")),
+            (
+                "data/ruby/horizon/item/snack.json",
+                r#"{"template":"minecraft:stick","shrink_after_ticks":20}"#,
+            ),
+        ],
+    );
+    let stack = |(id, components): &(&str, &str)| {
+        format!(r#"{{"id":"{id}","components":{{{components}}}}}"#)
+    };
+    let shown = [
+        (
+            "minecraft:painting",
+            r#""minecraft:painting/variant":"minecraft:kebab""#,
+        ),
+        (
+            "minecraft:stick",
+            r#""minecraft:custom_data":{"a":1},"!minecraft:lore":{}"#,
+        ),
+        ("minecraft:stick", r#""minecraft:consumable":{}"#),
+        (
+            "ruby:snack",
+            r#""minecraft:custom_name":"Snack","!minecraft:consumable":{}"#,
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:equippable":{"slot":"head","swappable":false}"#,
+        ),
+    ];
+    let second_use = "is a second use beside the item's shrink_after_ticks";
+    let left_out = [
+        (
+            "minecraft:stick",
+            r#""minecraft:fod":{}"#,
+            "minecraft:fod is not a known component type".to_owned(),
+        ),
+        (
+            "minecraft:stick",
+            r#""!minecraft:fod":{}"#,
+            "minecraft:fod is not a known component type".to_owned(),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:consumable":{}"#,
+            format!("minecraft:consumable {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:equippable":{"slot":"head"}"#,
+            format!("minecraft:equippable {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:blocks_attacks":{}"#,
+            format!("minecraft:blocks_attacks {second_use}"),
+        ),
+        (
+            "ruby:snack",
+            r#""minecraft:kinetic_weapon":{}"#,
+            format!("minecraft:kinetic_weapon {second_use}"),
+        ),
+    ];
+    let items: Vec<String> = (left_out.iter().map(|(id, c, _)| stack(&(*id, *c))))
+        .chain(shown.iter().map(stack))
+        .collect();
+    let tab = |icon: &(&str, &str), items: &str| {
+        format!(
+            r#"{{"title":"T","icon":{},"items":[{items}]}}"#,
+            stack(icon)
+        )
+    };
+    let tabs = folder_mod(
+        &scratch.join("tabs"),
+        &[
+            ("horizon-mod.toml", &manifest("tabs", "")),
+            (
+                "data/tabs/horizon/creative_tab/a.json",
+                &tab(&shown[3], &items.join(",")),
+            ),
+            (
+                "data/tabs/horizon/creative_tab/b.json",
+                &tab(&("ruby:snack", r#""minecraft:consumable":{}"#), ""),
+            ),
+        ],
+    );
+    let mods = [ruby, tabs];
+    let plan = Plan::new(&base, &mods).unwrap();
+    let mut warnings: Vec<String> = (left_out.iter().enumerate())
+        .map(|(i, (id, _, why))| {
+            format!("mod tabs: creative tab tabs:a: items[{i}] {id} left out: {why}")
+        })
+        .collect();
+    warnings.push(format!(
+        "mod tabs: creative tab tabs:b: icon ruby:snack shown without its components: \
+         minecraft:consumable {second_use}"
+    ));
+    assert_eq!(plan.warnings, warnings);
+    let read = &mods[1].content.creative_tabs;
+    assert_eq!(plan.tabs[0].items, read[0].items[left_out.len()..]);
+    assert_eq!(plan.tabs[0].icon_components, read[0].icon_components);
+    assert!(plan.tabs[0].icon_components.is_some());
+    assert_eq!(plan.tabs[1].icon, "ruby:snack");
+    assert_eq!(plan.tabs[1].icon_components, None);
     fs::remove_dir_all(&scratch).unwrap();
 }
 
@@ -1447,6 +1663,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             "minecraft:iron_block":{"protocol_id":11}}},
             "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
             "minecraft:luck":{"protocol_id":25}}},
+            "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
             "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
             "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
             "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1475,6 +1692,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
             (
                 "data/ruby/horizon/mob_effect/glow.json",
                 r#"{"category":"beneficial","color":16711680}"#,
+            ),
+            (
+                "data/ruby/horizon/potion/haste.json",
+                r#"{"effects":[{"id":"ruby:glow","duration":100}]}"#,
             ),
             (
                 "data/ruby/horizon/fluid/honey.json",
@@ -1549,6 +1770,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
                 "minecraft:iron_block":{"protocol_id":11}}},
                 "minecraft:mob_effect":{"entries":{"minecraft:speed":{"protocol_id":0},
                 "minecraft:luck":{"protocol_id":25}}},
+                "minecraft:potion":{"entries":{"minecraft:water":{"protocol_id":0}}},
                 "minecraft:fluid":{"entries":{"minecraft:empty":{"protocol_id":0},
                 "minecraft:flowing_water":{"protocol_id":1},"minecraft:water":{"protocol_id":2},
                 "minecraft:flowing_lava":{"protocol_id":3},"minecraft:lava":{"protocol_id":4}}},
@@ -1584,6 +1806,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(id("minecraft:mob_effect", "alpha:dull"), 26);
         assert_eq!(id("minecraft:mob_effect", "alpha:zap"), 27);
         assert_eq!(id("minecraft:mob_effect", "ruby:glow"), 28);
+        assert_eq!(id("minecraft:potion", "ruby:haste"), 1);
         // Each mod fluid after vanilla's, by id: its source, then its flowing form.
         assert_eq!(id("minecraft:fluid", "minecraft:lava"), 4);
         assert_eq!(id("minecraft:fluid", "alpha:molten/tin"), 5);
@@ -1595,6 +1818,7 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         let mut commands: J = serde_json::from_str(
             r#"{"blocks":[],"items":[],"effects":["minecraft:speed"],
                 "by_registry":{"minecraft:mob_effect":{"ids":["minecraft:speed"]},
+                "minecraft:potion":{"ids":["minecraft:water"]},
                 "minecraft:fluid":{"ids":["minecraft:water"]}}}"#,
         )
         .unwrap();
@@ -1606,6 +1830,10 @@ fn allocated_ids_follow_mod_and_entry_order_after_vanilla() {
         assert_eq!(
             commands["by_registry"]["minecraft:mob_effect"]["ids"],
             serde_json::json!(want)
+        );
+        assert_eq!(
+            commands["by_registry"]["minecraft:potion"]["ids"],
+            serde_json::json!(["minecraft:water", "ruby:haste"])
         );
         // Fluid tag files and fluid arguments check ids against this table.
         assert_eq!(
@@ -2668,6 +2896,82 @@ fn content_root_registers_a_mod_mob_effect() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A `side = "client"` mod is in no mod list, but on a LAN host its items, blocks and effects
+/// take ids after vanilla's: a vanilla client is refused rather than sent an id it can't read.
+/// A mod that registers nothing keeps the world open to it.
+#[test]
+#[ignore = "daily"]
+fn a_vanilla_client_joins_only_worlds_whose_mods_register_nothing() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = tempfile::tempdir().unwrap();
+    let count = |ids: &horizon_protocol::registry::Builtin, registry: &str| {
+        ids.get(registry).unwrap().names.len()
+    };
+    let vanilla = horizon_protocol::registry::Builtin::load(&base.join("registries.json")).unwrap();
+    for (name, file, text, registry) in [
+        (
+            "item",
+            "data/gem/horizon/item/opal.json",
+            r#"{"template": "minecraft:diamond"}"#,
+            Some("minecraft:item"),
+        ),
+        (
+            "block",
+            "data/gem/horizon/block/opal_ore.json",
+            r#"{"template": "minecraft:stone"}"#,
+            Some("minecraft:block"),
+        ),
+        (
+            "effect",
+            "data/gem/horizon/mob_effect/shine.json",
+            r#"{"category": "beneficial", "color": 16773120}"#,
+            Some("minecraft:mob_effect"),
+        ),
+        (
+            "nothing",
+            "data/gem/tags/item/shiny.json",
+            r#"{"values": ["minecraft:diamond"]}"#,
+            None,
+        ),
+    ] {
+        // No `side` line: a client-side mod.
+        let manifest = manifest("gem", "");
+        let files = [("horizon-mod.toml", manifest.as_str()), (file, text)];
+        let m = folder_mod(&scratch.path().join(name), &files);
+        let root = resource_root_fixture(
+            &base,
+            Path::new(""),
+            std::slice::from_ref(&m),
+            &scratch.path().join(format!("{name}-cache")),
+        )
+        .unwrap();
+        if let Some(registry) = registry {
+            let ids =
+                horizon_protocol::registry::Builtin::load(&root.join("registries.json")).unwrap();
+            assert_eq!(
+                count(&ids, registry),
+                count(&vanilla, registry) + 1,
+                "{name}"
+            );
+        }
+        let sync = crate::lan::data::SyncData::load(
+            &root,
+            &horizon_world::loot::PackOverlay::NONE,
+            &horizon_world::item_defaults::read(&root).unwrap(),
+            &crate::crafting::ResolvedSources::default(),
+        )
+        .unwrap();
+        let joined = crate::lan::viewed_levels::capability::tests::vanilla_join(sync);
+        let expected = match registry {
+            Some(_) => Err(crate::content_identity::NEEDS_HORIZON.to_owned()),
+            None => Ok(()),
+        };
+        assert_eq!(joined, expected, "{name}");
+    }
+}
+
 /// A mod that adds only an item still moves the item network ids, so a game
 /// without it must fail the content check rather than show other items.
 #[test]
@@ -2704,6 +3008,47 @@ fn content_root_with_only_an_item_checks_its_identity() {
         crate::content_identity::identity(&root, &defaults).unwrap(),
         crate::content_identity::identity(&base, &base_defaults).unwrap()
     );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// A mod that adds only a potion moves the potion network ids, so a game without
+/// it must fail the content check too.
+#[test]
+#[ignore = "daily"]
+fn content_root_with_only_a_potion_checks_its_identity() {
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("horizon-mod-potion-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let m = folder_mod(
+        &scratch.join("gem"),
+        &[
+            ("horizon-mod.toml", &manifest("gem", "")),
+            (
+                "data/gem/horizon/potion/haste.json",
+                r#"{"effects": [{"id": "minecraft:haste", "duration": 3600}]}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(
+        &base,
+        Path::new(""),
+        std::slice::from_ref(&m),
+        &scratch.join("cache"),
+    )
+    .unwrap();
+    let ids = |root: &Path| {
+        horizon_protocol::registry::Builtin::load(&root.join("registries.json")).unwrap()
+    };
+    let (vanilla, ids) = (ids(&base), ids(&root));
+    let vanilla = vanilla.get("minecraft:potion").unwrap();
+    let count = (0..).take_while(|&i| vanilla.name(i).is_some()).count() as i32;
+    assert_eq!(
+        ids.get("minecraft:potion").unwrap().id("gem:haste"),
+        Some(count)
+    );
+    assert!(root.join(crate::content_identity::MARKER).exists());
     fs::remove_dir_all(&scratch).unwrap();
 }
 

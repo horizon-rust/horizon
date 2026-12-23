@@ -41,6 +41,16 @@ Once an SDK is published, its functions, hooks and types keep their shape. Somet
 A published part goes only when keeping it would be wrong or unsafe, or when the vanilla code it stood for is gone. The
 change note then says what breaks and how a mod moves.
 
+## What new API looks like
+
+These keep the next published mistakes away. The surface gate (`tools/ci/surface_report.py`) reminds you of them for what
+a pull request adds. It goes by names, so it can miss one; an exception needs a reason under `[allowed_new]` in
+`tools/ci/surface.toml`.
+
+- **A new struct** is `#[non_exhaustive]` with a constructor ([struct kinds](struct-kinds.md)).
+- **A new hook** carries `EntityRef`, `LivingRef` or `PlayerRef`, never a raw entity id or UUID.
+- **A new call** refuses with an error type of its own, never with a `String`.
+
 ## The `Host` is split by side
 
 A hook receives the game through a host, and the host is a small set of traits, so that a call on the wrong

@@ -673,7 +673,10 @@ impl Game<'_> {
             || matches!(rider, Target::Mob(id) if self.mobs.iter().all(|m| m.id != id || m.removed))
             || matches!(rider, Target::General(id)
                 if self.level_entity(id as i32) != Some(rider)
-                    || !matches!(vehicle, Target::Boat(_) | Target::Cart(_) | Target::Mob(_))
+                    || !matches!(
+                        vehicle,
+                        Target::Boat(_) | Target::Cart(_) | Target::Mob(_) | Target::General(_)
+                    )
                     || (!force && self.general_row(id)?.boarding_cooldown > 0))
             || !matches!(rider, Target::Player | Target::Mob(_) | Target::General(_))
             || rider == vehicle
@@ -696,7 +699,7 @@ impl Game<'_> {
                 .native_vehicle_id(Target::Mob(id))
                 .or_else(|| self.native_vehicle_id(Target::General(id)));
         }
-        if current.is_some() {
+        if current.is_some() || self.general_stack_too_deep(rider, vehicle) {
             return None;
         }
         if !force {
@@ -751,6 +754,33 @@ impl Game<'_> {
         Some(vehicle_id)
     }
 
+    /// General entities riding each other save as one nested record, which
+    /// loads at most `MAX_PASSENGER_DEPTH` riders deep. A deeper stack would
+    /// be lost on reload, so no mount may build one.
+    fn general_stack_too_deep(&self, rider: Target, vehicle: Target) -> bool {
+        fn height(game: &Game<'_>, id: u32, left: usize) -> usize {
+            if left == 0 {
+                return 0;
+            }
+            let above = game.general_riders(id);
+            1 + above
+                .map(|row| height(game, row.id, left - 1))
+                .max()
+                .unwrap_or(0)
+        }
+        let (Target::General(rider), Target::General(vehicle)) = (rider, vehicle) else {
+            return false;
+        };
+        // One vehicle at the bottom plus the riders above it.
+        let most = mod_api::general_entity_limits::MAX_PASSENGER_DEPTH as usize + 1;
+        let below = std::iter::successors(self.general_row(vehicle), |row| {
+            self.general_row(row.mount?)
+        })
+        .take(most)
+        .count();
+        below + height(self, rider, most) > most
+    }
+
     pub(in crate::game) fn set_general_mount(&mut self, id: u32, vehicle: u32, order: i64) {
         let store = &mut self.resident_entities.general;
         let row = store.rows.iter_mut().find(|row| row.id == id).unwrap();
@@ -787,7 +817,7 @@ impl Game<'_> {
     /// Attempts to board a vehicle through the shared server mount path.
     ///
     /// Players and mobs can ride a mob, boat, minecart or generic seat entity.
-    /// General entities can board a mob, boat or minecart. Returns false for
+    /// General entities can board a mob, boat, minecart or general entity. Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Normal mob capacity
     /// follows its species and is bypassed by force; minecarts store one passenger and boats store one

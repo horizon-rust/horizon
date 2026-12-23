@@ -107,6 +107,9 @@ pub(super) struct LanHost {
     /// Guests' commands waiting for the hub to be back in `self.lan`, where
     /// a command can reach every player (game/network/lan_actions/commands.rs).
     pub commands: Vec<super::lan_actions::GuestCommand>,
+    /// The events `lan_process_events` has still to handle. One that hands a player to another game sends the
+    /// rest of theirs along ([`LanHost::take_player_kit`]).
+    pub(super) events: std::collections::VecDeque<HostEvent>,
     /// Commands that asked another region for something and wait for its answer (`/tp <player>` for a player
     /// in another region), with the server tick each first asked in and the one it last ran in: run again once
     /// per tick until answered (game/runtime/region_tasks.rs).
@@ -162,6 +165,7 @@ impl LanHost {
             border_sent: None,
             commands: Vec::new(),
             deferred_commands: Vec::new(),
+            events: Default::default(),
             quiet: Default::default(),
             far: None,
             braked: std::time::Instant::now(),
@@ -238,8 +242,13 @@ impl LanHost {
         {
             return None;
         }
-        let guest = self.hub.hand_guests(&[conn]).pop()?;
+        let mut guest = self.hub.hand_guests(&[conn]).pop()?;
         self.hub.keep_scoreboard_away(&guest);
+        let (theirs, others) = std::mem::take(&mut self.events)
+            .into_iter()
+            .partition(|event| event.follows(&guest));
+        self.events = others;
+        guest.unhandled.extend(theirs);
         let id = guest.entity_id as u32;
         Some(PlayerKit {
             play: self.play.remove(&conn),
@@ -294,6 +303,7 @@ impl LanHost {
         }
         self.broken.append(&mut r.broken);
         self.commands.append(&mut r.commands);
+        self.deferred_commands.append(&mut r.deferred_commands);
         self.quiet.extend(r.quiet.drain(..));
         self.ender_pearls.append(&mut r.ender_pearls);
     }
@@ -1655,6 +1665,7 @@ impl Game<'_> {
             border_sent: None,
             commands: Vec::new(),
             deferred_commands: Vec::new(),
+            events: Default::default(),
             quiet: std::collections::VecDeque::new(),
             far,
             native_commands_sent: None,
@@ -2610,7 +2621,7 @@ impl Game<'_> {
     /// command closed the hub.
     fn lan_process_events(
         &mut self,
-        host: LanHost,
+        mut host: LanHost,
         events: impl IntoIterator<Item = HostEvent>,
         entities: &[EntityState],
         spawn: [f64; 3],
@@ -2620,6 +2631,13 @@ impl Game<'_> {
         // after the loop.
         let timed = horizon_client::spans::recording_here();
         let mut previous = None;
+        for i in 0..host.hub.guests.len() {
+            if !host.hub.guests[i].unhandled.is_empty() {
+                let late = host.hub.guests.update(i, |g| std::mem::take(&mut g.unhandled));
+                host.events.extend(late);
+            }
+        }
+        host.events.extend(events);
         // The arms below borrow the hub through `self.lan` (their helpers take no host:
         // the fork's borrow shape), so the host is put back for the match and taken out
         // again on the way through.
@@ -2628,7 +2646,7 @@ impl Game<'_> {
         self.resume_pending_spawns();
         let mut timings = EventTimings::new(horizon_client::spans::NOTE_MS);
         let mut kinds = KindTotals::default();
-        for event in events {
+        while let Some(event) = self.lan.as_mut().and_then(|host| host.events.pop_front()) {
             if timed && let Some(host) = self.lan.as_ref() {
                 note_event(host, previous.take(), &mut timings, &mut kinds);
             }
@@ -3110,8 +3128,9 @@ impl Game<'_> {
             return;
         };
         host = back;
-        // A command left queued (a region's from its last tick) runs now, before the quiet lines.
-        if !host.commands.is_empty() {
+        // A command left queued (a region's from its last tick) runs now, before the quiet lines;
+        // a held command gets its next try on this tick too, even when nothing else is queued.
+        if !host.commands.is_empty() || !host.deferred_commands.is_empty() {
             self.lan = Some(host);
             horizon_client::spans::time("lan_guest_commands", || self.run_guest_commands());
             host = self
@@ -4884,6 +4903,7 @@ mod tests {
             border_sent: None,
             commands: Default::default(),
             deferred_commands: Default::default(),
+            events: Default::default(),
             quiet: Default::default(),
             far: None,
             native_commands_sent: None,
@@ -6057,6 +6077,7 @@ mod tests {
         };
 
         super::super::native_guest_turn_tests::with_guests(|game| {
+            crate::game::native_entity_refs::tests::load_join_area(game);
             let dir = std::env::temp_dir()
                 .join(format!("hz-integrated-usercache-{}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
@@ -6716,17 +6737,6 @@ mod tests {
             ]
             .into();
             mod_platform::testing::with_mods(mods, || {
-                // The game fixture bypasses content_root, which normally resolves
-                // the particle registry before any hook converts particle values.
-                let particles: Vec<_> = ParticleType::ALL
-                    .iter()
-                    .map(|ty| format!("minecraft:{}", ty.name()))
-                    .collect();
-                mod_api::__private::resolve_particles(particles.iter().map(String::as_str), |id| {
-                    ParticleType::from_name(id)
-                        .map(|ty| mod_api::__private::ParticleKind::Vanilla(ty as u32))
-                })
-                .unwrap();
                 // The zombie's speed is replaced, its hidden strength shown,
                 // its omen back at the default and its regeneration hidden,
                 // and the strength it shows keeps the flag off. The guest's
@@ -6907,6 +6917,8 @@ pub(crate) mod world_spawn_sync_tests {
         );
         guest.placed = true;
         guest.dimension = "minecraft:the_nether".into();
+        // The guest's entity id is taken.
+        game.next_entity = game.next_entity.max(1);
         game.lan.as_mut().unwrap().hub.guests.push(guest);
         rx
     }
@@ -7409,6 +7421,7 @@ mod provenance_vehicle_tests {
                     held: &cargo,
                 });
             }
+            crate::game::native_entity_refs::tests::load_join_area(game);
             game.lan_guest_joined(12, &[], [3.0, 64.0, 5.0]);
             assert!(game.boats.is_empty() && game.world.loaded_entities.is_empty());
             let guest = game
@@ -8115,6 +8128,7 @@ mod merchant_packet_tests {
                 border_sent: None,
                 commands: Default::default(),
                 deferred_commands: Default::default(),
+                events: Default::default(),
                 quiet: Default::default(),
                 far: None,
                 native_commands_sent: None,
