@@ -385,14 +385,58 @@ class BranchBuilds(unittest.TestCase):
                 self.assertIn("Sign Windows binaries (SignPath)", [s["name"] for s in by_name["sign"]["steps"]])
                 self.assertIn("Overlay signed Windows binaries", [s["name"] for s in by_name["release"]["steps"]])
                 self.assertIn("Overlay signed Windows binaries", [s["name"] for s in by_name["publish"]["steps"]])
-                # Notes and the signature check read only; the publish job writes, and only it.
+                # Notes and the signature check read only; only the tag and publish jobs write.
                 self.assertEqual(by_name["release"]["writes"], set())
                 publish = by_name["publish"]
                 self.assertEqual(publish["writes"], {"contents"})
                 self.assertEqual(publish["environment"], "release")
                 self.assertTrue(any(PUBLISH.search(step["run"]) for step in publish["steps"]))
-                self.assertEqual([job["job"] for job in jobs if job["writes"]], ["publish"])
+                self.assertEqual([job["job"] for job in jobs if job["writes"]], ["tag", "publish"])
                 self.assert_writers_run_no_checkout(jobs)
+
+    def test_the_release_takes_the_tag_made_before_the_build(self):
+        # GitHub refuses the run's token a new tag, or a --target, on a commit whose workflow files differ from
+        # main's: each job's script runs here against a `gh` that has that one rule.
+        jobs = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))["jobs"]
+        fake = """
+            gh() {
+              echo "$*" >> calls
+              case "$*" in
+                *"-X DELETE"*) rm tag ;;
+                *"/git/refs -f"*) [[ ! -f tag && ! -f main-moved ]] && echo "${!#}" | cut -d= -f2 > tag ;;
+                *"/git/ref/tags/"*) cat tag ;;
+                "release list"*) cat releases ;;
+                "release create"*) [[ -f tag && " $* " == *" --verify-tag "* && " $* " != *" --target "* ]] &&
+                  echo "$3" >> releases ;;
+              esac
+            }
+        """
+
+        def script(job, folder):
+            return subprocess.run([BASH, "-e", "-c", fake + jobs[job]["steps"][-1]["run"]], cwd=folder,
+                                  env={**os.environ, "GH_REPO": "o/r", "TAG": "launcher@0.2.99", "HEAD": "c0ffee"},
+                                  capture_output=True).returncode
+
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            (folder / "notes").mkdir()
+            (folder / "notes/title.txt").write_text("Horizon launcher 0.2.99")
+            (folder / "releases").write_text("launcher@0.2.98\n")
+            # A failed run gives the tag back.
+            self.assertEqual(script("tag", folder), 0)
+            self.assertEqual(script("untag", folder), 0)
+            self.assertFalse((folder / "tag").exists())
+            # main's workflows change while the build runs: the release goes out on the tag already there.
+            self.assertEqual(script("tag", folder), 0)
+            (folder / "main-moved").touch()
+            self.assertEqual(script("publish", folder), 0)
+            self.assertIn("launcher@0.2.99", (folder / "releases").read_text().split())
+            # A published release keeps its tag.
+            self.assertEqual(script("untag", folder), 0)
+            self.assertTrue((folder / "tag").exists())
+            # A tag on another commit is never released.
+            (folder / "tag").write_text("facade\n")
+            self.assertNotEqual(script("publish", folder), 0)
 
     def test_main_skips_signpath_when_organization_id_is_unset(self):
         variables = {**VARS, "SIGNPATH_ORGANIZATION_ID": ""}

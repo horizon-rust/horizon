@@ -759,6 +759,12 @@ main) are unsigned and run on GitHub-hosted runners; signing stays on main. The 
 run on every run with a token that only reads; a separate publish job, only for main's real release, creates the
 release.
 
+The tag is made by the `tag` job as the run starts, and `publish` releases on it: GitHub lets the run's token tag a
+commit only while its workflow files match main's, and a merge can change them during the build. An `untag` job
+deletes the tag when nothing was published. If `tag` fails with HTTP 403, main's workflow files already differ from the
+chosen commit's: the next run takes a newer one. A rerun of a failed run makes the tag again, so after main's workflow
+files changed, start a new run instead.
+
 - `tools/release_train.py decide --kind launcher` counts the pull requests merged since the last published
   launcher release that changed those paths (not `launcher/links.json`, which the launcher reads from main, nor
   tests or Markdown), with the same batching rule except that the oldest waits 1 hour, not 6 (5 pull requests settled
