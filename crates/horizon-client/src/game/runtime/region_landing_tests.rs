@@ -469,3 +469,107 @@ fn a_held_command_runs_with_no_more_than_the_players_level_now() {
         });
     });
 }
+
+/// What a player's client sent behind the packet that takes them to another game (here a respawn in another level)
+/// is done by the game that has them then: the client does not say it again.
+#[test]
+#[ignore = "daily"]
+fn packets_behind_the_one_that_hands_a_player_off_are_handled_where_they_went() {
+    use horizon_client::lan::guest::InboxItem;
+    use horizon_protocol::packets::play::{self, Serverbound as S};
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, mut b, _shared, _spares| {
+            let dim = a.dim;
+            let sent = [
+                S::ClientCommand(play::ClientCommand { action: 0 }),
+                S::SetCarriedItem(play::SetCarriedItem { slot: 5 }),
+                S::SetCarriedItem(play::SetCarriedItem { slot: 3 }),
+            ];
+            a.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |g| {
+                    g.dead = true;
+                    g.respawn_elsewhere =
+                        Some(("minecraft:the_nether".into(), [40, 70, -8], 0.0, 0.0, true));
+                    g.inbox
+                        .extend(sent.map(|packet| InboxItem::Packet(packet, None)));
+                })
+                .unwrap();
+            region_packet_step(a);
+            assert_eq!(guest_conns(a), [13]);
+            let mut kit = a.regions.tasks.take_handoffs(|_| true).pop().unwrap().kit;
+            assert_eq!(kit.guest.selected, 0, "nothing of it was done here");
+            // Newer input, read only once the older is done.
+            let newer = S::SetCarriedItem(play::SetCarriedItem { slot: 7 });
+            kit.guest.inbox.push_back(InboxItem::Packet(newer, None));
+            b.lan = Some(a.lan.as_ref().unwrap().region_shell());
+            b.give_player_kit(kit, dim);
+            region_packet_step(&mut b);
+            assert_eq!(
+                b.lan.as_ref().unwrap().hub.guest(12).unwrap().selected,
+                3,
+                "both slots, in order"
+            );
+            region_packet_step(&mut b);
+            assert_eq!(b.lan.as_ref().unwrap().hub.guest(12).unwrap().selected, 7);
+        });
+    });
+}
+
+/// A command held for another region's answer runs after its region merges into another, instead of being
+/// dropped with the merged shell.
+#[test]
+#[ignore = "daily"]
+fn a_held_command_runs_after_its_region_merges_into_another() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, shared, spares| {
+            spares.give(spare);
+            let mut born = a
+                .region_topology()
+                .born
+                .into_iter()
+                .next()
+                .expect("a split region");
+            let link = a.regions.link.clone().unwrap();
+            born.game
+                .lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |g| g.permission = 4)
+                .unwrap();
+            let before = level_of(&born.game, 13);
+            a.regions.tasks.tick();
+            // The moved player's command, held on the split region while it waits for another region.
+            let command = super::lan_actions::GuestCommand {
+                conn: 13,
+                command: "xp add @s 5 levels".to_owned(),
+                permission: 4,
+                integrated: false,
+                quiet: false,
+            };
+            born.game
+                .lan
+                .as_mut()
+                .unwrap()
+                .deferred_commands
+                .push((command, 0, 0));
+            // The split region merges back into the first one.
+            a.absorb_region(&mut born.game);
+            shared.map.reassign(born.id, link.id);
+            assert_eq!(
+                a.lan.as_ref().unwrap().deferred_commands.len(),
+                1,
+                "the merge keeps the held command"
+            );
+            a.run_guest_commands();
+            assert!(
+                a.lan.as_ref().unwrap().deferred_commands.is_empty(),
+                "ran"
+            );
+            assert_eq!(level_of(a, 13), before + 5);
+        });
+    });
+}
