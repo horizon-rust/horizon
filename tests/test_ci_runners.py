@@ -1279,15 +1279,23 @@ class TryRunTests(unittest.TestCase):
         self.assertIn("HORIZON_STAGE_TOOL=", report[0])
         self.assertIn("EVENT: ${{ github.event_name }}\n", report[0])
         self.assertNotIn("continue-on-error", report[0])
-        # The base's compiled layouts come from the store main's runs fill (wire-layouts, by commit).
+        # The base's compiled layouts come from the store main and the merge queue fill (wire-layouts, by commit).
         self.assertIn('WIRE_LAYOUTS_STORE="${CARGO_TARGET_DIR:-$PWD/target}/wire-layouts"', report[0])
         store = [step for step in steps if "--store-layouts" in step]
         self.assertEqual(len(store), 1)
         self.assertIn("if: github.event_name != 'pull_request'", store[0])
         self.assertIn('--store-layouts "$CARGO_TARGET_DIR/wire-layouts"', store[0])
-        # Only a push to main stores one: the merge queue saves the disk too.
-        self.assertIn('if [ "$GITHUB_EVENT_NAME" = push ] && [ "$GITHUB_REF" = refs/heads/main ]; then\n'
-                      '              python3 tools/ci/surface_report.py --store-layouts', store[0])
+        # What those runs store reaches pull requests as an artifact of the commit, fetched before both comparisons.
+        self.assertIn('mod_api_baseline.py stage "$CARGO_TARGET_DIR" "$GITHUB_SHA" "$RUNNER_TEMP/mod-api-base"',
+                      store[0])
+        upload = [step for step in steps if "name: mod-api-base-${{ github.sha }}\n" in step]
+        self.assertEqual(len(upload), 1)
+        self.assertIn("github.event_name != 'pull_request'", upload[0])
+        fetch = [step for step in steps if "mod_api_baseline.py fetch" in step]
+        self.assertEqual(len(fetch), 1)
+        self.assertIn("github.event_name == 'pull_request'", fetch[0])
+        self.assertIn('fetch "$CARGO_TARGET_DIR" --commit HEAD^1', fetch[0])
+        self.assertLess(steps.index(fetch[0]), steps.index(report[0]))
 
     def test_the_windows_build_runs_by_hand_and_saves_no_cache(self):
         block = dict(jobs((WORKFLOWS / "ci.yml").read_text()))["windows-x64"]
