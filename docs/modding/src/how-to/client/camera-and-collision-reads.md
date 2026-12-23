@@ -190,6 +190,11 @@ a plain read-only value with no conversion into `LivingRef`;
 `Host::living` on a client still resolves only the local player, because
 that handle carries writes.
 
+`ClientHost::client_item_entity_stack(entity)` reads the stack of a dropped item entity the server
+shows this client (`ItemEntity.getItem`), from the entity data the server sent. It is `None` for a
+stale handle, an entity this client is not shown, another kind of entity, or an empty or unreadable
+stack.
+
 A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 `eye_position(host)`. For the local player these use the current predicted body and pose;
 for a tracked target they use the client's displayed body. Stale handles and entities the

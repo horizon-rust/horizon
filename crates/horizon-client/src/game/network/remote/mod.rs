@@ -1126,7 +1126,7 @@ impl Game<'_> {
     fn item_id(&self, name: &str) -> i32 {
         self.item_id_body(name)
     }
-    pub(super) fn to_stack(&self, s: &Option<Stack>) -> Option<ItemStack> {
+    pub(in crate::game) fn to_stack(&self, s: &Option<Stack>) -> Option<ItemStack> {
         self.to_stack_body(s)
     }
     pub(super) fn to_network(&self, s: &Option<ItemStack>) -> Option<Stack> {
