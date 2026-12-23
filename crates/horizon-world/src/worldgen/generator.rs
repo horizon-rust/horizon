@@ -527,8 +527,8 @@ struct PipelineCore<R: RandomSource> {
 /// The level (`core`) is shared by [`Pipeline::sibling`]s: they are separate generators over the
 /// same level, as if each were built from scratch, but hold the samplers, tables and caches once.
 /// What stays a pipeline's own is what generation changes in ways a neighbour must not see: its
-/// structure starts (their pieces carry one-shot placement flags), its manual structure
-/// definitions and the old world it blends with.
+/// structure starts (their pieces carry one-shot placement flags) and its manual structure
+/// definitions. The old world it blends with is given once, before it has siblings.
 struct Pipeline<R: RandomSource> {
     core: Arc<PipelineCore<R>>,
     pub(super) structures: Option<super::generator_structures::StructureState>,
@@ -2717,7 +2717,8 @@ where
                 .as_ref()
                 .map(super::generator_structures::StructureState::sibling),
             manual_structures: std::sync::OnceLock::new(),
-            old_world: std::sync::OnceLock::new(),
+            // The shared biome cache holds biomes blended with it.
+            old_world: self.old_world.clone(),
         })
     }
     fn reseeded(&self, seed: i64) -> Option<Result<OverworldGenerator, GeneratorError>> {
@@ -3900,13 +3901,10 @@ impl OverworldGenerator {
         self.pipeline.data()
     }
     /// A generator over the same level that shares this one's seeded samplers, tables and caches
-    /// of what depends on the seed and the position alone (a chunk's biomes, the density
-    /// lattice, the carvers' biomes), and is otherwise as one built from the same inputs:
-    /// its structure starts are its own and empty (each start's pieces carry one-shot
-    /// placement flags, which a neighbour decorating another region must not consume), and it has
-    /// no saved starts or old world, whatever this one was given. It generates exactly what a
-    /// generator built from scratch would, for the memory of one level's tables where each
-    /// thread that generates on the side would otherwise hold its own.
+    /// (a chunk's biomes, the density lattice, the carvers' biomes). Its structure starts are its
+    /// own and empty: their pieces carry one-shot placement flags, which a neighbour decorating
+    /// another region must not consume. It has no saved starts. The cached biomes are blended
+    /// with the old world, so [`Self::set_old_world`] comes before the first sibling.
     pub fn sibling(&self) -> Self {
         Self {
             pipeline: self.pipeline.sibling(),
