@@ -14,7 +14,7 @@ we have to the max") every job that can runs on our own machines, and GitHub's p
 | `playhorizon-light-1`…`-12` | playhorizon (partner's server, 8 vCPU) | `horizon-light`, `playhorizon-light` | The bots that run main's own scripts: `pr labels`, `overlap note`, `cancel-on-close`, `claim command`, `triage command`, `mojang republish`, `nightly build`'s `answer`, and `checks`' `parity-scope` |
 | `playhorizon-ci-1`, `playhorizon-ci-2` | playhorizon | `playhorizon-ci` | Nothing routed since 2026-11-03 (they took `checks` of this repository's own pull requests with the old `SELF_HOSTED_CI=all`) |
 | `playhorizon-horizon` | playhorizon, when registered | `horizon-game` | Pull-request parity ([release-flow.md](release-flow.md#the-parity-job)): automatic only with `SELF_HOSTED_PARITY=true`, otherwise only a `run-parity`/`frame-identity` label queues it; no current repository runner advertises this label |
-| `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` every night and on trusted manual dispatches on `main`; [hosted parity](#hosted-parity)'s Detroit part in full runs of `main` |
+| `z2-parity-main` | z2-mini Linux, dedicated service user | `horizon-parity-main` | `parity-main` every night and on trusted manual dispatches on `main` |
 | `ludovics-mac-mini*` | Mac mini, gone since 2026-12 | `horizon-release`, `horizon-nightly` | The nightly audit and any remaining Mac-only job wait for a Mac; the game's macOS builds run on GitHub's `macos-15` |
 
 The parity service has a private, read-only copy of the imported Minecraft data. Its systemd unit hides all user homes,
@@ -224,18 +224,6 @@ plan had nothing to run.
   harnesses once more at the same commit, on the same runner, and the shard passes only when they all pass then. Each
   harness that needed it is named in the verdict, and again wherever a Nightly takes the commit. Runs by name or by
   `base` have no rerun.
-- **Detroit's part.** A full run of main has parity-main's runner run what hosted runners can't
-  (`hosted parity on Detroit`, the `hosted` excludes of `tools/parity_hosts.json`), because their data leaves it out:
-
-  | Harnesses | What is missing |
-  | --- | --- |
-  | `ambient_sound`, `audio_attributes`, `music`, `situational_music`, `sound_engine`, `sound_event`, `subtitle` | the vanilla sounds |
-  | `pack_screen`, `creative` | the languages besides en_us |
-  | `entity_model` | the decompiled client sources |
-  | `datafix` (6 shards) | the official server jars of 1.18.2 to 26.2 |
-
-  That runner takes one job at a time, so this part waits while parity-main's nightly run goes on, and the next full run
-  with it. Runs of other branches never reach it: the plan names no harnesses for it, and its own hook refuses them.
 - **The verdict.** `hosted parity verdict` ends with the tested commit, the harnesses planned, passed and failed
   (by name), those that passed only when run again or on a retry, did not finish, or were left out (with why, as one escaped line), and
   the known failing ones that failed again, passed in every harness or shard they cover (those can come off
@@ -261,7 +249,7 @@ unreadable or unexpected is not green:
 
 - the run is `parity-hosted.yml`'s, of a push or a hand start on main, in this repository and not a fork (repository
   ids compared), at exactly that commit, finished with success. The newest full run at the commit decides;
-- the plan job, every shard from 1 to N once, Detroit's part and the verdict job all succeeded in the run's last attempt;
+- the plan job, every shard from 1 to N once and the verdict job all succeeded in the run's last attempt;
 - the verdict, downloaded by that run's id, names this run, this attempt and this commit alone (not merged with a newer
   main), the full selection, no failure and nothing unfinished;
 - every harness in that commit's tree was planned, or is left out for a reason that holds everywhere: named only, deep

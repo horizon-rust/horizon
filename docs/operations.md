@@ -58,9 +58,9 @@ Everything below runs by itself on GitHub; you only step in when something is wr
 - **The reviewers' picks:** `/nightly status` shows the set, `/nightly clear` builds main alone.
 - **Launcher releases** follow the same train (`launcher.yml`).
 
-The Nightly's macOS builds and its smoke test run on GitHub's hosted macOS runners. Hosted parity's full runs
-of main take a few harnesses to the dedicated z2-mini Linux runner described below, which also runs parity-main every
-night. While that runner is missing no newer commit turns green, and players keep the last published build.
+The Nightly's macOS builds and its smoke test run on GitHub's hosted macOS runners. The vanilla harnesses
+they wait for run on Blacksmith's. parity-main, a second look every night, runs on the dedicated z2-mini Linux runner
+described below; no Nightly waits for it.
 
 ## Self-hosted runners are offline
 
@@ -74,7 +74,7 @@ is waiting, and closes it once the runners are back.
 | `horizon-light` (bots) | Triage and claim commands, labels, overlap notes, the Mojang check | An organisation owner sets `SELF_HOSTED_CI` to `off` (Settings → Secrets and variables → Actions → Variables). Then everything runs on GitHub |
 | `horizon-checks` | `verify` of pull requests ending in 0, approved forks' included | Same switch (`off` or `light`), then re-run the waiting checks. Forks' pull requests see no repository variable, so they wait for these runners |
 | `horizon-game` | A deliberately requested parity job (a `run-parity` label) or a hand-started nightly/JFR run | No current repository runner advertises this label, and automatic pull-request parity no longer queues for one (`SELF_HOSTED_PARITY` unset, #21695). It isn't required: merge on `verify`, label pull requests that touch gameplay `needs-proof`, and cancel a labelled run still waiting. Once a `horizon-game` runner is registered, set `SELF_HOSTED_PARITY=true` to restore automatic pull-request parity |
-| `horizon-parity-main` | Hosted parity's Detroit part (the Nightly waits for it) and parity-main on main | Check the `z2-parity-main` service on z2-mini. Do not route pull requests or fork jobs to this label |
+| `horizon-parity-main` | parity-main's nightly run on main; no Nightly waits for it | Check the `z2-parity-main` service on z2-mini. Do not route pull requests or fork jobs to this label |
 | `horizon-release` | The launcher's macOS release builds | Nothing can be done on GitHub. No launcher release until a Mac is back (the game's macOS builds run on GitHub's `macos-15`) |
 
 What keeps working without them: `verify` and merging, triage and labels (once `SELF_HOSTED_CI=off`), Kira, the

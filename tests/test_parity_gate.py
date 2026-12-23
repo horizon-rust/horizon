@@ -39,10 +39,10 @@ class World:
         self.runs = [self.run]
         self.jobs = [{"name": name, "conclusion": "success"} for name in (
             "hosted parity spacing", "hosted parity plan", "hosted parity 1/2 (game)", "hosted parity 2/2 (world)",
-            "hosted parity on Detroit", "hosted parity verdict")]
+            "hosted parity verdict")]
         self.record = {"run": "70", "attempt": "1", "event": "push", "ref": "refs/heads/main", "commit": SHA,
                        "merged_into_main": None, "selection": "full", "passed": True, "planned": 4,
-                       "harnesses": ["food", "light", "sculk", "music"], "detroit": ["music"], "harnesses_passed": 3,
+                       "harnesses": ["food", "light", "sculk", "music"], "harnesses_passed": 3,
                        "failed": [], "did_not_finish": [], "known_failing_failed": ["sculk"], "passed_on_rerun": [],
                        "left_out": {"lan_integration": "named only: long"}}
         self.artifacts = [{"id": 900, "name": gate.VERDICT, "expired": False, "workflow_run": {"id": 70}}]
@@ -111,11 +111,6 @@ class ParityGateTests(unittest.TestCase):
             world.run["event"] = world.record["event"] = "workflow_dispatch"
         self.assertIsNone(self.problem(by_hand))
 
-        def nothing_for_detroit(world):
-            world.record["detroit"] = []
-            world.job("hosted parity on Detroit")["conclusion"] = "skipped"
-        self.assertIsNone(self.problem(nothing_for_detroit))
-
     def test_only_this_workflows_run_of_main_in_this_repository_at_this_commit_counts(self):
         for key, value in (("path", ".github/workflows/other.yml"), ("event", "pull_request"),
                            ("event", "pull_request_target"), ("head_branch", "feature"), ("head_branch", "Main"),
@@ -149,7 +144,7 @@ class ParityGateTests(unittest.TestCase):
                        {"ref": "refs/heads/feature"}, {"merged_into_main": OTHER}, {"passed": False}, {"passed": 1},
                        {"failed": ["food"]}, {"failed": None}, {"did_not_finish": ["food"]}, {"did_not_finish": None},
                        {"harnesses": ["food", "food", "sculk", "music"]}, {"harnesses": None}, {"planned": 5},
-                       {"harnesses_passed": 2}, {"detroit": None}, {"selection": "other"},
+                       {"harnesses_passed": 2}, {"selection": "other"},
                        {"left_out": {"lan_integration": "needs the vanilla sounds"}}, {"left_out": None}):
             with self.subTest(change=change):
                 self.assertIsNotNone(self.problem(lambda world: world.record.update(change)))

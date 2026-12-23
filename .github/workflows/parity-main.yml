@@ -7,8 +7,7 @@ name: parity-main
 # for the merge that broke them is not part of this run (tools/parity_main.py bisect, by hand).
 on:
   schedule:
-    # 02:17 in Berlin's winter, when few merges land: it takes 4-6 hours, and hosted parity's own jobs on this runner
-    # wait meanwhile.
+    # 02:17 in Berlin's winter, when few merges land: it takes 4-6 hours.
     - cron: '17 1 * * *'
   workflow_dispatch:
 permissions:

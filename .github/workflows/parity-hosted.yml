@@ -4,8 +4,7 @@ name: parity-hosted
 # downloads the game. Runs start from caches that only runs of main write; what is made from the data is sealed in them
 # (see the run job).
 # A full run of main is what a Nightly and an SDK wait for (tools/parity_gate.py, docs/release-flow.md#parity-on-main):
-# it runs again, once, what failed, and adds the few harnesses hosted runners can't run, on parity-main's runner (the
-# detroit job). Every other run is advisory; its result is not the Mac's `parity / parity`.
+# it runs again, once, what failed. Every other run is advisory; its result is not the Mac's `parity / parity`.
 # A push to main runs every harness hosted runners can run, for that commit alone, at most every 3 hours (the spacing
 # job) and one run at a time (below).
 # Started by hand: gh workflow run parity-hosted.yml --ref <branch> -f harnesses="food light" (or -f base=<commit>,
@@ -159,7 +158,6 @@ jobs:
       java: ${{ steps.keys.outputs.java }}
       prepare: ${{ steps.keys.outputs.prepare }}
       saves: ${{ steps.gate.outputs.saves }}
-      detroit: ${{ steps.plan.outputs.detroit }}
       trusted: ${{ steps.trusted.outputs.sha }}
       sealed: ${{ steps.trusted.outputs.sealed }}
     steps:
@@ -292,7 +290,6 @@ jobs:
           HARNESSES: ${{ inputs.harnesses }}
           FULL: ${{ inputs.full }}
           EVENT: ${{ github.event_name }}
-          SAVES: ${{ steps.gate.outputs.saves }}
           PARITY_SHARED: ${{ runner.temp }}/parity-shared
         run: |
           set -euo pipefail
@@ -311,9 +308,8 @@ jobs:
           echo "full=$([ "${selection[0]}" = --all ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
           python3 tools/parity_plan.py --hosted "${known[@]}" --plan "$RUNNER_TEMP/plan.json" -- "${selection[@]}" |
             tee -a "$GITHUB_STEP_SUMMARY"
-          python3 - "${selection[0]}" <<'EOF'
+          python3 - <<'EOF'
           import json, os, sys
-          full = sys.argv[1] == "--all"
           plan = json.load(open(os.path.join(os.environ["RUNNER_TEMP"], "plan.json")))
           # For the verdict, which has no checkout: each known failing entry (a harness's or one shard's) with every
           # harness or shard it covers, those left out of this plan included: it can come off only when all of them
@@ -331,13 +327,7 @@ jobs:
           include = [{"shard": index, "of": len(shards), "group": shard["group"], "harnesses": " ".join(shard["harnesses"]),
                       "saves_build": first[shard["group"]] == index}
                      for index, shard in enumerate(shards, 1)]
-          # A full run of main has parity-main's runner run what hosted runners can't (the detroit job): planned then,
-          # not left out. That runner takes main's code only, so any other run leaves them out.
-          detroit = plan["elsewhere"] if os.environ["SAVES"] == "true" and full else []
-          for name in detroit:
-              del plan["left_out"][name]
           with open(os.environ["GITHUB_OUTPUT"], "a") as output:
-              output.write(f"detroit={' '.join(detroit)}\n")
               output.write(f"matrix={json.dumps({'include': include})}\n")
               output.write(f"shards={len(shards)}\n")
               output.write(f"left_out={json.dumps(plan['left_out'])}\n")
@@ -764,6 +754,10 @@ jobs:
           path: ${{ runner.temp }}/parity-hosted-logs/
           if-no-files-found: ignore
           retention-days: 3
+      # The sample worlds datafix made stay in the cached state; the older servers and Java that made them don't.
+      - name: The sample worlds' servers removed
+        if: ${{ !cancelled() && needs.plan.outputs.saves == 'true' }}
+        run: rm -rf .local/datafix/servers .local/datafix/java .local/datafix/gen
       # The saves: main's runs only (the plan's `saves`), whether its harnesses passed or not, once they ran. An entry
       # whose exact key exists (the same commit again) is not saved twice. The dataset and the prepared resources are
       # the same for every shard (the first saves them), the build folders for every shard of a group (its first).
@@ -870,74 +864,6 @@ jobs:
           path: ${{ env.SEALED }}/build
           key: ${{ steps.entries.outputs.build }}
 
-  # What hosted runners can't run (their data leaves it out: tools/parity_hosts.json "hosted"), on parity-main's runner
-  # as parity-main.yml runs it, and only in a full run of main. Its data stays there: a results file and the logs of
-  # what failed are all that leaves. That runner takes one job at a time and none but main's (its own hook refuses
-  # the rest), so this job may wait for parity-main's nightly run.
-  detroit:
-    name: hosted parity on Detroit
-    needs: plan
-    if: needs.plan.outputs.detroit != ''
-    runs-on: [self-hosted, linux, horizon-parity-main]
-    timeout-minutes: 300
-    env:
-      PARITY_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
-      PARITY_KEEP_FIRST_LOGS: "1"
-      PARITY_HOSTS: ''
-      # As parity-main.yml, where these are explained.
-      HORIZON_SHARED_SOURCE: /srv/horizon-parity-main/source
-      HORIZON_PREPARED_CACHE: /srv/horizon-parity-main/cache
-      HORIZON_PERSISTENT_CACHE: 'true'
-      PARITY_SHARED: /srv/horizon-parity-main/cache/parity-shared
-      HORIZON_COMPILE_LOCK_ROLE: main
-      HARNESSES: ${{ needs.plan.outputs.detroit }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ needs.plan.outputs.head }}
-          fetch-depth: 0
-          persist-credentials: false
-          clean: false
-      - uses: dtolnay/rust-toolchain@b725eda525362e7cf34af9a7243cac1e3f01a7ec # stable, 2026-11
-        with:
-          toolchain: stable
-      - name: Tools from the runner
-        run: bash tools/ci/runner-env.sh
-      - name: Vanilla data, and resources prepared by this preparer
-        run: bash tools/ci/vanilla-data.sh
-      - name: The harnesses hosted runners can't run
-        id: harnesses
-        continue-on-error: true
-        # exec: a cancelled job's signals reach tools/parity.py, which stops its builds' process groups.
-        run: |
-          rm -rf "$RUNNER_TEMP/parity-hosted-logs"
-          touch "$RUNNER_TEMP/harnesses-started"
-          read -ra names <<< "$HARNESSES"
-          exec python3 tools/parity.py --timeout 2400 "${names[@]}"
-      - name: The failed harnesses again, this runner's verdict
-        if: steps.harnesses.outcome == 'failure'
-        timeout-minutes: 50
-        env:
-          HORIZON_COMPILE_LOCK_ROLE: 'off'
-        run: |
-          rm -rf .local/parity-runner/batch-logs
-          if [ -d .local/parity-runner/logs ]; then cp -R .local/parity-runner/logs .local/parity-runner/batch-logs; fi
-          python3 tools/parity_main.py verdict "$(git rev-parse HEAD^1)"
-      - name: The logs to keep
-        if: always()
-        run: |
-          read -ra names <<< "$HARNESSES"
-          python3 tools/parity_results.py detroit "$RUNNER_TEMP/parity-hosted-logs" "$RUNNER_TEMP/harnesses-started" \
-            "${names[@]}"
-      - name: Upload the logs to keep
-        if: always()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: parity-hosted-logs-detroit
-          path: ${{ runner.temp }}/parity-hosted-logs/
-          if-no-files-found: ignore
-          retention-days: 3
-
   # The job to read: it fails when hosted parity failed or did not run at all. Its summary is the verdict: the tested
   # commit, how many harnesses were planned and passed, which failed, passed only when run again or did not finish,
   # which known failing ones passed, and what was left out and why. tools/parity_gate.py reads it with the run's jobs. The same as JSON in the parity-hosted-verdict artifact
@@ -945,7 +871,7 @@ jobs:
   # push run the spacing job skipped passes with its one line, and leaves no verdict: the newest verdict is a real one.
   result:
     name: hosted parity verdict
-    needs: [spacing, plan, run, detroit]
+    needs: [spacing, plan, run]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -967,8 +893,6 @@ jobs:
           PLAN: ${{ needs.plan.result }}
           DATA: ${{ needs.plan.outputs.data }}
           RUN: ${{ needs.run.result }}
-          DETROIT: ${{ needs.detroit.result }}
-          DETROIT_HARNESSES: ${{ needs.plan.outputs.detroit }}
           SHARDS: ${{ needs.plan.outputs.shards }}
           LEFT_OUT: ${{ needs.plan.outputs.left_out }}
           MATRIX: ${{ needs.plan.outputs.matrix }}
@@ -1008,8 +932,6 @@ jobs:
               return re.sub(r"([\\`*_{}\[\]()<>#+!|~&-])", r"\\\1", json.dumps(text)[1:-1])
           planned = [name for shard in parsed(env["MATRIX"], {}).get("include", []) if isinstance(shard, dict)
                      for name in str(shard.get("harnesses", "")).split()]
-          detroit = env["DETROIT_HARNESSES"].split()
-          planned += detroit
           # {entry: every harness or shard it covers}, from the plan job.
           known = {str(entry): [str(name) for name in names]
                    for entry, names in parsed(env["KNOWN_FAILING"], {}).items() if isinstance(names, list)}
@@ -1051,8 +973,6 @@ jobs:
               verdict, ok = "Hosted parity: nothing to run.", True
           elif run != "success":
               verdict, ok = f"FAILED: hosted parity's shards ended {run}: see their jobs", False
-          elif detroit and env["DETROIT"] != "success":
-              verdict, ok = f"FAILED: hosted parity on Detroit ended {env['DETROIT']}: see its job", False
           elif not lists:
               verdict, ok = "FAILED: incomplete: the shards' results could not be downloaded", False
           elif unfinished:
@@ -1060,7 +980,7 @@ jobs:
           elif blocking:
               verdict, ok = f"FAILED: {len(blocking)} harnesses failed", False
           else:
-              verdict, ok = f"Hosted parity passed: {shards} shards{' and Detroit' if detroit else ''}.", True
+              verdict, ok = f"Hosted parity passed: {shards} shards.", True
           if reran:
               # Said wherever the verdict is read: a real fault that shows now and then must not hide behind a rerun.
               verdict += f" Passed only when run again: {listed(reran)}."
@@ -1069,7 +989,7 @@ jobs:
           selection = "full" if env["FULL"] == "true" else "subset"
           record = {"run": env.get("GITHUB_RUN_ID"), "attempt": env.get("GITHUB_RUN_ATTEMPT"), "event": env["EVENT"], "ref": env["REF"], "commit": head,
                     "merged_into_main": main, "selection": selection, "passed": ok, "verdict": verdict,
-                    "planned": len(planned), "harnesses": planned, "detroit": detroit, "harnesses_passed": len(passed) if lists else None,
+                    "planned": len(planned), "harnesses": planned, "harnesses_passed": len(passed) if lists else None,
                     **{key: value if lists else None for key, value in (
                         ("failed", blocking), ("passed_on_retry", retried), ("passed_on_rerun", reran),
                         ("known_failing_failed", again),

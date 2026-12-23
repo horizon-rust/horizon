@@ -12,7 +12,7 @@ Hosted parity's run counts only when all of this holds; anything missing, unread
 - the runs API names it as that workflow file's, a push or hand start on main, in this repository and not a fork, at
   that commit, finished with success. The newest full run at the commit decides; a push run the spacing job ended is
   green with no verdict, and is never one;
-- its jobs: the plan, each shard 1 to N once, Detroit's part (whenever the plan has one) and the verdict all succeeded;
+- its jobs: the plan, each shard 1 to N once and the verdict all succeeded;
 - its verdict (the artifact asked for by that run's id, so only its own jobs wrote it): this run and attempt, this
   commit, not merged with another, the full selection, nothing failed, nothing unfinished;
 - every harness the commit's tree holds was planned, or is left out for a reason that leaves it out of parity-main too
@@ -44,7 +44,6 @@ BRANCH = "main"
 EVENTS = ("push", "workflow_dispatch")
 SHARD = re.compile(r"hosted parity (\d+)/(\d+) \([a-z+]+\)")
 JOBS = ("hosted parity plan", "hosted parity verdict")
-DETROIT = "hosted parity on Detroit"
 # Why tools/parity_plan.py left a harness out, where parity-main doesn't run it or wait for it either.
 NOT_GATING = ("named only: ", "deep tier: ", "known failing: ")
 MAX_VERDICT = 1 << 20
@@ -127,7 +126,7 @@ def verdict(run):
     return record
 
 
-def check_jobs(run, detroit):
+def check_jobs(run):
     listed = api(f"actions/runs/{run['id']}/jobs?filter=latest&per_page=100")
     require(listed["total_count"] == len(listed["jobs"]), "not all its jobs could be read")
     ended = {}
@@ -138,7 +137,7 @@ def check_jobs(run, detroit):
     counts = {int(match[2]) for match in shards.values()}
     require(len(counts) == 1 and sorted(int(match[1]) for match in shards.values()) == list(range(1, max(counts) + 1)),
             "a shard is missing")
-    for name in (*JOBS, *shards, *([DETROIT] if detroit else [])):
+    for name in (*JOBS, *shards):
         require(ended.get(name) == "success", f"its job {name} ended {ended.get(name) or 'missing'}")
 
 
@@ -149,8 +148,7 @@ def check_verdict(run, record, sha):
         require(key in record and record[key] == wanted and type(record[key]) is type(wanted),
                 f"its verdict's {key} is {str(record.get(key, 'missing'))[:200]}")
     harnesses, left_out = record.get("harnesses"), record.get("left_out")
-    require(isinstance(harnesses, list) and isinstance(left_out, dict) and isinstance(record.get("detroit"), list),
-            "its verdict lists no harnesses")
+    require(isinstance(harnesses, list) and isinstance(left_out, dict), "its verdict lists no harnesses")
     require(len(harnesses) == len(set(harnesses)) == record.get("planned") and harnesses, "its verdict's counts differ")
     require(len(record.get("known_failing_failed", [])) + record.get("harnesses_passed", 0) == len(harnesses),
             "not every planned harness has a result")
@@ -176,7 +174,7 @@ def hosted(sha):
                 continue  # a few harnesses by name: says nothing about the rest
             require(run["conclusion"] == "success", f"run {run['id']} ended {run['conclusion']}")
             check_verdict(run, record, sha)
-            check_jobs(run, record["detroit"])
+            check_jobs(run)
             return None, record
         return "no finished full run of hosted parity on main at this commit", None
     except NotGreen as problem:

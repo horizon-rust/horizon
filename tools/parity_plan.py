@@ -208,7 +208,8 @@ def plan(names, groups, count, seconds=None):
     return planned
 
 
-# The reasons that leave a harness out of every automatic run; any other is hosted runners' own (their data, mostly).
+# The reasons that leave a harness out of every automatic run; any other is hosted runners' own, and a Nightly doesn't
+# go past it (tools/parity_gate.py).
 NOT_AUTOMATIC = ("named only: ", "deep tier: ", "known failing: ")
 
 
@@ -317,9 +318,7 @@ def main(argv=None):
         return 1
     shards = plan(names, groups, count, seconds) if names else []
     Path(args.plan).write_text(json.dumps({"shards": [{"group": group, "harnesses": harnesses}
-                                                      for group, harnesses in shards], "left_out": left_out,
-                                          "elsewhere": [name for name, why in left_out.items()
-                                                        if not why.startswith(NOT_AUTOMATIC)]},
+                                                      for group, harnesses in shards], "left_out": left_out},
                                           indent=1) + "\n", encoding="utf-8")
     for index, (group, harnesses) in enumerate(shards, 1):
         print(f"shard {index}/{len(shards)} {group}: {len(harnesses)}: {' '.join(harnesses)}")

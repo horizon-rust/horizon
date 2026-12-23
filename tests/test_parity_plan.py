@@ -182,11 +182,10 @@ class MainTests(unittest.TestCase):
             return code, json.loads(path.read_text(encoding="utf-8")) if path.exists() else None
 
     def test_the_plan_lists_what_was_left_out_and_why(self):
-        code, written = self.plan(["food"], {"lan": "named only: slow", "music": "no sounds"})
+        code, written = self.plan(["food"], {"lan": "named only: slow"})
         self.assertEqual(code, 0)
         self.assertEqual(written, {"shards": [{"group": "world", "harnesses": ["food"]}],
-                                   "left_out": {"lan": "named only: slow", "music": "no sounds"},
-                                   "elsewhere": ["music"]})
+                                   "left_out": {"lan": "named only: slow"}})
 
     def test_a_plan_beyond_githubs_matrix_limit_is_refused(self):
         self.assertEqual(self.plan(["food"], {}, needed=parity_plan.MATRIX_LIMIT + 1), (1, None))
