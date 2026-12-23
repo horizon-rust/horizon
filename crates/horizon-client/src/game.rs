@@ -982,15 +982,31 @@ fn portal_ticket_can_expire(
     world: &World,
     ticket: &horizon_client::ticket_levels::PortalTicket,
 ) -> bool {
-    use horizon_client::ticket_levels::{BLOCK_TICKING, ENTITY_TICKING};
-    let r = match ticket.level {
-        l if l <= i32::from(ENTITY_TICKING) => 2,
-        l if l == i32::from(BLOCK_TICKING) => 1,
-        _ => 0,
-    };
+    let r = timed_ticket_reach(ticket);
     let (x, z) = ticket.chunk;
     world.chunks.get(&(x, z)).is_some_and(|c| c.lit)
         && (-r..=r).all(|dz| (-r..=r).all(|dx| world.chunks.contains_key(&(x + dx, z + dz))))
+}
+/// How far around its chunk a timed ticket waits for the neighbours to load.
+fn timed_ticket_reach(ticket: &horizon_client::ticket_levels::PortalTicket) -> i32 {
+    use horizon_client::ticket_levels::{BLOCK_TICKING, ENTITY_TICKING};
+    match ticket.level {
+        l if l <= i32::from(ENTITY_TICKING) => 2,
+        l if l == i32::from(BLOCK_TICKING) => 1,
+        _ => 0,
+    }
+}
+/// `TicketStorage.canTicketExpire` for a timed ticket. `ChunkHolder.isReadyForSaving` asks
+/// whether the chunk's futures are done, not whether they succeeded, so the ticket of a failed
+/// load counts down too. It would never end otherwise: it keeps its chunks asked for, and the
+/// streamer retries a failed one only once nothing does.
+fn timed_ticket_can_expire(
+    world: &World,
+    streaming: &Streaming,
+    ticket: &horizon_client::ticket_levels::PortalTicket,
+) -> bool {
+    portal_ticket_can_expire(world, ticket)
+        || streaming.load_failed(world, ticket.chunk, timed_ticket_reach(ticket))
 }
 /// Key events carry the scancode's US-layout code, which ignores XKB options like
 /// `caps:swapescape`. For the keys whose meaning the keymap may remap, take the code
@@ -6507,6 +6523,7 @@ impl Game<'_> {
         prepared: world_loading::PreparedWorld,
         sync: Option<lan::sync::SyncPreload>,
     ) -> Result<()> {
+        use horizon_client::spans::startup;
         self.reset_tutorial();
         // Another world: its generator, not the last one's Density line.
         self.debug_density.borrow_mut().clear();
@@ -6542,7 +6559,9 @@ impl Game<'_> {
         self.end.set_locator(locator);
         self.share_spawn_conditions();
         self.score = Default::default();
-        let stack = self.open_world_datapacks(&level.enabled_features)?;
+        let stack = startup::time("open.datapacks", || {
+            self.open_world_datapacks(&level.enabled_features)
+        })?;
         if let Some(tables) = &self.world_tables {
             for id in [
                 "minecraft:overworld",
@@ -6566,6 +6585,7 @@ impl Game<'_> {
         self.session_lock = Some(session_lock);
         self.bind_parts()?;
         self.refresh_recipe_property_context();
+        let sync_step = startup::step("open.sync_data");
         // Keep the no-pack preload; a world's packs replace it atomically (reloads keep sync).
         lan::sync::open_world_sync_data(
             &self.options.resources,
@@ -6578,6 +6598,7 @@ impl Game<'_> {
                 .map(|tables| tables.bound.files.clone()),
         )
         .map_err(|e| format!("world registries: {e}"))?;
+        drop(sync_step);
         // Adopt the no-pack preload before mod hooks below call `registry_sync()`;
         // otherwise `sync_data` misses the cache and builds network recipes twice (#25257).
         if let Some(sync) = sync {
@@ -6587,7 +6608,8 @@ impl Game<'_> {
         }
         // Warm this world's pack-aware loot data before gameplay can unpack
         // a container's pending table on its first inventory access.
-        self.load_server_loot();
+        startup::time("open.loot", || self.load_server_loot());
+        let data_step = startup::step("open.saved_data");
         // MinecraftServer's constructor reads CustomBossEvents before any
         // server event.
         self.bosses = Default::default();
@@ -6605,6 +6627,8 @@ impl Game<'_> {
         self.sync_recipe_content();
         reset_world_progress(&mut self.adv, &mut self.stats);
         self.prefetch_advancement_tree(&stack);
+        drop(data_step);
+        let install_step = startup::step("open.install");
         self.restore_player_state = true;
         self.rand_sequences = rand_sequences;
         // ServerLevel.getWorldBorder: the level in place reads its own saved
@@ -6747,9 +6771,10 @@ impl Game<'_> {
         self.streaming.sky_light = facts.height.has_skylight;
         self.streaming.nether_shading =
             facts.cardinal_light == horizon_world::dimension_type::CardinalLight::Nether;
-        self.load_world_state()?;
+        drop(install_step);
+        startup::time("open.world_state", || self.load_world_state())?;
         self.native_world_opened(dim);
-        self.open_saved_portal_levels()
+        startup::time("open.portal_levels", || self.open_saved_portal_levels())
     }
     /// The world's memory went back to the allocator with it, but mimalloc hands a heap's free
     /// pages back only when that heap's own thread collects (`heap.c:191`: `mi_collect` collects
@@ -12769,7 +12794,7 @@ pub(crate) fn run_with(
     let mut loaded = load_resources(
         selected_root,
         pack_finders::data_packs(&options.mods),
-        launch_world(&options),
+        launch_world(&options).as_deref(),
         &vanilla_root,
         &early_settings,
         started,
