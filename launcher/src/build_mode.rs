@@ -713,6 +713,7 @@ impl Launcher {
                                     .filter(|id| mine && !self.stop_names(id))
                                     .map(|id| self.switch_off_button(id, cx)),
                             )
+                            .children(self.remove_unreadable_buttons(mine, cx))
                             .children(self.refusal_button(e, cx))
                             .children(self.install_tools_button(e, cx))
                             .child(
@@ -870,6 +871,59 @@ impl Launcher {
             this.instance_mods_changed();
             cx.notify();
         }))
+    }
+
+    /// A button per unreadable mod of the selected instance, taking its file out. An update's
+    /// downloaded copies are not the instance's: none for them.
+    fn remove_unreadable_buttons(&self, mine: bool, cx: &mut Context<Self>) -> Vec<Stateful<Div>> {
+        let Some(instance) = self.selected_instance().filter(|_| mine) else {
+            return Vec::new();
+        };
+        self.native_unreadable
+            .iter()
+            .filter(|(_, path)| path.starts_with(&instance.home) && path.exists())
+            .map(|(name, path)| {
+                let path = path.clone();
+                button(
+                    SharedString::from(format!("native-remove-{name}")),
+                    trf("Remove {name}", &[("name", name)]),
+                    Kind::Primary,
+                    &self.theme,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.remove_unreadable(&path);
+                    cx.notify();
+                }))
+            })
+            .collect()
+    }
+
+    /// Takes the unreadable mod at `path` out of the selected instance, with what tracks it.
+    pub(super) fn remove_unreadable(&mut self, path: &std::path::Path) {
+        let home = self.mods.home();
+        let is_it = |file: &str| home.join(file) == path;
+        let tracked = (self.mods.installed.iter())
+            .find(|e| is_it(&e.file))
+            .map(|e| e.project.clone());
+        if let Some(project) = tracked {
+            // Says what it did itself.
+            let _ = self.mods_remove(&project);
+        } else {
+            let removed = match native_status::untracked(&home)
+                .into_iter()
+                .find(|row| is_it(&row.file))
+            {
+                Some(row) => horizon_launcher::github_mods::remove_installed(&home, &row),
+                None => std::fs::remove_file(path).map_err(|e| e.to_string()),
+            };
+            self.mods.message = removed.err().map(Err);
+        }
+        if !path.exists() {
+            self.native_error = None;
+            self.native_unreadable.clear();
+        }
+        self.mods.reload_installed();
+        self.instance_mods_changed();
     }
 
     /// The choice when the build would switch off mods that worlds were saved with (the error
