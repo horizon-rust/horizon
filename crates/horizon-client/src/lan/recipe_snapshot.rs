@@ -8,10 +8,10 @@
 //! failed write, or inputs that can't be fingerprinted all use the normal
 //! build. The key covers everything the build reads:
 //! - the build itself (the executable's path, length and modification time);
-//! - the installed mods with their versions. A code mod (native or wasm) runs
-//!   its own code during the load (registered serializers, load conditions),
-//!   which a version string doesn't pin, so with one installed the snapshot is
-//!   never read or written;
+//! - the installed mods with their versions. A mod's recipe serializer or
+//!   load condition is its own code run during the load, which a version string
+//!   doesn't pin, so with one registered the snapshot is never read or
+//!   written. A code mod's ingredient answers are in the recipe sources below;
 //! - the load's conditions (enabled packages, feature flags) and the world's
 //!   data packs' files (`PackOverlay`);
 //! - the resource root: the contents of its top-level files up to 256 KB and of
@@ -227,8 +227,8 @@ fn network_recipes_built(
 }
 
 /// The snapshot's key, or `None` when the inputs can't be fingerprinted (a
-/// code mod is installed, a file can't be read): the copy is then built and
-/// nothing is stored.
+/// mod's recipe serializer is installed, a file can't be read): the copy is
+/// then built and nothing is stored.
 fn key(
     resources: &Path,
     overlay: &PackOverlay,
@@ -239,8 +239,8 @@ fn key(
     key_with(resources, overlay, defaults, sources, damage, false)
 }
 
-/// [`key`]; with `in_memory` the key also exists with code mods installed, for a copy that never
-/// leaves this process (the mods' answers are in `sources`, and their code stays the same).
+/// [`key`]; with `in_memory` the key also exists with recipe serializers installed, for a copy
+/// that never leaves this process (their code stays the same).
 fn key_with(
     resources: &Path,
     overlay: &PackOverlay,
@@ -252,17 +252,13 @@ fn key_with(
     if !sources.errors.is_empty() || overlay.conditions.has_registered() {
         return None;
     }
-    if !in_memory && !mod_api::__private::mods().is_empty() {
+    // A mod's recipe serializer decodes recipes during the build, and nothing in the key pins
+    // what it answers. Without one the build runs no mod code: the mods' ingredient answers are
+    // already in `sources`.
+    if !in_memory && !mod_api::__private::parts_installation::recipe_serializers().is_empty() {
         return None;
     }
     let mods = mod_api::__private::loaded_mods();
-    if !in_memory
-        && mods
-            .iter()
-            .any(|package| package.kind() == mod_api::PackageKind::Code)
-    {
-        return None;
-    }
     let mut h = Hashing(Sha256::new());
     let mut marks = String::new();
     let mut mark = |h: &Hashing, part: &str| {
@@ -583,6 +579,33 @@ mod tests {
                 .advancements
                 .recipes_added(&ids, &from_snapshot)
         );
+    }
+
+    /// A code mod doesn't stop the snapshot; one that decodes recipes itself does.
+    #[test]
+    fn only_a_recipe_serializer_keeps_code_mods_from_the_snapshot() {
+        struct Quiet;
+        #[mod_api::__subscriptions]
+        impl mod_api::Hooks for Quiet {}
+        let root = std::env::temp_dir().join(format!("horizon-recipe-key-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        fs::write(root.join("items.json"), "{}").unwrap();
+        let defaults = horizon_world::item_defaults::read(&root).unwrap();
+        let sources = ResolvedSources::default();
+        let keyed = || {
+            key(
+                &root,
+                &PackOverlay::NONE,
+                &defaults,
+                &sources,
+                &Default::default(),
+            )
+            .is_some()
+        };
+        let quiet = vec![mod_api::ModEntry::new("quiet", Box::new(Quiet))];
+        mod_platform::testing::with_mods(quiet.into(), || assert!(keyed()));
+        mod_platform::testing::with_recipe_types(&["test:kind"], || assert!(!keyed()));
+        let _ = fs::remove_dir_all(&root);
     }
 
     /// A server's data read for no packs serves a world whose packs add nothing the network copy
