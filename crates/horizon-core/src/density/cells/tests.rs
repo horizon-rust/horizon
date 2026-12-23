@@ -145,7 +145,13 @@ fn slabs_reuse_the_lattice_a_neighbour_captured() {
     let interpolation = InterpolatedSampler::new(noise(7), 4, 8)
         .unwrap()
         .with_identity(1, 7);
-    let sampler = binary(Arc::new(interpolation), height_gradient(), BinaryOp::Add);
+    // An upscale bounds no cell, so that the graph is not sampled for its signs only.
+    let sum = binary(
+        Arc::new(interpolation),
+        upscaled(5, [4, 8, 4]),
+        BinaryOp::Add,
+    );
+    let sampler = binary(sum, height_gradient(), BinaryOp::Add);
     let mut capture = SamplerContext::cached();
     capture.capture_lattice();
     let known = DensityVolume::new([4, 48, 4], [-16, -64, 32], [4, 8, 4]).unwrap();
@@ -154,7 +160,27 @@ fn slabs_reuse_the_lattice_a_neighbour_captured() {
         .unwrap();
     let lattice = capture.take_lattice_capture();
     assert_eq!(lattice.len(), 1);
+    let whole = |lattice: &[LatticeSamples]| {
+        let volume = DensityVolume::new(CHUNK, [-16, -64, 32], [1; 3]).unwrap();
+        let mut context = SamplerContext::cached();
+        context.set_lattice(lattice.to_vec());
+        let mut values = vec![0.0; volume.size()];
+        sampler
+            .sample_volume(&mut context, &mut values, volume)
+            .unwrap();
+        values.into_iter().map(f32::to_bits).collect::<Vec<_>>()
+    };
+    let sampled = whole(&[]);
+    assert!(whole(&lattice) == sampled, "the lattice changed the terrain");
     assert_terrain_is_the_whole_volume(&*sampler, WorldFields::default, &lattice, SLAB);
+
+    // Wrong samples show in the result, whole or in slabs: the lattice is read, not sampled again.
+    let negated = [LatticeSamples {
+        values: lattice[0].values.iter().map(|value| -value).collect(),
+        ..lattice[0].clone()
+    }];
+    assert!(whole(&negated) != sampled, "the lattice was not used");
+    assert_terrain_is_the_whole_volume(&*sampler, WorldFields::default, &negated, SLAB);
 }
 
 /// A right operand that is not one value everywhere, so that it is sampled into a buffer.
