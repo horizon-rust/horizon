@@ -2637,7 +2637,10 @@ impl Game<'_> {
         let mut previous = None;
         for i in 0..host.hub.guests.len() {
             if !host.hub.guests[i].unhandled.is_empty() {
-                let late = host.hub.guests.update(i, |g| std::mem::take(&mut g.unhandled));
+                let late = host
+                    .hub
+                    .guests
+                    .update(i, |g| std::mem::take(&mut g.unhandled));
                 host.events.extend(late);
             }
         }
@@ -3017,9 +3020,9 @@ impl Game<'_> {
                 }
                 // handleClientTickEnd's movement reset, in packet order behind the
                 // MoveVehicle the hub queued for this drain (a rider's move of the tick).
-                HostEvent::TickEnd(conn) => {
+                HostEvent::TickEnd(conn, known) => {
                     if let Some(host) = self.lan.as_mut() {
-                        host.hub.client_tick_end(conn);
+                        host.hub.client_tick_end(conn, known);
                     }
                 }
                 HostEvent::Jump { conn, from, yaw } => {

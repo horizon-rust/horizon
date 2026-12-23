@@ -263,12 +263,14 @@ pub enum HostEvent {
     /// A guest left (state to save, entities to drop).
     Left(Box<Guest>),
     Packet(u32, Box<S>),
-    /// `handleClientTickEnd`'s movement reset for a rider, queued behind the packets that came
+    /// `handleClientTickEnd`'s movement reset, queued behind the packets that came
     /// before it: a `MoveVehicle` the game dispatches after the drain sets the rider's
     /// known movement first, and the reset keeps it for that tick (vanilla runs both
     /// handlers in packet order on the main thread). The position flag and the
     /// anticheat's tick end stay in the hub's drain, where no queued move bears on them.
-    TickEnd(u32),
+    /// A player's own moves are made in the hub's drain, ahead of the queue, so its tick end
+    /// carries the known movement that tick ended with. A rider's has none.
+    TickEnd(u32, Option<[f64; 3]>),
     /// A guest sent new client information: the values before and after, for the mods.
     ClientInformation(
         u32,
@@ -369,7 +371,7 @@ impl HostEvent {
     pub fn follows(&self, g: &Guest) -> bool {
         match self {
             Self::Packet(conn, _)
-            | Self::TickEnd(conn)
+            | Self::TickEnd(conn, _)
             | Self::ClientInformation(conn, ..)
             | Self::Jump { conn, .. }
             | Self::PlayerLoaded(conn)
@@ -6435,24 +6437,19 @@ impl Hub {
                 S::ClientTickEnd(_) => {
                     // handleClientTickEnd: no move this tick, no known movement.
                     // A rider's move came with its vehicle's packet, not its own.
-                    // A rider's movement reset is queued behind the packets already handed
+                    // The movement reset is queued behind the packets already handed
                     // to the game: a MoveVehicle of this drain sets the movement when
                     // the game dispatches it, and the reset must keep that move for the
                     // tick, not zero it before the move runs (vanilla's main thread
                     // handles the two in packet order). The position flag and the
                     // anticheat tick end have no queued move to wait for.
-                    // A player's own moves were made in this drain already, so its reset is
-                    // too: queued, two client ticks in one drain zeroed the second's move.
-                    let rider = self.guests[i].vehicle.is_some();
-                    self.guests.update(i, |g| {
+                    // A player's own moves were made in this drain already: what this tick
+                    // ended with goes along, before a later client tick's move changes it.
+                    let known = self.guests.update(i, |g| {
                         g.position_this_tick = false;
-                        if !rider {
-                            g.end_movement_tick();
-                        }
+                        g.vehicle.is_none().then(|| g.end_movement_tick())
                     });
-                    if rider {
-                        events.push(HostEvent::TickEnd(conn));
-                    }
+                    events.push(HostEvent::TickEnd(conn, known));
                     self.anticheat_tick_end(i, events);
                 }
                 // ServerGamePacketListenerImpl.handleRecipeBookSeenRecipePacket:
@@ -6720,16 +6717,26 @@ impl Hub {
         false
     }
 
-    /// `handleClientTickEnd`'s movement reset (`ServerGamePacketListenerImpl.java:2256`) for a rider,
+    /// `handleClientTickEnd`'s movement reset (`ServerGamePacketListenerImpl.java:2256`),
     /// applied by the game when it reaches the queued [`HostEvent::TickEnd`]: after the
     /// `MoveVehicle` packets queued before it, so a rider's move of the tick is kept and
     /// only a tick with no move of either zeroes the known movement. A guest that left
     /// mid-drain has nothing to reset.
-    pub fn client_tick_end(&mut self, conn: u32) {
+    /// `known` is the event's: what a player on foot ended the tick with, which a move made in the
+    /// drain since keeps from being set.
+    pub fn client_tick_end(&mut self, conn: u32, known: Option<[f64; 3]>) {
         let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
-        self.guests.update(i, |g| g.end_movement_tick());
+        self.guests.update(i, |g| {
+            g.known_movement = match known {
+                None => g.end_movement_tick(),
+                Some(known) if !g.movement_this_tick => known,
+                Some(_) => g.known_movement,
+            };
+            // It got on a vehicle in that tick and moved it: the tick that move is of ends here.
+            g.movement_this_tick &= known.is_some() && g.vehicle.is_none();
+        });
     }
 
     /// ServerGamePacketListenerImpl.handleMovePlayer.
@@ -9627,11 +9634,11 @@ mod guest_lookup_and_tab_list_tests {
 
         hub.guests.extend([f0, f1, p0]);
 
-        hub.client_tick_end(0);
+        hub.client_tick_end(0, None);
         assert_eq!(hub.guests[0].known_movement, [0.0; 3]);
         assert_eq!(hub.guests[1].known_movement, [4.0, 5.0, 6.0]);
 
-        hub.client_tick_end(5);
+        hub.client_tick_end(5, None);
         assert_eq!(hub.guests[2].known_movement, [0.0; 3]);
 
         hub.flush_progress(0);
