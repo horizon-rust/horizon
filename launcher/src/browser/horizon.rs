@@ -1359,16 +1359,21 @@ pub fn install(
     install_from(&l.index, &l.files, project, home, progress)
 }
 
-/// [`install`] that only goes forward: it refuses to put an older version of any mod in place of
-/// an installed one.
-pub fn update(
+/// [`install`] that only goes forward: when it would put an older version of a mod in place of
+/// the installed one, it stops with what `refusal` says about that mod and version.
+pub fn install_forward(
     project: &Project,
     home: &Path,
+    refusal: Refusal<'_>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<installed::Entry>, String> {
     let l = loaded()?;
     let p = project_in(&l.index, project)?;
-    install_planned(&l.index, &l.files, p, home, true, || Ok(()), progress)
+    let pick = Pick {
+        exact: None,
+        back: Some(refusal),
+    };
+    install_planned(&l.index, &l.files, p, home, pick, || Ok(()), progress)
 }
 
 fn project_in<'a>(index: &'a Index, project: &Project) -> Result<&'a index::Project, String> {
@@ -1393,6 +1398,9 @@ struct InstallPlanner<'a> {
     selected: HashMap<&'a str, (&'a str, &'a str)>,
     steps: Vec<InstallStep<'a>>,
     downloads: Option<Downloads<'a>>,
+    /// Takes no Wasm build the game can't be compared with ([`wasm::unverified`]), not even the
+    /// newest one.
+    only_compared: bool,
 }
 
 /// Apply the same manifest checks while choosing a version and when installing or
@@ -1424,6 +1432,8 @@ struct Downloads<'a> {
     folder: &'a Path,
     progress: &'a dyn Fn(&str, f32),
     paths: HashMap<String, PathBuf>,
+    /// Why a file couldn't be had, when nobody answered for it ([`download::unanswered`]).
+    unanswered: std::cell::RefCell<Option<String>>,
 }
 
 impl Downloads<'_> {
@@ -1438,7 +1448,11 @@ impl Downloads<'_> {
             .keep();
         let line = format!("{} {}", p.name, v.version);
         let file = &version_of(index, p, v).files[0];
-        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f))
+        fetch(file, &folder, self.files, &|f| (self.progress)(&line, f)).inspect_err(|why| {
+            if download::unanswered(why) {
+                self.unanswered.replace(Some(why.clone()));
+            }
+        })
     }
 }
 
@@ -1451,6 +1465,7 @@ impl<'a> InstallPlanner<'a> {
             selected: HashMap::new(),
             steps: Vec::new(),
             downloads: None,
+            only_compared: false,
         }
     }
 
@@ -1502,16 +1517,18 @@ impl<'a> InstallPlanner<'a> {
         }
         match refused {
             Some(why) => Err(why),
-            None => self.choose_native(p, &native),
+            None => self.choose_native(p, &native, preferred),
         }
     }
 
-    /// The first of `offered`, native releases of `p`, that fits the game played. One that can't be
-    /// compared with it (offline, a developer build) is never taken, except the one made for it.
+    /// The `installed` one of `offered`, native releases of `p`, unless it can't work; else the
+    /// first that fits the game played, else the first that only a build can tell about. One that
+    /// can't be compared with it (offline, a developer build) is never taken, except the one made for it.
     fn choose_native<'w>(
         &mut self,
         p: &index::Project,
         offered: &[&'w index::Version],
+        installed: Option<&'w index::Version>,
     ) -> Result<Option<&'w index::Version>, String> {
         let first = offered.first().copied();
         let target = crate::game_shader_api::wasm_target();
@@ -1520,23 +1537,34 @@ impl<'a> InstallPlanner<'a> {
             return Ok(first);
         };
         let build = build.ok_or_else(|| fit::not_checked(p))?;
+        if let Some(v) = installed.filter(|v| offered.contains(v)) {
+            let verdict = fit::fits(p, v, build, || self.checked_file(p, v))?;
+            if verdict.is_some_and(fit::Verdict::installs) {
+                return Ok(Some(v));
+            }
+        }
         let made_for_it = fit::exact(offered, build);
+        let mut untested = None;
         let mut refused = 0;
         for v in fit::compared(offered) {
             match fit::fits(p, v, build, || self.checked_file(p, v))? {
-                Some(true) => return Ok(Some(v)),
-                Some(false) => refused += 1,
+                Some(fit::Verdict::Fits) => return Ok(Some(v)),
+                Some(fit::Verdict::Untested) => {
+                    untested.get_or_insert(v);
+                }
+                Some(_) => refused += 1,
                 // Nothing can be compared. A release that can't be read, though, is no reason to
                 // go to an older one.
                 None => {
                     return made_for_it
                         .filter(|_| build.sdk_id().is_none())
+                        .or(untested)
                         .ok_or_else(|| fit::not_checked(p))
                         .map(Some)
                 }
             }
         }
-        match made_for_it {
+        match made_for_it.or(untested) {
             Some(v) => Ok(Some(v)),
             None if refused < offered.len() => Err(fit::none_found(p, refused, build)),
             None => Err(fit::none_fits(p, newest, build)),
@@ -1589,10 +1617,12 @@ impl<'a> InstallPlanner<'a> {
         index::check_file(self.index, p, v, &path)?;
         let package = horizon_platform::mod_package::Package::read(&path)?;
         let mut why = package_refusal(p, v, &package, &path)?;
-        if let (None, Some(newer)) = (&why, refused) {
-            if wasm::unverified(&package, &path)? {
-                why = Some(newer.to_owned());
-            }
+        if why.is_none()
+            && (refused.is_some() || self.only_compared)
+            && wasm::unverified(&package, &path)?
+        {
+            let not_compared = || format!("{}: {}", p.name, wasm::not_comparable());
+            why = Some(refused.map_or_else(not_compared, str::to_owned));
         }
         if installed.is_none() {
             if why.is_none() {
@@ -1959,7 +1989,7 @@ fn install_from(
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<installed::Entry>, String> {
     let p = project_in(index, project)?;
-    install_planned(index, files, p, home, false, || Ok(()), progress)
+    install_planned(index, files, p, home, Pick::default(), || Ok(()), progress)
 }
 
 /// Whether version `v` of a registry mod is older than version `than` of it.
@@ -1974,6 +2004,18 @@ pub fn goes_back(entry: &installed::Entry, number: &str) -> bool {
     entry.source == SourceId::Horizon && entry.kind == Kind::Mod && older(number, &entry.version)
 }
 
+/// Says why the installed entry isn't replaced by this older version of it; `None` when it may be.
+pub type Refusal<'a> = &'a dyn Fn(&installed::Entry, &str) -> Option<String>;
+
+/// Which version [`install_planned`] installs.
+#[derive(Clone, Copy, Default)]
+struct Pick<'a> {
+    /// This one, not the newest that fits.
+    exact: Option<&'a index::Version>,
+    /// Asked before an installed mod is replaced by an older version of it.
+    back: Option<Refusal<'a>>,
+}
+
 /// Why an update leaves `entry` alone when `number` is the newest version for this game.
 pub fn only_older(entry: &installed::Entry, number: &str) -> String {
     trf(
@@ -1982,6 +2024,27 @@ pub fn only_older(entry: &installed::Entry, number: &str) -> String {
             ("mod", &entry.title),
             ("installed", &entry.number),
             ("version", number),
+        ],
+    )
+}
+
+/// The command that installs `project` in `instance` (none: the selected one) even where that goes
+/// back to an older version.
+pub fn go_back_command(project: &str, instance: Option<&str>) -> String {
+    let there = instance.map_or_else(String::new, |name| format!(" --instance \"{name}\""));
+    format!("horizon-launcher mods install {project} --source horizon --go-back{there}")
+}
+
+/// Why `mods install` doesn't put version `number` in place of `entry` unasked, and the `command`
+/// that does.
+pub fn asks_to_go_back(entry: &installed::Entry, number: &str, command: &str) -> String {
+    trf(
+        "{mod} {installed} doesn't fit this Horizon version. {version} does, but it is older: going back can lose what the newer version added to your worlds. To go back anyway: {command}",
+        &[
+            ("mod", &entry.title),
+            ("installed", &entry.number),
+            ("version", number),
+            ("command", command),
         ],
     )
 }
@@ -2100,6 +2163,7 @@ fn update_from(
         folder: staging.path(),
         progress: &|_, _| {},
         paths: HashMap::new(),
+        unanswered: Default::default(),
     });
     let v = match planner.choose(p, None, false) {
         // Not checked (offline, say): a newer version stays on offer, and installing it says why.
@@ -2121,13 +2185,12 @@ fn update_from(
 /// Installs the version of `p` that `home`'s game can load, and what it needs.
 /// `before_publish` runs once, after every download and check, right before the files are
 /// published; what it returns (a lock) is held until they are all in place.
-/// `forward`: no installed mod is replaced by an older version of it.
 fn install_planned<G>(
     index: &Index,
     files: &Files,
     p: &index::Project,
     home: &Path,
-    forward: bool,
+    pick: Pick<'_>,
     before_publish: impl Fn() -> Result<G, String>,
     progress: &dyn Fn(&str, f32),
 ) -> Result<Vec<installed::Entry>, String> {
@@ -2137,7 +2200,7 @@ fn install_planned<G>(
     if p.kind == index::Kind::Shader {
         crate::game_shader_api::said().map_err(|e| format!("{}: {e}.", p.name))?;
     }
-    let newest = newest(index, p)?;
+    let newest = pick.exact.map_or_else(|| newest(index, p), Ok)?;
     let _lock = crate::browser::lock_home(home).map_err(|e| e.to_string())?;
     let installed = installed::Installed::load(home)?;
     let mut planner = InstallPlanner::new(index, home, &installed);
@@ -2149,18 +2212,24 @@ fn install_planned<G>(
             folder: staging.path(),
             progress,
             paths: HashMap::new(),
+            unanswered: Default::default(),
         });
     }
-    let v = if matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod) {
+    let choose = matches!(p.kind, index::Kind::Mod | index::Kind::NativeMod);
+    let v = if choose && pick.exact.is_none() {
         planner.choose(p, None, false)?.unwrap_or(newest)
     } else {
         newest
     };
     planner.add(p, v, false, 0)?;
-    for step in planner.steps.iter().filter(|_| forward) {
-        let old = installed.find(SourceId::Horizon, &step.project.id);
-        if let Some(old) = old.filter(|old| goes_back(old, &step.version.version)) {
-            return Err(only_older(old, &step.version.version));
+    if let Some(refusal) = pick.back {
+        for step in &planner.steps {
+            let old = installed.find(SourceId::Horizon, &step.project.id);
+            let number = &step.version.version;
+            let old = old.filter(|old| goes_back(old, number));
+            if let Some(why) = old.and_then(|old| refusal(old, number)) {
+                return Err(why);
+            }
         }
     }
     let steps: Vec<StagedStep<'_>> = planner
@@ -2457,26 +2526,6 @@ fn install_version_guarded(
         || Ok(()),
         progress,
         |home, reqs| crate::jars::prepare(home, reqs, crate::jars::Permission::Allow),
-    )
-}
-
-/// [`install_version_guarded`], with `before_publish` run after any original-jar download and
-/// immediately before the enabled state or package publication commits.
-fn install_version_before_publish(
-    install: Install<'_>,
-    home: &Path,
-    guard: impl FnOnce(&Path) -> Result<Option<bool>, String>,
-    before_publish: impl FnOnce() -> Result<(), String>,
-    progress: &dyn Fn(&str, f32),
-) -> Result<installed::Entry, String> {
-    install_version_with_jars_and_commit(
-        install,
-        home,
-        guard,
-        before_publish,
-        progress,
-        |home, reqs| crate::jars::prepare(home, reqs, crate::jars::Permission::Allow),
-        false,
     )
 }
 
@@ -3029,6 +3078,7 @@ pub mod fit;
 #[cfg(test)]
 mod jar_tests;
 pub(super) mod list;
+pub(crate) mod next_build;
 pub mod pack;
 #[cfg(test)]
 mod tests;

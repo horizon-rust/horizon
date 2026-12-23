@@ -337,6 +337,7 @@ impl Launcher {
                             self.record_install_error(tag, e);
                         }
                     }
+                    self.check_held();
                     self.start_next_install();
                     // After the selection and the queued install: a build waiting for this
                     // install sees both.
@@ -391,6 +392,10 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = None;
                     self.updates = *updates;
+                    // Back online: a check that couldn't be made is made now.
+                    if self.held.unknown() {
+                        self.check_held();
+                    }
                     if self.settings.auto_install() {
                         self.install_update();
                     }
@@ -402,6 +407,9 @@ impl Launcher {
                     self.checking_updates = false;
                     self.update_error = Some(e);
                 }
+                Msg::Held(waiting) => self.held_checked(waiting),
+                Msg::HeldStep(step) => self.held_step(step),
+                Msg::HeldUpdated(result) => self.held_updated(result),
                 Msg::NativeRegistryConsent(inventory, reply) => {
                     native_registry_consent::show(window, inventory, reply, cx)
                 }
@@ -430,6 +438,17 @@ impl Launcher {
                     };
                     self.refresh_installed();
                     self.reload_instances();
+                    let request = self.native_failed_request.clone();
+                    if result.is_ok() {
+                        // An update's mods changed with it.
+                        if self.native_along.take().is_some() {
+                            self.instance_mods_changed();
+                            self.mods.reload_pending = true;
+                        }
+                    } else {
+                        // Checked again: a refused update can have another plan now.
+                        *self.mods.native_update.borrow_mut() = None;
+                    }
                     // A build attempt ended: an open panel reads the log it left.
                     self.native_log_mark_stale();
                     // No permission: the question is the answer, not the refusal's words —
@@ -442,7 +461,11 @@ impl Launcher {
                         instances::list()
                             .into_iter()
                             .find(|i| &i.id == id)
-                            .map(|i| i.home)
+                            .map(|i| {
+                                let base =
+                                    request.as_ref().and_then(|(_, base, _)| base.as_deref());
+                                self.native_home(&i, base)
+                            })
                     });
                     let still_selected = self.native_for.is_some()
                         && self
@@ -476,9 +499,11 @@ impl Launcher {
                                     })
                                     .collect();
                                 if !named.is_empty() {
-                                    self.native_consent_build = None;
+                                    self.native_consent_build = (self.native_along.is_some())
+                                        .then(|| request.map(|(_, base, back_up)| (base, back_up)))
+                                        .flatten();
                                     self.pending_consent =
-                                        Some(PendingConsent::Build(named, home.clone()));
+                                        Some(PendingConsent::build(named, home.clone()));
                                     no_consent = true;
                                 } else if !unreadable.is_empty() {
                                     let error = trf(

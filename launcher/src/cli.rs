@@ -7,6 +7,7 @@ use clap::{Parser, Subcommand};
 use horizon_launcher::account::{self, Accounts};
 use horizon_launcher::backend::{self, Release};
 use horizon_launcher::github_mods;
+use horizon_launcher::held_update;
 use horizon_launcher::i18n::{tr, trf};
 use horizon_launcher::instances;
 use horizon_launcher::loaders;
@@ -293,7 +294,14 @@ enum InstanceCmd {
     /// Make Play start this instance
     Select { instance: String },
     /// Keep an instance on one installed Horizon version, or "latest" to follow updates again
-    Version { instance: String, version: String },
+    Version {
+        instance: String,
+        version: String,
+        /// With "latest": when a mod's version that fits the new build can't be installed, go on
+        /// without that mod instead of staying
+        #[arg(long)]
+        without_failed: bool,
+    },
     /// Export an instance (or a port) to share: its settings, packs, Horizon mods and the worlds
     /// named, as a .mrpack (resource packs from Modrinth listed by download) or a zip. Never
     /// logs, screenshots or account data; worlds go without their per-player files.
@@ -594,6 +602,10 @@ enum ModsCmd {
         /// Allow a version made for another Minecraft version
         #[arg(long)]
         everything: bool,
+        /// Allow replacing an installed mod of Horizon's registry by an older version, when only
+        /// that one fits this Horizon version (worlds can lose what the newer one added)
+        #[arg(long)]
+        go_back: bool,
         #[arg(long, value_enum, default_value_t = SourceArg::Modrinth)]
         source: SourceArg,
     },
@@ -1265,6 +1277,7 @@ pub fn run() -> Option<i32> {
     // Best effort here: a build or a pack install runs the migration again and refuses to
     // proceed when its save fails, so nothing builds on an unpersisted migration.
     let _ = horizon_launcher::native_status::migrate_native_consents_on_disk();
+    held_update::finish_started();
     let result = instances::absorb_held_selection().and_then(|()| match command {
         Cmd::Mcp | Cmd::AgentConfig { .. } if no_ai => Err(horizon_platform::no_ai::REFUSAL.into()),
         Cmd::Mcp => crate::mcp::serve().map(|()| 0),
@@ -1404,6 +1417,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
         Cmd::Install { tag } => {
             let label = format!("Installing {tag}");
             let tag = backend::install_tag(&tag, false, progress(label))?;
+            say_held();
             if as_json {
                 json(
                     serde_json::json!({ "installed": tag, "prepared": backend::check_prepared(&tag) }),
@@ -1542,7 +1556,10 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
             let profile = explicit.then_some(target.native_profile);
             let asked = native_mods::Asked {
                 caller: native_mods::Caller::CommandLine,
-                back_up: back_up_worlds,
+                back_up: match back_up_worlds {
+                    true => native_mods::BackUp::All,
+                    false => native_mods::BackUp::Ask,
+                },
                 diagnostics,
             };
             // The installed mods are staged once this build has its turn: never before a wait.
@@ -1697,6 +1714,11 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 ),
                 None => None,
             };
+            if version.is_none() {
+                held_update::start_line(&instance)
+                    .iter()
+                    .for_each(|line| eprintln!("{line}"));
+            }
             let (mut cmd, recheck) = backend::client_as_with_recheck(
                 &instance.resolve_version(version.as_deref())?,
                 who.as_deref(),
@@ -2130,6 +2152,9 @@ fn update(check: bool, as_json: bool) -> Result<(), String> {
             println!("Horizon: installed {tag}.");
         }
     }
+    if !check {
+        say_held();
+    }
     match &updates.launcher {
         None => println!("Launcher: {} is up to date.", backend::VERSION),
         Some(r) => {
@@ -2149,6 +2174,14 @@ fn update(check: bool, as_json: bool) -> Result<(), String> {
     }
     Ok(())
 }
+
+/// Checks the instances held back from a newer build and says which stay where they are and why.
+fn say_held() {
+    for waiting in held_update::settle() {
+        eprintln!("{}", held_update::lines(&waiting).join("\n"));
+    }
+}
+
 /// `account …`: names and UUIDs only; tokens are never printed.
 fn account_command(action: AccountCmd, as_json: bool) -> Result<(), String> {
     let mut accounts = Accounts::load();
@@ -2707,7 +2740,8 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             everything,
             source,
             world,
-            ..
+            go_back,
+            instance,
         } => {
             let source = source.get()?;
             let p = source.project(&project)?;
@@ -2790,7 +2824,14 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             }
             let done = match &java {
                 Some(target) => java_instance::install(&*source, target, &p, &home, &line)?,
-                None => installed::install(&*source, &p, everything, &home, &line)?,
+                None if go_back => installed::install(&*source, &p, everything, &home, &line)?,
+                None => {
+                    let command = horizon::go_back_command(&p.id, instance.as_deref());
+                    let refusal = |old: &installed::Entry, number: &str| {
+                        Some(horizon::asks_to_go_back(old, number, &command))
+                    };
+                    installed::install_forward(&*source, &p, everything, &home, &refusal, &line)?
+                }
             };
             if as_json {
                 json(done.iter().map(entry_json).collect());
@@ -2807,7 +2848,6 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
             check,
             instance,
         } => {
-            let there = instance.map_or_else(String::new, |i| format!(" --instance \"{i}\""));
             let list = installed::Installed::load(&home)?.entries;
             let chosen: Vec<_> = list
                 .iter()
@@ -2845,9 +2885,11 @@ fn mods(action: ModsCmd, as_json: bool) -> Result<(), String> {
                     None => println!("{} {}: up to date.", e.title, e.number),
                     // Going back is for the player to ask for, by its own command.
                     Some(v) if installed::Offer::new(e, &v).back => println!(
-                        "{} {}: no newer version works here. To go back to {}: \
-                         horizon-launcher mods install {} --source horizon{there}",
-                        e.title, e.number, v.number, e.project
+                        "{} {}: no newer version works here. To go back to {}: {}",
+                        e.title,
+                        e.number,
+                        v.number,
+                        horizon::go_back_command(&e.project, instance.as_deref())
                     ),
                     Some(v) if check => {
                         println!("{} {}: {} is available.", e.title, e.number, v.number)
@@ -3214,8 +3256,20 @@ fn instance(action: InstanceCmd, as_json: bool) -> Result<(), String> {
             changed(instances::edit(&instance, |m| m.group = group)?)
         }
         InstanceCmd::Select { instance } => changed(instances::select(&instance)?),
-        InstanceCmd::Version { instance, version } => {
+        InstanceCmd::Version {
+            instance,
+            version,
+            without_failed,
+        } => {
             let pin = (version != "latest").then_some(version.as_str());
+            if pin.is_none() {
+                let label = tr("Updating mods").to_string();
+                let bar = progress(label);
+                let said = held_update::update_named(&instance, without_failed, &|_, f| bar(f))?;
+                said.into_iter()
+                    .flatten()
+                    .for_each(|line| eprintln!("{line}"));
+            }
             changed(instances::pin_installed_version(&instance, pin)?)
         }
         InstanceCmd::Launch {
