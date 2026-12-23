@@ -1624,11 +1624,11 @@ pub(crate) fn prepared_at(resources: &Path) -> bool {
     if read_json(&resources.join(RESOURCES_MANIFEST)).is_none() {
         return false;
     }
-    // A damaged report `complete_reports` removed, until a copy or a preparation puts it back.
+    // Left by a damaged report, until a copy or a preparation puts a whole one there.
     if resources.join(REPORT_DAMAGED).exists()
         && !RUNTIME_REPORTS
             .iter()
-            .all(|name| resources.join(name).is_file())
+            .all(|name| readable(&resources.join(name)))
     {
         return false;
     }
@@ -1909,7 +1909,8 @@ fn reuse_prepared(versions: &Path, tag: &str) -> Option<String> {
         if !prepared_at(&from)
             || RUNTIME_REPORTS
                 .iter()
-                .any(|name| damaged(&from.join(name)))
+                .map(|name| from.join(name))
+                .any(|report| report.exists() && !parses(&report))
         {
             continue;
         }
@@ -2166,28 +2167,53 @@ const RUNTIME_REPORTS: [&str; 2] = ["registries.json", "commands.json"];
 /// Left in resources a damaged report was removed from (`prepared_at`).
 const REPORT_DAMAGED: &str = "horizon-report-damaged";
 
-/// Whether the report at `path` is there and whole: it starts with `{` and ends with `}`. Reads
-/// only its two ends, as every start asks this of every version. A power cut leaves a file of
-/// zero bytes or a cut-off one.
-fn readable(path: &Path) -> bool {
+/// Whether the report at `path` is whole by its ends: it starts with `{` and ends with `}`. Reads
+/// only those, as every start asks this of every version. A power cut leaves a file of zero bytes
+/// or a cut-off one. Err when it could not be read, which says nothing about the file.
+fn look(path: &Path) -> std::io::Result<bool> {
     use std::io::{Read, Seek, SeekFrom};
-    let ends = || -> std::io::Result<bool> {
-        let mut file = fs::File::open(path)?;
-        let length = file.metadata()?.len();
-        let mut end = Vec::new();
-        (&file).take(64).read_to_end(&mut end)?;
-        let starts = end.trim_ascii_start().starts_with(b"{");
-        file.seek(SeekFrom::Start(length.saturating_sub(64)))?;
-        end.clear();
-        file.read_to_end(&mut end)?;
-        Ok(starts && end.trim_ascii_end().ends_with(b"}"))
-    };
-    ends().unwrap_or(false)
+    let mut file = fs::File::open(path)?;
+    let length = file.metadata()?.len();
+    let mut end = Vec::new();
+    (&file).take(64).read_to_end(&mut end)?;
+    let starts = end.trim_ascii_start().starts_with(b"{");
+    file.seek(SeekFrom::Start(length.saturating_sub(64)))?;
+    end.clear();
+    file.read_to_end(&mut end)?;
+    Ok(starts && end.trim_ascii_end().ends_with(b"}"))
 }
 
-/// Whether there is a report at `path` that cannot be read.
+fn readable(path: &Path) -> bool {
+    matches!(look(path), Ok(true))
+}
+
+/// Whether the report at `path` was read and is wrong.
 fn damaged(path: &Path) -> bool {
-    path.is_file() && !readable(path)
+    matches!(look(path), Ok(false))
+}
+
+/// Whether the report at `path` is whole JSON: asked before it is copied, as a cut-off file can
+/// still end in `}`.
+fn parses(path: &Path) -> bool {
+    read_json(path).is_some()
+}
+
+/// The preparer's own locks on the version at `target` and its resources, without waiting. None
+/// while a preparation, which writes the reports in place, holds one.
+fn try_preparation_locks(target: &Path, resources: &Path) -> Option<Vec<fs::File>> {
+    [target.join(".local"), resources.to_owned()]
+        .iter()
+        .map(|dir| {
+            let file = fs::OpenOptions::new()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(dir.join(prepare::LOCK))
+                .ok()?;
+            file.try_lock().ok()?;
+            Some(file)
+        })
+        .collect()
 }
 
 /// Puts the data generator reports the game reads at run time (`RUNTIME_REPORTS`) into a prepared version's
@@ -2196,20 +2222,27 @@ fn damaged(path: &Path) -> bool {
 /// and resources copied from another version (`reuse_prepared`) came without them. They depend
 /// only on the server jar, so the version's own scratch output or any installed version pinning
 /// the same jar serves, and no new preparation is needed. A damaged report none of them can
-/// replace is removed (`remove_damaged_report`). Returns whether all are there and whole.
+/// replace is removed (`remove_damaged_report`). Nothing is changed while a preparation runs, or
+/// for a report that cannot be read. Returns whether none is left to repair.
 fn complete_reports(versions: &Path, tag: &str) -> bool {
     let target = versions.join(tag);
     let to = resources_at(&target);
     if !to.join(RESOURCES_MANIFEST).exists() {
         return false;
     }
-    let missing: Vec<_> = RUNTIME_REPORTS
-        .iter()
-        .filter(|name| !readable(&to.join(name)))
-        .collect();
-    if missing.is_empty() {
+    let wanting = || -> Vec<&str> {
+        let wants = |name: &&str| match look(&to.join(name)) {
+            Ok(whole) => !whole,
+            Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+        };
+        RUNTIME_REPORTS.into_iter().filter(wants).collect()
+    };
+    if wanting().is_empty() {
         return true;
     }
+    let Some(_locks) = try_preparation_locks(&target, &to) else {
+        return false;
+    };
     let server = |dir: &Path| {
         read_json(&dir.join("research-lock.json")).and_then(|lock| {
             let pins = ["version", "server_sha1"].map(|k| lock["minecraft"][k].clone());
@@ -2229,8 +2262,9 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         }
     }
     let mut complete = true;
-    for name in missing {
-        let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| readable(p)) else {
+    // Looked at again, now that no preparation can be writing them.
+    for name in wanting() {
+        let Some(from) = sources.iter().map(|s| s.join(name)).find(|p| parses(p)) else {
             complete = false;
             if damaged(&to.join(name)) {
                 remove_damaged_report(&to, &reports(&target), name);
@@ -2242,6 +2276,9 @@ fn complete_reports(versions: &Path, tag: &str) -> bool {
         let copied = fs::copy(&from, &partial).and_then(|_| fs::rename(&partial, to.join(name)));
         if copied.is_err() {
             let _ = fs::remove_file(&partial);
+            if damaged(&to.join(name)) {
+                let _ = fs::write(to.join(REPORT_DAMAGED), "");
+            }
             complete = false;
         }
     }
@@ -9189,9 +9226,18 @@ pub fn {f}("
 
         // The first donor in line is cut off: the next one serves, and it repairs the first.
         prepared("v1", "{\"good\": {}}\n");
-        prepared("v2", "{\"cut\": ");
+        // Cut off where its ends still look whole.
+        prepared("v2", "{\"cut\": {}");
         release("v3");
         assert_eq!(reuse_prepared(&versions, "v3"), Some("v1".into()));
+        fs::write(resources("v2").join("registries.json"), "{\"cut\": ").unwrap();
+        // Not while a preparation holds its lock.
+        let lock_file = resources("v2").join(prepare::LOCK);
+        let preparing = fs::File::create(lock_file).unwrap();
+        preparing.lock().unwrap();
+        assert!(!complete_reports(&versions, "v2"));
+        assert_eq!(registries("v2").unwrap(), "{\"cut\": ");
+        drop(preparing);
         assert!(complete_reports(&versions, "v2"));
         assert_eq!(registries("v2").unwrap(), registries("v1").unwrap());
 
