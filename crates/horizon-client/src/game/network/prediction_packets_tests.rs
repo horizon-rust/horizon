@@ -647,6 +647,19 @@ impl Bench {
                         self.client.sprinting = flags & 0x08 != 0;
                     }
                 }
+                // ClientPacketListener.handleUpdateAttributes: the movement speed has the modifiers
+                // sent, the sprint's too, whatever the client's own sprint did since.
+                C::UpdateAttributes(p) if p.id == self.client.entity_id => {
+                    let speed = self
+                        .client
+                        .attributes
+                        .key("minecraft:movement_speed")
+                        .map(|k| k.attribute().registry_id());
+                    if let Some(sent) = p.values.iter().find(|v| Some(v.attribute) == speed) {
+                        let sprint = (sent.modifiers.iter()).any(|m| m.id == "minecraft:sprinting");
+                        self.client.set_sprint_modifier(sprint).unwrap();
+                    }
+                }
                 // The server ended the use (eaten, or stopped): entity event 9.
                 C::EntityEvent(p) if p.id == self.client.entity_id && p.event == 9 => {
                     self.using = None;
