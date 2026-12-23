@@ -499,6 +499,8 @@ impl Game<'_> {
                     self.harness_owner(|g| {
                         loop {
                             g.update_world();
+                            // Vanilla ticks while waiting; publish the ticket levels here too.
+                            g.update_chunk_tickets();
                             g.spawn_loaded_entities();
                             if targets.iter().all(|&(x, z)| {
                                 g.streaming.probe_full_column(&g.world, (x, z))

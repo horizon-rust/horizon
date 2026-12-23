@@ -1672,9 +1672,26 @@ impl Chunk {
     /// Whether the column holds a biome per block (from a 26.4 server) rather than per quart cell:
     /// its biomes are read as they are, with no zoom.
     pub fn block_biomes(&self) -> bool {
+        self.block_biomes_at_y(self.min_y)
+    }
+    /// Whether the section sampled at `y` stores a biome per block.
+    pub fn block_biomes_at_y(&self, y: i32) -> bool {
+        let index = (y.saturating_sub(self.min_y).max(0) >> 4) as usize;
         self.sections
-            .first()
+            .get(index)
+            .or_else(|| self.sections.last())
             .is_some_and(|s| s.biomes.strategy().kind == horizon_core::paletted::Kind::BlockBiomes)
+    }
+    /// Sets one block's biome. Expand an older quart palette before the first block edit.
+    pub fn set_biome_block(&mut self, x: i32, y: i32, z: i32, biome: u16) {
+        let y = y - self.min_y;
+        let section = Arc::make_mut(&mut self.sections[(y >> 4) as usize]);
+        if section.biomes.strategy().kind != horizon_core::paletted::Kind::BlockBiomes {
+            let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
+            section.biomes = PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values);
+        }
+        let index = (y & 15) << 8 | (z & 15) << 4 | (x & 15);
+        section.biomes.set(index as usize, u32::from(biome));
     }
     /// Sets the biome of one quart cell (`qy` counts from the column's bottom).
     /// A column holding a biome per block takes it in each of the cell's 64 blocks.
@@ -2374,6 +2391,19 @@ mod tests {
         assert_eq!(chunk.light(0, -65, 0), 0);
         chunk.set_biome_cell(0, 130 * 4 + 3, 0, 9);
         assert_eq!(chunk.biome(0, 5000, 0), 9);
+    }
+
+    #[test]
+    fn editing_one_block_preserves_neighbouring_legacy_biomes() {
+        let mut chunk = Chunk::with_layout(-1, 0, ColumnLayout::new(-16, 32).unwrap());
+        chunk.set_biome_cell(3, 4, 0, 7);
+
+        chunk.set_biome_block(-3, 1, 2, 9);
+
+        assert_eq!(chunk.biome(-3, 1, 2), 9);
+        assert_eq!(chunk.biome(-2, 1, 2), 7);
+        assert_eq!(chunk.biome(-5, 1, 2), 0);
+        assert_eq!(chunk.biome(-3, -1, 2), 0);
     }
 
     #[cfg(test)]
