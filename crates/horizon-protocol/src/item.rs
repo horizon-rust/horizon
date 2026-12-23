@@ -773,11 +773,15 @@ impl Component {
                 kept().for_each(|h| w.varint(h));
             }
             Self::Stacks(stacks) => {
-                w.varint(stacks.iter().filter(|s| sendable_template(s)).count() as i32);
-                stacks
-                    .iter()
-                    .filter(|s| sendable_template(s))
-                    .for_each(|s| Template::write(s, w));
+                // A client names a bundle's item by its place in the list, so there one it lacks keeps its
+                // place as a barrier. Loaded projectiles have no such places.
+                let kept = || {
+                    stacks
+                        .iter()
+                        .filter(|s| kind != component::CHARGED_PROJECTILES || sendable_template(s))
+                };
+                w.varint(kept().count() as i32);
+                kept().for_each(|s| Template::write(s, w));
             }
             Self::Fireworks { flight, explosions } => {
                 w.varint(*flight);

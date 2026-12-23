@@ -3316,6 +3316,74 @@ mod tests {
         }
     }
 
+    /// The client names a bundle's item by its place (`ServerboundSelectBundleItemPacket`), so one it lacks
+    /// is a barrier there, and an empty slot in a container; a crossbow leaves an unknown projectile out.
+    #[test]
+    fn an_older_client_keeps_the_places_in_a_bundle_and_container() {
+        use crate::adapter::pinned_ids::item::BARRIER;
+        use crate::item::{Component, Stack, Template, component, write_value};
+        const APPLE: i32 = 900;
+        const LACKING: i32 = 12;
+        for version in [
+            ServerVersion::V26_3,
+            ServerVersion::V26_2,
+            ServerVersion::V1_21_11,
+            ServerVersion::V1_21_4,
+        ] {
+            let ids = version.ids().unwrap();
+            assert_eq!(ids.item.down(LACKING), None);
+            let own = |item| ids.item.down(item).unwrap();
+            let written = |kind, c: &Component| {
+                let _down = ids::renumbering(ids, ids::Way::Down);
+                let mut w = Writer::new();
+                write_value(kind, c, &mut w);
+                w.data
+            };
+            // The item first, or before 26.1 the count.
+            let list = |stacks: &[(i32, i32)]| {
+                let mut w = Writer::new();
+                w.varint(stacks.len() as i32);
+                for &(item, count) in stacks {
+                    let head = if ids.quirks.count_first_templates {
+                        [count, item]
+                    } else {
+                        [item, count]
+                    };
+                    head.iter().for_each(|&v| w.varint(v));
+                    w.bytes(&[0, 0]);
+                }
+                w.data
+            };
+            let stacks = Component::Stacks(vec![Stack::new(LACKING, 3), Stack::new(APPLE, 2)]);
+            assert_eq!(
+                written(component::BUNDLE_CONTENTS, &stacks),
+                list(&[(own(BARRIER), 3), (own(APPLE), 2)]),
+                "bundle for {version:?}"
+            );
+            assert_eq!(
+                written(component::CHARGED_PROJECTILES, &stacks),
+                list(&[(own(APPLE), 2)]),
+                "crossbow for {version:?}"
+            );
+
+            // Container slots, pinned: each a flag, then its template.
+            let mut slots = Writer::new();
+            slots.varint(2);
+            for item in [LACKING, APPLE] {
+                slots.bool(true);
+                Template::write(&Stack::new(item, 2), &mut slots);
+            }
+            let sent = written(component::CONTAINER, &Component::Raw(slots.data));
+            let mut expected = Writer::new();
+            expected.bytes(&[2, 0]);
+            if !ids.quirks.stacks_in_components {
+                expected.bool(true);
+            }
+            expected.bytes(&list(&[(own(APPLE), 2)])[1..]);
+            assert_eq!(sent, expected.data, "container for {version:?}");
+        }
+    }
+
     #[test]
     fn a_1_21_4_advancement_title_takes_the_old_spelling_through_the_session() {
         use horizon_core::nbt::Tag;
