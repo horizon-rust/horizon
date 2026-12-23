@@ -402,7 +402,7 @@ impl Game<'_> {
                     }
                 }
                 Event::ResetChat => {
-                    self.clear_chat_unless_kept(true);
+                    self.clear_chat_for_new_session(true);
                     if let Some(r) = self.remote.as_mut() {
                         r.chat.clear();
                     }

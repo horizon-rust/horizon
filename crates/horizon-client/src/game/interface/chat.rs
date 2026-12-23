@@ -1415,8 +1415,8 @@ impl Game<'_> {
         }
     }
     /// The game's own clear of the chat: a `client_chat_clear` listener may
-    /// keep it.
-    pub(super) fn clear_chat_unless_kept(&mut self, clear_sent: bool) {
+    /// keep it. Whether it was cleared.
+    pub(super) fn clear_chat_unless_kept(&mut self, clear_sent: bool) -> bool {
         let mut cancel = false;
         if mod_api::__private::listened(mod_api::HookId::ClientChatClear) {
             self.native_client_chat_clear(mod_api::__private::ClientChatClearCall {
@@ -1426,6 +1426,14 @@ impl Game<'_> {
         }
         if !cancel {
             self.clear_chat(clear_sent);
+        }
+        !cancel
+    }
+    /// `clear_chat_unless_kept` as the world or connection changes: lines kept
+    /// from the old one can no longer run commands on the new one.
+    pub(super) fn clear_chat_for_new_session(&mut self, clear_sent: bool) {
+        if !self.clear_chat_unless_kept(clear_sent) {
+            self.ui.chat.retire_server_clicks();
         }
     }
     /// A player's chat line on the window's own chat: a guest's message on
@@ -2538,7 +2546,7 @@ impl Game<'_> {
         let clock = self.level_clock_name(self.dim);
         self.world.day_time = self.switch_clock(&clock);
         self.sync_hub_clocks();
-        self.clear_chat_unless_kept(false);
+        self.clear_chat_for_new_session(false);
         self.build_registries();
         self.load_scoreboard();
         // `ServerClockManager.init`: one instance per registered world clock,
