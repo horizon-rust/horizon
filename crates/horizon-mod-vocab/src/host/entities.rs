@@ -342,6 +342,40 @@ pub trait EntitiesBackend {
     /// 379.
     #[access(WorldOnly)]
     fn entity_on_ground(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided horizontally on its last move
+    /// (`Entity.horizontalCollision`): a mob's last move, or a server player's
+    /// last accepted movement report (`ServerboundMovePlayerPacket` flags) or
+    /// server displacement. `None` on a client, for a stale handle, or for
+    /// non-living entities and kinds without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_horizontal_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided vertically on its last move
+    /// (`Entity.verticalCollision`): a mob's last move, or a server player's
+    /// last accepted movement (updated when moving vertically or spectating,
+    /// preserved across horizontal-only moves as in vanilla). `None` on a
+    /// client, for a stale handle, or for non-living entities and kinds
+    /// without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_vertical_collision(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// Whether the living entity collided vertically from above a surface on
+    /// its last move (`Entity.verticalCollisionBelow`): true when vertical
+    /// collision occurred while moving downward. A mob answers from its last
+    /// move, and a server player from its last accepted movement (updated when
+    /// moving vertically or spectating, preserved across horizontal-only
+    /// moves as in vanilla). `None` on a client, for a stale handle, or for
+    /// non-living entities and kinds without move collision tracking.
+    #[access(WorldOnly)]
+    fn entity_vertical_collision_below(&self, entity: EntityRef) -> Option<bool>;
+    /// Side: server.
+    /// How many blocks the living entity has fallen (`Entity.fallDistance`):
+    /// pairs with `entity_set_fall_distance` and `entity_reset_fall_distance`
+    /// for mobs and server players (including guests). `None` on a client, for
+    /// a stale handle, or for other entity kinds.
+    #[access(WorldOnly)]
+    fn entity_fall_distance(&self, entity: EntityRef) -> Option<f64>;
     /// Side: both.
     /// The entity's box (`Entity.getBoundingBox`): its lowest and highest
     /// corner. A display has coincident corners at its position; its width and
@@ -441,11 +475,10 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_head_yaw(&self, entity: EntityRef) -> Option<f32>;
     /// Side: server.
-    /// The yaw of a mob's body (`LivingEntity.yBodyRot`), which its model
-    /// turns with and its head turns against; `entity_head_yaw` reads the
-    /// head. None for an entity that is gone and for the other kinds, whose
-    /// body yaw Horizon doesn't keep (a player's body trails its head, so its
-    /// facing yaw would be wrong).
+    /// The yaw of a living entity's stored body (`LivingEntity.yBodyRot`), which
+    /// its model turns with and its head turns against; `entity_head_yaw` reads the
+    /// head. Returns `Some` for mobs, server players, armor stands, and the ender
+    /// dragon; `None` for non-living entities or a stale handle.
     #[access(WorldOnly)]
     fn entity_body_yaw(&self, entity: EntityRef) -> Option<f32>;
     /// Side: server.
@@ -712,9 +745,12 @@ pub trait EntitiesBackend {
     /// server's authoritative count.
     #[access(WorldOnly)]
     fn entity_ticks_frozen(&self, entity: EntityRef) -> Option<i32>;
-    /// Side: server.
-    /// Ticks the entity has lived (`Entity.tickCount`): players, mobs, item
-    /// entities, experience orbs and minecarts. Wraps as vanilla's `int` does.
+    /// Side: both.
+    /// Ticks the entity has lived (`Entity.tickCount`): on a server, mobs,
+    /// item entities, experience orbs, minecarts and general rows; on a
+    /// client, every entity of the level it shows (tracked entities and the
+    /// local player), from the client copy's own counter. Wraps as vanilla's
+    /// `int` does.
     #[access(WorldOnly)]
     fn entity_tick_count(&self, entity: EntityRef) -> Option<i32>;
     /// Side: server.
@@ -747,6 +783,19 @@ pub trait EntitiesBackend {
     #[access(WorldOnly)]
     fn entity_hanging_direction(&self, entity: EntityRef) -> Option<Direction>;
     /// Side: both.
+    /// How pistons and shulker boxes treat the entity (`Entity.getPistonPushReaction`):
+    /// `PushReaction::IgnoreEntity` for marker armor stands, area effect clouds,
+    /// displays, interactions, markers and ominous item spawners; `PushReaction::PushPull`
+    /// for other vanilla entities; and the registered reaction for general entity types.
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_piston_push_reaction(&self, entity: EntityRef) -> Option<PushReaction>;
+    /// Side: both.
+    /// Whether the entity belongs to the `HangingEntity` family: paintings, item frames
+    /// and glow item frames (`true`); leash knots, cushions and all other entities (`false`).
+    /// None for a stale or restricted handle.
+    #[access(WorldOnly)]
+    fn entity_is_hanging(&self, entity: EntityRef) -> Option<bool>;
     /// An armor stand's six limb rotations (`ArmorStand.getHeadPose` through
     /// `getRightLegPose`), in degrees. On a client, reads the rotations last synced by
     /// the server (`DATA_HEAD_POSE` through `DATA_RIGHT_LEG_POSE`). None for another
@@ -971,6 +1020,21 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_reset_fall_distance(&mut self, entity: EntityRef) -> bool;
     /// Side: server.
+    /// Recalculates the entity's size the way vanilla's `Entity.refreshDimensions` does,
+    /// asking `entity_size` again even though the entity's pose and vanilla size did not
+    /// change: for a form change that resizes it while the cached answer would still hold.
+    /// The new answer's width, height and eye height take effect at once. A mob whose box
+    /// grew is moved to the nearest free spot where it fits, as vanilla's
+    /// `fudgePositionAfterSizeChange` does for a small mob past its first tick; a player is
+    /// never fudged, so it keeps its feet, and its box is re-centred where it stands
+    /// (`reapplyPosition`). For a mob and a player (the server's own player and each guest).
+    /// The server's copy is resized, where collision and movement read it. A client is not
+    /// sent an arbitrary answer: as with `entity_size`, each side computes its own, so a
+    /// guest's own client takes the answer on its next pose or `minecraft:scale` change.
+    /// False for another kind, a stale handle, or on a client.
+    #[access(WorldOnly)]
+    fn entity_refresh_dimensions(&mut self, entity: EntityRef) -> bool;
+    /// Side: server.
     /// Sets whether a player is swimming (`Entity.setSwimming`), the flag the next water
     /// update reads: a swimming player keeps the swimming pose and its swim speed until the
     /// water says otherwise. Server players and guests; a mob's swim is its own AI's and
@@ -1055,6 +1119,15 @@ pub trait EntitiesBackendMut {
     /// or on a client. API 379.
     #[access(WorldOnly)]
     fn entity_set_velocity(&mut self, entity: EntityRef, velocity: [f64; 3]) -> bool;
+    /// Side: server. Runs one collision-resolved `Entity.move(SELF)` by `delta`
+    /// (blocks, not velocity), without changing rotation or dismounting.
+    /// A blocked move is successful. False for a stale or unsupported body,
+    /// an invalid displacement, or a move the `entity_move` hook cancels.
+    /// Connected players must be loaded, unmounted, and on a Horizon client
+    /// which negotiated player displacement; vanilla and older clients are
+    /// not moved. Their own movement and view remain independent.
+    #[access(WorldOnly)]
+    fn entity_move_self(&mut self, entity: EntityRef, delta: [f64; 3]) -> bool;
     /// Side: server.
     /// Moves the entity to `pos` in its level (`Entity.teleportTo`), as
     /// `/tp` does: a player is placed there and told, a rider gets off. With
@@ -1079,6 +1152,30 @@ pub trait EntitiesBackendMut {
     /// fishing hook, a destination outside the world's bounds, a stale handle, or on a client.
     #[access(WorldOnly)]
     fn entity_move_by(&mut self, entity: EntityRef, offset: [i32; 3]) -> bool;
+    /// Side: server.
+    /// Moves the entity by `delta` with collision (`Entity.move(cause, delta)`): runs the
+    /// `entity_move` gate once with `cause` (a cancelled move returns `Some([0.0; 3])`).
+    /// [`MoveCause::Piston`] moves only the first non-zero axis, up to 0.51 blocks
+    /// per axis across all pushes that tick, even for a `noPhysics` body. Such bodies
+    /// (markers, `NoGravity` armor stands, spectators or entities marked by a mod) pass
+    /// through walls. Other bodies collide with blocks, the world border and solid entities
+    /// (with step-up and ground flag update). Leaves velocity unchanged. For a connected player
+    /// (not riding or sleeping), applies the collided displacement on the server and sends a
+    /// relative teleport (`ClientboundPlayerPositionPacket` with all relative flags) so the
+    /// client keeps its rotation, velocity and concurrent input. Distinct from
+    /// `entity_move_by`, which relocates an entity by whole blocks with its passengers,
+    /// remembered blocks and leash knots. Returns how far the entity moved, or `None` for a
+    /// stale handle, on a client, for a passenger or ridden vehicle, a sleeping or fake player,
+    /// an entity outside the simulated walk (displays, paintings, item frames, end crystals, dragon
+    /// parts), for an unknown cause, for a destination outside the world's bounds, or for a
+    /// delta that is not finite or exceeds 64 blocks on any axis.
+    #[access(WorldOnly)]
+    fn entity_displace(
+        &mut self,
+        entity: EntityRef,
+        delta: [f64; 3],
+        cause: MoveCause,
+    ) -> Option<[f64; 3]>;
     /// Side: server.
     /// Sends the entity to `pos` in the level `dimension` (`minecraft:the_nether`,
     /// or a level a mod registered), as `Entity.teleport` does with a portal's
@@ -1185,6 +1282,16 @@ pub trait EntitiesBackendMut {
     #[access(WorldOnly)]
     fn entity_set_head_yaw(&mut self, entity: EntityRef, yaw: f32) -> bool;
     /// Side: server.
+    /// Sets a living entity's stored body yaw (`LivingEntity.setYBodyRot`).
+    /// Writes raw `body_yaw` without wrapping, leaves `previous_body_yaw`
+    /// untouched, and sets no extra sync on ordinary mobs; preserves the
+    /// vanilla silverfish, endermite, and armor stand overrides. Returns
+    /// `Ok(false)` for a stale handle, a non-living entity, or a non-finite
+    /// `yaw`, and `Err(LevelWriteError::Unavailable)` outside a writable phase.
+    #[access(WorldOnly)]
+    fn entity_set_body_yaw(&mut self, entity: EntityRef, yaw: f32)
+    -> Result<bool, LevelWriteError>;
+    /// Side: server.
     /// Adds `delta` to the entity's velocity (`Entity.push`,
     /// `addDeltaMovement`). False for an unavailable player, an entity
     /// Horizon doesn't simulate, or a value that isn't finite.
@@ -1254,7 +1361,8 @@ pub trait EntitiesBackendMut {
     /// Attempts to board a vehicle through the shared server mount path.
     ///
     /// Players and mobs can ride a mob, boat, minecart or generic seat entity
-    /// (an armor stand, display, marker or interaction). Returns false for
+    /// (an armor stand, display, marker or interaction). General entities
+    /// can ride a mob, boat or minecart. Returns false for
     /// unsupported entity pairs, stale or held-out handles, a full stored
     /// vehicle, a cycle, or a canceled mount or dismount. Mob vehicle capacity
     /// follows its species; minecarts store one passenger and boats store one
@@ -1348,6 +1456,21 @@ pub trait EntitiesBackendMut {
     /// Unlike this operation, `clear_fire` is always silent and draws no random.
     #[access(WorldOnly)]
     fn entity_extinguish_fire(&mut self, entity: EntityRef) -> bool;
+    /// Side: server.
+    /// `Entity.thunderHit` for one entity, as if a harmless visual-only bolt
+    /// struck it alone: asks `entity_struck_by_lightning` first with `entity`
+    /// and a synthetic bolt handle (no LightningBolt is added to the level and
+    /// nothing flashes or sounds), then applies the target's lightning effect.
+    /// Mobs follow their override (`Pig`, `Villager`, `MushroomCow`, `Creeper`,
+    /// `Turtle`, `CopperGolem`), and the base hit adds 8 seconds of fire and 5
+    /// lightning damage. With `burn` false the entity's fire ticks are put back
+    /// as they were before the hit; true keeps the hit's fire ticks. Supports
+    /// players, guests, living mobs, dropped items, boats, minecarts,
+    /// experience orbs and cushions, and never hits another entity. `None` for
+    /// a stale or unsupported handle; `Some(false)` when the hook cancelled the
+    /// hit; `Some(true)` when the target's `thunderHit` ran.
+    #[access(WorldOnly)]
+    fn entity_thunder_hit(&mut self, entity: EntityRef, burn: bool) -> Option<bool>;
     /// Side: server.
     /// Sets the entity's air (`Entity.setAirSupply`).
     #[access(WorldOnly)]
@@ -1446,6 +1569,13 @@ pub trait EntitiesBackendMut {
         bounds: Option<[[f64; 3]; 2]>,
     ) -> bool;
     /// Side: server.
+    /// Sets whether a declared general entity is pickable by the player crosshair
+    /// (`Entity.isPickable`), overriding its declared type default. Overrides are session-only:
+    /// they are not saved and revert to the declared type default on reload. False for any other
+    /// entity kind, a stale handle, or on a client.
+    #[access(WorldOnly)]
+    fn entity_set_pickable(&mut self, entity: EntityRef, pickable: bool) -> bool;
+    /// Side: server.
     /// Sets the entity's no-gravity flag (`Entity.setNoGravity`).
     /// Dropped items answer too, and mark themselves for syncing so clients
     /// receive both the set and the clear. False for a stale handle.
@@ -1493,6 +1623,32 @@ pub trait EntitiesBackendMut {
     /// players, guests and other kinds.
     #[access(WorldOnly)]
     fn entity_set_invisible(&mut self, entity: EntityRef, invisible: bool) -> bool;
+    /// Side: server.
+    /// Sets the entity's pose (`Entity.setPose`), refreshing its bounding box and eye height
+    /// (`Entity.getDimensions(Pose)`) at once.
+    ///
+    /// - **Mobs**: stored in the synced `DATA_POSE` field and marked for sync; `hold` has no
+    ///   effect on a mob (it keeps the pose until something sets it again; a frog's, goat's or
+    ///   cat's own AI may replace it). Refused for species whose pose or pose dimensions are
+    ///   derived from their own state (warden, breeze, camel, camel husk, sniffer), a villager
+    ///   asleep in a bed, and avatar-like mobs (mannequins).
+    /// - **Players**: takes only the six avatar poses (`Standing`, `Crouching`, `Swimming`,
+    ///   `FallFlying`, `SpinAttack`, `Sleeping`); other poses are refused. When `hold` is true,
+    ///   `Player.updatePlayerPose` keeps the held pose (fitting or not) and other players see it.
+    ///   Entering a bed changes the held pose to `Sleeping` and waking changes it to `Standing`.
+    ///   Neither clears the hold, but a new player body after respawn starts without one.
+    ///   When `hold` is false, any hold is cleared and the pose is set once; the next
+    ///   `updatePlayerPose` resumes computing `getDesiredPose`. A remote player's own client
+    ///   still predicts its own pose.
+    /// - **Known difference from vanilla**: `Entity.refreshDimensions` also nudges the entity
+    ///   out of overlapping blocks (`fudgePositionAfterSizeChange`); this setter does not move
+    ///   the entity.
+    ///
+    /// Returns `false` (changing nothing) for unsupported entity kinds, refused mob states,
+    /// non-avatar poses on a player, a player body that cannot compute its dimensions (missing
+    /// `minecraft:scale`), a stale handle, or on a client.
+    #[access(WorldOnly)]
+    fn entity_set_pose(&mut self, entity: EntityRef, pose: Pose, hold: bool) -> bool;
     /// Side: server.
     /// `Level.playSound(null, entity, sound, source, volume, pitch)`: plays
     /// sound event `sound` bound to the entity, so that it follows it, for

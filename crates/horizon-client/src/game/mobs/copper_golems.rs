@@ -63,7 +63,14 @@ impl Game<'_> {
             self.world.chest_openers.remove(&key);
         }
         let who = Some(horizon_client::mobs::Who::Mob(mob));
-        if open && before == 0 {
+        if self.mod_menu_at(key).is_some()
+            || (!open
+                && self
+                    .mod_container_viewers
+                    .contains_key(&(self.dim.id(), key)))
+        {
+            self.mod_container_opener_changed(key, open, who);
+        } else if open && before == 0 {
             self.post_block_game_event("minecraft:container_open", chest, who, None);
         } else if !open && count == 0 {
             self.post_block_game_event("minecraft:container_close", chest, who, None);
@@ -79,13 +86,11 @@ impl Game<'_> {
         slot: usize,
         stack: Option<ItemStack>,
     ) {
-        let name = self
+        if !self
             .res
-            .facts()
-            .get(self.world.block(chest[0], chest[1], chest[2]))
-            .name
-            .clone();
-        if !horizon_client::containers::is_chest_block(&name) {
+            .behaviours()
+            .is_chest_block(self.world.block(chest[0], chest[1], chest[2]))
+        {
             return;
         }
         let key = (chest[0], chest[1], chest[2]);
@@ -151,7 +156,13 @@ impl Game<'_> {
             if count == 0 {
                 self.world.chest_openers.remove(&key);
                 self.golem_chest_sound(p, false);
-                self.post_block_game_event("minecraft:container_close", p, None, None);
+                if self.mod_menu_at(key).is_none()
+                    && !self
+                        .mod_container_viewers
+                        .contains_key(&(self.dim.id(), key))
+                {
+                    self.post_block_game_event("minecraft:container_close", p, None, None);
+                }
             } else if let Some(o) = self.world.chest_openers.get_mut(&key) {
                 o.0 = count;
             }
@@ -180,20 +191,16 @@ impl Game<'_> {
         if half.as_deref() == Some("left") {
             return;
         }
+        // `ChestBlockEntity.playSound`: only a `ChestBlock` has a hinge sound,
+        // and a content block of a copper chest's template has that template's
+        // weather state too.
         let name = self.res.facts().get(block).name.clone();
-        let base = name
-            .trim_start_matches("minecraft:")
-            .trim_start_matches("waxed_");
-        let kind = if !base.ends_with("copper_chest") {
-            "chest"
-        } else if base.starts_with("weathered") {
-            "copper_chest_weathered"
-        } else if base.starts_with("oxidized") {
-            "copper_chest_oxidized"
-        } else {
-            "copper_chest"
+        let is_chest = self.res.behaviours().is_chest_block(block);
+        let Some(sound) =
+            horizon_client::mobs::transport_items::chest_hinge_sound(&name, is_chest, open)
+        else {
+            return;
         };
-        let side = if open { "open" } else { "close" };
         let mut at = [
             f64::from(p[0]) + 0.5,
             f64::from(p[1]) + 0.5,
@@ -212,12 +219,7 @@ impl Game<'_> {
             at[2] += f64::from(dz) * 0.5;
         }
         let pitch = self.world.random.next_float() * 0.1 + 0.9;
-        self.audio.play(
-            &format!("minecraft:block.{kind}.{side}"),
-            Some(at),
-            0.5,
-            pitch,
-        );
+        self.audio.play(sound, Some(at), 0.5, pitch);
     }
     /// `CopperGolem.turnToStatue`, which its weathering asked for.
     pub(super) fn golem_become_statue(&mut self, id: u32) {
@@ -495,7 +497,9 @@ impl Game<'_> {
         let name = item;
         let is_axe = self.is_axe(name);
         let waxed = self.mobs[index].extra.vector[0] as i64 == -2;
-        if name == "minecraft:shears" && self.golem_shearable(index) {
+        if self.held_shears(super::item_abilities::ability::SHEARS_HARVEST)
+            && self.golem_shearable(index)
+        {
             // CopperGolem.shear: the sound, the antenna slot emptied (an
             // unequip) and the flower dropped 1.5 up.
             // level.playSound(null, this, COPPER_GOLEM_SHEAR, PLAYERS, 1, 1).

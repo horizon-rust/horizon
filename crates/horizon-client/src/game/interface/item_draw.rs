@@ -216,11 +216,44 @@ impl ItemEnv for Env<'_, '_> {
     }
     fn potion_effect_color(&self, contents: &Value) -> Option<i32> {
         // `PotionContents.getColorOr`: the effect mix when any effect is visible.
+        // `getAllEffects`: the potion's effects, then the visible custom ones.
         let id = contents["potion"].as_str();
-        let effects = id
+        let base = id
             .and_then(horizon_client::brewing::potion)
-            .is_some_and(|p| !p.effects.is_empty());
-        effects.then(|| (0xFF00_0000 | horizon_client::brewing::potion_color(id)) as i32)
+            .map_or(&[][..], |p| p.effects);
+        let custom: Vec<(&str, i32)> = contents["custom_effects"]
+            .as_array()
+            .map_or(&[][..], |list| list)
+            .iter()
+            .filter(|entry| {
+                // `MobEffectInstance.isVisible`: `show_particles`, absent is true.
+                match entry.get("show_particles") {
+                    Some(Value::Bool(false)) => false,
+                    Some(Value::Number(n)) => n.as_i64() != Some(0),
+                    _ => true,
+                }
+            })
+            .filter_map(|entry| {
+                let id = entry.get("id")?.as_str()?;
+                // The amplifier byte `MobEffectInstance` reads, 0 when absent.
+                let amplifier = entry
+                    .get("amplifier")
+                    .and_then(Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, 255) as i32;
+                Some((id, amplifier))
+            })
+            .collect();
+        let base = base
+            .iter()
+            .map(|(effect, _, amplifier)| (*effect, *amplifier));
+        let mut visible = base
+            .chain(custom.iter().copied())
+            .filter(|(effect, _)| horizon_client::brewing::effect(effect).is_some());
+        let first = visible.next()?;
+        let color =
+            horizon_client_core::potions::effects_color(std::iter::once(first).chain(visible));
+        Some((0xFF00_0000 | color) as i32)
     }
     fn grass_color(&self, temperature: f64, downfall: f64) -> i32 {
         self.game
@@ -229,26 +262,25 @@ impl ItemEnv for Env<'_, '_> {
             .grass_color(temperature, downfall)
     }
     fn bundle_fullness(&self, _stack: &StackView, components: &Components) -> f32 {
-        // `BundleContents.weight`: count / max stack size, summed.
+        // `BundleItem.getFullnessDisplay`: the contents weight (`BundleContents`),
+        // capped at a full bundle. The typed contents carry the weights a flat
+        // count/max sum misses: a beehive with bees weighs 1, a nested bundle
+        // its contents plus 1/16.
         let Some(items) = components
             .get("minecraft:bundle_contents")
             .and_then(Value::as_array)
         else {
             return 0.0;
         };
-        let prototypes = &self.game.pack.item_renderer.models.prototypes;
-        let mut total = 0.0f64;
-        for item in items {
-            let id = item["id"].as_str().unwrap_or("");
-            let count = item["count"].as_i64().unwrap_or(1) as f64;
-            let max = prototypes
-                .get(id)
-                .and_then(|c| c.get("minecraft:max_stack_size"))
-                .and_then(Value::as_i64)
-                .unwrap_or(1) as f64;
-            total += count / max;
-        }
-        total as f32
+        let inside: Vec<ItemStack> = items
+            .iter()
+            .filter_map(horizon_client::item_data::stack_from_hover)
+            .collect();
+        // Overweight (vanilla-invalid) contents are refused by the checked
+        // weight arithmetic; the display saturates them to a full bundle. A valid overfull
+        // bundle keeps its real weight (vanilla's property is unclamped).
+        horizon_client::bundle::Contents::from_items(self.game.items(), inside)
+            .map_or(1.0, |contents| contents.weight_fraction())
     }
     fn has_shift_down(&self) -> bool {
         self.game.has_shift_down()
@@ -473,6 +505,7 @@ impl Game<'_> {
             .dim_environment()
             .sample(&horizon_client::environment::Sample {
                 day_time: self.world.day_time,
+                clock: Some(&|name| self.named_clock_time(name)),
                 ..Default::default()
             });
         LevelState {
@@ -485,6 +518,7 @@ impl Game<'_> {
                 pos: [s.x.floor() as i32, s.y.floor() as i32, s.z.floor() as i32],
             }),
             runs_normally: true,
+            alias: self.world.chunks.alias().clone(),
         }
     }
     /// The local player as `ItemOwner`; `stack` is the stack drawn, to tell
@@ -538,16 +572,18 @@ impl Game<'_> {
     ) -> ItemRenderState {
         self.resolve_item_in_hand(stack, display, owner, seed, CitHand::Main)
     }
-    /// `ItemStack.hasFoil`, with the item's default glint.
-    fn has_foil(&self, stack: &ItemStack) -> bool {
-        let item_glint = self
-            .res
+    /// The item's own `enchantment_glint_override`.
+    fn item_glint(&self, stack: &ItemStack) -> Option<bool> {
+        self.res
             .items()
             .enchantments
             .props
             .get(&*stack.item)
-            .and_then(|p| p.glint);
-        stack.has_foil(item_glint)
+            .and_then(|p| p.glint)
+    }
+    /// `ItemStack.hasFoil`, with the item's default glint.
+    fn has_foil(&self, stack: &ItemStack) -> bool {
+        stack.has_foil(self.item_glint(stack))
     }
     /// [`Self::resolve_item`] of a stack held in `hand`, which OptiFine CIT rules can test
     /// (GUI items count as the main hand).
@@ -620,7 +656,9 @@ impl Game<'_> {
                 .is_none_or(|c| c.rules.global.use_glint);
             if !glint.vanilla && (gui || !pack_keeps) {
                 for layer in &mut state.layers {
-                    layer.foil = horizon_assets::item_model::FoilType::None;
+                    if !layer.nested {
+                        layer.foil = horizon_assets::item_model::FoilType::None;
+                    }
                 }
             }
             if gui && !glint.is_empty() {
@@ -641,7 +679,7 @@ impl Game<'_> {
         // `GuiGraphicsExtractor.item`'s catch details, in force while this
         // draws: a panic's report (read by the crash hook at panic time)
         // names the item being rendered.
-        let _crash = ItemCrashGuard::new(stack, self.has_foil(stack));
+        let _crash = horizon_client::crash::DrawnItem::enter(stack, self.item_glint(stack));
         let renderer = &self.pack.item_renderer;
         if let Some(cached) = renderer.resolve_static_stack(stack, DisplayContext::Gui) {
             item_render::gui::draw(
@@ -760,6 +798,7 @@ impl Game<'_> {
             lights: (hdr_light == 0).then_some(lights),
             glint: self.glint(),
             tier: hdr_tier,
+            core: self.gui.atlas.core_models(),
         };
         state.submit(
             &self.pack.item_renderer,
@@ -783,6 +822,7 @@ impl Game<'_> {
             lights: None,
             glint: self.glint(),
             tier: state.hdr_tier,
+            core: self.gui.atlas.core_models(),
         };
         state.submit(
             &self.pack.item_renderer,
@@ -818,6 +858,10 @@ impl Game<'_> {
         light: u32,
         lights: (glam::Vec3, glam::Vec3),
     ) -> Option<((usize, usize, u32), Option<(glam::Vec3, glam::Vec3)>)> {
+        // A pack's `core/item` draws only quads posed on the CPU (`WorldSink` tags them).
+        if self.gui.atlas.core_models().item {
+            return None;
+        }
         let mut models = self.skin_models.borrow_mut();
         let mut frame = self.skin_frame.borrow_mut();
         let mark = frame.mark();
@@ -883,32 +927,37 @@ impl Game<'_> {
         });
         true
     }
-    /// `ItemEntityRenderer.submit` for every dropped item.
-    pub(super) fn dropped_item_geometry(
-        &self,
+    /// `ItemEntityRenderer.submit`: one shared setup, a Ground reader per run.
+    pub(super) fn dropped_item_geometry<'a>(
+        &'a self,
         camera: glam::DVec3,
         alpha: f64,
-        out: &mut Vec<Vertex>,
-    ) {
-        if self.dropped.is_empty() {
-            return;
-        }
-        let live = self.dropped.iter().map(|item| {
+        layers: &'a mut Vec<horizon_client::item_render::LayerRender>,
+    ) -> impl FnMut(
+        &horizon_client::entities::ItemEntity,
+        &mut Vec<Vertex>,
+        &mut Option<item_render::StaticDisplayCache<'a>>,
+    ) + 'a {
+        let renderer = super::native_entity_renderers::item_renderer();
+        let mut draw = self.item_entity_geometry(camera, layers, renderer);
+        move |item, out, cache| {
             let (p, q) = (item.previous, item.position);
             let at = [
                 p.x + (q.x - p.x) * alpha,
                 p.y + (q.y - p.y) * alpha,
                 p.z + (q.z - p.z) * alpha,
             ];
-            ItemEntityDraw {
-                item,
-                at,
-                partial: alpha as f32,
-                entity: true,
-            }
-        });
-        let renderer = super::native_entity_renderers::item_renderer();
-        self.item_entity_geometry(camera, live, out, renderer.as_ref());
+            draw(
+                ItemEntityDraw {
+                    item,
+                    at,
+                    partial: alpha as f32,
+                    entity: true,
+                },
+                out,
+                cache,
+            );
+        }
     }
 
     pub(super) fn pickup_item_geometry(
@@ -931,22 +980,32 @@ impl Game<'_> {
             }),
             _ => None,
         });
-        self.item_entity_geometry(camera, taken, out, None);
+        let mut taken = taken.peekable();
+        if taken.peek().is_some() {
+            let mut layers = Vec::new();
+            let mut draw = self.item_entity_geometry(camera, &mut layers, None);
+            let mut cache = self
+                .pack
+                .item_renderer
+                .static_cache_for(DisplayContext::Ground);
+            for item in taken {
+                draw(item, out, &mut cache);
+            }
+        }
     }
 
     fn item_entity_geometry<'a>(
-        &self,
+        &'a self,
         camera: glam::DVec3,
-        items: impl Iterator<Item = ItemEntityDraw<'a>>,
-        out: &mut Vec<Vertex>,
+        scratch_layers: &'a mut Vec<item_render::LayerRender>,
         renderer: Option<
-            &Arc<super::native_entity_renderers::Resolved<dyn mod_api::EntityRenderer>>,
+            Arc<super::native_entity_renderers::Resolved<dyn mod_api::EntityRenderer>>,
         >,
-    ) {
-        let mut items = items.peekable();
-        if items.peek().is_none() {
-            return;
-        }
+    ) -> impl FnMut(
+        ItemEntityDraw<'_>,
+        &mut Vec<Vertex>,
+        &mut Option<item_render::StaticDisplayCache<'a>>,
+    ) + 'a {
         // Entity.shouldRenderAtSqrDistance for the item's 0.25 box: 16 blocks
         // times the view scale (32 at render distance 16), from its current
         // position. A pickup particle is not an entity and keeps 64 blocks.
@@ -955,19 +1014,16 @@ impl Game<'_> {
         let skinning = self.skinning();
         let lights = diffuse_lights(self.dim == Dim::Nether);
         let hdr_on = self.renderer.as_ref().is_some_and(|r| r.hdr_on());
-        let mut static_cache = self
-            .pack
-            .item_renderer
-            .static_cache_for(DisplayContext::Ground);
-        let mut scratch_layers: Vec<item_render::LayerRender> = Vec::new();
-        for ItemEntityDraw {
-            item,
-            at,
-            partial,
-            entity,
-        } in items
-        {
+        move |ItemEntityDraw {
+                  item,
+                  at,
+                  partial,
+                  entity,
+              },
+              out,
+              static_cache| {
             let entity_start = out.len();
+            self.mark_entity(out.len(), "minecraft:item");
             self.mark_motion(entity_start, (2 << 32) | u64::from(item.id));
             let q = item.position;
             let pos = glam::DVec3::from_array(at) - camera;
@@ -977,17 +1033,17 @@ impl Game<'_> {
                 pos.length_squared() > 64.0 * 64.0
             };
             if far {
-                continue;
+                return;
             }
             // EntityRenderer.shouldRender: the item's 0.25 box, grown by 0.5,
             // in the view frustum. Checked before its model is resolved.
             if entity && let Some(view) = &self.view_frustum {
                 let (lo, hi) = dropped_item_cull_box(glam::DVec3::from_array(at), camera);
                 if !view.intersects(lo, hi) {
-                    continue;
+                    return;
                 }
             }
-            if entity && let Some(resolved) = renderer.filter(|r| !r.is_failed()) {
+            if entity && let Some(resolved) = renderer.as_ref().filter(|r| !r.is_failed()) {
                 // The box decision, as a frame's route takes before its renderer: no model
                 // is resolved for an item a mod draws, so its bounds are the fallback
                 // envelope. That envelope must not pre-cull replacement geometry, which
@@ -1041,9 +1097,17 @@ impl Game<'_> {
                 }
                 self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
                 let posed = self.posed_vertices();
+                // A dropped item stores no previous rotation: its transform repeats the current one.
+                let transform = mod_api::EntityTransform::new(
+                    [item.position.x, item.position.y, item.position.z],
+                    [item.previous.x, item.previous.y, item.previous.z],
+                    item.rotation,
+                    None,
+                );
                 if self.mod_entity_renderer_geometry(
                     resolved,
                     &entity_state,
+                    transform,
                     pos,
                     at.map(|x| x.floor() as i32),
                     packed,
@@ -1055,7 +1119,7 @@ impl Game<'_> {
                         self.finish_entity_occlusion(culling, item, out, entity_start);
                     }
                     self.lit_item(entity_start..out.len(), posed);
-                    continue;
+                    return;
                 }
                 // It failed: the guarded draw dropped what it drew and disabled it until
                 // resources reload, so this item falls through to the vanilla draw below.
@@ -1071,7 +1135,7 @@ impl Game<'_> {
                     .and_then(|cache| cache.get(&item.stack.item))
             {
                 if cached.state.is_empty() {
-                    continue;
+                    return;
                 }
                 (
                     &cached.state,
@@ -1087,11 +1151,11 @@ impl Game<'_> {
                     Some(&owner),
                     item.id as i32,
                     CitHand::Main,
-                    std::mem::take(&mut scratch_layers),
+                    std::mem::take(scratch_layers),
                 );
                 if resolved.is_empty() {
-                    scratch_layers = resolved.layers;
-                    continue;
+                    *scratch_layers = resolved.layers;
+                    return;
                 }
                 let bbox = resolved.bounding_box();
                 let hdr = (resolved.hdr_tier, resolved.hdr_light);
@@ -1169,11 +1233,11 @@ impl Game<'_> {
             });
             if culling.is_some_and(|decision| decision.hides_entity()) {
                 if let Some(owned) = dynamic_state {
-                    scratch_layers = owned.layers;
+                    *scratch_layers = owned.layers;
                 }
-                continue;
+                return;
             }
-            // Past every `continue`: a skipped item's mark would name the next run's start. A
+            // Past every early return: a skipped item's mark would name the next run's start. A
             // pickup's flying item is a particle, which keeps Horizon's lighting.
             if entity {
                 self.mark_material(entity_start, &item.stack.item, EntityKind::Item);
@@ -1204,7 +1268,7 @@ impl Game<'_> {
                 self.lit_item(entity_start..out.len(), posed);
             }
             if let Some(owned) = dynamic_state {
-                scratch_layers = owned.layers;
+                *scratch_layers = owned.layers;
             }
         }
     }
@@ -1233,61 +1297,6 @@ fn dropped_item_cull_box(position: glam::DVec3, camera: glam::DVec3) -> (glam::V
 /// light raised to what it glows with in HDR output.
 fn item_hdr_light(state: &ItemRenderState, light: u32) -> u32 {
     item_hdr_light_level(state.hdr_light, light)
-}
-
-/// `GuiGraphicsExtractor.item`'s catch category ("Item being rendered"):
-/// the detail keys its `setDetail` calls use.
-const ITEM_CRASH_KEYS: [&str; 3] = ["Item Type", "Item Components", "Item Foil"];
-
-/// Those three details of `stack` (`ItemStack.getItem` / `getComponents` /
-/// `hasFoil`, with `foil` the game's answer for `hasFoil`).
-fn item_crash_details(stack: &ItemStack, foil: bool) -> [(&'static str, String); 3] {
-    [
-        ("Item Type", stack.item.to_string()),
-        // Vanilla's `DataComponentMap.toString`: `{}` when default.
-        (
-            "Item Components",
-            stack
-                .extra
-                .as_ref()
-                .map_or_else(|| "{}".to_string(), |extra| format!("{extra:?}")),
-        ),
-        ("Item Foil", foil.to_string()),
-    ]
-}
-
-/// [`item_crash_details`] as crash details for one item draw: set on entry
-/// (the report is built at panic time, before any unwind), the values they
-/// replace restored on exit, unwind included.
-struct ItemCrashGuard {
-    previous: [Option<String>; 3],
-}
-
-impl ItemCrashGuard {
-    fn new(stack: &ItemStack, foil: bool) -> Self {
-        let current = mod_api::content::crash::details();
-        let previous = ITEM_CRASH_KEYS.map(|key| {
-            current
-                .iter()
-                .find(|(name, _)| *name == key)
-                .map(|(_, value)| value.clone())
-        });
-        for (key, value) in item_crash_details(stack, foil) {
-            mod_api::content::crash::set_detail(key, value);
-        }
-        Self { previous }
-    }
-}
-
-impl Drop for ItemCrashGuard {
-    fn drop(&mut self) {
-        for (key, previous) in ITEM_CRASH_KEYS.iter().zip(self.previous.iter()) {
-            match previous {
-                Some(value) => mod_api::content::crash::set_detail(key, value.clone()),
-                None => mod_api::content::crash::clear_detail(key),
-            }
-        }
-    }
 }
 
 fn item_hdr_light_level(hdr_light: u8, light: u32) -> u32 {
@@ -1494,6 +1503,60 @@ mod tests {
                 let one = StackView::new("minecraft:stick", 1);
                 assert_eq!(env.item_model_select_property("example:mode", &one), None);
             });
+        });
+    }
+
+    /// `BundleItem.getFullnessDisplay` over `BundleContents.weight`: a beehive
+    /// with bees is full (1), a nested bundle weighs its contents plus 1/16,
+    /// an empty nested bundle still weighs 1/16, and an overfull bundle keeps
+    /// its weight (2 for two bee-filled beehives) -- none of which a flat count/max sum sees.
+    #[test]
+    #[ignore = "daily"]
+    fn bundle_fullness_weighs_bees_nested_bundles_and_overfull() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let env = Env { game };
+            let stack = StackView::new("minecraft:bundle", 1);
+            let fullness = |contents: Value| {
+                let mut components = Components::new();
+                components.insert("minecraft:bundle_contents".into(), contents);
+                env.bundle_fullness(&stack, &components)
+            };
+            let beehive = json!({
+                "id": "minecraft:beehive",
+                "count": 1,
+                "components": {
+                    "minecraft:bees": [{
+                        "entity_data": {"id": "minecraft:bee"},
+                        "ticks_in_hive": 0,
+                        "min_ticks_in_hive": 600
+                    }]
+                }
+            });
+            assert_eq!(fullness(json!([])), 0.0);
+            assert_eq!(
+                fullness(json!([{"id": "minecraft:stone", "count": 16}])),
+                0.25
+            );
+            assert_eq!(fullness(json!([beehive.clone()])), 1.0);
+            assert_eq!(
+                fullness(json!([{
+                    "id": "minecraft:bundle",
+                    "count": 1,
+                    "components": {
+                        "minecraft:bundle_contents": [{"id": "minecraft:stone", "count": 32}]
+                    }
+                }])),
+                0.5 + 1.0 / 16.0
+            );
+            assert_eq!(
+                fullness(json!([{"id": "minecraft:bundle", "count": 1}])),
+                1.0 / 16.0
+            );
+            assert_eq!(
+                fullness(json!([beehive, beehive])),
+                2.0,
+                "overfull stays unclamped"
+            );
         });
     }
 
@@ -1712,6 +1775,51 @@ mod tests {
         });
     }
 
+    /// `PotionContents.getColorOptional` over `getAllEffects`: a held potion's
+    /// tint mixes its potion's effects and its visible custom effects alike.
+    #[test]
+    #[ignore = "daily"]
+    fn the_held_potion_tint_mixes_custom_effects() {
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let env = Env { game };
+            let glowing = |extra: serde_json::Value| {
+                let mut effect = json!({"id": "minecraft:glowing", "amplifier": 1});
+                effect.as_object_mut().unwrap().extend(
+                    extra
+                        .as_object()
+                        .unwrap()
+                        .iter()
+                        .map(|(k, v)| (k.clone(), v.clone())),
+                );
+                effect
+            };
+            // Water has no effects of its own: the custom glowing alone tints (0x94A061).
+            let contents =
+                json!({"potion": "minecraft:water", "custom_effects": [glowing(json!({}))]});
+            assert_eq!(
+                env.potion_effect_color(&contents),
+                Some(0xFF94_A061_u32 as i32)
+            );
+            // Strong poison (poison II, 0x87A363) mixed with glowing II by amplifier+1 weights.
+            let contents = json!({"potion": "minecraft:strong_poison", "custom_effects": [glowing(json!({}))]});
+            assert_eq!(
+                env.potion_effect_color(&contents),
+                Some(0xFF8D_A162_u32 as i32)
+            );
+            // A hidden custom effect contributes nothing.
+            let hidden = glowing(json!({"show_particles": false}));
+            let contents =
+                json!({"potion": "minecraft:strong_poison", "custom_effects": [hidden.clone()]});
+            assert_eq!(
+                env.potion_effect_color(&contents),
+                Some(0xFF87_A363_u32 as i32)
+            );
+            let contents = json!({"potion": "minecraft:water", "custom_effects": [hidden]});
+            assert_eq!(env.potion_effect_color(&contents), None);
+            assert_eq!(env.potion_effect_color(&json!({})), None);
+        });
+    }
+
     #[test]
     fn civil_dates_follow_the_gregorian_calendar() {
         assert_eq!(civil(0), (1970, 1, 1));
@@ -1746,51 +1854,28 @@ mod tests {
     /// item draws (so a panic's report names it), restored after, a panic
     /// included.
     #[test]
-    fn item_crash_guard_names_the_item_while_it_draws_and_restores_after() {
-        // `mod_api` here is the vocab alias: its crash writes go nowhere
-        // until the platform backend is installed, which entering a mod
-        // call through the platform does (once, process-wide).
-        let _call =
-            mod_platform::content::crash::enter_native_mod(mod_platform::content::crash::ModCall {
-                id: "example:item-draw",
-                hook: "test",
-                part: None,
-            });
+    fn a_crash_report_names_the_item_only_while_it_draws() {
+        use horizon_client::crash::{DrawnItem, drawn_item_details};
         let stack = ItemStack::new("minecraft:diamond", 5);
-        assert_eq!(
-            item_crash_details(&stack, true),
-            [
-                ("Item Type", "minecraft:diamond".to_string()),
-                ("Item Components", "{}".to_string()),
-                ("Item Foil", "true".to_string()),
-            ]
-        );
+        let expected = [
+            ("Item Type", "minecraft:diamond"),
+            ("Item Components", "{}"),
+            ("Item Foil", "true"),
+        ]
+        .map(|(key, value)| (key.to_owned(), value.to_owned()));
         let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            let _guard = ItemCrashGuard::new(&stack, true);
-            let mut present: Vec<_> = mod_api::content::crash::details()
-                .into_iter()
-                .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
-                .collect();
-            present.sort();
-            let mut expected = item_crash_details(&stack, true).to_vec();
-            expected.sort();
-            assert_eq!(present, expected);
+            let _outer = DrawnItem::enter(&stack, Some(true));
+            {
+                let _inner = DrawnItem::enter(&ItemStack::new("minecraft:stick", 1), None);
+                assert_eq!(drawn_item_details()[0].1, "minecraft:stick");
+            }
+            assert_eq!(drawn_item_details(), expected);
+            let report = horizon_client::crash::system_details("client");
+            assert!(expected.iter().all(|detail| report.contains(detail)));
             panic!("item draw panic");
         }));
-        // The presence assertion above must not be what panicked: only the
-        // deliberate panic counts (without a crash backend the details are
-        // empty and the assertion is the one that would fire).
         let payload = panicked.expect_err("the draw panicked");
-        let message = payload
-            .downcast_ref::<&str>()
-            .copied()
-            .or_else(|| payload.downcast_ref::<String>().map(String::as_str))
-            .unwrap_or("");
-        assert_eq!(message, "item draw panic");
-        let left: Vec<_> = mod_api::content::crash::details()
-            .into_iter()
-            .filter(|(key, _)| ITEM_CRASH_KEYS.contains(key))
-            .collect();
-        assert!(left.is_empty(), "restored after the draw: {left:?}");
+        assert_eq!(payload.downcast_ref::<&str>(), Some(&"item draw panic"));
+        assert!(drawn_item_details().is_empty(), "restored after the draw");
     }
 }

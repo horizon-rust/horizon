@@ -169,7 +169,31 @@ impl Game<'_> {
             let (lo, hi) = corners(i.bounds());
             return Some((lo, hi, at(i.position)));
         }
+        if let Some(row) = self
+            .remote
+            .as_ref()
+            .and_then(|r| r.general_entities.shown(id))
+        {
+            let (width, height) = super::general::general_type_catalog().dimensions(row.type_slot);
+            let half = width / 2.0;
+            let p = row.position;
+            return Some((
+                [p[0] - half, p[1], p[2] - half],
+                [p[0] + half, p[1] + height, p[2] + half],
+                p,
+            ));
+        }
         let id = crate::game::wire_entity_id_to_u32(id);
+        if let Some(row) = self.general_row(id)
+            && !self
+                .persist
+                .removals
+                .contains(&crate::game::commands::Target::General(id))
+        {
+            use super::entity::Entity as _;
+            let (lo, hi) = corners(row.bounds());
+            return Some((lo, hi, at(row.position)));
+        }
         // The level's own `minecraft:interaction`: on a server this game holds the
         // entity itself, with the width and height it was summoned with.
         if let Some(o) = self.others.iter().find(|o| o.id == id)
@@ -367,6 +391,16 @@ impl Game<'_> {
             host.hub.guests.update(gi, |g| {
                 g.previous_position = g.position;
                 g.position = at;
+                // Use the vehicle's final rotation after positioning the rider.
+                if let Some(yaw) = boat.map(|i| self.boats[i].yaw).or_else(|| {
+                    self.mobs
+                        .iter()
+                        .find(|m| m.id == vehicle)
+                        .filter(|m| horizon_client::mobs::riders::positions_living_body(m))
+                        .map(|m| m.body_yaw)
+                }) {
+                    g.body_yaw = yaw;
+                }
                 // LivingEntity.rideTick: no vehicle's rider keeps a fall, so one that
                 // boards in mid-air gets out unhurt. A rider getting out skips it.
                 if let Some(m) = g.motion.as_mut() {
@@ -834,6 +868,19 @@ impl Game<'_> {
             b.previous_pitch = b.pitch;
             b.yaw = p.yaw;
             b.on_ground = p.on_ground;
+            horizon_client::entities::check_body_support(
+                &mut SceneCollisions {
+                    world: &self.world,
+                    binding: self.collision,
+                    subject: None,
+                },
+                b.position,
+                b.bounds(),
+                b.on_ground,
+                Some(target.subtract(old)),
+                None,
+                &mut b.support,
+            );
         });
         self.record_boat_end_portal_contact(id, old, reached, target, moved_box);
         // handleMoveVehicle's `vehicle.move` counts the fall
@@ -873,6 +920,24 @@ impl Game<'_> {
                 .lan
                 .as_ref()
                 .is_some_and(|host| vehicle_driver(&host.hub.guests, vehicle) == Some(conn))
+    }
+
+    /// `AbstractBoat.onAboveBubbleColumn`'s splash source when a guest drives
+    /// the boat: `Entity.gameEvent(SPLASH, getControllingPassenger())` names
+    /// the controlling player, guest or window player alike. `None` when no
+    /// guest drives it (the window player, a mob, or nobody: the caller
+    /// answers those itself).
+    pub(super) fn boat_guest_driver_context(
+        &self,
+        vehicle: u32,
+    ) -> Option<horizon_client::sculk::Context> {
+        let conn = self
+            .lan
+            .as_ref()
+            .and_then(|host| vehicle_driver(&host.hub.guests, vehicle))?;
+        self.guest_controls_vehicle(conn, vehicle)
+            .then(|| self.guest_player_context(conn, None))
+            .flatten()
     }
 
     /// `handlePaddleBoat`: the paddles of the boat the player controls
@@ -990,6 +1055,36 @@ mod controller_tests {
     use horizon_core::position::ChunkPos;
     use horizon_protocol::packets::{configuration::ClientInformation, play};
     use std::sync::{Arc, atomic::AtomicI32, mpsc};
+
+    fn host_vehicle_game(game: &mut Game<'_>, motd: &str, max_players: usize) {
+        game.lan_host(
+            super::super::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, motd.into(), max_players)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players,
+                integrated: false,
+                levels: Default::default(),
+                level_seeds: Default::default(),
+            },
+        )
+        .unwrap();
+    }
 
     fn guest(conn: u32, uuid: u128) -> Guest {
         guest_with_packets(conn, uuid).0
@@ -1137,33 +1232,7 @@ mod controller_tests {
         // canter's 0.2 blocks a tick.
         game.mobs[0].previous = Vec3::new(4.5, 200.0, 4.5);
         game.mobs[0].position = Vec3::new(4.7, 200.0, 4.5);
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "unsaddled-mount-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "unsaddled-mount-test", 3);
         let mut host = game.lan.take().unwrap();
         let (mut rider, _) = guest_with_packets(2, 21);
         (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
@@ -1240,10 +1309,9 @@ mod controller_tests {
         .unwrap();
         let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
         options.resources = root.clone();
-        options.game_dir = Some(std::env::temp_dir().join(format!(
-            "horizon-mounted-spear-unit-{}",
-            std::process::id()
-        )));
+        options.game_dir = Some(
+            std::env::temp_dir().join(format!("horizon-mounted-spear-unit-{}", std::process::id())),
+        );
         options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
         let mut game = Game::new(
             &loaded.resources,
@@ -1280,39 +1348,8 @@ mod controller_tests {
             .find(|m| m.species() == Species::Pig)
             .unwrap()
             .id;
-        let pig_health = game
-            .mobs
-            .iter()
-            .find(|m| m.id == pig)
-            .unwrap()
-            .health;
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "mounted-spear-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        let pig_health = game.mobs.iter().find(|m| m.id == pig).unwrap().health;
+        host_vehicle_game(&mut game, "mounted-spear-test", 3);
         let mut host = game.lan.take().unwrap();
         let (mut rider, _) = guest_with_packets(2, 21);
         (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
@@ -1438,33 +1475,7 @@ mod controller_tests {
         assert!(game.run_command("forceload add 0 0"));
         assert!(game.run_command("summon minecraft:oak_boat 4.5 200 4.5"));
         let boat = game.boats[0].id;
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "second-seat-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "second-seat-test", 3);
         let mut host = game.lan.take().unwrap();
         let (mut passenger, _) = guest_with_packets(2, 21);
         let (mut driver, _) = guest_with_packets(3, 22);
@@ -1546,33 +1557,7 @@ mod controller_tests {
         assert!(game.run_command("summon minecraft:oak_boat 4.5 200 4.5"));
         let boat = game.boats[0].id;
         let start = game.boats[0].position;
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "boat-driver-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "boat-driver-test", 3);
         let mut host = game.lan.take().unwrap();
         // The second seat's player joined the server first; the driver got
         // into the boat first.
@@ -1812,39 +1797,9 @@ mod controller_tests {
             }
         }
         let start = Vec3::new(4.5, 200.0, 4.5);
-        game.boats.push(crate::game::boats::Boat::new(
-            7,
-            "oak".into(),
-            start,
-            0.0,
-        ));
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "boat-loop-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        game.boats
+            .push(crate::game::boats::Boat::new(7, "oak".into(), start, 0.0));
+        host_vehicle_game(&mut game, "boat-loop-test", 3);
         let mut host = game.lan.take().unwrap();
         let mut driver = guest(2, 21);
         (driver.vehicle, driver.vehicle_order) = (Some(7), 1);
@@ -1971,33 +1926,7 @@ mod controller_tests {
             client: true,
             ..Default::default()
         });
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "horse-fall-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "horse-fall-test", 3);
 
         let (mut rider, packets) = guest_with_packets(2, 21);
         (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
@@ -2166,33 +2095,7 @@ mod controller_tests {
             client: true,
             ..Default::default()
         });
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "horse-steps-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "horse-steps-test", 3);
         let (mut rider, _packets) = guest_with_packets(2, 21);
         (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
         game.lan.as_mut().unwrap().hub.guests.push(rider);
@@ -2292,33 +2195,7 @@ mod controller_tests {
             client: true,
             ..Default::default()
         });
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "horse-move-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "horse-move-test", 3);
         let mut host = game.lan.take().unwrap();
         let (mut rider, _packets) = guest_with_packets(2, 21);
         (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
@@ -2480,33 +2357,7 @@ mod controller_tests {
                 ..Default::default()
             });
         }
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "rider-move-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "rider-move-test", 3);
         for (conn, vehicle) in [(2, ghast), (3, nautilus)] {
             let mut rider = guest(conn, 20 + u128::from(conn));
             (rider.vehicle, rider.vehicle_order) = (Some(vehicle), 1);
@@ -2615,33 +2466,7 @@ mod controller_tests {
         game.mobs[gi]
             .extra
             .set_body(Some("minecraft:white_happy_ghast_harness".into()));
-        game.lan_host(
-            super::super::lan::LanSettings {
-                port: 0,
-                guest_commands: true,
-                force_game_mode: false,
-            },
-            NetConfig {
-                announce: false,
-                ..NetConfig::loopback(0, "goggles-repro-test".into(), 3)
-            },
-            HubConfig {
-                default_game_mode: 0,
-                guest_commands: true,
-                force_game_mode: false,
-                hardcore: false,
-                view_distance: 2,
-                simulation_distance: 2,
-                dimension: "minecraft:overworld".into(),
-                allow_flight: false,
-                seed: 0,
-                max_players: 3,
-                integrated: false,
-                levels: Default::default(),
-                level_seeds: Default::default(),
-            },
-        )
-        .unwrap();
+        host_vehicle_game(&mut game, "goggles-repro-test", 3);
         for conn in [2u32, 3] {
             game.lan
                 .as_mut()
@@ -2742,6 +2567,100 @@ mod controller_tests {
         assert_eq!(
             game.mobs[gi].ai.home, None,
             "the home is cleared when the last rider leaves"
+        );
+    }
+
+    /// `ServerGamePacketListenerImpl.handleMoveVehicle` passes
+    /// `clientDeltaMovement` (`target - old`) to `setOnGroundWithMovement`:
+    /// a guest-driven boat stepping off a blue-ice ledge onto air with
+    /// `on_ground = true` retries its pre-move horizontal footprint and
+    /// retains the ledge as its supporting block even though the server
+    /// zeroes `b.velocity`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guest_boat_stepping_off_a_ledge_retains_the_ledge_as_support() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let settings = Settings::default();
+        let loaded = load_resources(
+            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            std::time::Instant::now(),
+            false,
+            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.clone();
+        options.game_dir = Some(
+            std::env::temp_dir().join(format!("horizon-boat-ledge-unit-{}", std::process::id())),
+        );
+        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        let mut game = Game::new(
+            &loaded.resources,
+            loaded.pack,
+            loaded.gui.unwrap(),
+            options,
+            settings,
+            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
+                root.clone(),
+            )),
+            None,
+        )
+        .unwrap();
+        game.build_registries();
+        let blue_ice = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:blue_ice")
+            .unwrap();
+        game.world
+            .chunks
+            .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+        game.world.set(4, 199, 4, blue_ice).unwrap();
+        let start = Vec3::new(4.5, 200.0, 4.5);
+        let boat_id = 7;
+        game.boats.push(crate::game::boats::Boat::new(
+            boat_id,
+            "oak".into(),
+            start,
+            0.0,
+        ));
+        host_vehicle_game(&mut game, "boat-ledge-test", 2);
+        let mut host = game.lan.take().unwrap();
+        let mut driver = guest(2, 21);
+        driver.vehicle = Some(boat_id);
+        driver.vehicle_order = 1;
+        driver.vehicle_good = Some([start.x, start.y, start.z]);
+        host.hub.guests.push(driver);
+        game.lan = Some(host);
+
+        // Boat width is 1.375 (half-width 0.6875): at x = 5.8 its final
+        // footprint [5.1125, 6.4875] is entirely over air, while the pre-move
+        // footprint [3.8125, 5.1875] covers (4, 199, 4).
+        game.guest_move_vehicle(
+            2,
+            &play::MoveVehicleRequest {
+                position: [5.8, start.y, start.z],
+                yaw: 0.0,
+                pitch: 0.0,
+                on_ground: true,
+            },
+        );
+        assert!(
+            (game.boats[0].position.x - 5.8).abs() < 1.0e-9,
+            "the driver's step off the ledge is accepted: {:?}",
+            game.boats[0].position
+        );
+        assert_eq!(
+            game.boats[0].support.supporting_block,
+            Some(horizon_core::position::BlockPos::new(4, 199, 4)),
+            "the pre-move horizontal retry must retain the blue-ice ledge"
         );
     }
 }

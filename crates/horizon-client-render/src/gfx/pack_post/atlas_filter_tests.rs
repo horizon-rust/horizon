@@ -54,6 +54,7 @@ fn atlas(gpu: &Fixture) -> wgpu::TextureView {
         format: wgpu::TextureFormat::Rgba8Unorm,
         usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
         view_formats: &[],
+        texture_binding_view_dimension: None,
     });
     for (level, side) in [(0u32, 4u32), (1, 2)] {
         let mut pixels = Vec::new();
@@ -235,6 +236,7 @@ fn changing_the_atlas_sampler_redraws_cached_shadows() {
             &mut encoder,
             &mut |_, _, _, _, _| {},
             &frame,
+            None,
         );
         gpu.queue.submit([encoder.finish()]);
         shadow_draws(&gpu, post)

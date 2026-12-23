@@ -14,7 +14,6 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
-import sys
 import time
 
 import anvil_dump as nbt
@@ -156,6 +155,8 @@ def run(label, command, client_command, build, world, ops, packet=True, java_sid
                 client.tell('step '+op['label'])
                 client.tell(f'send-cmd {A} '+op['cmd'])
                 client.sync([A])
+                if op['cmd'].startswith(('advancement ','gamemode ')):
+                    client.sync([B])  # B is told too: file B's copy under this command, not the next one.
             elif op['op']=='world_clock':
                 client.tell('step witness_clock_'+op['key'])
                 start=len(server.lines);server.console('save-all flush');wait_new(server,start,'Saved the game')
@@ -357,6 +358,7 @@ def side(args,name,label,reference,java,native,client,build,world,ops,packet,mod
         differences=[{'label':k,'expected':reference[k],'actual':actual[k]} for k in reference if reference[k]!=actual[k]]
         report={'records':len(reference),'passed':len(reference)-len(differences),'differences':differences,'qualified_h264':model and clock_file,'scope':'authoritative model / saved-clock gate; absolute clocks retained engine-specific, only explicit relative invariants compare' if model and clock_file else 'non-authoritative prerequisite diagnostic'}
         (build/f'{label}-report.json').write_text(json.dumps(report,indent=2)+'\n');print(label,report['passed'],'/',len(reference))
+        for difference in differences[:10]:print('DIFF',json.dumps(difference)[:2000])
         if differences:raise SystemExit(1)
     else:print(label,len(actual),'canonical records captured')
 

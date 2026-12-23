@@ -10,6 +10,13 @@ pub(super) struct CloneBlockPayload {
     self_id: horizon_core::provenance::StackId,
     before: Vec<horizon_core::provenance::Held>,
 }
+impl CloneBlockPayload {
+    /// Whether the source block carries a block entity (`CloneCommands`'
+    /// block-entity list, checked before the solid/other split).
+    pub(super) fn has_block_entity(&self) -> bool {
+        self.entity.is_some()
+    }
+}
 impl Game<'_> {
     pub(super) fn provenance_replaced_command_block(&mut self, pos: [i32; 3]) {
         if self
@@ -129,6 +136,7 @@ impl Game<'_> {
         payload: CloneBlockPayload,
         moving: bool,
     ) {
+        // Kept at the stored position, as the block entity is.
         let key = self.world.block_entities.stored((pos[0], pos[1], pos[2]));
         if let Some(entity) = payload.entity {
             self.world.block_entities.insert(key, entity);

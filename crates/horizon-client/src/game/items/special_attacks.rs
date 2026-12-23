@@ -61,11 +61,19 @@ impl Game<'_> {
                 .dragon
                 .get(dragon_id)
                 .map(|d| [d.position.x, d.position.y, d.position.z]);
-            let (knockback, _) =
-                self.extra_knockback("minecraft:ender_dragon", origin, scale);
+            let (knockback, _) = self.extra_knockback("minecraft:ender_dragon", origin, scale);
             self.attack_effects(area, sweep, None, false, super::mace::Spared::Nothing, None);
             self.set_player_hurt_target(None);
             self.post_attack_dragon_burst(dragon_id);
+            // `itemAttackInteraction` on the part's parent dragon: the
+            // post-attack effects run first, then `postHurtEnemy` wears the
+            // weapon. A crystal is no LivingEntity, so destroying one never
+            // wears it.
+            if self.is_dragon_part_id(id)
+                && let Some(stack) = self.held().cloned()
+            {
+                self.weapon_wear(&stack);
+            }
             self.special_attack_slowdown(knockback);
             self.special_attack_exhaustion();
         }

@@ -66,6 +66,7 @@ fn software_frame(
             format,
             usage,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
     };
     let color = texture(
@@ -347,13 +348,16 @@ fn render_with_core(
             ..Default::default()
         });
         let start = if posed { 4 } else { 0 };
+        let mut slots = frame.device.create_command_encoder(&Default::default());
         models.prepare(
             &frame.queue,
+            &mut slots,
             &uniforms,
             skin.as_ref(),
             start,
             &vertices[start as usize..],
         );
+        frame.queue.submit([slots.finish()]);
     }
     let mut encoder = frame.device.create_command_encoder(&Default::default());
     {
@@ -682,6 +686,7 @@ pub fn render_pack(
                     | wgpu::TextureUsages::TEXTURE_BINDING
                     | wgpu::TextureUsages::COPY_SRC,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
             .create_view(&Default::default())
     };
@@ -905,6 +910,14 @@ pub fn render_hud(
             })],
             ..Default::default()
         });
+    }
+    if let Some(store) = &batch.dynamic_store {
+        store.lock().unwrap().apply(
+            &frame.device,
+            &mut uploads,
+            &mut encoder,
+            &batch.dynamic_commands,
+        );
     }
     hud.prepare(&frame.device, &mut uploads, &mut encoder, batch, size);
     uploads.finish(&encoder);

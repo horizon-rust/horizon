@@ -481,10 +481,10 @@ impl Game<'_> {
     }
 
     /// `LivingEntity.canFreeze`: the decision the freeze tick itself runs — a
-    /// mob's (`ai::can_freeze`: not `#freeze_immune_entity_types`, no
+    /// mob's (`ai::can_freeze`: not `#immune_to_freezing`, no
     /// `#freeze_immune_wearables` worn), a player's (`PlayerMotion::can_freeze`:
-    /// not a spectator, no immune armor). None for a stale handle, an armor
-    /// stand or the dragon.
+    /// not a spectator, no immune armor, not on fire). None for a stale handle,
+    /// an armor stand or the dragon.
     pub(super) fn living_can_freeze(&self, living: LivingRef) -> Option<bool> {
         match self.native_living_read_target(living)? {
             Target::Mob(id) => {
@@ -904,6 +904,26 @@ impl Game<'_> {
         broken
     }
 
+    /// The gameplay level of `enchantment` on the stack in `slot`
+    /// (`EnchantmentHelper.getItemEnchantmentLevel(enchantment, getItemBySlot(slot))`): 0 when the
+    /// slot is empty or missing, None for a stale handle.
+    pub(super) fn living_enchantment_level(
+        &self,
+        living: LivingRef,
+        slot: EquipmentSlot,
+        enchantment: &str,
+    ) -> Option<u32> {
+        let stack = match self.native_living_read_target(living)? {
+            // A mob keeps a loot table's enchantments in its gear overlay, which `equipment_stacks`
+            // leaves out for a plain single stack: `equipment_stack` merges it.
+            Target::Mob(id) => {
+                let mob = self.mobs.iter().find(|m| m.id == id)?;
+                horizon_client::mobs::finalize::equipment_stack(mob, world_equipment_slot(slot))
+            }
+            _ => self.living_equipment(living, slot),
+        };
+        Some(stack.map_or(0, |stack| stack.enchantment_level(enchantment)))
+    }
     /// The stack in hand `hand` (`LivingEntity.getItemInHand`). API 382.
     pub(super) fn living_hand_item(&self, living: LivingRef, hand: Hand) -> Option<ItemStack> {
         self.living_equipment(living, hand_slot(hand))
@@ -1595,7 +1615,6 @@ mod tests {
     #[ignore = "daily"]
     fn immutable_host_attribute_read_refreshes_live_cache() {
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         use horizon_world::attributes::{Modifier, Operation};
         use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
@@ -1656,7 +1675,6 @@ mod tests {
         use horizon_client::entities::ArmorStand;
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         use horizon_items::equipment::HEAD;
         use mod_api::{AttributeOperation, AttributeOperation::*, Identifier, ModifierLifetime::*};
         let modifier = |id: &str, amount: f64, operation: AttributeOperation| {
@@ -1778,7 +1796,6 @@ mod tests {
         use horizon_client::entities::ArmorStand;
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -1833,7 +1850,6 @@ mod tests {
     #[ignore = "daily"]
     fn kill_credit_prefers_the_player_reference_and_never_falls_back_when_unresolved() {
         use horizon_client::mobs::{Damage, Mob};
-        use horizon_core::geometry::Vec3;
 
         super::super::native_guest_turn_tests::with_guests(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
@@ -1892,7 +1908,6 @@ mod tests {
     #[ignore = "daily"]
     fn kill_credit_resolves_high_bit_player_id() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
 
         super::super::native_guest_turn_tests::with_guests(|game| {
             let high_bit_id: u32 = 0x8000_0007;
@@ -1919,7 +1934,6 @@ mod tests {
     fn a_mobs_last_attacker_names_a_mob_the_host_and_none_when_displaced() {
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             game.mobs.push(Mob::new(12, pig, Vec3::ZERO, 0.0));
@@ -1957,7 +1971,6 @@ mod tests {
     #[ignore = "daily"]
     fn set_health_can_store_zero() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -1978,7 +1991,6 @@ mod tests {
     #[ignore = "daily"]
     fn set_health_journal_restores_nested_player_and_mob_writes() {
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2066,7 +2078,6 @@ mod tests {
     #[ignore = "daily"]
     fn heal_uses_the_vanilla_signed_sum() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2089,7 +2100,6 @@ mod tests {
     fn absorbed_player_hit_still_remembers_the_living_attacker() {
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let zombie = game
                 .res
@@ -2163,7 +2173,6 @@ mod tests {
     fn raw_health_write_can_change_a_dead_entity_but_heal_cannot() {
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
             game.mobs.push(Mob::new(12, pig, Vec3::ZERO, 0.0));
@@ -2262,7 +2271,6 @@ mod tests {
     #[ignore = "daily"]
     fn mob_equipment_writes_emit_vanilla_equip_events() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             let kind = game
                 .res
@@ -2319,7 +2327,6 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn stand_and_dragon_equipment_writes_run_on_equip_item() {
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             game.world.chunks.insert(
                 (0, 0),
@@ -2371,9 +2378,55 @@ mod tests {
 
     #[test]
     #[ignore = "daily"]
+    fn enchantment_level_reads_a_mobs_worn_stack() {
+        use horizon_client::mobs::Mob;
+        super::super::native_entity_refs::tests::with_game(|game| {
+            let kind = game.res.mob_types().get("minecraft:zombie").unwrap().clone();
+            game.mobs.push(Mob::new(31, kind, Vec3::ZERO, 0.0));
+            let zombie = game.living(game.entity(31).unwrap()).unwrap();
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(0),
+                "an empty slot reads 0"
+            );
+            let mut boots = ItemStack::new("minecraft:iron_boots", 1);
+            boots.data_mut().enchantments = vec![("minecraft:frost_walker".into(), 2)];
+            assert!(game.living_set_equipment(zombie, EquipmentSlot::Feet, Some(boots)));
+            assert_eq!(
+                zombie.enchantment_level(game, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(2)
+            );
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Feet, "minecraft:protection"),
+                Some(0)
+            );
+            assert_eq!(
+                game.living_enchantment_level(zombie, EquipmentSlot::Head, "minecraft:frost_walker"),
+                Some(0)
+            );
+            // A loot table's enchanted boots live in the gear overlay of a plain stack.
+            let skeleton = game.res.mob_types().get("minecraft:skeleton").unwrap().clone();
+            let mut mob = Mob::new(32, skeleton, Vec3::ZERO, 0.0);
+            horizon_client::mobs::finalize::set_item(&mut mob, horizon_client::mobs::finalize::FEET, "minecraft:iron_boots");
+            horizon_client::mobs::finalize::set_slot_enchantments(
+                &mut mob,
+                horizon_client::mobs::finalize::FEET,
+                vec![("minecraft:frost_walker".into(), 3)],
+            );
+            game.mobs.push(mob);
+            let skeleton = game.living(game.entity(32).unwrap()).unwrap();
+            assert_eq!(
+                skeleton.enchantment_level(game, EquipmentSlot::Feet, "minecraft:frost_walker"),
+                Some(3),
+                "the overlay's level"
+            );
+        });
+    }
+
+    #[test]
+    #[ignore = "daily"]
     fn mob_equipment_writes_keep_full_stacks() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         super::super::native_entity_refs::tests::with_game(|game| {
             for (id, kind) in [
                 (12, "minecraft:zombie"),
@@ -2678,7 +2731,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_wolf_throws_and_reads_tamed_and_owner() {
         use horizon_client::{chunk::Chunk, entities::ArmorStand};
-        use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
             game.world
@@ -2896,7 +2948,6 @@ mod tests {
     fn the_engines_own_portal_melee_freeze_and_air_answers() {
         use horizon_client::mobs::Mob;
         use horizon_client::motion::PlayerMotion;
-        use horizon_core::geometry::Vec3;
         use mod_api::Host;
         super::super::native_entity_refs::tests::with_game(|game| {
             // Two zombies an arm's length apart, and one a stride away.
@@ -3035,7 +3086,6 @@ mod tests {
     #[ignore = "daily"]
     fn a_sleepers_bed_orientation() {
         use horizon_client::mobs::Mob;
-        use horizon_core::geometry::Vec3;
         use mod_api::{Direction, Host};
         super::super::native_entity_refs::tests::with_game(|game| {
             // A floor with a red bed on it, facing north.

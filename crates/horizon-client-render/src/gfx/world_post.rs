@@ -752,6 +752,7 @@ impl Post {
                     format,
                     usage,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
             };
             // COPY_SRC: a native pack's material stage reads copies of them (`opaque_depth`,
@@ -886,6 +887,7 @@ impl Post {
                     usage: wgpu::TextureUsages::RENDER_ATTACHMENT
                         | wgpu::TextureUsages::TEXTURE_BINDING,
                     view_formats: &[],
+                    texture_binding_view_dimension: None,
                 })
                 .create_view(&Default::default());
             let error = pollster::block_on(memory.pop()).or(pollster::block_on(validation.pop()));
@@ -933,7 +935,6 @@ impl Post {
     /// Resolve `frame` through an installed `native_upscale` backend (via [`UpscalerBackend`])
     /// when not world-warped, falling back to [`TaaResources`] with a history reset on handoff.
     /// Returns `(show_bind_group, handled_by_external, skip_sharpen)`.
-    #[allow(clippy::too_many_arguments)]
     fn resolve_upscaler<'t>(
         &self,
         device: &wgpu::Device,
@@ -960,7 +961,6 @@ impl Post {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn resolve_upscaler_with<'t>(
         &self,
         device: &wgpu::Device,
@@ -1628,6 +1628,7 @@ mod tests {
                     | wgpu::TextureUsages::COPY_SRC
                     | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             });
             let view = texture.create_view(&Default::default());
             let show = post.bind(&device, &view);

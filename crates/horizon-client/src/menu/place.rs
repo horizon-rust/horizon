@@ -247,6 +247,27 @@ struct Grid {
 }
 
 impl Menu {
+    /// `ResultSlot.onSwapCraft`: a number key counts the whole target stack.
+    pub(super) fn on_swap_craft(&mut self, s: usize, count: u32) {
+        if self.slots[s].role == super::Role::CraftResult {
+            self.remove_count = self.remove_count.wrapping_add(count as i32);
+        }
+    }
+
+    /// `onQuickCraft`'s `removeCount += count` (`ResultSlot` and
+    /// `MerchantResultSlot`).
+    pub(super) fn add_remove_count(&mut self, count: u32) {
+        self.remove_count = self.remove_count.wrapping_add(count as i32);
+    }
+
+    /// `ResultSlot.checkTakeAchievements`'s `onCraftedBy` count.
+    pub(super) fn take_crafted_count(&mut self, stack: &ItemStack) {
+        let count = std::mem::take(&mut self.remove_count);
+        if count > 0 {
+            self.crafted_by(stack, count);
+        }
+    }
+
     /// `ItemStack.onCraftedBy`'s count for `n` of `stack` (AIR for an emptied quick move).
     pub(super) fn crafted_by(&mut self, stack: &ItemStack, n: i32) {
         let empty = stack.count == 0;
@@ -281,7 +302,16 @@ impl Menu {
                 && clicked.count > stack.count
             {
                 let inputs = [0, 1, 2].map(|i| self.containers[super::MAIN][i].clone());
-                self.item_smithed.push((inputs, clicked.clone()));
+                let mut moved = clicked.clone();
+                moved.count = clicked.count - stack.count;
+                self.item_smithed.push((inputs, moved));
+            }
+            if role == super::Role::CombineResult && self.kind == Kind::Smithing {
+                let saved = self.item_smithed_hook;
+                self.item_smithed_hook = false;
+                self.on_take(env, index, stack);
+                self.item_smithed_hook = saved;
+                return;
             }
             return self.on_take(env, index, stack);
         }
@@ -291,6 +321,10 @@ impl Menu {
             0
         };
         clicked.count -= left;
+        if self.slots[index].role == super::Role::CraftResult {
+            // ResultSlot.onQuickCraft counts the items that moved.
+            self.add_remove_count(clicked.count);
+        }
         self.on_take(env, index, clicked);
         clicked.count += left;
     }
@@ -727,11 +761,15 @@ impl Menu {
 
     /// `Inventory.placeItemBackInInventory`.
     pub(super) fn place_back(&mut self, env: &Env, stack: &mut ItemStack) {
+        self.place_back_except(env, stack, None);
+    }
+
+    fn place_back_except(&mut self, env: &Env, stack: &mut ItemStack, locked: Option<usize>) {
         self.touch();
         while stack.count > 0 {
-            let slot = self
-                .slot_with_space(env, stack)
-                .or_else(|| (0..36).find(|&i| self.state.containers[PLAYER][i].is_none()));
+            let slot = self.slot_with_space(env, stack).or_else(|| {
+                (0..36).find(|&i| Some(i) != locked && self.state.containers[PLAYER][i].is_none())
+            });
             let Some(slot) = slot else {
                 let dropped = std::mem::replace(
                     stack,

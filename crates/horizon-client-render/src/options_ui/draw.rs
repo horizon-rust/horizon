@@ -35,7 +35,6 @@ pub(super) enum FrameDraw {
     RadialName,
     SplitSetup,
     SplitProfiles,
-    Studio([f32; 4]),
     Mods,
     Packs,
     Standard(std::sync::Arc<OptionsLayout>),
@@ -100,8 +99,6 @@ impl OptionsUi {
             shell.draw_background(s, batch, atlas, in_world, waiting);
             self.size = (w, h);
             FrameDraw::Shell(page)
-        } else if page == Page::Studio {
-            FrameDraw::Studio(self.studio.draw_background(batch, atlas, in_world))
         } else if matches!(
             page,
             Page::SplitSetup | Page::SplitProfiles | Page::Mods | Page::Packs
@@ -189,10 +186,6 @@ impl OptionsUi {
                 cursor,
                 self.pad_glyphs,
             )),
-            FrameDraw::Studio(rect) => {
-                self.studio.draw_contents(batch, atlas, cursor, rect);
-                FrameDraw::Complete
-            }
             kind @ (FrameDraw::Mods | FrameDraw::Packs) => {
                 let size = (batch.width, batch.height);
                 let blink = self.pack_focus.elapsed().as_millis() as u64;
@@ -204,7 +197,9 @@ impl OptionsUi {
                     screen.bind_icons(&mut draws, atlas, &mut batch.patches);
                     draws
                 } else {
+                    let mouse_input = self.mouse_input;
                     let screen = self.packs(atlas, size);
+                    screen.mouse_input = mouse_input;
                     let mut draws = screen.draw(&m, mouse, blink, crate::hud_overlays::now_ms());
                     screen.bind_icons(&mut draws, atlas, &mut batch.patches);
                     draws
@@ -455,7 +450,22 @@ impl OptionsUi {
                             true,
                         );
                     } else {
-                        batch.text_styled(atlas, text, wd.x, wd.y, *color, true);
+                        // Clip to the widget width so a long label (e.g. a translated
+                        // keybind name) cannot run into the buttons after it.
+                        let m = crate::screen_draw::Measure(&atlas.font);
+                        let max = wd.w as i32;
+                        let shown = if max <= 0 || m.width(text) <= max {
+                            if max <= 0 {
+                                Text::empty()
+                            } else {
+                                text.clone()
+                            }
+                        } else if max < m.width_str("...") {
+                            Text::empty()
+                        } else {
+                            crate::screen_draw::clip(&m, text, max)
+                        };
+                        batch.text_styled(atlas, &shown, wd.x, wd.y, *color, true);
                     }
                 }
                 WKind::Header { text } => {
@@ -477,10 +487,8 @@ impl OptionsUi {
                     // never run. A press on it is a click `OptionsUi::click`
                     // focuses, with no activation.
                     crate::widgets::target_as(rect, crate::widgets::Kind::Button);
-                    // `hover` carries both focus paths: this screen's own
-                    // Tab sets `is_focused`, the shared keyboard/pad focus
-                    // moves the pointer onto the target instead.
-                    if hover {
+                    // focus only, the mouse alone draws no box
+                    if is_focused || self.nav_focus == Some(rect) {
                         batch.fill(atlas, rect[0], rect[1], rect[2], rect[3], u32::MAX);
                         batch.fill(
                             atlas,

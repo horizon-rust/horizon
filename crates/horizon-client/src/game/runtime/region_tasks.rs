@@ -177,6 +177,7 @@ pub(super) struct Arrival {
 /// Every queue of a server, shared by all its games.
 #[derive(Default)]
 pub(super) struct Tasks {
+    pub(super) profile: std::sync::Arc<horizon_client::server_perf::RegionFeed>,
     regions: Mutex<FxHashMap<RegionId, VecDeque<Task>>>,
     /// Crossing entity parcels queued for each region (oldest first), kept separate from opaque
     /// task closures so terminal stops, spent checks, and watchdog recovery can drain them safely.
@@ -474,6 +475,10 @@ impl Tasks {
             local,
             finish,
         });
+    }
+
+    pub(in crate::game) fn pending_gathers_len(&self) -> usize {
+        lock(&self.gathers).len()
     }
 
     /// The gathered commands that have every answer, or have waited long enough, with what came in.
@@ -795,7 +800,12 @@ impl Game<'_> {
         let Some(conn) = self
             .lan
             .as_ref()
-            .and_then(|h| h.hub.guests.iter().find(|g| g.uuid == uuid && g.placed))
+            .and_then(|h| {
+                h.hub
+                    .guests
+                    .iter()
+                    .find(|g| g.uuid == uuid && g.placed && !g.is_virtual_operator())
+            })
             .map(|g| g.conn)
         else {
             return;

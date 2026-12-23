@@ -138,6 +138,11 @@ impl SkinFrame {
     pub fn outline_since(&mut self, first: usize, color: u32) {
         for i in first..self.jobs.len() {
             let job = self.jobs[i];
+            // A standalone armour foil (its base hidden) outlines nothing, as
+            // `glowing.rs`'s CPU copy leaves it out.
+            if job.overlay & 0xffff == super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY {
+                continue;
+            }
             self.outline_jobs.push(SkinJob {
                 dst: self.outline_vertices,
                 color,
@@ -361,7 +366,6 @@ impl EntitySkin {
     /// from vertex `outline_base` on. Call after the CPU vertices' upload. A job in one
     /// of `kinds`' runs writes its kind into the layer, as `EntityBatch` does into the
     /// CPU copies' (a job is one draw: a run never splits it); the silhouettes take none.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch(
         &mut self,
         device: &wgpu::Device,
@@ -410,7 +414,6 @@ impl EntitySkin {
 
     /// A standard pack owns the body output; glowing silhouettes keep the ordinary
     /// entity buffer. Both routes use the same model/normal/back-face decoder.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn dispatch_pack(
         &mut self,
         device: &wgpu::Device,
@@ -442,7 +445,6 @@ impl EntitySkin {
         );
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn dispatch_jobs(
         &mut self,
         device: &wgpu::Device,
@@ -625,6 +627,36 @@ mod tests {
         assert!(poses(false, Some(true), false, no_mod));
         assert!(!poses(false, Some(true), false, mod_reads));
         assert!(!poses(false, Some(false), false, no_mod));
+    }
+
+    #[test]
+    fn an_outlined_glint_only_armour_job_writes_no_silhouette() {
+        let mut frame = SkinFrame {
+            jobs: vec![
+                SkinJob {
+                    count: 24,
+                    overlay: 0,
+                    ..Default::default()
+                },
+                // The HDR tier rides in the high bits: the low 16 still name the foil.
+                SkinJob {
+                    count: 12,
+                    overlay: (3 << 16) | super::super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY,
+                    ..Default::default()
+                },
+                SkinJob {
+                    count: 8,
+                    overlay: super::super::entity_batch::ARMOR_GLINT_ONLY_OVERLAY - 1,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        frame.outline_since(0, 0xff20_c0e0);
+        assert_eq!(frame.outline_vertices, 32);
+        assert_eq!(frame.outline_jobs.len(), 2);
+        assert_eq!(frame.outline_jobs[0].count, 24);
+        assert_eq!(frame.outline_jobs[1].count, 8);
     }
 
     fn device() -> Option<(wgpu::Device, wgpu::Queue)> {

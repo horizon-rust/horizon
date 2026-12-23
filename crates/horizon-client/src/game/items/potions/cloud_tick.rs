@@ -101,7 +101,6 @@ fn inverted(tags: &EntityTags, m: &Mob) -> bool {
 /// owner)`), any other at the cloud's duration scale (`LivingEntity.addEffect`).
 /// Returns whether the cloud hurt it, and the effect it added (and whether it
 /// was new) for the notice told after the loop.
-#[allow(clippy::too_many_arguments)]
 fn affect_mob(
     m: &mut Mob,
     level: &mut DamageLevel<'_>,
@@ -124,6 +123,12 @@ fn affect_mob(
                 (false, None)
             }
         }
+        // `AreaEffectCloud.serverTick` branches on
+        // `MobEffect.isInstantaneous` for mobs too (as `cloud_affect` does
+        // outside the loop): saturation and custom instantaneous effects
+        // apply once instead of landing as timed effects, and neither does
+        // anything to a mob here.
+        _ if horizon_client::brewing::effect(id).is_some_and(|d| d.instant) => (false, None),
         // `LivingEntity.addEffect` refuses what the mob cannot be affected by.
         _ => match mob_effect_id(id) {
             Some(name) if mob_can_be_affected(tags, &m.kind.id, id) => {
@@ -213,7 +218,6 @@ impl Game<'_> {
     /// once a resumed pass has rebuilt the list. What reaches outside the mobs
     /// (`onEffectAdded`) is told after the loop; a mob that died after its own
     /// turn dies now (`dead`).
-    #[allow(clippy::too_many_arguments)]
     pub(in crate::game) fn run_cloud_doses(
         &self,
         doses: &mut CloudDoses,

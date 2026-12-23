@@ -728,7 +728,6 @@ impl RayScene {
     /// entered another chunk column, or every frame with the entity layer (from `stream`).
     /// `translucent` is the arena the sections' translucent quads are in
     /// (`SectionGpu::translucent_at`).
-    #[allow(clippy::too_many_arguments)]
     fn prepare(
         &mut self,
         device: &wgpu::Device,
@@ -937,6 +936,8 @@ impl RayScene {
                     ],
                     first_quad,
                     layer.mask(),
+                    0,
+                    wgpu::AccelerationStructureInstanceFlags::empty(),
                 ));
                 n += 1;
             }
@@ -950,7 +951,14 @@ impl RayScene {
             let ([x, y, z], _) = scene_space(camera, column, self.reach);
             let transform = [1.0, 0.0, 0.0, x, 0.0, 1.0, 0.0, y, 0.0, 0.0, 1.0, z];
             let mask = RAY_ENTITY as u8;
-            self.tlas[n] = Some(wgpu::TlasInstance::new(&e.blas, transform, 0, mask));
+            self.tlas[n] = Some(wgpu::TlasInstance::new(
+                &e.blas,
+                transform,
+                0,
+                mask,
+                0,
+                wgpu::AccelerationStructureInstanceFlags::empty(),
+            ));
             n += 1;
         }
         self.retained_instances = n as u32;

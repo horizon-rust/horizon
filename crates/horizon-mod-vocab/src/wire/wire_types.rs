@@ -387,21 +387,13 @@ mod resource_wire_tests {
         assert_eq!(decoded.kind(), crate::PackageKind::Content);
         assert_eq!(decoded.side(), crate::Side::Both);
         assert!(decoded.depends_on("other"));
-        assert_eq!(decoded.dependencies()[0].version(), "^1");
-        assert_eq!(
-            decoded.dependencies()[0].kind(),
-            crate::DependencyKind::Optional
-        );
-        assert_eq!(
-            decoded.dependencies()[0].order(),
-            crate::DependencyOrder::Before
-        );
-        assert_eq!(decoded.dependencies()[0].side(), crate::Side::Server);
-        assert_eq!(decoded.dependencies()[0].reason(), Some("Shared library"));
-        assert_eq!(
-            decoded.dependencies()[0].url(),
-            Some("https://example.org/library")
-        );
+        let dependency = &decoded.dependencies()[0];
+        assert_eq!(dependency.version(), "^1");
+        assert_eq!(dependency.kind(), crate::DependencyKind::Optional);
+        assert_eq!(dependency.order(), crate::DependencyOrder::Before);
+        assert_eq!(dependency.side(), crate::Side::Server);
+        assert_eq!(dependency.reason(), Some("Shared library"));
+        assert_eq!(dependency.url(), Some("https://example.org/library"));
         assert_eq!(decoded.name(), "Test");
         assert_eq!(decoded.homepage(), Some("https://example.org"));
         assert_eq!(decoded.runtime(), Some(crate::PackageRuntime::Wasm));
@@ -715,6 +707,17 @@ impl Wire for crate::RenderPipelineRef {
     }
     fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
         Self::from_parts(input.take()?, input.take()?).map_err(WireError::Invalid)
+    }
+}
+impl Wire for crate::RenderTypeRef {
+    layout_fields!("id" => u64);
+    const LAYOUT_SEED: u64 = crate::wire::layout_seed(stringify!(crate::RenderTypeRef));
+    const MIN: usize = 8;
+    fn put(&self, out: &mut Writer) {
+        out.put(&self.0);
+    }
+    fn take(input: &mut Reader<'_>) -> Result<Self, WireError> {
+        Self::from_id(input.take()?).map_err(WireError::Invalid)
     }
 }
 impl Wire for crate::InstanceGroupRef {
@@ -1581,7 +1584,7 @@ impl crate::wire::Wire for crate::AttachmentRowError {
 }
 #[allow(unreachable_patterns, unused_variables)]
 impl crate::wire::Wire for crate::AttachmentError {
-    layout_fields!("tag" => u32, "0:MissingHolder" => (), "1:TypeMismatch" => (), "2:Decode" => (), "3:Encode" => (), "4:InvalidNamespace" => (), "5:InvalidCopyPolicy" => (), "6:InvalidSyncPolicy" => (), "7:HolderBusy" => (), "8:UnsupportedHolder" => &'static str, "9:ReadOnlyHolder" => ());
+    layout_fields!("tag" => u32, "0:MissingHolder" => (), "1:TypeMismatch" => (), "2:Decode" => (), "3:Encode" => (), "4:InvalidNamespace" => (), "5:InvalidCopyPolicy" => (), "6:InvalidSyncPolicy" => (), "7:HolderBusy" => (), "8:UnsupportedHolder" => &'static str, "9:ReadOnlyHolder" => () => since 3);
     const LAYOUT_SEED: u64 = crate::wire::layout_name("AttachmentError");
     const MIN: usize = 4;
     fn put(&self, out: &mut crate::wire::Writer) {
@@ -1599,7 +1602,9 @@ impl crate::wire::Wire for crate::AttachmentError {
                 out.put(kind);
                 return;
             }
-            Self::ReadOnlyHolder => 9u32,
+            Self::ReadOnlyHolder if out.knows(3) => 9u32,
+            // What a store that can't lend its map answers.
+            Self::ReadOnlyHolder => 0u32,
             _ => {
                 out.fail(crate::wire::WireError::Invalid("unknown AttachmentError"));
                 return;
@@ -1619,7 +1624,7 @@ impl crate::wire::Wire for crate::AttachmentError {
             6 => Self::InvalidSyncPolicy,
             7 => Self::HolderBusy,
             8 => Self::UnsupportedHolder(input.take()?),
-            9 => Self::ReadOnlyHolder,
+            9 if input.knows(3) => Self::ReadOnlyHolder,
             tag => return Err(crate::wire::WireError::Tag(tag)),
         })
     }

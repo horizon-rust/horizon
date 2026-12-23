@@ -17,6 +17,7 @@ import unittest
 from unittest import mock
 
 from tools import lab, pr_ready
+from tests.environment import patched_environment
 
 PACKAGES = {"horizon-core": "crates/horizon-core", "horizon-client": "crates/horizon-client",
             "horizon-theme": "crates/horizon-theme", "xtask": "xtask"}
@@ -182,7 +183,7 @@ class PrReadyTests(unittest.TestCase):
                     env["RUSTC_WRAPPER"] = wrapper
                 steps = [pr_ready.Step(name, "printf 'ran\\n'")
                          for name in ("clippy", "registry clippy", "launcher clippy")]
-                with mock.patch.dict(os.environ, env, clear=True), contextlib.redirect_stderr(io.StringIO()) as log:
+                with patched_environment(env, clear=True), contextlib.redirect_stderr(io.StringIO()) as log:
                     pr_ready.run_script(steps, "local", verbose=False)
                 self.assertEqual([(step.status, step.output.strip()) for step in steps], [("pass", "ran")] * 3)
                 expected = wrapper in (None, "", "other-wrapper")
@@ -190,7 +191,7 @@ class PrReadyTests(unittest.TestCase):
                 if expected:
                     self.assertLess(log.getvalue().index(pr_ready.CLIPPY_CACHE_HINT), log.getvalue().index("  clippy..."))
         step = pr_ready.Step("tests", "printf 'ran\\n'")
-        with mock.patch.dict(os.environ, {"RUSTC_WRAPPER": ""}), contextlib.redirect_stderr(io.StringIO()) as log:
+        with patched_environment({"RUSTC_WRAPPER": ""}), contextlib.redirect_stderr(io.StringIO()) as log:
             pr_ready.run_script([step], "local", verbose=False)
         self.assertNotIn(pr_ready.CLIPPY_CACHE_HINT, log.getvalue())
 
@@ -209,7 +210,7 @@ class PrReadyTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory, \
                 mock.patch.object(pr_ready, "ROOT", Path(directory) / "checkout/repo"), \
                 mock.patch.object(pr_ready, "git", side_effect=lambda *args: "a" * 40 if args[0] == "rev-parse" else ""), \
-                mock.patch.dict(os.environ):
+                patched_environment():
             os.environ.pop("HORIZON_TEST_RESOURCES", None)
             step = pr_ready.Step("content root tests", summary=pr_ready.tests_passed)
             step.output = "test result: ok. 3 passed; 0 failed; 0 ignored"
@@ -240,7 +241,7 @@ class PrReadyTests(unittest.TestCase):
             "CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-4} cargo test --manifest-path a/Cargo.toml --locked",
         )
         with mock.patch.object(pr_ready.process_tree, "popen") as popen, \
-                mock.patch.object(pr_ready, "finish"), mock.patch.dict(os.environ):
+                mock.patch.object(pr_ready, "finish"), patched_environment():
             os.environ.pop("CARGO_BUILD_JOBS", None)
             process = popen.return_value.__enter__.return_value
             process.stdout = []
@@ -252,6 +253,21 @@ class PrReadyTests(unittest.TestCase):
                          ["cargo", "test", "--manifest-path", "a/Cargo.toml", "--locked"])
         self.assertEqual(popen.call_args.kwargs["env"]["CARGO_BUILD_JOBS"], "4")
         self.assertEqual(step.status, "pass")
+
+    def test_windows_cargo_tests_default_to_the_fixture_stack_size(self):
+        probe = "import os; print(os.getenv('RUST_MIN_STACK'), os.getenv('HORIZON_TEST_RESOURCES'))"
+        for supplied, expected in ((None, "16777216"), ("33554432", "33554432")):
+            with self.subTest(supplied=supplied):
+                env = os.environ.copy()
+                env["HORIZON_TEST_RESOURCES"] = "prepared"
+                env.pop("RUST_MIN_STACK", None)
+                if supplied is not None:
+                    env["RUST_MIN_STACK"] = supplied
+                step = pr_ready.Step("tests: horizon-client", shlex.join([sys.executable, "-c", probe]))
+                pr_ready.run_windows([step], verbose=False, environment=env)
+                self.assertEqual(step.status, "pass", step.output)
+                self.assertEqual(step.output.strip(), expected + " prepared")
+                self.assertEqual(env.get("RUST_MIN_STACK"), supplied)
 
     def test_paths_map_to_the_crates_that_own_them(self):
         self.assertEqual(pr_ready.touched_crates({"crates/horizon-core/src/jmath.rs", "crates/horizon-client/build.rs",
@@ -435,7 +451,7 @@ class PrReadyTests(unittest.TestCase):
             (launcher / "src/main.rs").write_text(
                 'fn main() {}\n#[test]\nfn binary_fails() { panic!("launcher binary test ran"); }\n')
             with mock.patch.object(pr_ready, "ROOT", root), \
-                    mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                    patched_environment({"CARGO_TARGET_DIR": str(root / "target")}):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=launcher, check=True,
                                capture_output=True)
                 step = pr_ready.Step("launcher tests", "cargo test --locked --lib --bins")
@@ -459,7 +475,7 @@ class PrReadyTests(unittest.TestCase):
                 '        println!("{name}={}", std::env::var(name).unwrap_or_default());\n'
                 '    }\n    panic!("printed");\n}\n')
             with mock.patch.object(pr_ready, "ROOT", root), \
-                    mock.patch.dict(os.environ, {"CARGO_TARGET_DIR": str(root / "target")}):
+                    patched_environment({"CARGO_TARGET_DIR": str(root / "target")}):
                 subprocess.run(["cargo", "generate-lockfile", "--offline"], cwd=launcher, check=True,
                                capture_output=True)
                 step = pr_ready.Step("launcher tests", "cargo test --locked --lib --bins")
@@ -476,6 +492,7 @@ class PrReadyTests(unittest.TestCase):
         self.assertFalse(home.exists(), "the scratch home is removed afterwards")
 
     @unittest.skipUnless(POSIX_BASH, "needs a bash that is not WSL's")
+    @unittest.skipUnless(os.name == "posix", "the fake cargo is a shebang script Windows cannot exec")
     def test_the_launcher_fallback_asks_for_a_feature_the_launcher_has(self):
         """The macOS fallback must name gpui_platform/runtime_shaders: gpui_platform is launcher/Cargo.toml's
         rename of gpui-fast-platform, whose runtime_shaders reaches gpui_macos; the gpui rename (gpui-fast)
@@ -528,7 +545,7 @@ class PrReadyTests(unittest.TestCase):
                            (os.path.abspath(os.sep + "pr-ready John Doe"), public),
                            (os.path.abspath(os.sep + "pr-ready-Кирилл"), public)):
             with self.subTest(temp=temp), mock.patch.object(pr_ready.tempfile, "gettempdir", return_value=temp), \
-                    mock.patch.dict(os.environ, {"ProgramData": public}):
+                    patched_environment({"ProgramData": public}):
                 self.assertEqual(pr_ready.launcher_test_base(), base or temp)
 
     def launcher_step_arguments(self, command, uname, metal, cargo=FAKE_CARGO, fakes=None):
@@ -540,6 +557,16 @@ class PrReadyTests(unittest.TestCase):
                        # xkbcommon found: Linux never looks for nix-shell (a NixOS host would have it).
                        "pkg-config": "#!/bin/sh\nexit 0\n",
                        "cargo": cargo, **(fakes or {})}
+            if os.name == "nt":
+                # Windows may only have python.exe, and its subprocess cannot run the shell
+                # script named cargo. Give the real warning checker Git Bash and our fake.
+                scripts["python3"] = (
+                    '#!/bin/sh\n'
+                    'test "$2" = cargo || exit 1\n'
+                    'checker=$1\n'
+                    'shift 2\n'
+                    'exec "$TEST_PYTHON" "$checker" "$TEST_BASH" "$FAKE_BIN/cargo" "$@"\n'
+                )
             for name, script in scripts.items():
                 path = os.path.join(fake_bin, name)
                 # LF on every host: text mode makes the shebang "#!/bin/sh\r" on
@@ -552,7 +579,9 @@ class PrReadyTests(unittest.TestCase):
                 # Git Bash puts /usr/bin ahead of every Windows PATH entry, so a fake
                 # named uname can only win when the shell itself puts its folder first.
                 command = 'export PATH="$(cygpath -u "$FAKE_BIN"):$PATH"\n' + command
-                env["FAKE_BIN"] = fake_bin
+                env["FAKE_BIN"] = Path(fake_bin).as_posix()
+                env["TEST_PYTHON"] = Path(sys.executable).as_posix()
+                env["TEST_BASH"] = BASH
             else:
                 env["PATH"] = fake_bin + os.pathsep + os.environ["PATH"]
             return subprocess.run([BASH, "-c", command], capture_output=True, text=True,
@@ -649,13 +678,16 @@ class PrReadyTests(unittest.TestCase):
         self.assertIn("3200 lines of code: over 3000", warnings[0])
         self.assertEqual(warnings[1], "mixes CI, game, launcher")
 
-    def test_documentation_and_tests_are_not_counted_in_the_size(self):
+    def test_documentation_tests_and_translations_are_not_counted_in_the_size(self):
         self.assertTrue(pr_ready.reviewed("tools/pr_ready.py"))
         self.assertTrue(pr_ready.reviewed("crates/horizon-client/src/game.rs"))
         self.assertFalse(pr_ready.reviewed("CONTRIBUTING.md"))
         self.assertFalse(pr_ready.reviewed("tests/test_pr_ready.py"))
         self.assertFalse(pr_ready.reviewed("tools/test_food_parity.py"))
         self.assertFalse(pr_ready.reviewed("crates/horizon-core/tests/jmath.rs"))
+        self.assertFalse(pr_ready.reviewed("launcher/lang/zh.json"))
+        self.assertFalse(pr_ready.reviewed("crates/horizon-client/assets/horizon/lang/en_us.json"))
+        self.assertTrue(pr_ready.reviewed("crates/horizon-client-core/src/lang/plural.rs"))
 
     def size_skipped(self, before, after):
         """(moved, inline tests) for files given as {path: text} before and after, through a -U0 diff."""
@@ -1094,7 +1126,7 @@ class PrReadyTests(unittest.TestCase):
             step = pr_ready.Step("tests: horizon-core", "cargo test --timings --locked")
             step.timings, step.timings_slug = True, "tests-horizon-core"
             env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "CARGO_TARGET_DIR": str(target)}
-            with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
             self.assertEqual(step.timings_lines[0], "units=2 wall=9.0s summed=10.0s")
@@ -1133,7 +1165,7 @@ class PrReadyTests(unittest.TestCase):
                                            'cargo test --timings --locked || status=$?\nexit "$status"')
             step.timings, step.timings_slug = True, "clippy"
             env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "CARGO_TARGET_DIR": str(target)}
-            with mock.patch.dict(os.environ, env), contextlib.redirect_stderr(io.StringIO()):
+            with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
             self.assertEqual(step.timings_lines[0], "units=2 wall=5.0s summed=8.0s")

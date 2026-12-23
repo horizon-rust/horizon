@@ -28,6 +28,7 @@ use horizon_core::nbt::Tag;
 use horizon_core::position::BlockPos;
 use horizon_protocol::packets::play::{self, Clientbound as C, Serverbound as S};
 use horizon_world::{level::flags as level_flags, registry::BlockStateId};
+use mod_api::client::widgets::byte_index;
 use winit::{
     event::{ElementState, KeyEvent},
     keyboard::{KeyCode, PhysicalKey},
@@ -406,6 +407,7 @@ impl Game<'_> {
             level: None,
             block: None,
             cart: None,
+            block_name: None,
         };
         self.with_source(source, |g| g.resolve_book_pages(&mut written));
         book.data_mut().written = Some(written);
@@ -915,17 +917,16 @@ impl Game<'_> {
                 page,
                 page_edit,
                 ..
-            }) => (pages[*page].clone(), page_edit.cursor),
+            }) => (&pages[*page], page_edit.cursor),
             _ => return,
         };
-        let rows = self.page_rows(&text);
-        let (x, line) = self.caret_on(&text, &rows, cursor);
+        let rows = self.page_rows(text);
+        let (x, line) = self.caret_on(text, &rows, cursor);
         let next = (line as isize + dir).clamp(0, rows.len() as isize - 1) as usize;
         let (start, end) = rows[next];
-        let chars: Vec<char> = text.chars().collect();
-        let slice: String = chars[start..end].iter().collect();
+        let slice = &text[byte_index(text, start)..byte_index(text, end)];
         // MultilineTextField.LINE_SEEK_PIXEL_BIAS: vanilla biases this seek, not the drawn caret.
-        let pos = start + self.gui.atlas.font.fit(&slice, x + 2.0);
+        let pos = start + self.gui.atlas.font.fit(slice, x + 2.0);
         if let Some(BookScreen::Edit { page_edit, .. }) = self.book.as_mut() {
             page_edit.set_cursor(pos, shift);
         }
@@ -940,11 +941,11 @@ impl Game<'_> {
                 page,
                 page_edit,
                 ..
-            }) => (pages[*page].clone(), page_edit.cursor),
+            }) => (&pages[*page], page_edit.cursor),
             _ => return,
         };
-        let rows = self.page_rows(&text);
-        let (_, line) = self.caret_on(&text, &rows, cursor);
+        let rows = self.page_rows(text);
+        let (_, line) = self.caret_on(text, &rows, cursor);
         let (start, stop) = rows[line];
         if let Some(BookScreen::Edit { page_edit, .. }) = self.book.as_mut() {
             page_edit.set_cursor(if end { stop } else { start }, shift);
@@ -997,12 +998,11 @@ impl Game<'_> {
     }
     /// GUI x of the caret and the row it sits on.
     fn caret_on(&self, page: &str, rows: &[(usize, usize)], cursor: usize) -> (f32, usize) {
-        let chars: Vec<char> = page.chars().collect();
         for (i, &(start, end)) in rows.iter().enumerate() {
             if cursor <= end || i + 1 == rows.len() {
                 let take = cursor.saturating_sub(start).min(end.saturating_sub(start));
-                let prefix: String = chars.iter().skip(start).take(take).collect();
-                return (self.gui.atlas.font.width(&prefix), i);
+                let prefix = &page[byte_index(page, start)..byte_index(page, start + take)];
+                return (self.gui.atlas.font.width(prefix), i);
             }
         }
         (0.0, 0)
@@ -1012,9 +1012,8 @@ impl Game<'_> {
         let line = (local_y / 9.0).floor().max(0.0) as usize;
         let line = line.min(rows.len().saturating_sub(1));
         let (start, end) = rows[line];
-        let chars: Vec<char> = page.chars().collect();
-        let slice: String = chars[start..end].iter().collect();
-        start + self.gui.atlas.font.fit(&slice, local_x.max(0.0))
+        let slice = &page[byte_index(page, start)..byte_index(page, end)];
+        start + self.gui.atlas.font.fit(slice, local_x.max(0.0))
     }
     /// A click on the centred title (`EditBox.onClick`).
     fn book_title_click(&mut self, field_x: f32, mx: f32) {
@@ -1041,10 +1040,10 @@ impl Game<'_> {
         }
         let shift = self.has_shift_down();
         let text = match self.book.as_ref() {
-            Some(BookScreen::Edit { pages, page, .. }) => pages[*page].clone(),
+            Some(BookScreen::Edit { pages, page, .. }) => &pages[*page],
             _ => return,
         };
-        let pos = self.page_index_at(&text, mx - origin_x, my - origin_y);
+        let pos = self.page_index_at(text, mx - origin_x, my - origin_y);
         if let Some(BookScreen::Edit { page_edit, .. }) = self.book.as_mut() {
             page_edit.set_cursor(pos, shift);
         }
@@ -1071,8 +1070,7 @@ impl Game<'_> {
                     *page -= 1;
                 }
                 if *page != before {
-                    let text = pages[*page].clone();
-                    page_edit.set_value(&text);
+                    page_edit.set_value(&pages[*page]);
                 }
             }
             Some(BookScreen::View {
@@ -1495,13 +1493,7 @@ impl Game<'_> {
             self.world.block_entities.get(&key),
             Some(BlockEntity::Lectern(l)) if l.book.is_some()
         );
-        let in_reach = self.eye_position().is_some_and(|eye| {
-            horizon_client::lan::guest::within_block_range(
-                eye,
-                self.reach() + 4.0,
-                [key.0, key.1, key.2],
-            )
-        });
+        let in_reach = self.within_block_interaction_range([key.0, key.1, key.2], 4.0);
         if !has_book || !in_reach {
             self.close_book();
             return;

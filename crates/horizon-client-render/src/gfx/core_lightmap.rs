@@ -5,8 +5,9 @@
 //! from the resource pack's palettes or the vanilla formula (`Renderer::update_lightmap`).
 
 use crate::core_shader::{CoreProgram, Glue};
+use wgpu::util::DeviceExt;
 
-/// `RenderPipelines.LIGHTMAP`'s vertex stage, `core/screenquad.vsh`: three
+/// `RenderPipelines.LIGHTMAP`'s vertex stage, `core/screentriangle.vsh`: three
 /// vertices from the vertex index alone, one triangle over the target.
 pub(crate) const GLUE: Glue = Glue {
     inputs: &[],
@@ -23,6 +24,8 @@ pub(super) const UNIFORM_SIZE: u64 = 96;
 /// `LightmapInfo`'s slot in the uniform buffer, past the shared blocks' zeroed ranges
 /// (256-byte aligned, as a uniform buffer binding's offset must be).
 const UNIFORM_OFFSET: u64 = 1024;
+/// `Globals`' slot, apart from the zeroed one the other shared blocks read.
+const GLOBALS_OFFSET: u64 = 256;
 
 /// `LightmapInfo`'s fields, as `Lightmap.render` builds them: the factors and colours the vanilla
 /// fragment shader mixes the lightmap from. `SkyFactor` is the sky's light factor, `BlockFactor`
@@ -101,18 +104,22 @@ impl PackLightmap {
             label: Some("Resource pack lightmap"),
             entries: &entries,
         });
-        let uniform = device.create_buffer(&wgpu::BufferDescriptor {
+        // `Globals.ScreenSize` is the target's, 16x16: a pack's fragment stage reads
+        // `gl_FragCoord` from the bottom by it (`core_shader::gl_window_space`).
+        let mut contents = vec![0u8; (UNIFORM_OFFSET + UNIFORM_SIZE) as usize];
+        let screen_size = GLOBALS_OFFSET as usize + 32;
+        contents[screen_size..screen_size + 8].copy_from_slice(bytemuck::cast_slice(&[16.0f32; 2]));
+        let uniform = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
             label: Some("Resource pack lightmap"),
-            size: UNIFORM_OFFSET + UNIFORM_SIZE,
+            contents: &contents,
             usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
         });
         let mut resources: Vec<wgpu::BindGroupEntry> = (0..4)
             .map(|i| wgpu::BindGroupEntry {
                 binding: i as u32,
                 resource: wgpu::BindingResource::Buffer(wgpu::BufferBinding {
                     buffer: &uniform,
-                    offset: 0,
+                    offset: if i == 0 { GLOBALS_OFFSET } else { 0 },
                     size: None,
                 }),
             })
@@ -144,7 +151,7 @@ impl PackLightmap {
                 module: &vertex,
                 entry_point: Some("main"),
                 compilation_options: Default::default(),
-                // `core/screenquad` needs no vertices.
+                // `core/screentriangle` needs no vertices.
                 buffers: &[],
             },
             primitive: Default::default(),
@@ -271,7 +278,7 @@ mod tests {
             .join("../../.local/horizon-client")
             .join(horizon_core::VANILLA_VERSION);
         let Ok(vertex) =
-            std::fs::read_to_string(root.join("assets/minecraft/shaders/core/screenquad.vsh"))
+            std::fs::read_to_string(root.join("assets/minecraft/shaders/core/screentriangle.vsh"))
         else {
             eprintln!("skipping: no prepared resources at {}", root.display());
             return;
@@ -310,6 +317,7 @@ mod tests {
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         });
         // The readback rows sit 256 bytes apart: a copy's row stride must be
         // a multiple of 256.

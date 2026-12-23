@@ -24,18 +24,28 @@ pub trait ClientOptionsClientHost {
     /// resolves it from the GUI Scale option and the window size: the option is
     /// a maximum (0 = automatic, not a guarantee), and with the Unicode font
     /// forced an odd result is raised by one. This read returns the scale the
-    /// window applies, never a separate recomputation. The framebuffer size
-    /// stays `native_physical_window_size()`; divide it by this scale, rounding
-    /// up, for the GUI-scaled width and height
-    /// (`Window.getGuiScaledWidth/Height`).
+    /// window applies, never a separate recomputation. Divide
+    /// [`Self::window_size`] by this scale, rounding up, for the GUI-scaled
+    /// width and height (`Window.getGuiScaledWidth/Height`).
     #[access(ClientSetup)]
     fn gui_scale(&self) -> Option<u32>;
     /// Side: client.
+    /// The window's framebuffer size in physical pixels (`Window.getWidth` /
+    /// `getHeight`), independent of GUI scale; none on a server or when no
+    /// window exists. Readable at any time and matches the physical size
+    /// reported by `window_resize`.
+    #[access(ClientSetup)]
+    fn window_size(&self) -> Option<[u32; 2]>;
     /// Camera tilt strength when hurt (`Options.damageTiltStrength`), from 0
     /// (off) to 1 (full vanilla tilt). Read through this call rather than
     /// [`Self::gui_options`], whose wire layout never changes for a new option.
     #[access(ClientSetup)]
     fn damage_tilt_strength(&self) -> f64;
+    /// `Options.darkMojangStudiosBackground`: the dark loading screen theme
+    /// (when false, the stock branded overlay and loading screens stay bright).
+    /// Read it from `level_loading_style` to match the option at render time.
+    #[access(ClientSetup)]
+    fn dark_mojang_studios_background(&self) -> bool;
     /// Side: client.
     /// A snapshot of the current chat preferences.
     #[access(ClientSetup)]
@@ -87,7 +97,7 @@ pub trait ClientOptionsClientHost {
     /// Whether fullbright is on as the player sees it: Horizon's extra that draws the
     /// world at full light, unless the server this window plays on holds it off
     /// (`settings.fullbright_held`: another's server, #3823/#14335). In single player, as a
-    /// LAN host and in Replay Studio it is the extra's own switch.
+    /// LAN host and in a replay it is the extra's own switch.
     #[access(ClientSetup)]
     fn fullbright(&self) -> bool;
     /// Side: client.
@@ -96,4 +106,10 @@ pub trait ClientOptionsClientHost {
     /// [`Self::fullbright`] is held off by the server.
     #[access(ClientSetup)]
     fn set_fullbright(&mut self, on: bool) -> bool;
+    /// Side: client.
+    /// Whether a shader pack is active in the current world (`IrisApi.isShaderPackInUse()`).
+    /// Returns `false` on the title screen (when no world is active) or when no shader pack is
+    /// loaded.
+    #[access(ClientSetup)]
+    fn shader_pack_active(&self) -> bool;
 }

@@ -386,7 +386,7 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
             world.insert((x, z), Arc::new(chunk));
         }
     }
-    let lit: Vec<_> = world
+    world = world
         .keys()
         .map(|&(x, z)| {
             let region = std::array::from_fn(|dz| {
@@ -402,7 +402,6 @@ fn state_light_compiles_in_final_order_and_relights_across_a_chunk_boundary() {
             ((x, z), Arc::new(chunk))
         })
         .collect();
-    world = lit.into_iter().collect();
     let level = |world: &HashMap<(i32, i32), Arc<Chunk>>, x: i32| {
         world[&(x >> 4, 0)].light(x & 15, 64, 8) & 15
     };
@@ -495,7 +494,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
     use horizon_world::{
         level::{
             Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            Ticks,
+            PlacementSource, Ticks,
         },
         loot::PackOverlay,
         registry::BlockStateId,
@@ -573,6 +572,7 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
         }
         fn before_state_for_placement(
             &self,
+            _: &horizon_world::level::Ticks,
             _: BlockStateId,
             c: &PlacementContext,
             _: horizon_world::fluid::FluidState,
@@ -598,9 +598,11 @@ fn block_aliases_keep_the_original_item_in_placement_context() {
                 face: Direction::Up,
                 hit: Vec3::new(f64::from(pos.x) + 0.5, 70.0, 0.5),
                 inside: false,
-                yaw: 0.0,
-                pitch: 0.0,
-                sneaking: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
                 item: (*name).into(),
                 can_use_game_master_blocks: false,
             };
@@ -847,6 +849,149 @@ fn plain_block_properties_replace_template_facts_and_face_rule() {
 }
 
 #[test]
+fn redstone_conductor_property_overrides_behaviours_and_mob_data() {
+    let scratch = std::env::temp_dir().join(format!(
+        "horizon-mod-content-redstone-conductor-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states":[
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone","properties":{"axis":"x"}}],
+            ["minecraft:stone",false,false,"",{"id":"minecraft:stone","properties":{"axis":"y"}}],
+            ["minecraft:glass",false,false,"",{"id":"minecraft:glass"}]
+        ],"defaults":{"minecraft:stone":0,"minecraft:glass":2}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states":[
+            {"item":"minecraft:stone"},
+            {"item":"minecraft:stone"},
+            {"item":"minecraft:glass"}
+        ]}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("items.json"),
+        r#"{"minecraft:stone":{},"minecraft:glass":{}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("registries.json"),
+        r#"{"minecraft:item":{"entries":{"minecraft:stone":{"protocol_id":0},"minecraft:glass":{"protocol_id":1}}},
+            "minecraft:block":{"entries":{"minecraft:stone":{"protocol_id":0},"minecraft:glass":{"protocol_id":1}}}}"#,
+    )
+    .unwrap();
+    let mods = vec![folder_mod(
+        &scratch.join("mod0"),
+        &[
+            ("horizon-mod.toml", &manifest("testmod", "")),
+            (
+                "data/testmod/horizon/block/conducting_glass.json",
+                r#"{"template":"minecraft:glass","properties":{"redstone_conductor":true}}"#,
+            ),
+            (
+                "data/testmod/horizon/block/inherited_glass.json",
+                r#"{"template":"minecraft:glass"}"#,
+            ),
+            (
+                "data/testmod/horizon/block/inherited_stone.json",
+                r#"{"template":"minecraft:stone"}"#,
+            ),
+            (
+                "data/testmod/horizon/block/insulated_stone.json",
+                r#"{"template":"minecraft:stone","properties":{"redstone_conductor":false}}"#,
+            ),
+        ],
+    )];
+    let plan = Plan::new(&base, &mods).unwrap();
+
+    let mut gameplay: J = serde_json::from_str(
+        r#"{"states":[
+            {"id":0,"item":"minecraft:stone"},
+            {"id":1,"item":"minecraft:stone"},
+            {"id":2,"item":"minecraft:glass"}
+        ]}"#,
+    )
+    .unwrap();
+    plan.json("gameplay-facts.json", &mut gameplay).unwrap();
+    let gameplay = serde_json::to_value(gameplay).unwrap();
+    let ids_for = |name: &str| -> Vec<usize> {
+        gameplay["states"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["item"] == name)
+            .map(|row| row["id"].as_u64().unwrap() as usize)
+            .collect()
+    };
+
+    let conductor = u64::from(horizon_world::level::data::state_flags::CONDUCTOR);
+    let solid = u64::from(horizon_world::level::data::state_flags::SOLID);
+    let stone_b_flags = solid | conductor;
+    let glass_b_flags = solid;
+    let mut behaviours: J = serde_json::from_str(&format!(
+        r#"{{"states":[
+            [0,{stone_b_flags},0,0,false,0,0,0,"BASEDRUM"],
+            [0,{stone_b_flags},0,0,false,0,0,0,"BASEDRUM"],
+            [0,{glass_b_flags},0,0,false,0,0,0,"HAT"]
+        ],"blocks":[],"items":{{}}}}"#
+    ))
+    .unwrap();
+    plan.json("block-behaviours.json", &mut behaviours).unwrap();
+    let behaviours = serde_json::to_value(behaviours).unwrap();
+    let b_states = behaviours["states"].as_array().unwrap();
+
+    for id in ids_for("testmod:insulated_stone") {
+        assert_eq!(b_states[id][1].as_u64().unwrap(), solid);
+    }
+    for id in ids_for("testmod:conducting_glass") {
+        assert_eq!(b_states[id][1].as_u64().unwrap(), solid | conductor);
+    }
+    for id in ids_for("testmod:inherited_stone") {
+        assert_eq!(b_states[id][1].as_u64().unwrap(), stone_b_flags);
+    }
+    for id in ids_for("testmod:inherited_glass") {
+        assert_eq!(b_states[id][1].as_u64().unwrap(), glass_b_flags);
+    }
+
+    let mob_conductor = u64::from(crate::mobs::data::REDSTONE_CONDUCTOR);
+    let mob_other = 1u64;
+    let stone_m_flags = mob_other | mob_conductor;
+    let glass_m_flags = mob_other;
+    let mut mob_data: J = serde_json::from_str(&format!(
+        r#"{{"states":[
+            ["BLOCKED",{stone_m_flags},1.0],
+            ["BLOCKED",{stone_m_flags},1.0],
+            ["BLOCKED",{glass_m_flags},1.0]
+        ]}}"#
+    ))
+    .unwrap();
+    plan.json("mob-data.json", &mut mob_data).unwrap();
+    let mob_data = serde_json::to_value(mob_data).unwrap();
+    let m_states = mob_data["states"].as_array().unwrap();
+
+    for id in ids_for("testmod:insulated_stone") {
+        assert_eq!(m_states[id][1].as_u64().unwrap(), mob_other);
+    }
+    for id in ids_for("testmod:conducting_glass") {
+        assert_eq!(m_states[id][1].as_u64().unwrap(), mob_other | mob_conductor);
+    }
+    for id in ids_for("testmod:inherited_stone") {
+        assert_eq!(m_states[id][1].as_u64().unwrap(), stone_m_flags);
+    }
+    for id in ids_for("testmod:inherited_glass") {
+        assert_eq!(m_states[id][1].as_u64().unwrap(), glass_m_flags);
+    }
+
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+#[test]
 fn renames_ids_keys_and_states() {
     let mut r = Rename::new("minecraft:iron_block", "ruby:ruby_block");
     r.states = 10..12;
@@ -936,6 +1081,7 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         id: "test:restricted".into(),
         title: "Restricted".into(),
         icon: "minecraft:barrier".into(),
+        icon_components: None,
         items: [
             "minecraft:barrier",
             "minecraft:command_block",
@@ -944,6 +1090,8 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
         ]
         .map(str::to_owned)
         .into(),
+        before: None,
+        after: None,
     };
     let plan = Plan {
         blocks: Vec::new(),
@@ -979,6 +1127,125 @@ fn creative_tabs_keep_vanilla_items_missing_from_search() {
             "{count:1,id:\"minecraft:knowledge_book\"}",
         ])
     );
+}
+
+#[test]
+fn creative_tab_ordering_and_rich_icons_merge_across_packages() {
+    let scratch = std::env::temp_dir().join(format!("horizon-tab-order-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states":[{"item":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+
+    let zeta = folder_mod(
+        &scratch.join("zeta"),
+        &[
+            ("horizon-mod.toml", &manifest("zeta", "")),
+            (
+                "data/zeta/horizon/creative_tab/a.json",
+                r#"{"title":"A","items":[],"after":"alpha:other",
+                    "icon":{"id":"minecraft:stick","components":{
+                        "minecraft:custom_name":{"text":"An \"icon\""},
+                        "minecraft:enchantment_glint_override":true
+                    }}}"#,
+            ),
+            (
+                "data/zeta/horizon/creative_tab/b.json",
+                r#"{"title":"B","items":[],"icon":"minecraft:stone"}"#,
+            ),
+            (
+                "data/zeta/horizon/creative_tab/c.json",
+                r#"{"title":"C","items":[],"icon":"minecraft:stone","after":"zeta:b"}"#,
+            ),
+            (
+                "data/zeta/horizon/creative_tab/d.json",
+                r#"{"title":"D","items":[],"icon":"minecraft:stone","after":"optional:missing"}"#,
+            ),
+        ],
+    );
+    let middle = folder_mod(
+        &scratch.join("middle"),
+        &[
+            ("horizon-mod.toml", &manifest("middle", "")),
+            (
+                "data/middle/horizon/creative_tab/m.json",
+                r#"{"title":"M","items":[],"icon":"minecraft:stone","before":"zeta:a"}"#,
+            ),
+        ],
+    );
+    let alpha = folder_mod(
+        &scratch.join("alpha"),
+        &[
+            ("horizon-mod.toml", &manifest("alpha", "")),
+            (
+                "data/alpha/horizon/creative_tab/other.json",
+                r#"{"title":"Other","items":[],"icon":"minecraft:stone"}"#,
+            ),
+        ],
+    );
+    let mut mods = [zeta, middle, alpha];
+
+    let vanilla = serde_json::json!([
+        {"id":"minecraft:ingredients","type":"CATEGORY","page":0,"row":"BOTTOM","column":4},
+        {"id":"minecraft:search","type":"SEARCH","page":0,"row":"TOP","column":6,"items":[]},
+    ]);
+    let mut doc: J = serde_json::from_value(serde_json::json!({ "tabs": vanilla })).unwrap();
+    Plan::new(&base, &mods)
+        .unwrap()
+        .json("creative-inventory.json", &mut doc)
+        .unwrap();
+    let doc = serde_json::to_value(doc).unwrap();
+    let tabs = doc["tabs"].as_array().unwrap();
+    assert_eq!(&tabs[..2], vanilla.as_array().unwrap());
+    assert_eq!(
+        tabs[2..]
+            .iter()
+            .map(|tab| tab["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        [
+            "alpha:other",
+            "middle:m",
+            "zeta:a",
+            "zeta:b",
+            "zeta:c",
+            "zeta:d",
+        ]
+    );
+    assert_eq!(tabs[2]["icon"], r#"{count:1,id:"minecraft:stone"}"#);
+    assert_eq!(tabs[7]["page"], 1);
+    assert_eq!(tabs[7]["row"], "BOTTOM");
+    assert_eq!(tabs[7]["column"], 0);
+    let icon = tabs[4]["icon"].as_str().unwrap();
+    let (tag, consumed) = nbt::parse_snbt(icon).unwrap();
+    assert_eq!(consumed, icon.len());
+    assert_eq!(tag.get("id"), Some(&Tag::String("minecraft:stick".into())));
+    assert_eq!(tag.get("count"), Some(&Tag::Int(1)));
+    let components = tag.get("components").unwrap();
+    assert_eq!(
+        components
+            .get("minecraft:custom_name")
+            .and_then(|name| name.get("text")),
+        Some(&Tag::String("An \"icon\"".into()))
+    );
+    assert_eq!(
+        components.get("minecraft:enchantment_glint_override"),
+        Some(&Tag::Byte(1))
+    );
+
+    mods[2].content.creative_tabs[0].after = Some("zeta:a".into());
+    let error = Plan::new(&base, &mods).err().unwrap().to_string();
+    assert!(error.contains("ordering cycle"), "{error}");
+    assert!(error.contains("alpha:other") && error.contains("zeta:a"));
+    fs::remove_dir_all(&scratch).unwrap();
 }
 
 /// A block item's patch goes over its template block's item, and a type no
@@ -1381,8 +1648,8 @@ fn prepared() -> Option<PathBuf> {
     }
     let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
     [
-        manifest.join("../../.local/horizon-client/26.3"),
-        manifest.join("../../../../.local/horizon-client/26.3"),
+        manifest.join("../../.local/horizon-client/26.4.1"),
+        manifest.join("../../../../.local/horizon-client/26.4.1"),
     ]
     .into_iter()
     .find(|root| root.join("gameplay-facts.json").exists())
@@ -1738,7 +2005,7 @@ fn content_root_loads_with_every_table() {
                 random::LegacyRandom,
             };
             use horizon_world::level::{
-                LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, Ticks,
+                LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementSource, Ticks,
             };
             struct TestLevel {
                 blocks: std::collections::HashMap<BlockPos, BlockStateId>,
@@ -1782,9 +2049,11 @@ fn content_root_loads_with_every_table() {
                 face: Direction::Up,
                 hit: Vec3::new(0.5, 1.0, 0.5),
                 inside: false,
-                yaw: 0.0,
-                pitch: 0.0,
-                sneaking: false,
+                source: PlacementSource::Player {
+                    yaw: 0.0,
+                    pitch: 0.0,
+                    sneaking: false,
+                },
                 item: "ruby:ruby_sword".into(),
                 can_use_game_master_blocks: false,
             };
@@ -2564,6 +2833,94 @@ fn content_root_registers_a_mod_menu_type() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// A content mod adding only a data-driven registry entry (a wolf variant saved by id) still
+/// records its namespace, so a world saved with it is not treated as contentless when the mod
+/// is gone.
+#[test]
+fn a_content_mod_adding_only_a_variant_records_its_registry_namespace() {
+    let scratch = std::env::temp_dir().join(format!(
+        "horizon-mod-variant-registry-{}",
+        std::process::id()
+    ));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    small_base(&base);
+    // `build` reads the base's registry tables even for a plan with no
+    // blocks: a minimal facts pair satisfies it without the full export.
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states": [["minecraft:stone"]], "defaults": {"minecraft:stone": 0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states": [{"item": "minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    let m = folder_mod(
+        &scratch.join("variant_mod"),
+        &[
+            ("horizon-mod.toml", &manifest("variant_mod", "")),
+            (
+                "data/variant_mod/wolf_variant/pale.json",
+                r#"{"assets":{"angry":"variant_mod:entity/wolf/pale_angry","tame":"variant_mod:entity/wolf/pale_tame","wild":"variant_mod:entity/wolf/pale"},"spawn_conditions":[{"priority":0}]}"#,
+            ),
+        ],
+    );
+    let root = scratch.join("root");
+    build_fixture(&base, Path::new(""), std::slice::from_ref(&m), &root).unwrap();
+    let resources = resolved_resources(
+        &base,
+        root,
+        Path::new(""),
+        std::slice::from_ref(&m),
+        scratch.join("cache"),
+    )
+    .unwrap();
+    let namespaces = crate::save::level_mods::registry_entry_namespaces(resources.data_changes());
+    assert_eq!(namespaces, ["variant_mod"]);
+    // A world saved with that mod and record counts the gone mod as registered content.
+    use horizon_core::nbt::Tag;
+    let saved = Tag::compound([(
+        "horizon",
+        Tag::compound([
+            (
+                "ContentModList",
+                Tag::List(vec![Tag::compound([
+                    ("ModId", Tag::String("variant_mod".into())),
+                    ("ModVersion", Tag::String("1.0".into())),
+                ])]),
+            ),
+            (
+                "RegistryNamespaces",
+                Tag::List(
+                    namespaces
+                        .into_iter()
+                        .map(|namespace| Tag::String(namespace.as_str().into()))
+                        .collect(),
+                ),
+            ),
+            (
+                "RegistryMods",
+                Tag::List(vec![Tag::String("variant_mod".into())]),
+            ),
+        ]),
+    )]);
+    assert_eq!(
+        crate::save::level_mods::missing(&saved, &crate::save::level_mods::Loaded::default()),
+        [crate::save::level_mods::MissingMod {
+            id: "variant_mod".into(),
+            saved_version: "1.0".into(),
+            current_version: None,
+            code: false,
+            content: true,
+            blocks: false,
+            registry: true,
+        }]
+    );
+    let _ = fs::remove_dir_all(&scratch);
+}
+
 /// A content mod folder from `(path, text)` pairs, read as the game reads it.
 fn folder_mod(dir: &Path, files: &[(&str, &str)]) -> ContentMod {
     for (name, text) in files {
@@ -2785,7 +3142,9 @@ fn content_mod_trims_keep_their_wire_ids_and_resolve_both_draw_paths() {
     );
     let pixels = crate::atlas_sources::generate(&origins[sprite], &|texture, dir| {
         let file = crate::atlas_sources::texture_resource(texture, dir);
-        crate::hud::decode_bytes(&source.read(&file).ok()?).ok()
+        crate::hud::decode_bytes(&source.read(&file).ok()?)
+            .ok()
+            .map(std::sync::Arc::new)
     });
     assert_eq!(pixels, Some((1, 1, ruby_color.to_vec())));
 }
@@ -3976,7 +4335,7 @@ fn content_wall_pairs_place_each_forms_own_state() {
     use horizon_world::{
         level::{
             Behaviours, LevelAccess, LevelEvent, PlaceContext, PlaceOutcome, PlacementContext,
-            Ticks,
+            PlacementSource, Ticks,
         },
         loot::PackOverlay,
         registry::BlockStateId,
@@ -4081,6 +4440,7 @@ fn content_wall_pairs_place_each_forms_own_state() {
         fn emit(&mut self, _: LevelEvent) {}
         fn before_state_for_placement(
             &self,
+            _: &horizon_world::level::Ticks,
             state: BlockStateId,
             _: &PlacementContext,
             _: horizon_world::fluid::FluidState,
@@ -4152,9 +4512,11 @@ fn content_wall_pairs_place_each_forms_own_state() {
             face,
             hit: Vec3::new(f64::from(clicked.x) + 0.5, f64::from(clicked.y) + 0.5, 0.5),
             inside: false,
-            yaw: 0.0,
-            pitch,
-            sneaking: false,
+            source: PlacementSource::Player {
+                yaw: 0.0,
+                pitch,
+                sneaking: false,
+            },
             item: item.into(),
             can_use_game_master_blocks: false,
         };

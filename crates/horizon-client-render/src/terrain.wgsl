@@ -482,16 +482,17 @@ const FAR_BASE: u32 = 0x20000000u;
 // `TerrainVertex::tiled`: a far tile's UVs are in blocks from the face's corner, this many
 // fixed-point steps each (`mesher::TILED_UV_STEPS`).
 const TILED_UV_STEPS: f32 = 32.0;
-// A vertex's words: position bits, then UV, layer with light, colour.
+// A vertex's words: position bits, then UV, layer with light, colour, and greedy UV flag.
 struct ArenaCorner {
     p: vec3<u32>,
     r: vec3<u32>,
+    greedy_uv: bool,
 }
 fn arena_vertex(v: u32) -> ArenaCorner {
     let a = arena_page[v * 3u];
     let b = arena_page[v * 3u + 1u];
     let c = arena_page[v * 3u + 2u];
-    return ArenaCorner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y));
+    return ArenaCorner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), false);
 }
 // Exact integer `(g * ch) / 255u` for bytes `g` and `ch` in 0..=255 without integer division.
 fn mul_div_255(g: u32, ch: u32) -> u32 {
@@ -502,6 +503,7 @@ fn mul_div_255(g: u32, ch: u32) -> u32 {
 // hi (3 to 5).
 fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let rect = (hi.z & 0x40000000u) != 0u;
+    let greedy = rect && (hi.z & 0x20000000u) != 0u;
     let orient = (hi.z >> 12u) & 0x3ffffu;
     let block = vec3(orient & 15u, (orient >> 4u) & 15u, (orient >> 8u) & 15u);
     let axis = select((orient >> 12u) & 3u, (hi.z >> 20u) & 3u, rect);
@@ -521,7 +523,7 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
         plane = lo.y & 511u;
         along_u = ((lo.y >> 9u) & 511u) + du * (((lo.y >> 27u) & 15u) + 1u);
         along_w = ((lo.y >> 18u) & 511u) + dw * (((hi.z >> 16u) & 15u) + 1u);
-        scale = 0.0625;
+        scale = select(0.0625, 1.0, greedy);
     }
     // No dynamic component stores: FXC (DirectX 12) rejects them (X3500). Scalar selects only:
     // a vector select becomes GLSL's mix(uvec3, uvec3, bvec3), which old AMD OpenGL drivers
@@ -539,8 +541,13 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     let sel = lo.z >> 24u;
     let us = (sel >> (2u * corner)) & 1u;
     let vs = (sel >> (2u * corner + 1u)) & 1u;
-    let u = (lo.z >> (6u * us)) & 63u;
-    let v = (lo.z >> (12u + 6u * vs)) & 63u;
+    let size_u = select(1u, ((lo.y >> 27u) & 15u) + 1u, greedy);
+    let size_w = select(1u, ((hi.z >> 16u) & 15u) + 1u, greedy);
+    let uv_swap = greedy && (hi.z & 0x02000000u) != 0u;
+    let u_scale = select(size_u, size_w, uv_swap);
+    let v_scale = select(size_w, size_u, uv_swap);
+    let u = ((lo.z >> (6u * us)) & 63u) * select(1u, u_scale, us == 1u);
+    let v = ((lo.z >> (12u + 6u * vs)) & 63u) * select(1u, v_scale, vs == 1u);
     var light = hi.z;
     if corner == 0u {
         light = hi.x >> 16u;
@@ -568,8 +575,9 @@ fn packed_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
         | (mul_div_255(g, t & 255u) << 16u)
         | alpha;
     let color = select(tinted, t, rect);
+    let packed_uv = select((u << 10u) | (v << 26u), u | (v << 16u), greedy);
     return ArenaCorner(bitcast<vec3<u32>>(pos),
-        vec3((u << 10u) | (v << 26u), (hi.x & 0xffffu) | (packed_light << 16u), color));
+        vec3(packed_uv, (hi.x & 0xffffu) | (packed_light << 16u), color), greedy);
 }
 // `lod::packed::Face::vertices`: corner `corner` of the far record whose words are lo (0 to
 // 2) and hi (3 to 5). A far quad is a rectangle in an axis-aligned plane with one colour,
@@ -602,7 +610,7 @@ fn far_corner(lo: vec3<u32>, hi: vec3<u32>, corner: u32) -> ArenaCorner {
     // coordinate is whole, so the mesher's `floor` of the least corner is the corner itself.
     let uv = vec2<u32>(vec2(far_u - u0, v1 - far_v) * TILED_UV_STEPS);
     // Word 1 is the layer with the light, word 0 the colour, as a vertex holds them.
-    return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x));
+    return ArenaCorner(bitcast<vec3<u32>>(pos), vec3(uv.x | (uv.y << 16u), lo.y, lo.x), false);
 }
 // A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 64
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
@@ -659,7 +667,9 @@ struct CornerInputs {
     light: vec2<u32>,
 }
 fn corner_inputs(c: ArenaCorner) -> CornerInputs {
-    return CornerInputs(bitcast<vec3<f32>>(c.p), vec2(c.r.x & 0xffffu, c.r.x >> 16u),
+    let raw_uv = vec2(c.r.x & 0xffffu, c.r.x >> 16u);
+    let uv = select(raw_uv, raw_uv << vec2(10u), c.greedy_uv);
+    return CornerInputs(bitcast<vec3<f32>>(c.p), uv,
         corner_layer(c), unorm8x4(c.r.z), vec2((c.r.y >> 16u) & 0xffu, c.r.y >> 24u));
 }
 fn corner_vertex(c: ArenaCorner, origin: vec4<f32>) -> TerrainOut {
@@ -933,6 +943,7 @@ struct NativeFluidOut {
 // Diffuse/normal policy: Flywheel 1.0.6, copyright2021-2024 Jozufozu (MIT);
 // full permission/warranty notice in THIRD_PARTY_NOTICES.md.
 override NATIVE_MODEL_ALPHA_CUTOFF: f32 = 0.0;
+override NATIVE_MODEL_TRANSLUCENT: bool = false;
 struct NativeModelOut {
     @builtin(position) clip: vec4<f32>,
     @location(0) uv: vec2<f32>,
@@ -941,18 +952,24 @@ struct NativeModelOut {
     @location(3) spherical: f32,
     @location(4) cylindrical: f32,
     @location(5) normal: vec3<f32>,
+    @location(6) flash: vec3<f32>,
 }
 @vertex fn vs_native_model(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
     @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>,
     @location(5) normal_z: u32, @location(6) normal_xy: vec2<f32>) -> NativeModelOut {
     let block = max(f32(light.y), dynamic_block_light(position));
-    var lit = color * sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+    let lighting = sample_lightmap(f32(light.x) / 16.0, block / 16.0);
+    var lit = color * lighting;
     if globals.colored_count.x > 0u {
         lit = vec4(min(lit.rgb + color.rgb * native_colored_light(position), vec3(1.0)), lit.a);
     }
-    return NativeModelOut(globals.view_proj * vec4(world_warp_point(position), 1.0), uv, lit, layer >> 16u,
+    // Light's two high bytes carry the overlay strength and red/white selector.
+    let amount = f32(light.z) / 255.0;
+    let flash = select(vec3(1.0, 0.0, 0.0), vec3(1.0), light.w != 0u);
+    return NativeModelOut(globals.view_proj * vec4(world_warp_point(position), 1.0), uv,
+        vec4(lit.rgb * (1.0 - amount), lit.a), layer >> 16u,
         length(position), max(length(position.xz), abs(position.y)),
-        vec3(normal_xy, bitcast<f32>(normal_z)));
+        vec3(normal_xy, bitcast<f32>(normal_z)), flash * amount * lighting.rgb);
 }
 @fragment fn fs_native_model(in: NativeModelOut) -> @location(0) vec4<f32> {
     var color = sprite_grad(in.uv, in.sprite, dpdx(in.uv), dpdy(in.uv)) * in.color;
@@ -964,8 +981,10 @@ struct NativeModelOut {
             + max(0.0, dot(light1, in.normal))) * 0.6 + 0.4);
         color = vec4(color.rgb * shade, color.a);
     }
+    color = vec4(color.rgb + in.flash, color.a);
     let finished = apply_fog(color, in.spherical, in.cylindrical);
-    return frame_stored(vec4(finished.rgb, select(finished.a, 1.0, HDR_WRITE_LIGHT)));
+    let alpha = select(finished.a, 1.0, HDR_WRITE_LIGHT && !NATIVE_MODEL_TRANSLUCENT);
+    return frame_stored(vec4(finished.rgb, alpha));
 }
 
 // Sky (SkyRenderer): the 10-vertex sky disc fan at y = 16 (radius 512) in

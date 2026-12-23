@@ -173,12 +173,15 @@ def area(path):
 
 
 def reviewed(path):
-    """Whether a path's lines count towards a pull request's size: documentation and tests don't."""
-    return not is_doc(path) and not path.startswith("tests/") and not re.search(r"(^|/)tests?/|/test_\w+\.py$", path)
+    """Whether a path's lines count towards a pull request's size: documentation, tests and translations
+    don't."""
+    return not is_doc(path) and not path.startswith("tests/") and not re.search(
+        r"(^|/)tests?/|/test_\w+\.py$|(^|/)lang/[^/]+\.json$", path)
 
 
 def scope_warnings(paths, lines):
-    """lines: the changed lines of the reviewed paths (not documentation or tests, moved lines or inline tests)."""
+    """lines: the changed lines of the reviewed paths (not documentation, tests or translations, moved lines or
+    inline tests)."""
     warnings = []
     if lines > LINE_LIMIT:
         warnings.append(f"{lines} lines of code: over {LINE_LIMIT}, split it if it can ship in parts")
@@ -1171,6 +1174,8 @@ def run_windows(steps, verbose, environment=None):
             command = [sys.executable, *shlex.split(CI_CLIPPY)[1:]]  # server clippy runs in CI (Linux)
         elif step.name.startswith("tests"):
             command = shlex.split(step.command)
+            # Match lab.game_env for the large game fixtures on Rust test threads.
+            env.setdefault("RUST_MIN_STACK", "16777216")
         elif step.name == "tokens.css up to date":
             command = shlex.split(step.command)
         elif step.name == "launcher rustfmt":

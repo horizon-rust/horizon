@@ -220,6 +220,8 @@ pub enum ProjectileKind {
         critical: bool,
     },
     Snowball,
+    /// `IceBall`: a `ThrowableBallProjectile` that damages by its speed.
+    IceBall,
     Egg,
     EnderPearl,
     SmallFireball,
@@ -294,6 +296,7 @@ impl ProjectileKind {
         match self {
             Self::Arrow { .. } | Self::Trident { .. } => 0.5,
             Self::Snowball
+            | Self::IceBall
             | Self::Egg
             | Self::EnderPearl
             | Self::LlamaSpit
@@ -314,6 +317,7 @@ impl ProjectileKind {
             Self::Arrow { .. } => "minecraft:arrow",
             Self::Trident { .. } => "minecraft:trident",
             Self::Snowball => "minecraft:snowball",
+            Self::IceBall => "minecraft:ice_ball",
             Self::Egg => "minecraft:egg",
             Self::EnderPearl => "minecraft:ender_pearl",
             Self::SmallFireball => "minecraft:small_fireball",
@@ -428,6 +432,7 @@ pub struct Projectile {
     /// `Entity.onGround` (`OnGround` in its save). A projectile moves by
     /// `setPos`, never `Entity.move`, so it keeps what it was loaded with.
     pub on_ground: bool,
+    pub support: horizon_world::ground_support::GroundState,
     /// `Entity.remainingFireTicks`: a thrown projectile that flew through a
     /// fire block burns for 160 ticks, with the flame drawn over it.
     pub fire_ticks: i32,
@@ -534,7 +539,7 @@ pub trait ProjectileWorld {
         false
     }
     /// `velocity` after the currents of the water and the lava the box
-    /// touches (`EntityFluidInteraction.applyCurrentTo`): a projectile is
+    /// touches (`EntityFluidInteraction.applyCurrentsTo`): a projectile is
     /// pushed by fluids like any entity (`Entity.isPushedByFluid`).
     fn pushed_by_currents(&self, _bounds: Aabb, velocity: Vec3) -> Vec3 {
         velocity
@@ -836,8 +841,8 @@ impl Projectile {
     /// Projectile.checkLeftOwner: the owner is left once this projectile's box at the given
     /// position, widened along its motion and inflated by one block, meets no box of its owner
     /// (here the target box of the owner or of its vehicle). Vanilla runs it in Projectile.tick
-    /// after the move, so it governs the next tick's search; the shulker bullet's runs before its
-    /// search, and the call below keeps Horizon's later tick for it.
+    /// after the move, so it governs the next tick's search; a shulker bullet's and a llama's spit's
+    /// runs before theirs.
     fn refresh_left_owner(&mut self, w: &impl ProjectileWorld, at: Vec3) {
         if self.left_owner {
             return;
@@ -922,6 +927,7 @@ impl Projectile {
             touching_water: false,
             no_gravity: false,
             on_ground: false,
+            support: Default::default(),
             fire_ticks: 0,
             // Entity.random: seeded unpredictably, the position stands in.
             random: OwnRandom(random),
@@ -1059,6 +1065,7 @@ impl Projectile {
         matches!(
             self.kind,
             ProjectileKind::Snowball
+                | ProjectileKind::IceBall
                 | ProjectileKind::Egg
                 | ProjectileKind::EnderPearl
                 | ProjectileKind::LlamaSpit
@@ -1330,6 +1337,7 @@ impl Projectile {
         let throwable = matches!(
             self.kind,
             ProjectileKind::Snowball
+                | ProjectileKind::IceBall
                 | ProjectileKind::Egg
                 | ProjectileKind::EnderPearl
                 | ProjectileKind::Potion(..)
@@ -1484,6 +1492,7 @@ impl Projectile {
     pub fn thrown_default_item(&self) -> Option<&'static str> {
         match &self.kind {
             ProjectileKind::Snowball
+            | ProjectileKind::IceBall
             | ProjectileKind::Egg
             | ProjectileKind::EnderPearl
             | ProjectileKind::ExperienceBottle => Some(self.kind.id()),
@@ -1814,6 +1823,9 @@ impl Projectile {
     /// `ShulkerBullet.tick`.
     fn tick_bullet(&mut self, w: &impl ProjectileWorld, impact: bool) -> (bool, Hit) {
         let target = self.target_box(w);
+        // `ShulkerBullet.tick` runs `Projectile.tick` first: before it steers,
+        // and the hit search below already uses the answer.
+        self.refresh_left_owner(w, self.position);
         let ProjectileKind::ShulkerBullet { delta, .. } = &mut self.kind else {
             return (false, Hit::None);
         };
@@ -1849,7 +1861,6 @@ impl Projectile {
                 }
             }
         }
-        self.refresh_left_owner(w, from);
         if impact && let Some((who, at, _)) = best {
             self.position = at;
             return (false, Hit::Entity { who, at });
@@ -1984,7 +1995,9 @@ impl Projectile {
             .is_some()
     }
     /// `Projectile.onAboveBubbleColumn` / `onInsideBubbleColumn`: unlike
-    /// `Entity`'s, a projectile's pushes are not clamped.
+    /// `Entity`'s, a projectile's pushes are not clamped. `ThrownEnderpearl`
+    /// overrides both with `Entity`'s clamped handlers, which is what lets a
+    /// pearl hover at the top of a stasis chamber.
     fn bubble_column_push(&mut self, drag: bool, surface: bool, at: [i32; 3]) {
         if surface {
             self.bubble_surfaces.push(at);
@@ -1994,6 +2007,10 @@ impl Projectile {
             if let Some(arrow) = self.arrow.as_mut() {
                 arrow.fall_distance = 0.0;
             }
+        }
+        if self.kind == ProjectileKind::EnderPearl {
+            crate::motion::BubbleColumn { drag, surface }.push(&mut self.velocity);
+            return;
         }
         self.velocity.y += match (drag, surface) {
             (true, _) => -0.03,
@@ -2252,6 +2269,11 @@ impl Projectile {
         if self.turns_with_update_rotation() {
             self.turn_towards_movement();
         }
+        // `LlamaSpit.tick` runs `Projectile.tick` before its hit search, which
+        // already uses the answer.
+        if self.kind == ProjectileKind::LlamaSpit {
+            self.refresh_left_owner(w, self.position);
+        }
         let from = self.position;
         let to = Vec3::new(
             from.x + self.velocity.x,
@@ -2275,19 +2297,22 @@ impl Projectile {
                 }
             }
         }
-        // Projectile.tick's checkLeftOwner runs after the move, at the position it ends at (the
-        // hit's location on a hit): the owner is left for the next tick's search once the widened
-        // box there meets none of the owner's.
-        let end_at = if impact {
-            match (&best, &block) {
-                (Some((_, at, _)), _) => *at,
-                (None, Some((at, _, _))) => *at,
-                (None, None) => to,
-            }
-        } else {
-            to
-        };
-        self.refresh_left_owner(w, end_at);
+        if self.kind != ProjectileKind::LlamaSpit {
+            // Projectile.tick's checkLeftOwner runs after the move, at the position it ends at (the
+            // hit's location on a hit): the owner is left for the next tick's search once the widened
+            // box there meets none of the owner's. A LlamaSpit already had its tick-start check
+            // above, before its hit search.
+            let end_at = if impact {
+                match (&best, &block) {
+                    (Some((_, at, _)), _) => *at,
+                    (None, Some((at, _, _))) => *at,
+                    (None, None) => to,
+                }
+            } else {
+                to
+            };
+            self.refresh_left_owner(w, end_at);
+        }
         // `AbstractHurtingProjectile.tick` turns the projectile
         // (`rotateTowardsMovement(0.2F)`) before it handles a hit, so a hit
         // that leaves it alive (a breeze's deflection, a dragon fireball's own
@@ -2382,6 +2407,13 @@ impl Projectile {
         let alive = self.position.y >= w.below_world_y();
         (alive, Hit::None)
     }
+    /// `IceBall.getDamage`: `ceil(clamp(speed * 1.3, 0, 2.1474836E9))`, the
+    /// speed and the product in float as vanilla computes them.
+    pub fn ice_ball_damage(&self) -> f32 {
+        let v = self.velocity;
+        let speed = (v.x * v.x + v.y * v.y + v.z * v.z).sqrt() as f32;
+        (speed * 1.3).clamp(0.0, 2.147_483_6e9).ceil()
+    }
     /// AbstractArrow.onHitEntity damage: ceil(speed * base) plus crit bonus.
     pub fn arrow_damage(&mut self) -> f32 {
         let ProjectileKind::Arrow { base_damage, .. } = self.kind else {
@@ -2431,6 +2463,7 @@ impl Projectile {
     pub fn item_sprite(&self) -> Option<&'static str> {
         Some(match &self.kind {
             ProjectileKind::Snowball => "item/snowball",
+            ProjectileKind::IceBall => "item/ice_ball",
             ProjectileKind::Egg => "item/egg",
             ProjectileKind::EnderPearl => "item/ender_pearl",
             ProjectileKind::SmallFireball | ProjectileKind::LargeFireball { .. } => {
@@ -2465,6 +2498,16 @@ impl Projectile {
         }
     }
 }
+
+#[cfg(test)]
+const UNTARGETED_BULLET: ProjectileKind = ProjectileKind::ShulkerBullet {
+    target: None,
+    dir: None,
+    steps: 0,
+    delta: [0.0; 3],
+    seed: 0,
+};
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2688,8 +2731,8 @@ mod tests {
     fn a_pearl_in_a_bubble_column_is_pushed_after_it_moves() {
         // ThrowableProjectile.tick: gravity 0.03, the water drag 0.8F, the
         // move, then applyEffectsFromBlocks' BubbleColumnBlock.entityInside:
-        // Projectile.onInsideBubbleColumn adds 0.06 (-0.03 dragging down) and
-        // onAboveBubbleColumn 0.1 at the surface, with no clamp.
+        // ThrownEnderpearl.onInsideBubbleColumn adds 0.06 (-0.03 dragging
+        // down) and onAboveBubbleColumn 0.1 at the surface, once a tick.
         let drag = f64::from(0.8_f32);
         for (column, push) in [
             (
@@ -2815,6 +2858,36 @@ mod tests {
         });
         assert_eq!(p.velocity.y, 0.12);
     }
+    /// `ThrownEnderpearl` overrides the bubble column handlers with `Entity`'s
+    /// clamped ones (`handleOnInsideBubbleColumn`: at least -0.3 dragging down,
+    /// at most 0.7 rising; `handleOnAboveBubbleColumn`: at least -0.9), where
+    /// any other projectile's push is unclamped. A pearl thrown hard into a
+    /// column is caught; a snowball keeps its speed.
+    #[test]
+    fn a_fast_pearl_in_a_bubble_column_is_clamped_like_an_entity() {
+        let water = f64::from(0.8_f32);
+        let tick = |kind, velocity: f64, drag, surface| {
+            let mut p = Projectile::new(kind, Vec3::new(0.5, 100.2, 0.5), None);
+            p.age = 5;
+            p.touching_water = true;
+            p.velocity = Vec3::new(0.0, velocity, 0.0);
+            p.tick_remote(&Column { drag, surface });
+            p.velocity.y
+        };
+        assert_eq!(tick(ProjectileKind::EnderPearl, -1.5, true, false), -0.3);
+        assert_eq!(tick(ProjectileKind::EnderPearl, -1.5, true, true), -0.9);
+        assert_eq!(tick(ProjectileKind::EnderPearl, 2.0, false, false), 0.7);
+        // The snowball's move sweeps its box through three column blocks
+        // (y 98..=100 falling, 100..=102 rising), each pushing it once.
+        assert_eq!(
+            tick(ProjectileKind::Snowball, -1.5, true, false),
+            -1.53 * water - 0.03 - 0.03 - 0.03
+        );
+        assert_eq!(
+            tick(ProjectileKind::Snowball, 2.0, false, false),
+            1.97 * water + 0.06 + 0.06 + 0.06
+        );
+    }
     #[test]
     fn a_pearl_outside_any_bubble_column_only_falls() {
         let mut p = resting_pearl();
@@ -2875,6 +2948,21 @@ mod tests {
             saved.has_been_shot = true;
             saved.tick(&w);
             assert_eq!(saved.take_shoot_event(), None);
+        }
+    }
+
+    #[test]
+    fn ice_ball_damage_is_its_speed_times_1_3_rounded_up() {
+        // IceBall.getDamage: Mth.ceil(clamp(length * 1.3F, 0, Integer.MAX_VALUE)).
+        for (velocity, expected) in [
+            (Vec3::new(0.0, 0.0, 0.0), 0.0),
+            (Vec3::new(0.5, 0.0, 0.0), 1.0),
+            (Vec3::new(1.0, 0.0, 0.0), 2.0),
+            (Vec3::new(0.0, 0.0, 2.0), 3.0),
+        ] {
+            let mut ball = Projectile::new(ProjectileKind::IceBall, Vec3::ZERO, None);
+            ball.velocity = velocity;
+            assert_eq!(ball.ice_ball_damage(), expected, "velocity {velocity:?}");
         }
     }
 
@@ -3018,17 +3106,7 @@ mod tests {
     /// reports `isOnFire` false, fire or not.
     #[test]
     fn a_burning_shulker_bullet_burns_up_on_the_on_fire_tick() {
-        let mut p = Projectile::new(
-            ProjectileKind::ShulkerBullet {
-                target: None,
-                dir: None,
-                steps: 0,
-                delta: [0.0; 3],
-                seed: 0,
-            },
-            Vec3::new(0.5, 120.0, 0.5),
-            None,
-        );
+        let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
         p.fire_ticks = 300;
         assert!(!p.on_fire(), "ShulkerBullet.isOnFire is always false");
         let (keep, hit) = p.tick(&Empty(vec![]));
@@ -3043,17 +3121,7 @@ mod tests {
     /// `isOnFire`, and no block ignited it), so the next tick's flag is off.
     #[test]
     fn a_shulker_bullet_off_the_damage_ticks_loses_its_fire() {
-        let mut p = Projectile::new(
-            ProjectileKind::ShulkerBullet {
-                target: None,
-                dir: None,
-                steps: 0,
-                delta: [0.0; 3],
-                seed: 0,
-            },
-            Vec3::new(0.5, 120.0, 0.5),
-            None,
-        );
+        let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
         p.fire_ticks = 99;
         let w = Empty(vec![]);
         let (keep, _) = p.tick(&w);
@@ -3071,19 +3139,7 @@ mod tests {
     /// before its hit lands; in water it is simply extinguished.
     #[test]
     fn a_shulker_bullet_in_fire_or_lava_burns_up_but_water_puts_it_out() {
-        let bullet = |at: Vec3| {
-            Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                at,
-                None,
-            )
-        };
+        let bullet = |at: Vec3| Projectile::new(UNTARGETED_BULLET, at, None);
         let mut in_fire = bullet(Vec3::new(0.5, 99.5, 0.5));
         let (keep, hit) = in_fire.tick(&Fire {
             targets: vec![],
@@ -3127,17 +3183,7 @@ mod tests {
     #[test]
     fn a_shulker_bullet_in_lava_on_its_first_tick_burns_up_before_moving() {
         let bullet = |age: u32| {
-            let mut p = Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(0.5, 120.0, 0.5),
-                None,
-            );
+            let mut p = Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 120.0, 0.5), None);
             p.velocity = Vec3::new(0.3, 0.0, 0.0);
             p.fire_ticks = 300;
             p.age = age;
@@ -3303,6 +3349,44 @@ mod tests {
         let w = Wall(vec![(Who::Mob(7), boxed(0.4)), (Who::Mob(8), boxed(0.8))]);
         let result = p.tick(&w);
         (p, result)
+    }
+
+    /// `Projectile.isOutsideOwnerCollisionRange` in the non-arrow paths
+    /// (`tick_inner`, `tick_bullet`): the owner is left only once the box
+    /// swept by this tick's motion, grown by 1, clears the owner's box —
+    /// a position already outside it (the old point test) is not enough.
+    /// The anchors differ by kind, as in vanilla: a throwable checks after
+    /// its move (end box swept onward by the motion, reaching x≈7.6 here,
+    /// so the x=8 box is clear and the x=4 one is not), while a shulker
+    /// bullet checks before steering (start box swept to x≈4.6, inside
+    /// the same two outcomes at these boxes).
+    #[test]
+    fn a_thrown_or_bullet_projectile_leaves_its_owner_by_the_swept_box() {
+        let owner = Who::Mob(7);
+        let near = Aabb::new(Vec3::new(4.0, 59.0, 0.0), Vec3::new(4.6, 61.0, 1.0));
+        let clear = Aabb::new(Vec3::new(8.0, 59.0, 0.0), Vec3::new(8.6, 61.0, 1.0));
+        let shot = |kind: ProjectileKind| {
+            let mut p = Projectile::new(kind, Vec3::new(0.5, 60.0, 0.5), Some(owner));
+            p.velocity = Vec3::new(3.0, 0.0, 0.0);
+            p
+        };
+        for kind in [
+            ProjectileKind::Snowball,
+            ProjectileKind::ShulkerBullet {
+                target: None,
+                dir: None,
+                steps: 0,
+                delta: [0.0; 3],
+                seed: 0,
+            },
+        ] {
+            let mut p = shot(kind.clone());
+            p.tick(&Empty(vec![(owner, near)]));
+            assert!(!p.left_owner, "{kind:?}: the sweep reaches the owner box");
+            let mut p = shot(kind.clone());
+            p.tick(&Empty(vec![(owner, clear)]));
+            assert!(p.left_owner, "{kind:?}: the sweep clears the owner box");
+        }
     }
 
     #[test]
@@ -3650,19 +3734,7 @@ mod tests {
     /// NoGravity), then the move, no drag. 20 ticks from y 110 fall 8.4.
     #[test]
     fn a_shulker_bullet_without_a_target_falls_unless_no_gravity() {
-        let bullet = || {
-            Projectile::new(
-                ProjectileKind::ShulkerBullet {
-                    target: None,
-                    dir: None,
-                    steps: 0,
-                    delta: [0.0; 3],
-                    seed: 0,
-                },
-                Vec3::new(0.5, 110.0, 0.5),
-                None,
-            )
-        };
+        let bullet = || Projectile::new(UNTARGETED_BULLET, Vec3::new(0.5, 110.0, 0.5), None);
         let w = Empty(vec![]);
         let mut falling = bullet();
         let mut held = bullet();
@@ -4220,13 +4292,7 @@ mod render_light_tests {
     /// by the base class, and an ordinary arrow keeps the level's light.
     #[test]
     fn only_the_full_bright_projectiles_override_the_block_light() {
-        let bullet = shot(ProjectileKind::ShulkerBullet {
-            target: None,
-            dir: None,
-            steps: 0,
-            delta: [0.0; 3],
-            seed: 0,
-        });
+        let bullet = shot(UNTARGETED_BULLET);
         assert_eq!(bullet.block_light_override(), Some(15));
         assert_eq!(
             shot(ProjectileKind::SmallFireball).block_light_override(),

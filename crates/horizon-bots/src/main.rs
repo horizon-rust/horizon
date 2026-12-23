@@ -1,4 +1,4 @@
-//! `horizon-bots`: load-test bots for any Minecraft Java Edition 26.3 server, vanilla, Paper or Horizon
+//! `horizon-bots`: load-test bots for any Minecraft Java Edition 26.4.1 server, vanilla, Paper or Horizon
 //! (docs/server.md, section 9). Each bot logs in offline, goes through configuration as vanilla's client
 //! does, answers keep-alives and pings, accepts teleports, acknowledges chunk batches, and moves at 20 Hz.
 //!
@@ -40,7 +40,7 @@ use horizon_protocol::{
     PROTOCOL_VERSION,
     buf::{Reader, Writer},
     connection::{ConnWriter, Connection, Counters},
-    crypto::offline_uuid,
+    crypto::{OPTION_COMPRESSION, offline_uuid},
     entity_data, ids,
     item::Stack,
     packets::{
@@ -59,7 +59,7 @@ use std::{
     collections::{BTreeMap, HashSet},
     path::PathBuf,
     sync::{
-        Arc, LazyLock, Mutex, OnceLock,
+        Arc, LazyLock, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread,
@@ -67,7 +67,7 @@ use std::{
 };
 
 const HELP: &str = "\
-horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline mode, creative)
+horizon-bots: load-test bots for a Minecraft Java Edition 26.4.1 server (offline mode, creative)
 
   --server HOST:PORT     default 127.0.0.1:25565
   --bots N               default 10
@@ -110,6 +110,9 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
   --attack-rounds N      stop after N rounds of attacks (each hits every target seen so far once);
                          default no limit
   --no-swing             attack without swinging (a kill aura hiding its swing, for the anticheat's tests)
+  --reconnect            join again when the connection is lost (a server restart), until the run ends; prints a
+                         JSON line when a bot is back in play (\"ready\": it holds every chunk round it) and when it
+                         stops being so (\"lost\"), each with the wall-clock time (unix_ms)
   --stdin-stop           end the run, with its report, when a line `stop` arrives on standard input (a bench that
                          starts its measure window once the bots hold their chunks)
   --no-respawn           stay dead: no respawn request at SetHealth 0 (a player left on the death screen)
@@ -163,6 +166,7 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
   --report FILE          a JSON summary at the end (- prints it after the per-second lines)
   --capture FILE         record the first bot's play packets (milliseconds since it joined, id, body)
                          for crates/horizon-protocol/examples/net_replay.rs
+  --sealed-capture FILE  first bot, synthetic loopback fixtures only: wire v1 JSONL for net_capture.py diff --sealed
 ";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -254,6 +258,8 @@ struct Options {
     no_respawn: bool,
     /// --stdin-stop: a line `stop` on standard input ends the run.
     stdin_stop: bool,
+    /// --reconnect: join again after the connection is lost, and say when each bot is in play.
+    reconnect: bool,
     /// --run: (tick after joining, command) every bot types.
     run: Vec<(u64, String)>,
     height: f64,
@@ -272,6 +278,7 @@ struct Options {
     report: Option<String>,
     /// --capture: where the first bot's play packets go.
     capture: Option<String>,
+    sealed_capture: Option<PathBuf>,
     /// How many times as fast as vanilla's 20 Hz the bots tick (a timer cheat above 1).
     timer: f64,
     /// --far: far terrain out to this many chunks (0: none), from this long after joining.
@@ -283,7 +290,7 @@ struct Options {
     far_dump: Option<String>,
 }
 
-fn options() -> Result<Options, String> {
+fn options(mut args: impl Iterator<Item = String>) -> Result<Options, String> {
     let mut o = Options {
         host: "127.0.0.1".into(),
         port: 25565,
@@ -310,6 +317,7 @@ fn options() -> Result<Options, String> {
         no_loaded: false,
         no_respawn: false,
         stdin_stop: false,
+        reconnect: false,
         run: Vec::new(),
         height: 24.0,
         ground: false,
@@ -320,6 +328,7 @@ fn options() -> Result<Options, String> {
         first_index: 0,
         report: None,
         capture: None,
+        sealed_capture: None,
         brand: None,
         timer: 1.0,
         far: 0,
@@ -329,7 +338,6 @@ fn options() -> Result<Options, String> {
         far_follow: false,
         far_dump: None,
     };
-    let mut args = std::env::args().skip(1);
     while let Some(arg) = args.next() {
         if arg == "-h" || arg == "--help" {
             print!("{HELP}");
@@ -349,6 +357,10 @@ fn options() -> Result<Options, String> {
         }
         if arg == "--stdin-stop" {
             o.stdin_stop = true;
+            continue;
+        }
+        if arg == "--reconnect" {
+            o.reconnect = true;
             continue;
         }
         if arg == "--no-respawn" {
@@ -443,6 +455,7 @@ fn options() -> Result<Options, String> {
             "--name" => o.name = value,
             "--report" => o.report = Some(value),
             "--capture" => o.capture = Some(value),
+            "--sealed-capture" => o.sealed_capture = Some(value.into()),
             "--brand" => o.brand = Some(value),
             "--far" => {
                 o.far = value.parse().map_err(|_| number("chunks"))?;
@@ -558,12 +571,21 @@ fn options() -> Result<Options, String> {
     if o.behaviour == "survive" && (o.survive_at.is_none() || o.timer != 1.0 || o.no_read) {
         return Err("survive requires --survive-at, reads server state and runs at 20 Hz".into());
     }
+    if o.sealed_capture.is_some() && (o.capture.is_some() || o.host != "127.0.0.1" || o.no_read) {
+        return Err("--sealed-capture requires a reading loopback bot without --capture".into());
+    }
+    if o.reconnect && (o.capture.is_some() || o.sealed_capture.is_some()) {
+        return Err(
+            "--reconnect can't record a capture: each connection would overwrite it".into(),
+        );
+    }
     Ok(o)
 }
 
 /// What one bot is doing, shared between its reader and its ticks.
 #[derive(Default)]
 struct Bot {
+    fixture_tick: AtomicU64,
     explore_complete: AtomicBool,
     server_time: Mutex<Option<i64>>,
     online: AtomicBool,
@@ -572,6 +594,10 @@ struct Bot {
     resent: AtomicU64,
     /// Different chunks received over the run.
     unique: AtomicU64,
+    /// Which those are, across every connection.
+    seen: Mutex<HashSet<(i32, i32)>>,
+    /// --reconnect: the last event said was `ready`.
+    said_ready: AtomicBool,
     forgotten: AtomicU64,
     /// Teleports after the spawn one that land near the bot or its anchor: the server refused a move.
     pulled_back: AtomicU64,
@@ -593,8 +619,8 @@ struct Bot {
     sent: Mutex<Option<[f64; 3]>>,
     error: Mutex<Option<String>>,
     joined_after_ms: AtomicU64,
-    /// The connection's byte counters (wire bytes, after compression and encryption), set once it is open.
-    counters: OnceLock<Arc<Counters>>,
+    /// Each connection's byte counters (wire bytes, after compression and encryption).
+    counters: Mutex<Vec<Arc<Counters>>>,
     /// The bot stopped reading (--no-read).
     deaf: AtomicBool,
     /// A proxy sent the connection back to configuration: the bot sends nothing of the play state until it is over.
@@ -608,6 +634,8 @@ struct Bot {
     /// The bot holds every chunk round the cache centre out to the view distance less one (checked once a
     /// second): its view has loaded. The report's `ready` counts these.
     ready: AtomicBool,
+    /// A proxy logged the bot in again: it says it is loaded once the server places it.
+    relogged: AtomicBool,
     /// --no-respawn: the bot stays dead.
     no_respawn: AtomicBool,
     /// Respawn requests sent (SetHealth reached 0).
@@ -620,6 +648,16 @@ struct Bot {
 }
 
 impl Bot {
+    /// Forgets what the last connection told, as a client does at a new login.
+    fn forget_level(&self) {
+        *lock(&self.cache_center) = None;
+        lock(&self.held).clear();
+        *lock(&self.teleport) = None;
+        *lock(&self.moved) = None;
+        *lock(&self.entities) = Default::default();
+        self.ready.store(false, Ordering::Relaxed);
+    }
+
     fn view_loaded(&self, here: (i32, i32), reach: i32) -> bool {
         let (x, z) = lock(&self.cache_center).unwrap_or(here);
         let held = lock(&self.held);
@@ -629,14 +667,16 @@ impl Bot {
     }
 
     fn bytes_in(&self) -> u64 {
-        self.counters
-            .get()
-            .map_or(0, |c| c.bytes_in.load(Ordering::Relaxed).max(0) as u64)
+        lock(&self.counters)
+            .iter()
+            .map(|c| c.bytes_in.load(Ordering::Relaxed).max(0) as u64)
+            .sum()
     }
     fn bytes_out(&self) -> u64 {
-        self.counters
-            .get()
-            .map_or(0, |c| c.bytes_out.load(Ordering::Relaxed).max(0) as u64)
+        lock(&self.counters)
+            .iter()
+            .map(|c| c.bytes_out.load(Ordering::Relaxed).max(0) as u64)
+            .sum()
     }
 }
 
@@ -663,7 +703,7 @@ fn join_summary(mut times: Vec<u64>) -> serde_json::Value {
 /// An `--attack` target's UUID: a UUID as written (`8-4-4-4-12` hex), else
 /// the offline UUID of the player with that name (a name has no `-`).
 fn target_uuid(name: &str) -> u128 {
-    let hex: String = name.chars().filter(|&c| c != '-').collect();
+    let hex = name.replace('-', "");
     match u128::from_str_radix(&hex, 16) {
         Ok(uuid) if name.contains('-') && hex.len() == 32 => uuid,
         _ => offline_uuid(name),
@@ -1006,7 +1046,10 @@ fn err(e: impl std::fmt::Display) -> String {
 
 /// Handshake, offline login and configuration; returns the connection in the play state.
 fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
-    let mut c = Connection::connect(&o.host, o.port, Duration::from_secs(10)).map_err(err)?;
+    // Under `--reconnect` a server still loading is waited for as vanilla's client waits (30 s), not left
+    // with a half-made login behind.
+    let wait = Duration::from_secs(if o.reconnect { 30 } else { 10 });
+    let mut c = Connection::connect(&o.host, o.port, wait).map_err(err)?;
     c.send(
         &handshake::Serverbound::Intention(Intention {
             protocol: PROTOCOL_VERSION,
@@ -1025,18 +1068,34 @@ fn join(o: &Options, name: &str, far: &far::Far) -> Result<Connection, String> {
         .encode(),
     )
     .map_err(err)?;
+    let mut pending_compression = None;
     loop {
         let (id, body) = c.recv().map_err(err)?;
         match login::Clientbound::decode(id, &body).map_err(err)? {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-            login::Clientbound::LoginFinished(_) => {
+            login::Clientbound::SetupCompression(p) => pending_compression = Some(p.threshold),
+            login::Clientbound::LoginFinished(p) => {
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold =
+                        pending_compression.ok_or("compression was enabled without a threshold")?;
+                    c.set_compression_inbound(threshold);
+                }
                 c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
                     .map_err(err)?;
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold =
+                        pending_compression.ok_or("compression was enabled without a threshold")?;
+                    c.set_compression_outbound(threshold);
+                }
                 break;
             }
             login::Clientbound::Disconnect(p) => return Err(format!("refused: {}", p.reason_json)),
-            login::Clientbound::Hello(_) => {
+            login::Clientbound::Key(_) => {
                 return Err("the server is in online mode; bots need online-mode=false".into());
+            }
+            login::Clientbound::ApplyOptions(_) => {
+                return Err(
+                    "the server enabled connection options; bots need online-mode=false".into(),
+                );
             }
             login::Clientbound::CustomQuery(p) => c
                 .send(
@@ -1260,6 +1319,11 @@ impl Capture {
     }
 }
 
+enum Recording {
+    Replay(Capture),
+    Fixture(horizon_protocol::fixture::Transcript),
+}
+
 /// Reads the play state: answers what a client must answer, counts chunks, records teleports.
 fn read(
     mut reader: horizon_protocol::connection::ConnReader,
@@ -1267,13 +1331,12 @@ fn read(
     bot: Arc<Bot>,
     track: bool,
     ack_rate: Option<f32>,
-    mut capture: Option<Capture>,
+    mut capture: Option<Recording>,
     brand: Option<String>,
 ) {
     use ids::play::clientbound as cb;
     use ids::play::serverbound as sb;
     let send = |body: Vec<u8>| lock(&writer).send(&body);
-    let mut seen = HashSet::new();
     let mut batch = BatchSize::new();
     // The spot the bot's walk centres on, as the teleports tell it: the spawn (the first), then the last far one.
     let mut anchor: Option<[f64; 3]> = None;
@@ -1289,12 +1352,31 @@ fn read(
             Err(e) => {
                 if bot.online.swap(false, Ordering::SeqCst) {
                     *lock(&bot.error) = Some(e.to_string());
+                } else if let Some(Recording::Fixture(log)) = capture {
+                    // Only the writer can take this reader offline while it
+                    // waits for a packet. A failed write must never seal.
+                    if lock(&bot.error).is_some() {
+                        return;
+                    }
+                    if !e.is_end_of_stream() || !reader.at_frame_boundary() {
+                        *lock(&bot.error) = Some("incomplete fixture".into());
+                    } else if let Err(e) = log.finish(bot.fixture_tick.load(Ordering::Relaxed), 0) {
+                        *lock(&bot.error) = Some(format!("sealing fixture: {e}"));
+                    }
                 }
                 return;
             }
         };
-        if let Some(c) = &mut capture {
-            c.record(id, &body);
+        match &mut capture {
+            Some(Recording::Replay(c)) => c.record(id, &body),
+            Some(Recording::Fixture(log)) => {
+                if let Err(e) = log.record(bot.fixture_tick.load(Ordering::Relaxed), id, &body) {
+                    *lock(&bot.error) = Some(format!("writing fixture: {e}"));
+                    bot.online.store(false, Ordering::SeqCst);
+                    return;
+                }
+            }
+            None => {}
         }
         bot.build.packet(id, &body);
         if let Some(state) = &bot.survival
@@ -1367,7 +1449,7 @@ fn read(
                     if !lock(&bot.held).insert((x, z)) {
                         bot.resent.fetch_add(1, Ordering::Relaxed);
                     }
-                    if seen.insert((x, z)) {
+                    if lock(&bot.seen).insert((x, z)) {
                         bot.unique.fetch_add(1, Ordering::Relaxed);
                     }
                 }
@@ -1491,6 +1573,9 @@ fn read(
             // (the proxy replays what it said at its first login) and play goes on.
             cb::START_CONFIGURATION => {
                 bot.configuring.store(true, Ordering::SeqCst);
+                bot.forget_level();
+                bot.relogged.store(true, Ordering::SeqCst);
+                anchor = None;
                 bot.far.reconfiguring();
                 // The writer's lock is let go before `configure` takes it again for each answer.
                 let acknowledged = lock(&writer)
@@ -1534,8 +1619,79 @@ fn read(
     }
 }
 
-/// One bot: join, then move every 50 ms until `until`.
+/// Play writes and the configuration acknowledgement share the writer
+/// lock. Count a tick only at a successful write, including scripted packets.
+fn send_play(bot: &Bot, writer: &Mutex<ConnWriter>, body: &[u8], fixture: bool) -> bool {
+    let mut writer = lock(writer);
+    if bot.configuring.load(Ordering::SeqCst) {
+        return true;
+    }
+    if let Err(e) = writer.send(body) {
+        if fixture {
+            *lock(&bot.error) = Some(format!("writing play packet: {e}"));
+        }
+        return false;
+    }
+    if fixture && Reader::new(body).varint().ok() == Some(ids::play::serverbound::CLIENT_TICK_END) {
+        bot.fixture_tick.fetch_add(1, Ordering::Relaxed);
+    }
+    true
+}
+
+/// A bot's `--reconnect` event line.
+fn event(o: &Options, what: &str, index: usize) {
+    if o.reconnect {
+        let unix_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_millis() as u64);
+        println!(
+            "{}",
+            json!({ "event": what, "bot": index, "unix_ms": unix_ms })
+        );
+    }
+}
+
+/// With `--reconnect`, a `ready` or `lost` line each time that changes.
+fn say_ready(o: &Options, bot: &Bot, index: usize, ready: bool) {
+    if bot.said_ready.swap(ready, Ordering::Relaxed) != ready {
+        event(o, if ready { "ready" } else { "lost" }, index);
+    }
+}
+
+/// One bot's run: one connection, or with `--reconnect` one after another until `until`.
 fn run_bot(
+    o: Arc<Options>,
+    index: usize,
+    behaviour: Behaviour,
+    bots: Arc<HashSet<u128>>,
+    bot: Arc<Bot>,
+    until: Arc<Mutex<Option<Instant>>>,
+) {
+    loop {
+        run_session(
+            o.clone(),
+            index,
+            behaviour,
+            bots.clone(),
+            bot.clone(),
+            until.clone(),
+        );
+        let over =
+            STOPPED.load(Ordering::SeqCst) || lock(&until).is_some_and(|u| Instant::now() >= u);
+        if !o.reconnect || over {
+            return;
+        }
+        say_ready(&o, &bot, index, false);
+        bot.forget_level();
+        bot.configuring.store(false, Ordering::SeqCst);
+        // A player's next try; the server is down for seconds.
+        thread::sleep(Duration::from_millis(100));
+        *lock(&bot.error) = None;
+    }
+}
+
+/// One connection: join, then move every 50 ms until `until` or until it is lost.
+fn run_session(
     o: Arc<Options>,
     index: usize,
     behaviour: Behaviour,
@@ -1553,7 +1709,7 @@ fn run_bot(
         }
     };
     let (reader, writer) = connection.split();
-    let _ = bot.counters.set(reader.counters.clone());
+    lock(&bot.counters).push(reader.counters.clone());
     let writer = Arc::new(Mutex::new(writer));
     *lock(&bot.target) = o
         .attack
@@ -1562,17 +1718,31 @@ fn run_bot(
         .map(|name| (target_uuid(name), None))
         .collect();
     bot.no_respawn.store(o.no_respawn, Ordering::Relaxed);
+    let fixture = index == 0 && o.sealed_capture.is_some();
+    let capture = if index != 0 {
+        None
+    } else if let Some(path) = &o.sealed_capture {
+        match horizon_protocol::fixture::Transcript::create(path, 1) {
+            Ok(log) => Some(Recording::Fixture(log)),
+            Err(e) => {
+                *lock(&bot.error) = Some(format!("creating fixture: {e}"));
+                return;
+            }
+        }
+    } else {
+        o.capture
+            .as_deref()
+            .and_then(Capture::create)
+            .map(Recording::Replay)
+    };
     bot.online.store(true, Ordering::SeqCst);
-    {
+    let reading = {
         let (writer, bot) = (writer.clone(), bot.clone());
         let track = behaviour == Behaviour::Fight;
-        let capture = (index == 0)
-            .then(|| o.capture.as_deref().and_then(Capture::create))
-            .flatten();
         let ack_rate = o.ack_rate;
         let brand = o.brand.clone();
-        thread::spawn(move || read(reader, writer, bot, track, ack_rate, capture, brand));
-    }
+        thread::spawn(move || read(reader, writer, bot, track, ack_rate, capture, brand))
+    };
     use ids::play::serverbound as sb;
     // Wait for the spawn position. The walk centres on it, until a teleport moves the bot far (`re_anchor`).
     let mut spawn = loop {
@@ -1582,6 +1752,11 @@ fn run_bot(
         if !bot.online.load(Ordering::SeqCst) || asked.elapsed() > Duration::from_secs(60) {
             if lock(&bot.error).is_none() {
                 *lock(&bot.error) = Some("no spawn position within 60 s".into());
+            }
+            bot.online.store(false, Ordering::SeqCst);
+            lock(&writer).shutdown();
+            if o.reconnect {
+                let _ = reading.join();
             }
             return;
         }
@@ -1593,17 +1768,7 @@ fn run_bot(
         // Where the bots gather, for a client that comes to watch them (tools/perf_bench.py --server-bots).
         println!("{}", json!({ "spawn": spawn }));
     }
-    // Nothing of the play state goes out while a proxy has the connection in configuration again.
-    // The flag is read under the writer's lock: the acknowledgement takes that lock too, so a packet
-    // either goes out in play before it, or is dropped here instead of landing in configuration.
-    let send = |body: Vec<u8>| {
-        let mut writer = lock(&writer);
-        if bot.configuring.load(Ordering::SeqCst) {
-            true
-        } else {
-            writer.send(&body).is_ok()
-        }
-    };
+    let send = |body: Vec<u8>| send_play(&bot, &writer, &body, fixture);
     if !o.no_loaded {
         send(raw(sb::PLAYER_LOADED, |_| {}));
     }
@@ -1665,6 +1830,13 @@ fn run_bot(
         // A teleport from the server wins over where the bot thought it was. One that moved it far makes where
         // it landed the walk's centre, and its target, so the bot walks around there.
         if let Some(at) = lock(&bot.teleport).take() {
+            if bot.relogged.swap(false, Ordering::SeqCst) {
+                if !o.no_loaded {
+                    send(raw(sb::PLAYER_LOADED, |_| {}));
+                }
+                spawn = at;
+                target = at;
+            }
             // A roam bot walks about wherever it was put last (a respawn is far from where it died).
             // A roam bot that was pulled back (a wall in its way) picks another goal: the same one would
             // push it into the same wall every tick.
@@ -1681,10 +1853,14 @@ fn run_bot(
             }
         }
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
-        if tick % 20 == 0 {
+        // Every second, and with `--reconnect` every tick until the view is there: the time it took counts.
+        // The reader clears `ready` on a respawn or a reconfiguration.
+        say_ready(&o, &bot, index, bot.ready.load(Ordering::Relaxed));
+        if tick % 20 == 0 || o.reconnect && !bot.ready.load(Ordering::Relaxed) {
             let reach = i32::from(o.view_distance).max(2) - 1;
-            let complete = bot.view_loaded(here, reach);
+            let complete = bot.view_loaded(here, reach) && !bot.configuring.load(Ordering::SeqCst);
             bot.ready.store(complete, Ordering::Relaxed);
+            say_ready(&o, &bot, index, complete);
         }
         // The abusive client doesn't wait for its chunk, as a real client must.
         let mut survival_move = false;
@@ -1984,9 +2160,14 @@ fn run_bot(
             next = now;
         }
     }
-    // Offline first, so the reader doesn't count the closed connection as a failure.
+    // A single transition races the reader's swap: an earlier peer EOF
+    // fails, an EOF after this stop seals a complete fixture.
     bot.online.store(false, Ordering::SeqCst);
     lock(&writer).shutdown();
+    // A reader left running would take the next connection's bot offline.
+    if (fixture || o.reconnect) && reading.join().is_err() {
+        *lock(&bot.error) = Some("fixture reader panicked".into());
+    }
 }
 
 /// A SetHealth of 0 (or less) is a death: vanilla's client shows the death screen and a player respawns from it.
@@ -2029,7 +2210,7 @@ fn behaviour_of(mode: &str, index: usize) -> Behaviour {
 }
 
 fn main() {
-    let o = match options() {
+    let o = match options(std::env::args().skip(1)) {
         Ok(o) => Arc::new(o),
         Err(e) => {
             eprintln!("horizon-bots: {e}");
@@ -2126,7 +2307,8 @@ fn main() {
         previous_chunks = chunks;
         let far_over = o.far_exit && o.far > 0 && far_done == o.bots;
         let over = far_over || lock(&until).is_some_and(|u| Instant::now() >= u);
-        let all_failed = failed == o.bots;
+        // With `--reconnect` every bot is lost for a moment at a restart.
+        let all_failed = failed == o.bots && !o.reconnect;
         if over || all_failed || (first.is_none() && start.elapsed() > Duration::from_secs(120)) {
             *lock(&until) = Some(Instant::now());
             break;
@@ -2229,6 +2411,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_reconnecting_bot_dials_again_after_the_server_drops_it() {
+        use std::net::TcpListener;
+
+        for (extra, again) in [(None, false), (Some("--reconnect"), true)] {
+            let server = TcpListener::bind("127.0.0.1:0").unwrap();
+            server.set_nonblocking(true).unwrap();
+            let address = server.local_addr().unwrap().to_string();
+            let args = ["--server".to_owned(), address];
+            let o = options(args.into_iter().chain(extra.map(str::to_owned))).unwrap();
+            let until = Arc::new(Mutex::new(Some(Instant::now() + Duration::from_secs(2))));
+            let bot = thread::spawn(move || {
+                let bot = Arc::new(Bot::default());
+                run_bot(Arc::new(o), 0, Behaviour::Idle, Arc::default(), bot, until)
+            });
+            let mut dials = 0;
+            while !bot.is_finished() {
+                match server.accept() {
+                    Ok(_) => dials += 1,
+                    Err(_) => thread::sleep(Duration::from_millis(5)),
+                }
+            }
+            bot.join().unwrap();
+            assert_eq!(dials > 1, again, "{dials} connections with {extra:?}");
+        }
+    }
+
+    #[test]
     fn a_roaming_bot_checks_the_sent_view_even_while_predicting_a_step_across_its_edge() {
         let bot = Bot::default();
         *lock(&bot.cache_center) = Some((-2, 3));
@@ -2272,6 +2481,66 @@ mod tests {
                 .unwrap()
                 .is_none()
         );
+    }
+
+    #[test]
+    fn fixture_ticks_follow_written_play_packets() {
+        use horizon_protocol::connection::Pipe;
+        use ids::play::serverbound as sb;
+        let (client, server) = Pipe::pair();
+        let writer = Mutex::new(Connection::local(client).writer);
+        let mut server = Connection::local(server);
+        let bot = Bot::default();
+        let tick = raw(sb::CLIENT_TICK_END, |_| {});
+        let loaded = raw(sb::PLAYER_LOADED, |_| {});
+        assert!(send_play(&bot, &writer, &tick, true));
+        bot.configuring.store(true, Ordering::SeqCst);
+        assert!(send_play(&bot, &writer, &tick, true));
+        bot.configuring.store(false, Ordering::SeqCst);
+        assert!(send_play(&bot, &writer, &loaded, true));
+        assert_eq!(server.recv().unwrap().0, sb::CLIENT_TICK_END);
+        assert_eq!(server.recv().unwrap().0, sb::PLAYER_LOADED);
+        assert_eq!(bot.fixture_tick.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn only_a_clean_local_stop_seals_the_fixture() {
+        use horizon_protocol::{connection::Pipe, fixture::Transcript};
+        let path = std::env::temp_dir().join(format!("bot-stop-{}.jsonl", std::process::id()));
+        for (local_stop, write_fails) in [(true, false), (false, false), (true, true)] {
+            let (client, server) = Pipe::pair();
+            let (reader, writer) = Connection::local(client).split();
+            let writer = Arc::new(Mutex::new(writer));
+            let bot = Arc::new(Bot::default());
+            bot.online.store(true, Ordering::SeqCst);
+            let log = Transcript::create(&path, 1).unwrap();
+            server.shutdown();
+            if write_fails {
+                let tick = raw(ids::play::serverbound::CLIENT_TICK_END, |_| {});
+                assert!(!send_play(&bot, &writer, &tick, true));
+                assert_eq!(bot.fixture_tick.load(Ordering::Relaxed), 0);
+            }
+            // Deliver the EOF on either side of the stop transition.
+            if local_stop {
+                bot.online.store(false, Ordering::SeqCst);
+            }
+            read(
+                reader,
+                writer,
+                bot.clone(),
+                false,
+                None,
+                Some(Recording::Fixture(log)),
+                None,
+            );
+            let text = std::fs::read_to_string(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
+            let sealed = text.lines().any(|line| {
+                serde_json::from_str::<serde_json::Value>(line).unwrap()["complete"] == true
+            });
+            assert_eq!(sealed, local_stop && !write_fails);
+            assert_eq!(lock(&bot.error).is_none(), sealed);
+        }
     }
 
     /// Exercise the production reader over framed connections. Pings are barriers
@@ -2652,7 +2921,7 @@ mod tests {
         let counters = Arc::new(Counters::default());
         counters.bytes_in.store(1234, Ordering::Relaxed);
         counters.bytes_out.store(56, Ordering::Relaxed);
-        let _ = bot.counters.set(counters);
+        lock(&bot.counters).push(counters);
         assert_eq!((bot.bytes_in(), bot.bytes_out()), (1234, 56));
     }
 }

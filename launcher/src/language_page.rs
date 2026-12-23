@@ -63,7 +63,7 @@ impl Launcher {
                 this.menu_closed_at = Some(event.position);
                 cx.notify();
             }))
-            .child(rows);
+            .child(crate::pad_nav::viewport_scope(rows));
         // Anchored by its top right under the picker; it opens upwards instead when the window
         // has no room below for it.
         gpui::deferred(
@@ -86,8 +86,6 @@ impl Launcher {
                 .gap(px(10.))
                 .h(px(theme::CONTROL))
                 .px(px(14.))
-                .border_2()
-                .border_color(t.outline)
                 .bg(t.button)
                 .children(blocks::edges(t.button_bevel, t.lip, theme::LIP))
                 .cursor_pointer()
@@ -120,8 +118,6 @@ impl Launcher {
                 .right_0()
                 .w(px(220.))
                 .p(px(6.))
-                .border_2()
-                .border_color(t.outline)
                 .bg(t.surface)
                 .flex()
                 .flex_col()

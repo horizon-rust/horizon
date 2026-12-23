@@ -209,6 +209,7 @@ fn texture(device: &wgpu::Device, [width, height]: [u32; 2], format: T) -> wgpu:
                 | wgpu::TextureUsages::TEXTURE_BINDING
                 | wgpu::TextureUsages::COPY_SRC,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default())
 }
@@ -322,7 +323,6 @@ fn pack_with(
     post
 }
 
-#[allow(clippy::too_many_arguments)]
 fn render(
     device: &wgpu::Device,
     queue: &wgpu::Queue,

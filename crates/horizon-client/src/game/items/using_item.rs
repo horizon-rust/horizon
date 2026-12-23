@@ -163,7 +163,9 @@ impl Game<'_> {
             return;
         };
         // An emptied hand is a used-up stack (`/clear`, a broken shield): its
-        // `useItem` is empty too, so the use ends without a vibration.
+        // `useItem` is empty too, so the use ends without a vibration. (The
+        // drop key stops its use in `drop_held` itself: `split` empties the
+        // aliased stack, and `ServerPlayer.drop` stops the use there.)
         let Some(stack) = self.stack_in(slot).cloned() else {
             self.using = None;
             self.use_start = Default::default();
@@ -616,6 +618,7 @@ mod tests {
                     use_duration: 1.0,
                     range: 64.0,
                     durability_damage: 0,
+                    description: None,
                 },
             );
             game.server_items = Some(std::sync::Arc::new(items));
@@ -714,6 +717,7 @@ mod tests {
                     use_duration: 3.0,
                     range: 32.0,
                     durability_damage: 0,
+                    description: None,
                 },
             );
             items.instruments.insert(
@@ -723,6 +727,7 @@ mod tests {
                     use_duration: 5.0,
                     range: 48.0,
                     durability_damage: 0,
+                    description: None,
                 },
             );
             game.server_items = Some(std::sync::Arc::new(items));
@@ -787,6 +792,7 @@ mod tests {
                     use_duration: 3.0,
                     range: 32.0,
                     durability_damage: 0,
+                    description: None,
                 },
             );
             items.instruments.insert(
@@ -796,6 +802,7 @@ mod tests {
                     use_duration: 5.0,
                     range: 48.0,
                     durability_damage: 0,
+                    description: None,
                 },
             );
             game.server_items = Some(std::sync::Arc::new(items));

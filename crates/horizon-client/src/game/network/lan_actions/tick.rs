@@ -179,6 +179,9 @@ impl Game<'_> {
                 || (host.hub.guests[gi].health <= 0.0 && host.hub.guests[gi].death_canceled)
             {
                 self.guest_tick_death(gi);
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.guests.update(gi, |g| g.tick_head_turn(false));
+                }
                 // ServerPlayer.doTick awards PLAY_TIME/TOTAL_WORLD_TIME (and
                 // TIME_SINCE_REST out of bed) and updates the score criteria
                 // dead or alive; TIME_SINCE_DEATH counts only while alive.
@@ -488,7 +491,8 @@ impl Game<'_> {
         let Some(p) = self.player.as_ref() else {
             return;
         };
-        if p.auto_spin_attack_ticks <= 0 {
+        // A vanished player hits no one; the spin itself runs out as usual.
+        if p.auto_spin_attack_ticks <= 0 || self.current_staff_vanished() {
             return;
         }
         let swept = p.bounds();
@@ -564,6 +568,12 @@ mod guest_turn_merge_tests;
 #[cfg(test)]
 #[path = "tests/fall_sound_tests.rs"]
 mod fall_sound_tests;
+#[cfg(test)]
+#[path = "tests/guest_knockback_motion_tests.rs"]
+mod guest_knockback_motion_tests;
+#[cfg(test)]
+#[path = "tests/inside_effect_tests.rs"]
+mod inside_effect_tests;
 #[cfg(test)]
 #[path = "tests/player_cramming_tests.rs"]
 mod player_cramming_tests;

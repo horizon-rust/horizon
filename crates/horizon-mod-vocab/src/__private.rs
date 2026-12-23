@@ -101,6 +101,10 @@ pub fn enter(id: &'static str, call: &'static str) -> crate::content::crash::Mod
     crate::mark_mod(id, call)
 }
 
+/// Query whether any enabled provider (mod or built-in) offers block capability `key` at
+/// `(pos, side)` on read-only view `level`, without constructing a handler or loading chunks.
+pub use crate::parts::has_block_capability;
+
 /// Install the process-wide ordered list of mods.
 pub fn install(mods: Mods) {
     crate::install(mods);
@@ -110,6 +114,13 @@ pub fn install(mods: Mods) {
 #[inline]
 pub fn listened(hook: HookId) -> bool {
     crate::listened(hook)
+}
+
+/// Record the native functions the installed mixin copies patched, at startup, so the
+/// hooks they inject into are dispatched as listened ones are. Each call adds to the earlier ones.
+#[doc(hidden)]
+pub fn note_patched(targets: &[&str]) {
+    crate::runtime::note_patched(targets.iter().copied());
 }
 
 /// The ids of the installed mods that subscribe to `hook`, in dispatch order: what the game names
@@ -127,7 +138,8 @@ pub fn enabled_listened(hook: HookId) -> bool {
 /// entity type `kind`, so a family's walk can resolve its rows' slots once per
 /// pass instead of naming each row's type.
 pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool {
-    crate::parts::parts(hook, name)
+    crate::runtime::patched(hook)
+        || crate::parts::parts(hook, name)
         .for_hook(hook)
         .is_some_and(|table| !table.entity(|| Some(kind)).is_empty())
 }
@@ -135,6 +147,9 @@ pub fn entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool 
 /// Whether any enabled part subscribed to the scoped block-entity hook `hook`
 /// is attached to block entity type `kind`.
 pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) -> bool {
+    if crate::runtime::patched(hook) {
+        return true;
+    }
     if !crate::parts::has_part_hook(hook) {
         return false;
     }
@@ -148,19 +163,21 @@ pub fn block_entity_part_hooked(hook: HookId, name: &'static str, kind: &str) ->
         })
 }
 
-/// Whether a block entity type has opted into the scene-only ticker.
+/// Whether a block entity type has opted into the scene-only ticker, or a mixin patched it.
 pub fn scene_block_entity_ticker(kind: &str) -> Option<BlockEntityTypeKey> {
     let hook = HookId::BlockEntitySceneTick;
-    if !crate::parts::has_part_hook(hook) {
-        return None;
-    }
-    let parts = crate::parts::parts(hook, "block_entity_scene_tick");
-    if parts
-        .for_hook(hook)?
-        .block_entity_kind(|| Some(kind))
-        .is_empty()
-    {
-        return None;
+    if !crate::runtime::patched(hook) {
+        if !crate::parts::has_part_hook(hook) {
+            return None;
+        }
+        let parts = crate::parts::parts(hook, "block_entity_scene_tick");
+        if parts
+            .for_hook(hook)?
+            .block_entity_kind(|| Some(kind))
+            .is_empty()
+        {
+            return None;
+        }
     }
     crate::content::registry_keys::block_entity_type_key(kind)
 }
@@ -447,6 +464,10 @@ pub mod built {
         crate::RenderPipelineRef::from_parts(generation, slot)
             .expect("published pipeline generation")
     }
+    /// Wrap a memoized entity render type handle.
+    pub fn render_type_ref(id: u64) -> crate::RenderTypeRef {
+        crate::RenderTypeRef::from_id(id).expect("published render type handle")
+    }
 }
 
 /// What the game reads of handles and calls on the API's own types.
@@ -474,6 +495,32 @@ pub mod game {
             size,
             controller,
         }
+    }
+
+    /// Apply a menu listener's replacement to storage, not through player slot rules.
+    pub fn replace_menu_storage(
+        host: &mut dyn ServerHost,
+        tx: &Transaction,
+        player: PlayerRef,
+        place: MenuSlotPlace,
+        stack: Option<&ItemStack>,
+    ) -> bool {
+        let Some((handler, slot)) = place.handler(host, player) else {
+            return false;
+        };
+        if slot >= handler.size(host) {
+            return false;
+        }
+        if let Some(current) = handler.resource(host, slot) {
+            let have = handler.amount(host, slot);
+            if handler.extract(host, tx, slot, &current, have) != have {
+                return false;
+            }
+        }
+        stack.is_none_or(|stack| {
+            let want = stack.count();
+            handler.insert(host, tx, slot, &ItemResource::of(stack), want) == want
+        })
     }
 
     /// A block entity handle the game names.
@@ -575,6 +622,17 @@ pub mod game {
                 generation: self.0,
                 slot: self.1,
             }
+        }
+    }
+
+    #[non_exhaustive]
+    pub struct RenderTypeRefFields {
+        pub id: u64,
+    }
+    impl Fields for RenderTypeRef {
+        type Fields<'a> = RenderTypeRefFields;
+        fn fields(&self) -> RenderTypeRefFields {
+            RenderTypeRefFields { id: self.0 }
         }
     }
 
@@ -760,7 +818,6 @@ pub mod game {
 
     pub trait ClientReloadListenersOrder {
         fn new() -> Self;
-        #[allow(clippy::type_complexity)]
         fn finish(
             self,
         ) -> Result<

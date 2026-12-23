@@ -471,7 +471,7 @@ impl Game<'_> {
     /// The painting under the crosshair within reach and its distance.
     pub(super) fn painting_hit(&self) -> Option<(usize, f64)> {
         let (eye, dir) = self.aim()?;
-        let reach: f64 = self.entity_reach;
+        let reach: f64 = self.entity_interaction_range();
         let mut best: Option<(usize, f64)> = None;
         for (i, p) in self.paintings.iter().enumerate() {
             if self.same_camera_vehicle_chain(p.id) {
@@ -646,6 +646,13 @@ impl Game<'_> {
             {
                 continue;
             }
+            // `Entity.checkBelowWorld`: discarded silently every tick, before
+            // the 100-tick survival check below (no drop, no sound).
+            if (lo[1] + hi[1]) / 2.0 < self.world.below_world_y() {
+                let p = self.paintings.remove(i);
+                self.world.modified.insert((p.pos[0] >> 4, p.pos[2] >> 4));
+                continue;
+            }
             self.paintings[i].check_interval += 1;
             if self.paintings[i].check_interval >= 100 {
                 self.paintings[i].check_interval = 0;
@@ -664,35 +671,35 @@ impl Game<'_> {
 
     /// PaintingRenderer: the variant on the front, the back texture behind and
     /// on the edges.
-    pub(super) fn painting_geometry(&self, camera: glam::DVec3, out: &mut Vec<Vertex>) {
-        if self.paintings.is_empty() {
-            return;
-        }
+    pub(super) fn painting_geometry<'a>(
+        &'a self,
+        camera: glam::DVec3,
+        key: &'a mut String,
+    ) -> impl FnMut(&Painting, &mut Vec<Vertex>) + 'a {
         let sprites = &self.gui.atlas.sprites;
-        let Some(back) = sprites.get("painting/back").copied() else {
-            return;
-        };
-        let mut key = String::with_capacity(32);
-        for p in &self.paintings {
+        let back = sprites.get("painting/back").copied();
+        let scale = self.view_scale();
+        move |p, out| {
+            let Some(back) = back else { return };
             // EntityRenderer.shouldRender: the default range and its box,
             // measured from the box's centre (HangingEntity's position).
             let (lo, hi) = p.bounds();
             let (lo, hi) = (glam::DVec3::from(lo), glam::DVec3::from(hi));
-            let range = default_range(hi - lo, self.view_scale());
+            let range = default_range(hi - lo, scale);
             let Some(sight) = self.entity_sight(camera, (lo + hi) / 2.0, range, lo, hi) else {
-                continue;
+                return;
             };
             let culling = self.sighted_decision(sight, || self.entity_cull_decision(p, 1.0));
             if culling.hides_entity() {
-                continue;
+                return;
             }
             let Some(v) = self.painting_variants().get(&p.variant) else {
-                continue;
+                return;
             };
             key.clear();
             key.push_str(&sprite_key(&v.asset));
             let Some(front) = sprites.get(key.as_str()).copied() else {
-                continue;
+                return;
             };
             let (lo, hi) = p.bounds();
             let c = glam::DVec3::new(
@@ -753,17 +760,34 @@ impl Game<'_> {
                 1.0,
             );
             let b = c - out_dir * d;
-            quad(
-                [
-                    b + right * hw - up * hh,
-                    b - right * hw - up * hh,
-                    b - right * hw + up * hh,
-                    b + right * hw + up * hh,
-                ],
-                -out_dir,
-                full(back),
-                0.8,
-            );
+            let back_corners = [
+                b + right * hw - up * hh,
+                b - right * hw - up * hh,
+                b - right * hw + up * hh,
+                b + right * hw + up * hh,
+            ];
+            if faces_camera(&back_corners, -out_dir) {
+                let world_b = c + camera - out_dir * (d + 0.5);
+                let ext = right.abs() * hw + up.abs() * hh;
+                let blo = world_b - ext + glam::DVec3::splat(1.0e-7);
+                let bhi = world_b + ext - glam::DVec3::splat(1.0e-7);
+                let mut backing_opaque = true;
+                'backing: for x in blo.x.floor() as i32..=bhi.x.floor() as i32 {
+                    for y in blo.y.floor() as i32..=bhi.y.floor() as i32 {
+                        for z in blo.z.floor() as i32..=bhi.z.floor() as i32 {
+                            if !horizon_client_gameplay::occlusion_culling::opaque(
+                                self.res.facts().get(self.world.block(x, y, z)),
+                            ) {
+                                backing_opaque = false;
+                                break 'backing;
+                            }
+                        }
+                    }
+                }
+                if !backing_opaque {
+                    quad(back_corners, -out_dir, full(back), 0.8);
+                }
+            }
             // Edges: a one-pixel strip of the back texture.
             let strip = [
                 [back.u0, back.v0 + (back.v1 - back.v0) / 16.0],

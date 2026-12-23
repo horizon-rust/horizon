@@ -92,6 +92,9 @@ impl Game<'_> {
         mut stack: ItemStack,
         reason: Destroy,
     ) {
+        if self.lan_acting_virtual_operator {
+            return;
+        }
         let Some(player) = self.lan_acting_uuid else {
             return;
         };
@@ -143,6 +146,9 @@ impl Game<'_> {
             return;
         };
         let guest = &lan.hub.guests[index];
+        if guest.is_virtual_operator() {
+            return;
+        }
         if guest
             .provenance_observation
             .as_ref()
@@ -394,6 +400,50 @@ impl Game<'_> {
         observation.before.extend(view.finish());
         observation.pot = Some(at);
         Some(observation)
+    }
+
+    /// Add a concrete block-backed mod slot to both sides of the player observation.
+    pub(in crate::game) fn provenance_inventory_block_before(
+        &mut self,
+        observation: &mut PlayerObservation,
+        pos: [i32; 3],
+        slot: usize,
+    ) -> bool {
+        let key = (pos[0], pos[1], pos[2]);
+        // Combined chest capabilities use indices spanning two physical block entities.
+        // Until those indices are mapped, observing one half would corrupt the ledger.
+        if self.chest_partner(key).is_some() {
+            return false;
+        }
+        let Some(block) = self.world.block_entities.get(&key) else {
+            return false;
+        };
+        if slot >= block.slots().len() || block.slots().len() > u16::MAX as usize {
+            return false;
+        }
+        let dim = horizon_client::lan::provenance::dimension_id(self.dim.id());
+        let max = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+        let Some(host) = self
+            .lan
+            .as_mut()
+            .and_then(|lan| lan.hub.provenance_host_mut())
+        else {
+            return false;
+        };
+        let mut view = host.snapshot(&max);
+        for (index, stack) in block.slots().iter().enumerate() {
+            view.slot(
+                Location::Block {
+                    dim,
+                    pos,
+                    slot: index as u16,
+                },
+                &mut stack.clone(),
+            );
+        }
+        observation.before.extend(view.finish());
+        observation.blocks.push(key);
+        true
     }
 
     pub(in crate::game) fn provenance_mount_before(
@@ -819,11 +869,14 @@ impl Game<'_> {
             let (lo, hi, origin) = self.object_target(id)?;
             let middle = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
             let Some(l) = location else {
-                // A boat's mobs sit over its middle: aim low at its near
-                // side, so the ray meets the boat before them (the server
-                // attacks the entity it is sent).
+                // Non-player passengers sit over the boat's middle. Aim low
+                // at its near side so the ray meets the boat before them.
                 let v = crate::game::wire_entity_id_to_u32(id);
-                let carries = self.boats.iter().any(|b| b.id == v) && !self.boat_mobs(v).is_empty();
+                let carries = self.boats.iter().any(|b| b.id == v) && {
+                    let mut occupied = false;
+                    self.boat_mobs(v, |_| occupied = true);
+                    occupied || self.general_riders(v).next().is_some()
+                };
                 if carries {
                     let near = |k: usize| eye[k].clamp(lo[k] + 0.01, hi[k] - 0.01);
                     return Some([near(0), lo[1] + 0.05, near(2)]);
@@ -882,6 +935,27 @@ impl Game<'_> {
             return;
         };
         let at = g.position;
+        if host.hub.recorder_active() {
+            let yaw = g.yaw;
+            let pitch = g.pitch;
+            if let Some(host) = self.lan.as_mut() {
+                host.hub.record_combat_event(
+                    conn,
+                    horizon_client::lan::prediction::window::CombatEventKind::Attack {
+                        target_id: 0,
+                        target_uuid: None,
+                        target_kind: "jab".to_owned(),
+                        target_pos: None,
+                        attacker_pos: at,
+                        yaw,
+                        pitch,
+                        jab: true,
+                    },
+                    None,
+                    None,
+                );
+            }
+        }
         let players = self.stab_players_for(conn);
         let sound = self
             .guest_hit_by(conn, |g| {
@@ -900,6 +974,98 @@ impl Game<'_> {
         // own client plays it.
         if let Some(name) = sound {
             self.send_level_sound(LevelSound::new(name, at, 1.0, 1.0), Some(conn));
+        }
+    }
+
+    /// An attack the checks refused, recorded without anything of its target.
+    fn record_refused_attack(&mut self, gi: usize, target_id: i32) {
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.record_rejected_attack(gi, target_id);
+        }
+    }
+
+    /// Records a guest attack (`S::Attack`) for PvP/crystal ACW evidence when the recorder is on.
+    pub(super) fn record_guest_attack(&mut self, conn: u32, gi: usize, target_id: i32, jab: bool) {
+        let Some(host) = self.lan.as_ref() else {
+            return;
+        };
+        if !host.hub.recorder_active() {
+            return;
+        }
+        let Some(attacker) = host.hub.guests.get(gi) else {
+            return;
+        };
+        let attacker_pos = attacker.position;
+        let yaw = attacker.yaw;
+        let pitch = attacker.pitch;
+        let attacker_part = horizon_client::lan::prediction::window::Participant {
+            uuid: attacker.uuid,
+            name: attacker.name.clone(),
+            entity_id: attacker.entity_id,
+        };
+        let mut target_uuid = None;
+        let mut target_kind = String::new();
+        let mut target_pos = None;
+        let mut target_guest = None;
+        if let Some(other) = host
+            .hub
+            .guests
+            .iter()
+            .find(|g| g.entity_id == target_id && g.conn != conn && host.hub.here(g))
+        {
+            target_uuid = Some(other.uuid);
+            target_kind = "minecraft:player".to_owned();
+            target_pos = Some(other.position);
+            target_guest = Some((
+                other.conn,
+                horizon_client::lan::prediction::window::Participant {
+                    uuid: other.uuid,
+                    name: other.name.clone(),
+                    entity_id: other.entity_id,
+                },
+            ));
+        } else if let Some(c) = self.crystals.iter().find(|c| c.id as i32 == target_id) {
+            target_kind = "minecraft:end_crystal".to_owned();
+            target_pos = Some([c.position.x, c.position.y, c.position.z]);
+        } else if let Some(m) = self
+            .mobs
+            .iter()
+            .find(|m| m.id as i32 == target_id && !m.removed)
+        {
+            target_kind = m.kind.id.clone();
+            target_pos = Some([m.position.x, m.position.y, m.position.z]);
+        }
+        let focus = if target_guest.is_some() || target_kind == "minecraft:end_crystal" {
+            target_pos.map(|p| {
+                [
+                    p[0].floor() as i32,
+                    p[1].floor() as i32,
+                    p[2].floor() as i32,
+                ]
+            })
+        } else {
+            None
+        };
+        let other_part = target_guest.as_ref().map(|(_, p)| p.clone());
+        if let Some(host) = self.lan.as_mut() {
+            host.hub.record_combat_event(
+                conn,
+                horizon_client::lan::prediction::window::CombatEventKind::Attack {
+                    target_id,
+                    target_uuid,
+                    target_kind,
+                    target_pos,
+                    attacker_pos,
+                    yaw,
+                    pitch,
+                    jab,
+                },
+                focus,
+                other_part,
+            );
+            if let Some((victim_conn, _)) = target_guest {
+                host.hub.record_note_combatant(victim_conn, attacker_part);
+            }
         }
     }
 
@@ -940,6 +1106,11 @@ impl Game<'_> {
         }
         if let Some(b) = self.tracked_special_box(id) {
             return Some(b);
+        }
+        if !self.resident_entities.general.rows.is_empty()
+            && let Some(target @ crate::game::commands::Target::General(_)) = self.level_entity(id)
+        {
+            return self.selector_target_bounds(target);
         }
         if let Some(knot) = self.knot_at_id(id) {
             let knot = horizon_client::mobs::leash::knot_state(knot);
@@ -984,7 +1155,18 @@ impl Game<'_> {
         };
         // handleUseItemOn: within reach, then the hit point within
         // a block of the block's centre (logged when it isn't).
-        if !host.hub.guests.update(gi, |g| g.may_reach_block(hit.pos)) {
+        let context = &host.hub.loop_context;
+        if !host
+            .hub
+            .guests
+            .update(gi, |g| g.may_reach_block(context, hit.pos))
+        {
+            // The client may have predicted this placement and consumed the
+            // held block locally; the acknowledgement only undoes predicted
+            // blocks, so resend the authoritative inventory to restore the
+            // held stack (a mod shortening reach can refuse a block the
+            // client predicted in reach).
+            host.hub.send_inventory(gi);
             return Err(ActionRefused::OutOfReach);
         }
         let inside = (0..3).all(|k| (hit.point[k] - f64::from(hit.pos[k]) - 0.5).abs() < 1.0000001);
@@ -1275,7 +1457,7 @@ impl Game<'_> {
         Ok(used.is_some_and(|u| u.1))
     }
 
-    /// `ServerGamePacketListenerImpl.handleInteract`'s ATTACK for guest `conn` (at `gi`) hitting
+    /// `ServerGamePacketListenerImpl.handleAttack` for guest `conn` (at `gi`) hitting
     /// entity `id`: the border and the attack range, the native mods' `attack_entity`, then
     /// `Player.attack` for a player, a mob or another entity, and the deflection of a fireball,
     /// a wind charge or a shulker bullet. True when the blow landed. A fake player's
@@ -1287,6 +1469,7 @@ impl Game<'_> {
         id: i32,
     ) -> Result<bool, ActionRefused> {
         if self.refuse_quarantined_hand(gi, Hand::Main) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
 
@@ -1295,16 +1478,17 @@ impl Game<'_> {
         };
         let attacker = &host.hub.guests[gi];
         if attacker.spectator() {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
-        // Reject attacks on players hidden from this attacker (`player_hide` / `player_hide_node` /
-        // per-viewer entity hiding) before range, hook, or combat processing.
+        // Reject hidden targets and vanished attackers before range checks or hooks.
         if host.hub.guests.iter().any(|g| {
             g.entity_id == id
                 && g.conn != conn
                 && host.hub.here(g)
-                && !host.hub.viewer_sees_guest(attacker, g)
+                && !host.hub.guests_can_melee(attacker, g)
         }) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         // handleAttack: a target inside the world border, then
@@ -1312,9 +1496,11 @@ impl Game<'_> {
         // mobs, objects and fireballs alike.
         if let Some(target) = self.guest_target_box(gi, id) {
             if !self.inside_border(&target) {
+                self.record_refused_attack(gi, id);
                 return Err(ActionRefused::Protected);
             }
             if self.as_guest_at(gi, conn, |g| g.within_attack_range(&target)) != Ok(true) {
+                self.record_refused_attack(gi, id);
                 return Err(ActionRefused::OutOfReach);
             }
         }
@@ -1324,9 +1510,11 @@ impl Game<'_> {
         // player action (`guest_jab`), so a raw Attack packet naming a
         // mob, a player or a fireball lands nothing.
         if self.as_guest_at(gi, conn, |g| g.holds_piercing_weapon()) == Ok(true) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         if self.guest_attack_stops(gi, id) {
+            self.record_refused_attack(gi, id);
             return Ok(false);
         }
         self.guest_player_attack(conn, gi, id, true)
@@ -1363,28 +1551,26 @@ impl Game<'_> {
             .iter()
             .find(|g| g.entity_id == id && g.conn != conn && host.hub.here(g))
         {
-            if !host.hub.viewer_sees_guest(attacker, g) {
+            if !host.hub.guests_can_melee(attacker, g) {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
-            Some((None, "minecraft:player".to_owned(), g.position, None))
+            Some((None, "minecraft:player".to_owned(), g.position))
         } else {
             // The mod hooks hear no natural fence knot (#13036).
             self.level_entity(id)
                 .filter(|t| !matches!(t, crate::game::commands::Target::Knot(_)))
                 .map(|t| {
-                    let primed_tnt = match t {
-                        crate::game::commands::Target::Tnt(id) => Some(id),
-                        _ => None,
-                    };
                     (
                         Some(t),
                         self.target_type(t),
                         self.target_position(t).unwrap_or_default(),
-                        primed_tnt,
                     )
                 })
         };
-        if let Some((target_opt, kind, at, primed_tnt)) = target_entity {
+        if let Some((target_opt, kind, at)) = target_entity {
             if self.as_guest_at(gi, conn, |g| {
                 let mut canceled = false;
                 let dimension = g.dim.id();
@@ -1392,20 +1578,52 @@ impl Game<'_> {
                 canceled || g.native_left_click_entity_event(id, &kind)
             }) == Ok(true)
             {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
             // `Player.cannotAttack`: `!target.isAttackable()` stops the attack cleanly.
             if let Some(target) = target_opt
                 && !self.entity_is_attackable(target)
             {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
-            if let Some(tnt) = primed_tnt {
-                // The packet names the TNT. Its refused hit must never be
-                // redirected to a mob intersecting the server's recomputed ray.
-                let _ = self.as_guest_at(gi, conn, |g| g.attack_primed_tnt(tnt));
-                return Ok(!packet_reach);
+            // ServerGamePacketListenerImpl.handleAttack names the entity.
+            // Revalidate after hooks, never pick a different target by ray.
+            use crate::game::commands::Target;
+            if let Some(named @ (Target::Tnt(_) | Target::General(_))) = target_opt {
+                if self.level_entity(id) == Some(named) {
+                    if packet_reach {
+                        self.record_guest_attack(conn, gi, id, false);
+                    }
+                    let _ = self.as_guest_at(gi, conn, |g| {
+                        if let Target::Tnt(tnt) = named {
+                            g.attack_primed_tnt(tnt);
+                        } else {
+                            let ((_, scale, _, _), admitted) = g.melee_damage_with_admission(
+                                &kind,
+                                false,
+                                Some(crate::game::wire_entity_id_to_u32(id)),
+                            );
+                            g.attack_nonliving_without_damage(&kind, scale, admitted);
+                        }
+                    });
+                    return Ok(!packet_reach);
+                }
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
+                return Ok(false);
             }
+        }
+        // Every refusal is behind: only now does the recorder learn who and where the
+        // target of a guest's own packet is.
+        if packet_reach {
+            self.record_guest_attack(conn, gi, id, false);
         }
         // `Interaction.skipAttackInteraction` keeps the blow on itself, and
         // `Player.attack` for it is not ported: re-picking the crosshair here
@@ -1423,9 +1641,8 @@ impl Game<'_> {
                 && let Some(dealt) = self.pvp_land(victim, &strike)
             {
                 let target = self.pvp_smash_target(victim);
-                let stops_sprint = strike.stops_sprint();
                 let sent = self
-                    .as_guest_at(gi, conn, |g| g.pvp_hit_after(&dealt, target, stops_sprint))
+                    .as_guest_at(gi, conn, |g| g.pvp_hit_after(&dealt, target, &strike))
                     .ok()
                     .flatten();
                 self.send_guest_motion(conn, sent);
@@ -1620,6 +1837,21 @@ fn provenance_menu_inputs(
 }
 
 #[cfg(test)]
+fn test_ledger() -> (
+    tempfile::TempDir,
+    std::sync::Arc<dyn horizon_core::provenance::Sink>,
+) {
+    use horizon_core::provenance::Loaded;
+    let dir = tempfile::tempdir().unwrap();
+    let Loaded::Active(sink) =
+        horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
+    else {
+        panic!("expected ledger");
+    };
+    (dir, sink)
+}
+
+#[cfg(test)]
 mod provenance_tests {
     use super::*;
     use horizon_client::{
@@ -1632,12 +1864,7 @@ mod provenance_tests {
     #[test]
     #[ignore = "daily"]
     fn provenance_unchanged_nested_turn_does_not_allocate() {
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger")
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan.as_mut().unwrap().hub.set_provenance(Some(sink));
             game.as_guest(12, |game| {
@@ -1660,12 +1887,7 @@ mod provenance_tests {
     #[ignore = "daily"]
     fn provenance_totem_use_consumes_the_offhand_identity() {
         use horizon_core::provenance::{Census, Origin};
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger")
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan
                 .as_mut()
@@ -1725,12 +1947,7 @@ mod provenance_tests {
     #[ignore = "daily"]
     fn provenance_guest_disappearance_is_soft_and_attributed_uses_are_terminal() {
         use horizon_core::provenance::Origin;
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger");
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan
                 .as_mut()
@@ -1759,6 +1976,7 @@ mod provenance_tests {
 
             for item in [
                 "minecraft:potion",
+                "minecraft:powder_snow_bucket",
                 "minecraft:diamond_pickaxe",
                 "minecraft:diamond_axe",
                 "minecraft:diamond_helmet",
@@ -1789,6 +2007,30 @@ mod provenance_tests {
                     })),
                     _ => {
                         game.as_guest(12, |game| match item {
+                            "minecraft:powder_snow_bucket" => {
+                                game.world.chunks.insert(
+                                    (0, 0),
+                                    Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                                );
+                                game.block_ticks
+                                    .add_empty_chunk(horizon_core::position::ChunkPos::new(0, 0))
+                                    .unwrap();
+                                let stone = game
+                                    .pack
+                                    .assets
+                                    .registry
+                                    .default_state("minecraft:stone")
+                                    .unwrap();
+                                game.world.set(3, 63, 3, stone).unwrap();
+                                let hit = crate::game::Hit {
+                                    pos: [3, 63, 3],
+                                    face: [0, 1, 0],
+                                    point: [3.5, 64.0, 3.5],
+                                    inside: false,
+                                };
+                                assert!(game.use_hand(Some(&hit)).unwrap());
+                                assert_eq!(&*game.block_name([3, 64, 3]), "minecraft:powder_snow");
+                            }
                             "minecraft:diamond_pickaxe" => game.damage_held(u32::MAX),
                             "minecraft:diamond_helmet" => game.hurt_armor(
                                 &horizon_client::health::HurtSource {
@@ -1804,7 +2046,13 @@ mod provenance_tests {
                         .unwrap();
                     }
                 }
-                assert!(current(game).is_none(), "{item}");
+                if item == "minecraft:powder_snow_bucket" {
+                    let returned = current(game).unwrap();
+                    assert_eq!((&*returned.item, returned.count), ("minecraft:bucket", 1));
+                    assert!(!returned.stack_id.same_id(used.stack_id));
+                } else {
+                    assert!(current(game).is_none(), "{item}");
+                }
                 let at = Location::PlayerSlot {
                     player: 12,
                     slot: if armor { 103 } else { 0 },
@@ -1915,12 +2163,7 @@ mod provenance_tests {
         use horizon_client::motion::PlayerMotion;
         use horizon_core::position::BlockPos;
         use horizon_core::provenance::{Census, Origin, StackId};
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger");
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan
                 .as_mut()
@@ -2976,12 +3219,7 @@ mod display_provenance_tests {
         use crate::game::ItemEntity;
         use horizon_core::{geometry::Vec3, provenance::AlertKind};
         use horizon_protocol::packets::play;
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger")
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan
                 .as_mut()
@@ -3052,12 +3290,7 @@ mod display_provenance_tests {
     fn provenance_hooked_grindstone_quick_move_does_not_inflate_count() {
         use crate::game::stations::Kind as StationKind;
         use horizon_protocol::packets::play;
-        let dir = tempfile::tempdir().unwrap();
-        let Loaded::Active(sink) =
-            horizon_antidupe::load_from_server_toml("[antidupe]\nenabled=true\nlog=''", dir.path())
-        else {
-            panic!("expected ledger")
-        };
+        let (_dir, sink) = test_ledger();
         crate::game::native_guest_turn_tests::with_guests(|game| {
             game.lan
                 .as_mut()

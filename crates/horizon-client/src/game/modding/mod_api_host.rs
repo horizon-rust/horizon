@@ -395,6 +395,11 @@ impl mod_api::LevelHost for super::native_hooks::SoundView<'_> {
         let name = &facts.get(self.0.world.block(x, y, z)).name;
         super::native_block_entity_refs::save_without_metadata(self.0.world, key, entity, name)
     }
+    fn block_entity_data_at(&self, pos: [i32; 3]) -> Option<mod_api::Compound> {
+        let facts = self.0.facts?;
+        let name = &facts.get(self.0.world.block(pos[0], pos[1], pos[2])).name;
+        super::native_block_entity_refs::block_entity_data_at(self.0.world, name, pos)
+    }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         super::native_block_states::parse(self.0.block_registries?, self.0.registry, name)?
             .try_into_api()
@@ -532,6 +537,9 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         face: mod_api::BlockFace,
         support: mod_api::SupportType,
     ) -> Option<bool> {
+        if !self.world.is_loaded_at(pos[0], pos[1], pos[2]) {
+            return None;
+        }
         let state = self.world.block(pos[0], pos[1], pos[2]);
         super::native_entity_refs::face_sturdy_in(
             self.world,
@@ -541,6 +549,16 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
             pos,
             face,
             support,
+        )
+    }
+    fn is_solid_render(&self, pos: [i32; 3]) -> Option<bool> {
+        if !(self.world.shape.contains_y(pos[1]) && self.world.loaded(pos[0], pos[2])) {
+            return None;
+        }
+        Some(
+            self.facts
+                .get(self.world.block(pos[0], pos[1], pos[2]))
+                .solid_render,
         )
     }
     fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
@@ -565,6 +583,13 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
         let entity = self.world.block_entities.get(&key)?;
         let name = &self.facts.get(self.world.block(x, y, z)).name;
         super::native_block_entity_refs::save_without_metadata(self.world, key, entity, name)
+    }
+    fn block_entity_data_at(&self, pos: [i32; 3]) -> Option<mod_api::Compound> {
+        let name = &self
+            .facts
+            .get(self.world.block(pos[0], pos[1], pos[2]))
+            .name;
+        super::native_block_entity_refs::block_entity_data_at(self.world, name, pos)
     }
 
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
@@ -605,6 +630,9 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
     fn tags(&self) -> &dyn mod_api::Tags {
         self
+    }
+    fn block_states(&self) -> mod_api::BlockStates<'_> {
+        mod_api::BlockStates::of(&self.block_tables)
     }
     fn fluid_state(&self, pos: [i32; 3]) -> Option<mod_api::FluidState> {
         let [x, y, z] = pos;
@@ -659,6 +687,24 @@ impl mod_api::LevelHost for super::GameLevel<'_> {
     }
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::FeatureFlags::new(self.enabled_features.clone())
+    }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        crate::game::machines::native_items::world_has_item_capability(
+            self.world,
+            self.registry,
+            self.api_level,
+            self,
+            pos,
+            side,
+        )
+    }
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        super::native_state_shapes::loaded_collision_boxes(self.world, self.collision, pos)
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> Option<bool> {
+        Some(super::native_viewed_levels::world_can_see_sky(
+            self.world, pos,
+        ))
     }
 }
 
@@ -753,6 +799,9 @@ impl mod_api::LevelHost for super::native_hooks::HitLevel<'_> {
     }
     fn height(&self) -> i32 {
         self.0.shape().height
+    }
+    fn hit_entity(&self) -> Option<mod_api::HitEntity> {
+        self.0.hit_entity()
     }
     fn state_with_property(
         &self,
@@ -919,14 +968,37 @@ impl mod_api::LevelRandomHost for super::native_hooks::HitLevel<'_> {
     }
 }
 
-pub(super) struct LevelTicks<'a, L> {
+pub(super) struct LevelTicks<'a, L, T = &'a mut Ticks> {
     pub level: L,
-    pub ticks: &'a mut Ticks,
+    pub ticks: T,
+    _level: std::marker::PhantomData<&'a ()>,
 }
 
-impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::LevelHost
-    for LevelTicks<'b, L>
+/// Read-only level view with access to the simulation's ticks, so placement and survival hooks
+/// can read redstone signals alongside block, fluid and collision-shape queries.
+pub(super) type LevelView<'a> = LevelTicks<'a, &'a super::GameLevel<'a>, &'a Ticks>;
+
+impl<'a, L, T> LevelTicks<'a, L, T> {
+    pub(super) fn new(level: L, ticks: T) -> Self {
+        Self {
+            level,
+            ticks,
+            _level: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<'a, L, T> mod_api::LevelHost for LevelTicks<'a, L, T>
+where
+    L: std::ops::Deref<Target = super::GameLevel<'a>>,
+    T: std::ops::Deref<Target = Ticks>,
 {
+    fn block_entity_data(&self, entity: mod_api::BlockEntityRef) -> Option<mod_api::Compound> {
+        mod_api::LevelHost::block_entity_data(&*self.level, entity)
+    }
+    fn block_entity_data_at(&self, pos: [i32; 3]) -> Option<mod_api::Compound> {
+        mod_api::LevelHost::block_entity_data_at(&*self.level, pos)
+    }
     fn block_state_id(&self, name: &str) -> Option<mod_api::BlockState> {
         mod_api::LevelHost::block_state_id(&*self.level, name)
     }
@@ -935,6 +1007,9 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     }
     fn block_state(&self, pos: [i32; 3]) -> Option<mod_api::BlockState> {
         mod_api::LevelHost::block_state(&*self.level, pos)
+    }
+    fn is_solid_render(&self, pos: [i32; 3]) -> Option<bool> {
+        mod_api::LevelHost::is_solid_render(&*self.level, pos)
     }
     fn state_block(&self, state: mod_api::BlockState) -> Option<&str> {
         mod_api::LevelHost::state_block(&*self.level, state)
@@ -956,6 +1031,9 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     }
     fn tags(&self) -> &dyn mod_api::Tags {
         mod_api::LevelHost::tags(&*self.level)
+    }
+    fn block_states(&self) -> mod_api::BlockStates<'_> {
+        mod_api::LevelHost::block_states(&*self.level)
     }
     fn fluid_state(&self, pos: [i32; 3]) -> Option<mod_api::FluidState> {
         mod_api::LevelHost::fluid_state(&*self.level, pos)
@@ -989,9 +1067,59 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     fn enabled_features(&self) -> mod_api::FeatureFlags {
         mod_api::LevelHost::enabled_features(&*self.level)
     }
+    fn has_item_capability(&self, pos: [i32; 3], side: Option<mod_api::Direction>) -> Option<bool> {
+        mod_api::LevelHost::has_item_capability(&*self.level, pos, side)
+    }
+    fn try_signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
+        Some(
+            self.signals()
+                .signal(BlockPos::new(pos[0], pos[1], pos[2]), direction),
+        )
+    }
+    fn try_direct_signal(&self, pos: [i32; 3], direction: Direction) -> Option<i32> {
+        Some(
+            self.signals()
+                .direct_signal(BlockPos::new(pos[0], pos[1], pos[2]), direction),
+        )
+    }
+    fn try_direct_signal_to(&self, pos: [i32; 3]) -> Option<i32> {
+        Some(
+            self.signals()
+                .direct_signal_to(BlockPos::new(pos[0], pos[1], pos[2])),
+        )
+    }
+    fn try_best_neighbor_signal(&self, pos: [i32; 3]) -> Option<i32> {
+        Some(
+            self.signals()
+                .best_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2])),
+        )
+    }
+    fn try_has_neighbor_signal(&self, pos: [i32; 3]) -> Option<bool> {
+        Some(
+            self.signals()
+                .has_neighbor_signal(BlockPos::new(pos[0], pos[1], pos[2])),
+        )
+    }
+    fn collision_shape(&self, pos: [i32; 3]) -> Option<Vec<[f64; 6]>> {
+        mod_api::LevelHost::collision_shape(&*self.level, pos)
+    }
+    fn face_sturdy(
+        &self,
+        pos: [i32; 3],
+        face: mod_api::BlockFace,
+        support: mod_api::SupportType,
+    ) -> Option<bool> {
+        mod_api::LevelHost::face_sturdy(&*self.level, pos, face, support)
+    }
+    fn can_see_sky(&self, pos: [i32; 3]) -> Option<bool> {
+        mod_api::LevelHost::can_see_sky(&*self.level, pos)
+    }
 }
 
-impl<'a: 'b, 'b> mod_api::LevelRandomHost for LevelTicks<'b, &mut super::GameLevel<'a>> {
+impl<'a, T> mod_api::LevelRandomHost for LevelTicks<'a, &mut super::GameLevel<'a>, T>
+where
+    T: std::ops::Deref<Target = Ticks>,
+{
     fn is_client_side(&self) -> bool {
         mod_api::LevelRandomHost::is_client_side(&*self.level)
     }
@@ -1006,8 +1134,10 @@ impl<'a: 'b, 'b> mod_api::LevelRandomHost for LevelTicks<'b, &mut super::GameLev
     }
 }
 
-impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::LevelTicksHost
-    for LevelTicks<'b, L>
+impl<'a, L, T> mod_api::LevelTicksHost for LevelTicks<'a, L, T>
+where
+    L: std::ops::Deref<Target = super::GameLevel<'a>>,
+    T: std::ops::DerefMut<Target = Ticks>,
 {
     fn game_time(&self) -> Option<i64> {
         Some(horizon_world::level::LevelAccess::game_time(&*self.level))
@@ -1015,11 +1145,11 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
 
     fn schedule_block_tick(&mut self, pos: [i32; 3], block: mod_api::BlockKey, delay: i32) -> bool {
         self.level
-            .native_schedule_block_tick(self.ticks, pos, block, delay)
+            .native_schedule_block_tick(&mut self.ticks, pos, block, delay)
     }
     fn schedule_fluid_tick(&mut self, pos: [i32; 3], fluid: &str, delay: i32) -> bool {
         self.level
-            .native_schedule_fluid_tick(self.ticks, pos, fluid, delay)
+            .native_schedule_fluid_tick(&mut self.ticks, pos, fluid, delay)
     }
     fn signal(&self, pos: [i32; 3], direction: Direction) -> i32 {
         self.signals()
@@ -1043,15 +1173,22 @@ impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> mod_api::Lev
     }
 }
 
-impl<'a: 'b, 'b, L: std::ops::Deref<Target = super::GameLevel<'a>>> LevelTicks<'b, L> {
+impl<'a, L, T> LevelTicks<'a, L, T>
+where
+    L: std::ops::Deref<Target = super::GameLevel<'a>>,
+    T: std::ops::Deref<Target = Ticks>,
+{
     /// The level in place read through the game's own `SignalGetter`, with this write's
     /// comparator outputs.
     fn signals(&self) -> horizon_world::level::Signals<'_, super::GameLevel<'a>> {
-        self.level.behaviours.signals(&*self.level, &*self.ticks)
+        self.level.behaviours.signals(&*self.level, &self.ticks)
     }
 }
 
-impl<'a: 'b, 'b> mod_api::LevelWriteHost for LevelTicks<'b, &mut super::GameLevel<'a>> {
+impl<'a, T> mod_api::LevelWriteHost for LevelTicks<'a, &mut super::GameLevel<'a>, T>
+where
+    T: std::ops::DerefMut<Target = Ticks>,
+{
     fn set_block(
         &mut self,
         pos: [i32; 3],
@@ -1062,16 +1199,16 @@ impl<'a: 'b, 'b> mod_api::LevelWriteHost for LevelTicks<'b, &mut super::GameLeve
             return false;
         };
         self.level
-            .native_set_block(self.ticks, pos, state, flags.bits())
+            .native_set_block(&mut self.ticks, pos, state, flags.bits())
     }
 
     fn remove_block(&mut self, pos: [i32; 3], moved: bool) -> bool {
-        self.level.remove_block_write(self.ticks, pos, moved)
+        self.level.remove_block_write(&mut self.ticks, pos, moved)
     }
 
     fn set_block_property(&mut self, pos: [i32; 3], key: &str, value: &str, flags: i32) -> bool {
         self.level
-            .native_set_block_property(self.ticks, pos, key, value, flags)
+            .native_set_block_property(&mut self.ticks, pos, key, value, flags)
     }
 
     fn play_sound(
@@ -1109,6 +1246,19 @@ impl<'a: 'b, 'b> mod_api::LevelWriteHost for LevelTicks<'b, &mut super::GameLeve
         self.level.native_level_event(id, pos, data)
     }
 
+    fn explode(
+        &mut self,
+        source: Option<mod_api::EntityRef>,
+        center: [f64; 3],
+        radius: f32,
+        fire: bool,
+        interaction: mod_api::ExplosionInteraction,
+        settings: mod_api::ExplosionSettings,
+    ) -> bool {
+        self.level
+            .native_queued_explosion(source, center, radius, fire, interaction, settings)
+    }
+
     fn update_neighbors(
         &mut self,
         pos: [i32; 3],
@@ -1119,14 +1269,15 @@ impl<'a: 'b, 'b> mod_api::LevelWriteHost for LevelTicks<'b, &mut super::GameLeve
             return false;
         };
         self.level
-            .write_update_neighbors(self.ticks, pos, source, update)
+            .write_update_neighbors(&mut self.ticks, pos, source, update)
     }
 
     fn neighbor_changed(&mut self, pos: [i32; 3], source: mod_api::BlockState) -> bool {
         let Ok(source) = source.try_into_engine(&()) else {
             return false;
         };
-        self.level.write_neighbor_changed(self.ticks, pos, source)
+        self.level
+            .write_neighbor_changed(&mut self.ticks, pos, source)
     }
 }
 
@@ -1138,238 +1289,5 @@ super::native_tags::impl_tags!(
 super::native_tags::impl_tags!(super::native_hooks::HitLevel<'_>, level, level.0.tags());
 
 #[cfg(test)]
-mod attachment_membership_tests {
-    use super::*;
-    use crate::game::{commands::Target, native_entity_refs::tests::with_game};
-    use horizon_client::{join_seq::Joined, mobs::Mob};
-    use horizon_core::geometry::Vec3;
-
-    fn old_membership(game: &Game<'_>, id: u32) -> bool {
-        use crate::game::entity::{Entity as _, entity_lists_of, for_each_entity};
-        let mut found = false;
-        for_each_entity!(entity_lists_of!(game), entity => {
-            found |= entity.id() == id && !entity.is_removed();
-        });
-        found || game.entity_ids_off_walk().any(|e| e == id) || game.level_dragon_part(id).is_some()
-    }
-    fn assert_membership(game: &mut Game<'_>, id: u32) {
-        assert_eq!(
-            game.attachment_entity_exists(id),
-            old_membership(game, id),
-            "id {id}"
-        );
-    }
-    #[test]
-    #[ignore = "daily"]
-    fn attachment_off_walk_membership_matches_old_walk() {
-        with_game(|game| {
-            game.reset_entity_residency();
-            macro_rules! summon {
-                ($name:literal, $($field:ident).+) => {{
-                    game.summon_with_nbt(concat!("minecraft:", $name), [0.5, 70.0, 0.5], "{}").unwrap();
-                    game.lan_assign_ids();
-                    let id = game$(.$field)+.last().unwrap().id;
-                    assert_membership(game, id);
-                }};
-            }
-            summon!("pig", mobs);
-            summon!("item_frame", item_frames);
-            summon!("painting", paintings);
-            summon!("marker", others);
-            summon!("leash_knot", others);
-            summon!("area_effect_cloud", breath_clouds);
-            summon!("end_crystal", crystals);
-            summon!("cushion", cushions);
-            game.add_fangs([0.5, 70.0, 0.5], 0.0, 0, 0);
-            let id = game.fangs.list[0].id;
-            assert_membership(game, id);
-            game.add_ominous_item_spawner(
-                horizon_client::items::ItemStack::new("minecraft:stone", 1),
-                [0.5, 70.0, 0.5],
-                60,
-            );
-            let id = game.ominous_spawners[0].id;
-            assert_membership(game, id);
-            let fence = [0, 70, 0];
-            game.tie_knot(fence);
-            let mob = game.mobs[0].id;
-            assert!(game.set_leash(
-                Target::Mob(mob),
-                horizon_client::mobs::leash::Holder::Knot(fence),
-                None
-            ));
-            let id = game.resident_entities.knots[0].id;
-            assert_membership(game, id);
-            // Also cover a player-tied natural knot, besides the explicitly summoned knot.
-            let natural_fence = [3, 70, 3];
-            assert!(game.set_leash(
-                Target::Mob(mob),
-                horizon_client::mobs::leash::Holder::Player,
-                None
-            ));
-            assert!(game.use_knot(natural_fence, false));
-            let id = game.knot_ids[&natural_fence];
-            assert_membership(game, id);
-            let mut player =
-                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::ZERO).unwrap();
-            player.entity_id = 880;
-            game.player = Some(player);
-            game.bind_local_player_residency();
-            let player_id = game.player.as_ref().unwrap().entity_id as u32;
-            assert_membership(game, player_id);
-            assert!(!old_membership(game, player_id));
-            game.install_fishing_hook(crate::game::fishing::Hook::remote(
-                900,
-                Vec3::ZERO,
-                [1, 2, 3, 4],
-            ));
-            assert_membership(game, 900);
-            assert!(
-                game.attachment_slot(mod_api::Holder::Entity(900), AttachmentAccess::Existing)
-                    .is_ok()
-            );
-            game.persist.removals.push(Target::Hook(900));
-            assert_membership(game, 900);
-        });
-    }
-    #[test]
-    #[ignore = "daily"]
-    fn attachment_guest_hook_membership_matches_old_walk() {
-        crate::game::native_guest_turn_tests::with_guests(|game| {
-            for id in [12, 13] {
-                assert_membership(game, id);
-                assert!(
-                    !old_membership(game, id),
-                    "players are not entity attachment holders"
-                );
-            }
-            game.as_guest(12, |game| {
-                game.install_fishing_hook(crate::game::fishing::Hook::remote(
-                    901,
-                    Vec3::ZERO,
-                    [5, 6, 7, 8],
-                ));
-                assert_membership(game, 901);
-                assert!(
-                    game.attachment_slot(mod_api::Holder::Entity(901), AttachmentAccess::Existing)
-                        .is_ok()
-                );
-            })
-            .unwrap();
-            assert_membership(game, 901);
-            assert!(
-                game.attachment_slot(mod_api::Holder::Entity(901), AttachmentAccess::Existing)
-                    .is_ok()
-            );
-        });
-    }
-    #[test]
-    #[ignore = "daily"]
-    fn attachment_membership_matches_old_walk() {
-        with_game(|game| {
-            game.reset_entity_residency();
-            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            game.mobs.push(Mob::new(410, kind, Vec3::ZERO, 0.0));
-            let check = |game: &Game<'_>| {
-                for id in [0, 410, 999] {
-                    assert_eq!(
-                        game.attachment_entity_exists(id),
-                        old_membership(game, id),
-                        "id {id}"
-                    );
-                }
-            };
-            check(game);
-            game.paintings.push(horizon_client::entities::Painting {
-                attachment_lifetime: Default::default(),
-                join: Default::default(),
-                id: 420,
-                pos: [0, 64, 0],
-                facing: 2,
-                variant: "minecraft:kebab".into(),
-                width: 1,
-                height: 1,
-                check_interval: 0,
-                size_answer: None,
-            });
-            game.persist.removals.push(Target::Painting(420));
-            assert_eq!(
-                game.attachment_entity_exists(420),
-                old_membership(game, 420)
-            );
-            assert!(
-                game.attachment_slot(mod_api::Holder::Entity(420), AttachmentAccess::Existing)
-                    .is_ok()
-            );
-            assert!(
-                game.attachment_slot(mod_api::Holder::Entity(420), AttachmentAccess::Store)
-                    .is_err()
-            );
-            let join = game.mobs[0].join_seq();
-            let taken = game.mobs.extract(join).unwrap();
-            assert!(matches!(
-                game.attachment_slot(mod_api::Holder::Entity(410), AttachmentAccess::Existing),
-                Err(mod_api::AttachmentError::HolderBusy)
-            ));
-            game.mobs.put_back(0, taken);
-            let mut dragon = crate::game::dragon::Dragon::new(Vec3::ZERO, 0.0, 0);
-            dragon.id = 500;
-            game.dragon.replace(dragon);
-            for id in 500..=508 {
-                assert_eq!(game.attachment_entity_exists(id), old_membership(game, id));
-            }
-            game.persist.removals.push(Target::Dragon(500));
-            for id in 500..=508 {
-                assert_eq!(game.attachment_entity_exists(id), old_membership(game, id));
-            }
-            game.persist.removals.push(Target::Mob(410));
-            check(game);
-            game.persist.destroying_vehicles.insert(Target::Mob(410));
-            check(game);
-            game.mobs.update(0, |mob| mob.removed = true);
-            check(game);
-            game.enter_level(crate::game::Dim::Nether).unwrap();
-            check(game);
-            game.enter_level(crate::game::Dim::Overworld).unwrap();
-            let holder = mod_api::Holder::Entity(999);
-            game.entity_initialization.active = Some(holder);
-            assert!(
-                game.attachment_slot(holder, AttachmentAccess::Existing)
-                    .is_ok()
-            );
-            game.entity_initialization.active = None;
-            assert!(
-                game.attachment_slot(holder, AttachmentAccess::Existing)
-                    .is_err()
-            );
-        });
-    }
-    #[test]
-    #[ignore = "manual attachment scaling benchmark; needs HORIZON_TEST_RESOURCES"]
-    fn attachment_entity_read_bench() {
-        with_game(|game| {
-            game.reset_entity_residency();
-            let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            for population in [300, 3000, 10000] {
-                while game.mobs.len() < population {
-                    let id = game.mobs.len() as u32 + 100;
-                    game.mobs.push(Mob::new(id, kind.clone(), Vec3::ZERO, 0.0));
-                }
-                let holder = mod_api::Holder::Entity(100);
-                game.attachment_slot(holder, AttachmentAccess::Existing)
-                    .unwrap();
-                let start = std::time::Instant::now();
-                for _ in 0..100_000 {
-                    std::hint::black_box(
-                        game.attachment_slot(holder, AttachmentAccess::Existing)
-                            .unwrap(),
-                    );
-                }
-                println!(
-                    "attachment entity population={population} ns/read={:.2}",
-                    start.elapsed().as_nanos() as f64 / 100_000.0
-                );
-            }
-        });
-    }
-}
+#[path = "mod_api_host/attachment_membership_tests.rs"]
+mod attachment_membership_tests;

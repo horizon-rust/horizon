@@ -6,10 +6,7 @@ Create a project, edit its JSON files, then build and run it.
 ## Create and package your mod
 
 ```sh
-# A prebuilt binary for Linux x86_64/aarch64, macOS x86_64/arm64 or Windows x86_64:
-cargo binstall --git https://github.com/horizon-rust/horizon cargo-horizon-mod
-# Or build it from source, without cargo-binstall:
-cargo install --git https://github.com/horizon-rust/horizon cargo-horizon-mod
+cargo install --locked --git https://github.com/horizon-rust/horizon cargo-horizon-mod
 cargo horizon-mod new my-mod        # a content mod: manifest, one block with its model, loot and recipe
 cd my-mod
 cargo horizon-mod run               # build my-mod.hmod, then start the game with it turned on
@@ -326,6 +323,10 @@ worldgen/feature block-property checks; unset inherits the template. The held-ow
 inherits the template's rule. Setting the field replaces the template's rule outright (even a leaves or bars
 rule), so leaf and ice graphics modes then follow the declared rule instead of the template class.
 
+`redstone_conductor` sets `BlockBehaviour.Properties.isRedstoneConductor` (`true` or `false`) in both the block
+behaviour flags (redstone simulation, block-state queries, chests, minecarts) and mob data flags; unset inherits the
+template. A block declared in code sets `Block::redstone_conductor` instead, not one of its `properties`.
+
 `dynamic_light: true` makes a block's light depend on where it is, not only on its state
 (`IBlockExtension.hasDynamicLightEmission`): a lamp that glows only on a powered rail, a crystal brighter deeper
 down. Its parts answer `BlockPart::light_emission` with the light a cell emits, and `light` (or `state_light`) is
@@ -476,7 +477,8 @@ of the block the collision of vanilla's supported scaffolding: a full top face t
 entity is above it and not sneaking down, and nothing inside, so entities pass through and can descend.
 The flagged states are also climbable, like scaffolding, without adding the block to
 `#minecraft:climbable`. For movement, the flag takes the place of `collision_shapes`; the outline,
-rendering and lighting are unchanged.
+rendering and lighting are unchanged. A block whose template is `minecraft:scaffolding` gets the flag
+without declaring it, since scaffolding's collision depends on who touches it and has no other rule.
 
 `"suspicious_stew_effects"` (native: `suspicious_stew_effects: Vec<SuspiciousStewEffect>` on
 `mod_api::Block`) declares the suspicious stew effects supplied by the block (`SuspiciousEffectHolder`):
@@ -697,27 +699,82 @@ chorus plant's (10 pixels across) unless it sets `"thickness"`, 2 to 14
 pixels: its outline and collision are then built as `PipeBlock` builds its
 own, a core and an arm to each joined side.
 
-A mod's creative inventory tabs are `data/<id>/horizon/creative_tab/*.json`:
-a title, the item on the tab's button, and its items in order (items the game
-doesn't have are left out):
+Content-only, native, and Wasm mods all declare new creative inventory tabs in
+`data/<id>/horizon/creative_tab/*.json`. A file such as `creative_tab/gems.json`
+defines `<id>:gems`. It supplies a title, the item on the tab's button, and the
+item IDs to display in order. Items the game doesn't have are left out.
 
 ```json
 { "title": "Ruby", "icon": "ruby:ruby", "items": ["ruby:ruby", "ruby:ruby_block"] }
 ```
 
-They come after vanilla's tabs, ten to a page; the
-buttons above the inventory turn the pages. The title is a lang key or English
-text: `"title": "itemGroup.ruby"` uses that key from the mod's lang files, and a
-lang file's `itemGroup.<mod id>.<file name>` (`creative_tab/gems.json` →
+For an icon with item components, use an object instead of an item ID string.
+The icon is a stack of one; `components` is an optional map from namespaced
+component IDs to JSON values. One icon's components do not change the item
+listed in `items` or its defaults elsewhere.
+
+```json
+{
+  "title": "Ruby Gems",
+  "icon": {
+    "id": "ruby:ruby",
+    "components": {
+      "minecraft:enchantment_glint_override": true
+    }
+  },
+  "items": ["ruby:ruby", "ruby:ruby_block"],
+  "before": "gem_tools:extras"
+}
+```
+
+Custom tabs appear after vanilla's tabs, ten to a page. The buttons above the
+inventory turn the pages. Use `before` or `after` (or both) to name another
+custom tab by its full ID. Vanilla positions are unchanged. When several tabs
+can be placed next, the game uses mod load order, then file path order within
+each mod. An anchor in your own namespaces must exist; other mods' anchors are
+optional and ignored if the named tab isn't loaded. Cycles are errors.
+
+The title is a lang key or English text: `"title": "itemGroup.ruby"` uses that
+key from the mod's lang files. A lang file's `itemGroup.<mod id>.<file name>`
+(`creative_tab/gems.json` →
 `itemGroup.ruby.gems`) translates any title. A mod's items join the search tab
 under their names.
 
-A file only makes new tabs. To put items into a tab the mod doesn't own, such as
-vanilla's `minecraft:ingredients` or another mod's, a native mod listens to the
-client hook `build_creative_mode_tab_contents` (NeoForge's
-`BuildCreativeModeTabContentsEvent`) and pushes its stacks for that `tab`.
+A declaration only makes a new tab. To edit any tab, including vanilla tabs
+such as `minecraft:ingredients` or a tab declared by another mod, native and
+Wasm code can listen to `edit_creative_mode_tab_contents` on either logical side.
+Push `CreativeTabEdit` values to `edits` to append a stack, insert it before or
+after an anchor stack, or remove a stack. Matching uses the item and components,
+not stack count. Search, Hotbar, and Inventory can be edited too; this changes
+their catalog contents, not a player's inventory or saved toolbars.
+Insertions with no matching anchor or with a stack already in the tab do
+nothing. Category inserts also reach Search near the same anchor if it is
+there. A category removal drops the matching stack from Search only when no
+other category still shows it. Search-specific edits run after the category
+edits and can change Search without changing those tabs. Hotbar edits also
+apply to the saved toolbar grid while it is open; they do not change the
+saved toolbar file. Inventory catalog entries do not modify the survival
+inventory grid.
 
-Unknown component types fail content loading unless a code mod registers them.
+`build_creative_mode_tab_contents` (NeoForge's `BuildCreativeModeTabContentsEvent`)
+still works for both native and Wasm mods. It only appends to item tabs on the
+client; it does not run on the server or for Search, Hotbar, or Inventory.
+Its appends participate in the built catalog once the client has refreshed the
+creative screen. The newer hook runs when the catalog is published, whether or
+not the player opens the screen. Both lanes use the client's creative mode,
+game-master permissions and Operator Items Tab setting for its operator view.
+
+On either side, `ItemsHost::creative_tabs()` reads the active catalog before
+code edits; `ItemsHost::built_creative_tabs()` reads the last completed catalog
+with those edits. The server's snapshots do not require an inventory screen and
+use non-operator permissions. Each method returns a `CreativeModeTabs` snapshot
+or `CreativeTabReadError::Unavailable` if that catalog isn't available.
+Use `tab(&id)` for a specific tab or `tabs_showing(&stack)` to find tabs
+displaying an item and its components. Tab entries expose `display_name`,
+`display_items`, and the full `icon` stack. `ItemsClientHost::creative_search_items()`
+reads the client's unfiltered Search stacks in order.
+
+Unknown component types in block and item declarations fail content loading unless a code mod registers them.
 Item-id-specific behaviour does not follow a template: a copy of the trident does not throw.
 
 A mod effect is declared in `data/<id>/horizon/mob_effect/<name>.json` with what vanilla's `MobEffect` takes: its
@@ -754,7 +811,9 @@ namespaced `attribute`, a unique namespaced modifier `id`, a finite `amount`, an
 It is the effect `<id>:<name>`: `/effect give @s ruby:glow 30` gives it, saves and mobs keep it, and it reaches LAN and
 dedicated server players who run the same mods (its network id follows vanilla's). Its name is the translation
 `effect.<id>.<name>` from the mod's `assets/<id>/lang/`, its icon `assets/<id>/textures/mob_effect/<name>.png` (18x18,
-as vanilla's; without one it draws as the missing texture). The declaration supplies no tick behaviour. A world opened without the mod drops the effect from its players and mobs. Clients join a server
+as vanilla's; without one it draws as the missing texture). The declaration supplies no tick behaviour: a code mod's
+`apply_effect_tick` hook gives it one. There `event.heal`, `hurt`, `add_exhaustion` and `eat` act on the holder, and on a
+mob `set_delta_movement`, `stop_navigation` and `set_target` do too, applied when the hook returns. A world opened without the mod drops the effect from its players and mobs. Clients join a server
 only with the same mods' effects, as with its blocks.
 
 Code mods read a registered type's classification with `effect_key.category(host)`,
@@ -810,7 +869,7 @@ baby age scaling and the template's extra baby factors; cube sizes, pufferfish a
 their renderer rules. The usual visibility, 32-block radius cap and distance fade still apply.
 
 A living type copies a mob, the way NeoForge's `EntityType.Builder.of(Zombie::new, ...)` makes a type of a vanilla
-class: `minecraft:zombie`, `minecraft:skeleton`, `minecraft:drowned`, `minecraft:villager`, `minecraft:wandering_trader`, or one of the tameable mobs
+class. Its template can be any hostile mob template — every vanilla `Monster` (`minecraft:creeper`, `minecraft:enderman`, `minecraft:stray`, `minecraft:wither_skeleton`, `minecraft:bogged`, `minecraft:parched`, `minecraft:skeleton`, `minecraft:zombie`, `minecraft:husk`, `minecraft:drowned`, `minecraft:zombie_villager`, `minecraft:zombified_piglin`, `minecraft:piglin`, `minecraft:piglin_brute`, `minecraft:spider`, `minecraft:cave_spider`, `minecraft:blaze`, `minecraft:breeze`, `minecraft:witch`, `minecraft:evoker`, `minecraft:vindicator`, `minecraft:pillager`, `minecraft:illusioner`, `minecraft:ravager`, `minecraft:guardian`, `minecraft:elder_guardian`, `minecraft:silverfish`, `minecraft:endermite`, `minecraft:vex`, `minecraft:warden`, `minecraft:wither`, `minecraft:zoglin`, `minecraft:creaking`, `minecraft:frostbite`, `minecraft:giant`, and others) plus the other hostile mobs (`minecraft:ghast`, `minecraft:hoglin`, `minecraft:phantom`, `minecraft:shulker`, `minecraft:slime`, `minecraft:magma_cube`) — or the neutral `minecraft:wandering_trader` or `minecraft:villager`, or one of the tameable mobs
 (`TamableAnimal`), `minecraft:wolf`, `minecraft:cat` and `minecraft:parrot`. A tameable type tames with its template's
 item, then sits, follows and teleports to its owner, and fights for it, as its template does. Its owner, sitting state
 and its template's own fields (a wolf's collar, a cat's or a parrot's variant) save and load under the type's id. A
@@ -836,6 +895,26 @@ does:
 ```json
 { "template": "minecraft:zombie", "width": 0.6, "height": 1.8 }
 ```
+
+A living type can set `baby` to `true` to be always a baby: `Mob.isBaby()` (`MobRef::is_baby`) answers true whatever
+the mob's age, so baby dimensions, voice pitch, shadow age scaling and baby behaviour apply. Left out or `false` is
+not always a baby; `null` and non-booleans are refused, and thrown types cannot set the key. A template with no baby
+model of its own (a creeper, enderman or skeleton, for example) draws its adult model at the species' baby scale
+unless the type registers its own entity renderer; declare half-size `width` and `height` for its box and use
+`MobRef::set_baby` only to keep it a baby (`false` is refused, `true` succeeds).
+
+A living type can set `experience_multiplier` to a finite number 0 or more; omitted is 1.0, and thrown types cannot
+set it. The mob's experience reward (`getExperienceReward`, after its template's own bonus) is multiplied by it,
+truncated to an integer, and capped at 1,000,000 (the direct-award API's bound): `min((base * multiplier) as i32,
+1_000_000)` (a creeper's 5 with 2.5 gives 12). The cap keeps a death's orbs and a sculk catalyst's cursors bounded:
+
+```json
+{ "template": "minecraft:creeper", "baby": true, "width": 0.3, "height": 0.85, "experience_multiplier": 2.5 }
+```
+
+The hostile mob templates and the `baby` and `experience_multiplier` keys are additions to content API `0.2`
+(2026-12-22, #26614). A package that uses them needs a Horizon build from that date or later; an older `0.2` reader
+rejects the package's content, so test the package against that build or newer.
 
 A living type can set optional `allowed_in_peaceful` to `true` or `false` (`EntityType.isAllowedInPeaceful`). Left out,
 it inherits its template's Peaceful eligibility; `null` and non-booleans are refused, and thrown types cannot set the
@@ -1012,13 +1091,20 @@ A mod block's container opens it when its
 its slots, then the player's 36. A shift-click from the inventory goes to the first slots with room, never a result
 slot, and one on the container goes to the inventory, as a chest's does. `results` fence players only: hoppers follow the
 container's faces and `inputs`, so leave result slots out of `inputs`. The data slots are the block entity's `data`
-(16-bit on the network, as vanilla's), all sent when it opens, then each change. A Horizon client shows it through the
+(`i32` each: vanilla's 16-bit short on the network, and a Horizon client gets values outside it, and slots that
+change together, whole on `horizon:menu_data`), all sent when it opens, then each change. A Horizon client shows it through the
 mod's own screen (`screen`); without one it closes again. Clients join a server only with the same mods' menu
 types, as with its blocks, and a client that isn't Horizon's is never sent one: the block opens nothing for it. Its
 clicks run on the server's vanilla menu engine (`menu::Kind::Mod`), shift-clicks routed as `ChestMenu`'s, and a native
 mod can decide what a slot takes in code with `menu_slot_rules` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_slot_rules.rs))
 and how far away the menu stays open with `menu_still_valid` ([hook notes](https://github.com/horizon-rust/horizon/blob/main/crates/horizon-mod-vocab/src/hooks/menu_still_valid.rs)).
 The declaration specifies per-slot rules through `results`; clicks are handled by the server.
+
+To animate a lid, listen for `mod_container_viewers` on the server. Open it when `previous` is zero
+and close it when `viewers` reaches zero. The count includes non-spectator players and copper golems.
+Opening and closing change it immediately. While the container is open, a recheck every five ticks
+catches viewers who leave without closing. Sculk sensors can hear `minecraft:container_open` on the
+first open and `minecraft:container_close` on the last close if the block is still there.
 
 ##### Lending ingredients and linking containers
 
@@ -1066,8 +1152,10 @@ The fence: files go in the mod's own namespaces (`assets/<id>/`,
 (`data/minecraft/tags/`), to the convention tags NeoForge and Fabric mods
 share (`data/c/tags/`), to the blocks villagers of each job also work at
 (`data/horizon/tags/block/villager_secondary_poi/<job>.json`), to the golem-head tag
-(`data/horizon/tags/block/golem_heads.json`), and sources added to vanilla's atlases
-(`assets/minecraft/atlases/`), which follow vanilla's own as a reload appends them.
+(`data/horizon/tags/block/golem_heads.json`), sources added to vanilla's atlases
+(`assets/minecraft/atlases/`), which follow vanilla's own as a reload appends them, and a vanilla item's model
+definition (`assets/minecraft/items/<item>.json`, flat, one file per vanilla item), which changes how that item is
+drawn; the models and textures it names may be the mod's own or vanilla's.
 Templates and `sounds` name vanilla blocks; unknown keys are refused.
 
 Some Java mods ship their files under other names than their mod id (Towns and Towers, mod id `t_and_t`, under
@@ -1106,7 +1194,7 @@ Tags merge as a data pack's do. Every mod's file for one tag (vanilla's `data/mi
 `"replace": true` first drops what came before it, vanilla's entries and the earlier mods', and the mods after it
 add theirs, as a higher data pack does. Since the result depends on load order, the game says so in the log:
 "mod towns replaces data/minecraft/tags/worldgen/biome/has_structure/village_plains.json: vanilla's entries and those
-of adds are left out, ...". Only tags and `assets/minecraft/atlases/` files may use the `minecraft` namespace; other content stays in owned namespaces.
+of adds are left out, ...". Only tags, `assets/minecraft/atlases/` files and `assets/minecraft/items/<item>.json` item definitions may use the `minecraft` namespace; other content stays in owned namespaces.
 
 **Connecting a block to fences, walls or panes**
 
@@ -1282,6 +1370,14 @@ smallest group above its largest, a spawn cost that is not finite, a climate num
 Declared modifiers apply when the world loads, through the same content loader as file modifiers, to both the
 generator and the game's biome table, including when no data pack is enabled.
 
+`Registrar::declare_biome_modifier_selecting(path, selector, operation)` takes a `BiomeSelector` instead of a
+`biomes` list: `BiomeSelector::including([..])` or `BiomeSelector::everywhere()`, then `.excluding([..])`. A biome matches when it is in `include` or `all` is set, and it is not in `exclude`; exclusion by id or tag wins over every inclusion, including `all`. The
+selector resolves against the world's final biomes and merged tags when the tables build, so biomes other mods
+and packs add are matched without being listed. An included biome or tag the world lacks is skipped with a log
+line, an excluded one the world lacks is inert, and a selector matching nothing logs that it resolved empty. A defined
+exclusion tag that cannot fully expand skips the whole modifier with a log line instead of applying it more broadly. The
+selector is code-declared only: a data file naming `horizon:biome_selector` is skipped with a warning.
+
 A modifier changes a biome that already generates. To add a mod's own biomes to the Overworld or the Nether, a code mod
 declares a **biome region** instead: `Registrar::declare_biome_region(path, region)` takes a `BiomeRegion` (its
 `dimension`, `minecraft:overworld` or `minecraft:nether`; a `weight` from 1 to 1000 against vanilla's 10; and its
@@ -1310,6 +1406,24 @@ mod already has it. Its network id is its place in the registry sorted by path, 
 Saved worlds name a column's biomes, not their ids: a world saved before the mod existed holds only vanilla names and
 loads unchanged; a world saved with the mod and opened without it reads the mod's biomes as plains, and the next save
 writes plains. A mod biome appears in the world only where a dimension's biome source or a worldgen file uses it.
+
+**Terrain of your own.** A mod may ship the files a world data pack would for its own levels and world types, in any
+namespace but `minecraft`: `data/<ns>/worldgen/noise_settings/`, `noise/`, `density_function/`, `world_preset/` and
+`multi_noise_biome_source_parameter_list/` (its `preset` is `overworld` or `nether`), `data/<ns>/dimension/` and
+`data/<ns>/dimension_type/`. `material_rule/`, `material_condition/` and `block_state_provider/` are not read from
+mods, and the noise settings' `material_rule` must be the name of one of the game's rules, such as
+`minecraft:overworld`, not an inline object. A preset appears under
+"World Type" when `data/minecraft/tags/worldgen/world_preset/normal.json` names it. A mod's files sit over the game's and
+below the world's data packs, so a pack replaces them, and a pack's `filter` hides them. A dimension the mod
+registers in code (`register_dimension`) wins over a file with the same id. Terrain under `minecraft` is not read from mods, since it would
+change ordinary worlds; ship that as a world data pack. Terrain in a mod's jar under another enabled mod's namespace
+is not read either. Each worldgen file left unread is listed in the content root's
+`horizon-mod-content-warnings.txt` and in the log. The game reads all noises and density functions when a world starts,
+so when one of a mod's can't be decoded, all of that mod's are left out, with the error in the same place. When a world's pack hides or
+replaces something a mod's density function needs, that function is left out of that world. A level the world saved its
+own generator for keeps it over a mod's `dimension/` file. A dimension type must have both `min_y` and `height`. A
+world saved with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid range.
+Nor does a level open with a range that its last saved chunks' blocks don't fit in, wherever that range comes from.
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,

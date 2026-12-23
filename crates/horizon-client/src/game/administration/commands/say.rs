@@ -24,23 +24,31 @@ impl Game<'_> {
         } else {
             ("emote_command", "chat.type.emote")
         };
-        let line = Text::translate(key, &[name.clone(), message.clone()]);
         let hidden = if self.lan.is_some() {
             let sender = self.source_chat_sender();
             self.chat_hidden_from(sender, &name.plain(), &message.plain())
         } else {
             Vec::new()
         };
-        if let Some(host) = &self.lan {
-            use horizon_client::lan::data::component_nbt;
-            host.hub.broadcast_source_chat(
-                chat_type,
-                component_nbt(&name.component()),
-                component_nbt(&message.component()),
-                captured_for,
-                &hidden,
-            );
-        }
+        let line = self
+            .lan
+            .as_ref()
+            .and_then(|host| {
+                use horizon_client::lan::data::component_nbt;
+                let bound =
+                    host.hub
+                        .bind_chat_type(chat_type, component_nbt(&name.component_view()), None);
+                host.hub.broadcast_source_chat(
+                    &bound,
+                    component_nbt(&message.component_view()),
+                    captured_for,
+                    &hidden,
+                );
+                host.hub
+                    .sync_data()
+                    .pack_chat(&bound, || message.component())
+            })
+            .unwrap_or_else(|| Text::translate(key, &[name, message]));
         if self.lan.is_some() && self.is_dedicated_server() {
             self.lan_log_event(horizon_client::lan::hub::HostEvent::Chat {
                 line: line.plain(),
@@ -94,7 +102,8 @@ impl Game<'_> {
                 .filter_map(|&t| self.target_guest(t))
                 .collect();
             if let Some(host) = self.lan.as_mut() {
-                host.hub.whisper(sender, &guests, None, &message.plain());
+                host.hub
+                    .whisper(sender, &guests, None, &Text::literal(message.plain()), false);
             }
             return Ok(targets.len() as i32);
         }
@@ -132,6 +141,13 @@ impl Game<'_> {
             if let Some(host) = &self.lan {
                 use horizon_client::lan::data::component_nbt;
                 if let Some(k) = host.hub.guests.iter().position(|g| g.conn == conn) {
+                    // A guest who hid whispers (`player_hide_messages`) is not sent the host player's either.
+                    if host.hub.lan.shared.hides_line(
+                        host.hub.guests[k].uuid,
+                        horizon_client::lan::SystemLine::Whisper,
+                    ) {
+                        continue;
+                    }
                     host.hub.send_source_chat(
                         k,
                         "msg_command_incoming",

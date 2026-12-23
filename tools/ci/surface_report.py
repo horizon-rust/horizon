@@ -13,17 +13,24 @@ GitHub's merge commit, whose first parent is the base; on a dispatch with `pr`, 
 base of that pull request's head and its base branch. Only that one commit is fetched (`--depth 1`), and only its
 `crates/` and `tools/layering` are unpacked.
 
+With the gate on it also compares the head with the last published SDK when the pull request touches the API's code: a
+struct that SDK lets mods write as a literal keeps its fields, and an exhaustive enum gains no variant, but for the ids
+in surface.toml's `[allowed_shapes]`.
+
 It fails for a new change note that names an id that did not change or cannot be read, and, with `gate = true` in
 tools/ci/surface.toml (on), for a breaking change no new note names and whenever there is nothing to compare with: the
 base cannot be found or fetched, or the head's tool cannot read the base tree or surface (a change to the declaration
 format), or this tree's compiled layouts, or those of a base that has the example, cannot be built. With the gate off
 those pass, saying so in one line (the compiled layouts missing, it reports without them).
 
+`surface_report.py --sdk-layouts PREVIOUS DIR` writes the two compiled layouts for the SDK index, using the previous
+published SDK as the base. As in the PR check, a base that predates the example gets a source-only comparison.
 `surface_report.py --store-layouts DIR` builds the checked-out commit's compiled layouts and stores them in DIR.
 """
 
 import json
 import os
+import re
 import subprocess
 import sys
 import tempfile
@@ -37,6 +44,11 @@ ROOT = Path(__file__).resolve().parents[2]
 NOTES = "crates/horizon-mod-vocab/changes"
 LAYOUTS_EXAMPLE = "crates/horizon-mod-api/examples/wire_layouts.rs"
 LAYOUTS_SCHEMA = 1
+# What a line of a `#[wire(since = N)]` mark, of its handwritten form (`=> since N`) or of the wire revision holds.
+GROWN = "since *=|=> *since |REVISION: u32"
+# Where the types mods name are written: the exporter's own list of the crates it reads (`CRATES`).
+API_CODE = ("crates/horizon-mod-api/src", *re.findall(
+    r'^    \("\w+", "(crates/[\w-]+/src)"\),$', (ROOT / "crates/horizon-mod-api-gen/src/index.rs").read_text(), re.M))
 # Stored compiled layouts kept in the build folder, newest first; one is about 200 KB.
 LAYOUTS_KEPT = 300
 # GitHub refuses a step summary over 1 MiB; the full report stays in the step log.
@@ -49,6 +61,14 @@ def gate(config: Path) -> bool:
     if not isinstance(value, bool):
         raise SystemExit(f"{config}: surface.gate must be true or false")
     return value
+
+
+def allowed_shapes(config: Path) -> list[str]:
+    """The ids of the published types' members that may change (`[allowed_shapes]`: id = reason)."""
+    allowed = tomllib.loads(config.read_text()).get("allowed_shapes", {})
+    if not all(isinstance(why, str) and why.strip() for why in allowed.values()):
+        raise SystemExit(f"{config}: each of allowed_shapes needs a reason")
+    return list(allowed)
 
 
 def merge_parent(commit_text: str) -> str | None:
@@ -85,25 +105,16 @@ def git(*args: str) -> str:
 
 
 def previous_sdk(base: str, run_git=git) -> str | None:
-    """The nearest published SDK tag on `base`, or None when this checkout has no such tag."""
-    def tags() -> list[str]:
-        return run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines()
-
-    sdk_tags = tags()
-    if not sdk_tags:
-        try:
-            run_git("fetch", "-q", "--tags", "origin")
-            sdk_tags = tags()
-        except subprocess.CalledProcessError:
-            pass
+    """The nearest published SDK tag on `base`, or None when there is none. The tags are always those of `origin`: a
+    checkout that has an older SDK's only would name that one. A shallow checkout gets its whole history. A fetch or a
+    tag that cannot be read raises, as the answer would then be a guess."""
+    shallow = run_git("rev-parse", "--is-shallow-repository").strip() == "true"
+    run_git("fetch", "-q", "--no-tags", *(["--unshallow"] if shallow else []), "origin",
+            "refs/tags/sdk-*:refs/tags/sdk-*")
     candidates = []
-    for tag in sdk_tags:
-        try:
-            sha = run_git("rev-parse", f"{tag}^{{}}").strip()
-            distance = int(run_git("rev-list", "--count", f"{sha}..{base}").strip())
-        except (ValueError, subprocess.CalledProcessError):
-            continue
-        candidates.append((distance, sha))
+    for tag in run_git("for-each-ref", "--merged", base, "--format=%(refname:strip=2)", "refs/tags/sdk-*").splitlines():
+        sha = run_git("rev-parse", f"{tag}^{{}}").strip()
+        candidates.append((int(run_git("rev-list", "--count", f"{sha}..{base}")), sha))
     return min(candidates)[1] if candidates else None
 
 
@@ -114,9 +125,18 @@ def _tool_argv(tool: str | os.PathLike[str] | Sequence[str]) -> list[str]:
     return [str(part) for part in tool]
 
 
+def fetch_commit(sha: str, run_git=git) -> None:
+    """Have the commit `sha` here with the history `previous_sdk` looks through: a fetch with a depth would cut it,
+    in a full checkout too."""
+    try:
+        run_git("cat-file", "-e", f"{sha}^{{commit}}")
+    except subprocess.CalledProcessError:
+        run_git("fetch", "-q", "--no-tags", "origin", sha)
+
+
 def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, work: Path) -> tuple[Path, Path]:
     """Export the surface and calls boundary of a published SDK for PR note validation."""
-    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+    fetch_commit(sha)
     archive = work / "historical-source.tar"
     source = work / "historical-source"
     source.mkdir()
@@ -133,7 +153,7 @@ def historical_surface(tool: str | os.PathLike[str] | Sequence[str], sha: str, w
 
 
 def unpack(sha: str, into: Path) -> None:
-    git("fetch", "-q", "--no-tags", "--depth", "1", "origin", sha)
+    fetch_commit(sha)
     archive = subprocess.Popen(["git", "archive", sha, "crates", "tools/layering"], cwd=ROOT, stdout=subprocess.PIPE)
     subprocess.run(["tar", "-x", "-C", str(into)], stdin=archive.stdout, check=True)
     if archive.wait() != 0:
@@ -242,7 +262,7 @@ def store_layouts(store: Path, build=build_layouts, run_git=git) -> Path:
 
 # The gate's own code: a pull request that changes it is checked by the code it changes.
 GATE_PATHS = ("tools/ci/surface_report.py", "tools/ci/surface.toml", "crates/horizon-mod-surface/",
-              "crates/horizon-mod-api-gen/src/bin/horizon-stage.rs", LAYOUTS_EXAMPLE)
+              "crates/horizon-stage/", LAYOUTS_EXAMPLE)
 WORKFLOW = ".github/workflows/ci.yml"
 
 
@@ -302,6 +322,7 @@ def report(tool: str | os.PathLike[str] | Sequence[str], base: Path, head: Path,
                "--notes", str(head / NOTES), "--base-notes", str(base / NOTES), "--json", str(work / "diff.json")]
     if gate_on:
         command.append("--gate")
+        command += [part for shape in allowed_shapes(ROOT / "tools/ci/surface.toml") for part in ("--allow-shape", shape)]
     diff = subprocess.run(command, capture_output=True, text=True)
     # A base surface of another schema is an unreadable base, like a tree the exporter cannot read.
     base_schema = f"{work / 'base.json'}: surface schema "
@@ -316,6 +337,24 @@ def unchecked(gate_on: bool, why: str) -> tuple[int, str]:
     if gate_on:
         return 1, f"No surface comparison: {why}. The gate fails without one.\n"
     return 0, f"No surface report: {why}.\n"
+
+
+def notes_and_growth(base: str, run_git=git) -> tuple[bool, bool, bool]:
+    """Whether the change since `base` touches a change note, a `#[wire(since)]` mark or the wire revision, and the
+    API's code, whose published types must keep their shape."""
+    def touched(*paths: str) -> bool:
+        return bool(run_git("diff", "--name-only", *paths).strip())
+    return (touched(base, "HEAD", "--", NOTES),
+            touched("-G" + GROWN, base, "HEAD", "--", "crates/horizon-mod-vocab/src"),
+            touched(base, "HEAD", "--", *API_CODE))
+
+
+def unchecked_sdk(gate_on: bool, code: int, text: str, why: str) -> tuple[int, str]:
+    """The API changed, and the last published SDK, whose types must keep their shape and whose wire revision a grown
+    type must not share, could not be read: a failure with the gate on, which can't pass what it never compared."""
+    text += (f"{'' if gate_on else 'Warning: '}The last published SDK could not be read ({why}), so whether its types "
+             f"kept their shape and need a new wire `REVISION` is not known.{' The gate fails without that check.' if gate_on else ''}\n")
+    return (1 if gate_on else code), text
 
 
 def summary(text: str) -> str:
@@ -337,6 +376,10 @@ def summary(text: str) -> str:
 
 
 def main() -> int:
+    if sys.argv[1:2] == ["--sdk-layouts"]:
+        _, message = compiled_layouts(sys.argv[2], Path(sys.argv[3]), None)
+        print(message, end="")
+        return 0
     if sys.argv[1:2] == ["--store-layouts"]:
         print(f"Stored {store_layouts(Path(sys.argv[2]))}")
         return 0
@@ -354,13 +397,20 @@ def main() -> int:
             sha, why = None, f"the base could not be fetched: {error}"
         if sha:
             fetched = time.monotonic() - started
-            historical = None
+            historical, unread = None, None
+            # A note may be of a change since that SDK, a grown type needs a revision it lacks, and the types it has
+            # keep their shape.
+            changed = True
             try:
-                if git("diff", "--name-only", sha, "HEAD", "--", NOTES).strip():
+                noted, grown, api = notes_and_growth(sha)
+                changed = grown or api
+                if noted or changed:
                     if previous := previous_sdk(sha):
                         historical = historical_surface(tool, previous, work)
-            except (OSError, subprocess.CalledProcessError, ValueError):
-                pass
+                    else:
+                        unread = "no published SDK's tag was found"
+            except (OSError, subprocess.CalledProcessError, ValueError) as error:
+                unread = str(error)
             store = os.environ.get("WIRE_LAYOUTS_STORE")
             timed = []
 
@@ -374,6 +424,8 @@ def main() -> int:
                 code, text = report(tool, work / "base", ROOT, work, gate_on, layouts)
             else:
                 code, text = report(tool, work / "base", ROOT, work, gate_on, layouts, historical)
+            if unread and changed:
+                code, text = unchecked_sdk(gate_on, code, text, unread)
             text = gate_changed(sha) + text
             built = f", compiled layouts {timed[0]:.1f}s" if timed else ""
             text += f"Base {sha}; fetch {fetched:.1f}s{built}, total {time.monotonic() - started:.1f}s\n"

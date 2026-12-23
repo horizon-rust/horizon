@@ -41,8 +41,11 @@ fn read_contents(
                         let Some((path, manifest, declared)) = requests.get(index) else {
                             return done;
                         };
-                        let content =
-                            horizon_mod_package::Content::read_declaring(path, manifest, declared);
+                        let content = if manifest.builtin && path.as_os_str().is_empty() {
+                            Ok(horizon_mod_package::Content::declared(&manifest.id))
+                        } else {
+                            horizon_mod_package::Content::read_declaring(path, manifest, declared)
+                        };
                         if declared.is_empty()
                             && let Ok(content) = &content
                         {
@@ -331,7 +334,7 @@ pub(super) fn register_components(root: &std::path::Path) -> horizon_client::Res
         .get("minecraft:data_component_type")
         .ok_or("missing data component registry")?;
     let first = i32::try_from(types.names.len())?;
-    horizon_protocol::item::custom::install(first, names)
+    horizon_client::mod_content::install_components(first, names)
         .map_err(|error| format!("invalid native component registration: {error}"))?;
     Ok(())
 }
@@ -384,7 +387,7 @@ fn native_declared() -> std::borrow::Cow<'static, NativeDeclared> {
                     .ok()
             })
             .collect();
-        let mut items: Vec<horizon_mod_package::content::Item> = items
+        let items: Vec<horizon_mod_package::content::Item> = items
             .iter()
             .filter_map(|v| {
                 v.try_into_engine(&())
@@ -415,7 +418,6 @@ fn native_declared() -> std::borrow::Cow<'static, NativeDeclared> {
             .map(|draft| draft.try_into_engine(&()).unwrap())
             .collect();
         blocks.extend(fluids.iter().filter_map(|f| f.world_block()));
-        items.extend(fluids.iter().filter_map(|f| f.world_bucket()));
         NativeDeclared {
             errors,
             blocks,
@@ -513,15 +515,17 @@ pub(super) fn register_map_decoration_types() {
     Game::native_map_decoration_types(&RegistrationContext::new(), &mut types);
     horizon_client::map_decoration_types::register(types, Game::is_vanilla_decoration_sprite);
 }
-/// The native mods' HUD layers (`native_register_gui_layers`), placed among vanilla's once at
-/// start.
+/// The native mods' HUD layers (`native_register_gui_layers`) and elements
+/// (`native_register_hud_elements`), placed among vanilla's once at start.
 pub(super) fn register_gui_layers(role: ExecutionRole) {
     if !role.is_client() {
         return;
     }
     let mut layers = Vec::new();
     Game::native_register_gui_layers(&RegistrationContext::new(), &mut layers);
-    horizon_client::gui_layers::register(layers);
+    let mut elements = Vec::new();
+    Game::native_register_hud_elements(&RegistrationContext::new(), &mut elements);
+    horizon_client::gui_layers::register(layers, elements);
 }
 /// The native mods' debug renderers now (`native_register_debug_renderers`), asked at each
 /// refresh of the list (`Game::refresh_debug_renderers`).
@@ -702,11 +706,13 @@ pub(super) fn register_render_pipelines(role: ExecutionRole) {
 }
 
 /// The native mods' meshing registrations, kept once at start, before resources load: colour
-/// resolvers, then the block tint sources that read them, then section geometry renderers.
+/// resolvers, then the block tint sources that read them, then section geometry renderers and
+/// face sprite pickers.
 pub(super) fn register_meshing(role: ExecutionRole) {
     register_color_resolvers(role);
     register_block_tint_sources(role);
     add_section_geometry(role);
+    register_face_sprite_pickers(role);
     register_skin_processors(role);
 }
 
@@ -740,6 +746,17 @@ fn add_section_geometry(role: ExecutionRole) {
     let mut registry = mod_api::SectionGeometryRegistry::default();
     Game::native_add_section_geometry(&RegistrationContext::new(), &mut registry);
     horizon_client::mesher::register_section_geometry(registry.into_renderers());
+}
+/// The native mods' face sprite pickers (`native_register_face_sprite_pickers`), kept once at
+/// start, before resources load; every resource load puts their sprites in the block atlas and
+/// every mesh of a section asks them for their blocks' faces.
+fn register_face_sprite_pickers(role: ExecutionRole) {
+    if !role.is_client() {
+        return;
+    }
+    let mut registry = mod_api::FaceSpritePickerRegistry::default();
+    Game::native_register_face_sprite_pickers(&RegistrationContext::new(), &mut registry);
+    horizon_client::mesher::register_face_sprite_pickers(registry.into_registrations());
 }
 /// The native mods' entity render-state modifiers, kept once at start, before resources load.
 fn register_entity_render_state_modifiers(role: ExecutionRole) {
@@ -892,13 +909,21 @@ pub(super) fn content_overlay(
     .map_err(|error| error.to_string())?;
     let order = resolution.order;
     // Hooks are queried on the calling thread, never from a content reader.
-    let native_items = &native_declared().items;
+    let native = native_declared();
     let requests: Vec<_> = order
         .iter()
         .map(|&index| {
             let source = &packages[index];
-            let declared =
-                super::native_content_items::owned_item_ids(source.manifest, native_items);
+            let mut declared =
+                super::native_content_items::owned_item_ids(source.manifest, &native.items);
+            declared.extend(native.fluids.iter().filter_map(|fluid| {
+                let (ns, _) = fluid.id.split_once(':')?;
+                source
+                    .manifest
+                    .owned_namespaces()
+                    .any(|owned| owned == ns)
+                    .then(|| fluid.bucket_id())?
+            }));
             (source.path, source.manifest, declared)
         })
         .collect();
@@ -956,9 +981,15 @@ pub(super) fn content_overlay(
         types,
         fluids,
         vanilla_shapes,
-    } = &*native_declared();
+    } = &*native;
     if !errors.is_empty() {
         return Err(errors.join("\n").into());
+    }
+    let mut items = std::borrow::Cow::Borrowed(items);
+    for fluid in fluids {
+        if let Some(bucket) = mod_content::native_world_bucket(&mods, fluid)? {
+            items.to_mut().push(bucket);
+        }
     }
     let declared_ids = (blocks.iter().map(|b| ("block", b.id.as_str())))
         .chain(items.iter().map(|i| ("item", i.id.as_str())))
@@ -992,7 +1023,7 @@ pub(super) fn content_overlay(
             Some(types) => types,
             None => known.insert(mod_content::known_components(root)?),
         };
-        let errors = mod_content::accept_declared(&mut mods, blocks, items, types, known);
+        let errors = mod_content::accept_declared(&mut mods, blocks, &items, types, known);
         if !errors.is_empty() {
             return Err(errors.join("\n").into());
         }
@@ -1247,8 +1278,14 @@ pub(in crate::game) fn register_iterated_registries(
     let path = Builtin::find(root).ok_or("registries.json not found")?;
     let builtin = Builtin::load(&path)?;
     if let Some(ids) = builtin.get("minecraft:entity_type") {
-        mod_api::__private::resolve_entity_types(ids.names.iter().map(String::as_str))
-            .map_err(|errors| errors.join("\n"))?;
+        let general_ids = mod_api::__private::general_entity_type_declarations()
+            .iter()
+            .map(|decl| decl.id.as_str())
+            .filter(|id| !ids.names.iter().any(|existing| existing == id));
+        mod_api::__private::resolve_entity_types(
+            ids.names.iter().map(String::as_str).chain(general_ids),
+        )
+        .map_err(|errors| errors.join("\n"))?;
     }
     if let Some(ids) = builtin.get("minecraft:game_event") {
         mod_api::__private::resolve_game_events(ids.names.iter().map(String::as_str))
@@ -1804,7 +1841,7 @@ impl Game<'_> {
         &self,
         context: horizon_world::native_load_context::LoopContext,
     ) -> PreparedLoopContext {
-        let game = Arc::new(context);
+        let game = Arc::new(context.with_attributes(Arc::clone(&self.motion.attributes)));
         let audio = self
             .options
             .execution_role
@@ -2037,16 +2074,22 @@ impl Game<'_> {
         }
     }
     /// Apply the player's switches at the canonical native and wasm dispatch boundary.
-    pub(super) fn sync_native_switches(&self) {
-        self.instance_groups
-            .borrow_mut()
-            .retire_disabled(&self.settings.mods.disabled);
-        self.toast_holds
-            .retire_disabled(&self.settings.mods.disabled);
+    pub(super) fn sync_native_switches(&mut self) {
+        let disabled = self.settings.mods.effective_disabled(&self.mods.native);
+        for owner in &disabled {
+            self.dynamic_textures.release_owner(owner);
+        }
+        self.gui
+            .atlas
+            .dynamic_sprites
+            .retain(|name, _| self.dynamic_textures.lookup(name).is_some());
+        self.instance_groups.borrow_mut().retire_disabled(&disabled);
+        self.toast_holds.retire_disabled(&disabled);
         self.prepared_world_texts
             .borrow_mut()
-            .retire_disabled(&self.settings.mods.disabled);
-        self.mods.apply_code_switches(&self.settings.mods.disabled);
+            .retire_disabled(&disabled);
+        self.close_udp_sockets_of_disabled(&disabled);
+        self.mods.apply_code_switches(&disabled);
     }
 }
 
@@ -2474,11 +2517,13 @@ mod tests {
                 "minecraft:drowned",
                 Species::Drowned,
                 26.0,
+                // 26.4: a drowned saves its freezing tracker, not the drowning one
+                // (`Zombie.addAdditionalSaveData` checks `convertsInWater`).
                 &[
                     "IsBaby",
                     "CanBreakDoors",
-                    "DrownedConversionTime",
-                    "InWaterTime",
+                    "FrostbiteConversionTime",
+                    "FreezingTime",
                 ][..],
             ),
         ] {
@@ -3055,6 +3100,8 @@ mod tests {
                             id: "reload_fluid:oil".into(),
                             sprite: None,
                             tint: None,
+                            bucket_item: None,
+                            light_level: 0,
                             world: Some(Default::default()),
                         },
                     ]);

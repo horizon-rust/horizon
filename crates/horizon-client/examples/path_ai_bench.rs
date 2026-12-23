@@ -374,6 +374,7 @@ fn player_view() -> PlayerView {
         alive: true,
         health: 20.0,
         invulnerable: false,
+        entity_invulnerable: false,
         creative: false,
         sneaking: false,
         swimming: false,
@@ -398,6 +399,7 @@ fn player_view() -> PlayerView {
         sprinting: false,
         riding: false,
         hero: false,
+        knockback_resistance: 0.0,
         effects: Vec::new(),
         uuid: [7, 8, 9, 10],
         allies: Default::default(),
@@ -526,6 +528,7 @@ fn world_view<'a>(
         asks_baby_spawn: false,
         asks_is_ladder: false,
         border: None,
+        compact_tickets: None,
         section_writer: None,
     }
 }
@@ -1061,7 +1064,7 @@ fn real_main() -> Result<std::process::ExitCode, String> {
                         // re-path on a staggered 20-tick cadence, so this phase
                         // carries the recompute cost, not just path following.
                         if (tick + m.id as usize).is_multiple_of(20) {
-                            m.queue_path_recompute();
+                            m.recompute_path(&w);
                         }
                         m.nav_tick(&w);
                     }

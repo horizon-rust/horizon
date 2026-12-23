@@ -62,6 +62,67 @@ fn cross(from: &mut Game<'_>, to: &mut Game<'_>, dx: f64, ids: &[u32]) {
 
 #[test]
 #[ignore = "daily"]
+fn standing_pets_follow_a_remote_owner_only_to_safe_ground() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut b = a.region_topology().born.into_iter().next().unwrap().game;
+            b.lan.as_ref().unwrap().hub.publish_roster();
+            let start = Vec3::new(4.5, 64.0, 5.5);
+            for (id, kind) in [
+                (611, "minecraft:wolf"),
+                (612, "minecraft:cat"),
+                (613, "minecraft:cat"),
+            ] {
+                let mut pet =
+                    Mob::new(id, a.res.mob_types().get(kind).unwrap().clone(), start, 0.0);
+                pet.extra.tame = true;
+                pet.extra.owner = Some([0, 0, 0, 13]);
+                a.mobs.push(pet);
+            }
+            // The owner's region has only air. No pet should be sent into the void.
+            a.hand_off_strays(None);
+            b.run_region_tasks();
+            a.hand_off_strays(None);
+            b.run_region_tasks();
+            assert_eq!(mob_ids(a), [101, 611, 612, 613]);
+
+            let stone = b
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            for x in 4797..=4803 {
+                for z in 2..=8 {
+                    b.world.set(x, 63, z, stone).unwrap();
+                }
+            }
+            a.hand_off_strays(None);
+            b.run_region_tasks();
+            // A sit order while a landing check is in flight cancels the move.
+            a.mobs
+                .iter_mut()
+                .find(|m| m.id == 613)
+                .unwrap()
+                .extra
+                .sitting = true;
+            a.hand_off_strays(None);
+            b.run_region_tasks();
+            assert_eq!(mob_ids(a), [101, 613]);
+            assert_eq!(mob_ids(&b), [202, 611, 612]);
+            for pet in b.mobs.iter().filter(|m| m.id != 202) {
+                assert_eq!(pet.extra.owner, Some([0, 0, 0, 13]));
+                assert_eq!(pet.position.y, 64.0);
+                assert!((pet.position.x - FAR).abs() <= 3.5);
+                assert!((pet.position.z - 5.0).abs() <= 3.5);
+            }
+        });
+    });
+}
+
+#[test]
+#[ignore = "daily"]
 fn entities_crossing_between_regions_a_thousand_times_are_neither_lost_nor_doubled() {
     crate::game::region_teleport_tests::on_server_stack(|| {
         region_of_two_far_players(|a, spare, _shared, spares| {
@@ -877,22 +938,24 @@ fn abandoned_region_cannot_overwrite_recovered_raids_or_dragon_fight() {
             let abandoned = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
             b.regions.abandoned = Some(std::sync::Arc::clone(&abandoned));
 
-            // 1. Raids: B holds stale raid #1 (center x=100), server recovers and writes newer
-            // state for raid #1 (center x=999). Abandoned B must not overwrite `raids.dat`.
+            // 1. Raids: B holds a stale raid (center x=100), server recovers and writes newer
+            // state for it (center x=999). Abandoned B must not overwrite `raids.dat`.
             let raids_path = a.raids_path(a.dim);
-            let stale_raid = horizon_client::raid::Raid::new([100, 64, 0], 2, 1);
             b.load_raids();
-            b.raiding.raids.map.insert(1, stale_raid);
-            b.raiding.raids.next_id = 1;
-            b.raiding.raids.dirty = true;
+            let (id, _) = b.raiding.raids.create_or_extend([100, 64, 0], 2, None, 1);
             b.post_raids_copy();
 
             abandoned.store(true, std::sync::atomic::Ordering::Release);
             a.recover_level_owned(born.id);
             a.load_raids();
+            assert_eq!(
+                a.raiding.raids.map.get(&id).map(|r| r.center),
+                Some([100, 64, 0]),
+                "the server takes the abandoned region's raid back"
+            );
             let mut newer_raid = horizon_client::raid::Raid::new([999, 64, 0], 2, 2);
             newer_raid.groups_spawned = 3;
-            a.raiding.raids.map.insert(1, newer_raid);
+            a.raiding.raids.map.insert(id, newer_raid);
             a.raiding.raids.dirty = true;
             assert!(a.write_shared_raids(&raids_path));
 
@@ -907,7 +970,7 @@ fn abandoned_region_cannot_overwrite_recovered_raids_or_dragon_fight() {
                 .map(|d| horizon_client::raid::Raids::from_nbt(&d, 0))
                 .expect("raids.dat must exist");
             assert_eq!(
-                disk_raids.map.get(&1).map(|r| (r.center, r.groups_spawned)),
+                disk_raids.map.get(&id).map(|r| (r.center, r.groups_spawned)),
                 Some(([999, 64, 0], 3)),
                 "abandoned region must not overwrite newer recovered raids.dat"
             );
@@ -1108,6 +1171,12 @@ fn list_command_includes_worker_region_players_and_respects_cross_region_vanish(
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.regions.worker = true;
 
+            // Make a the global command host. Otherwise it forwards /list to an absent server.
+            a.regions.worker = false;
+            a.regions.link = None;
+            // This fixture skips the ticks that publish the guests to other hubs.
+            a.lan.as_ref().unwrap().hub.publish_roster();
+            b.lan.as_ref().unwrap().hub.publish_roster();
             let list_ctx = a.ui.dispatcher.0.parse("list", &a.ui.registries).context;
 
             // Server console `/list` on `a`: `a` holds guest 12 locally, `b` holds guest 13 in a

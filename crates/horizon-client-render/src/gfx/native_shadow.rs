@@ -280,6 +280,7 @@ impl ShadowMap {
                     | wgpu::TextureUsages::RENDER_ATTACHMENT
                     | usage,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         };
         let depth = texture(
@@ -330,6 +331,7 @@ impl ShadowMap {
                 format: wgpu::TextureFormat::Depth32Float,
                 usage: wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::COPY_DST,
                 view_formats: &[],
+                texture_binding_view_dimension: None,
             })
         })
     }
@@ -1006,7 +1008,7 @@ impl super::native_pack::NativePack {
             && let Some(pipeline) = &shadow.flat
         {
             pass.set_pipeline(pipeline);
-            let [first, translucent] = flat.shadow_calls;
+            let [first, _, translucent] = flat.shadow_calls;
             flat.draw(
                 &mut pass,
                 &flat.calls[first..translucent],
@@ -1040,10 +1042,9 @@ impl super::native_pack::NativePack {
             && let Some(pipeline) = &shadow.flat_translucent
         {
             pass.set_pipeline(pipeline);
-            let [_, translucent] = flat.shadow_calls;
             flat.draw(
                 &mut pass,
-                &flat.calls[translucent..],
+                flat.shadow_translucent_calls(),
                 sections.flat_vertices(),
             );
         } else if !lists.flat_frame {

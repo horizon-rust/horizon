@@ -806,6 +806,7 @@ fn calibrate_fragment_unit(device: &wgpu::Device, queue: &wgpu::Queue) -> Option
             format: wgpu::TextureFormat::Rgba8Unorm,
             usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
             view_formats: &[],
+            texture_binding_view_dimension: None,
         })
         .create_view(&Default::default());
     let queries = device.create_query_set(&wgpu::QuerySetDescriptor {
@@ -1610,6 +1611,26 @@ mod tests {
     const QUAD_COUNT: u32 = 8;
     const SIDE: u32 = 64;
 
+    fn timestamp_device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        let adapter = crate::gfx::test_gpu::adapter()?;
+        let needed = wgpu::Features::TIMESTAMP_QUERY
+            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
+            | wgpu::Features::SHADER_EARLY_DEPTH_TEST;
+        if !adapter.features().contains(needed) {
+            crate::gfx::test_gpu::skip_or_fail("no GPU with timestamps inside passes");
+            return None;
+        }
+        let (device, queue) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_features: needed,
+                ..Default::default()
+            },
+        )?;
+        device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("{e}")));
+        Some((device, queue))
+    }
+
     fn stats_device() -> Option<(wgpu::Device, wgpu::Queue)> {
         let adapter = crate::gfx::test_gpu::adapter()?;
         let needed = wgpu::Features::TIMESTAMP_QUERY
@@ -1656,6 +1677,7 @@ mod tests {
                         format,
                         usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
                         view_formats: &[],
+                        texture_binding_view_dimension: None,
                     })
                     .create_view(&Default::default())
             };
@@ -1863,26 +1885,9 @@ mod tests {
     #[ignore = "daily"]
     fn stages_split_a_render_pass_in_a_plain_frame_and_kept_frames_hold_them() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        let Some((device, queue)) = timestamp_device() else {
             return;
         };
-        let needed = wgpu::Features::TIMESTAMP_QUERY
-            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
-            | wgpu::Features::SHADER_EARLY_DEPTH_TEST;
-        if !adapter.features().contains(needed) {
-            crate::gfx::test_gpu::skip_or_fail("no GPU with timestamps inside passes");
-            return;
-        }
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_features: needed,
-                ..Default::default()
-            },
-        ) else {
-            return;
-        };
-        device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("{e}")));
         let scene = Scene::new(&device);
         let mut timing = PassTiming::new(&device, &queue).unwrap();
         timing.keep_frames(true);
@@ -1934,26 +1939,9 @@ mod tests {
     #[ignore = "daily"]
     fn a_reset_leaves_out_the_frame_in_flight_and_records_the_next() {
         let _gpu = crate::gfx::test_gpu::lock();
-        let Some(adapter) = crate::gfx::test_gpu::adapter() else {
+        let Some((device, queue)) = timestamp_device() else {
             return;
         };
-        let needed = wgpu::Features::TIMESTAMP_QUERY
-            | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
-            | wgpu::Features::SHADER_EARLY_DEPTH_TEST;
-        if !adapter.features().contains(needed) {
-            crate::gfx::test_gpu::skip_or_fail("no GPU with timestamps inside passes");
-            return;
-        }
-        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
-            &adapter,
-            &wgpu::DeviceDescriptor {
-                required_features: needed,
-                ..Default::default()
-            },
-        ) else {
-            return;
-        };
-        device.on_uncaptured_error(std::sync::Arc::new(|e| panic!("{e}")));
         let scene = Scene::new(&device);
         let mut timing = PassTiming::new(&device, &queue).unwrap();
         timing.gap = std::time::Duration::ZERO;

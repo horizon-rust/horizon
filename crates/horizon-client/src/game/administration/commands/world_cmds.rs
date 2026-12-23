@@ -356,11 +356,45 @@ impl Game<'_> {
         if self.health_resources.damage.id(ty).is_none() {
             return false;
         }
-        let attacker = cause.or(by).and_then(|t| self.network_entity_id(t));
-        let attack = self.command_attack(attacker.unwrap_or(0), by);
+        let mut attack = self.entity_attack(cause.or(by), by);
+        // A guest acting as @s occupies the local player slot. `attack_of`
+        // only supplies the world's owner UUID for that slot.
+        if attack.living_cause == Some(Who::Player) && attack.player_uuid.is_none() {
+            let guest = match cause.or(by) {
+                Some(Target::Guest(conn)) => Some(conn),
+                _ => self.lan_acting,
+            };
+            attack.player_uuid = self.player_uuid_of(guest);
+        }
+        // A projectile named as the direct entity lends its compound as a shot one does.
+        if let Some(shot @ (Target::Projectile(_) | Target::Trident(_))) = by {
+            attack.direct_nbt = self
+                .predicate_nbt(|g| g.command_target_nbt(shot))
+                .map(std::sync::Arc::new);
+        }
         self.with_attack(attack, |g| {
             g.hurt_target_from_source(target, amount, ty, by, cause, from)
         })
+    }
+
+    /// `DamageCommand.damage` and `DamageSources.explosion`: preserve the
+    /// actual classes of the two entities independently of the damage type.
+    pub(in crate::game) fn entity_attack(
+        &self,
+        causing: Option<Target>,
+        direct: Option<Target>,
+    ) -> horizon_client::health::Attack {
+        let attacker = causing.and_then(|t| self.network_entity_id(t));
+        let mut attack = self.command_attack(attacker.unwrap_or(0), direct);
+        attack.living_cause = match causing {
+            Some(Target::Player | Target::Guest(_)) if attacker.is_some() => Some(Who::Player),
+            // An armor stand is a LivingEntity attacker: it is recorded like a
+            // mob (shared entity id namespace), so the victim saves its UUID
+            // as last_hurt_by_mob.
+            Some(Target::Mob(id) | Target::Stand(id)) => Some(Who::Mob(id)),
+            _ => None,
+        };
+        attack
     }
 
     /// `DamageCommand.damage`: an explicit direct entity keeps its actual class and weapon.
@@ -376,6 +410,16 @@ impl Game<'_> {
                 .unwrap_or(0),
         );
         match direct {
+            Some(
+                Target::Player
+                | Target::Guest(_)
+                | Target::Mob(_)
+                | Target::Stand(_)
+                | Target::Dragon(_),
+            ) => {
+                attack.direct_is_living = true;
+            }
+            Some(Target::Rocket(id) | Target::Hook(id)) => attack.projectile = Some(id as i32),
             Some(Target::Projectile(id)) => {
                 if let Some(shot) = self.creatures.projectiles.iter().find(|shot| shot.id == id) {
                     Self::set_projectile_attack(&mut attack, shot);
@@ -391,6 +435,18 @@ impl Game<'_> {
             _ => {}
         }
         attack
+    }
+
+    /// `DamageSource.getDirectEntity` of `/damage ... by`: the type of the `by`
+    /// entity (`Some(None)`: no direct entity). `None` when it has no type.
+    fn command_direct_type(&self, by: Option<Target>) -> Option<Option<String>> {
+        match by {
+            None => Some(None),
+            Some(t) => {
+                let ty = self.target_type(t);
+                (!ty.is_empty()).then_some(Some(ty))
+            }
+        }
     }
 
     fn hurt_target_from_source(
@@ -451,14 +507,7 @@ impl Game<'_> {
                 .unwrap_or(false)
             }
             Target::Mob(id) => {
-                let attacker = cause.or(by).and_then(|t| match t {
-                    Target::Player | Target::Guest(_) => Some(Who::Player),
-                    // An armor stand is a LivingEntity attacker: it is
-                    // recorded like a mob (shared entity id namespace), so
-                    // the victim saves its UUID as last_hurt_by_mob.
-                    Target::Mob(i) | Target::Stand(i) => Some(Who::Mob(i)),
-                    _ => None,
-                });
+                let attacker = self.combat.attack().living_cause;
                 let attacker_species = match attacker {
                     Some(Who::Mob(i)) => self.mobs.iter().find(|m| m.id == i).map(|m| m.species()),
                     _ => None,
@@ -494,13 +543,7 @@ impl Game<'_> {
                 };
                 // `DamageSource.getDirectEntity`: the command's `by` entity, which the
                 // damage type cannot name (`/damage ... trident by @s` has a player direct).
-                let direct_type = match by {
-                    None => Some(None),
-                    Some(t) => {
-                        let ty = self.target_type(t);
-                        (!ty.is_empty()).then_some(Some(ty))
-                    }
-                };
+                let direct_type = self.command_direct_type(by);
                 // Keep the source in scope across the replaceable mob damage call.
                 let previous_bullet_damage =
                     std::mem::replace(&mut self.command_damage_by_shulker_bullet, bullet);
@@ -542,17 +585,27 @@ impl Game<'_> {
             Target::Boat(_) | Target::Cart(_) => {
                 self.command_damage_vehicle(target, amount, ty, by, cause.or(by), from)
             }
-            Target::Dragon(id) => self.command_damage_dragon(
-                id,
-                amount,
-                ty,
-                Self::damage_kind(&self.health_resources.damage, ty),
-                (
-                    by,
-                    cause.or(by),
-                    from.map(|[x, y, z]| horizon_core::geometry::Vec3::new(x, y, z)),
-                ),
-            ),
+            Target::Dragon(id) => {
+                // `DamageSource.getDirectEntity`: the command's `by` entity.
+                let direct_type = self.command_direct_type(by);
+                let previous = std::mem::replace(
+                    &mut self.fight.command_direct,
+                    direct_type.map(|ty| (ty, from)),
+                );
+                let hurt = self.command_damage_dragon(
+                    id,
+                    amount,
+                    ty,
+                    Self::damage_kind(&self.health_resources.damage, ty),
+                    (
+                        by,
+                        cause.or(by),
+                        from.map(|[x, y, z]| horizon_core::geometry::Vec3::new(x, y, z)),
+                    ),
+                );
+                self.fight.command_direct = previous;
+                hurt
+            }
             Target::Crystal(id) => self.command_damage_crystal(
                 id,
                 ty,
@@ -1934,6 +1987,50 @@ impl Game<'_> {
             }),
             _ => None,
         };
+        // `AttributeCommand.getAttributeInstance` (the base-set and modifier
+        // add/remove arms) creates the instance before the write is even
+        // tried, so a stand's save packs it (`AttributeMap.pack`) from then
+        // on — a failed modifier remove included. The get arms and base
+        // reset create none (the map's cached reads; `resetBaseValue` on an
+        // absent instance is a no-op). A stand's live map is the one the
+        // save packs, so it is the one that registers the instance here.
+        if let Target::Stand(stand_id) = target
+            && matches!(
+                id,
+                "attribute.base.set" | "attribute.modifier.add" | "attribute.modifier.remove"
+            )
+            && catalog.default_base("minecraft:armor_stand", key).is_some()
+            && let Some(a) = self.armor_stands.iter_mut().find(|a| a.id == stand_id)
+        {
+            a.live
+                .ensure_instance(&catalog, "minecraft:armor_stand", attribute, Vec::new);
+        }
+        // A stand's effects put their modifiers on its live map only, so reads
+        // and modifier admission take that one.
+        let stand = match target {
+            Target::Stand(stand_id) => self.armor_stands.iter().find(|a| a.id == stand_id),
+            _ => None,
+        };
+        let live_read = |kind| {
+            stand.and_then(|a| {
+                a.live
+                    .read(&catalog, "minecraft:armor_stand", attribute, kind, Vec::new)
+            })
+        };
+        let live_value = live_read(ValueKind::Computed);
+        let live_base = live_read(ValueKind::Base);
+        let full_id = if modifier_id.contains(':') {
+            modifier_id.to_owned()
+        } else {
+            format!("minecraft:{modifier_id}")
+        };
+        let live_modifier = stand
+            .and_then(|a| {
+                a.live
+                    .modifiers(&catalog, "minecraft:armor_stand", attribute, Vec::new)
+            })
+            .and_then(|list| list.into_iter().find(|m| m.id() == full_id))
+            .map(|m| m.amount());
         let map = self
             .generic_attributes(target, attribute)
             .ok_or_else(no_attribute)?;
@@ -1950,6 +2047,12 @@ impl Game<'_> {
                 {
                     horizon_client::mobs::armor::max_absorption_of(&*seen, 0.0, bonus)
                         .ok_or_else(no_attribute)?
+                } else if let Some(v) = if id == "attribute.get" {
+                    live_value
+                } else {
+                    live_base
+                } {
+                    v
                 } else if id == "attribute.get" {
                     seen.value(key).map_err(|_| no_attribute())?
                 } else {
@@ -2001,6 +2104,7 @@ impl Game<'_> {
                     AttributeWrite::add(modifier_id, value_arg, operation_named(op), true, false)
                         .ok_or_else(no_attribute)?;
                 if taken_by_gear
+                    || live_modifier.is_some()
                     || !self
                         .write_attribute(target, attribute, write)
                         .ok_or_else(no_attribute)?
@@ -2033,7 +2137,12 @@ impl Game<'_> {
                     .live_attribute_base(target, attribute)
                     .unwrap_or(cmd_base);
                 let write = AttributeWrite::Remove(modifier_id.to_owned());
-                let removed = self.write_attribute(target, attribute, write);
+                let mut removed = self.write_attribute(target, attribute, write.clone());
+                // An effect's modifier, on the stand's live map alone.
+                if removed == Some(false) && live_modifier.is_some() {
+                    self.write_live_attributes(target, attribute, write, 0.0);
+                    removed = Some(true);
+                }
                 if removed != Some(true) {
                     if removed == Some(false) {
                         let _ =
@@ -2052,11 +2161,14 @@ impl Game<'_> {
                 )
             }
             _ => {
-                let v = worn
-                    .as_ref()
-                    .unwrap_or(map)
-                    .modifier_value(key, modifier_id)
-                    .map_err(|_| no_modifier())?;
+                let v = match live_modifier {
+                    Some(v) => v,
+                    None => worn
+                        .as_ref()
+                        .unwrap_or(map)
+                        .modifier_value(key, modifier_id)
+                        .map_err(|_| no_modifier())?,
+                };
                 (
                     "commands.attribute.modifier.value.get.success",
                     vec![
@@ -2094,6 +2206,11 @@ impl Game<'_> {
             match target {
                 Target::Player => self.stop_riding(),
                 Target::Mob(rider) => self.dismount_mob(rider),
+                Target::General(rider) => {
+                    if let Some(vehicle) = super::super::native_entities::target_id(v) {
+                        self.stop_general_riding(rider, vehicle);
+                    }
+                }
                 _ => {
                     if let Some(id) = super::super::native_entities::target_id(target) {
                         let vehicle = super::super::native_entities::target_id(v);
@@ -2164,7 +2281,7 @@ impl Game<'_> {
     }
 
     /// `RideCommand.mount` once the targets are known: `target` (the player
-    /// in place or a mob) rides `vehicle`, as `startRiding(vehicle, true,
+    /// in place, a mob or a general entity) rides `vehicle`, as `startRiding(vehicle, true,
     /// true)` forces it (also for `native_mount`).
     pub(in crate::game) fn ride_mount(&mut self, target: Target, vehicle: Target) -> R<()> {
         let name = self.target_name(target);
@@ -2206,7 +2323,8 @@ impl Game<'_> {
         }
         // Existing simulated seats keep their rules. Other registered entities
         // use Entity.startRiding's forced relationship, not a mob-only stand-in.
-        if target != Target::Player
+        if !matches!(target, Target::Player | Target::General(_))
+            && !matches!(vehicle, Target::General(_))
             && (!matches!(target, Target::Mob(_))
                 || !matches!(
                     vehicle,
@@ -2798,6 +2916,10 @@ fn command_operation(ctx: &Context) -> horizon_world::attributes::Operation {
 #[cfg(test)]
 #[path = "attribute_missing_tests.rs"]
 mod attribute_missing_tests;
+
+#[cfg(test)]
+#[path = "stand_effect_tests.rs"]
+mod stand_effect_tests;
 
 #[cfg(test)]
 #[path = "swing_command_tests.rs"]

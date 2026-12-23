@@ -17,10 +17,11 @@ impl TagKey {
     }
 }
 
-/// Read merged block, item, fluid and damage type tags without borrowing the game's registry
-/// structs. Unknown tags answer false or an empty member list. A client reads the tags its server
-/// sent. Membership reads answer `None` before authoritative tags are loaded, on a client
-/// before its server's are applied, or while their key table is unavailable.
+/// Read merged block, item, fluid, entity type, block entity type and damage type tags without
+/// borrowing the game's registry structs. Unknown tags answer false or an empty member list. A
+/// client reads the tags its server sent. Membership reads answer `None` before authoritative
+/// tags are loaded, on a client before its server's are applied, or while their key table is
+/// unavailable.
 pub trait Tags {
     /// Resolve a validated name once. The name need not currently have members;
     /// retain its key across reloads. None if the runtime cannot allocate a name slot.
@@ -112,6 +113,19 @@ pub trait Tags {
             crate::world::phase::LoadAccess::Metadata,
         )
     }
+    /// The entity type tags `entity_type` (`minecraft:zombie`) is in
+    /// (`EntityType.getTags()`), sorted by tag name, over the merged entity type tags. Empty for
+    /// an entity type in no tag (or one no registry defines); `None` when authoritative tags are
+    /// unavailable and never a partial list.
+    fn entity_type_tags(&self, _entity_type: &str) -> Option<Vec<TagKey>> {
+        None
+    }
+    /// The block entity type tags `block_entity_type` (`minecraft:furnace`) is in
+    /// (`BuiltInRegistries.BLOCK_ENTITY_TYPE.wrapAsHolder(type).tags()`), sorted by tag name, as
+    /// `entity_type_tags`.
+    fn block_entity_type_tags(&self, _block_entity_type: &str) -> Option<Vec<TagKey>> {
+        None
+    }
     /// Every bound item tag name in the current authoritative snapshot (`HolderLookup.listTagIds`,
     /// `BuiltInRegistries.ITEM.getTags()`), including empty bound tags, sorted and without
     /// duplicates. Does not intern new [`TagKey`] slots; call [`Tags::key`] only for tags whose
@@ -141,6 +155,55 @@ pub trait Tags {
             "tags_fluid_tag_names",
             crate::world::phase::LoadAccess::Metadata,
         )
+    }
+}
+
+/// Unavailable tag service used by default on level views without tag tables:
+/// every read answers `None` without panicking.
+pub(crate) struct NoTags;
+
+impl Tags for NoTags {
+    fn key(&self, _id: &Identifier) -> Option<TagKey> {
+        None
+    }
+    fn name(&self, _tag: TagKey) -> Option<Identifier> {
+        None
+    }
+    fn is_in_tag(&self, _item: ItemKey, _tag: TagKey) -> Option<bool> {
+        None
+    }
+    fn items(&self, _tag: TagKey) -> Option<Vec<ItemKey>> {
+        None
+    }
+    fn fluids(&self, _tag: TagKey) -> Option<Vec<FluidKey>> {
+        None
+    }
+    fn blocks(&self, _tag: TagKey) -> Option<Vec<BlockKey>> {
+        None
+    }
+    fn item_tags(&self, _item: ItemKey) -> Option<Vec<TagKey>> {
+        None
+    }
+    fn block_tags(&self, _block: BlockKey) -> Option<Vec<TagKey>> {
+        None
+    }
+    fn fluid_tags(&self, _fluid: FluidKey) -> Option<Vec<TagKey>> {
+        None
+    }
+    fn entity_type_tags(&self, _entity_type: &str) -> Option<Vec<TagKey>> {
+        None
+    }
+    fn block_entity_type_tags(&self, _block_entity_type: &str) -> Option<Vec<TagKey>> {
+        None
+    }
+    fn item_tag_names(&self) -> Option<Vec<Identifier>> {
+        None
+    }
+    fn block_tag_names(&self) -> Option<Vec<Identifier>> {
+        None
+    }
+    fn fluid_tag_names(&self) -> Option<Vec<Identifier>> {
+        None
     }
 }
 

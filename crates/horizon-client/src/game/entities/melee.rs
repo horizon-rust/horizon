@@ -222,6 +222,36 @@ impl Game<'_> {
             self.swing_arm();
             return true;
         }
+        if !self.resident_entities.general.rows.is_empty()
+            && let Some((distance, Some(id))) = self.pick_entity_hit_at()
+            && let Some(target @ super::commands::Target::General(_)) = self.level_entity(id)
+        {
+            if !self.held_range_allows(distance) {
+                return false;
+            }
+            let kind = self.target_type(target);
+            let at = self.target_position(target).unwrap_or_default();
+            let mut canceled = false;
+            let dimension = self.dim.id();
+            self.native_attack_entity(dimension, id, &kind, at, &mut canceled);
+            if canceled || self.native_left_click_entity_event(id, &kind) {
+                return false;
+            }
+            if !self.entity_is_attackable(target) {
+                return false;
+            }
+            if self.level_entity(id) == Some(target) {
+                let ((_, scale, _, _), admitted) = self.melee_damage_with_admission(
+                    &kind,
+                    false,
+                    Some(super::wire_entity_id_to_u32(id)),
+                );
+                self.attack_nonliving_without_damage(&kind, scale, admitted);
+                self.swing_arm();
+                return true;
+            }
+            return false;
+        }
         // A painting nearer than the targeted block and mob breaks instead.
         if let Some((i, d)) = self.painting_hit()
             && self.mob_hit().is_none_or(|m| d < m.1)
@@ -276,17 +306,15 @@ impl Game<'_> {
         }
         let sweep = self.sweep_attack_position(scale, crit, &target_kind);
         let victim = self.mobs[index].position;
-        let (knockback, knockback_attack) = self.extra_knockback(
-            &target_kind,
-            Some([victim.x, victim.y, victim.z]),
-            scale,
-        );
+        let (knockback, knockback_attack) =
+            self.extra_knockback(&target_kind, Some([victim.x, victim.y, victim.z]), scale);
         let player = self.player.as_ref();
         let from = player.map(|p| [p.position.x, p.position.y, p.position.z]);
         if knockback_attack {
             self.audio
                 .play("minecraft:entity.player.attack.knockback", from, 1.0, 1.0);
         }
+        let weapon = self.held().cloned();
         let old_health = self.mobs[index].health;
         let source = match from {
             Some(f) => self.attack_source(f),
@@ -344,7 +372,9 @@ impl Game<'_> {
                         true,
                     );
                 }
-                self.stop_sprint_after_extra_knockback();
+                // causeExtraKnockback cuts the attacker's horizontal speed
+                // to 0.6 and stops its sprint.
+                self.special_attack_slowdown(knockback);
             }
             let mob = &self.mobs[index];
             let actual = old_health - mob.health; // Player.damageStatsAndHearts
@@ -427,13 +457,17 @@ impl Game<'_> {
             for event in queued {
                 match event {
                     horizon_client::mobs::MobEvent::Sound(s, at, volume, pitch) => {
-                        self.audio
-                            .play(&format!("minecraft:{s}"), Some(at), volume, pitch);
+                        self.audio.play(
+                            &horizon_client::mobs::entity_sounds::full_id(s),
+                            Some(at),
+                            volume,
+                            pitch,
+                        );
                     }
                     horizon_client::mobs::MobEvent::SourcedSound(s, source, at, volume, pitch) => {
                         self.audio.play_on(
                             source.index(),
-                            &format!("minecraft:{s}"),
+                            &horizon_client::mobs::entity_sounds::full_id(s),
                             Some(at),
                             volume,
                             pitch,
@@ -451,7 +485,11 @@ impl Game<'_> {
             for (at, velocities) in infested {
                 self.spawn_infested(at, velocities);
             }
-            self.weapon_hit(index);
+            self.weapon_hit(
+                index,
+                weapon.as_ref(),
+                creatures::damage_type(source.kind, true),
+            );
             // Player.attack: causeFoodExhaustion(0.1F) only when the hit hurt
             // (inside `if (wasHurt)`), after damageStatsAndHearts.
             if let Some(p) = self.player.as_mut()

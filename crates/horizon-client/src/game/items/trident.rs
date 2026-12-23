@@ -56,27 +56,54 @@ fn thrower_creative<'g>(
 ) -> bool {
     thrower.map_or(local, |conn| guest(conn).is_some_and(Guest::creative))
 }
+
+/// `EnchantmentHelper.pickHighestLevel(stack, TRIDENT_SOUND)` or
+/// `SoundEvents.TRIDENT_THROW`.
+fn trident_sound(
+    enchantments: &horizon_client::enchant::Enchantments,
+    stack: &ItemStack,
+) -> String {
+    enchantments
+        .pick_highest_level(stack, "minecraft:trident_sound")
+        .and_then(|entry| {
+            entry
+                .as_str()
+                .or_else(|| entry["sound_id"].as_str())
+                .map(str::to_owned)
+        })
+        .unwrap_or_else(|| "minecraft:item.trident.throw".to_owned())
+}
 impl Game<'_> {
-    /// The trident stack's maximum damage component, else its item's default.
-    pub(in crate::game) fn trident_max_damage(&self, stack: &ItemStack) -> u32 {
-        stack
-            .data()
-            .and_then(|data| match data.other("minecraft:max_damage") {
-                Some(horizon_core::nbt::Tag::Int(value)) => u32::try_from(*value).ok(),
-                _ => None,
-            })
-            .unwrap_or_else(|| self.items().get(&stack.item).map_or(250, |i| i.max_damage))
+    /// `ItemStack.nextDamageWillBreak`: a damageable stack (max_damage and
+    /// damage components, not unbreakable — a crafted unbreakable or
+    /// max_damage-removed trident never breaks) one point from its
+    /// (possibly overridden) maximum.
+    pub(in crate::game) fn trident_next_damage_will_break(&self, stack: &ItemStack) -> bool {
+        let items = self.items();
+        if !horizon_client::stations::is_damageable(items, stack) {
+            return false;
+        }
+        let max = horizon_client::stations::max_damage(items, stack);
+        let damage = (stack.damage.min(i32::MAX as u32) as i32).clamp(0, max.max(0));
+        damage >= max.wrapping_sub(1)
+    }
+    /// `EnchantmentHelper.pickHighestLevel(itemStack, TRIDENT_SOUND)` or
+    /// `SoundEvents.TRIDENT_THROW`: the sound both the throw and the Riptide
+    /// spin play (Riptide's own list, clamped to its third entry).
+    fn trident_sound(&self, stack: &ItemStack) -> String {
+        trident_sound(self.item_enchantments(), stack)
     }
     /// `TridentItem.use`: start the throw unless one more use would break it.
     /// Returns false for `InteractionResult.FAIL` (about to break, or Riptide
     /// while dry) so callers neither dip the hand nor consume the click.
     pub(super) fn use_trident(&mut self, stack: &ItemStack) -> bool {
-        if &*stack.item != "minecraft:trident" {
+        if &*stack.item != "minecraft:trident"
+            || !self.stack_can_perform(stack, super::item_abilities::ability::TRIDENT_THROW, true)
+        {
             return false;
         }
-        let max = self.trident_max_damage(stack);
         let riptide = stack.enchantment_level("minecraft:riptide") > 0;
-        if stack.damage >= max.saturating_sub(1) || (riptide && !self.in_water_or_rain()) {
+        if self.trident_next_damage_will_break(stack) || (riptide && !self.in_water_or_rain()) {
             return false;
         }
         self.start_using_item();
@@ -165,9 +192,13 @@ impl Game<'_> {
         if ticks < 10 {
             return;
         }
-        let Some(stack) = self.held().cloned() else {
+        let Some(stack) = self.held() else {
             return;
         };
+        if !self.stack_can_perform(stack, super::item_abilities::ability::TRIDENT_THROW, true) {
+            return;
+        }
+        let stack = stack.clone();
         let Some(eye) = self.eye_position() else {
             return;
         };
@@ -176,9 +207,11 @@ impl Game<'_> {
         if riptide > 0 && (!self.in_water_or_rain() || self.riding.is_some()) {
             return;
         }
-        if stack.damage >= self.trident_max_damage(&stack).saturating_sub(1) {
+        if self.trident_next_damage_will_break(&stack) {
             return;
         }
+        // `pickHighestLevel(TRIDENT_SOUND)` or the throw sound, for either branch.
+        let sound = self.trident_sound(&stack);
         let at = self
             .player
             .as_ref()
@@ -244,7 +277,6 @@ impl Game<'_> {
                 }
             }
             if !server_client {
-                let sound = format!("minecraft:item.trident.riptide_{}", riptide.min(3));
                 // level.playSound(null, player, sound, PLAYERS, 1, 1).
                 match (self.lan_acting_entity, at) {
                     (Some(player), Some(at)) => {
@@ -328,6 +360,8 @@ impl Game<'_> {
             shake: 0,
             dealt_damage: false,
             critical: false,
+            base_damage: 2.0,
+            pierce_level: 0,
             no_physics: false,
             returning: 0,
             pickup: if self.creative {
@@ -341,6 +375,7 @@ impl Game<'_> {
             owner_uuid: Some(owner_uuid),
             no_gravity: false,
             on_ground: false,
+            support: Default::default(),
             fire_ticks: 0,
             fall_distance: 0.0,
             sound_event: horizon_client::entity_nbt::TRIDENT_HIT_GROUND.to_owned(),
@@ -357,13 +392,8 @@ impl Game<'_> {
         });
         self.player_projectile_shot();
         // level.playSound(null, trident, sound, PLAYERS, 1, 1).
-        let throw = LevelSound::new(
-            "minecraft:item.trident.throw",
-            [start.x, start.y, start.z],
-            1.0,
-            1.0,
-        )
-        .in_source(SoundSource::Players);
+        let throw = LevelSound::new(&sound, [start.x, start.y, start.z], 1.0, 1.0)
+            .in_source(SoundSource::Players);
         self.play_bound_sound(throw, id, None);
     }
     /// `TridentItem.asProjectile` and `Projectile.spawnProjectileUsingShoot`:
@@ -383,6 +413,26 @@ impl Game<'_> {
         // Only a whole stack takes its ID along: two stacks never share one.
         let one = Self::one_of(stack);
         let mut t = ThrownTrident::remote(self.take_entity_id(), at, 0.0, 0.0);
+        // `AbstractArrow`'s positioned constructor, before ThrownTrident's own:
+        // the trident is its own `firedFromWeapon`, so its Piercing
+        // (`EnchantmentHelper.getPiercingCount`, `Math.max(0, count.intValue())`)
+        // becomes the pierce level when above 0, cast to a byte.
+        let ctx = horizon_client::enchant::EffectContext {
+            tool: Some(&one.item),
+            items: Some(world_items!(self)),
+            ..Default::default()
+        };
+        let pierce = world_stations!(self).enchantments.modify_value(
+            Some(&one),
+            "minecraft:projectile_piercing",
+            &ctx,
+            &mut self.world.random,
+            0.0,
+        );
+        let pierce = (pierce as i32).max(0);
+        if pierce > 0 {
+            t.pierce_level = pierce as i8;
+        }
         // The constructor's `getLoyaltyFromItem` draws from the level's random.
         t.loyalty = loyalty_from_item(
             &world_stations!(self).enchantments,
@@ -431,6 +481,12 @@ impl Game<'_> {
             g.player_hit(victim, "minecraft:trident", Some(direct), damage)
         });
     }
+    /// `ServerPlayer.canHarmPlayer` of the guest `conn` with itself.
+    fn may_harm_self(&self, conn: u32) -> bool {
+        let guest = self.lan.as_ref().and_then(|host| host.hub.guest(conn));
+        let team = guest.and_then(|g| self.score.board.players_team(&g.name));
+        self.player_may_harm(team, team)
+    }
     /// The connection of the guest whose entity id is `id`.
     fn trident_guest_conn(&self, id: u32) -> Option<u32> {
         self.lan
@@ -459,16 +515,37 @@ impl Game<'_> {
             None => self.player_team().cloned(),
         };
         let target = host.hub.guest(conn).and_then(|g| team_of(self, &g.name));
-        let refused = !self.player_may_harm(target.as_ref(), attacker.as_ref());
+        let refused = !self.player_may_harm(target.as_ref(), attacker.as_ref())
+            // Only a resolved player can make a PvP attack. A dispenser has no
+            // owner, and a drowned has a UUID but no matching player.
+            || (t.owner_uuid.is_some()
+                && t.owner_uuid == self.player_uuid_of(t.guest)
+                && !self.player_projectile_allowed(t.guest, conn));
         let shooter = self.player_attacker(t.guest);
         let from = [t.previous.x, t.previous.y, t.previous.z];
         self.guest_hit_by(conn, |g| {
             g.with_attack(attack, |g| {
                 g.combat.refuse_player_hit = refused;
                 g.combat.projectile_attacker = shooter;
-                g.attack_hits_player(damage, from, "minecraft:trident");
+                // `applyItemBlocking` reads the direct entity's pierce level, and
+                // a trident is an `AbstractArrow`: a dispensed Piercing trident
+                // passes a raised shield (`hurt_player_from` takes the flag back).
+                g.combat.piercing_hit = t.pierce_level > 0;
+                let hurt = g.attack_hits_player(damage, from, "minecraft:trident");
                 g.combat.refuse_player_hit = false;
                 g.combat.projectile_attacker = None;
+                // `ThrownTrident.onHitEntity` on a hurt player victim: the
+                // trident stack's own post-attack effects land on them, in
+                // their own game (as the generic path's guest scope does).
+                if hurt {
+                    g.projectile_weapon_post_attack(
+                        Some(Who::Player),
+                        &t.stack,
+                        Who::Player,
+                        "minecraft:trident",
+                        "minecraft:trident",
+                    );
+                }
             })
         });
     }
@@ -587,7 +664,7 @@ impl Game<'_> {
             let (fall_distance, fire_ticks, facts) = (t.fall_distance, t.fire_ticks, scene.facts);
             // HoneyBlock.entityInside, at the end of the move; `doSlideMovement`
             // resets the fall.
-            let (ticks, extinguished) =
+            let (ticks, extinguished, _) =
                 scene.apply_block_effects(from, to, fall_distance, fire_ticks, |state, p, _| {
                     if &*facts.get(state).name == "minecraft:honey_block"
                         && let Some(v) = horizon_client::projectiles::honey_slide(
@@ -771,8 +848,12 @@ impl Game<'_> {
             let stuck_tick = t.in_ground && !t.no_physics;
             // AbstractArrow.tick checks this before moving, and only its
             // flight branch reaches Projectile.tick (a stuck arrow does not).
+            // `AbstractArrow.canHitEntity`: the owner's whole vehicle tree
+            // is refused until the trident has left it, as the arrows are.
+            let mut owner_tree: Vec<Who> = Vec::new();
             if !stuck_tick && !t.left_owner {
-                let (_, _, owner_boxes) = self.thrown_ridden(owner_who, &targets);
+                let (tree, owner_boxes) = self.thrown_ridden(owner_who, &targets);
+                owner_tree = tree;
                 let swept = Aabb::new(
                     t.position.add_vector(Vec3::new(-HALF, 0.0, -HALF)),
                     t.position.add_vector(Vec3::new(HALF, 0.5, HALF)),
@@ -818,6 +899,24 @@ impl Game<'_> {
                 t.velocity = t.velocity.scale(f64::from(0.99f32));
             } else {
                 t.turn_towards_movement();
+                // `AbstractArrow.move`: the movement is clipped first
+                // (`clipIncludingBorder`), and the entity search runs only
+                // to where that clip stops, so a mob past a block face or
+                // past the world border is not hit: the border branch of
+                // `hitTargetOrDeflectSelf` below then runs instead.
+                let from = t.position;
+                let flight = t.velocity;
+                let clip =
+                    clip_block_hit(&self.world, self.res.facts(), self.collision, from, flight);
+                let end = clip.map_or(from.add_vector(flight), |(at, _, _)| at);
+                let border = border_stop(from, end, self.border.bounds());
+                // The clipped segment the entity search runs along: from to
+                // where the clip stops (the block face, or the border's
+                // clamped stop point, which for a diagonal flight is not on
+                // the flight ray — projecting it onto the ray would reach
+                // past the border crossing).
+                let stop = border.map_or(end, |b| b.at);
+                let clipped = Vec3::new(stop.x - from.x, stop.y - from.y, stop.z - from.z);
                 // Mobs on the path, then blocks.
                 let mut hit_mob = None;
                 // ProjectileUtil.computeMargin: the boxes it meets grow from
@@ -826,23 +925,27 @@ impl Game<'_> {
                 let grow = Vec3::new(margin, margin, margin);
                 if !t.dealt_damage {
                     for m in self.mobs.iter().filter(|m| m.alive()) {
+                        if !t.left_owner && owner_tree.contains(&Who::Mob(m.id)) {
+                            continue;
+                        }
                         if let Some(d) =
-                            segment_box(t.position, t.velocity, m.bounds().inflate(grow))
+                            segment_box(from, clipped, m.bounds().inflate(grow))
                             && hit_mob.is_none_or(|(_, best)| d < best)
                         {
                             hit_mob = Some((m.id, d));
                         }
                     }
                 }
-                // The other players of a served world are targets too (their own
-                // trident passes its thrower).
+                // The players of a served world are targets too, the thrower
+                // once the trident has left them and if they can harm
+                // themselves (`canHarmPlayer`).
                 if !t.dealt_damage {
                     for (who, b) in self.lan_projectile_targets() {
                         if let Who::Mob(id) = who
-                            && self
-                                .trident_guest_conn(id)
-                                .is_some_and(|c| Some(c) != t.guest)
-                            && let Some(d) = segment_box(t.position, t.velocity, b.inflate(grow))
+                            && let Some(conn) = self.trident_guest_conn(id)
+                            && (Some(conn) != t.guest || self.may_harm_self(conn))
+                            && (t.left_owner || !owner_tree.contains(&who))
+                            && let Some(d) = segment_box(from, clipped, b.inflate(grow))
                             && hit_mob.is_none_or(|(_, best)| d < best)
                         {
                             hit_mob = Some((id, d));
@@ -864,7 +967,8 @@ impl Game<'_> {
                         )
                     {
                         if let Who::Mob(id) = who
-                            && let Some(d) = segment_box(t.position, t.velocity, b.inflate(grow))
+                            && (t.left_owner || !owner_tree.contains(&who))
+                            && let Some(d) = segment_box(from, clipped, b.inflate(grow))
                             && hit_mob.is_none_or(|(_, best)| d < best)
                         {
                             hit_mob = Some((id, d));
@@ -878,9 +982,9 @@ impl Game<'_> {
                 // result while honey changes the motion).
                 let hit_at = hit_mob.map(|(id, d)| {
                     let at = Vec3::new(
-                        t.position.x + t.velocity.x * d,
-                        t.position.y + t.velocity.y * d,
-                        t.position.z + t.velocity.z * d,
+                        from.x + clipped.x * d,
+                        from.y + clipped.y * d,
+                        from.z + clipped.z * d,
                     );
                     (id, at)
                 });
@@ -967,6 +1071,12 @@ impl Game<'_> {
                         attack.projectile = Some(t.id as i32);
                         attack.projectile_is_arrow = true;
                         Self::set_projectile_weapon(&mut attack, Some(&t.stack));
+                        attack.direct_nbt = self
+                            .predicate_nbt(|g| {
+                                let uuid = g.uuid_for(t.id);
+                                Some(g.trident_nbt(&t, uuid))
+                            })
+                            .map(std::sync::Arc::new);
                         let mut hurt_events = Vec::new();
                         if let Some(m) = self.mobs.iter_mut().find(|m| m.id == id) {
                             let from = Some([t.position.x, t.position.y, t.position.z]);
@@ -986,7 +1096,6 @@ impl Game<'_> {
                                 },
                                 aim,
                                 [t.velocity.x, t.velocity.z],
-                                false,
                             );
                             if hurt {
                                 hurt_at = Some([m.position.x, m.position.y, m.position.z]);
@@ -1059,7 +1168,12 @@ impl Game<'_> {
                             self.command_damage_stand(id, "minecraft:trident", Some(by));
                         } else {
                             // ItemFrame.hurtServer: the item comes out, or the frame breaks.
-                            self.projectile_hurts_frame_from(id, cause, creative);
+                            self.projectile_hurts_frame_from(
+                                id,
+                                cause,
+                                creative,
+                                "minecraft:trident",
+                            );
                         }
                         // ThrownTrident.onHitEntity on another player.
                         if let Some(conn) = self.trident_guest_conn(id) {
@@ -1136,11 +1250,11 @@ impl Game<'_> {
                         {
                             // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
                             let victim = self.mob_entity(m);
-                            let direct = horizon_client::advancements::EntityView {
-                                kind: "minecraft:trident".into(),
-                                position: [t.position.x, t.position.y, t.position.z],
-                                ..Default::default()
-                            };
+                            let direct =
+                                self.projectile_view("minecraft:trident", t.position, |g| {
+                                    let uuid = g.uuid_for(t.id);
+                                    Some(g.trident_nbt(&t, uuid))
+                                });
                             self.thrower_hit(t.guest, &victim, direct, damage);
                         }
                         // Projectile.onHit: the landing is heard, at the hit.
@@ -1168,18 +1282,11 @@ impl Game<'_> {
                         );
                     }
                 } else {
-                    // AbstractArrow.tick: a zero-width ray clip of the movement
-                    // (`ClipContext.Block.COLLIDER`, no fluids), then
-                    // `AbstractArrow.onHitBlock` on a hit.
-                    let from = t.position;
-                    let flight = t.velocity;
-                    let clip =
-                        clip_block_hit(&self.world, self.res.facts(), self.collision, from, flight);
-                    // `clipIncludingBorder`: a ray that would leave the world
-                    // border stops on it instead.
-                    let end = clip.map_or(from.add_vector(flight), |(at, _, _)| at);
-                    let border = border_stop(from, end, self.border.bounds());
-                    // Block effects reach the clip location before onHitBlock backs off.
+                    // AbstractArrow.tick: the movement clip above
+                    // (`clipIncludingBorder`, which stops a ray that would
+                    // leave the world border on it instead), then
+                    // `AbstractArrow.onHitBlock` on a hit. Block effects
+                    // reach the clip location before onHitBlock backs off.
                     let fire_to = border.map_or(end, |b| b.at);
                     self.trident_block_effects(&mut t, from, fire_to);
                     // `hitTargetOrDeflectSelf` on the border: REVERSE at 0.2,
@@ -1205,6 +1312,7 @@ impl Game<'_> {
                             at,
                         )
                     });
+                    let hit_at = clip.map(|(at, _, _)| at);
                     let clip = clip.map(|(at, block, face)| (back_off(at, flight), block, face));
                     if canceled_block && let Some((stop, _, _)) = clip {
                         t.position = stop;
@@ -1225,14 +1333,28 @@ impl Game<'_> {
                         if t.stack.enchantment_level("minecraft:channeling") > 0 {
                             self.channel_rod_hit(from, flight, t.guest);
                         }
+                        // `ThrownTrident.hitBlockEnchantmentEffects`: the
+                        // stack's datapack hit-block effects at the struck
+                        // block, as on the generic trident path.
+                        if let Some(at) = hit_at {
+                            self.hit_block_enchantment_effects(
+                                &t.stack,
+                                block,
+                                at,
+                                "minecraft:trident",
+                                owner.map(|_| Who::Player),
+                                owner.and_then(|c| c.guest),
+                            );
+                        }
                         // 0.05 back along signum(movement), stopped, stuck, shaking.
                         t.position = stop;
                         t.velocity = Vec3::ZERO;
                         t.in_ground = true;
                         t.last_state = Some(self.world.block(block.x, block.y, block.z));
                         t.shake = 7;
-                        // `AbstractArrow.onHitBlock`: `setCritArrow(false)`.
+                        // `AbstractArrow.onHitBlock`: `setCritArrow(false)`, `setPierceLevel(0)`.
                         t.critical = false;
+                        t.pierce_level = 0;
                         let sound = t.hit_ground_sound();
                         self.audio
                             .play(&sound, Some([stop.x, stop.y, stop.z]), 1.0, 1.0);
@@ -1307,40 +1429,40 @@ impl Game<'_> {
         }
     }
     /// ThrownTridentRenderer.
-    pub(super) fn trident_geometry(&self, camera: glam::DVec3, alpha: f64, out: &mut Vec<Vertex>) {
+    pub(super) fn trident_geometry(
+        &self,
+        camera: glam::DVec3,
+        alpha: f64,
+    ) -> impl FnMut(&ThrownTrident, &mut Vec<Vertex>) + '_ {
         // AbstractArrow.shouldRenderAtSqrDistance: ten times the default.
         let range = 10.0
             * super::entity_culling::default_range(
                 glam::DVec3::splat(2.0 * HALF),
                 self.view_scale(),
             );
-        let live = self
-            .tridents
-            .iter()
-            .filter_map(|t| {
-                // EntityRenderer.shouldRender; ThrownTridentRenderer grows the box by 1.5. One
-                // only the ray scene's entity layer reaches is its alone (`ray_only`).
-                let sight = self.standing_entity_sight(
-                    camera,
-                    super::entity_culling::at(t.previous),
-                    super::entity_culling::at(t.position),
-                    alpha,
-                    2.0 * HALF,
-                    2.0 * HALF,
-                    range,
-                    1.5,
-                )?;
-                Some((t, sight.camera))
-            })
-            .map(|(t, seen)| {
-                let at = [
-                    t.previous.x + (t.position.x - t.previous.x) * alpha,
-                    t.previous.y + (t.position.y - t.previous.y) * alpha,
-                    t.previous.z + (t.position.z - t.previous.z) * alpha,
-                ];
-                (t, at, seen)
-            });
-        self.draw_tridents(camera, live, out);
+        let draw = self.draw_tridents(camera);
+        move |t, out| {
+            // EntityRenderer.shouldRender; ThrownTridentRenderer grows the box by 1.5. One
+            // only the ray scene's entity layer reaches is its alone (`ray_only`).
+            let Some(sight) = self.standing_entity_sight(
+                camera,
+                super::entity_culling::at(t.previous),
+                super::entity_culling::at(t.position),
+                alpha,
+                2.0 * HALF,
+                2.0 * HALF,
+                range,
+                1.5,
+            ) else {
+                return;
+            };
+            let at = [
+                t.previous.x + (t.position.x - t.previous.x) * alpha,
+                t.previous.y + (t.position.y - t.previous.y) * alpha,
+                t.previous.z + (t.position.z - t.previous.z) * alpha,
+            ];
+            draw(t, at, sight.camera, out);
+        }
     }
 
     pub(super) fn pickup_trident_geometry(
@@ -1357,27 +1479,23 @@ impl Game<'_> {
             }
             _ => None,
         });
-        self.draw_tridents(camera, taken, out);
+        let draw = self.draw_tridents(camera);
+        for (trident, at, seen) in taken {
+            draw(trident, at, seen, out);
+        }
+        self.mark_motion(out.len(), 0);
     }
 
-    fn draw_tridents<'a>(
+    fn draw_tridents(
         &self,
         camera: glam::DVec3,
-        tridents: impl Iterator<Item = (&'a ThrownTrident, [f64; 3], bool)>,
-        out: &mut Vec<Vertex>,
-    ) {
-        let Some(model) = &self.trident_model else {
-            return;
-        };
-        let Some(uv) = self
+    ) -> impl Fn(&ThrownTrident, [f64; 3], bool, &mut Vec<Vertex>) + '_ {
+        let uv = self
             .gui
             .atlas
             .sprites
             .get("entity/trident/trident")
-            .map(|r| [r.u0, r.v0, r.u1, r.v1])
-        else {
-            return;
-        };
+            .map(|r| [r.u0, r.v0, r.u1, r.v1]);
         // The texture's OptiFine emissive overlay, drawn again full bright.
         let glow = self
             .res
@@ -1388,8 +1506,12 @@ impl Game<'_> {
             .overlay("entity/trident/trident")
             .and_then(|e| self.gui.atlas.sprites.get(e))
             .map(|r| [r.u0, r.v0, r.u1, r.v1]);
-        for (t, at, seen) in tridents {
+        move |t, at, seen, out| {
+            let (Some(model), Some(uv)) = (&self.trident_model, uv) else {
+                return;
+            };
             // Frame generation and temporal upscaling follow its own flight and spin.
+            self.mark_entity(out.len(), "minecraft:trident");
             self.mark_motion(out.len(), Self::MOTION_OBJECT | u64::from(t.id));
             let p = glam::DVec3::from_array(at) - camera;
             let base = glam::Mat4::from_translation(p.as_vec3())
@@ -1453,7 +1575,6 @@ impl Game<'_> {
                 self.ray_only(out, start);
             }
         }
-        self.mark_motion(out.len(), 0);
     }
 }
 
@@ -1485,6 +1606,117 @@ mod tests {
             assert_eq!(t.position.y, 64.5);
             // (4, 0, 0) * -0.1, then the air drag.
             assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
+        });
+    }
+
+    /// `AbstractArrow.move` clips the movement with `clipIncludingBorder`
+    /// before the entity search, so a mob standing past the world border
+    /// is not hit through it: the trident stops on the border and bounces
+    /// instead, dealing no damage.
+    #[test]
+    #[ignore = "daily"]
+    fn a_trident_does_not_hit_a_mob_past_the_world_border() {
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            // The border's east edge at x = 3, short of the pig at 4.2.
+            game.border.set_size(6.0);
+            let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mob = Mob::new(77, pig, Vec3::new(4.2, 64.0, 0.5), 0.0);
+            let health = mob.health;
+            game.mobs.push(mob);
+            let mut t = super::ThrownTrident::remote(78, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
+            t.velocity = Vec3::new(4.0, 0.0, 0.0);
+            game.tridents.push(t);
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            game.tick_tridents();
+            assert_eq!(game.mobs[0].health, health, "no hit through the border");
+            let t = &game.tridents[0];
+            assert!(!t.dealt_damage);
+            assert!(!t.in_ground);
+            assert_eq!(t.position.x, 3.0 - f64::from(1.0e-5_f32));
+            // (4, 0, 0) * -0.1, then the air drag.
+            assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
+        });
+    }
+
+    /// The same, on a diagonal flight: the border's stop point clamps x and
+    /// z independently, so it is not on the flight ray; the entity search
+    /// along the clipped segment (from to that stop) still ends at the
+    /// border, and a pig whose box the original ray would enter past the
+    /// border crossing is not hit — the trident bounces on the border.
+    #[test]
+    #[ignore = "daily"]
+    fn a_trident_does_not_hit_a_mob_past_the_world_border_on_a_diagonal_flight() {
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            // The border's east and south edges at 3; the pig's box starts
+            // at x = 3.2, which the (4, 0, 2) ray from (0.5, 64.5, 0.5)
+            // would enter at 0.675, past the crossing at 0.625.
+            game.border.set_size(6.0);
+            let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mob = Mob::new(79, pig, Vec3::new(3.65, 64.0, 1.85), 0.0);
+            let health = mob.health;
+            game.mobs.push(mob);
+            let mut t = super::ThrownTrident::remote(80, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
+            t.velocity = Vec3::new(4.0, 0.0, 2.0);
+            game.tridents.push(t);
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            game.tick_tridents();
+            assert_eq!(game.mobs[0].health, health, "no hit through the border");
+            let t = &game.tridents[0];
+            assert!(!t.dealt_damage);
+            assert!(!t.in_ground);
+            assert_eq!(t.position.x, 3.0 - f64::from(1.0e-5_f32));
+            assert_eq!(t.position.z, 2.5);
+            // (4, 0, 2) * -0.1, then the air drag.
+            assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
+            assert_eq!(t.velocity.z, -0.2 * f64::from(0.99_f32));
+        });
+    }
+
+    /// The block-face arm of the same clip: `clipIncludingBorder` stops the
+    /// movement at the block face before the entity search, so a pig behind
+    /// a stone block on the flight path (no border involved) is not hit
+    /// through the wall — the trident sticks in the block instead.
+    #[test]
+    #[ignore = "daily"]
+    fn a_trident_does_not_hit_a_mob_past_a_block_face() {
+        use horizon_client::mobs::Mob;
+        use horizon_core::geometry::Vec3;
+        use std::sync::Arc;
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            game.world
+                .chunks
+                .insert((0, 0), Arc::new(horizon_client::chunk::Chunk::empty(0, 0)));
+            let stone = game
+                .pack
+                .assets
+                .registry
+                .default_state("minecraft:stone")
+                .unwrap();
+            game.world.set(2, 64, 0, stone).unwrap();
+            let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+            let mob = Mob::new(81, pig, Vec3::new(4.2, 64.0, 0.5), 0.0);
+            let health = mob.health;
+            game.mobs.push(mob);
+            let mut t = super::ThrownTrident::remote(82, Vec3::new(0.5, 64.5, 0.5), 0.0, 0.0);
+            t.velocity = Vec3::new(4.0, 0.0, 0.0);
+            game.tridents.push(t);
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            game.tick_tridents();
+            assert_eq!(game.mobs[0].health, health, "no hit through the block");
+            let t = &game.tridents[0];
+            assert!(!t.dealt_damage);
+            assert!(t.in_ground, "stuck in the block short of the pig");
+            assert_eq!(t.position.x, 2.0 - f64::from(0.05_f32));
+            assert_eq!(t.position.y, 64.5);
+            assert_eq!(t.position.z, 0.5);
+            assert_eq!(t.velocity, Vec3::ZERO);
         });
     }
 
@@ -1665,12 +1897,7 @@ mod tests {
             let mut mob = Mob::new(4246, kind, Vec3::new(2.5, 64.0, 2.5), 0.0);
             mob.no_ai = true;
             game.mobs.push(mob);
-            let mut t = super::ThrownTrident::remote(
-                4347,
-                Vec3::new(1.5, 64.5, 2.5),
-                0.0,
-                0.0,
-            );
+            let mut t = super::ThrownTrident::remote(4347, Vec3::new(1.5, 64.5, 2.5), 0.0, 0.0);
             t.stack.enchant("minecraft:fire_aspect", 1);
             t.velocity = Vec3::new(1.0, 0.0, 0.0);
             t.owner_uuid = None;
@@ -1702,10 +1929,8 @@ mod tests {
         use serde_json::json;
         use std::sync::Arc;
         crate::game::native_entity_refs::tests::with_game(|game| {
-            let root = std::env::temp_dir().join(format!(
-                "horizon-trident-attacker-{}",
-                std::process::id()
-            ));
+            let root = std::env::temp_dir()
+                .join(format!("horizon-trident-attacker-{}", std::process::id()));
             let pack = root.join("datapacks/postattack");
             let definitions = pack.join("data/trident_test/enchantment");
             std::fs::create_dir_all(&definitions).unwrap();
@@ -1787,7 +2012,12 @@ mod tests {
             game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
             game.level.player_uuid = Some([92, 0, 0, 1]);
             let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
-            let drowned = game.res.mob_types().get("minecraft:drowned").unwrap().clone();
+            let drowned = game
+                .res
+                .mob_types()
+                .get("minecraft:drowned")
+                .unwrap()
+                .clone();
             // The mob owner, far from every victim's path.
             let mut owner_mob = Mob::new(9101, drowned, Vec3::new(0.5, 64.0, 20.5), 0.0);
             owner_mob.no_ai = true;
@@ -1795,37 +2025,38 @@ mod tests {
             let owner_uuid = [91, 0, 0, 1];
             game.persist.uuids.insert(9101, owner_uuid);
 
-            let throw =
-                |game: &mut super::Game<'_>, victim_id: u32, trident_id: u32, feet: Vec3, owner: Option<[i32; 4]>| {
-                    let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
-                    mob.no_ai = true;
-                    let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
-                    chest.enchant("trident_test:thornback", 1);
-                    finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
-                    game.mobs.push(mob);
-                    let mut t = super::ThrownTrident::remote(
-                        trident_id,
-                        Vec3::new(feet.x - 1.0, feet.y + 0.5, feet.z),
-                        0.0,
-                        0.0,
-                    );
-                    t.stack.enchant("trident_test:drowned_hot", 1);
-                    t.velocity = Vec3::new(1.0, 0.0, 0.0);
-                    t.owner_uuid = owner;
-                    game.tridents.push(t);
-                    game.tickets.update(None);
-                    game.tick_tridents();
-                };
-            let mob_health =
-                |game: &super::Game<'_>, id: u32| {
-                    game.mobs.iter().find(|m| m.id == id).unwrap().health
-                };
+            let throw = |game: &mut super::Game<'_>,
+                         victim_id: u32,
+                         trident_id: u32,
+                         feet: Vec3,
+                         owner: Option<[i32; 4]>| {
+                let mut mob = Mob::new(victim_id, pig.clone(), feet, 0.0);
+                mob.no_ai = true;
+                let mut chest = super::ItemStack::new("minecraft:iron_chestplate", 1);
+                chest.enchant("trident_test:thornback", 1);
+                finalize::set_item_stack(&mut mob, finalize::CHEST, chest);
+                game.mobs.push(mob);
+                let mut t = super::ThrownTrident::remote(
+                    trident_id,
+                    Vec3::new(feet.x - 1.0, feet.y + 0.5, feet.z),
+                    0.0,
+                    0.0,
+                );
+                t.stack.enchant("trident_test:drowned_hot", 1);
+                t.velocity = Vec3::new(1.0, 0.0, 0.0);
+                t.owner_uuid = owner;
+                game.tridents.push(t);
+                game.tickets.update(None);
+                game.tick_tridents();
+            };
+            let mob_health = |game: &super::Game<'_>, id: u32| {
+                game.mobs.iter().find(|m| m.id == id).unwrap().health
+            };
             let mob_fire = |game: &super::Game<'_>, id: u32| {
                 game.mobs.iter().find(|m| m.id == id).unwrap().fire_ticks
             };
-            let player_health = |game: &super::Game<'_>| {
-                game.player.as_ref().unwrap().health.health()
-            };
+            let player_health =
+                |game: &super::Game<'_>| game.player.as_ref().unwrap().health.health();
 
             // Player-owned: the ignite's drowned-attacker requirement
             // refuses, and the thornback answers this game's player.
@@ -1856,11 +2087,7 @@ mod tests {
                 Some(owner_uuid),
             );
             assert!(mob_health(game, 9202) < 10.0, "the hit itself landed");
-            assert_eq!(
-                mob_fire(game, 9202),
-                80,
-                "attacker is the drowned owner"
-            );
+            assert_eq!(mob_fire(game, 9202), 80, "attacker is the drowned owner");
             assert!(
                 mob_health(game, 9101) < owner_before,
                 "thornback lands on the mob owner"
@@ -1962,6 +2189,191 @@ mod tests {
             "this game's player"
         );
         assert!(!super::thrower_creative(None, hub, false));
+    }
+
+    /// `TridentItem.releaseUsing`'s sound: `pickHighestLevel` over the
+    /// stack's `trident_sound` enchantments (clamped to the list), or the
+    /// throw sound when none provides one — for a data pack's own list too.
+    #[test]
+    fn trident_sound_picks_the_highest_level_enchantments_sound() {
+        use horizon_client::enchant::Enchantments;
+        let definition = serde_json::json!({"effects": {
+            "minecraft:trident_sound": ["test:soft", "test:loud"]
+        }});
+        let enchantments = Enchantments::default()
+            .with_entries([("test:sound", &definition)])
+            .unwrap()
+            .unwrap();
+        let mut stack = super::ItemStack::new("minecraft:trident", 1);
+        assert_eq!(
+            super::trident_sound(&enchantments, &stack),
+            "minecraft:item.trident.throw",
+            "no trident_sound enchantment: the throw sound"
+        );
+        stack.enchant("test:sound", 1);
+        assert_eq!(super::trident_sound(&enchantments, &stack), "test:soft");
+        stack.data_mut().enchantments[0].1 = 5;
+        assert_eq!(
+            super::trident_sound(&enchantments, &stack),
+            "test:loud",
+            "a level past the list clamps to its last entry"
+        );
+    }
+
+    /// `ItemStack.nextDamageWillBreak` is component-aware: a trident at its
+    /// last durability point refuses, but the same damage on an unbreakable
+    /// or max_damage-removed trident throws.
+    #[test]
+    #[ignore = "daily"]
+    fn an_unbreakable_trident_at_its_last_point_still_throws() {
+        use crate::game::game_tests::tests::server_game;
+        use horizon_core::nbt::Tag;
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.player = Some(
+            horizon_client::motion::PlayerMotion::new(
+                game.motion,
+                super::Vec3::new(4.5, 200.0, 4.5),
+            )
+            .unwrap(),
+        );
+        let mut stack = super::ItemStack::new("minecraft:trident", 1);
+        stack.damage = 249;
+        *game.held_mut() = Some(stack.clone());
+        assert!(
+            !game.use_trident(&stack),
+            "one more throw would break a plain trident at 249/250"
+        );
+        stack.data_mut().set_other(
+            "minecraft:unbreakable",
+            Some(Tag::Compound(Default::default())),
+        );
+        *game.held_mut() = Some(stack.clone());
+        assert!(game.use_trident(&stack), "unbreakable never breaks");
+        game.using = None;
+        game.release_trident(10);
+        assert_eq!(game.tridents.len(), 1, "the unbreakable trident is thrown");
+        assert_eq!(game.tridents[0].stack.damage, 249, "and takes no wear");
+
+        let mut removed = super::ItemStack::new("minecraft:trident", 1);
+        removed.damage = 249;
+        removed.data_mut().set_other(
+            "!minecraft:max_damage",
+            Some(Tag::Compound(Default::default())),
+        );
+        *game.held_mut() = Some(removed.clone());
+        assert!(
+            game.use_trident(&removed),
+            "without max_damage nothing can break either"
+        );
+    }
+
+    /// `ThrownTrident(level, x, y, z, stack)`, the dispenser's and the
+    /// ominous item spawner's: `AbstractArrow`'s constructor takes the trident
+    /// as its own weapon, so a trident enchanted with Piercing flies with
+    /// that pierce level, and saves it as `PierceLevel`.
+    #[test]
+    #[ignore = "daily"]
+    fn a_dispensed_trident_pierces_by_its_own_piercing() {
+        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
+        use horizon_core::geometry::Vec3;
+        with_probe(Action::Allow, true, |game, _| {
+            let shoot = |game: &mut crate::game::Game<'_>, piercing: Option<u32>| {
+                let mut stack = super::ItemStack::new("minecraft:trident", 1);
+                if let Some(level) = piercing {
+                    stack.enchant("minecraft:piercing", level);
+                }
+                let at = Vec3::new(0.5, 70.5, 0.5);
+                game.shoot_trident_item(at, [1.0, 0.0, 0.0], &stack, 1.1, 6.0, None);
+                game.tridents.last().expect("a trident").pierce_level
+            };
+            assert_eq!(shoot(game, None), 0);
+            assert_eq!(shoot(game, Some(3)), 3);
+            // `(byte) pierceLevel`: past 127 the byte wraps.
+            assert_eq!(shoot(game, Some(200)), -56);
+        });
+    }
+
+    /// `LivingEntity.applyItemBlocking` lets past a raised shield any
+    /// `AbstractArrow` whose pierce level is above 0, and a trident is one: a
+    /// dispensed Piercing trident hurts a guest holding up a shield, where a
+    /// plain one is blocked.
+    #[test]
+    #[ignore = "daily"]
+    fn a_piercing_trident_passes_a_guests_raised_shield() {
+        use horizon_core::geometry::Vec3;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            let hit = |game: &mut crate::game::Game<'_>, conn: u32, pierce: i8| {
+                game.lan
+                    .as_mut()
+                    .unwrap()
+                    .hub
+                    .update_guest(conn, |g| {
+                        g.loaded = true;
+                        g.load_timeout = 0;
+                        g.yaw = 0.0;
+                        g.offhand = Some(super::ItemStack::new("minecraft:shield", 1));
+                    })
+                    .unwrap();
+                game.as_guest(conn, |g| {
+                    g.using = Some((crate::game::shield::OFFHAND_SLOT, 20))
+                })
+                .unwrap();
+                // In front of the guest at (3, 64, 5), who faces +z.
+                let mut t =
+                    super::ThrownTrident::remote(90 + conn, Vec3::new(3.0, 64.5, 8.0), 0.0, 0.0);
+                t.previous = t.position;
+                t.pierce_level = pierce;
+                game.trident_hits_guest(&t, conn, 8.0, horizon_client::health::Attack::default());
+                game.lan.as_ref().unwrap().hub.guest(conn).unwrap().health
+            };
+            assert_eq!(hit(game, 12, 0), 20.0, "the shield blocks a plain trident");
+            assert_eq!(
+                hit(game, 13, 1),
+                12.0,
+                "a Piercing trident passes the shield"
+            );
+        });
+    }
+
+    /// `Projectile.canHitEntity`: a trident falling back on the guest who threw
+    /// it hits them once it has left them, and never before.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guests_trident_hits_its_thrower_only_after_leaving_them() {
+        use horizon_core::geometry::Vec3;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.tickets.update(None);
+            // The other guest stands away from the flight.
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            hub.update_guest(13, |g| g.position = [12.0, 64.0, 12.0])
+                .unwrap();
+            hub.update_guest(12, |g| {
+                g.loaded = true;
+                g.load_timeout = 0;
+            })
+            .unwrap();
+            for (left_owner, health) in [(false, 20.0), (true, 12.0)] {
+                let mut t = super::ThrownTrident::remote(90, Vec3::new(3.0, 66.5, 5.0), 0.0, 0.0);
+                t.velocity = Vec3::new(0.0, -1.0, 0.0);
+                t.owner_uuid = Some(horizon_client::lan::playerdata::uuid_ints(12));
+                t.guest = Some(12);
+                t.left_owner = left_owner;
+                game.tridents.clear();
+                game.tridents.push(t);
+                game.tick_tridents();
+                let thrower = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+                assert_eq!(thrower.health, health, "left: {left_owner}");
+            }
+        });
     }
 
     /// `ThrownTrident.tryPickup` leaves a trident in the world when `Inventory.add`
@@ -2156,7 +2568,7 @@ mod tests {
     #[test]
     #[ignore = "daily"]
     fn a_partial_survival_pickup_does_not_duplicate_a_stacked_trident() {
-        use crate::game::native_projectiles::impact_probe::{with_probe, Action};
+        use crate::game::native_projectiles::impact_probe::{Action, with_probe};
         use horizon_core::geometry::Vec3;
         use horizon_core::nbt::Tag;
 
@@ -2172,12 +2584,7 @@ mod tests {
             trident_stack
                 .data_mut()
                 .set_other("minecraft:max_stack_size", Some(Tag::Int(64)));
-            let mut trident = super::ThrownTrident::remote(
-                17,
-                Vec3::new(0.5, 65.0, 0.5),
-                0.0,
-                0.0,
-            );
+            let mut trident = super::ThrownTrident::remote(17, Vec3::new(0.5, 65.0, 0.5), 0.0, 0.0);
             trident.stack = trident_stack;
             trident.pickup = super::Pickup::Allowed;
             let catcher = super::Catcher {

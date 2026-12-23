@@ -30,7 +30,9 @@ The build a mod is made for is its pin, always a full commit sha in the file:
 - a wasm mod: `sdk` under `[package.metadata.horizon]` in `Cargo.toml`.
 
 `cargo horizon-mod new` writes the current Nightly's build, or `--horizon`'s. `cargo horizon-mod update` moves either
-pin. Wherever a build is given, these forms are accepted:
+pin. A native mod's `[native] game` and `mixins` belong to its build: both commands take them from that SDK's
+checked `sdk.json`, so they fit the SDK whichever build the tool itself came from. An SDK with another `content_api`
+than the tool's is refused, naming the `cargo horizon-mod` to install instead. Wherever a build is given, these forms are accepted:
 
 | Written | Means |
 |---|---|
@@ -61,6 +63,16 @@ reads the path. An editor needs that first command too: until it runs, `horizon-
 
 `.horizon/` is in the template's `.gitignore`, and the package walker skips it: it is never packed, copied by the
 launcher or sent to a registry.
+
+## Shared crates in standalone builds
+
+When `cargo horizon-mod` stages a native registry build, it prefers the versions in the pinned prebuilt
+SDK's game lock. A layout probe or a wasm group uses the versions shipped with the pinned API source
+(or the game checkout for an in-tree project). This applies to crates.io dependencies on the same
+Cargo-compatible version line: for example, a mod locked to `1.2.4` that asks for `1.2` can build with
+the game's `1.2.3`. A requirement of `=1.2.4` instead stops the build and names the conflict. Other
+lines, such as `2.x`, can coexist. This does not repin the project's existing lock or change the
+[launcher's registry lock rules](../../how-to/native-mods/01-the-mods-crate.md).
 
 ## Mirrors and offline use
 

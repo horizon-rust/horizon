@@ -1,7 +1,7 @@
 //! The save screen freezes simulation, but keeps pumping window events while
 //! snapshots are prepared in small batches and the region workers drain.
 use super::{ClientQuit, Game, loading_frame};
-use horizon_client::{Result, hud::HudBatch, text::Text};
+use horizon_client::{Result, fast_hash::FxHashSet, hud::HudBatch, text::Text};
 use mod_api::{ClosingSaveOperation, ClosingSaveStage};
 use std::{
     collections::{HashSet, VecDeque},
@@ -20,6 +20,19 @@ pub(super) struct ClosingSave {
     stage: Stage,
     disconnect_reason: Option<Text>,
 }
+/// Snapshots of the `owed` columns are saved as not lit. The level's own chunks are left as
+/// they are.
+fn unlit(
+    chunks: &mut [std::sync::Arc<horizon_client::chunk::Chunk>],
+    owed: &FxHashSet<(i32, i32)>,
+) {
+    for chunk in chunks {
+        if chunk.lit && owed.contains(&(chunk.x, chunk.z)) {
+            std::sync::Arc::make_mut(chunk).lit = false;
+        }
+    }
+}
+
 impl ClosingSave {
     pub(super) fn disconnecting(&self) -> bool {
         self.disconnect_reason.is_some()
@@ -28,7 +41,10 @@ impl ClosingSave {
 
 enum Stage {
     Generation,
-    Chunks(VecDeque<(i32, i32)>),
+    /// The chunks left to snapshot, and the columns that owed light when the stage began. No
+    /// tick, streaming update or light result runs while a closing save is pending, so that set
+    /// holds for the whole stage.
+    Chunks(VecDeque<(i32, i32)>, FxHashSet<(i32, i32)>),
     Entities(VecDeque<(i32, i32)>),
     Writes,
     Server,
@@ -88,49 +104,6 @@ pub(in crate::game) fn provenance_pot(
         let saved = maybe_disk_codec(true, || save::item_to_nbt(item));
         map.insert("item".into(), saved);
         super::spill::put_saved_entity(world, pos, tag);
-    }
-}
-
-/// The item of the decorated pot at `pos` as slot 0 of the block, in `view`, operating on an
-/// unloaded `chunk` directly (since `world.chunks` no longer contains it).
-fn provenance_pot_in_chunk(
-    view: &mut horizon_client::lan::provenance::View<'_>,
-    chunk: &mut std::sync::Arc<horizon_client::chunk::Chunk>,
-    items: &horizon_client::items::Items,
-    at: Location,
-) {
-    let Location::Block { pos, .. } = at else {
-        return;
-    };
-    let matches_pos = |t: &Tag| {
-        t.get("x") == Some(&Tag::Int(pos[0]))
-            && t.get("y") == Some(&Tag::Int(pos[1]))
-            && t.get("z") == Some(&Tag::Int(pos[2]))
-    };
-    let Some(mut tag) = chunk.saved.as_ref().and_then(|saved| {
-        saved
-            .block_entities
-            .iter()
-            .find(|t| matches_pos(t))
-            .cloned()
-    }) else {
-        return;
-    };
-    let mut item = maybe_disk_codec(true, || super::machines::pot_item(&tag, items));
-    let before = item.as_ref().map(|item| item.stack_id);
-    view.slot(at, &mut item);
-    if let Some(item) = &item
-        && before.is_some_and(|id| !id.same_id(item.stack_id))
-        && let Tag::Compound(map) = &mut tag
-    {
-        let saved = maybe_disk_codec(true, || save::item_to_nbt(item));
-        map.insert("item".into(), saved);
-        let chunk = std::sync::Arc::make_mut(chunk);
-        let saved = std::sync::Arc::make_mut(chunk.saved.get_or_insert_default());
-        match saved.block_entities.iter_mut().find(|t| matches_pos(t)) {
-            Some(old) => *old = tag,
-            None => saved.block_entities.push(tag),
-        }
     }
 }
 
@@ -241,102 +214,7 @@ impl Game<'_> {
                 provenance_pot(&mut view, &mut self.world, world_items!(self), at);
             }
             if view.changed_ids() {
-                // Queued directly, not through `World::mark_dirty`: an unload
-                // census runs after streaming removed the column, and the IDs
-                // it assigned must still select the chunk for its unload save
-                // before its block entities drop.
-                self.world.modified.insert((cx, cz));
-            }
-            self_ids.extend(view.finish());
-            census.push((Place::Chunk { dim, cx, cz }, self_ids));
-        }
-        Some(census)
-    }
-
-    /// Collect provenance for columns that `streaming.complete_commit` has already removed from
-    /// `self.world.chunks` (while their block entities are still resident in `self.world.block_entities`).
-    /// Reading `chunk.saved` and block states from `unloaded` preserves placed shulker box IDs
-    /// (`block_stack_ids`) and decorated pot items in the unload `Pass::Save` / `Pass::Unload` census.
-    pub(in crate::game) fn collect_unloaded_chunk_provenance(
-        &mut self,
-        unloaded: &mut [std::sync::Arc<horizon_client::chunk::Chunk>],
-    ) -> Option<ChunkProvenance> {
-        let mut host = self.lan.as_mut()?.hub.provenance_host_mut()?;
-        let dim = horizon_client::lan::provenance::dimension_id(self.dim.id());
-        let max_stack =
-            |stack: &horizon_client::items::ItemStack| stack.max_stack_size(world_items!(self));
-        let mut census = Vec::with_capacity(unloaded.len());
-        let pot = Tag::String("minecraft:decorated_pot".into());
-        for chunk in unloaded.iter_mut() {
-            let (cx, cz) = (chunk.x, chunk.z);
-            let mut self_ids = Vec::new();
-            if let Some(extras) = chunk.saved.as_ref() {
-                for &((x, y, z), id) in &extras.block_stack_ids {
-                    let state = chunk.block(x & 15, y, z & 15);
-                    self_ids.push(placed_shulker(
-                        dim,
-                        [x, y, z],
-                        id,
-                        self.res.facts().get(state).item.clone(),
-                    ));
-                }
-            }
-            let mut view = host.census_view(&max_stack);
-            let blocks = &mut self.world.block_entities;
-            let positions: Vec<_> = blocks.in_chunk((cx, cz)).copied().collect();
-            for (x, y, z) in positions {
-                let pos = (x, y, z);
-                if blocks
-                    .get(&pos)
-                    .is_none_or(|entity| entity.slots().is_empty())
-                {
-                    continue;
-                }
-                let asleep = blocks.is_asleep(&pos);
-                if let Some(entity) = blocks.get_mut(&pos) {
-                    for (slot, stack) in entity.slots_mut().iter_mut().enumerate() {
-                        view.slot(
-                            Location::Block {
-                                dim,
-                                pos: [x, y, z],
-                                slot: slot as u16,
-                            },
-                            stack,
-                        );
-                    }
-                }
-                if asleep {
-                    blocks.sleep(pos);
-                }
-            }
-            let pots: Vec<Tag> = chunk
-                .saved
-                .as_ref()
-                .into_iter()
-                .flat_map(|saved| &saved.block_entities)
-                .filter(|tag| tag.get("id") == Some(&pot) && tag.get("LootTable").is_none())
-                .cloned()
-                .collect();
-            for tag in pots {
-                let at = |key| match tag.get(key) {
-                    Some(&Tag::Int(v)) => Some(v),
-                    _ => None,
-                };
-                let (Some(x), Some(y), Some(z)) = (at("x"), at("y"), at("z")) else {
-                    continue;
-                };
-                let state = chunk.block(x & 15, y, z & 15);
-                if &*self.res.facts().get(state).name != "minecraft:decorated_pot" {
-                    continue;
-                }
-                let at = Location::Block {
-                    dim,
-                    pos: [x, y, z],
-                    slot: 0,
-                };
-                provenance_pot_in_chunk(&mut view, chunk, world_items!(self), at);
-            }
-            if view.changed_ids() {
+                // The IDs assigned by this census belong in the same save.
                 self.world.modified.insert((cx, cz));
             }
             self_ids.extend(view.finish());
@@ -369,14 +247,26 @@ impl Game<'_> {
 
 impl Game<'_> {
     /// Save the level's chunk tickets: `/forceload`'s in vanilla's `chunk_tickets.dat`, the
-    /// mods' in Horizon's own `mod_chunk_tickets.dat`.
+    /// mods' in Horizon's own `mod_chunk_tickets.dat`. Either that fails to write leaves its file
+    /// as it was and is a `TicketSaveError`: the caller saves the rest first.
     pub(super) fn save_chunk_tickets(&self) -> Result<()> {
-        self.save
-            .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets())?;
-        self.save
+        let commanded = self
+            .save
+            .save_chunk_tickets(self.streaming.commanded(), self.tickets.portal_tickets());
+        let mods = self
+            .save
             .save_mod_tickets(self.streaming.mod_tickets(), |slot| {
                 mod_api::TicketController::from_slot(slot).map(|c| c.id())
-            })
+            });
+        commanded.and(mods).map_err(|error| {
+            super::persist::TicketSaveError(format!("{}: {error}", self.dim.id())).into()
+        })
+    }
+    /// Drop the history of released mod tickets a save has taken in.
+    fn forget_saved_ticket_releases(&mut self) {
+        if let Some(carried) = self.save.carries_mod_tickets() {
+            self.streaming.forget_released_mod_tickets(carried);
+        }
     }
     pub(super) fn begin_closing_save(&mut self, quit: bool) -> Result<()> {
         if quit {
@@ -498,6 +388,17 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// The columns whose light is behind their blocks (`Streaming::owed_light`), marked to be
+    /// saved: a draining save writes them without `isLightOn`, so loading lights them again.
+    /// Nothing is lit here: blocks reach the disk without waiting for light.
+    fn mark_owed_light(&mut self) -> FxHashSet<(i32, i32)> {
+        let owed = self.streaming.owed_light(&self.world);
+        for &key in &owed {
+            self.world.mark_dirty(key);
+        }
+        owed
+    }
+
     /// `true` means the window can exit. The session lock stays in Game until
     /// every snapshot has been queued and every writer has synced its files.
     pub(super) fn poll_closing_save(&mut self) -> Result<bool> {
@@ -543,8 +444,11 @@ impl Game<'_> {
                                 self.native_proto_snapshots(&protos);
                                 if self.streaming.submit_protos(protos) {
                                     self.sync_dirty_tick_chunks();
+                                    self.restore_failed_chunks();
+                                    let owed = self.mark_owed_light();
                                     save.stage = Stage::Chunks(
                                         self.world.modified.iter().copied().collect(),
+                                        owed,
                                     );
                                 }
                                 break;
@@ -553,12 +457,13 @@ impl Game<'_> {
                     }
                     Ok(false)
                 }
-                Stage::Chunks(keys) => {
+                Stage::Chunks(keys, owed) => {
                     let poi_claims = self.poi_claim_snapshot();
                     let started = Instant::now();
                     for _ in 0..SNAPSHOTS_PER_FRAME {
                         let Some(&key) = keys.front() else { break };
-                        let chunks = self.with_entities(self.world.chunks.get(&key));
+                        let mut chunks = self.with_entities(self.world.chunks.get(&key));
+                        unlit(&mut chunks, owed);
                         self.native_full_chunk_snapshots(&chunks);
                         self.save.save_later_with_poi_claims(
                             &chunks,
@@ -595,8 +500,9 @@ impl Game<'_> {
                         self.prune_entity_memory();
                         self.save_raids();
                         self.save.save_attachments(&self.world.attachments)?;
-                        self.save_chunk_tickets()?;
+                        let tickets = self.save_chunk_tickets();
                         self.save_game_metadata(false)?;
+                        tickets?;
                         save.stage = Stage::Writes;
                     }
                     Ok(false)
@@ -605,7 +511,14 @@ impl Game<'_> {
                     let players = self.finish_player_autosaves(false)?;
                     let chunks = self.save.writes_finished()?;
                     let metadata = self.world_writes.writes_finished()?;
-                    Ok(chunks && players && metadata)
+                    if !chunks || !players || !metadata {
+                        return Ok(false);
+                    }
+                    self.restore_failed_chunks();
+                    self.save.ensure_durable()?;
+                    self.check_player_saves()?;
+                    self.message = Some(("Saved the game".into(), Instant::now()));
+                    Ok(true)
                 }
             }
         })();
@@ -712,7 +625,7 @@ impl Game<'_> {
             self.settings.gui_scale_inputs(),
         );
         let progress = match save.stage {
-            Stage::Chunks(_) => Some(0.25),
+            Stage::Chunks(..) => Some(0.25),
             Stage::Entities(_) => Some(0.5),
             Stage::Writes => Some(0.9),
             _ => None,
@@ -731,7 +644,7 @@ impl Game<'_> {
             };
             let stage = match save.stage {
                 Stage::Generation => ClosingSaveStage::Generation,
-                Stage::Chunks(_) => ClosingSaveStage::Chunks,
+                Stage::Chunks(..) => ClosingSaveStage::Chunks,
                 Stage::Entities(_) => ClosingSaveStage::Entities,
                 Stage::Writes => ClosingSaveStage::Writes,
                 Stage::Server => ClosingSaveStage::Server,
@@ -819,6 +732,19 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    /// Eager saves and asynchronous passes take their dirty keys before the
+    /// encoder runs. Retry rejected snapshots that are still resident on the
+    /// next level save, not on every tick.
+    pub(super) fn restore_failed_chunks(&mut self) -> HashSet<(i32, i32)> {
+        let failed = self.save.failed_chunk_writes();
+        for &key in &failed {
+            if self.world.chunks.contains_key(&key) {
+                self.world.modified.insert(key);
+            }
+        }
+        failed
+    }
+
     /// Save the level in place: its changed chunks, its entities and its raids.
     pub(super) fn save_level(&mut self, wait: bool) -> Result<()> {
         self.save_level_pass(wait, wait, true)
@@ -890,9 +816,11 @@ impl Game<'_> {
             self.land_residents();
         }
         self.regions.entities_before_save = None;
+        let mut partial_error = None;
         if !region {
             self.save_border();
-            self.save_chunk_tickets()?;
+            partial_error = self.save_chunk_tickets().err();
+            self.forget_saved_ticket_releases();
         }
         let deadline = Instant::now() + Duration::from_secs(30);
         loop {
@@ -919,6 +847,12 @@ impl Game<'_> {
             }
         }
         self.sync_dirty_tick_chunks();
+        self.restore_failed_chunks();
+        let owed = if drain {
+            self.mark_owed_light()
+        } else {
+            FxHashSet::default()
+        };
         let keys: Vec<_> = self.world.modified.iter().copied().collect();
         let census = self.collect_chunk_provenance(keys.iter().copied());
         // The level's attachments stay with the server's game (`World::lend` leaves them).
@@ -928,10 +862,8 @@ impl Game<'_> {
         if !self.region_write_allowed() {
             return Err(super::region_saves::RegionAbandoned.into());
         }
-        for key in &keys {
-            self.world.modified.remove(key);
-        }
-        let chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
+        let mut chunks = self.with_entities(keys.iter().filter_map(|k| self.world.chunks.get(k)));
+        unlit(&mut chunks, &owed);
         self.native_full_chunk_snapshots(&chunks);
         let poi_claims = self.poi_claim_snapshot();
         if !self.region_write_allowed() {
@@ -945,16 +877,23 @@ impl Game<'_> {
             fence,
             Some(poi_claims),
         )?;
+        // A refused submission must leave the next sweep or save able to retry.
+        for key in &keys {
+            self.world.modified.remove(key);
+        }
         // Prepare entities while the chunk writer runs, then use one barrier.
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());
         }
-        let mut limbo_error = None;
         if let Err(error) = self.save_entities_with(false, terminal_shutdown) {
-            if error.is::<super::persist::LimboEntityReadError>() {
-                limbo_error = Some(error);
-            } else {
+            if !error.is::<super::persist::LimboEntityReadError>() {
                 return Err(error);
+            }
+            // The ticket error comes first: an idle close handles it.
+            if partial_error.is_some() {
+                log::warn!("Horizon: the save also failed to read limbo entities: {error}");
+            } else {
+                partial_error = Some(error);
             }
         }
         if !region {
@@ -964,13 +903,27 @@ impl Game<'_> {
             if !self.region_write_allowed() {
                 return Err(super::region_saves::RegionAbandoned.into());
             }
-            self.save.flush()?;
-        }
-        if let Some(census) = census {
-            if publish_provenance {
-                self.publish_provenance_census(Pass::Save, &census);
+            let result = if durable {
+                self.save.flush()
             } else {
-                self.pending_provenance_saves.extend(census);
+                self.save.flush_columns(&keys)
+            };
+            let failed = self.restore_failed_chunks();
+            result?;
+            if let Some(mut census) = census {
+                if !failed.is_empty() {
+                    census.retain(|(place, _)| {
+                        !matches!(place, Place::Chunk { cx, cz, .. } if failed.contains(&(*cx, *cz)))
+                    });
+                }
+                if publish_provenance {
+                    self.publish_provenance_census(Pass::Save, &census);
+                } else {
+                    self.pending_provenance_saves.extend(census);
+                }
+            }
+            if durable {
+                self.save.ensure_durable()?;
             }
         }
         if !region && mod_api::__private::listened(mod_api::HookId::LevelSave) {
@@ -982,7 +935,7 @@ impl Game<'_> {
             self.ask_regions_to_save(durable);
             self.dispatch_region_save_ask(durable);
         }
-        if let Some(error) = limbo_error {
+        if let Some(error) = partial_error {
             return Err(error);
         }
         Ok(())

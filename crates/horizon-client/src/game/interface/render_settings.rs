@@ -164,8 +164,7 @@ impl Game<'_> {
     pub(super) fn apply_settings(&mut self) {
         self.bind_mod_mappings();
         // LocalPlayer.refreshChatAbilities: the chat shows what the Chat option allows.
-        let abilities = self.chat_abilities();
-        self.ui.chat.set_abilities(&self.gui.atlas.font, abilities);
+        self.refresh_chat_abilities();
         let old_radius = self.streaming.radius;
         // The streaming sweep and LOD plan resize their views around resident terrain.
         // An empty dedicated-server level keeps no circle around `(0, 0)` (vanilla has
@@ -182,6 +181,10 @@ impl Game<'_> {
         // These settings change the mesh itself, so resident sections need rebuilding.
         let leaf_culling = self.effective_leaf_culling();
         let (s, st) = (&self.settings, &self.streaming);
+        let greedy_meshing = s
+            .horizon
+            .greedy_meshing_effective(s.smooth_lighting, s.biome_blend);
+        let prev_greedy = horizon_client_render::mesher::greedy_meshing();
         let reload = (
             s.biome_blend,
             s.smooth_lighting,
@@ -189,6 +192,7 @@ impl Game<'_> {
             s.better_grass_mode(),
             s.horizon.opaque_ice,
             leaf_culling,
+            greedy_meshing,
         ) != (
             st.biome_blend,
             st.smooth_lighting,
@@ -196,6 +200,7 @@ impl Game<'_> {
             st.better_grass_mode,
             st.opaque_ice,
             st.leaf_culling,
+            prev_greedy,
         );
         self.streaming.biome_blend = self.settings.biome_blend;
         self.streaming.smooth_lighting = self.settings.smooth_lighting;
@@ -203,6 +208,9 @@ impl Game<'_> {
         self.streaming.better_grass_mode = self.settings.better_grass_mode();
         self.streaming.opaque_ice = self.settings.horizon.opaque_ice;
         self.streaming.leaf_culling = leaf_culling;
+        if greedy_meshing != prev_greedy {
+            horizon_client_render::mesher::set_greedy_meshing(greedy_meshing);
+        }
         if reload {
             self.all_sections_changed();
         }
@@ -315,8 +323,6 @@ impl Game<'_> {
         self.text_patches.get_mut().clear();
         self.prepared_world_texts.borrow_mut().clear();
         self.kept_block_entities.get_mut().clear();
-        // Mods' dynamic textures keep their names: only their pixels go up again.
-        self.dynamic_textures.forget_uploads();
         horizon_client::title_edition::reset_live_uploads();
         horizon_client::ui_theme::reset_atlas();
     }
@@ -360,6 +366,8 @@ impl Game<'_> {
         }
         // And has no wall for the world border.
         self.border_renderer.invalidate();
+        self.dynamic_textures
+            .set_max_side(renderer.max_texture_side());
         self.renderer = Some(renderer);
         self.forget_atlas_slots();
         if !world_kept {

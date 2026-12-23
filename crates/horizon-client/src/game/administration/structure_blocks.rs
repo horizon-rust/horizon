@@ -253,6 +253,9 @@ impl Game<'_> {
     /// `StructureTemplateManager.get`: the cache (misses included), else the
     /// world's saved structures, else the game's own.
     pub(super) fn template_entry(&mut self, name: &str) -> Option<TemplateEntry> {
+        if self.regions.worker && self.fns.refresh_resources(&self.regions.global) {
+            self.structure_templates.clear();
+        }
         if let Some(cached) = self.structure_templates.get(name) {
             return cached.clone();
         }
@@ -321,7 +324,7 @@ impl Game<'_> {
                     let nbt = self.world.block_entities.get(&at).map(|entity| {
                         let name = &*self.res.facts().get(state).name;
                         let mut tag = save::block_entity_encode::encode(at, entity, name);
-                        Self::write_pending_loot(&self.world, at, &mut tag);
+                        Self::write_pending_loot(&self.world, at, name, &mut tag);
                         let Tag::Compound(mut c) = tag else {
                             return Compound::new();
                         };
@@ -351,7 +354,7 @@ impl Game<'_> {
             size,
             blocks,
             &entities,
-            horizon_core::version::DATA_VERSION,
+            horizon_world::WORLD_DATA_VERSION,
         )
     }
 
@@ -360,10 +363,13 @@ impl Game<'_> {
     fn template_entities(&mut self, origin: [i32; 3], size: [i32; 3]) -> Vec<EntityInfo> {
         let min = origin.map(f64::from);
         let max = [0, 1, 2].map(|i| min[i] + f64::from(size[i]));
+        // Entities are kept by stored chunk; the box's position filter below stays as it was.
+        let alias = self.world.chunks.alias().clone();
         let chunks: HashSet<(i32, i32)> = (origin[0] >> 4..=(origin[0] + size[0] - 1) >> 4)
             .flat_map(|cx| {
                 (origin[2] >> 4..=(origin[2] + size[2] - 1) >> 4).map(move |cz| (cx, cz))
             })
+            .map(|(cx, cz)| alias.chunk(cx, cz))
             .collect();
         let mut out = Vec::new();
         for (_, tags) in self.entity_chunks(&chunks, false) {
@@ -421,7 +427,6 @@ impl Game<'_> {
     /// The static `StructureBlockEntity.saveStructure`: `getOrCreate`, then
     /// `fillFromWorld`, which leaves a template alone when a side of the area
     /// is empty; `ignore_air` is `ignoreBlocks = [AIR]`.
-    #[allow(clippy::too_many_arguments)]
     pub(super) fn save_structure_area(
         &mut self,
         name: &str,
@@ -445,7 +450,7 @@ impl Game<'_> {
                         [0; 3],
                         Vec::new(),
                         &[],
-                        horizon_core::version::DATA_VERSION,
+                        horizon_world::WORLD_DATA_VERSION,
                     )
                 },
                 |e| e.tag,

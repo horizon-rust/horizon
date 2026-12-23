@@ -66,8 +66,11 @@ impl Game<'_> {
         if !self.world.chunks.contains_key(&(cell.x >> 4, cell.z >> 4)) {
             return false;
         }
-        let mut damage =
-            horizon_client::falling_block::Damage::falling(&self.res.facts().get(state).name);
+        let data = self.res.behaviours().data(state);
+        let mut damage = horizon_client::falling_block::Damage::falling(
+            data.is(horizon_world::level::classes::Class::Anvil),
+            data.is(horizon_world::level::classes::Class::Brushable),
+        );
         if falling.hurts {
             damage.hurt_entities = true;
             damage.per_distance = 2.0;
@@ -88,6 +91,7 @@ impl Game<'_> {
             age: 0,
             no_gravity: false,
             on_ground: false,
+            support: Default::default(),
             drop_item: falling.drop_item,
             fall_distance: 0.0,
             stuck: Vec3::ZERO,
@@ -291,6 +295,7 @@ mod tests {
             let at = Vec3::new(0.5, 70.0, 0.5);
             game.falling.push(FallingBlock {
                 on_ground: false,
+                support: Default::default(),
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
                 join: Default::default(),

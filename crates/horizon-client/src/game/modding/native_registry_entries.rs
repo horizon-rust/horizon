@@ -8,7 +8,7 @@ use std::{collections::BTreeMap, sync::Arc};
 
 enum LocalRegistry<'a> {
     Enchantments(&'a horizon_client::enchant::Enchantments),
-    Advancements(&'a horizon_client::advancements::Tree),
+    Advancements(Arc<horizon_client::advancements::Tree>),
     Rules(&'a horizon_client::gamerules::RuleRegistry),
     Json(&'a BTreeMap<String, serde_json::Value>),
     HashJson(&'a std::collections::HashMap<String, serde_json::Value>),
@@ -70,14 +70,14 @@ impl Game<'_> {
         &self,
         registry: &str,
     ) -> Option<&std::collections::HashMap<String, serde_json::Value>> {
-        self.res.providers().registry(registry)
+        self.active_providers().registry(registry)
     }
     fn local_registry(&self, registry: &str) -> Option<LocalRegistry<'_>> {
         Some(match registry {
             "minecraft:enchantment" => {
                 LocalRegistry::Enchantments(self.active_enchantment_definitions())
             }
-            "minecraft:advancement" => LocalRegistry::Advancements(&self.adv.tree),
+            "minecraft:advancement" => LocalRegistry::Advancements(self.loaded_advancement_tree()),
             "minecraft:game_rule" => LocalRegistry::Rules(&self.level.rule_registry),
             "minecraft:predicate" => LocalRegistry::Json(&self.fns.store.predicates),
             "minecraft:item_modifier" => LocalRegistry::Json(&self.fns.store.item_modifiers),
@@ -180,6 +180,12 @@ impl Game<'_> {
         {
             return true;
         }
+        if let Some(tables) = &self.world_tables
+            && let Some(kind) = registry.strip_prefix("minecraft:")
+            && horizon_client::lan::data::world::KINDS.contains(&kind)
+        {
+            return tables.bound.files.contains(kind, id);
+        }
         if let Some(table) = self.local_registry(registry) {
             return table.contains(id);
         }
@@ -253,6 +259,12 @@ impl Game<'_> {
             }
             return network_entries(&remote.builtin, &remote.registries, &registry);
         }
+        if let Some(tables) = &self.world_tables
+            && let Some(kind) = registry.strip_prefix("minecraft:")
+            && horizon_client::lan::data::world::KINDS.contains(&kind)
+        {
+            return identifiers(tables.bound.files.entries(kind).map(|(id, _)| id));
+        }
         if let Some(table) = self.local_registry(&registry) {
             return identifiers(table.ids());
         }
@@ -271,7 +283,11 @@ impl Game<'_> {
             ));
         }
         if registry == "minecraft:trial_spawner" {
-            return identifiers(horizon_client::mobs::trial_spawner::registry_ids()?);
+            return identifiers(
+                horizon_client::mobs::trial_spawner::registry_ids()?
+                    .iter()
+                    .map(String::as_str),
+            );
         }
         if let Some(entries) = self.res.behaviours().live_features().and_then(|features| {
             features

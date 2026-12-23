@@ -62,12 +62,15 @@ pub struct EnchantmentInfo {
     /// Largest supported level.
     pub max_level: u32,
     /// Selection weight (`Enchantment.getWeight`, 1 to 1024).
+    #[wire(since = 3, absent = 0)]
     pub weight: u32,
     /// Anvil cost multiplier (`Enchantment.getAnvilCost`).
+    #[wire(since = 3, absent = 0)]
     pub anvil_cost: u32,
     /// Whether the enchantment is in the curse tag.
     pub curse: bool,
     /// The enchantment's description component as defined (`Enchantment.description`).
+    #[wire(since = 3, absent = Text::default())]
     pub description: Text,
 }
 
@@ -505,6 +508,7 @@ pub struct ItemAttributeModifier {
     /// The slots it applies in. `Any` when `named_slot` is set.
     pub slot: EquipmentSlotGroup,
     /// A mod-defined group, used instead of `slot` when set.
+    #[wire(since = 1, absent = None)]
     pub named_slot: Option<NamedSlotGroup>,
 }
 
@@ -838,6 +842,9 @@ pub enum ToolAbility {
     ShovelDouse,
     /// A hoe tills soil.
     HoeTill,
+    /// A fire starter lights a campfire, candle, or candle cake.
+    #[wire(since = 3)]
+    FirestarterLight,
 }
 
 /// Read-only context for a tool modification.
