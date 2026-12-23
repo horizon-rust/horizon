@@ -51,6 +51,7 @@ use std::{
     sync::Arc,
 };
 mod exclusions;
+mod fall_resets;
 mod restitution;
 
 /// A living entity jumped (`LivingEvent.LivingJumpEvent`).
@@ -2162,6 +2163,28 @@ impl MotionWorld<'_, '_, '_> {
         self.player.old_position = from;
         self.effects_from_blocks(BlockPass::ServerStuck)
     }
+    /// `ServerPlayer.fallDamageResettingHack` for a downward move its client sent, before that
+    /// move's fall check: portals and `#fall_damage_resetting` blocks its centre passes through
+    /// forget the fall, water its box touches zeroes it with the move's own drop. True if the
+    /// fall was forgotten. `portal_is_instant`: `players_nether_portal_default_delay` is 0.
+    pub fn server_fall_resets(
+        &mut self,
+        from: Vec3,
+        to: Vec3,
+        portal_is_instant: bool,
+    ) -> Result<bool> {
+        let mut resets = fall_resets::ServerFallResets {
+            m: self,
+            portal_is_instant,
+        };
+        use horizon_world::world_ray::{FallHackError, fall_reset_hack};
+        let count =
+            fall_reset_hack(&mut resets, to, from, 1_000_000).map_err(|error| match error {
+                FallHackError::Traversal(error) => error.into(),
+                FallHackError::World(error) => error,
+            })?;
+        Ok(count > 0)
+    }
     /// What `applyEffectsFromBlocks` does to a server's player along the
     /// moves its client sent since `from` (in its history): the damage of
     /// magma, cactus, lit campfires and grown sweet berry bushes, and powder
@@ -2548,7 +2571,7 @@ impl MotionWorld<'_, '_, '_> {
                     .flatten();
                 FallCell {
                     resets: false,
-                    water: water.map(|height| FallCell::water_box(at, height)),
+                    water: water.map(|height| FallCell::fluid_box(at, height)),
                 }
             },
         )

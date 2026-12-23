@@ -253,3 +253,50 @@ fn a_geyser_caps_only_the_slow_fall_of_a_guest_in_its_column() {
         "the server does not add a launch impulse"
     );
 }
+
+/// `ServerPlayer.fallDamageResettingHack` (26.4.1) sweeps each downward move a client sends: the
+/// guest falls 6 blocks, then 4 more on a slant through one cell in the air, and lands on dry
+/// stone two blocks further on. Nothing there: floor(10 - 3) = 7 damage. The shallowest flowing
+/// water zeroes the whole fall. A ladder (`#fall_damage_resetting`) forgets the first 6 blocks
+/// before the last 4 are added: floor(4 - 3) = 1.
+#[test]
+#[ignore = "daily"]
+fn a_guest_that_crosses_water_and_lands_dry_in_one_move_is_not_hurt() {
+    let mut resources = None;
+    let mut land = |cell: &str| {
+        let mut g = scene(&mut resources, false);
+        assert!(g.run_command("gamerule natural_health_regeneration false"));
+        assert!(g.run_command(&format!("setblock 11 102 12 {cell}")) || cell == "minecraft:air");
+        tick_with_moves(&mut g, &[104.0]);
+        assert_eq!(
+            g.lan.as_ref().unwrap().hub.guests[0]
+                .motion
+                .as_ref()
+                .unwrap()
+                .fall_distance,
+            6.0
+        );
+        g.lan.as_mut().unwrap().hub.guests.update(0, |guest| {
+            let to = play::MovePlayerPos {
+                x: 10.5,
+                y: 100.0,
+                z: 12.5,
+                flags: 1,
+            };
+            guest
+                .inbox
+                .push_back(InboxItem::Packet(S::MovePlayerPos(to), None));
+            guest
+                .inbox
+                .push_back(InboxItem::Packet(S::ClientTickEnd(Empty), None));
+        });
+        g.tick_lan_packets();
+        g.tick_lan(false);
+        let guest = &g.lan.as_ref().unwrap().hub.guests[0];
+        assert_eq!(guest.position, [10.5, 100.0, 12.5], "the move is accepted");
+        guest.health
+    };
+    assert_eq!(land("minecraft:air"), 13.0);
+    assert_eq!(land("minecraft:water[level=7]"), 20.0);
+    assert_eq!(land("minecraft:ladder"), 19.0);
+}

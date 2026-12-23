@@ -259,6 +259,9 @@ impl Game<'_> {
             let burn_immune = game.wears_burn_from_stepping_immunity();
             let breathes_under_water = game.player_breathes_under_water();
             let boat = game.riding_boat_fluid_box();
+            let portal_is_instant = (game.ui.rules)
+                .int_at(horizon_client::gamerules::vanilla::PLAYERS_NETHER_PORTAL_DEFAULT_DELAY)
+                == 0;
             // LivingEntity.getAirSupply reduction: the helmet's Respiration
             // level, which the window's sync_player_body sets but a served
             // guest's own body tick must set too.
@@ -337,9 +340,10 @@ impl Game<'_> {
             }
             let _ = w.server_stuck_in_blocks(start);
             let mut move_start = horizon_client::server_impulse::MoveStart::of(&w);
-            // Where the first move that went up ended, if one did, and whether the player
-            // was alive then: the hazards below may kill it later in this tick.
-            let mut rose = None;
+            // Where the first move that ended the tracked fall before landing (it went up, or
+            // passed a resetting block) ended, if one did, and whether the player was alive
+            // then: the hazards below may kill it later in this tick.
+            let mut fall_ended = None;
             let mut at = start;
             let had_moves = !moves.is_empty();
             for ((queued, moved), touching) in moves
@@ -361,6 +365,13 @@ impl Game<'_> {
                     w.player.collision.below = queued.vertical_collision_below;
                     let pos = w.legacy_on_position()?;
                     let state = w.block_state(pos)?;
+                    // ServerPlayer.updateFallDistanceAndCheckFallDamageForClientControlledEntity.
+                    if moved[1] < 0.0
+                        && !riding
+                        && w.server_fall_resets(at.subtract(movement), at, portal_is_instant)?
+                    {
+                        fall_ended.get_or_insert((at, !w.player.health.dead_or_dying()));
+                    }
                     if !touching {
                         w.check_fall_damage(moved[1], on_ground, state, pos)?;
                     }
@@ -375,7 +386,7 @@ impl Game<'_> {
                     // (`resetFallDistance`), after that move's own fall check.
                     if moved[1] > 0.0 {
                         w.player.fall_distance = 0.0;
-                        rose.get_or_insert((at, !w.player.health.dead_or_dying()));
+                        fall_ended.get_or_insert((at, !w.player.health.dead_or_dying()));
                     }
                     w.check_movement_statistics(movement)
                 })();
@@ -461,7 +472,7 @@ impl Game<'_> {
                 w.server_player_pose_tick()
             };
             let mut events = std::mem::take(&mut w.player.events);
-            if let Some((at, alive)) = rose {
+            if let Some((at, alive)) = fall_ended {
                 game.end_tracked_fall(at, alive);
             }
             // Hidden bodies must not melt snow, drain cauldrons or broadcast a hiss.

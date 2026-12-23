@@ -1236,7 +1236,7 @@ impl Mob {
                 let (fluid, height) = w.fluid_height(at.x, at.y, at.z);
                 FallCell {
                     resets: resets(w.world.block(at.x, at.y, at.z)),
-                    water: (fluid == Fluid::Water).then(|| FallCell::water_box(at, height as f32)),
+                    water: (fluid == Fluid::Water).then(|| FallCell::fluid_box(at, height as f32)),
                 }
             },
         );

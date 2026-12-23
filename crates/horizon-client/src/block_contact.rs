@@ -800,8 +800,8 @@ pub struct FallCell {
     pub water: Option<horizon_core::geometry::Aabb>,
 }
 impl FallCell {
-    /// The box of water `height` deep at `at`, as `Fluid.getAABB` adds it up (in `float`).
-    pub fn water_box(at: BlockPos, height: f32) -> horizon_core::geometry::Aabb {
+    /// The box of a fluid `height` deep at `at`, as `Fluid.getAABB` adds it up (in `float`).
+    pub fn fluid_box(at: BlockPos, height: f32) -> horizon_core::geometry::Aabb {
         use horizon_core::geometry::{Aabb, Vec3};
         let (x, y, z) = (f64::from(at.x), f64::from(at.y), f64::from(at.z));
         let top = f64::from(at.y as f32 + height);
