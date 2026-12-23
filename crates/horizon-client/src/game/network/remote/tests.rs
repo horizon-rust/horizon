@@ -77,8 +77,8 @@ fn vehicle_tick_missing_seat_still_collides_with_a_boat() {
         game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
         game.boats
             .push(Boat::new(9, "oak".into(), Vec3::new(0.5, 64.0, 1.625), 0.0));
-        let me = game.remote.as_ref().unwrap().entity_id;
-        game.remote_set_passengers(42, &[me]);
+        // The vehicle the player sits in is gone: the tick detaches the rider and walks it.
+        game.riding = Some(42);
         game.tick_local_player(Vec::new(), Vec3::new(0.0, 0.0, 0.6), 7, None)
             .unwrap();
         let player = game.player.as_ref().unwrap();

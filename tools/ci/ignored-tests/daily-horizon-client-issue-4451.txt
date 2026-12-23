@@ -587,7 +587,7 @@ horizon-client game::entity::restore_tests::restoring_keeps_both_owners_bound_an
 horizon-client game::entity::taken_pass_tests::data_merge_preserves_two_distinct_other_joins_for_every_runtime_kind lib daily resources
 horizon-client game::entity::taken_pass_tests::lifecycle_fixture_walks_fangs_owners lib daily resources
 horizon-client game::entity::taken_pass_tests::lifecycle_fixture_walks_other_owners lib daily resources
-horizon-client game::entity::taken_pass_tests::mob_tick_restores_spawn_buffer_before_multiple_survivors_without_renumbering lib daily resources
+horizon-client game::entity::taken_pass_tests::mob_tick_restores_multiple_survivors_before_spawn_buffer_without_renumbering lib daily resources
 horizon-client game::entity_die_tests::entity_die_commands lib daily resources
 horizon-client game::entity_die_tests::entity_die_explosions lib daily resources
 horizon-client game::entity_initialization::tests::a_loaded_entity_reads_its_saved_attachments_over_the_listeners_and_is_named_by_type lib daily resources
