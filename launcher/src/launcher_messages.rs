@@ -114,9 +114,7 @@ impl Launcher {
                     self.keychain = account::no_keychain(&self.accounts.accounts);
                     // A start under way shows it itself, with the rest it has to say.
                     if self.starting_client.is_none() {
-                        if let Some(said) = account::take_unsaved() {
-                            self.client_error = Some(said);
-                        }
+                        self.client_error = account::with_unsaved(self.client_error.take());
                     }
                 }
                 Msg::AccountRemoved(uuid, generation, result) => {
@@ -149,7 +147,7 @@ impl Launcher {
                             self.client = Some(launched.running);
                             self.client_home = Some(home);
                             self.client_run = Some((id, Instant::now()));
-                            self.client_error = account::take_unsaved();
+                            self.client_error = account::with_unsaved(None);
                             if stopped {
                                 // Stop was pressed as the game was being created.
                                 self.stop_client();
@@ -165,6 +163,7 @@ impl Launcher {
                             } else {
                                 self.client_error = Some(e);
                             }
+                            self.client_error = account::with_unsaved(self.client_error.take());
                         }
                     }
                 }
@@ -231,6 +230,7 @@ impl Launcher {
                             account::discard_unread_sessions();
                         }
                     }
+                    self.client_error = account::with_unsaved(self.client_error.take());
                     // No game started: the registry update it stopped runs now.
                     if self.client.is_none() && std::mem::take(&mut self.registry_after_exit) {
                         self.mods_auto_update();

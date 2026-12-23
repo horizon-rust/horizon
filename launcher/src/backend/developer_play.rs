@@ -58,6 +58,10 @@ pub fn client_as_with_recheck(
             }
         }
     };
+    // Before anything below can fail.
+    if let Some(e) = account::take_unsaved() {
+        eprintln!("{e}");
+    }
     let prepared_step = PlayStepTimer::start("checking prepared files");
     if let Err(e) = need_prepared(tag) {
         prepared_step.failed(PlayStepFailure::Unavailable);
@@ -81,9 +85,6 @@ pub fn client_as_with_recheck(
         cmd.envs(session.env);
         if let Some(e) = session.offline {
             eprintln!("Playing offline: {e}");
-        }
-        if let Some(e) = account::take_unsaved() {
-            eprintln!("{e}");
         }
     } else {
         crate::developer_offline::mark(&mut cmd);

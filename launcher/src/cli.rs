@@ -1684,11 +1684,12 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                     let list = server_list::List::load(&instance.home);
                     server_list::find(&list, &server).map_or(server, |(_, s)| s.ip)
                 });
-                let mut cmd =
-                    backend::java_game(&instance, server.as_deref(), &|line| eprintln!("{line}"))?;
+                let cmd =
+                    backend::java_game(&instance, server.as_deref(), &|line| eprintln!("{line}"));
                 if let Some(e) = account::take_unsaved() {
                     eprintln!("{e}");
                 }
+                let mut cmd = cmd?;
                 cmd.args(arg);
                 let vars = instance.vars(cmd.get_program());
                 cmd.envs(vars.iter().map(|(k, v)| (k, v)));

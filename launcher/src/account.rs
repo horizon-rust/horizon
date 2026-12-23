@@ -2771,6 +2771,14 @@ pub fn take_unsaved() -> Option<String> {
     (!held.is_empty()).then(|| std::mem::take(&mut *held).join("\n"))
 }
 
+/// What the window says (`said`, a launch error for one), and [`take_unsaved`] after it.
+pub fn with_unsaved(said: Option<String>) -> Option<String> {
+    match (said, take_unsaved()) {
+        (Some(said), Some(unsaved)) => Some(format!("{}\n{unsaved}", crate::i18n::tr(&said))),
+        (said, unsaved) => said.or(unsaved),
+    }
+}
+
 fn note_unsaved(said: String) {
     let mut held = UNSAVED.lock().unwrap_or_else(|e| e.into_inner());
     if !held.contains(&said) {

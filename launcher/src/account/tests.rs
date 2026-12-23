@@ -1581,12 +1581,40 @@ fn a_renewal_that_lasts_only_this_run_is_said_once() {
     signed_in(&items, &secrets("old-token", true));
     let code = std::sync::Arc::new(Mutex::new(-67030));
     let store = ThisRun::new(Box::new(MacKeychain(items, code)));
-    let renew = || session::refresh_with(&ep, Some("test-client"), &store, &notch(), &nowhere());
-    assert_eq!(renew().state, session::State::Ready);
+    let status = session::refresh_with(&ep, Some("test-client"), &store, &notch(), &nowhere());
+    assert_eq!(status.state, session::State::Ready);
     let said = take_unsaved().expect("the player is told");
     assert!(said.contains("lasts only until you close it"), "{said}");
-    assert_eq!(renew().state, session::State::Ready);
+    // The next renewal starts from the renewed token, not the one still in the Keychain.
+    let kept = secrets_in(&store, UUID).unwrap();
+    assert_eq!(kept.refresh_token, "ms-refresh-2");
+    keep_renewed(&store, UUID, "renewed again").unwrap();
     assert_eq!(take_unsaved(), None, "said once");
+}
+
+/// Play renews the sign-in, then the game doesn't start.
+#[test]
+fn a_launch_that_fails_still_says_the_sign_in_lasts_only_this_run() {
+    let _guard = unsaved_guard();
+    let _ = take_unsaved();
+    let (_, ep) = mock(|_| {});
+    let items = std::sync::Arc::new(MemoryStore::default());
+    let stale = Secrets {
+        minecraft_expires_at: now() + 60,
+        ..secrets("old-token", true)
+    };
+    let mut accounts = signed_in(&items, &stale);
+    let code = std::sync::Arc::new(Mutex::new(-67030));
+    let store = ThisRun::new(Box::new(MacKeychain(items, code)));
+    launch(&ep, Some("test-client"), &store, &mut accounts).unwrap();
+    let said = with_unsaved(Some("The game's files are missing.".into())).unwrap();
+    assert!(
+        said.starts_with("The game's files are missing.\n"),
+        "{said}"
+    );
+    assert!(said.contains("lasts only until you close it"), "{said}");
+    let next = with_unsaved(Some("Another error.".into()));
+    assert_eq!(next.as_deref(), Some("Another error."), "said once");
 }
 
 /// Constructs native errors, without creating or reading any Keychain entry.
