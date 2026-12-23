@@ -308,7 +308,7 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        self.clear_chat_for_new_session(false);
         self.set_screen(Screen::Playing);
         self.hide_title();
         self.dim = Dim::Overworld;
@@ -467,6 +467,7 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            own_synced: Default::default(),
             flash_on_set_health: false,
             game_mode: 0,
             chat: Vec::new(),
@@ -622,7 +623,7 @@ impl Game<'_> {
         self.ui.registries = Default::default();
         self.build_registries();
         self.ui.registries.permission = 0;
-        self.ui.chat.clear();
+        self.clear_chat_for_new_session(false);
         self.set_screen(Screen::Playing);
         self.title = None;
         self.dim = Dim::Overworld;
@@ -752,6 +753,7 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            own_synced: Default::default(),
             flash_on_set_health: false,
             game_mode: 0,
             chat: Vec::new(),
