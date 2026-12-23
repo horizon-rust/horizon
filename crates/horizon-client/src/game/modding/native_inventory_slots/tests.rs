@@ -77,6 +77,8 @@ thread_local! {
     static OWN_OPEN: Cell<bool> = const { Cell::new(false) };
     static WRONG_BACKING: Cell<bool> = const { Cell::new(false) };
     static LEAK_OPEN: Cell<bool> = const { Cell::new(false) };
+    /// The callback of the back provider or the dynamic slot that panics.
+    static PANIC_IN: Cell<&'static str> = const { Cell::new("") };
 }
 
 /// Per-player journaled back-slot storage in player slot 20 (distinct from redirect's slot 21)
@@ -109,7 +111,9 @@ impl PlaceProvider for BackProvider {
         if want == 0 {
             return 0;
         }
-        place.insert(host, tx, resource, want)
+        let put = place.insert(host, tx, resource, want);
+        assert_ne!(PANIC_IN.get(), "insert", "after the write");
+        put
     }
     fn extract(
         &self,
@@ -119,7 +123,9 @@ impl PlaceProvider for BackProvider {
         resource: &mod_api::ItemResource,
         amount: u32,
     ) -> u32 {
-        Self::slot(key).extract(host, tx, resource, amount)
+        let took = Self::slot(key).extract(host, tx, resource, amount);
+        assert_ne!(PANIC_IN.get(), "extract", "after the write");
+        took
     }
 }
 
@@ -314,6 +320,7 @@ impl InventorySlot for DynamicSlot {
         ))
     }
     fn may_place(&self, _: &dyn Host, _: PlayerRef, _: &mod_api::ItemStack) -> bool {
+        assert_ne!(PANIC_IN.get(), "may_place");
         true
     }
 }
@@ -379,6 +386,7 @@ fn with_inv_mod(test: impl FnOnce(&mut Game<'_>)) {
     OWN_OPEN.set(false);
     WRONG_BACKING.set(false);
     LEAK_OPEN.set(false);
+    PANIC_IN.set("");
     let mods: mod_api::Mods =
         vec![ModEntry::new("inv_slot_fixture", Box::new(InventoryMod))].into();
     mod_platform::testing::with_mods(mods, || with_base_game(test));

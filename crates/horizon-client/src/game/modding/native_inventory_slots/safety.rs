@@ -207,3 +207,86 @@ fn shift_click_leaves_worn_armour_and_offhand_items_to_vanilla() {
         assert!(g.inventory.iter().all(Option::is_none));
     });
 }
+
+/// A mod that panics in a click fails that click only: the server goes on, nothing is lost or
+/// doubled, the client is told what it really has, and the next click works.
+#[test]
+#[ignore = "daily"]
+fn a_panicking_slot_callback_fails_the_click_and_keeps_the_items() {
+    let dynamic = "inv_slot_fixture:dynamic";
+    with_inv_mod(|game| {
+        DYNAMIC_OPEN.set(true);
+        open_to_lan(game);
+        let (p, rx) = lan_guest_rev(1, 3);
+        game.lan.as_mut().unwrap().hub.guests.push(p);
+        for (callback, shift, from_slot) in [
+            ("may_place", false, false),
+            ("insert", false, false),
+            ("extract", false, true),
+            ("may_place", true, false),
+            ("insert", true, false),
+            ("extract", true, true),
+        ] {
+            game.lan.as_mut().unwrap().hub.guests.update(0, |p| {
+                p.inventory.fill(None);
+                p.carried = None;
+                let dirt = Some(ItemStack::new("minecraft:dirt", 1));
+                if from_slot {
+                    p.inventory[20] = dirt;
+                } else if shift {
+                    p.inventory[9] = dirt;
+                } else {
+                    p.carried = dirt;
+                }
+            });
+            game.sync_guest_inventory_extra_slots(1, true);
+            let _ = sent_packets(&rx);
+
+            let click = |game: &mut Game<'_>| {
+                if !shift {
+                    let pickup = menu_extra_inventory::Pickup {
+                        generation: 0,
+                        id: dynamic.into(),
+                        right: false,
+                    };
+                    let data = menu_extra_inventory::encode_pickup(&pickup).unwrap();
+                    send_extra(game, 1, data);
+                } else if from_slot {
+                    let quick = menu_extra_inventory::QuickMove {
+                        generation: 0,
+                        id: dynamic.into(),
+                    };
+                    let data = menu_extra_inventory::encode_quick_move(&quick).unwrap();
+                    send_extra(game, 1, data);
+                } else {
+                    let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                    let at = g.inventory.iter().position(Option::is_some).unwrap();
+                    send_inventory_quick_move(game, 1, if at < 9 { at + 36 } else { at } as i16);
+                }
+            };
+            // In the registered slot, and anywhere on the player.
+            let counts = |game: &Game<'_>| {
+                let g = game.lan.as_ref().unwrap().hub.guest(1).unwrap();
+                let held: u32 = g.inventory.iter().map(count_of).sum();
+                (count_of(&g.inventory[20]), held + count_of(&g.carried))
+            };
+            let case = format!("{callback}, shift {shift}");
+            PANIC_IN.set(callback);
+            click(game);
+            assert_eq!(counts(game), (u32::from(from_slot), 1), "{case}");
+            // Shift-clicks into a slot go on to vanilla's quick move, which answers itself.
+            if from_slot || !shift {
+                let sent = sent_packets(&rx);
+                assert!(last_snapshot(&sent).is_some(), "{case}");
+                assert!(
+                    sent.iter()
+                        .any(|p| matches!(p, C::ContainerSetContent(c) if c.container == 0)),
+                    "{case}"
+                );
+            }
+            PANIC_IN.set("");
+            click(game);
+            assert_eq!(counts(game), (u32::from(!from_slot), 1), "{case}");
+        }
+    });
+}

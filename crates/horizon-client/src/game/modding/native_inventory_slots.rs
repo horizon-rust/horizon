@@ -389,7 +389,7 @@ impl Game<'_> {
             }
             ExtraClick::QuickMove => quick_move_to_inventory(host, uuid, &at, max),
         };
-        if observation.is_some() {
+        let done = if observation.is_some() {
             let place = backing.as_ref().expect("validated provenance backing");
             let concrete = match place.stack(self) {
                 Some(stack) => match stack.try_into_engine(self.items()) {
@@ -408,17 +408,29 @@ impl Game<'_> {
                 self.sync_guest_inventory_extra_slots(conn, true);
                 return;
             }
-            self.transaction(|host, _| {
-                act(host);
-                if matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key }) {
-                    Ok(())
-                } else {
-                    Err(())
-                }
+            contain_slot_call(&id, || {
+                self.transaction(|host, _| {
+                    act(host);
+                    if matching_provenance_stacks(host, place, &ItemPlace::Mod { provider, key }) {
+                        Ok(())
+                    } else {
+                        Err(())
+                    }
+                })
+                .ok();
             })
-            .ok();
         } else {
-            act(self);
+            contain_slot_call(&id, || act(self))
+        };
+        if done.is_none() {
+            // Nothing moved; the client may have predicted that it did.
+            if let Some(lan) = self.lan.as_mut()
+                && let Some(gi) = lan.hub.guests.connection_index(conn)
+            {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
         }
         if let Some(observation) = observation {
             self.provenance_player_after(
@@ -544,7 +556,8 @@ impl Game<'_> {
                 .iter()
                 .any(|(i, p, k, b)| *i == id && *p == provider && *k == key && *b == backing)
                 || at.stack(self).is_some()
-                || !def.behavior.may_place(self, player, &offered)
+                || !contain_slot_call(&id, || def.behavior.may_place(self, player, &offered))
+                    .unwrap_or(false)
             {
                 continue;
             }
@@ -555,7 +568,10 @@ impl Game<'_> {
                 continue;
             }
             let ledger_place = observation.as_ref().and(backing.as_ref());
-            let moved = quick_move_into_slot(self, &source, &at, ledger_place);
+            let moved = contain_slot_call(&id, || {
+                quick_move_into_slot(self, &source, &at, ledger_place)
+            })
+            .unwrap_or(false);
             if let Some(observation) = observation {
                 self.provenance_player_after(
                     observation,
@@ -576,6 +592,17 @@ impl Game<'_> {
         }
         false
     }
+}
+
+/// Run a click's calls into the mod behind slot `id`. As for `menu_slot_rules`, a mod that panics
+/// fails the click, not the server: the panic is logged, the transaction it left is rolled back
+/// as it unwinds, and the answer is `None`.
+fn contain_slot_call<T>(id: &str, call: impl FnOnce() -> T) -> Option<T> {
+    horizon_client::crash::contain(call)
+        .inspect_err(|error| {
+            log::error!("inventory slot {id}: the mod failed a click ({error}); nothing moved");
+        })
+        .ok()
 }
 
 // Compare the saved representation, including provenance IDs; ordinary SDK equality
