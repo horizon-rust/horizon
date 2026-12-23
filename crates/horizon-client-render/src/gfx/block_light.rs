@@ -253,6 +253,13 @@ mod tests {
     use super::*;
 
     #[test]
+    fn packed_sources_keep_their_blocks_below_zero() {
+        let blocks = vec![([-16, -64, -1], 1), ([-1, -49, -16], 30_000)];
+        let packed = SectionSources::from(blocks.clone());
+        assert_eq!(packed.iter().collect::<Vec<_>>(), blocks);
+    }
+
+    #[test]
     fn a_source_tints_the_cells_it_reaches_with_its_colour() {
         let mut table = LightTable::default();
         table.insert(7, ([2.0, 1.0, 0.0], 14));

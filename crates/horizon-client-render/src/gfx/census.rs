@@ -192,8 +192,14 @@ impl Renderer {
             (
                 "light_sources",
                 self.light_blocks.capacity()
-                    * (size_of::<SectionKey>() + size_of::<super::block_light::SectionSources>() + 1)
-                    + self.light_blocks.values().map(|l| l.len() * 4).sum::<usize>(),
+                    * (size_of::<SectionKey>()
+                        + size_of::<super::block_light::SectionSources>()
+                        + 1)
+                    + self
+                        .light_blocks
+                        .values()
+                        .map(|l| l.len() * 4)
+                        .sum::<usize>(),
             ),
         ]
     }
