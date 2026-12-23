@@ -2515,14 +2515,16 @@ impl Game<'_> {
         )
     }
     /// The parts a player's spear can hit (`PiercingWeapon.canHitEntity`), with
-    /// their ids for `hit_special`: all of a dragon's, unless the player rides it.
+    /// their ids for `hit_special`: all of a dragon's, unless it is the player's
+    /// root vehicle.
     pub(super) fn stabbable_dragon_parts(&self) -> Vec<(u32, Aabb)> {
+        let own = (self.own_entity_id() as u32, self.riding);
         let mut parts = self.special_targets();
         parts.retain(|(id, _)| {
             *id < CRYSTAL_IDS
-                && self
-                    .hit_dragon_part(*id)
-                    .is_some_and(|(d, _)| self.riding != Some(d.id))
+                && self.hit_dragon_part(*id).is_some_and(|(d, _)| {
+                    !super::spear::shares_root_vehicle(&self.mobs, own, (d.id, None))
+                })
         });
         parts
     }

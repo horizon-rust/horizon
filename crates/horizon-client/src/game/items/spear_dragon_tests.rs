@@ -2,7 +2,7 @@
 //! parts, the jab (`PiercingWeapon.attack`) stabs each of them, and the charge
 //! (`KineticWeapon.damageEntities`) stabs their `parentMob` once.
 use super::{Game, dragon::Dragon, native_entity_refs::tests::with_game};
-use horizon_client::{chunk::Chunk, items::ItemStack, motion::PlayerMotion};
+use horizon_client::{chunk::Chunk, items::ItemStack, mobs::Mob, motion::PlayerMotion};
 use horizon_core::geometry::Vec3;
 use std::sync::Arc;
 
@@ -80,8 +80,20 @@ fn a_charge_stabs_the_dragon_once_through_its_body() {
         let pushed = dragon.velocity;
         assert!((pushed.z - f64::from(0.4_f32)).abs() < 1e-6, "{pushed:?}");
         assert_eq!(wear(game), 1, "two parts are one contact");
-        // The next tick is inside the ten ticks of contact cooldown.
-        game.spear_tick(&spear, 13);
+        // The contact cooldown is ten ticks.
+        game.world.game_time += 9;
+        game.spear_tick(&spear, 21);
         assert_eq!(wear(game), 1);
+        game.world.game_time += 1;
+        game.spear_tick(&spear, 22);
+        assert_eq!(wear(game), 2);
+        // A player whose mount rides the dragon is in its entity graph.
+        let kind = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        let mut mount = Mob::new(901, kind, Vec3::new(0.5, 64.0, 0.5), 0.0);
+        mount.extra.mount = Some(DRAGON);
+        game.mobs.push(mount);
+        assert_eq!(game.stabbable_dragon_parts().len(), 8);
+        game.riding = Some(901);
+        assert!(game.stabbable_dragon_parts().is_empty());
     });
 }
