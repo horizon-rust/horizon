@@ -22,12 +22,12 @@ impl KeyConflictContext {
     pub fn conflicts(self, other: Self) -> bool {
         self == Self::Universal || other == Self::Universal || self == other
     }
-    fn active_key<'a>(
+    fn active_key(
         self,
         screen_open: bool,
-        bound: Option<&'a (String, ClientModifiers)>,
+        bound: Option<&(String, ClientModifiers)>,
         modifiers: u32,
-    ) -> Option<&'a str> {
+    ) -> Option<&str> {
         let shown = match self {
             Self::Universal => true,
             Self::InGame => !screen_open,
