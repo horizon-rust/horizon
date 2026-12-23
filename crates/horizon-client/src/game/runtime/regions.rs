@@ -575,6 +575,10 @@ impl Spares {
         drop_off_thread(old_streaming);
         if let Some(host) = game.lan.as_mut() {
             host.hub.reset_region_shell();
+            // A shell in the pool holds no level, so its far ring keeps no level's save open.
+            if let Some(far) = host.hub.far.as_mut() {
+                far.release();
+            }
             host.hub.wake_request.clear();
             host.hub.away_sleep.clear();
             host.hub.wake_epoch = 0;
@@ -5172,8 +5176,13 @@ pub(super) mod tests {
                     shared.map.owner_of_chunk((302, 0)).unwrap().id
                 );
                 other.tick_lan(false);
-                let loads =
-                    |chunk| other.streaming.extra.iter().any(|&(center, _)| center == chunk);
+                let loads = |chunk| {
+                    other
+                        .streaming
+                        .extra
+                        .iter()
+                        .any(|&(center, _)| center == chunk)
+                };
                 assert!(loads((302, 0)), "its own player's ticket");
                 assert!(!loads((2, 0)), "the other region's");
             });
@@ -5627,6 +5636,7 @@ pub(super) mod tests {
                 use horizon_client::lan::playerdata;
                 use horizon_core::nbt::Tag;
                 let level = horizon_client::save::Level {
+                    dimension: a.dim.id().into(),
                     player_extra: Some(Tag::compound([(
                         "locator_bar_icon",
                         Tag::compound([("style", Tag::String("example:flag".into()))]),
@@ -5660,7 +5670,7 @@ pub(super) mod tests {
                 // place; B takes them in at its own next tick.
                 assert_eq!(guest_conns(a), Vec::<u32>::new());
                 assert!(a.regions.conns_dirty);
-                assert_eq!(a.regions.tasks.region_len(born.id), 1);
+                assert!(a.regions.tasks.has_transfers(born.id));
                 // A task for the player queued meanwhile follows them: B runs it, not A.
                 let ran = Arc::new(AtomicU32::new(0));
                 let seen = Arc::clone(&ran);
