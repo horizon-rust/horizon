@@ -2,7 +2,6 @@
 //! entity of one player, and an entity shown as another type, against real LAN guests.
 use super::native_guest_turn_tests::with_guests;
 use horizon_client::lan::{Out, PlayerSender};
-use horizon_client::text::Text;
 use horizon_protocol::packets::play::{self, Clientbound as C};
 use mod_api::{DisplaySlot, EntityDisguiseRefusal as Disguise, ViewerPresentationRefusal as View};
 use std::sync::{Arc, atomic::AtomicUsize, mpsc::Receiver};
