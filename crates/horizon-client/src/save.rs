@@ -5985,7 +5985,7 @@ pub fn write_dat(path: &Path, tag: Tag) -> Result<()> {
 }
 
 /// Like [`write_dat`], checking `allow_commit` before staging and again to put the staged file in
-/// place, which one writer does at a time ([`PLACING`]). Returns `Ok(false)` without replacing
+/// place, which one writer of that file does at a time ([`turn_at`]). Returns `Ok(false)` without replacing
 /// `path` when `allow_commit` rejects the commit. The staged file has a name of its own and is
 /// removed when it doesn't get there: a writer that hangs shares nothing with the one that took over.
 /// Synced to the disk when `durable`, as [`write_dat_durable`] is.
@@ -6012,42 +6012,61 @@ pub fn write_dat_fenced(
     Ok(true)
 }
 
-/// Held to put a staged file in place, so that nobody else does between the last look at whether
-/// it may be and its rename.
-static PLACING: std::sync::Mutex<()> = std::sync::Mutex::new(());
-
-fn placing() -> std::sync::MutexGuard<'static, ()> {
-    PLACING.lock().unwrap_or_else(|e| e.into_inner())
+/// The lock held to put a staged file in place at `path`, so that nobody else does between the last
+/// look at whether it may be and its rename. Each file has its own: one that is stuck on the disk
+/// holds up no other.
+fn turn_at(path: &Path) -> std::sync::Arc<std::sync::Mutex<()>> {
+    use std::sync::{Arc, Mutex, Weak};
+    static TURNS: Mutex<std::collections::BTreeMap<PathBuf, Weak<Mutex<()>>>> =
+        Mutex::new(std::collections::BTreeMap::new());
+    // Never held during a file call.
+    let mut turns = TURNS.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(turn) = turns.get(path).and_then(Weak::upgrade) {
+        return turn;
+    }
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    let turn = Arc::new(Mutex::new(()));
+    turns.insert(path.to_path_buf(), Arc::downgrade(&turn));
+    turn
 }
 
-/// A name beside `path` that no other writer stages at: `<name>_new-<n>`. What a crash left at such
-/// names is removed before the first write into the folder since the start.
+/// A name beside `path` that no other writer stages at: `<name>_new-<start>-<n>`, with a number of
+/// this start of the program. The first write into a folder since then removes what an earlier one
+/// left at such names.
 fn own_staging(path: &Path) -> std::io::Result<PathBuf> {
     use std::sync::atomic::{AtomicU64, Ordering};
     static NEXT: AtomicU64 = AtomicU64::new(0);
     static CLEANED: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> =
         std::sync::Mutex::new(std::collections::BTreeSet::new());
+    static START: std::sync::LazyLock<u128> = std::sync::LazyLock::new(|| {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |since| since.as_nanos())
+    });
     let dir = path
         .parent()
         .filter(|dir| !dir.as_os_str().is_empty())
         .unwrap_or_else(|| Path::new("."));
     fs::create_dir_all(dir)?;
-    let mut cleaned = CLEANED.lock().unwrap_or_else(|e| e.into_inner());
-    if cleaned.insert(dir.to_path_buf()) {
+    let first = (CLEANED.lock().unwrap_or_else(|e| e.into_inner())).insert(dir.to_path_buf());
+    if first {
         for entry in fs::read_dir(dir)?.flatten() {
             let name = entry.file_name();
             let left = name.to_str().and_then(|n| n.rsplit_once("_new-"));
-            if left.is_some_and(|(file, n)| {
-                (file.ends_with(".dat") || file.ends_with(".json")) && n.parse::<u64>().is_ok()
+            if left.is_some_and(|(file, number)| {
+                let start = (number.split_once('-'))
+                    .filter(|(_, n)| n.parse::<u64>().is_ok())
+                    .and_then(|(start, _)| start.parse::<u128>().ok());
+                (file.ends_with(".dat") || file.ends_with(".json"))
+                    && start.is_some_and(|start| start != *START)
             }) {
                 let _ = fs::remove_file(entry.path());
             }
         }
     }
-    drop(cleaned);
     let file = path.file_name().and_then(|n| n.to_str()).unwrap_or("data");
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    Ok(path.with_file_name(format!("{file}_new-{n}")))
+    Ok(path.with_file_name(format!("{file}_new-{}-{n}", *START)))
 }
 
 /// Validate the NBT that a reload will see before replacing either file.
@@ -6362,7 +6381,8 @@ fn write_durable_at(
     let written = file.write_all(bytes).and_then(|()| file.sync_all());
     drop(file);
     let placed = written.and_then(|()| {
-        let _one = placing();
+        let turn = turn_at(path);
+        let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
         if !allow_commit() {
             return Ok(false);
         }
@@ -6512,7 +6532,8 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
 /// The staged `temporary` renamed to `path`, the file it replaces kept as `_old`. False, with
 /// nothing renamed, when `allow` says no.
 fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> Result<bool> {
-    let _one = placing();
+    let turn = turn_at(path);
+    let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
     if !allow() {
         return Ok(false);
     }

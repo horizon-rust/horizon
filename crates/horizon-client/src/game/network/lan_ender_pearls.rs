@@ -47,16 +47,19 @@ impl WaitingPearl {
 /// pearls; a game does not file the pearls of an online player, they are in the world as they are. `filed` holds
 /// the players whose file got pearls from another game since they left, which their join then reads again, as
 /// it read the file before those pearls were in it. One lock for both: games take turns, each reading the file
-/// the one before wrote. Keyed by the world's folder, as several worlds can open in one process.
+/// the one before wrote. Keyed by the world's folder, as several worlds can open in one process. The players
+/// are spread over several of these by their UUID: a file that is stuck on the disk holds up few others.
 #[derive(Default)]
 struct PearlFiles {
     online: HashSet<(PathBuf, u128)>,
     filed: HashSet<(PathBuf, u128)>,
 }
 
-fn pearl_files() -> MutexGuard<'static, PearlFiles> {
-    static FILES: LazyLock<Mutex<PearlFiles>> = LazyLock::new(Mutex::default);
-    FILES.lock().unwrap_or_else(PoisonError::into_inner)
+fn pearl_files(uuid: u128) -> MutexGuard<'static, PearlFiles> {
+    static FILES: LazyLock<[Mutex<PearlFiles>; 64]> =
+        LazyLock::new(|| std::array::from_fn(|_| Mutex::default()));
+    let files = &FILES[(uuid % 64) as usize];
+    files.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// The ender pearls `owner` threw (`ThrownEnderpearl.registerToCurrentOwner`
@@ -131,7 +134,7 @@ impl Game<'_> {
     /// ([`Self::file_pearls_of`]) and take them out of its level. The player is no longer in the world from here,
     /// so a game that runs this after they joined again leaves their pearls where they are.
     pub(super) fn ask_other_games_for_pearls(&self, uuid: u128) {
-        pearl_files()
+        pearl_files(uuid)
             .online
             .remove(&(self.world_root.clone(), uuid));
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
@@ -162,7 +165,7 @@ impl Game<'_> {
             return;
         }
         // Games take turns: each reads the file the one before wrote.
-        let mut files = pearl_files();
+        let mut files = pearl_files(uuid);
         let key = (self.world_root.clone(), uuid);
         // They joined again before this ran: their pearls are theirs in the world, not in a file they have read.
         if files.online.contains(&key) || self.region_abandoned() {
@@ -254,7 +257,7 @@ impl Game<'_> {
         // From here the player is in the world: a game that has not yet filed the pearls they left in it does
         // not, and the ones it filed after their file was read are in the file now, which is read again.
         let pearls = {
-            let mut files = pearl_files();
+            let mut files = pearl_files(uuid);
             let key = (self.world_root.clone(), uuid);
             files.online.insert(key.clone());
             if files.filed.remove(&key) {

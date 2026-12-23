@@ -7359,7 +7359,7 @@ fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over()
         names.sort();
         names
     };
-    std::fs::write(tmp.path().join("player.dat_new-7"), b"cut off").unwrap();
+    std::fs::write(tmp.path().join("player.dat_new-1-7"), b"cut off").unwrap();
     let (let_go, live) = (AtomicBool::new(false), AtomicBool::new(false));
     let write = |ext: &str, n: i8, abandoned: Option<&AtomicBool>| {
         let path = tmp.path().join(format!("player.{ext}"));
@@ -7374,7 +7374,8 @@ fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over()
         let_go.store(false, Ordering::Release);
         assert!(write(ext, 0, Some(&live)));
         // All of them wait to put their staged file in place.
-        let stalled = placing();
+        let turn = turn_at(&tmp.path().join(format!("player.{ext}")));
+        let stalled = turn.lock().unwrap();
         std::thread::scope(|scope| {
             let late = scope.spawn(|| write(ext, 1, Some(&let_go)));
             let newer = scope.spawn(|| write(ext, 2, Some(&live)));
@@ -7395,6 +7396,47 @@ fn a_fenced_write_that_wakes_late_leaves_the_file_to_the_writer_that_took_over()
     );
     assert_eq!(std::fs::read(tmp.path().join("player.json")).unwrap(), [2]);
     assert_eq!(names("_new"), [""; 0], "left behind");
+}
+
+/// The commit of one player's file is stuck on the disk: the files of other players are written meanwhile, by a region
+/// and by the server's own game.
+#[test]
+fn a_commit_that_is_stuck_holds_up_no_other_file() {
+    use std::sync::{atomic::AtomicBool, mpsc};
+    let tmp = tempfile::tempdir().unwrap();
+    let file = |name: &str| tmp.path().join(name);
+    let tag = || Tag::compound([("n", Tag::Byte(1))]);
+    let live = AtomicBool::new(false);
+    let (stuck, is_stuck) = mpsc::channel();
+    let (release, released) = mpsc::channel::<()>();
+    let (written, all_written) = mpsc::channel();
+    std::thread::scope(|scope| {
+        scope.spawn(move || {
+            let looks = std::cell::Cell::new(0);
+            // The last look is the commit's.
+            let hang = || {
+                looks.set(looks.get() + 1);
+                if looks.get() == 2 {
+                    stuck.send(()).unwrap();
+                    let _ = released.recv();
+                }
+                true
+            };
+            write_dat_fenced(&file("stuck.dat"), tag(), false, hang).unwrap()
+        });
+        is_stuck.recv().unwrap();
+        scope.spawn(|| {
+            assert!(write_dat_fenced(&file("region.dat"), tag(), false, || true).unwrap());
+            assert!(write_durable_fenced(&file("region.json"), b"1", Some(&live)).unwrap());
+            write_dat(&file("server.dat"), tag()).unwrap();
+            write_durable(&file("server.json"), b"1").unwrap();
+            written.send(()).unwrap();
+        });
+        let others = all_written.recv_timeout(std::time::Duration::from_secs(20));
+        release.send(()).unwrap();
+        others.expect("the other files waited for the one that is stuck");
+    });
+    assert!(file("stuck.dat").exists());
 }
 
 #[test]
