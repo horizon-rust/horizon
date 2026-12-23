@@ -1788,13 +1788,37 @@ fn shared_file(name: &str, file: Value) -> Arc<Value> {
         std::sync::Mutex::new(BTreeMap::new());
     let mut files = FILES.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(held) = files.get(name).and_then(std::sync::Weak::upgrade)
-        && *held == file
+        && same_file(&held, &file)
     {
         return held;
     }
     let file = Arc::new(file);
+    // Now and then, forget the names that nothing holds any more.
+    if files.len().is_power_of_two() {
+        files.retain(|_, held| held.strong_count() > 0);
+    }
     files.insert(name.to_owned(), Arc::downgrade(&file));
     file
+}
+
+/// `==`, but telling `0.0` from `-0.0`, which some components refuse.
+fn same_file(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => {
+            let sign = |n: &serde_json::Number| n.as_f64().map(f64::is_sign_negative);
+            x == y && sign(x) == sign(y)
+        }
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(x, y)| same_file(x, y))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .zip(y)
+                    .all(|((k, x), (l, y))| k == l && same_file(x, y))
+        }
+        _ => a == b,
+    }
 }
 
 /// Who crafts in a grid being matched, as `crafting_recipe_choice` is told: the player whose
@@ -4115,5 +4139,8 @@ mod shared_file_tests {
         let other = shared_file("test:shared", serde_json::json!({"type": "b"}));
         assert!(Arc::ptr_eq(&first, &same));
         assert_eq!((&first["type"], &other["type"]), (&"a".into(), &"b".into()));
+        let zero = shared_file("test:zero", serde_json::json!({"seconds": [0.0]}));
+        let negative = shared_file("test:zero", serde_json::json!({"seconds": [-0.0]}));
+        assert!(!Arc::ptr_eq(&zero, &negative));
     }
 }
