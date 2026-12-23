@@ -298,6 +298,21 @@ impl FaceVisibility {
 mod tests {
     use super::*;
 
+    /// Repeated coordinates give different cells the same boxes; faces that
+    /// differ so must not share an ID.
+    #[test]
+    fn grids_with_the_same_boxes_and_other_cells_differ() {
+        let face = |cells: [bool; 4]| {
+            let x = vec![0.0, 0.5, 0.5, 0.5, 1.0];
+            VoxelShape::from_grid([x, vec![0.0, 1.0], vec![0.0, 0.5]], &cells).unwrap()
+        };
+        let (a, b) = (
+            face([true, true, false, true]),
+            face([true, false, true, true]),
+        );
+        assert_ne!(grid(&a), grid(&b));
+    }
+
     /// A server's empty visibility knows no state: lookups fail instead of
     /// panicking.
     #[test]
