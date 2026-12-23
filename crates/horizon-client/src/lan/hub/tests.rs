@@ -4304,6 +4304,45 @@ fn only_a_horizon_client_is_sent_more_than_64_chunks_a_tick() {
     }
 }
 
+/// Once loaded, the single-player game's own client is sent 128 columns a tick; a socket guest that asks
+/// for the same stays at vanilla's 64.
+#[test]
+fn the_memory_connection_is_sent_128_chunks_a_tick() {
+    let mut world = floor_at(0);
+    for (address, expected) in [
+        (crate::lan::conn::MEMORY_ADDRESS, 128),
+        ("127.0.0.1:25565".parse().unwrap(), 64),
+    ] {
+        let (mut hub, _rx) = hub_with_a_guest();
+        hub.ticks = 3;
+        hub.guests.update(0, |g| {
+            g.address = address;
+            g.loaded = true;
+        });
+        // The rate a socket guest is allowed doubles from 9 with each answer.
+        for _ in 0..4 {
+            hub.guests.update(0, |g| g.unacknowledged = 1);
+            tick_packet(
+                &mut hub,
+                &mut world,
+                S::ChunkBatchReceived(play::ChunkBatchReceived {
+                    chunks_per_tick: 300.0,
+                }),
+            );
+        }
+        for i in 0..200 {
+            let (x, z) = (i % 20, i / 20);
+            let mut chunk = crate::chunk::Chunk::empty(x, z);
+            chunk.lit = true;
+            world.chunks.insert((x, z), std::sync::Arc::new(chunk));
+            hub.guests.update(0, |g| g.chunk_queue.push((x, z)));
+        }
+        hub.guests.update(0, |g| g.batch_quota = 0.0);
+        let batch = hub.next_batch(0, &world, None).expect("a batch is due");
+        assert_eq!(batch.near.len(), expected, "{address}");
+    }
+}
+
 /// A single-player memory connection sends every ready view column before
 /// `PlayerLoaded`. After that, on a respawn, and for a socket guest, the
 /// batch is `chunks_per_tick` again (64). An unlit column stays out, and
