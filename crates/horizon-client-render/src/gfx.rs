@@ -837,6 +837,7 @@ pub mod pack_uniforms;
 mod pack_visibility;
 mod pack_weather;
 mod pass_timing_api;
+mod prepass_tune;
 use pass_timing_api::{after_culling_pass, pixel_count, world_pass_after_culling};
 mod not_drawn;
 pub use not_drawn::NotDrawn;
@@ -13970,6 +13971,22 @@ impl Renderer {
             }
         }
         laps.lap("r_mirror");
+        // A pack's solid terrain may draw with or without its depth pre-pass, whichever its
+        // frames' GPU times favour (`prepass_tune`). Without timestamps it keeps the pre-pass.
+        if let (Some(native), Some(timer)) = (&mut self.external, &mut self.gpu_timer) {
+            for (mark, ms) in timer.marked.drain(..) {
+                native.prepass_sample(mark, ms);
+            }
+            if !frame.title {
+                let size = world_depth.texture().size();
+                let key = prepass_tune::Key {
+                    pixels: size.width as f32 * size.height as f32,
+                    view: frame.fog.map_or(0.0, |f| f.render_distance_end),
+                    msaa: msaa_on,
+                };
+                timer.mark(native.tune_prepass(key, Instant::now()));
+            }
+        }
         // One of Horizon's own packs with a material stage, or an entity stage: terrain draws with
         // its layers, and the entities with its pipelines, which read the pack's frame at group 3.
         let native = (self.external.as_deref()).filter(|_| !frame.title);
