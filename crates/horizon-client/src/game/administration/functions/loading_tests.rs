@@ -139,3 +139,101 @@ fn datapack_list_rescans_the_world_folder() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+/// A content mod's invalid recipe is skipped and its others load. The same file in a world's pack
+/// refuses the load, also when it only replaces a valid one of the mod.
+#[test]
+fn an_invalid_recipe_is_skipped_in_a_mod_and_refused_in_a_world_pack() {
+    use horizon_assets::resource_source::{Resource, ResourceSource};
+    use horizon_client::{
+        crafting::Recipes,
+        items::{ItemInfo, Items},
+    };
+    use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
+
+    let shaped = |keys: serde_json::Value| {
+        json!({"type": "minecraft:crafting_shaped", "pattern": ["A"], "key": keys,
+            "result": {"id": "minecraft:stick"}})
+        .to_string()
+    };
+    let good = shaped(json!({"A": "minecraft:stone"}));
+    let unused_key = shaped(json!({"A": "minecraft:stone", "T": "minecraft:stone"}));
+    let bad_station = json!({"type": "minecraft:stonecutting", "ingredient": "minecraft:stone",
+        "result": {"id": "voltz:missing"}})
+    .to_string();
+    let mut items = Items::empty();
+    items.items = Arc::new(
+        ["minecraft:stone", "minecraft:stick"]
+            .map(|id| {
+                let id: Arc<str> = id.into();
+                let info = ItemInfo {
+                    id: id.clone(),
+                    max_stack: 64,
+                    ..Default::default()
+                };
+                (id, info)
+            })
+            .into_iter()
+            .collect(),
+    );
+    // The errors of a load over the mod's and the world pack's recipes, and the files its tables read.
+    let load = |in_mod: &[(&str, &str)], in_world: &[(&str, &str)]| {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        std::fs::create_dir_all(root.join("data/minecraft/recipe")).unwrap();
+        let pack = root.join("datapacks/pack");
+        std::fs::create_dir_all(pack.join("data/voltz/recipe")).unwrap();
+        let meta = r#"{"pack":{"description":"fixture"}}"#;
+        std::fs::write(pack.join("pack.mcmeta"), meta).unwrap();
+        for (name, text) in in_world {
+            std::fs::write(pack.join(format!("data/voltz/recipe/{name}.json")), text).unwrap();
+        }
+        let selection = r#"{"enabled":["file/pack"],"disabled":[]}"#;
+        std::fs::write(root.join("datapacks.json"), selection).unwrap();
+        let content = ResourceSource::indexed(
+            in_mod
+                .iter()
+                .map(|(name, text)| {
+                    let file = Resource::bytes(text.as_bytes().to_vec()).owned_by("voltz".into());
+                    (format!("data/voltz/recipe/{name}.json"), file)
+                })
+                .collect(),
+        );
+        let stack = pack_stack(root, root, &Default::default(), &content, true, &[], &[]);
+        let conditions = horizon_world::conditions::LoadConditions::new([]);
+        let errors = stack.check_recipes(root, &conditions, &[], &items);
+        let files = content_overlay(&stack);
+        let overlay = horizon_world::loot::PackOverlay::new(&files);
+        let inputs = Arc::new(LoadInputs::new(Default::default(), Default::default()));
+        let context = LoadContext::new(DataLoadOrigin::ServerDataLoad, inputs, [] as [&str; 0]);
+        let recipes = Recipes::load(root, &items, &overlay, &context);
+        let keys: Vec<String> = files.into_iter().map(|(key, _)| key).collect();
+        (errors, keys, recipes)
+    };
+
+    let (errors, files, recipes) = load(
+        &[
+            ("bad", &unused_key),
+            ("bad_station", &bad_station),
+            ("broken", "{broken"),
+            ("good", &good),
+        ],
+        &[],
+    );
+    assert_eq!(errors, [""; 0]);
+    assert_eq!(files, ["recipe/voltz:good"]);
+    assert!(recipes.unwrap().recipe("voltz:good").is_some());
+
+    let (errors, _, recipes) = load(&[("good", &good)], &[("bad", &unused_key), ("broken", "{")]);
+    assert_eq!(errors.len(), 2, "{errors:?}");
+    assert!(errors.iter().any(|e| e.contains("unused key symbol 'T'")));
+    assert!(errors.iter().any(|e| e.contains("broken.json")));
+    assert!(recipes.is_err());
+
+    for in_mod in [&good, &unused_key] {
+        let (errors, _, recipes) = load(&[("gear", in_mod)], &[("gear", &unused_key)]);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(errors[0].contains("data/voltz/recipe/gear.json"));
+        assert!(recipes.is_err());
+    }
+}

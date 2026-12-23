@@ -22,6 +22,7 @@ mod dye_mix;
 pub use dye_mix::apply_dyes;
 mod ingredient;
 pub mod mod_kinds;
+pub mod mod_recipes;
 pub mod native_hooks;
 #[cfg(test)]
 mod ragged_pattern_tests;

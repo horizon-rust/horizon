@@ -4108,12 +4108,13 @@ pub fn resolved_resources(
     let mut changes = BTreeMap::new();
     for group in &loaded {
         let declarations = format!("data/{}/horizon/", group.source.id);
+        let owner: std::sync::Arc<str> = group.source.id.as_str().into();
         for layer in &group.layers {
             for name in layer.data.list("data/") {
                 if !name.starts_with(&declarations) {
                     changes.insert(
                         name.clone(),
-                        Resource::file(layer.data.source().clone(), name),
+                        Resource::file(layer.data.source().clone(), name).owned_by(owner.clone()),
                     );
                 }
             }
