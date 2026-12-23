@@ -77,9 +77,15 @@ impl<const W: usize, const N: usize> Palette<W, N> {
         if self.entries.get(self.last) == Some(&entry) {
             return Some(self.last);
         }
-        let hash = entry.iter().fold(0u32, |hash, &word| {
-            (hash.rotate_left(5) ^ word).wrapping_mul(0x9E37_79B9)
-        });
+        // Each word times its own constant, so that they multiply side by side.
+        let hash = entry
+            .iter()
+            .enumerate()
+            .fold(0u32, |hash, (i, &word)| {
+                let by = [1, 0x85EB_CA6B_u32, 0xC2B2_AE35][i % 3].rotate_left(5 * (i / 3) as u32);
+                hash ^ word.wrapping_mul(by)
+            })
+            .wrapping_mul(0x9E37_79B9);
         let mut at = (hash >> (32 - N.trailing_zeros())) as usize;
         loop {
             match self.table[at] {
