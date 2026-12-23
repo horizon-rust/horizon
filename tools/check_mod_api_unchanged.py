@@ -122,9 +122,8 @@ PARTS_MODULE = re.compile(
 # The generator's re-export for a new parts module: the module itself
 # (`pub use touch_buttons::*;`), or its test fixtures when the module has a
 # public test module (`pub(crate) use super::touch_buttons::tests::*;`).
-# The fixture form is the one a family with public fixtures emits; the bare
-# form occurs when the parts file has public top-level items. A registrar-only
-# family whose API file has no visible items emits the module line alone.
+# The fixture form is the one a real new parts family emits; the bare form
+# only occurs when the parts file has public top-level items.
 PARTS_REEXPORT = re.compile(
     r'^\+\#\[allow\(unused_imports\)\] pub(?:\(crate\))? use (?:super::)?([A-Za-z0-9_]+)(?:::tests)?::\*;$')
 # A guest stub for a host call that has no wasm import (e.g. native-only methods guarded by cfg(not(wasm32))).
@@ -796,11 +795,7 @@ def added_parts_modules(base_root, head_root, diff, base_revision=None):
         return set()
     modules = {match.group(1) for line in additions if (match := PARTS_MODULE.fullmatch(line))}
     reexports = {match.group(1) for line in additions if (match := PARTS_REEXPORT.fullmatch(line))}
-    recognized = sum(1 for line in additions if PARTS_MODULE.fullmatch(line) or PARTS_REEXPORT.fullmatch(line))
-    # A new family may register with only its module line when the generator emits no
-    # re-export. A re-export still has to name one of those new modules, and every
-    # added line has to be one of those two forms.
-    if not modules or reexports - modules or recognized != len(additions):
+    if not modules or modules != reexports or len(additions) != 2 * len(modules):
         return set()
     source = Path("crates/horizon-mod-api/src/parts")
     for name in modules:

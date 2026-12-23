@@ -912,15 +912,6 @@ class CompareTests(unittest.TestCase):
                         {"parts_registration_modules.rs": existing + line},
                         base_root=base_root, head_root=head_root, allow_added=allow_added)
                     self.assertEqual(status, expected, text)
-            # A registrar-only family whose API file has no visible items: the
-            # generator emits the module line and no re-export.
-            line = '#[path = "<repository>/crates/horizon-mod-api/src/parts/features.rs"] mod features;\n'
-            for allow_added, expected in ((True, 0), (False, 1)):
-                status, text = self.run_compare(
-                    {"parts_registration_modules.rs": existing},
-                    {"parts_registration_modules.rs": existing + line},
-                    base_root=base_root, head_root=head_root, allow_added=allow_added)
-                self.assertEqual(status, expected, text)
 
     def test_parts_registration_context_and_unrelated_edits_are_checked(self):
         existing = '#[path = "<repository>/crates/horizon-mod-api/src/parts/existing.rs"] mod existing;\n'
