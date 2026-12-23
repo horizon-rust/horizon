@@ -4,9 +4,9 @@ use horizon_platform::mod_package::mod_surface::uses;
 use std::io::Write;
 
 const ID: &str = "coords_hud";
-const PLAYED: &str = "1111111111111111111111111111111111111111";
+pub(in super::super) const PLAYED: &str = "1111111111111111111111111111111111111111";
 const OTHER: &str = "2222222222222222222222222222222222222222";
-const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+pub(in super::super) const PIN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 const MIXINS: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
 
 fn browser(index: Index, build: LocalFit) -> Browser {
@@ -28,8 +28,13 @@ fn uses(id: &str, hash: &str) -> Option<String> {
 }
 
 /// A mod that changes the game's own code, which must be the code of hash `hash`.
-fn native(dir: &Path, version: &str, hash: &str) -> Index {
+pub(in super::super) fn native(dir: &Path, version: &str, hash: &str) -> Index {
     native_table(dir, version, uses(LocalFit::TEST_GAME_CODE, hash))
+}
+
+/// [`native`] as mod `id`.
+pub(in super::super) fn native_of(id: &str, dir: &Path, version: &str, hash: &str) -> Index {
+    package_of(id, dir, version, uses(LocalFit::TEST_GAME_CODE, hash), "")
 }
 
 /// A mod that only uses the mod API, of hash `hash`: when that changed, only a compile can tell.
@@ -37,7 +42,7 @@ fn api_only(dir: &Path, version: &str, hash: &str) -> Index {
     package(dir, version, uses("fn:give", hash), "")
 }
 
-fn native_table(dir: &Path, version: &str, table: Option<String>) -> Index {
+pub(in super::super) fn native_table(dir: &Path, version: &str, table: Option<String>) -> Index {
     let mixin = "[[native.mixin]]\nid='m'\ntarget='game::tick'\nkind='HEAD'\nhelper='src/m.rs'\n";
     package(dir, version, table, mixin)
 }
@@ -255,12 +260,16 @@ fn a_missing_broken_or_foreign_uses_table_is_not_a_proven_mismatch() {
     }
 }
 
+/// USTAR + xz: the four build-data files for [`PLAYED`], with game::tick = "right".
+pub(in super::super) fn game_data() -> Vec<u8> {
+    use base64::{engine::general_purpose::STANDARD, Engine};
+    STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap()
+}
+
 #[test]
 fn game_code_answers_come_from_the_signed_archive_not_a_same_length_edit() {
-    use base64::{engine::general_purpose::STANDARD, Engine};
     use horizon_platform::mod_package::build_data::{ARCHIVE, FUNCTIONS};
-    // USTAR + xz: the four build-data files for PLAYED, with game::tick = "right".
-    let archive = STANDARD.decode("/Td6WFoAAATm1rRGAgAhARYAAAB0L+Wj4Cf/ANpdADMdSf+pYfsTCEx6/NS1x9gg3trWrAmozP+Z0oZ4SABlLQqtlZzW2IaerAbqzAVQJkrrBU6OULx9ySUtpCImUs6qvHZyvbh19TagvZwQHquc8VG9RzqTCVa5cpwuxZ2HZKYUOPXSTZR0JOETgilikKP8UMXqDN632vgBcqQx7XXDYFKdkJe8wAZ26IJ7qjwHIXZ674E65emTi/TBhVDr2Dqi0X9CWmZrC8+x13BcILeSW04KyFDTClmWlX4NmrgNvBm/3BK4FEOy+8uWuDtNqdi/bPALff9kwosAAAAAl+FtlJh38rYAAfYBgFAAAOKfG7yxxGf7AgAAAAAEWVo=").unwrap();
+    let archive = game_data();
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path();
     let bundle = |hash: &str| {
@@ -522,6 +531,7 @@ fn an_untested_mod_installs_and_stays_until_a_newer_or_a_fitting_version_comes()
             folder: folder.path(),
             progress: &|_, _| {},
             paths: HashMap::new(),
+            unanswered: Default::default(),
         });
         let p = &both.projects[0];
         let kept = planner.choose(p, None, true).unwrap();
@@ -540,7 +550,7 @@ fn an_untested_mod_installs_and_stays_until_a_newer_or_a_fitting_version_comes()
 }
 
 /// Runs `run` as an operation on a game of build [`PLAYED`] whose API is `hash`.
-fn on_build(dir: &Path, hash: &str, run: impl FnOnce()) {
+pub(in super::super) fn on_build(dir: &Path, hash: &str, run: impl FnOnce()) {
     crate::game_shader_api::tests::with_game(&[], || {
         let target = crate::game_shader_api::wasm_target().unwrap();
         target.plays_native(LocalFit::for_registry_test(&dir.join(hash), PLAYED, hash));

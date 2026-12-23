@@ -152,6 +152,7 @@ pub struct DimensionSettings {
     /// settings only for the vanilla stages it asks for.
     pub generator: String,
     /// The layers and decoration of a `minecraft:flat` level; not read by any other generator.
+    #[wire(since = 3, absent = Default::default())]
     pub flat: FlatGenerator,
     /// The noise settings' id (`minecraft:overworld`, or a data pack's). A
     /// mod's chunk generator takes the surface, the carvers' aquifer and the
@@ -176,7 +177,17 @@ pub struct DimensionSettings {
     /// A `MultiNoise` source's preset: `minecraft:overworld` or `minecraft:nether`.
     pub biome_preset: String,
     /// `DimensionType.hasFixedTime`: the sky's time does not advance (the Nether's and the End's).
+    /// A bare `has_fixed_time` still follows the level's `day_cycle` clock, so `fixed_time` is
+    /// what holds a level at one time of day.
     pub has_fixed_time: bool,
+    /// `DimensionType.fixed_time` from before 26.3: the time of day the level holds, in ticks
+    /// (6000 is noon, 12000 dusk). 26.3's dimension type keeps only `has_fixed_time`; a held
+    /// time is a clock that stands still, so the game gives the level a clock of its own and
+    /// holds it at this value: the level's sky, light and clock reads answer this time while the
+    /// Overworld's clock runs on. None leaves the level on its `day_cycle` clock. Naming a time
+    /// here also sets `has_fixed_time`.
+    #[wire(since = 4, absent = None)]
+    pub fixed_time: Option<i64>,
     /// `DimensionType.hasEnderDragonFight`: the level runs the End's dragon fight.
     pub has_ender_dragon_fight: bool,
     /// `DimensionType.coordinateScale`: what a portal divides this level's coordinates by (the
@@ -196,10 +207,13 @@ pub struct DimensionSettings {
     /// The sky drawn: `overworld`, `end` or `none` (`DimensionType.skybox`).
     pub skybox: String,
     /// Hide the vanilla sun in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sun: bool,
     /// Hide the vanilla moon in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_moon: bool,
     /// Hide the vanilla sunrise or sunset glow in this dimension's Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sunrise: bool,
     /// How block faces are lit by direction: `default` or `nether` (`DimensionType.cardinalLightType`).
     pub cardinal_light: String,
@@ -276,6 +290,7 @@ impl Default for DimensionSettings {
             biome_scale: 2,
             biome_preset: "minecraft:overworld".into(),
             has_fixed_time: false,
+            fixed_time: None,
             has_ender_dragon_fight: false,
             coordinate_scale: 1.0,
             ambient_light: 0.0,
@@ -333,6 +348,10 @@ pub struct LevelDimensionType {
     pub has_ceiling: bool,
     /// Whether the sky's time does not advance.
     pub has_fixed_time: bool,
+    /// The time of day the level holds still, if its type names one; every clock read of the
+    /// level answers it.
+    #[wire(since = 4, absent = None)]
+    pub fixed_time: Option<i64>,
     /// Whether the level runs the End's dragon fight.
     pub has_ender_dragon_fight: bool,
     /// What a portal divides this level's coordinates by.
@@ -348,10 +367,13 @@ pub struct LevelDimensionType {
     /// `overworld`, `end` or `none`.
     pub skybox: String,
     /// Whether the vanilla sun is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sun: bool,
     /// Whether the vanilla moon is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_moon: bool,
     /// Whether the vanilla sunrise or sunset glow is hidden in an Overworld-style sky fallback.
+    #[wire(since = 3, absent = false)]
     pub hide_sunrise: bool,
     /// `default` or `nether`.
     pub cardinal_light: String,
@@ -454,6 +476,8 @@ impl DimensionSettings {
             "coordinate_scale must be 0.00001 to 30000000"
         } else if !self.ambient_light.is_finite() {
             "ambient_light must be a number"
+        } else if self.fixed_time.is_some_and(|ticks| ticks < 0) {
+            "fixed_time must be 0 or more"
         } else if !(0.0..=15.0).contains(&self.sky_light_level) {
             "sky_light_level must be 0 to 15"
         } else if !(light(low) && light(high) && low <= high) {
