@@ -1337,6 +1337,103 @@ fn creative_tab_ordering_and_rich_icons_merge_across_packages() {
     fs::remove_dir_all(&scratch).unwrap();
 }
 
+/// The stacks of a creative tab file pass the checks of an item's own components.
+#[test]
+fn creative_tab_stacks_take_only_known_component_types() {
+    let scratch = std::env::temp_dir().join(format!("horizon-tab-types-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let accept = |icon: &str, item: &str| {
+        let m = folder_mod(
+            &scratch,
+            &[
+                ("horizon-mod.toml", &manifest("ruby", "")),
+                (
+                    "data/ruby/horizon/creative_tab/gems.json",
+                    &format!(
+                        r#"{{"title":"Gems","icon":{icon},"items":["minecraft:stick",{item}]}}"#
+                    ),
+                ),
+            ],
+        );
+        accept_mod(&mut Vec::new(), m, &BTreeSet::new()).map_err(|e| e.to_string())
+    };
+    let potion = r#"{"id":"minecraft:potion","components":{
+        "minecraft:potion_contents":{"potion":"minecraft:swiftness"},
+        "minecraft:custom_data":{"ruby":1},"!minecraft:lore":{}}}"#;
+    accept(potion, potion).unwrap();
+    let painting = r#"{"id":"minecraft:painting","components":{
+        "minecraft:painting/variant":"minecraft:kebab"}}"#;
+    accept(painting, painting).unwrap();
+    let typo = r#"{"id":"minecraft:potion","components":{"minecraft:fod":{}}}"#;
+    let removal = r#"{"id":"minecraft:potion","components":{"!minecraft:fod":{}}}"#;
+    for (icon, item, at) in [
+        (potion, typo, "items[1]"),
+        (potion, removal, "items[1]"),
+        (typo, potion, "icon"),
+    ] {
+        assert_eq!(
+            accept(icon, item).unwrap_err(),
+            format!("ruby:gems: {at}: minecraft:fod is not a known component type")
+        );
+    }
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
+/// An item with `shrink_after_ticks` takes no patch from a creative tab either, whichever mod
+/// the tab is from; the mod with the tab is the one refused.
+#[test]
+fn creative_tab_stacks_leave_timed_items_without_a_patch() {
+    let scratch = std::env::temp_dir().join(format!("horizon-tab-timed-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let base = scratch.join("base");
+    fs::create_dir_all(&base).unwrap();
+    fs::write(
+        base.join("facts.json"),
+        r#"{"states":[["minecraft:stone"]],"defaults":{"minecraft:stone":0}}"#,
+    )
+    .unwrap();
+    fs::write(
+        base.join("gameplay-facts.json"),
+        r#"{"states":[{"item":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    let plan = |id: &str| {
+        let ruby = folder_mod(
+            &scratch.join("ruby"),
+            &[
+                ("horizon-mod.toml", &manifest("ruby", "")),
+                (
+                    "data/ruby/horizon/item/snack.json",
+                    r#"{"template":"minecraft:stick","shrink_after_ticks":20}"#,
+                ),
+            ],
+        );
+        let tabs = folder_mod(
+            &scratch.join("tabs"),
+            &[
+                ("horizon-mod.toml", &manifest("tabs", "")),
+                (
+                    "data/tabs/horizon/creative_tab/all.json",
+                    &format!(
+                        r#"{{"title":"All","icon":"ruby:snack","items":["ruby:snack",
+                            {{"id":"{id}","components":{{"minecraft:consumable":{{}}}}}}]}}"#
+                    ),
+                ),
+            ],
+        );
+        Plan::of_mods(&base, &[ruby, tabs]).map(|_| ())
+    };
+    plan("minecraft:stick").unwrap();
+    let error = plan("ruby:snack").unwrap_err();
+    let refused = error.downcast_ref::<ContentModRefused>().unwrap();
+    assert_eq!(refused.id, "tabs");
+    assert_eq!(
+        refused.error.to_string(),
+        "tabs:all: items[1]: ruby:snack has shrink_after_ticks, which requires no component patch"
+    );
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 /// A block item's patch goes over its template block's item, and a type no
 /// vanilla item has fails the build.
 #[test]

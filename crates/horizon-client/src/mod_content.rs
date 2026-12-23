@@ -1311,7 +1311,40 @@ fn validate_components(
         patch_components(&mut J::Obj(Vec::new()), &patch, known)
             .map_err(|e| format!("{id}: {e}"))?;
     }
+    // A stack may carry any type the game has, more than an item's own entry (`custom_data`).
+    for tab in &content.creative_tabs {
+        for (at, _, components) in tab_patches(tab) {
+            for (key, value) in components {
+                let key = key.to_string_lossy();
+                let kind = key.strip_prefix('!').unwrap_or(&key);
+                let custom = horizon_protocol::item::custom::id(kind).is_some();
+                if !custom && !horizon_client_core::DATA_COMPONENT_TYPES.contains(&kind) {
+                    return Err(
+                        format!("{}: {at}: {kind} is not a known component type", tab.id).into(),
+                    );
+                }
+                if custom && kind == key {
+                    horizon_core::nbt::validate_component_value(value)
+                        .map_err(|e| format!("{}: {at}: component {key}: {e}", tab.id))?;
+                }
+            }
+        }
+    }
     Ok(())
+}
+
+/// A creative tab's stacks that have a component patch: where each is in the file, its item id
+/// and the patch.
+fn tab_patches(tab: &CreativeTab) -> impl Iterator<Item = (String, &str, &nbt::Compound)> {
+    std::iter::once(("icon".to_owned(), &tab.icon, &tab.icon_components))
+        .chain(
+            (tab.items.iter().enumerate())
+                .map(|(i, item)| (format!("items[{i}]"), &item.id, &item.components)),
+        )
+        .filter_map(|(at, id, components)| match components {
+            Some(Tag::Compound(components)) => Some((at, id.as_str(), components)),
+            _ => None,
+        })
 }
 
 /// An item's component patch on its entry; `known` holds every type a vanilla item has, so typos fail.
@@ -1881,6 +1914,24 @@ impl<'a> Plan<'a> {
                     generated_block: None,
                     template: i.block.is_none().then(|| i.template.clone()),
                 });
+            }
+        }
+        // As for an item's own patch, which `shrink_after_ticks` refuses: a stack that brings
+        // another use component would have two finish paths. Here every mod's items are known.
+        let timed: BTreeSet<&str> = (items.iter())
+            .filter(|i| i.shrink_after_ticks.is_some())
+            .map(|i| i.rename.to.as_str())
+            .collect();
+        for m in &sorted {
+            *owner = Some(&m.id);
+            for tab in &m.content.creative_tabs {
+                if let Some((at, id, _)) = tab_patches(tab).find(|(_, id, _)| timed.contains(id)) {
+                    return Err(format!(
+                        "{}: {at}: {id} has shrink_after_ticks, which requires no component patch",
+                        tab.id
+                    )
+                    .into());
+                }
             }
         }
         *owner = None;

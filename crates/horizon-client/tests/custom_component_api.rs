@@ -112,6 +112,23 @@ fn registration_limits_and_defaults_are_bound_to_the_connection() {
     oversized.content.items[0]
         .components
         .insert("sample:a".into(), serde_json::json!("x".repeat(2_097_153)));
+    // A creative tab's stacks take a mod's own types, with the same value limits.
+    let path = scratch.join("tab/data/tab/horizon/creative_tab/all.json");
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(
+        path,
+        r#"{"title":"All","icon":"minecraft:stone","items":[{"id":"minecraft:stone"}]}"#,
+    )
+    .unwrap();
+    for (value, valid) in [
+        (Tag::Int(5), true),
+        (Tag::Double((-0.0_f64).to_bits()), false),
+    ] {
+        let mut tab = make("tab", "{}", false);
+        tab.content.creative_tabs[0].items[0].components =
+            Some(Tag::compound([("sample:a", value)]));
+        assert_eq!(accept_mod(&mut Vec::new(), tab, &known).is_ok(), valid);
+    }
     let mut accepted = Vec::new();
     for (candidate, valid) in [
         (good, true),
