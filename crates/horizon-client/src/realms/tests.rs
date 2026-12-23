@@ -186,7 +186,7 @@ pub(super) fn listed(servers: Vec<RealmServer>) -> Screen {
         other_slider: None,
         after_save: None,
         configure_changed: false,
-        pending_save_job: None,
+        pending_saves: Vec::new(),
         redirect_to_pdp: false,
         template_link_rect: std::cell::Cell::new([0.0; 4]),
         trial: false,
@@ -706,7 +706,7 @@ fn inviting_an_empty_or_duplicate_name_asks_nothing() {
         other_slider: None,
         after_save: None,
         configure_changed: false,
-        pending_save_job: None,
+        pending_saves: Vec::new(),
         redirect_to_pdp: false,
         template_link_rect: std::cell::Cell::new([0.0; 4]),
         trial: false,
@@ -833,16 +833,13 @@ fn a_save_in_flight_at_close_refreshes_the_list_when_it_lands() {
         "no immediate read races the save still in flight"
     );
     assert!(
-        screen.pending_save_job.is_some(),
+        !screen.pending_saves.is_empty(),
         "the in-flight save is retained across the close"
     );
 
     *job.lock().expect("the save job") = Some(Ok(()));
     let _ = screen.poll();
-    assert!(
-        screen.pending_save_job.is_none(),
-        "the landed save is spent"
-    );
+    assert!(screen.pending_saves.is_empty(), "the landed save is spent");
     assert!(
         matches!(screen.state, FetchState::Unauthenticated),
         "the landed save reads the list again (no client in tests)"

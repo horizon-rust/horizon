@@ -1412,11 +1412,11 @@ pub struct Screen {
     /// invite landed while configuring, so closing to the list resets it
     /// (`RealmsMainScreen.resetScreen`) instead of waiting for the poll.
     configure_changed: bool,
-    /// A settings save still in flight when the configure screen closed
+    /// Settings saves still in flight when their configure screen closed
     /// (`saveSettings` is synchronous in vanilla, so its `stateChanged`
     /// precedes the close): the list reads again when it lands, instead of
     /// racing the save with an immediate read.
-    pending_save_job: Option<Job<Result<(), RealmsError>>>,
+    pending_saves: Vec<Job<Result<(), RealmsError>>>,
     /// `RealmsMainScreen.redirectToPdpIfNoRealms`: opened from the title screen, the first
     /// empty server list opens the product page.
     redirect_to_pdp: bool,
@@ -1796,7 +1796,7 @@ impl Screen {
             other_slider: None,
             after_save: None,
             configure_changed: false,
-            pending_save_job: None,
+            pending_saves: Vec::new(),
             redirect_to_pdp: false,
             template_link_rect: std::cell::Cell::new([0.0; 4]),
             trial: false,
@@ -2260,23 +2260,22 @@ impl Screen {
                 Err(e) => self.state = FetchState::Error(e),
             }
         }
-        if let Some(job) = &self.pending_save_job
-            && let Some(result) = take(job)
-        {
-            self.pending_save_job = None;
-            // The save outlived the configure screen: read the list again so
-            // it shows the saved name/description. A failure has no screen
-            // left to report to (the close already happened).
+        // Saves that outlived their configure screen: the list is read again
+        // so it shows the saved name/description, at once or when the screen
+        // that is open now closes. A failure has no screen left to report to.
+        let mut landed = false;
+        self.pending_saves.retain(|job| match take(job) {
+            Some(result) => {
+                landed |= result.is_ok();
+                false
+            }
+            None => true,
+        });
+        if landed {
             if matches!(self.subscreen, SubScreen::Main) {
-                // No configure screen is live to consume the action the save
-                // was started for (`save_then`'s Play/Open/Close) — Back
-                // abandoned it — so drop it here rather than let it fire on
-                // the next unrelated settings save. While a configure screen
-                // is open again, its own save owns `after_save`.
-                self.after_save = None;
-                if result.is_ok() {
-                    self.refresh();
-                }
+                self.refresh();
+            } else {
+                self.configure_changed = true;
             }
         }
         let mut refresh = false;
@@ -3635,7 +3634,7 @@ impl Screen {
         if let SubScreen::Configure { saving, .. } = &mut self.subscreen
             && let Some(job) = saving.take()
         {
-            self.pending_save_job = Some(job);
+            self.pending_saves.push(job);
             // Closing abandons the action that save was started for: the
             // retained job only refreshes the list when it lands.
             self.after_save = None;
@@ -3643,7 +3642,7 @@ impl Screen {
         // `RealmsConfigureWorldScreen.onClose`: `stateChanged` resets the
         // list screen at once; the pending-invites screen's list reloads too
         // (its accept/decline landed service-side). A save that has not
-        // landed yet refreshes from `pending_save_job` in the poll instead.
+        // landed yet refreshes from `pending_saves` in the poll instead.
         let reload =
             self.configure_changed || matches!(self.subscreen, SubScreen::PendingInvites { .. });
         self.configure_changed = false;

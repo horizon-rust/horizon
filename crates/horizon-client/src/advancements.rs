@@ -1381,13 +1381,13 @@ pub fn distance(v: &Value, a: [f64; 3], b: [f64; 3]) -> bool {
     let xd = (a[0] - b[0]) as f32;
     let yd = (a[1] - b[1]) as f32;
     let zd = (a[2] - b[2]) as f32;
-    range_f(&v["x"], f64::from(xd.abs()))
-        && range_f(&v["y"], f64::from(yd.abs()))
-        && range_f(&v["z"], f64::from(zd.abs()))
+    movement_range(&v["x"], f64::from(xd.abs()), false)
+        && movement_range(&v["y"], f64::from(yd.abs()), false)
+        && movement_range(&v["z"], f64::from(zd.abs()), false)
         && movement_range(&v["horizontal"], f64::from(xd * xd + zd * zd), true)
         && movement_range(&v["absolute"], f64::from(xd * xd + yd * yd + zd * zd), true)
 }
-/// `MinMaxBounds.Doubles.matches` and `matchesSqr`, only for movement predicates.
+/// `MinMaxBounds.Doubles.matches` and `matchesSqr`, for the distance and movement predicates.
 fn movement_range(v: &Value, value: f64, squared: bool) -> bool {
     let (mut min, mut max) = match v {
         Value::Null => (None, None),
