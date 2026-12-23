@@ -461,7 +461,7 @@ fn replaced_screen_records_the_stock_screen_and_inherits_its_pause() {
         // no stock identity.
         game.set_screen(Screen::Playing);
         *answer.lock().unwrap() = Some(ScreenOpening::ModScreen);
-        assert!(!game.mod_screen_open("other"));
+        assert!(!game.open_mod_screen("other"));
         assert_eq!(game.screen, Screen::Mod);
         assert_eq!(game.mod_screen(), Some("screens"));
         assert_eq!(game.replaced_screen(), None);
