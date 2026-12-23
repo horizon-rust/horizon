@@ -414,8 +414,7 @@ impl Game<'_> {
             if !r.left_owner {
                 let owner = self.rocket_owner(&r);
                 let (who, boxes) = self.thrown_ridden(owner, &targets);
-                r.left_owner =
-                    super::potions::thrown_left_owner(&boxes, r.position, r.velocity);
+                r.left_owner = super::potions::thrown_left_owner(&boxes, r.position, r.velocity);
                 ridden = who;
             }
             // Entity.baseTick (updateFluidInteraction): water resets the fall,
