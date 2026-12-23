@@ -29,7 +29,8 @@ impl Game<'_> {
         if canceled {
             return None;
         }
-        if asked == original {
+        // `ItemStack`'s equality leaves the bundle selection out: a selection-only change counts.
+        if asked == original && asked.bundle_selected() == original.bundle_selected() {
             return Some(stack);
         }
         let changed = self
@@ -76,6 +77,7 @@ mod tests {
     enum Answer {
         Keep,
         Swap,
+        Select,
         Skip,
     }
 
@@ -94,6 +96,10 @@ mod tests {
                 Answer::Keep => Flow::Continue,
                 Answer::Swap => {
                     *event.stack = diamond(host);
+                    Flow::Continue
+                }
+                Answer::Select => {
+                    event.stack.set_bundle_selected(0);
                     Flow::Continue
                 }
                 Answer::Skip => Flow::Cancel,
@@ -140,8 +146,12 @@ mod tests {
                     shown(game, Answer::Swap),
                     Some(("minecraft:diamond".into(), 1))
                 );
+                // A selection-only change is kept, though `ItemStack`'s equality ignores it.
+                heard.lock().unwrap().0 = Answer::Select;
+                let selected = game.ask_item_activation(totem.clone()).unwrap();
+                assert_eq!(selected.data().map(|d| d.bundle_selected.0), Some(0));
                 assert_eq!(shown(game, Answer::Skip), None);
-                assert_eq!(heard.lock().unwrap().1, 3);
+                assert_eq!(heard.lock().unwrap().1, 4);
 
                 game.item_activation.reset();
                 let diamond = crate::game::api_values::stack_value(&diamond(&*game)).unwrap();
@@ -150,7 +160,7 @@ mod tests {
                     game.item_activation.active().map(|s| s.item.to_string()),
                     Some("minecraft:diamond".into())
                 );
-                assert_eq!(heard.lock().unwrap().1, 3, "a mod's own call is not asked");
+                assert_eq!(heard.lock().unwrap().1, 4, "a mod's own call is not asked");
                 game.player = None;
                 assert!(!game.show_item_activation(&diamond));
             });

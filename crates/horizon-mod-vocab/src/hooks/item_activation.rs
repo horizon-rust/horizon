@@ -5,7 +5,8 @@ pub trait Hooks {
     /// drawn by `ScreenEffectRenderer.renderItemActivationAnimation`): the item that flies up to the
     /// screen when a totem of undying saves the player. `stack` arrives as the item the game would
     /// show (the totem used up, or another item with `death_protection`): change it to show another
-    /// item, or set `canceled` to skip the animation. The particles, the sound and the rumble of the
+    /// item, or set `canceled` to skip the animation. A replacement the game refuses (a count or
+    /// damage above the item's maximum) is logged and leaves the item the game chose shown. The particles, the sound and the rumble of the
     /// totem still happen. Asked once per animation, not for one a mod starts with
     /// `ClientHost::show_item_activation`. Client-side.
     #[notes = r##"## Item activation animation
