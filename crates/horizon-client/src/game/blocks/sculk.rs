@@ -668,6 +668,8 @@ impl Game<'_> {
             }
         };
         for (key, old, new) in writes {
+            // The index holds stored positions (`sculk_listeners_near`).
+            let key = self.world.block_entities.stored(key);
             let (old_kind, new_kind) = (self.kind_of_state(old), self.kind_of_state(new));
             if old_kind == new_kind {
                 continue;
@@ -694,6 +696,34 @@ impl Game<'_> {
                 self.sculk.index.insert(key);
             }
         }
+    }
+    /// The listeners within `radius` of `at`, each at its alias nearest `at`. The index holds
+    /// stored positions; with a chunk alias an event at an alias, or near an aliased edge, is
+    /// looked up around its stored position and its aliases beside the stored chunks.
+    fn sculk_listeners_near(&self, at: [i32; 3], radius: i32) -> Vec<(i32, i32, i32)> {
+        let alias = self.world.chunks.alias();
+        if !alias.is_some() {
+            return self.sculk.index.within(at, radius);
+        }
+        let (sx, sz) = alias.block(at[0], at[2]);
+        let mut images = vec![[sx, at[1], sz]];
+        alias.aliases_near(sx >> 4, sz >> 4, 1, |(cx, cz)| {
+            images.push([
+                sx + ((cx - (sx >> 4)) << 4),
+                at[1],
+                sz + ((cz - (sz >> 4)) << 4),
+            ]);
+        });
+        let mut near = Vec::new();
+        for image in images {
+            for key in self.sculk.index.within(image, radius) {
+                let key = (key.0 + at[0] - image[0], key.1, key.2 + at[2] - image[2]);
+                if !near.contains(&key) {
+                    near.push(key);
+                }
+            }
+        }
+        near
     }
     fn sculk_scan_chunk(&mut self, key: (i32, i32)) {
         let Some(chunk) = self.world.chunks.get(&key).cloned() else {
@@ -751,6 +781,20 @@ impl Game<'_> {
     fn state_dampens(&self, state: Option<BlockStateId>) -> bool {
         state.is_some_and(|s| self.state_is(&self.sculk.tables.dampens, s))
     }
+    fn current_sculk_player_uuid(&self) -> Option<u128> {
+        self.lan_acting_uuid.or_else(|| {
+            self.level
+                .player_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)
+        })
+    }
+
+    /// During a guest turn the level still carries the host's UUID.
+    pub(super) fn current_staff_vanished(&self) -> bool {
+        self.current_sculk_player_uuid()
+            .is_some_and(|uuid| self.staff_vanished(uuid))
+    }
+
     /// `GameEvent.Context.of(player, state)`.
     pub(super) fn player_context(&self, state: Option<BlockStateId>) -> Context {
         let (dead, creative) = self
@@ -758,12 +802,7 @@ impl Game<'_> {
             .as_ref()
             .map_or((true, true), |p| (p.health.dead_or_dying(), self.creative));
         let hidden = self.lan.as_ref().is_some_and(|host| {
-            self.lan_acting_uuid
-                .or_else(|| {
-                    self.level
-                        .player_uuid
-                        .map(horizon_client::lan::playerdata::ints_uuid)
-                })
+            self.current_sculk_player_uuid()
                 .is_some_and(|uuid| host.hub.hidden.contains_key(&uuid))
         });
         Context {
@@ -1006,7 +1045,7 @@ impl Game<'_> {
         }
         let at = block_of(pos);
         let radius = sculk::notification_radius(event).min(16);
-        let near = self.sculk.index.within(at, radius);
+        let near = self.sculk_listeners_near(at, radius);
         // The wardens and allays that may hear it, in the mobs' order, while
         // the slots taken for the mobs' events hold; else every mob is asked.
         let mobs = self.sculk.mob_slots.as_ref().and_then(|s| {
@@ -1029,6 +1068,28 @@ impl Game<'_> {
             return;
         }
         let ctx = ctx.unwrap_or_else(|| make_ctx(self));
+        // Keep tracking motion through vanish so revealing a stationary player
+        // cannot replay a landing or step from their last visible position.
+        if ctx.source == Some(EventSource::Player)
+            && matches!(
+                event,
+                "minecraft:step"
+                    | "minecraft:swim"
+                    | "minecraft:splash"
+                    | "minecraft:hit_ground"
+                    | "minecraft:bounce"
+                    | "minecraft:elytra_glide"
+                    | "minecraft:entity_mount"
+                    | "minecraft:entity_dismount"
+            )
+            && ctx
+                .source_uuid
+                .map(horizon_client::lan::playerdata::ints_uuid)
+                .or_else(|| self.current_sculk_player_uuid())
+                .is_some_and(|uuid| self.staff_vanished(uuid))
+        {
+            return;
+        }
         let ctx = self.with_vibration_uuids(ctx);
         for key in near {
             self.sculk_listen(key, event, pos, &ctx);
@@ -1216,7 +1277,8 @@ impl Game<'_> {
         ctx: &Context,
     ) {
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return;
         };
         let (kind, radius, busy) = (
@@ -1280,6 +1342,14 @@ impl Game<'_> {
             (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt() as f32
         };
         let time = self.world.game_time;
+        // Kept in the listener's stored frame, where it is received: heard through an alias, the
+        // source moves by the same whole chunks the listener does.
+        let stored = self.world.block_entities.stored(key);
+        let pos = [
+            pos[0] + f64::from(stored.0 - key.0),
+            pos[1],
+            pos[2] + f64::from(stored.2 - key.2),
+        ];
         if let Some(entity) = self.sculk_entity(key) {
             entity.vibration.schedule(
                 Info {
@@ -1488,7 +1558,7 @@ impl Game<'_> {
             )
         });
         if let Some((at, on_ground, health)) = player {
-            if on_ground && !self.spectator() {
+            if on_ground && !self.spectator() && !self.current_staff_vanished() {
                 let crouch = self.keys.held(Action::Sneak);
                 self.step_on_redstone_ore(at, crouch, true);
             }
@@ -1683,7 +1753,8 @@ impl Game<'_> {
         }
         let time = self.world.game_time;
         let Some(entity) = self.sculk_entity(key) else {
-            self.sculk.index.remove(&key);
+            let stored = self.world.block_entities.stored(key);
+            self.sculk.index.remove(&stored);
             return Ok(());
         };
         match entity.kind {
@@ -1984,7 +2055,7 @@ impl Game<'_> {
     /// `stepOn` for the player in place: the host, or a guest swapped in
     /// (`guest_server_tick`), as a server has no player of its own.
     pub(super) fn sculk_step_on_player(&mut self) {
-        if self.sculk.index.set.is_empty() {
+        if self.sculk.index.set.is_empty() || self.current_staff_vanished() {
             return;
         }
         if let Some(p) = self.player.as_ref()
@@ -2002,7 +2073,8 @@ impl Game<'_> {
         } in standing
         {
             let key = (step.x, step.y, step.z);
-            if !self.sculk.index.contains(&key) {
+            // The listener index is kept by stored position; `key` is where the entity stands.
+            if !self.sculk.index.contains(&self.world.block_entities.stored(key)) {
                 continue;
             }
             let state = self.world.block(key.0, key.1, key.2);
@@ -2465,9 +2537,13 @@ impl Game<'_> {
         // order they were visited in: chunk x, chunk z, section y, then the
         // order they registered in. The first one takes the experience.
         let source = block_of(at);
+        let alias = self.world.chunks.alias().clone();
         let mut candidates: Vec<(f64, (i32, i32, i32), usize, (i32, i32, i32))> = Vec::new();
         for (order, key) in self.sculk.index.iter().copied().enumerate() {
-            if dist_sqr(source, key) > 64 {
+            // The catalyst at its alias nearest the death: the index keeps stored positions.
+            let (nx, nz) = alias.nearest_block(key.0, key.2, &[[at[0], at[2]]]);
+            let near = (nx, key.1, nz);
+            if dist_sqr(source, near) > 64 {
                 continue;
             }
             let is_catalyst = matches!(
@@ -2475,9 +2551,9 @@ impl Game<'_> {
                 Some(BlockEntity::Sculk(e)) if e.kind == SculkKind::Catalyst
             );
             if is_catalyst {
-                let c = center(key);
+                let c = center(near);
                 let d = (at[0] - c[0]).powi(2) + (at[1] - c[1]).powi(2) + (at[2] - c[2]).powi(2);
-                candidates.push((d, (key.0 >> 4, key.2 >> 4, key.1 >> 4), order, key));
+                candidates.push((d, (near.0 >> 4, near.2 >> 4, near.1 >> 4), order, key));
             }
         }
         candidates.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)));
@@ -2980,7 +3056,7 @@ impl Game<'_> {
         });
         if let Some((at, on_ground, health, flying)) = player {
             let crouch = self.keys.held(Action::Sneak);
-            if on_ground && !self.spectator() {
+            if on_ground && !self.spectator() && !self.current_staff_vanished() {
                 self.step_on_redstone_ore(at, crouch, true);
             }
             self.mount_events(Who::Player, self.riding, true);
@@ -2996,6 +3072,7 @@ impl Game<'_> {
             );
             if let Some(last) = self.sculk.last_health
                 && health < last
+                && !self.current_staff_vanished()
             {
                 self.post_entity_event("minecraft:entity_damage", Who::Player);
             }
@@ -3737,6 +3814,52 @@ fn event_cause(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[ignore = "daily"]
+    fn vanished_guest_moves_silently_and_can_stand_on_a_sensor() {
+        use crate::game::lan_mobs::view_tests::game_of;
+
+        let mut resources = None;
+        let (mut game, _received) = game_of(&mut resources, &[(2, "Staff", 8.5)]);
+        game.tick_guests();
+        let registry = game.pack.assets.registry;
+        let sensor = registry.default_state("minecraft:sculk_sensor").unwrap();
+        let ore = registry.default_state("minecraft:redstone_ore").unwrap();
+        game.sculk_prepare();
+        game.world.set(10, 99, 8, sensor).unwrap();
+        game.world.set(8, 99, 8, ore).unwrap();
+        game.sculk_sync_index();
+        let node = mod_api::PermissionNode::new(
+            "staff-tools.vanish.see",
+            mod_api::PermissionValueType::Boolean,
+        );
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        assert!(hub.set_node_hidden(2, Some(node)));
+        let heard = |game: &mut Game<'_>| {
+            game.sculk_entity((10, 99, 8))
+                .unwrap()
+                .vibration
+                .selector
+                .current
+                .map(|(info, _)| info.event)
+        };
+        game.as_guest(2, |game| {
+            game.player.as_mut().unwrap().ground.on_ground = true;
+            game.tick_player_sculk_events();
+            assert_eq!(game.world.block(8, 99, 8), ore);
+            game.player.as_mut().unwrap().position.x = 10.5;
+            game.tick_player_sculk_events();
+            game.sculk_step_on_player();
+            assert_eq!(heard(game), None);
+            assert!(game.lan.as_mut().unwrap().hub.set_node_hidden(2, None));
+            game.tick_player_sculk_events();
+            assert_eq!(heard(game), None);
+            game.sculk_step_on_player();
+        })
+        .unwrap();
+        assert_eq!(heard(&mut game), Some("minecraft:step"));
+    }
 
     #[test]
     fn game_event_cause_uses_acting_guest() {

@@ -567,19 +567,10 @@ fn players_in_separate_regions_teleport_to_each_other_within_a_level_and_across_
         let port = serve(&mut game);
 
         // Three bots join at the world spawn.
-        let mut bots = Vec::new();
-        for name in ["Alpha", "Bravo", "Charlie"] {
-            let joining = std::thread::spawn(move || Bot::connect(port, name));
-            until(&mut game, "a bot's login", 120, |_| joining.is_finished());
-            let bot = joining.join().unwrap().unwrap();
-            BOTS.with(|b| {
-                b.borrow_mut().push(Arc::new(BotSeen {
-                    name: bot.name,
-                    seen: Arc::clone(&bot.seen),
-                }))
-            });
-            bots.push(bot);
-        }
+        let bots: Vec<_> = ["Alpha", "Bravo", "Charlie"]
+            .into_iter()
+            .map(|name| join_bot(&mut game, port, name))
+            .collect();
         let [alpha, bravo, charlie] = &bots[..] else {
             unreachable!()
         };
@@ -725,19 +716,10 @@ fn lent_players_are_bound_to_their_region_and_no_tick_ends_unbalanced_or_with_a_
         let mut resources = None;
         let mut game = open_flat(&mut resources, &root, &home);
         let port = serve(&mut game);
-        let mut bots = Vec::new();
-        for name in ["Alpha", "Bravo", "Charlie"] {
-            let joining = std::thread::spawn(move || Bot::connect(port, name));
-            until(&mut game, "a bot's login", 120, |_| joining.is_finished());
-            let bot = joining.join().unwrap().unwrap();
-            BOTS.with(|b| {
-                b.borrow_mut().push(Arc::new(BotSeen {
-                    name: bot.name,
-                    seen: Arc::clone(&bot.seen),
-                }))
-            });
-            bots.push(bot);
-        }
+        let bots: Vec<_> = ["Alpha", "Bravo", "Charlie"]
+            .into_iter()
+            .map(|name| join_bot(&mut game, port, name))
+            .collect();
         until(&mut game, "the bots in the world", 120, |g| {
             bots.iter()
                 .all(|b| find(g, b.name).is_some() && b.position().is_some())
@@ -922,19 +904,10 @@ fn bots_exploring_in_separate_regions_load_their_terrain_without_landing() {
     on_server_stack(|| {
         let mut resources = None;
         let (mut game, port) = serve_by_regions(&mut resources, "region-explore", 3);
-        let mut bots = Vec::new();
-        for name in ["Alpha", "Bravo"] {
-            let joining = std::thread::spawn(move || Bot::connect(port, name));
-            until(&mut game, "a bot's login", 120, |_| joining.is_finished());
-            let bot = joining.join().unwrap().unwrap();
-            BOTS.with(|b| {
-                b.borrow_mut().push(Arc::new(BotSeen {
-                    name: bot.name,
-                    seen: Arc::clone(&bot.seen),
-                }))
-            });
-            bots.push(bot);
-        }
+        let bots: Vec<_> = ["Alpha", "Bravo"]
+            .into_iter()
+            .map(|name| join_bot(&mut game, port, name))
+            .collect();
         until(&mut game, "the bots in the world", 120, |g| {
             bots.iter()
                 .all(|b| find(g, b.name).is_some() && b.position().is_some())
@@ -1127,19 +1100,11 @@ fn a_big_fill_converges(regions: bool) {
     } else {
         &["Alpha"]
     };
-    let mut bots = Vec::new();
-    for &name in names {
-        let joining = std::thread::spawn(move || Bot::connect(port, name));
-        until(&mut game, "a bot's login", 120, |_| joining.is_finished());
-        let bot = joining.join().unwrap().unwrap();
-        BOTS.with(|b| {
-            b.borrow_mut().push(Arc::new(BotSeen {
-                name: bot.name,
-                seen: Arc::clone(&bot.seen),
-            }))
-        });
-        bots.push(bot);
-    }
+    let bots: Vec<_> = names
+        .iter()
+        .copied()
+        .map(|name| join_bot(&mut game, port, name))
+        .collect();
     until(&mut game, "the bots in the world", 120, |g| {
         bots.iter()
             .all(|b| find(g, b.name).is_some() && b.position().is_some())
@@ -2398,6 +2363,50 @@ fn a_slow_region_falls_behind_alone_and_the_others_tick_twenty_times_a_second() 
         // Its own TPS, as /tps shows it, is the slow one's own.
         let rate = bravo.health(20.0).0;
         assert!(rate < 10.0, "the slow region's own TPS: {rate}");
+    });
+}
+
+/// A region takes in the chunks its workers finish between its ticks, as the server's thread does: waiting for
+/// its next tick, each step of a chunk (generation, decoration, the final column, light) took a tick.
+#[test]
+#[ignore = "daily"]
+fn a_region_loads_a_chunk_between_its_ticks() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, _) = regions_apart(&mut resources, "region-pump", &["Alpha", "Bravo"]);
+        let uid = region_of_player(&mut game, "Bravo").unwrap();
+        let slot = game
+            .regions
+            .resident
+            .values_mut()
+            .flat_map(|s| s.games.iter_mut())
+            .find(|s| s.uid == uid)
+            .expect("the region's slot");
+        let soon = || Some(Instant::now() + Duration::from_secs(10));
+        assert!(slot.home(soon()).unwrap(), "a parked region");
+        let w = slot.game.as_deref_mut().unwrap();
+        let own = w.streaming.own.clone().expect("a region's streamer");
+        let chunk = (1..64)
+            .map(|d| (4800 >> 4, d))
+            .find(|&(x, z)| own(x, z).is_some() && !w.world.chunks.contains_key(&(x, z)))
+            .expect("ground the region owns and has not loaded");
+        w.streaming.set_forced(chunk.0, chunk.1, true);
+        // One tick at once, the next a second later: only what happens between them can load the chunk.
+        w.clock.set_rate(1.0);
+        let before = slot.cell.lock().ticks;
+        slot.release().unwrap();
+        std::thread::sleep(Duration::from_millis(800));
+        assert!(slot.home(soon()).unwrap(), "a parked region");
+        assert!(slot.cell.lock().ticks <= before + 1, "one tick at most");
+        let w = slot.game.as_deref().unwrap();
+        assert!(
+            w.world.chunks.get(&chunk).is_some_and(|c| c.lit),
+            "the chunk is loaded and lit between the ticks"
+        );
+        slot.release().unwrap();
+        for b in &bots {
+            assert!(b.seen.lock().unwrap().left.is_none(), "{} was kicked", b.name);
+        }
     });
 }
 

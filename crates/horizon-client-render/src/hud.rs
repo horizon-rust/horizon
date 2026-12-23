@@ -437,39 +437,28 @@ fn orphaned_companions(
     suffix: &str,
 ) -> HashSet<String> {
     let png = format!("{suffix}.png");
-    let png = png.as_str();
-    let mut dropped: HashSet<String> = named
-        .keys()
-        .filter(|p| !kept.contains(*p))
-        .cloned()
-        .collect();
-    let mut orphans: HashSet<String> = HashSet::new();
-    loop {
-        let fresh: Vec<String> = dropped
-            .iter()
-            .filter_map(|p| p.strip_suffix(".png"))
-            .flat_map(|stem| {
-                ["", "_blink", "_blink2"]
-                    .into_iter()
-                    .flat_map(move |frame| {
-                        [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")]
-                    })
-            })
-            .filter(|p| !named.contains_key(p) || companions.contains(p))
-            .filter(|p| orphans.insert(p.clone()))
-            .collect();
-        // A companion the budget kept is dropped now, so its companions are orphans too.
-        // Every kept companion is dropped now, not just the first `.any` reaches: each one's
-        // own companions leave with it in the next round.
-        if fresh
-            .iter()
-            .filter(|p| kept.contains(*p) && dropped.insert((*p).clone()))
-            .count()
-            == 0
-        {
-            return orphans;
+    let mut dropped: Vec<_> = named.keys().filter(|p| !kept.contains(*p)).collect();
+    let mut orphans = HashSet::new();
+    while let Some(path) = dropped.pop() {
+        let Some(stem) = path.strip_suffix(".png") else {
+            continue;
+        };
+        for frame in ["", "_blink", "_blink2"] {
+            for child in [format!("{stem}{frame}.png"), format!("{stem}{frame}{png}")] {
+                if named.contains_key(&child) && !companions.contains(&child) {
+                    continue;
+                }
+                // Visit each kept companion once to find its own companions.
+                let next = kept.get(&child);
+                if orphans.insert(child)
+                    && let Some(next) = next
+                {
+                    dropped.push(next);
+                }
+            }
         }
     }
+    orphans
 }
 /// The widest image `pack` puts in the atlas, but GUI sprites (and fonts, which may be taller).
 const MAX_PACKED_WIDTH: u32 = 1024;
@@ -1580,46 +1569,30 @@ impl HudAtlas {
         } else {
             Vec::new()
         };
-        let extra_bases: Vec<(String, String)> = random_textures
-            .files()
-            .map(|(file, name)| (file.to_owned(), name.to_owned()))
-            .chain(cem_files.iter().cloned())
-            .collect();
+        let extra_bases = || {
+            random_textures.files().chain(
+                cem_files
+                    .iter()
+                    .map(|(file, name)| (file.as_str(), name.as_str())),
+            )
+        };
         let mut blinks = if folders.contains(&"entity") {
             horizon_optifine::blink::Blinks::scan(root, &random_textures)
         } else {
             Default::default()
         };
         if folders.contains(&"entity") {
-            blinks.pair_beside(
-                root,
-                extra_bases
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            );
+            blinks.pair_beside(root, extra_bases());
         }
         let emissive = std::sync::Arc::new(if folders.contains(&"entity") {
             let mut e = horizon_optifine::emissive::Emissive::scan(root, &random_textures);
-            let paired: Vec<(&str, &str)> = extra_bases
-                .iter()
-                .map(|(file, name)| (file.as_str(), name.as_str()))
-                .chain(blinks.files())
-                .collect();
-            e.pair_beside(root, paired.into_iter());
+            e.pair_beside(root, extra_bases().chain(blinks.files()));
             e
         } else {
             Default::default()
         });
         let mut named: HashMap<String, String> = HashMap::new();
-        let extra = random_textures
-            .files()
-            .chain(
-                cem_files
-                    .iter()
-                    .map(|(file, name)| (file.as_str(), name.as_str())),
-            )
-            .chain(emissive.files())
-            .chain(blinks.files());
+        let extra = extra_bases().chain(emissive.files()).chain(blinks.files());
         for (file, name) in extra {
             named.insert(file.to_owned(), name.to_owned());
         }
@@ -7814,11 +7787,11 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         assert!(fonts.pixels.is_empty());
         let width = full.font.width("abba");
         assert!(width > 0.0);
         assert_eq!(fonts.font.width("abba"), width);
+        let _ = fs::remove_dir_all(&root);
     }
     #[test]
     fn outlined_world_text_keeps_font_metrics_and_overrides_outline_color() {
@@ -7868,8 +7841,8 @@ texture=wide",
             root.to_path_buf(),
         ))
         .unwrap();
-        let _ = fs::remove_dir_all(&root);
         let (a, b) = (fonts.font.glyph('a').advance, fonts.font.glyph('b').advance);
+        let _ = fs::remove_dir_all(&root);
         assert_ne!(a, b);
         for _ in 0..20 {
             assert_eq!(fonts.font.random_glyph(&Default::default(), a).advance, a);

@@ -3999,7 +3999,9 @@ impl Game<'_> {
         if self.container == Some(pos) && !self.spectator() {
             count = count.saturating_add(1);
         }
-        if let Some(&(golems, _)) = self.world.chest_openers.get(&pos) {
+        // The golems' openers are kept at the container's stored position.
+        let stored = self.world.block_entities.stored(pos);
+        if let Some(&(golems, _)) = self.world.chest_openers.get(&stored) {
             count = count.saturating_add(golems.max(0) as u32);
         }
         count
@@ -7209,6 +7211,7 @@ color = [0.0, 1.0, 0.0]
                 .unwrap()
                 .set_native_shader_pack(Some((
                     report,
+                    Vec::new(),
                     Vec::new(),
                     Vec::new(),
                     Vec::new(),

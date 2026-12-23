@@ -240,6 +240,8 @@ pub const MAX_TEXTURE_SIZE: u32 = 2048;
 pub const MAX_TEXTURE_3D_SIZE: u32 = 256;
 /// And its texels, RGBA8, at most this many bytes.
 pub const MAX_TEXTURE_3D_BYTES: u64 = 16 << 20;
+/// A `[[textures]]` entry with `sprites`: the most names it lists, its layers.
+pub const MAX_TEXTURE_SPRITES: usize = 64;
 /// `[[lights]]` entries a manifest may declare.
 pub const MAX_LIGHTS: usize = 256;
 /// `[[entity_materials]]` entries a manifest may declare.
@@ -287,6 +289,8 @@ pub struct Manifest {
     pub primaries: Primaries,
     /// `[material] coverage`.
     pub material_coverage: Coverage,
+    /// `[material] translucent_coverage`: defaults to `material_coverage` when omitted.
+    pub material_translucent_coverage: Coverage,
     /// `[entity] coverage`.
     pub entity_coverage: Coverage,
     /// 0.2, `[entity] hand`: where the first-person hand and what it holds are drawn (`overlay`
@@ -350,6 +354,9 @@ pub struct Manifest {
     pub motion: Option<Motion>,
     /// Whether post passes may read the color and depth before translucent terrain.
     pub post_opaque: bool,
+    /// 0.2: `blocks = true`: the post, compute and `[[before_world]]` stages whose files name
+    /// them get the blocks around the camera (`block_at`, `stages::BLOCK_NAMES`).
+    pub blocks: bool,
     /// 0.2: kept resources and compute passes.
     pub kept: crate::kept::Kept,
 }
@@ -506,20 +513,43 @@ pub struct Reflection {
     pub scale_option: Option<String>,
 }
 
-/// `[[textures]]`: a PNG of the pack every stage reads, as `<id>` and `<id>_sampler`.
+/// `[[textures]]`: a texture every stage reads, as `<id>` and `<id>_sampler`: a PNG of the pack, or
+/// block sprites of the active resource packs.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PackTexture {
     /// The WGSL name of the texture.
     pub id: String,
-    /// The PNG, a plain path in the pack.
-    pub file: String,
+    /// Where its texels come from.
+    pub source: TextureSource,
     /// Bilinear filtering (else the nearest texel).
     pub linear: bool,
     /// Coordinates outside 0..1 repeat the image (else they clamp to its edges).
     pub repeat: bool,
-    /// `depth = N`: a `texture_3d<f32>` of N slices, the PNG holding them stacked top to bottom
-    /// (slice 0 first); 1, without the key, for a `texture_2d<f32>`.
-    pub depth: u32,
+}
+
+/// Where the texels of a `[[textures]]` entry come from.
+#[derive(Clone, Debug, PartialEq)]
+pub enum TextureSource {
+    /// `file`: a PNG, a plain path in the pack.
+    File {
+        file: String,
+        /// `depth = N`: a `texture_3d<f32>` of N slices, the PNG holding them stacked top to
+        /// bottom (slice 0 first); 1, without the key, for a `texture_2d<f32>`.
+        depth: u32,
+    },
+    /// `sprites`: a `texture_2d_array<f32>` whose layer i is the block sprite the i-th name
+    /// (`namespace:path`, as `minecraft:block/ice`) has in the game's resource packs.
+    Sprites(Vec<String>),
+}
+
+impl PackTexture {
+    /// The PNG of a `file` entry.
+    pub fn file(&self) -> Option<&str> {
+        match &self.source {
+            TextureSource::File { file, .. } => Some(file),
+            TextureSource::Sprites(_) => None,
+        }
+    }
 }
 
 /// `[[particle_lights]]`: `particles` (names, as `firefly` or `minecraft:firefly`) light what's
@@ -698,6 +728,11 @@ pub struct Stage {
     /// `Manifest::material_coverage` and `Manifest::entity_coverage`.
     #[serde(default)]
     pub coverage: Option<String>,
+    /// The material stage only: overrides `coverage` for translucent terrain (`"engine"` or
+    /// `"pack"`), so solid terrain can keep the depth pre-pass while translucent terrain cuts
+    /// its own holes. Defaults to `coverage` when absent.
+    #[serde(default)]
+    pub translucent_coverage: Option<String>,
     /// 0.2, the entity stage only: `"overlay"` (when absent) or `"scene"`,
     /// `Manifest::entity_hand`.
     #[serde(default)]
@@ -922,6 +957,8 @@ struct Raw {
     motion: Option<Motion>,
     #[serde(default)]
     post_opaque: bool,
+    #[serde(default)]
+    blocks: bool,
     kept: Option<crate::kept::RawKept>,
     #[serde(default)]
     resource: Vec<crate::kept::RawResource>,
@@ -1180,6 +1217,20 @@ impl Manifest {
             Some(p) => return Err(err(format!("frame.primaries {p:?}: bt709 or bt2020"))),
         };
         let material_coverage = Coverage::parse(raw.material.as_ref(), "material").map_err(err)?;
+        let material_translucent_coverage = match raw
+            .material
+            .as_ref()
+            .and_then(|s| s.translucent_coverage.as_deref())
+        {
+            None => material_coverage,
+            Some("engine") => Coverage::Engine,
+            Some("pack") => Coverage::Pack,
+            Some(c) => {
+                return Err(err(format!(
+                    "material.translucent_coverage {c:?}: engine or pack"
+                )));
+            }
+        };
         let entity_coverage = Coverage::parse(raw.entity.as_ref(), "entity").map_err(err)?;
         let entity_hand = Hand::parse(raw.entity.as_ref()).map_err(err)?;
         let hand_mask = entity_hand == Hand::Scene;
@@ -1293,6 +1344,21 @@ impl Manifest {
             return Err(err("`entity_maps` is a key of [entity] only".into()));
         }
         let entity_maps = raw.entity.as_ref().and_then(|s| s.entity_maps) == Some(true);
+        if raw
+            .sky
+            .iter()
+            .chain(&raw.vertex)
+            .chain(&raw.weather)
+            .chain(&raw.post)
+            .chain(&raw.tonemap)
+            .chain(&raw.entity)
+            .chain(&raw.before_world)
+            .any(|s| s.translucent_coverage.is_some())
+        {
+            return Err(err(
+                "`translucent_coverage` is a key of [material] only".into()
+            ));
+        }
         if raw
             .sky
             .iter()
@@ -1427,6 +1493,11 @@ impl Manifest {
         if raw.motion.is_some() && raw.post.is_empty() {
             return Err(err(
                 "[motion] needs a [[post]] pass: the motion guide is the post stage's".into(),
+            ));
+        }
+        if raw.blocks && raw.post.is_empty() && kept.before_world.is_empty() {
+            return Err(err(
+                "blocks needs a [[post]] or [[before_world]] pass: `block_at` is theirs".into(),
             ));
         }
         let passes = raw.post.iter().filter(|p| !p.compute).count();
@@ -1567,13 +1638,16 @@ impl Manifest {
             }
         }
         let solid_ids = raw.shadow.iter().any(|s| !s.solid_materials.is_empty());
-        if !raw.materials.is_empty() && raw.material.is_none() && !solid_ids && traced.is_none() {
-            return Err(err(
-                "materials are read by the material stage, `trace` and \
-                 shadow.solid_materials: give it a [material] or a [ray_tracing], or use \
-                 them there"
-                    .into(),
-            ));
+        if !raw.materials.is_empty()
+            && raw.material.is_none()
+            && !solid_ids
+            && traced.is_none()
+            && !raw.blocks
+        {
+            return Err(err("materials are read by the material stage, `trace`, \
+                 shadow.solid_materials and `block_at`: give it a [material], a [ray_tracing] \
+                 or blocks = true, or use them there"
+                .into()));
         }
         if raw.materials.len() > MAX_MATERIALS {
             return Err(err(format!(
@@ -1592,7 +1666,7 @@ impl Manifest {
             if let Some(tag) = m
                 .blocks
                 .iter()
-                .find(|b| b.strip_prefix('#').is_some_and(|t| !tag_name(t)))
+                .find(|b| b.strip_prefix('#').is_some_and(|t| !resource_name(t)))
             {
                 return Err(err(format!(
                     "material {}: the tag {tag:?} is not `#name` or `#namespace:name`",
@@ -1644,12 +1718,70 @@ impl Manifest {
                     t.id
                 )));
             }
-            if !crate::package::plain_path(&t.file) || !t.file.ends_with(".png") {
-                return Err(err(format!(
-                    "{:?} is not a plain path to a .png file",
-                    t.file
-                )));
-            }
+            let source = match (t.file, t.sprites) {
+                (Some(file), None) => {
+                    if !crate::package::plain_path(&file) || !file.ends_with(".png") {
+                        return Err(err(format!("{file:?} is not a plain path to a .png file")));
+                    }
+                    let depth = match t.depth {
+                        None => 1,
+                        Some(d) if (2..=MAX_TEXTURE_3D_SIZE).contains(&d) => d,
+                        Some(d) => {
+                            return Err(err(format!(
+                                "texture depth {d}: 2 to {MAX_TEXTURE_3D_SIZE} slices"
+                            )));
+                        }
+                    };
+                    TextureSource::File { file, depth }
+                }
+                (None, Some(sprites)) => {
+                    let id = &t.id;
+                    if t.depth.is_some() {
+                        return Err(err(format!("texture {id:?}: depth goes with file only")));
+                    }
+                    if !(1..=MAX_TEXTURE_SPRITES).contains(&sprites.len()) {
+                        return Err(err(format!(
+                            "texture {id:?}: {} sprites; 1 to {MAX_TEXTURE_SPRITES}",
+                            sprites.len()
+                        )));
+                    }
+                    let mut names: Vec<String> = Vec::new();
+                    for sprite in sprites {
+                        if sprite.contains('*') {
+                            return Err(err(format!(
+                                "texture {id:?}: the sprite {sprite:?} has a *; name each \
+                                 sprite, as the list fixes the layers' order and number"
+                            )));
+                        }
+                        if !resource_name(&sprite) {
+                            return Err(err(format!(
+                                "texture {id:?}: the sprite {sprite:?} is not `name` or \
+                                 `namespace:name`"
+                            )));
+                        }
+                        let name = match sprite.contains(':') {
+                            true => sprite,
+                            false => format!("minecraft:{sprite}"),
+                        };
+                        if names.contains(&name) {
+                            return Err(err(format!(
+                                "texture {id:?}: the sprite {name:?} is listed twice"
+                            )));
+                        }
+                        names.push(name);
+                    }
+                    TextureSource::Sprites(names)
+                }
+                (Some(_), Some(_)) => {
+                    return Err(err(format!(
+                        "texture {:?} has file and sprites: give one",
+                        t.id
+                    )));
+                }
+                (None, None) => {
+                    return Err(err(format!("texture {:?} needs file or sprites", t.id)));
+                }
+            };
             let linear = match t.filter.as_deref() {
                 None | Some("linear") => true,
                 Some("nearest") => false,
@@ -1660,21 +1792,11 @@ impl Manifest {
                 Some("clamp") => false,
                 Some(w) => return Err(err(format!("texture wrap {w:?}: repeat or clamp"))),
             };
-            let depth = match t.depth {
-                None => 1,
-                Some(d) if (2..=MAX_TEXTURE_3D_SIZE).contains(&d) => d,
-                Some(d) => {
-                    return Err(err(format!(
-                        "texture depth {d}: 2 to {MAX_TEXTURE_3D_SIZE} slices"
-                    )));
-                }
-            };
             textures.push(PackTexture {
                 id: t.id,
-                file: t.file,
+                source,
                 linear,
                 repeat,
-                depth,
             });
         }
         // The entity stage reads the coloured lights and the shadow map as the material's does.
@@ -2026,6 +2148,7 @@ impl Manifest {
             blend,
             primaries,
             material_coverage,
+            material_translucent_coverage,
             entity_coverage,
             entity_hand,
             entity_surface,
@@ -2051,6 +2174,7 @@ impl Manifest {
             ray_tracing: raw.ray_tracing,
             motion: raw.motion,
             post_opaque: raw.post_opaque,
+            blocks: raw.blocks,
             kept,
         })
     }
@@ -2096,6 +2220,28 @@ impl Manifest {
         layers
             .into_iter()
             .map(|(layer, entry)| (layer, self.materials[entry].id))
+            .collect()
+    }
+
+    /// The layer of each name of each `[[textures]]` entry with `sprites`, in manifest order, in
+    /// the game's block sprites `(name, layer)`: `None` for a name no sprite has. What the
+    /// renderer copies the entry's layers from.
+    pub fn sprite_textures<'a>(
+        &self,
+        sprites: impl IntoIterator<Item = (&'a str, u32)>,
+    ) -> Vec<Vec<Option<u32>>> {
+        let layers: std::collections::HashMap<&str, u32> = sprites.into_iter().collect();
+        self.textures
+            .iter()
+            .filter_map(|t| match &t.source {
+                TextureSource::Sprites(names) => Some(
+                    names
+                        .iter()
+                        .map(|n| layers.get(n.as_str()).copied())
+                        .collect(),
+                ),
+                TextureSource::File { .. } => None,
+            })
             .collect()
     }
 
@@ -2212,11 +2358,11 @@ fn numbers_in(options: &[PackOption], id: &str, valid: impl Fn(f64) -> bool) -> 
     })
 }
 
-/// Whether `tag`, a `[[materials]] blocks` tag after its `#`, is `name` or `namespace:name` in a
-/// resource location's characters, as the world's tags are named: `logs`, `c:ores`,
-/// `minecraft:mineable/axe`, not `#logs`, `:logs` or `a:b:c`.
-fn tag_name(tag: &str) -> bool {
-    let (namespace, path) = tag.split_once(':').unwrap_or(("minecraft", tag));
+/// Whether `name` is `name` or `namespace:name` in a resource location's characters, as the
+/// world's tags and sprites are named: `logs`, `c:ores`, `minecraft:mineable/axe`, not `#logs`,
+/// `:logs` or `a:b:c`. For a `[[materials]] blocks` tag after its `#`, or a `[[textures]]` sprite.
+fn resource_name(name: &str) -> bool {
+    let (namespace, path) = name.split_once(':').unwrap_or(("minecraft", name));
     let part = |s: &str, slash: bool| {
         !s.is_empty()
             && s.chars()
@@ -2364,7 +2510,10 @@ fn read_pages(raw: &[RawPage], options: &[PackOption]) -> Result<Vec<OptionPage>
 #[serde(deny_unknown_fields)]
 struct RawTexture {
     id: String,
-    file: String,
+    #[serde(default)]
+    file: Option<String>,
+    #[serde(default)]
+    sprites: Option<Vec<String>>,
     #[serde(default)]
     filter: Option<String>,
     #[serde(default)]

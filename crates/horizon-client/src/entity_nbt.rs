@@ -2151,7 +2151,7 @@ fn mob_from_nbt_at(
     // `Entity.load` runs after the constructor, so the saved yaw wins over
     // what a type's register does to it (a shulker's register zeroes it).
     m.yaw = yaw;
-    m.velocity = motion(tag);
+    m.velocity = loaded_motion(tag);
     m.head_pitch = pitch;
     // LivingEntity.readAdditionalSaveData: `setSharedFlag(7, getBooleanOr(FallFlying, false))`.
     m.extra.fall_flying = flag(tag, "FallFlying");
@@ -2178,20 +2178,11 @@ fn mob_from_nbt_at(
             // A mount's rolled health and speed stay attribute bases, which the server syncs.
             let equine = crate::mobs::equine::is_equine(m.species());
             match id.as_str() {
-                "minecraft:max_health" if equine => crate::mobs::finalize::set_base(
-                    &mut m,
-                    crate::mobs::finalize::Attr::MaxHealth,
-                    v,
-                ),
-                "minecraft:movement_speed" if equine => crate::mobs::finalize::set_base(
-                    &mut m,
-                    crate::mobs::finalize::Attr::MovementSpeed,
-                    v,
-                ),
                 // A saved base other than the type's default is the
                 // attribute's base, which `/attribute ... base get` reads.
                 "minecraft:max_health"
-                    if cube
+                    if equine
+                        || cube
                         || crate::mobs::finalize::default_value(
                             &m,
                             crate::mobs::finalize::Attr::MaxHealth,
@@ -2211,7 +2202,8 @@ fn mob_from_nbt_at(
                     m.attrs.max_health = v as f32
                 }
                 "minecraft:movement_speed"
-                    if cube
+                    if equine
+                        || cube
                         || crate::mobs::finalize::default_value(
                             &m,
                             crate::mobs::finalize::Attr::MovementSpeed,
@@ -3385,7 +3377,7 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         target: item_uuid_from_tag(tag.get("Owner")),
         position,
         previous: position,
-        velocity: motion(tag),
+        velocity: loaded_motion(tag),
         on_ground: flag(tag, "OnGround"),
         support: Default::default(),
         vertical_collision: false,
@@ -3499,7 +3491,7 @@ pub fn orbs_from_nbt(tag: &Tag) -> Vec<ExperienceOrb> {
         id: 0,
         position,
         previous: position,
-        velocity: motion(tag),
+        velocity: loaded_motion(tag),
         // `getShortOr` narrows numeric tags before widening the signed short.
         value: tag.get("Value").and_then(int_value).unwrap_or(0) as i16 as i32,
         age: tag.get("Age").and_then(int_value).unwrap_or(0) as i16 as i32,
@@ -3631,7 +3623,7 @@ pub fn arrow_from_nbt(
         effect: effect(&item),
     };
     let mut p = Projectile::new(kind, position, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.owner_uuid = owner;
@@ -3861,7 +3853,7 @@ pub fn throwable_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Project
     let owner = owner_uuid(tag);
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.has_been_shot = flag(tag, "HasBeenShot");
@@ -3925,7 +3917,7 @@ pub fn spit_or_bullet_from_nbt(
     let owner = owner_uuid(tag);
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, at, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.owner_uuid = owner;
     // `EntityReference.read`: the `Target` UUID is kept even while the entity
@@ -4029,7 +4021,7 @@ pub fn fireball_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<Projecti
     let owner = uuid_from_tag(tag.get("Owner"));
     let from_player = player.is_some() && owner == player;
     let mut p = Projectile::new(kind, position(tag)?, from_player.then_some(Who::Player));
-    p.velocity = motion(tag);
+    p.velocity = loaded_motion(tag);
     [p.yaw, p.pitch] = rotation(tag);
     p.left_owner = flag(tag, "LeftOwner");
     p.has_been_shot = flag(tag, "HasBeenShot");
@@ -4084,7 +4076,7 @@ pub fn firework_rocket_from_nbt(tag: &Tag, player: Option<[i32; 4]>) -> Option<R
     let owner = uuid_from_tag(tag.get("Owner"));
     Some(RocketNbt {
         position: position(tag)?,
-        motion: motion(tag),
+        motion: loaded_motion(tag),
         life: number(tag.get("Life")).unwrap_or(0) as i32,
         lifetime: number(tag.get("LifeTime")).unwrap_or(0) as i32,
         item: tag.get("FireworksItem").and_then(item_from_nbt),
@@ -4208,7 +4200,7 @@ pub fn falling_block_from_nbt(tag: &Tag) -> Option<(Tag, Vec3, Vec3, i32, f64)> 
             .cloned()
             .unwrap_or_else(|| string("minecraft:sand")),
         position(tag)?,
-        motion(tag),
+        loaded_motion(tag),
         number(tag.get("Time")).unwrap_or(0) as i32,
         float(tag.get("fall_distance")).unwrap_or(0.0),
     ))
@@ -4586,6 +4578,16 @@ pub fn armor_stand_from_nbt(tag: &Tag, id: u32) -> Option<ArmorStand> {
             }
         }
     }
+    // The permanent modifiers the loaded effects own: a clear or an expiry before the first
+    // reconcile must still find (and remove) the ids a mod effect declared.
+    a.effect_modifiers = a
+        .effects
+        .iter()
+        .flat_map(|e| {
+            crate::effects::effect_modifiers(e.id)
+                .map(|(attribute, id, _, _)| (attribute, id.to_owned()))
+        })
+        .collect();
     Some(a)
 }
 /// `AbstractBoat.addAdditionalSaveData` / `ContainerEntity.addChestVehicleSaveData`:

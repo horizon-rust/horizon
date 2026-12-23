@@ -330,6 +330,9 @@ pub(super) fn scaled(size: [u32; 2], scale: f32) -> [u32; 2] {
 
 pub struct NativePost {
     passes: Vec<(String, wgpu::RenderPipeline)>,
+    /// The blocks around the camera and their corner (bindings 85 and 86,
+    /// `block_grid::BlockGrid`), where a pass of the pack reads them.
+    blocks: Option<(wgpu::TextureView, wgpu::Buffer)>,
     layout: wgpu::BindGroupLayout,
     /// `layout`'s entries, which the scene's join (`trace`), the passes built against the
     /// scene where the device traces rays, and the scene's generation `groups` hold (none
@@ -408,6 +411,9 @@ pub struct NativeFrame {
     /// The light sources a `[ray_tracing]` pack's rays aim at, where its files name them
     /// (`NativePack::build` adds them).
     pub ray_lights: Option<super::ray_lights::RayLights>,
+    /// The blocks around the camera, where a pass's files name them (`blocks = true`;
+    /// `NativePack::build` adds them).
+    pub block_grid: Option<super::block_grid::BlockGrid>,
     pub group: wgpu::BindGroup,
     /// The world's depth before translucent terrain (the material stage's `opaque_depth`,
     /// binding 6), copied each frame.
@@ -767,6 +773,7 @@ impl NativeFrame {
             textures,
             block_light,
             ray_lights: None,
+            block_grid: None,
             pbr,
             entity_maps: None,
             buffer,
@@ -1492,6 +1499,69 @@ fn texture_entry(binding: u32, sample_type: wgpu::TextureSampleType) -> wgpu::Bi
     }
 }
 
+/// The blocks around the camera (`BLOCK_IDS_BINDING`, an `r32uint` 3D texture) and their corner
+/// (`BLOCK_GRID_BINDING`), for every post, compute and `[[before_world]]` pass of a pack where one
+/// reads them.
+fn block_grid_entries() -> [wgpu::BindGroupLayoutEntry; 2] {
+    use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+    [
+        wgpu::BindGroupLayoutEntry {
+            binding: BLOCK_IDS_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Uint,
+                view_dimension: wgpu::TextureViewDimension::D3,
+                multisampled: false,
+            },
+            count: None,
+        },
+        wgpu::BindGroupLayoutEntry {
+            binding: BLOCK_GRID_BINDING,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Buffer {
+                ty: wgpu::BufferBindingType::Uniform,
+                has_dynamic_offset: false,
+                min_binding_size: None,
+            },
+            count: None,
+        },
+    ]
+}
+
+/// Whether `binding` is one of `block_grid_entries`'.
+pub(super) fn is_block_binding(binding: u32) -> bool {
+    use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+    [BLOCK_IDS_BINDING, BLOCK_GRID_BINDING].contains(&binding)
+}
+
+/// Whether a pass of the post chain itself (a `[[post]]` entry, raster or compute) reads the
+/// blocks: its layouts hold `block_grid_entries` only then, so a pack whose `[[before_world]]`
+/// passes alone read them doesn't spend a texture slot of every post pass on the grid.
+pub(super) fn post_reads_blocks(stages: &[CheckedStage]) -> bool {
+    (stages.iter()).any(|s| s.kind != StageKind::BeforeWorld && s.reads_blocks())
+}
+
+impl NativePost {
+    /// The group entries of `block_grid_entries`, where the pack reads the blocks.
+    pub(super) fn block_group_entries(&self) -> Vec<wgpu::BindGroupEntry<'_>> {
+        use horizon_shader_api::stages::{BLOCK_GRID_BINDING, BLOCK_IDS_BINDING};
+        (self.blocks.iter())
+            .flat_map(|(view, corner)| {
+                [
+                    wgpu::BindGroupEntry {
+                        binding: BLOCK_IDS_BINDING,
+                        resource: wgpu::BindingResource::TextureView(view),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: BLOCK_GRID_BINDING,
+                        resource: corner.as_entire_binding(),
+                    },
+                ]
+            })
+            .collect()
+    }
+}
+
 /// A LabPBR map's array, read by the material entries (`native_material.rs`).
 fn pbr_entry(binding: u32) -> wgpu::BindGroupLayoutEntry {
     wgpu::BindGroupLayoutEntry {
@@ -1612,6 +1682,7 @@ impl NativePost {
         let targets = manifest.post_targets();
         let plan = plan(&kept::outputs(manifest, &targets, constants));
         let float = wgpu::TextureSampleType::Float { filterable: true };
+        let post_blocks = post_reads_blocks(&stages);
         let mut entries = vec![
             frame_entry(wgpu::ShaderStages::FRAGMENT),
             texture_entry(1, float),
@@ -1643,6 +1714,9 @@ impl NativePost {
                 texture_entry(POST_OPAQUE_COLOR_BINDING, float),
             ]);
         }
+        if frame.block_grid.is_some() {
+            entries.extend(block_grid_entries());
+        }
         if manifest.entity_hand == horizon_shader_api::Hand::Scene {
             entries.push(texture_entry(POST_HAND_MASK_BINDING, float));
         }
@@ -1653,6 +1727,9 @@ impl NativePost {
             }));
         let (stages, kept) =
             kept::chain_cancellable(device, manifest, stages, &entries, constants, cancel)?;
+        // The `[[before_world]]` passes' layouts (in `kept`) take the grid from `entries`; the
+        // post chain's only where one of its passes reads it.
+        entries.retain(|e| post_blocks || !is_block_binding(e.binding));
         let layout = super::native_pack::checked(device, || {
             device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
                 label: Some("Native shader pack post"),
@@ -1723,6 +1800,7 @@ impl NativePost {
         };
         Ok(Self {
             passes,
+            blocks: (frame.block_grid.as_ref()).map(|g| (g.view.clone(), g.corner.clone())),
             layout,
             entries,
             trace: None,
@@ -2025,6 +2103,11 @@ impl NativePost {
                         resource: wgpu::BindingResource::TextureView(color),
                     },
                 ]);
+            }
+            // The grid where this pass's layout holds it (`post_reads_blocks`).
+            let base = kept::pass(&self.kept, pass).map_or(&self.entries, |p| &p.entries);
+            if base.iter().any(|e| is_block_binding(e.binding)) {
+                entries.extend(self.block_group_entries());
             }
             if let Some(hand_mask) = &self.hand_mask {
                 entries.push(wgpu::BindGroupEntry {
@@ -2513,48 +2596,69 @@ pub(super) fn full_lightmap(lightmap: &[u8; 16 * 16 * 4]) -> [f32; 3] {
 /// A pack texture's view and sampler, and whether the view is 2D or 3D (`[[textures]] depth`).
 pub type PackTextureGpu = (wgpu::TextureView, wgpu::Sampler, wgpu::TextureViewDimension);
 
-/// The pack's `[[textures]]` (`check::Image`s), uploaded with samplers as the manifest says: one
-/// with `depth` slices as a 3D texture, its PNG's rows being slice after slice, as a 3D
-/// texture's data runs.
+/// The pack's `[[textures]]`, with samplers as the manifest says: a PNG (`check::Image`)
+/// uploaded, one with `depth` slices as a 3D texture, its PNG's rows being slice after slice, as
+/// a 3D texture's data runs; an entry with `sprites` copied from the block sprite arrays
+/// (`sprite_texture`).
 pub fn pack_textures(
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     report: &horizon_shader_api::Report,
+    terrain: &super::native_material::TerrainShape<'_>,
 ) -> Vec<PackTextureGpu> {
+    use horizon_shader_api::TextureSource;
+    let mut sprites = terrain.sprite_textures.iter();
     report
         .textures
         .iter()
         .map(|(t, image)| {
-            let (dimension, view) = if t.depth > 1 {
-                (wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3)
-            } else {
-                (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
+            let (texture, view) = match (&t.source, image) {
+                (TextureSource::File { depth, .. }, Some(image)) => {
+                    let (dimension, view) = if *depth > 1 {
+                        (wgpu::TextureDimension::D3, wgpu::TextureViewDimension::D3)
+                    } else {
+                        (wgpu::TextureDimension::D2, wgpu::TextureViewDimension::D2)
+                    };
+                    let texture = wgpu::util::DeviceExt::create_texture_with_data(
+                        device,
+                        queue,
+                        &wgpu::TextureDescriptor {
+                            label: Some(&t.id),
+                            size: wgpu::Extent3d {
+                                width: image.width,
+                                height: image.height / depth,
+                                depth_or_array_layers: *depth,
+                            },
+                            mip_level_count: 1,
+                            sample_count: 1,
+                            dimension,
+                            format: wgpu::TextureFormat::Rgba8Unorm,
+                            usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                            view_formats: &[],
+                            texture_binding_view_dimension: None,
+                        },
+                        wgpu::util::TextureDataOrder::LayerMajor,
+                        &image.rgba,
+                    );
+                    (texture, view)
+                }
+                (TextureSource::Sprites(names), None) => {
+                    let layers = sprites.next().map_or(&[][..], Vec::as_slice);
+                    let texture = sprite_texture(
+                        device,
+                        queue,
+                        terrain,
+                        (&report.manifest.id, t),
+                        (names, layers),
+                    );
+                    (texture, wgpu::TextureViewDimension::D2Array)
+                }
+                _ => unreachable!("`check` decodes the PNG of a `file` entry and of it alone"),
             };
-            let texture = wgpu::util::DeviceExt::create_texture_with_data(
-                device,
-                queue,
-                &wgpu::TextureDescriptor {
-                    label: Some(&t.id),
-                    size: wgpu::Extent3d {
-                        width: image.width,
-                        height: image.height / t.depth,
-                        depth_or_array_layers: t.depth,
-                    },
-                    mip_level_count: 1,
-                    sample_count: 1,
-                    dimension,
-                    format: wgpu::TextureFormat::Rgba8Unorm,
-                    usage: wgpu::TextureUsages::TEXTURE_BINDING,
-                    view_formats: &[],
-                    texture_binding_view_dimension: None,
-                },
-                wgpu::util::TextureDataOrder::LayerMajor,
-                &image.rgba,
-            );
-            let filter = if t.linear {
-                wgpu::FilterMode::Linear
+            let (filter, mipmap_filter) = if t.linear {
+                (wgpu::FilterMode::Linear, wgpu::MipmapFilterMode::Linear)
             } else {
-                wgpu::FilterMode::Nearest
+                (wgpu::FilterMode::Nearest, wgpu::MipmapFilterMode::Nearest)
             };
             let address = if t.repeat {
                 wgpu::AddressMode::Repeat
@@ -2568,11 +2672,113 @@ pub fn pack_textures(
                 address_mode_w: address,
                 mag_filter: filter,
                 min_filter: filter,
+                mipmap_filter,
                 ..Default::default()
             });
-            (texture.create_view(&Default::default()), sampler, view)
+            let view_descriptor = wgpu::TextureViewDescriptor {
+                dimension: Some(view),
+                ..Default::default()
+            };
+            (texture.create_view(&view_descriptor), sampler, view)
         })
         .collect()
+}
+
+/// The texture of a `[[textures]] sprites` entry `(pack, entry)`: layer i is a copy of the block
+/// sprite at layer `layers[i]` of the game's sprite arrays (`TerrainShape::sprite_views`: array
+/// `layer / split`, layer `layer % split` in it), every mip level the sprite texture holds
+/// whatever the Mipmap Levels option samples, at the size it stores them. A name with no layer
+/// (`None`, one `names` has more of than `layers`, or one in an array the renderer doesn't hold)
+/// stays transparent black, as a new texture is, with a warning. An animated sprite is the frame
+/// its layer shows when the copy runs.
+fn sprite_texture(
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    terrain: &super::native_material::TerrainShape<'_>,
+    (pack, entry): (&str, &horizon_shader_api::PackTexture),
+    (names, layers): (&[String], &[Option<u32>]),
+) -> wgpu::Texture {
+    let views = terrain.sprite_views;
+    // Every array has one edge and one number of levels; the unused ones are a 1x1 stand-in.
+    let (edge, levels) = views.first().map_or((1, 1), |v| {
+        (v.texture().width(), v.texture().mip_level_count())
+    });
+    let split = terrain.sprites[1] as u32;
+    let gl = device.adapter_info().backend == wgpu::Backend::Gl;
+    let texture = device.create_texture(&wgpu::TextureDescriptor {
+        label: Some(&entry.id),
+        size: wgpu::Extent3d {
+            width: edge,
+            height: edge,
+            depth_or_array_layers: super::array_layers(names.len() as u32, gl),
+        },
+        mip_level_count: levels,
+        sample_count: 1,
+        dimension: wgpu::TextureDimension::D2,
+        format: wgpu::TextureFormat::Rgba8Unorm,
+        usage: wgpu::TextureUsages::TEXTURE_BINDING
+            | wgpu::TextureUsages::COPY_DST
+            | wgpu::TextureUsages::COPY_SRC,
+        view_formats: &[],
+        texture_binding_view_dimension: None,
+    });
+    let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+        label: Some("Native shader pack sprite texture"),
+    });
+    for (i, name) in names.iter().enumerate() {
+        let source = layers
+            .get(i)
+            .copied()
+            .flatten()
+            .and_then(|layer| {
+                Some((
+                    views.get((layer / split.max(1)) as usize)?,
+                    layer % split.max(1),
+                ))
+            })
+            .map(|(view, z)| (view.texture(), z))
+            .filter(|(array, z)| {
+                array.width() == edge
+                    && array.mip_level_count() == levels
+                    && *z < array.depth_or_array_layers()
+            });
+        let Some((array, z)) = source else {
+            log::warn!(
+                "shader pack {pack}: [[textures]] {:?}: no block sprite {name:?}; its layer {i} \
+                 is transparent black",
+                entry.id
+            );
+            continue;
+        };
+        for level in 0..levels {
+            let side = (edge >> level).max(1);
+            encoder.copy_texture_to_texture(
+                wgpu::TexelCopyTextureInfo {
+                    texture: array,
+                    mip_level: level,
+                    origin: wgpu::Origin3d { x: 0, y: 0, z },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::TexelCopyTextureInfo {
+                    texture: &texture,
+                    mip_level: level,
+                    origin: wgpu::Origin3d {
+                        x: 0,
+                        y: 0,
+                        z: i as u32,
+                    },
+                    aspect: wgpu::TextureAspect::All,
+                },
+                wgpu::Extent3d {
+                    width: side,
+                    height: side,
+                    depth_or_array_layers: 1,
+                },
+            );
+        }
+    }
+    queue.submit([encoder.finish()]);
+    texture
 }
 
 /// Layout entries of the pack's textures and their samplers.

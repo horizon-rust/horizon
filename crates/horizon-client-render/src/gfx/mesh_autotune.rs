@@ -663,6 +663,17 @@ pub(in crate::gfx) fn resolve_mesh_tune(
     cache_path: &Path,
     directive: TuneDirective,
 ) -> Option<TuneOutcome> {
+    let unmeasured = |config, recommended_backend, source| TuneOutcome {
+        config,
+        recommended_backend,
+        mdi_baseline_ns: None,
+        flat_baseline_ns: None,
+        hiz_on_ns: None,
+        hiz_off_ns: None,
+        source,
+        calibration_ms: 0,
+        candidates: Vec::new(),
+    };
     let limits = device.limits();
     let mesh_enabled = super::mesh_shader::on(device);
     match directive {
@@ -678,17 +689,7 @@ pub(in crate::gfx) fn resolve_mesh_tune(
                 "Horizon mesh autotune: using config {} ({source})",
                 resolved.tag()
             );
-            return Some(TuneOutcome {
-                config: resolved,
-                recommended_backend: TerrainBackend::Mesh,
-                mdi_baseline_ns: None,
-                flat_baseline_ns: None,
-                hiz_on_ns: None,
-                hiz_off_ns: None,
-                source,
-                calibration_ms: 0,
-                candidates: Vec::new(),
-            });
+            return Some(unmeasured(resolved, TerrainBackend::Mesh, source));
         }
         TuneDirective::DefaultOnly => {
             let cfg = if mesh_enabled {
@@ -707,17 +708,7 @@ pub(in crate::gfx) fn resolve_mesh_tune(
                 "Horizon terrain autotune: using analytical default {} ({TUNE_ENV_VAR}=default)",
                 cfg.tag()
             );
-            return Some(TuneOutcome {
-                config: cfg,
-                recommended_backend: TerrainBackend::Mdi,
-                mdi_baseline_ns: None,
-                flat_baseline_ns: None,
-                hiz_on_ns: None,
-                hiz_off_ns: None,
-                source: "analytical-default",
-                calibration_ms: 0,
-                candidates: Vec::new(),
-            });
+            return Some(unmeasured(cfg, TerrainBackend::Mdi, "analytical-default"));
         }
         TuneDirective::Forced(_) | TuneDirective::Auto | TuneDirective::Rebench => {}
     }
@@ -785,17 +776,11 @@ pub(in crate::gfx) fn resolve_mesh_tune(
             "Horizon terrain autotune: TIMESTAMP_QUERY unavailable; using analytical default {}",
             cfg.tag()
         );
-        return Some(TuneOutcome {
-            config: cfg,
-            recommended_backend: TerrainBackend::Mdi,
-            mdi_baseline_ns: None,
-            flat_baseline_ns: None,
-            hiz_on_ns: None,
-            hiz_off_ns: None,
-            source: "no-timestamp-fallback",
-            calibration_ms: 0,
-            candidates: Vec::new(),
-        });
+        return Some(unmeasured(
+            cfg,
+            TerrainBackend::Mdi,
+            "no-timestamp-fallback",
+        ));
     }
 
     let t0 = Instant::now();
@@ -1268,6 +1253,87 @@ mod tests {
         assert!(load_cached_profile(&path, &key_a).is_none());
     }
 
+    const SPRITE_CONSTS: &[(&str, f64)] = &[("SPRITE_ARRAYS", 1.0), ("SPRITE_SPLIT", 2048.0)];
+    const COLOR_FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+
+    fn baseline_pipelines(
+        device: &wgpu::Device,
+        g0: &wgpu::BindGroupLayout,
+        g1: &wgpu::BindGroupLayout,
+        [shader_label, layout_label, mdi_label, flat_label]: [&str; 4],
+    ) -> (wgpu::RenderPipeline, wgpu::RenderPipeline) {
+        let terrain_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some(shader_label),
+            source: wgpu::ShaderSource::Wgsl(crate::gfx::terrain_shader().into()),
+        });
+        let mdi_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+            label: Some(layout_label),
+            bind_group_layouts: &[Some(g0), Some(g1)],
+            ..Default::default()
+        });
+        let frame_consts = crate::gfx::linear_blend::frame_constants(COLOR_FORMAT, false);
+        let mut plain_consts = Vec::with_capacity(SPRITE_CONSTS.len() + frame_consts.len() + 1);
+        plain_consts.extend_from_slice(SPRITE_CONSTS);
+        plain_consts.push(("HDR_LIGHTING", 0.0));
+        plain_consts.extend_from_slice(&frame_consts);
+        let origin_attr = wgpu::vertex_attr_array![5 => Float32x4];
+        let mdi_buffers = [
+            None,
+            Some(wgpu::VertexBufferLayout {
+                array_stride: 16,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &origin_attr,
+            }),
+        ];
+        let make_baseline =
+            |label: &str, vs: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
+                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                    label: Some(label),
+                    layout: Some(&mdi_layout),
+                    vertex: wgpu::VertexState {
+                        module: &terrain_mod,
+                        entry_point: Some(vs),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &plain_consts,
+                            ..Default::default()
+                        },
+                        buffers,
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &terrain_mod,
+                        entry_point: Some("fs_opaque"),
+                        compilation_options: wgpu::PipelineCompilationOptions {
+                            constants: &plain_consts,
+                            ..Default::default()
+                        },
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: COLOR_FORMAT,
+                            blend: None,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    primitive: wgpu::PrimitiveState {
+                        topology: wgpu::PrimitiveTopology::TriangleList,
+                        cull_mode: Some(wgpu::Face::Back),
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: wgpu::TextureFormat::Depth32Float,
+                        depth_write_enabled: Some(true),
+                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                        stencil: Default::default(),
+                        bias: Default::default(),
+                    }),
+                    multisample: Default::default(),
+                    multiview_mask: None,
+                    cache: None,
+                })
+            };
+        let mdi_pipeline = make_baseline(mdi_label, "vs_section_opaque", &mdi_buffers);
+        let flat_pipeline = make_baseline(flat_label, "vs_section_flat_opaque", &[]);
+        (mdi_pipeline, flat_pipeline)
+    }
+
     #[test]
     fn mesh_autotune_gpu_calibration_and_cache_reload() {
         let _guard = crate::gfx::test_gpu::lock();
@@ -1307,91 +1373,20 @@ mod tests {
         let g1 = super::super::mesh_shader::group1_layout(&device);
         let dir = tempfile::tempdir().expect("tempdir");
         let cache_path = dir.path().join("mesh-shader-tune.json");
-        let sprite_consts = &[("SPRITE_ARRAYS", 1.0), ("SPRITE_SPLIT", 2048.0)];
-        let color_format = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-        // Build BOTH production baselines: per-section MDI (`vs_section_opaque`) AND Flat
-        // (`vs_section_flat_opaque`) plus Hi-Z cull.
-        let terrain_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Mesh autotune test terrain shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::gfx::terrain_shader().into()),
-        });
-        let mdi_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Mesh autotune test MDI layout"),
-            bind_group_layouts: &[Some(&g0), Some(&g1)],
-            ..Default::default()
-        });
-        let frame_consts = crate::gfx::linear_blend::frame_constants(color_format, false);
-        let mut plain_consts = Vec::with_capacity(sprite_consts.len() + frame_consts.len() + 1);
-        plain_consts.extend_from_slice(sprite_consts);
-        plain_consts.push(("HDR_LIGHTING", 0.0));
-        plain_consts.extend_from_slice(&frame_consts);
-        let origin_attr = wgpu::vertex_attr_array![5 => Float32x4];
-        let mdi_buffers = [
-            None,
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &origin_attr,
-            }),
-        ];
-        let make_baseline =
-            |label: &str, vs: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&mdi_layout),
-                    vertex: wgpu::VertexState {
-                        module: &terrain_mod,
-                        entry_point: Some(vs),
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &plain_consts,
-                            ..Default::default()
-                        },
-                        buffers,
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &terrain_mod,
-                        entry_point: Some("fs_opaque"),
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &plain_consts,
-                            ..Default::default()
-                        },
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: color_format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: Some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let mdi_pipeline = make_baseline(
-            "Mesh autotune test per-section MDI pipeline",
-            "vs_section_opaque",
-            &mdi_buffers,
-        );
-        let flat_pipeline = make_baseline(
-            "Mesh autotune test Flat pipeline",
-            "vs_section_flat_opaque",
-            &[],
+        let (mdi_pipeline, flat_pipeline) = baseline_pipelines(
+            &device,
+            &g0,
+            &g1,
+            [
+                "Mesh autotune test terrain shader",
+                "Mesh autotune test MDI layout",
+                "Mesh autotune test per-section MDI pipeline",
+                "Mesh autotune test Flat pipeline",
+            ],
         );
         let mut cull = crate::gfx::cull::Cull::new(
             &device,
-            color_format,
+            COLOR_FORMAT,
             crate::gfx::cull::DepthTest::Compute,
         );
 
@@ -1408,8 +1403,8 @@ mod tests {
             Some(&flat_pipeline),
             multi_draw,
             cull.as_mut(),
-            (color_format, false),
-            sprite_consts,
+            (COLOR_FORMAT, false),
+            SPRITE_CONSTS,
             &cache_path,
             TuneDirective::Auto,
         )
@@ -1470,8 +1465,8 @@ mod tests {
             Some(&flat_pipeline),
             multi_draw,
             cull.as_mut(),
-            (color_format, false),
-            sprite_consts,
+            (COLOR_FORMAT, false),
+            SPRITE_CONSTS,
             &cache_path,
             TuneDirective::Auto,
         )
@@ -1548,85 +1543,16 @@ mod tests {
         };
         let dir = tempfile::tempdir().expect("tempdir");
         let cache_path = dir.path().join("mesh-shader-tune.json");
-        let sprite_consts = &[("SPRITE_ARRAYS", 1.0), ("SPRITE_SPLIT", 2048.0)];
-        let color_format = wgpu::TextureFormat::Rgba8UnormSrgb;
-
-        let terrain_mod = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("Non-mesh autotune test terrain shader"),
-            source: wgpu::ShaderSource::Wgsl(crate::gfx::terrain_shader().into()),
-        });
-        let mdi_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("Non-mesh autotune test MDI layout"),
-            bind_group_layouts: &[Some(&g0), Some(&g1)],
-            ..Default::default()
-        });
-        let frame_consts = crate::gfx::linear_blend::frame_constants(color_format, false);
-        let mut plain_consts = Vec::with_capacity(sprite_consts.len() + frame_consts.len() + 1);
-        plain_consts.extend_from_slice(sprite_consts);
-        plain_consts.push(("HDR_LIGHTING", 0.0));
-        plain_consts.extend_from_slice(&frame_consts);
-        let origin_attr = wgpu::vertex_attr_array![5 => Float32x4];
-        let mdi_buffers = [
-            None,
-            Some(wgpu::VertexBufferLayout {
-                array_stride: 16,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &origin_attr,
-            }),
-        ];
-        let make_baseline =
-            |label: &str, vs: &str, buffers: &[Option<wgpu::VertexBufferLayout<'_>>]| {
-                device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                    label: Some(label),
-                    layout: Some(&mdi_layout),
-                    vertex: wgpu::VertexState {
-                        module: &terrain_mod,
-                        entry_point: Some(vs),
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &plain_consts,
-                            ..Default::default()
-                        },
-                        buffers,
-                    },
-                    fragment: Some(wgpu::FragmentState {
-                        module: &terrain_mod,
-                        entry_point: Some("fs_opaque"),
-                        compilation_options: wgpu::PipelineCompilationOptions {
-                            constants: &plain_consts,
-                            ..Default::default()
-                        },
-                        targets: &[Some(wgpu::ColorTargetState {
-                            format: color_format,
-                            blend: None,
-                            write_mask: wgpu::ColorWrites::ALL,
-                        })],
-                    }),
-                    primitive: wgpu::PrimitiveState {
-                        topology: wgpu::PrimitiveTopology::TriangleList,
-                        cull_mode: Some(wgpu::Face::Back),
-                        ..Default::default()
-                    },
-                    depth_stencil: Some(wgpu::DepthStencilState {
-                        format: wgpu::TextureFormat::Depth32Float,
-                        depth_write_enabled: Some(true),
-                        depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                        stencil: Default::default(),
-                        bias: Default::default(),
-                    }),
-                    multisample: Default::default(),
-                    multiview_mask: None,
-                    cache: None,
-                })
-            };
-        let mdi_pipeline = make_baseline(
-            "Non-mesh autotune per-section MDI pipeline",
-            "vs_section_opaque",
-            &mdi_buffers,
-        );
-        let flat_pipeline = make_baseline(
-            "Non-mesh autotune Flat pipeline",
-            "vs_section_flat_opaque",
-            &[],
+        let (mdi_pipeline, flat_pipeline) = baseline_pipelines(
+            &device,
+            &g0,
+            &g1,
+            [
+                "Non-mesh autotune test terrain shader",
+                "Non-mesh autotune test MDI layout",
+                "Non-mesh autotune per-section MDI pipeline",
+                "Non-mesh autotune Flat pipeline",
+            ],
         );
 
         let multi_draw = device
@@ -1642,8 +1568,8 @@ mod tests {
             Some(&flat_pipeline),
             multi_draw,
             None,
-            (color_format, false),
-            sprite_consts,
+            (COLOR_FORMAT, false),
+            SPRITE_CONSTS,
             &cache_path,
             TuneDirective::Auto,
         )
@@ -1680,8 +1606,8 @@ mod tests {
             Some(&flat_pipeline),
             multi_draw,
             None,
-            (color_format, false),
-            sprite_consts,
+            (COLOR_FORMAT, false),
+            SPRITE_CONSTS,
             &cache_path,
             TuneDirective::Auto,
         )

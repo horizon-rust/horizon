@@ -775,13 +775,23 @@ impl Hub {
             m
         });
         let sender = self.player_display_name(self.guests[i].uuid, &self.guests[i].name);
+        // Neither endpoint can validate signed chat without the sender's roster entry.
+        let message = message.filter(|_| self.tracker_hidden(self.guests[i].uuid).is_none());
         let mut outgoing = self.bind_chat_type("msg_command_outgoing", sender.clone(), None);
         let incoming = self.bind_chat_type("msg_command_incoming", sender, None);
         for &t in targets {
             outgoing.target =
                 Some(self.player_display_name(self.guests[t].uuid, &self.guests[t].name));
             self.send_command_chat(i, message.as_ref(), &outgoing, || msg.clone());
-            self.send_command_chat(t, message.as_ref(), &incoming, || msg.clone());
+            // A player who asked not to be sent private messages (`player_hide_messages`) is not
+            // sent it; the sender's own line stays.
+            if !self
+                .lan
+                .shared
+                .hides_line(self.guests[t].uuid, crate::lan::SystemLine::Whisper)
+            {
+                self.send_command_chat(t, message.as_ref(), &incoming, || msg.clone());
+            }
         }
     }
 
@@ -814,6 +824,13 @@ impl Hub {
                 target: None,
             };
             self.send_disguised(i, msg.clone(), out);
+            if self
+                .lan
+                .shared
+                .hides_line(e.uuid, crate::lan::SystemLine::Whisper)
+            {
+                continue;
+            }
             e.sender.send(
                 C::DisguisedChat(play::DisguisedChat {
                     message: msg.clone(),

@@ -35,6 +35,7 @@ mod provenance_tests;
 mod shadow_score_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;
+mod tab_sync_tests;
 mod terrain_send_bench;
 mod terrain_view_tests;
 mod timer_stall_tests;
@@ -1002,6 +1003,8 @@ fn a_list_name_replaces_the_tab_list_name_and_goes_back() {
     let (mut hub, bob) = hub_with_a_guest();
     let alice = add_alice(&mut hub);
     hub.nicknames.insert(1, "Bobby".into());
+    hub.publish_roster();
+    hub.sync_tab_lists();
     let names = |rx: &std::sync::mpsc::Receiver<crate::lan::Out>| {
         sent(rx)
             .into_iter()
@@ -1029,7 +1032,9 @@ fn a_list_name_replaces_the_tab_list_name_and_goes_back() {
         assert_eq!(names(rx), [(1, Some(Some(bobby_tag.clone())))]);
     }
     // A viewer Bob is hidden from gets nothing; Bob's own client still does.
-    hub.hidden.insert(1, 3);
+    hub.set_hidden(1, Some(3));
+    hub.sync_tab_lists();
+    let _ = (sent(&bob), sent(&alice));
     hub.set_list_name(1, Some(red.clone()));
     assert_eq!(names(&bob), [(1, Some(Some(red_tag)))]);
     assert!(names(&alice).is_empty(), "no entry, no update");
@@ -1952,11 +1957,10 @@ fn held_network_guests_keep_level_updates_without_including_fake_actors() {
         param: 1.0,
     });
     hub.broadcast_level(&packet);
-    hub.broadcast_watching(&packet);
     hub.broadcast(&packet);
     assert_eq!(
         rx.try_iter().count(),
-        2,
+        1,
         "held guests watch but are not placed online players"
     );
     assert_eq!(fake_rx.try_iter().count(), 0);
@@ -2002,6 +2006,7 @@ fn fake_is_not_advertised_in_player_latency_updates() {
     fake.kind = super::super::guest::GuestKind::Fake;
     fake.placed = true;
     hub.guests.push(fake);
+    hub.publish_roster();
     assert_eq!(hub.online_count(), 1);
     let reply = hub.list_reply(false);
     let Some(Tag::List(args)) = reply.get("with") else {
@@ -2312,6 +2317,10 @@ fn a_named_effect_particle_is_sent_only_to_horizon_clients() {
 #[test]
 fn a_new_chat_session_waits_behind_chat_the_mods_hold() {
     let (mut hub, rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| g.placed = true);
+    hub.publish_roster();
+    hub.sync_tab_lists();
+    let _ = sent(&rx);
     let update = || play::PlayerInfoUpdate {
         actions: 2,
         entries: vec![play::PlayerInfo {
@@ -2576,6 +2585,92 @@ fn a_guests_frozen_ticks_go_to_its_client() {
         .update(0, |g| g.motion.as_mut().unwrap().ticks_frozen = 0);
     hub.sync_player_state(0);
     assert_eq!(sent_frozen(&rx), vec![0]);
+}
+
+/// `Entity.DATA_NO_GRAVITY_ID` (5) reaches a guest's own client only when the
+/// flag changes, and a level change resets the publication baseline so the
+/// client's new player (built from zero data) is told again.
+#[test]
+fn a_guests_no_gravity_flag_reaches_its_client() {
+    let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client")
+                .join(horizon_core::VANILLA_VERSION)
+        });
+    if !root.join("movement-properties.nbt").exists() {
+        return;
+    }
+    let assets = crate::assets::Assets::load(&root).unwrap();
+    let resources = crate::motion::MotionResources::load(&root, &assets).unwrap();
+    let mut body =
+        crate::motion::PlayerMotion::new(&resources, horizon_core::geometry::Vec3::ZERO).unwrap();
+    body.no_gravity = true;
+    let (mut hub, rx) = hub_with_a_guest();
+    hub.guests.update(0, |g| g.motion = Some(Box::new(body)));
+    hub.sync_player_state(0);
+    assert_eq!(sent_no_gravity(&rx), vec![true]);
+    hub.sync_player_state(0);
+    assert_eq!(sent_no_gravity(&rx), Vec::<bool>::new());
+    hub.guests
+        .update(0, |g| g.motion.as_mut().unwrap().no_gravity = false);
+    hub.sync_player_state(0);
+    assert_eq!(sent_no_gravity(&rx), vec![false]);
+    // The level change resets the baseline (as `sent_frozen` and `sent_air`
+    // already do), so the cleared flag still reaches the client. A respawn
+    // keeps it: the respawned player's client is built from zero data, so the
+    // default false is sent again as a fresh dirty entry.
+    let mut world = World::new(horizon_world::registry::BlockStateId(0), 0);
+    let mut next_entity = 2;
+    let border = crate::worldborder::WorldBorder::default();
+    let ctx = TickCtx {
+        sea_level: 63,
+        world: &mut world,
+        entities: &[],
+        next_entity: &mut next_entity,
+        spawn: [0.5, 64.0, 0.5],
+        spawn_angle: [0.0; 2],
+        spawn_dimension: "minecraft:overworld",
+        difficulty: 2,
+        difficulty_locked: false,
+        clock_rate: 1.0,
+        tick_rate: 20.0,
+        tick_frozen: false,
+        tick_steps: Default::default(),
+        collision: None,
+        border: &border,
+        streaming: None,
+    };
+    hub.change_level(0, [100.5, 49.0, 0.5], 0.0, None, false, 0, &ctx);
+    hub.guests
+        .update(0, |g| g.motion.as_mut().unwrap().no_gravity = true);
+    hub.sync_player_state(0);
+    assert_eq!(sent_no_gravity(&rx), vec![true]);
+}
+
+/// The no-gravity flags (`Entity.DATA_NO_GRAVITY_ID`, index 5) of the
+/// `SetEntityData` packets the guest was sent.
+fn sent_no_gravity(rx: &std::sync::mpsc::Receiver<crate::lan::Out>) -> Vec<bool> {
+    let mut sent = Vec::new();
+    while let Ok(out) = rx.try_recv() {
+        let crate::lan::Out::Packet(body) = out else {
+            continue;
+        };
+        let mut r = horizon_protocol::buf::Reader::new(&body);
+        let id = r.varint().unwrap();
+        if let Ok(C::SetEntityData(p)) = C::decode(id, r.rest()) {
+            for (index, serializer, value) in p.values {
+                if index == 5
+                    && serializer == horizon_protocol::entity_data::serializer::BOOLEAN
+                    && let Value::Bool(flag) = value
+                {
+                    sent.push(flag);
+                }
+            }
+        }
+    }
+    sent
 }
 
 /// The host and port of the transfer packets the guest was sent.
@@ -3816,6 +3911,36 @@ fn slow_batch_feedback_only_paces_socket_guests() {
         );
         let batch = hub.next_batch(0, &world, None).expect("ack frees a batch");
         assert_eq!(batch.near.len(), expected, "{address}");
+    }
+}
+
+/// A vanilla client gets vanilla's 64 a tick at most; Horizon's gets what it asks for once the rate has
+/// grown there, and asking for anything at all stays bounded.
+#[test]
+fn only_a_horizon_client_is_sent_more_than_64_chunks_a_tick() {
+    let mut world = floor_at(0);
+    for (brand, asked, expected) in [
+        ("vanilla", 300.0, 64.0),
+        ("horizon", 300.0, 300.0),
+        ("horizon", f32::INFINITY, 512.0),
+        ("horizon", f32::NAN, 0.01),
+    ] {
+        let (mut hub, _rx) = hub_with_a_guest();
+        hub.guests.update(0, |g| {
+            g.address = "127.0.0.1:25565".parse().unwrap();
+            g.brand = brand.into();
+        });
+        for _ in 0..12 {
+            hub.guests.update(0, |g| g.unacknowledged = 1);
+            tick_packet(
+                &mut hub,
+                &mut world,
+                S::ChunkBatchReceived(play::ChunkBatchReceived {
+                    chunks_per_tick: asked,
+                }),
+            );
+        }
+        assert_eq!(hub.guests[0].chunks_per_tick, expected, "{brand} {asked}");
     }
 }
 

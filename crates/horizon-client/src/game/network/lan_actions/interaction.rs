@@ -1481,13 +1481,12 @@ impl Game<'_> {
             self.record_refused_attack(gi, id);
             return Ok(false);
         }
-        // Reject attacks on players hidden from this attacker (`player_hide` / `player_hide_node` /
-        // per-viewer entity hiding) before range, hook, or combat processing.
+        // Reject hidden targets and vanished attackers before range checks or hooks.
         if host.hub.guests.iter().any(|g| {
             g.entity_id == id
                 && g.conn != conn
                 && host.hub.here(g)
-                && !host.hub.viewer_sees_guest(attacker, g)
+                && !host.hub.guests_can_melee(attacker, g)
         }) {
             self.record_refused_attack(gi, id);
             return Ok(false);
@@ -1518,8 +1517,6 @@ impl Game<'_> {
             self.record_refused_attack(gi, id);
             return Ok(false);
         }
-        // Only now does the recorder learn who and where the target is.
-        self.record_guest_attack(conn, gi, id, false);
         self.guest_player_attack(conn, gi, id, true)
             .map_err(|refused| match refused {
                 mod_api::AttackRefused::Stale | mod_api::AttackRefused::OtherLevel => {
@@ -1554,7 +1551,10 @@ impl Game<'_> {
             .iter()
             .find(|g| g.entity_id == id && g.conn != conn && host.hub.here(g))
         {
-            if !host.hub.viewer_sees_guest(attacker, g) {
+            if !host.hub.guests_can_melee(attacker, g) {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
             Some((None, "minecraft:player".to_owned(), g.position))
@@ -1578,12 +1578,18 @@ impl Game<'_> {
                 canceled || g.native_left_click_entity_event(id, &kind)
             }) == Ok(true)
             {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
             // `Player.cannotAttack`: `!target.isAttackable()` stops the attack cleanly.
             if let Some(target) = target_opt
                 && !self.entity_is_attackable(target)
             {
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
             // ServerGamePacketListenerImpl.handleAttack names the entity.
@@ -1591,6 +1597,9 @@ impl Game<'_> {
             use crate::game::commands::Target;
             if let Some(named @ (Target::Tnt(_) | Target::General(_))) = target_opt {
                 if self.level_entity(id) == Some(named) {
+                    if packet_reach {
+                        self.record_guest_attack(conn, gi, id, false);
+                    }
                     let _ = self.as_guest_at(gi, conn, |g| {
                         if let Target::Tnt(tnt) = named {
                             g.attack_primed_tnt(tnt);
@@ -1605,8 +1614,16 @@ impl Game<'_> {
                     });
                     return Ok(!packet_reach);
                 }
+                if packet_reach {
+                    self.record_refused_attack(gi, id);
+                }
                 return Ok(false);
             }
+        }
+        // Every refusal is behind: only now does the recorder learn who and where the
+        // target of a guest's own packet is.
+        if packet_reach {
+            self.record_guest_attack(conn, gi, id, false);
         }
         // `Interaction.skipAttackInteraction` keeps the blow on itself, and
         // `Player.attack` for it is not ported: re-picking the crosshair here

@@ -2448,12 +2448,12 @@ impl Title {
                 .as_ref()
                 .is_some_and(|(upgrader, _)| upgrader.is_finished())
         {
-            self.end_optimize(true);
+            self.end_optimize();
         }
     }
     /// The callback of `OptimizeWorldScreen`, then `removed()` (cancel and close the upgrader):
     /// back to the refreshed world list.
-    fn end_optimize(&mut self, _success: bool) {
+    fn end_optimize(&mut self) {
         let Mode::Optimize { world } = &self.mode else {
             return;
         };
@@ -3494,8 +3494,7 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 Action::None
             }
             (Mode::Optimize { .. }, Some(46)) => {
-                // Cancel: `upgrader.cancel()`, then the callback with false.
-                self.end_optimize(false);
+                self.end_optimize();
                 Action::None
             }
             (Mode::BackupBeforeUpgrade { world, .. }, Some(42)) => {
@@ -3717,7 +3716,10 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                 },
                 Some(26),
             ) => {
-                let flat = flat::State::new(&self.resources, options.flat_settings.clone());
+                let packs = options.selected_packs(&self.resources, self.preset_data.as_deref());
+                let pack_refs: Vec<&crate::datapack::DataPack> = packs.iter().collect();
+                let flat =
+                    flat::State::new(&self.resources, &pack_refs, options.flat_settings.clone());
                 let mode = Mode::CreateFlat {
                     name: name.clone(),
                     seed: seed.clone(),
