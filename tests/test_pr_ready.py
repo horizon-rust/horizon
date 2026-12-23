@@ -1192,6 +1192,7 @@ class PrReadyTests(unittest.TestCase):
 class GpuSkipRow(unittest.TestCase):
     def test_a_testbox_without_a_gpu_says_its_gpu_tests_were_skipped(self):
         step = pr_ready.Step("tests: horizon-client", "true")
+        step.status = "pass"
         with tempfile.TemporaryDirectory() as home, mock.patch.dict(os.environ, {"CARGO_HOME": home}):
             os.environ.pop("WGPU_BACKEND", None)
             def block():
