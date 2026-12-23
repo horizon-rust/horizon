@@ -167,7 +167,8 @@ impl FluidState {
     pub fn matches(self, constraints: &[StateConstraint]) -> bool {
         constraints.iter().all(|c| match c.name.as_str() {
             "falling" if !self.is_empty() => c.value == if self.falling { "true" } else { "false" },
-            "level" if !self.is_empty() && !self.source => {
+            "source" if !self.is_empty() => c.value == if self.source { "true" } else { "false" },
+            "level" if !self.is_empty() => {
                 (1..=8).contains(&self.amount) && c.value.as_bytes() == [b'0' + self.amount]
             }
             _ => false,
