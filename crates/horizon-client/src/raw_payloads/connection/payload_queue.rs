@@ -29,8 +29,8 @@ pub(super) struct PayloadQueue {
 /// The main roots one connection may have handed over at once, and the bytes they may own (a
 /// single one may own more). The rest wait here, in order, on their own ingress credit: one player
 /// cannot fill the main queue all of them share.
-pub(in crate::raw_payloads) const MAIN_ROOTS: usize = 64;
-pub(in crate::raw_payloads) const MAIN_BYTES: usize = 256 << 10;
+const MAIN_ROOTS: usize = 64;
+const MAIN_BYTES: usize = 256 << 10;
 
 /// Finishing or cancelling a root releases the next receiving turn, never invokes it.
 pub(in crate::raw_payloads) struct PayloadTurn {

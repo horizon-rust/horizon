@@ -127,8 +127,9 @@ movement/actions before a raw message are applied before its MAIN handler, and
 later inputs wait until that handler's root transaction finishes. A client play
 MAIN payload releases the network reader once its event joins that inbox; the
 inbox budget bounds how many can wait there, and they run in order. Server play
-hands over up to 64 of a player's MAIN payloads at once (256 KiB), since players share
-the LAN host inbox; the rest wait on their connection. Configuration payloads keep the
+hands over up to 64 of a player's MAIN payloads at once, of 256 KiB together (a single
+larger one goes alone), since players share the LAN host inbox; the rest wait on their
+connection. Configuration payloads keep the
 receiving turn until their handlers finish: the configuration batch has no ordered
 per-connection inbox.
 

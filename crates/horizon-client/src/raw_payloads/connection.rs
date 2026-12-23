@@ -2,8 +2,6 @@
 mod payload_queue;
 pub(super) use payload_queue::PayloadTurn;
 #[cfg(test)]
-pub(super) use payload_queue::{MAIN_BYTES, MAIN_ROOTS};
-#[cfg(test)]
 mod tests;
 use super::{Local, Peer, Side};
 use horizon_mod_runtime::byte_channel;

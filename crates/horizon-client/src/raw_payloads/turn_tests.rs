@@ -11,6 +11,9 @@ use std::sync::Mutex;
 
 const MAIN: &str = "turn_probe:main";
 const NETWORK: &str = "turn_probe:network";
+/// What a connection may have under way at once, as the design document says.
+const ROOTS: usize = 64;
+const BYTES: usize = 256 << 10;
 
 /// The network handler's calls: what it was sent.
 #[derive(Default)]
@@ -171,7 +174,7 @@ fn a_network_handler_waits_for_every_main_message_before_it() {
 #[test]
 fn one_peer_hands_over_only_so_many_at_once_and_the_rest_in_order() {
     with_peer(|peer| {
-        let most = connection::MAIN_ROOTS;
+        let most = ROOTS;
         (0..most + 10).for_each(|n| peer.receive(MAIN, n as u8));
         let mut first = peer.reached();
         assert_eq!(first.len(), most);
@@ -196,7 +199,7 @@ fn one_peer_hands_over_only_so_many_at_once_and_the_rest_in_order() {
 fn large_messages_do_not_fill_the_queue_all_players_share() {
     with_peer(|peer| {
         for n in 0..4 {
-            let mut data = vec![0; connection::MAIN_BYTES * 2 / 5];
+            let mut data = vec![0; BYTES * 2 / 5];
             data[0] = n;
             let incoming = peer.sized(MAIN, data).unwrap();
             dispatch(incoming, peer.endpoint.clone(), peer.queue());
@@ -208,7 +211,7 @@ fn large_messages_do_not_fill_the_queue_all_players_share() {
         assert_eq!(bytes(&peer.reached()), [2, 3]);
         // One larger than the limit still goes, alone.
         for n in [4, 5] {
-            let mut data = vec![0; connection::MAIN_BYTES * 2];
+            let mut data = vec![0; BYTES * 2];
             data[0] = n;
             let incoming = peer.sized(MAIN, data).unwrap();
             dispatch(incoming, peer.endpoint.clone(), peer.queue());
@@ -226,7 +229,7 @@ fn messages_behind_one_that_closes_the_connection_do_not_run() {
     with_peer(|peer| {
         (0..most_and_more()).for_each(|n| peer.receive(MAIN, n as u8));
         let mut reached = peer.reached();
-        // The first one's handler disconnects.
+        // The connection closes while the first one runs.
         peer.transport.close();
         drop(reached.remove(0));
         peer.sweep();
@@ -243,5 +246,5 @@ fn messages_behind_one_that_closes_the_connection_do_not_run() {
     });
 }
 fn most_and_more() -> usize {
-    connection::MAIN_ROOTS + 10
+    ROOTS + 10
 }

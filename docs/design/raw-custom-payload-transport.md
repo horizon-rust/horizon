@@ -111,7 +111,7 @@ releases it: the main queue keeps later gameplay and MAIN inputs behind that
 handler's root transaction, and the ingress budget bounds payloads queued ahead of
 it. In server play, MAIN roots follow each other into the player's ordered inbox
 without waiting for the one before to finish, at most 64 of a connection and 256 KiB
-at once, because players share the LAN host inbox; a NETWORK handler still waits for
+at once (a single larger one goes alone), because players share the LAN host inbox; a NETWORK handler still waits for
 everything received before it. Configuration MAIN payloads keep the receiving turn
 until their handlers finish: their batch has no ordered per-connection inbox. A Busy
 retry deferred on the connection also keeps the turn at the head until it completes.
