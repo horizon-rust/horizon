@@ -139,3 +139,144 @@ fn datapack_list_rescans_the_world_folder() {
         let _ = std::fs::remove_dir_all(&dir);
     });
 }
+
+mod recipes {
+    //! Which layer's invalid recipe refuses a load.
+    use super::*;
+    use horizon_client::{
+        crafting::Recipes,
+        items::{ItemInfo, Items},
+    };
+    use horizon_world::native_load_context::{DataLoadOrigin, LoadContext, LoadInputs};
+
+    const GOOD: &str = r#"{"type":"minecraft:crafting_shaped","pattern":["A"],
+        "key":{"A":"minecraft:stone"},"result":{"id":"minecraft:stick"}}"#;
+    const UNUSED_KEY: &str = r#"{"type":"minecraft:crafting_shaped","pattern":["A"],
+        "key":{"A":"minecraft:stone","T":"minecraft:stone"},"result":{"id":"minecraft:stick"}}"#;
+    const BAD_STATION: &str = r#"{"type":"minecraft:stonecutting","ingredient":"minecraft:stone",
+        "result":{"id":"voltz:missing"}}"#;
+    /// A file its pack lists but can't read.
+    const UNREADABLE: &str = "";
+
+    /// Recipe files by id, `voltz`'s unless the id says otherwise.
+    type Files<'a> = &'a [(&'a str, &'a str)];
+
+    fn source(files: Files) -> ResourceSource {
+        let missing = ResourceSource::directory("no-such-folder".into());
+        ResourceSource::indexed(
+            files
+                .iter()
+                .map(|&(id, text)| {
+                    let (namespace, name) = id.split_once(':').unwrap_or(("voltz", id));
+                    let path = format!("data/{namespace}/recipe/{name}.json");
+                    let file = match text {
+                        UNREADABLE => Resource::file(missing.clone(), path.clone()),
+                        text => Resource::bytes(text.as_bytes().to_vec()),
+                    };
+                    (path, file.owned_by("voltz".into()))
+                })
+                .collect(),
+        )
+    }
+
+    /// The errors of a load, the files its tables read, and those tables. `below_vanilla` puts the
+    /// world's pack under the mods.
+    fn load(
+        vanilla: Files,
+        in_mod: Files,
+        in_world: Files,
+        below_vanilla: bool,
+    ) -> (Vec<String>, Vec<String>, horizon_client::Result<Recipes>) {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = scratch.path();
+        let folder = root.join("data/minecraft/recipe");
+        std::fs::create_dir_all(&folder).unwrap();
+        for (name, text) in vanilla {
+            std::fs::write(folder.join(format!("{name}.json")), text).unwrap();
+        }
+        let none = ResourceSource::default();
+        let mut stack = pack_stack(root, root, &none, &source(in_mod), true, &[], &[]);
+        let world = DataPack::from_source("world".into(), source(in_world));
+        stack.packs = vec![Arc::new(world)];
+        stack.enabled = vec!["world".into()];
+        stack.below_vanilla = usize::from(below_vanilla);
+
+        let mut items = Items::empty();
+        items.items = Arc::new(
+            ["minecraft:stone", "minecraft:stick"]
+                .map(|id| {
+                    let id: Arc<str> = id.into();
+                    let info = ItemInfo {
+                        id: id.clone(),
+                        max_stack: 64,
+                        ..Default::default()
+                    };
+                    (id, info)
+                })
+                .into_iter()
+                .collect(),
+        );
+        let conditions = horizon_world::conditions::LoadConditions::new([]);
+        let errors = stack.check_recipes(root, &conditions, &[], &items);
+        let files = content_overlay(&stack);
+        let overlay = horizon_world::loot::PackOverlay::new(&files);
+        let inputs = Arc::new(LoadInputs::new(Default::default(), Default::default()));
+        let context = LoadContext::new(DataLoadOrigin::ServerDataLoad, inputs, [] as [&str; 0]);
+        let recipes = Recipes::load(root, &items, &overlay, &context);
+        (errors, files.into_iter().map(|(key, _)| key).collect(), recipes)
+    }
+
+    /// A content mod's invalid recipe is skipped and its others load. The same file in a world's
+    /// pack refuses the load, also when it only replaces a valid one of the mod.
+    #[test]
+    fn an_invalid_recipe_is_skipped_in_a_mod_and_refused_in_a_world_pack() {
+        let in_mod = [
+            ("bad", UNUSED_KEY),
+            ("bad_station", BAD_STATION),
+            ("broken", "{broken"),
+            ("good", GOOD),
+        ];
+        let (errors, files, recipes) = load(&[], &in_mod, &[], false);
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(files, ["recipe/voltz:good"]);
+        assert!(recipes.unwrap().recipe("voltz:good").is_some());
+
+        let in_world = [("bad", UNUSED_KEY), ("broken", "{")];
+        let (errors, _, recipes) = load(&[], &[("good", GOOD)], &in_world, false);
+        assert_eq!(errors.len(), 2, "{errors:?}");
+        assert!(errors.iter().any(|e| e.contains("unused key symbol 'T'")));
+        assert!(errors.iter().any(|e| e.contains("broken.json")));
+        assert!(recipes.is_err());
+
+        for text in [GOOD, UNUSED_KEY] {
+            let (errors, _, recipes) =
+                load(&[], &[("gear", text)], &[("gear", UNUSED_KEY)], false);
+            assert_eq!(errors.len(), 1, "{errors:?}");
+            assert!(errors[0].contains("data/voltz/recipe/gear.json"));
+            assert!(recipes.is_err());
+        }
+    }
+
+    /// A recipe a mod replaces is never read, so it can't refuse the load.
+    #[test]
+    fn a_vanilla_recipe_a_mod_replaces_is_not_checked() {
+        let vanilla = [("planks", UNUSED_KEY)];
+        let (errors, _, recipes) = load(&vanilla, &[("minecraft:planks", GOOD)], &[], false);
+        assert_eq!(errors, [""; 0]);
+        assert!(recipes.unwrap().recipe("minecraft:planks").is_some());
+    }
+
+    /// The layer whose version was read owns the recipe, not one that only lists the file.
+    #[test]
+    fn an_unreadable_file_does_not_change_whose_recipe_it_is() {
+        let bad = [("gear", UNUSED_KEY)];
+        let unreadable = [("gear", UNREADABLE)];
+        let (errors, files, _) = load(&[], &bad, &unreadable, false);
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(files, [""; 0]);
+
+        let (errors, _, recipes) = load(&[], &unreadable, &bad, true);
+        assert_eq!(errors.len(), 1, "{errors:?}");
+        assert!(recipes.is_err());
+    }
+}

@@ -164,10 +164,13 @@ impl FluidState {
     }
     /// Match carried vanilla properties locally. Unknown names or noncanonical values
     /// do not match. Validate against `host.fluid_states()` separately for indexed errors.
+    /// `source` is `true` or `false` and `level` is the amount, `1` to `8` (`8` for a source);
+    /// every state but the empty fluid's has both.
     pub fn matches(self, constraints: &[StateConstraint]) -> bool {
         constraints.iter().all(|c| match c.name.as_str() {
             "falling" if !self.is_empty() => c.value == if self.falling { "true" } else { "false" },
-            "level" if !self.is_empty() && !self.source => {
+            "source" if !self.is_empty() => c.value == if self.source { "true" } else { "false" },
+            "level" if !self.is_empty() => {
                 (1..=8).contains(&self.amount) && c.value.as_bytes() == [b'0' + self.amount]
             }
             _ => false,
@@ -1699,6 +1702,16 @@ pub trait LevelRandomHost: LevelHost {
     /// `None` on a level host outside that callback. This read does not change
     /// the entity or add any writes to the effect collector.
     fn swept_entity(&self) -> Option<SweptEntity> {
+        None
+    }
+    /// The hurt entity of the running `living_incoming_damage`, as a read-only snapshot of
+    /// [`HitEntity`]: its id, position, health and maximum health, absorption and whether it is
+    /// alive, as they were when the hit reached the hook. The entity is in the middle of its own
+    /// tick, so the hook cannot hand out a handle to it. Read it to decide the hit from the
+    /// victim's own state, for example to scale damage by its health fraction. `None` in every
+    /// other hook, the other damage hooks (`living_damage_pre`, `living_damage_post`,
+    /// `living_knockback` and the rest) included.
+    fn hit_entity(&self) -> Option<HitEntity> {
         None
     }
     /// The holders' server-owned attachments; `TYPE.get(host, holder)` reads one through it.

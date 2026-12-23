@@ -566,7 +566,7 @@ pub fn share_uniform(sections: &mut [Arc<Section>]) {
 /// that changes, or the reverse below ground. A kind that varies is kept as
 /// a palette of rows ([`NibbleRows`]): a fifth of a `DataLayer` on average,
 /// read without decompressing.
-#[derive(Clone)]
+#[derive(Clone, Hash)]
 pub enum Light {
     Uniform(u8),
     /// Sky light per block, and one block light.
@@ -577,7 +577,7 @@ pub enum Light {
     Full(Box<FullLight>),
 }
 /// Both kinds of light of a section, per block.
-#[derive(Clone, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug, Hash)]
 pub struct FullLight {
     pub sky: NibbleRows,
     pub block: NibbleRows,

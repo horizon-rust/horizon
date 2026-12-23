@@ -80,6 +80,8 @@ impl Game<'_> {
         uuid: u128,
         partial: f32,
     ) -> Option<Box<anim::ModPose>> {
+        let id = render_id(m.id, who.local, self.own_entity_id());
+        let player_ref = self.player_handle_of(uuid, id)?;
         let (key, _) = render::body(m);
         let model = m.kind.layer(&key).unwrap_or(&m.kind.model);
         let mut poses = anim::Poses::pooled();
@@ -92,8 +94,8 @@ impl Game<'_> {
         let state = anim::state(m, partial);
         anim::setup_unposed(m, &state, &mut poses, &self.res.mob_data().animations);
         let mut pose = PlayerBodyPose::from_model(at_rest, read(&poses));
-        let render = mob_render(m, render_id(m.id, who.local, self.own_entity_id()), partial);
-        self.native_set_player_pose(&render, who, uuid, &mut pose);
+        let render = mob_render(m, id, partial);
+        self.native_set_player_pose(&render, who, player_ref, &mut pose);
         if pose.is_empty() {
             return None;
         }

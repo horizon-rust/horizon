@@ -4363,6 +4363,7 @@ mod tests {
         use std::sync::Arc;
 
         with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
             let loot = horizon_world::loot::LootData::load(
                 &game.options.resources,
                 &Default::default(),
@@ -4468,6 +4469,7 @@ mod tests {
         use std::sync::Arc;
 
         with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));
@@ -4549,6 +4551,7 @@ mod tests {
         }
 
         with_game(|game| {
+            game.options.dedicated = Some(Vec::new());
             game.world
                 .chunks
                 .insert((0, 0), Arc::new(Chunk::empty(0, 0)));

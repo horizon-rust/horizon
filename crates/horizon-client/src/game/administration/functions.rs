@@ -17,6 +17,7 @@ use super::{
 use horizon_assets::resource_source::{Resource, ResourceSource};
 use horizon_client::{
     command::{Arg, Context},
+    crafting::mod_recipes::SkippedRecipes,
     creative::Creative,
     datapack::{self, DataPack, DataStore, Function},
     save,
@@ -276,6 +277,9 @@ pub(super) struct PackStack {
     pub(super) feature_flags: Box<[String]>,
     /// The predicate tags `PackStack::validate` bound (loading.rs).
     tags: std::sync::OnceLock<registry_graph::BoundTags>,
+    /// The content mods' invalid recipes `PackStack::validate` found (loading.rs): no table
+    /// built from this stack reads them.
+    skipped_recipes: std::sync::OnceLock<SkippedRecipes>,
 }
 impl PackStack {
     /// The enabled packs in `enabled` (the selected) order, later overriding
@@ -314,6 +318,11 @@ impl PackStack {
         }
         below.push(&self.content);
         (below, above)
+    }
+    fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            files.retain(|key, versions| skipped.retain(key, versions));
+        }
     }
 }
 pub(super) fn pack_stack(
@@ -365,6 +374,7 @@ pub(super) fn pack_stack_with(
         below_vanilla,
         feature_flags: enabled_features.into(),
         tags: Default::default(),
+        skipped_recipes: Default::default(),
     }
 }
 
@@ -374,7 +384,9 @@ pub(super) fn pack_stack_with(
 pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> {
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
-    DataStore::load(&packs).files.into_iter().collect()
+    let mut files = DataStore::load(&packs).files;
+    stack.drop_skipped_recipes(&mut files);
+    files.into_iter().collect()
 }
 
 /// The files the content tables load from: the world's enabled packs'
@@ -397,6 +409,7 @@ pub(super) fn overlay_files(
     // retain the highest priority.
     let (base, above) = stack.overlay_layers();
     let mut files = DataStore::load(&base).files;
+    stack.drop_skipped_recipes(&mut files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
@@ -4093,7 +4106,13 @@ mod required_tag_tests {
             let source = game.player_source();
             if let Err(error) = game.execute_line(line, source) {
                 assert!(line.contains("function #h145:"), "{line}: {error:?}");
-                assert_eq!(error.key, "commands.function.scheduled.no_functions");
+                // `FunctionArgument.getFunctionTag`: a tag that failed to load is unknown.
+                let key = if line.contains("#h145:empty") {
+                    "commands.function.scheduled.no_functions"
+                } else {
+                    "arguments.function.tag.unknown"
+                };
+                assert_eq!(error.key, key, "{line}");
             }
         };
         run(&mut game, "scoreboard objectives add h145 dummy");

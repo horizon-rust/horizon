@@ -2291,7 +2291,7 @@ mod order_tests {
 
             // The geyser joined first: a piston starting after it pushes
             // after it, and the push wipes the 0.2 out.
-            assert!(game.run_command("setblock 7 202 5 minecraft:moving_piston"));
+            assert!(game.run_command("setblock 6 202 5 minecraft:moving_piston"));
             let piston = MovingPiston {
                 moved_state: stone,
                 direction: Direction::West,
@@ -2304,7 +2304,7 @@ mod order_tests {
                 id: 0,
             };
             game.block_ticks
-                .load_moving_piston(BlockPos::new(7, 202, 5), piston);
+                .load_moving_piston(BlockPos::new(6, 202, 5), piston);
             game.sync_moving_pistons();
             reset_tnt(game);
             tick_both(game);
@@ -2322,7 +2322,7 @@ mod order_tests {
             // piston pushes first, then the geyser's 0.2 stands.
             assert!(game.run_command("setblock 5 200 5 minecraft:air"));
             game.block_ticks
-                .load_moving_piston(BlockPos::new(7, 202, 5), piston);
+                .load_moving_piston(BlockPos::new(6, 202, 5), piston);
             game.sync_moving_pistons();
             assert!(game.run_command(
                 "setblock 5 200 5 minecraft:potent_sulfur[potent_sulfur_state=continuous]"
@@ -3012,7 +3012,7 @@ mod lid_push_tests {
                 game.res.facts(),
                 game.collision,
                 None,
-                false,
+                true,
                 &mut || 0.0,
                 None,
                 &game.motion.fluids,

@@ -205,6 +205,23 @@ pub(super) fn live(log: &std::path::Path) -> horizon_anticheat::Config {
         ..Default::default()
     };
     c.alerts = false;
+    // The replay's share of a tick is wall clock too.
+    (
+        c.budget.max_replay_ticks_per_server_tick,
+        c.budget.max_tick_budget_us,
+    ) = (0, 0);
+    // A flight is judged from its first tick, inside what a join or a teleport is given.
+    c.grace = horizon_anticheat::GraceConfig {
+        join_ms: 0.0,
+        respawn_ms: 0.0,
+        teleport_ms: 0.0,
+        dimension_change_ms: 0.0,
+        gamemode_change_ms: 0.0,
+        chunk_load_ms: 0.0,
+        server_lag_ms: 0.0,
+        knockback_ms: 0.0,
+        vehicle_transition_ms: 0.0,
+    };
     // The timer measures the wall clock: a test ticks as fast as it can.
     c.timer.enabled = false;
     c.prediction.mode = horizon_anticheat::CheckMode::LogOnly;
@@ -298,8 +315,19 @@ pub(super) enum Lie {
 /// the level's strength this many times. A vanilla client's is `(true, 10, 1.0)`.
 pub(super) type LaunchRule = (bool, u32, f64);
 
+/// The client's copy of an entity it can stand on.
+pub(super) struct Copy {
+    /// Where the server last said it is (`VecDeltaCodec`'s base).
+    base: [f64; 3],
+    pub(super) at: Vec3,
+    /// `InterpolationHandler`: the ticks left to reach `base`.
+    steps: u32,
+}
+
 /// One client and the server it plays on.
 pub(super) struct Bench {
+    /// The boats the server sent the client, by id.
+    pub(super) boats: BTreeMap<i32, Copy>,
     pub(super) client: PlayerMotion,
     /// The client's own copy of the world: what the server sent it.
     world: World,
@@ -409,6 +437,7 @@ impl Bench {
         client.server_owns_glide = true;
         client.invulnerable = true;
         let mut bench = Self {
+            boats: BTreeMap::new(),
             client,
             world,
             rx,
@@ -647,10 +676,44 @@ impl Bench {
                         self.client.sprinting = flags & 0x08 != 0;
                     }
                 }
+                // ClientPacketListener.handleUpdateAttributes: the movement speed has the modifiers
+                // sent, the sprint's too, whatever the client's own sprint did since.
+                C::UpdateAttributes(p) if p.id == self.client.entity_id => {
+                    let speed = self
+                        .client
+                        .attributes
+                        .key("minecraft:movement_speed")
+                        .map(|k| k.attribute().registry_id());
+                    if let Some(sent) = p.values.iter().find(|v| Some(v.attribute) == speed) {
+                        let sprint = (sent.modifiers.iter()).any(|m| m.id == "minecraft:sprinting");
+                        self.client.set_sprint_modifier(sprint).unwrap();
+                    }
+                }
                 // The server ended the use (eaten, or stopped): entity event 9.
                 C::EntityEvent(p) if p.id == self.client.entity_id && p.event == 9 => {
                     self.using = None;
                 }
+                C::AddEntity(p) if p.id != self.client.entity_id => {
+                    let [x, y, z] = p.position;
+                    let copy = Copy {
+                        base: p.position,
+                        at: Vec3::new(x, y, z),
+                        steps: 0,
+                    };
+                    self.boats.insert(p.id, copy);
+                }
+                C::MoveEntityPos(play::MoveEntityPos(m))
+                | C::MoveEntityPosRot(play::MoveEntityPosRot(m)) => {
+                    if let (Some(copy), Some(delta)) = (self.boats.get_mut(&m.id), &m.delta) {
+                        (copy.base, copy.steps) = (delta.end(copy.base), 3);
+                    }
+                }
+                C::EntityPositionSync(p) => {
+                    if let Some(copy) = self.boats.get_mut(&p.id) {
+                        (copy.base, copy.steps) = (p.path.end(), 3);
+                    }
+                }
+                C::RemoveEntities(p) => self.boats.retain(|id, _| !p.ids.contains(id)),
                 C::BlockUpdate(p) => self.heard_block(p.pos, p.state),
                 C::SectionBlocksUpdate(p) => {
                     for change in p.changes {
@@ -816,8 +879,13 @@ impl Bench {
             Self::send(game, S::PlayerInput(play::PlayerInput { flags: input }));
         }
         let before = self.client.position;
+        let boats: Vec<_> = self
+            .boats
+            .values()
+            .map(|copy| crate::game::boats::Boat::bounds_at(copy.at))
+            .collect();
         MotionWorld {
-            entities: &[],
+            entities: &boats,
             player: &mut self.client,
             scene: &mut self.world,
             assets: &game.pack.assets,
@@ -831,6 +899,16 @@ impl Bench {
         }
         .controlled_simulation_tick(keys(input))
         .unwrap();
+        for copy in self.boats.values_mut().filter(|copy| copy.steps > 0) {
+            let to = Vec3::new(copy.base[0], copy.base[1], copy.base[2]);
+            let step = to.subtract(copy.at).scale(1.0 / f64::from(copy.steps));
+            copy.steps -= 1;
+            copy.at = if copy.steps == 0 {
+                to
+            } else {
+                copy.at.add_vector(step)
+            };
+        }
         if let Some(ticks) = self.using.as_mut() {
             *ticks += 1;
         }

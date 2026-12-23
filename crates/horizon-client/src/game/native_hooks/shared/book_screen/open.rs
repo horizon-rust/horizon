@@ -181,8 +181,17 @@ impl Game<'_> {
                 mod_api::__private::parts_installation::menu_screen_extras(menu)
             });
             // A registration is checked when it is made; an answer comes as the mod sent it.
-            let equipment = [extras.armor, extras.offhand];
-            if player_equipment && !equipment.as_flattened().iter().all(|at| at.is_finite()) {
+            let equipment = if player_equipment {
+                [extras.armor, extras.offhand]
+            } else {
+                [None; 2]
+            };
+            if !equipment
+                .iter()
+                .flatten()
+                .flatten()
+                .all(|at| at.is_finite())
+            {
                 log::warn!(
                     "Horizon: screen for {menu} must have finite armor and offhand coordinates"
                 );
@@ -202,7 +211,7 @@ impl Game<'_> {
                 block_origin: block.as_ref().and(target),
                 block,
                 screen,
-                equipment: player_equipment.then_some(equipment),
+                equipment,
                 slot_icons,
                 data: Vec::new(),
                 extra,
@@ -297,7 +306,7 @@ mod tests {
             window: 1,
             block: Some("demo:press".into()),
             screen: mod_api::Screen::default(),
-            equipment: None,
+            equipment: [None; 2],
             slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,

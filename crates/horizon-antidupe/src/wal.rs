@@ -1990,7 +1990,13 @@ pub(crate) fn kill_point(dir: &Path, step: &str) {
             let entry = entry?;
             let name = entry.file_name();
             let text = name.to_string_lossy();
-            if text.starts_with("test-") || text.starts_with("paused-") || name == "ledger.lock" {
+            // A `.tmp` here is another thread's write in flight (the history index's), renamed
+            // away mid-copy; no reopen reads one.
+            if text.starts_with("test-")
+                || text.starts_with("paused-")
+                || text.ends_with(".tmp")
+                || name == "ledger.lock"
+            {
                 continue;
             }
             if entry.file_type()?.is_dir() {

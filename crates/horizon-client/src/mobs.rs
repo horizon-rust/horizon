@@ -4701,7 +4701,7 @@ impl Mob {
         self.health > 0.0
     }
     /// The hurt entity's read-only snapshot for a damage hook's level host
-    /// (`LevelHost::hit_entity`): its id, position, health, maximum health, absorption
+    /// (`LevelRandomHost::hit_entity`): its id, position, health, maximum health, absorption
     /// and whether it is alive, as it stands in the middle of its own tick.
     pub fn hit_entity(&self) -> mod_api::HitEntity {
         mod_api::HitEntity::new(

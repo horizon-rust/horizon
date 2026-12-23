@@ -20,6 +20,7 @@ pub mod box_memo;
 pub mod brake;
 pub mod carried_sync;
 pub mod chunk_cache;
+pub mod chunk_ref;
 pub mod chunk_watch;
 pub mod chunks;
 pub mod clientbound_rewriter;
@@ -65,6 +66,7 @@ mod recording;
 mod registry_names;
 mod restart;
 pub mod scoreboard;
+mod solids;
 mod sound_order;
 mod terrain_view;
 pub mod tracking;
@@ -524,6 +526,8 @@ pub struct Shared {
     /// serves it.
     pub far: Option<crate::lod_net::Front>,
     motd: Mutex<String>,
+    /// The hashes of the chunks sent, for clients that keep them (`chunk_ref`).
+    pub chunk_refs: chunk_ref::Server,
     max_players: AtomicUsize,
     hide_online_players: AtomicBool,
     enable_status: AtomicBool,
@@ -1171,26 +1175,6 @@ impl SystemLine {
     pub const fn bit(self) -> u8 {
         1 << self as u8
     }
-    /// The name a mod uses: `join`, `leave`, `death`, `advancement` or `whisper`.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Some(match name {
-            "join" => Self::Join,
-            "leave" => Self::Leave,
-            "death" => Self::Death,
-            "advancement" => Self::Advancement,
-            "whisper" => Self::Whisper,
-            _ => return None,
-        })
-    }
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::Join => "join",
-            Self::Leave => "leave",
-            Self::Death => "death",
-            Self::Advancement => "advancement",
-            Self::Whisper => "whisper",
-        }
-    }
 }
 
 /// The most changes [`SharedNames`] keeps; a hub further behind copies the whole set.
@@ -1537,6 +1521,7 @@ impl Lan {
         let shared = Arc::new(Shared {
             payload_local: crate::raw_payloads::Local::capture(crate::raw_payloads::Side::Server)
                 .map_err(io::Error::other)?,
+            chunk_refs: Default::default(),
             sync: Mutex::new(sync),
             events: tx,
             motd: Mutex::new(config.motd.clone()),

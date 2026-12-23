@@ -1027,8 +1027,8 @@ pub(super) struct OpenNativeScreen {
     block_origin: Option<Pos>,
     screen: mod_api::Screen,
     /// The armour column's and the off-hand slot's top left, when the menu declares
-    /// `player_equipment`.
-    equipment: Option<[[f32; 2]; 2]>,
+    /// `player_equipment` and the screen shows them.
+    equipment: [Option<[f32; 2]>; 2],
     slot_icons: Vec<Option<String>>,
     data: Vec<i32>,
     extra: Option<horizon_protocol::menu_extra::Message>,
@@ -4122,7 +4122,7 @@ impl Game<'_> {
         s.screen.slots.get(slot)?.as_ref().map(|s| (s[0], s[1]))
     }
     /// The container slots the open mod screen shows (300.. ids), plus
-    /// 560..565 when the menu declares `player_equipment`.
+    /// the equipment slots it places (560..564 the armour, 564 the off hand).
     pub(super) fn native_screen_slots(&self) -> Option<Vec<usize>> {
         let s = self.shown_native_screen()?;
         let shown = s.screen.slots.iter().enumerate();
@@ -4130,30 +4130,34 @@ impl Game<'_> {
             .filter(|(_, p)| p.is_some())
             .map(|(i, _)| 300 + i)
             .collect();
-        if s.equipment.is_some() {
-            out.extend(560..565);
+        let [armor, offhand] = s.equipment;
+        if armor.is_some() {
+            out.extend(560..564);
         }
+        out.extend(offhand.map(|_| 564));
         Some(out)
     }
     /// How many of those slots `native_screen_slots` lists, without building
     /// it (`Game::slot_count` asks every frame).
     pub(super) fn native_screen_slot_count(&self) -> Option<usize> {
         let s = self.shown_native_screen()?;
+        let [armor, offhand] = s.equipment;
         Some(
             s.screen.slots.iter().filter(|p| p.is_some()).count()
-                + if s.equipment.is_some() { 5 } else { 0 },
+                + if armor.is_some() { 4 } else { 0 }
+                + usize::from(offhand.is_some()),
         )
     }
     /// Top-left of the armour column on the open mod screen, when the menu
-    /// declares `player_equipment`.
+    /// declares `player_equipment` and it shows them.
     pub(super) fn native_screen_armor(&self) -> Option<(f32, f32)> {
-        let [[x, y], _] = self.shown_native_screen()?.equipment?;
+        let [x, y] = self.shown_native_screen()?.equipment[0]?;
         Some((x, y))
     }
     /// Top-left of the off-hand slot on the open mod screen, when the menu
-    /// declares `player_equipment`.
+    /// declares `player_equipment` and it shows it.
     pub(super) fn native_screen_offhand(&self) -> Option<(f32, f32)> {
-        let [_, [x, y]] = self.shown_native_screen()?.equipment?;
+        let [x, y] = self.shown_native_screen()?.equipment[1]?;
         Some((x, y))
     }
     /// The first row of the player's inventory on the open mod screen.
@@ -6270,7 +6274,7 @@ mod tests {
             block_origin: None,
             block: Some("gtmod:machine".into()),
             screen: mod_api::Screen::default(),
-            equipment: None,
+            equipment: [None; 2],
             slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,
@@ -6291,7 +6295,7 @@ mod tests {
             block_origin: None,
             block: Some("gtmod:machine".into()),
             screen: mod_api::Screen::default(),
-            equipment: None,
+            equipment: [None; 2],
             slot_icons: Vec::new(),
             data: Vec::new(),
             extra: None,

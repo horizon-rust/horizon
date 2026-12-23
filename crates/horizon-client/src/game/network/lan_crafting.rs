@@ -356,13 +356,17 @@ impl Game<'_> {
     pub(in crate::game) fn prepare_menu_craft(
         &mut self,
         uuid: u128,
+        entity_id: i32,
         name: &str,
         pos: Option<[i32; 3]>,
         menu: &mut Menu,
     ) -> bool {
         let mut result = menu.crafting_recipe_result().cloned();
         self.native_prepare_item_craft(uuid, name, pos, &mut result);
-        self.native_prepare_item_craft_result(uuid, name, pos, menu.crafting_inputs(), &mut result);
+        if let Some(player) = self.player_handle_of(uuid, entity_id as u32) {
+            let inputs = menu.crafting_inputs();
+            self.native_prepare_item_craft_result(player, name, pos, inputs, &mut result);
+        }
         let changed = menu.slot(menu.mod_crafting().map_or(0, |c| c.result)) != result.as_ref();
         menu.set_prepared_craft(result);
         changed
@@ -375,8 +379,8 @@ impl Game<'_> {
         menu: &mut Menu,
     ) -> Option<bool> {
         let guest = self.lan.as_ref()?.hub.guests.get(gi)?;
-        let (uuid, name) = (guest.uuid, guest.name.clone());
-        Some(self.prepare_menu_craft(uuid, &name, pos, menu))
+        let (uuid, id, name) = (guest.uuid, guest.entity_id, guest.name.clone());
+        Some(self.prepare_menu_craft(uuid, id, &name, pos, menu))
     }
 
     /// `InventoryMenu.slotsChanged` for guest `uuid`'s crafting grid written outside a click
@@ -415,10 +419,12 @@ impl Game<'_> {
         if mod_api::__private::listened(mod_api::HookId::PrepareItemCraft)
             || mod_api::__private::listened(mod_api::HookId::PrepareItemCraftResult)
         {
-            let name = g.name.clone();
+            let (id, name) = (g.entity_id, g.name.clone());
             let inputs = g.craft_grid.clone();
             self.native_prepare_item_craft(uuid, &name, None, &mut result);
-            self.native_prepare_item_craft_result(uuid, &name, None, &inputs, &mut result);
+            if let Some(player) = self.player_handle_of(uuid, id as u32) {
+                self.native_prepare_item_craft_result(player, &name, None, &inputs, &mut result);
+            }
         }
         let Some(host) = self.lan.as_mut() else {
             return;
@@ -478,8 +484,7 @@ impl Game<'_> {
         if self.guest_window_open(conn) {
             return true;
         }
-        if input(p.input) == Input::QuickMove
-            && self.quick_move_into_inventory_extra(conn, p.slot)
+        if input(p.input) == Input::QuickMove && self.quick_move_into_inventory_extra(conn, p.slot)
         {
             return true;
         }

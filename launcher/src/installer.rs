@@ -270,13 +270,23 @@ fn register(dir: &Path, exe: &Path, version: &str) -> io::Result<()> {
     Ok(())
 }
 
-/// Removes unused uninstall copies from %TEMP% and the install volume's fallback folder.
+/// The folders the running launcher in `install` may step aside to, in order. All but the standard
+/// folder stay after an uninstall ([`remove_install_files`]).
+fn aside_places(install: &Path, temp: &Path) -> impl Iterator<Item = PathBuf> {
+    crate::uninstall_aside::aside_dirs(
+        &install.to_string_lossy(),
+        &temp.to_string_lossy(),
+        !named(install, APP_NAME),
+    )
+    .into_iter()
+    .map(PathBuf::from)
+}
+
+/// Removes unused uninstall copies from %TEMP% and the install volume's fallback folders.
 fn clean_aside(install: &Path) {
     let own = format!("{ASIDE_PREFIX}{}.exe", std::process::id());
     let temp = std::env::temp_dir();
-    let places =
-        crate::uninstall_aside::aside_dirs(&install.to_string_lossy(), &temp.to_string_lossy());
-    for place in std::iter::once(temp).chain(places.into_iter().map(PathBuf::from)) {
+    for place in std::iter::once(temp.clone()).chain(aside_places(install, &temp)) {
         for entry in fs::read_dir(&place).into_iter().flatten().flatten() {
             let name = entry.file_name().to_string_lossy().to_string();
             let pid = name
@@ -292,19 +302,18 @@ fn clean_aside(install: &Path) {
 }
 
 /// Moves the running launcher out of `dir` so the folder can go: into %TEMP% when it is on the
-/// same drive, else beside `dir` (inside it for a volume root) as a hidden file.
+/// same drive, else beside `dir`, else inside it when it stays, as a hidden file.
 /// Windows deletes it at the next restart when the account may ask that (administrators), and
 /// the next setup or uninstall clears it anyway ([`clean_aside`]).
 fn step_aside(own: &Path, dir: &Path) -> io::Result<()> {
     let name = format!("{ASIDE_PREFIX}{}.exe", std::process::id());
     let temp = std::env::temp_dir();
     let mut last = io::Error::new(io::ErrorKind::NotFound, "no folder to step aside to");
-    for place in crate::uninstall_aside::aside_dirs(&dir.to_string_lossy(), &temp.to_string_lossy())
-    {
-        let aside = Path::new(&place).join(&name);
+    for place in aside_places(dir, &temp) {
+        let aside = place.join(&name);
         match fs::rename(own, &aside) {
             Ok(()) => {
-                if !same_path(Path::new(&place), &temp) {
+                if !same_path(&place, &temp) {
                     hide(&aside);
                 }
                 delete_at_restart(&aside);

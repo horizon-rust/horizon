@@ -386,7 +386,8 @@ a per-user setup instead of the window (no administrator). By default it copies 
 the folder you select. Setup makes the Start menu shortcut (and the desktop one if asked) and an entry in
 *Apps & features*, then starts the copy. For scripts, `horizon-launcher-setup.exe setup --quiet
 [--dir <folder>] [--desktop-shortcut]` uses the `Horizon Launcher` subfolder unless `--dir` already names it or is where
-the launcher is installed; without `--dir` it updates the install there is.
+the launcher is installed. Without `--dir` it updates the install there is, or uses the default folder when that
+install's `horizon-launcher.exe` is gone (name its folder with `--dir` to put it back there).
 `horizon-launcher.exe uninstall` (or `... uninstall --quiet [--remove-data]`) removes the launcher's files,
 shortcuts and registry entries. A folder with a custom name and any unrelated files stay. The game's folders are never touched, and the
 launcher's data folder only with `--remove-data`. An installed launcher keeps updating itself, so the

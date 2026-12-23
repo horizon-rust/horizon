@@ -17,7 +17,7 @@ use mod_api::{
     MenuScreenClickEvent, MenuScreenDrawEvent, MenuScreenEvent, MenuScreenTooltipEvent,
     MenuSlotPlace, ModEntry, Mods, Registrar, RegistrationContext, ScreenClickEvent,
     ScreenDrawEvent, ScreenEvent, ScreenMouseButtonPressedPreEvent, ScreenRenderBackgroundEvent,
-    ScreenTooltipEvent, ServerHost,
+    ScreenTooltipEvent, ServerHost, wire::published,
 };
 use std::{
     fs,
@@ -90,19 +90,25 @@ impl mod_api::BlockPart for Machine {}
 impl BlockEntityPart for Machine {
     fn screen(&self, _: &dyn Host, event: &mut ScreenEvent<'_>) -> Option<mod_api::Screen> {
         assert!(matches!(event.block, MACHINE | CHEST_BLOCK));
-        Some(mod_api::Screen {
+        let screen = mod_api::Screen {
             width: 176.0,
             height: 165.0,
-            slots: vec![
-                Some([35.0, 41.0]),
-                None,
-                // Its declared icon is missing, which counts once the slot is shown.
-                BAD_ICON.get().then_some([53.0, 41.0]),
-            ],
+            slots: vec![Some([35.0, 41.0]), None, None],
             inventory_x: 8.0,
             inventory_y: 83.0,
             ..Default::default()
-        })
+        };
+        if !BAD_ICON.get() {
+            return Some(screen);
+        }
+        // A mod built with SDK c666da0ce8 names a slot's icon in the screen it answers, also for the
+        // game's own menu types, which `menu_screen_extras` refuses.
+        let mut sent = published::Screen::from(&screen);
+        sent.slots[2] = Some(published::ScreenSlotOrPosition(published::ScreenSlot {
+            position: [53.0, 41.0],
+            no_item_icon: Some("packtest:missing".into()),
+        }));
+        Some(sent.into())
     }
 
     fn screen_draw(&self, _: &dyn ClientHost, event: &mut ScreenDrawEvent<'_>) {
@@ -142,8 +148,6 @@ impl Hooks for TestMod {
         let item = registrar.item_key("minecraft:shulker_box");
         registrar.item_container(&item, |_: &dyn Host| Some(2));
         registrar.menu_part(MENU, Storage);
-        let extras = mod_api::ScreenExtras::new().slot_icon(2, "packtest:missing");
-        registrar.menu_screen_extras(MENU, extras);
     }
 
     fn blocks(&self, _: &RegistrationContext, event: &mut mod_api::BlocksEvent<'_>) {
