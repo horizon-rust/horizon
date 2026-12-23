@@ -1426,18 +1426,22 @@ impl Part {
 /// a new page of the size they get (`Arena::open_page`): the page closes and
 /// `move_off_page` empties it. None: no page to shrink. False, and nothing changes: no video memory for
 /// the new page, or a range there without its mesh in `meshes`, which would keep
-/// the page from ever emptying.
+/// the page from ever emptying. `loose`: (page, length) of a range no mesh holds that
+/// the caller moves itself (`Renderer::shared_quads`).
 fn begin_shrink<'a>(
     arena: &mut arena::Arena,
     device: &wgpu::Device,
     meshes: impl Iterator<Item = &'a mut SectionGpu>,
     part: Part,
+    loose: Option<(u32, u64)>,
     pick: fn(&arena::Arena) -> Option<(u32, u64)>,
 ) -> Option<bool> {
     let (page, capacity) = pick(arena)?;
     let held: u64 = meshes
-        .filter_map(|s| part.of(s).filter(|r| r.0 == page))
-        .map(|(.., n)| arena::Arena::span(n))
+        .filter_map(|s| part.of(s).map(|(page, _, n)| (page, n)))
+        .chain(loose)
+        .filter(|r| r.0 == page)
+        .map(|(_, n)| arena::Arena::span(n))
         .sum();
     debug_assert_eq!(held, arena.used(page), "a range in use without its mesh");
     if held != arena.used(page) || !arena.open_page(device, capacity) {
@@ -7389,7 +7393,8 @@ impl Renderer {
                 let split = self.translucent_arena.is_some();
                 let part = Part::Section { split };
                 let pick = arena::Arena::settled_oversized;
-                if begin_shrink(&mut self.arena, &self.device, meshes, part, pick) == Some(false) {
+                let shrink = begin_shrink(&mut self.arena, &self.device, meshes, part, None, pick);
+                if shrink == Some(false) {
                     // No video memory for the new page: try again later, not every frame.
                     self.shrink_gate.wait(now, SHRINK_RETRY);
                 }
@@ -7462,7 +7467,14 @@ impl Renderer {
                     .sections
                     .values_mut()
                     .chain(self.lods.values_mut().flat_map(|tile| tile.meshes_mut()));
-                match begin_shrink(arena, &self.device, meshes, *part, arena::Arena::oversized) {
+                let loose = match part {
+                    Part::Indices => self
+                        .shared_quads
+                        .map(|(page, _)| (page, u64::from(SHARED_QUADS) * 6)),
+                    _ => None,
+                };
+                let pick = arena::Arena::oversized;
+                match begin_shrink(arena, &self.device, meshes, *part, loose, pick) {
                     Some(true) => break,
                     Some(false) => wait = SHRINK_RETRY, // the other arena may still go
                     None => {}
