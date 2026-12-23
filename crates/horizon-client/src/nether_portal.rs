@@ -61,23 +61,6 @@ pub fn copy_portal_cooldown(
     }
 }
 
-/// Like [`copy_portal_cooldown`], but `from`'s entry goes with the copy:
-/// the converted mob is gone.
-pub fn transfer_portal_cooldown(
-    entities: &mut std::collections::HashMap<u32, PortalState>,
-    from: u32,
-    to: u32,
-) {
-    if from == to {
-        return;
-    }
-    let cooldown = portal_cooldown(entities, from);
-    entities.remove(&from);
-    if cooldown > 0 {
-        entities.entry(to).or_default().cooldown = cooldown;
-    }
-}
-
 /// `Entity.saveWithoutId` writes the live `PortalCooldown`: the countdown
 /// `Entity.processPortalCooldown` ticks down, not the value the entity was
 /// loaded with. The write goes over the loaded one, as every other live field

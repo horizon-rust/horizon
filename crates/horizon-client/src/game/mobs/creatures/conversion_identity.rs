@@ -63,21 +63,9 @@ impl Game<'_> {
     }
     /// `ConversionType.convertCommon`: `to.setPortalCooldown(from.
     /// getPortalCooldown())`. The cooldown lives in the level's portal state
-    /// keyed by entity id, not on the mob, so the copy is an id-keyed
-    /// transfer: the old mob's entry moves to the new mob carrying its
-    /// cooldown only (a fresh vanilla entity has no portal process), and the
-    /// old entry goes. End gateway traveller entries are keyed separately
-    /// and stay put.
-    pub(in crate::game) fn transfer_portal_cooldown(&mut self, from: u32, to: u32) {
-        horizon_client::nether_portal::transfer_portal_cooldown(
-            &mut self.portals.entities,
-            from,
-            to,
-        );
-    }
-    /// `ConversionType.SPLIT_ON_DEATH`'s share of `convertCommon`: every
-    /// split child gets the parent's portal cooldown; the caller drops the
-    /// parent's entry once the children are made.
+    /// keyed by entity id, not on the mob. Only the cooldown crosses (a fresh
+    /// vanilla entity has no portal process); the caller drops the old entry
+    /// once the replacement has joined.
     pub(super) fn copy_portal_cooldown(&mut self, from: u32, to: u32) {
         horizon_client::nether_portal::copy_portal_cooldown(&mut self.portals.entities, from, to);
     }
