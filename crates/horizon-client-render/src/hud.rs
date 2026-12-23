@@ -2673,7 +2673,11 @@ impl HudBatch {
             return;
         }
         match self.blends.last_mut() {
-            Some((last, b)) if last.end == range.start && *b == blend => last.end = range.end,
+            Some((last, b))
+                if last.end == range.start && *b == blend && !matches!(blend, Blend::Region(_)) =>
+            {
+                last.end = range.end
+            }
             _ => self.blends.push((range, blend)),
         }
     }
@@ -4995,6 +4999,17 @@ mod tests {
         assert!(result.as_chunks::<4>().0.iter().any(|pixel| pixel[3] != 0));
     }
     use super::*;
+
+    #[test]
+    fn consecutive_blur_calls_keep_separate_snapshots() {
+        let mut hud = HudBatch::scratch([640, 480]);
+        hud.blur_region([5.0, 5.0, 40.0, 40.0], 0.0, 5.0);
+        hud.blur_region([5.0, 5.0, 40.0, 40.0], 0.0, 5.0);
+        assert_eq!(
+            hud.blur_regions(0..u32::MAX).collect::<Vec<_>>(),
+            [(0..6, 5.0), (6..12, 5.0)]
+        );
+    }
 
     #[test]
     fn a_blur_region_is_clipped_and_appended_with_its_corners() {

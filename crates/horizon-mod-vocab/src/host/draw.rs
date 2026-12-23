@@ -309,7 +309,8 @@ pub trait DrawContext {
     /// as many times a frame as there are panels; each costs a few passes over its own pixels.
     /// `strength` is the blur's reach in framebuffer pixels, as `menuBackgroundBlurriness` counts
     /// it, up to 64; `None` takes the player's own setting. It follows the current translation and
-    /// clip ([`push_clip`](Self::push_clip)). False when nothing blurs: a number that is not
+    /// clip ([`push_clip`](Self::push_clip)). Returns whether the request was accepted; rendering can still be
+    /// skipped if resources are unavailable. False for a number that is not
     /// finite, a rectangle without area, or a strength under 1 (`None` with the player's blur off).
     /// API @API:screen_transparent_background@.
     fn blur_region(&mut self, rect: [f32; 4], corner_radius: f32, strength: Option<f32>) -> bool {

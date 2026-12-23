@@ -177,14 +177,14 @@ event.batch.fill(card, 0x4000_0000);
 
 - **Strength.** The blur's reach in framebuffer pixels, up to 64, as `menuBackgroundBlurriness` counts it.
   `None` takes the player's setting, so nothing blurs with their menu blur off; a number is used as given.
-  The call answers `false` when nothing blurs.
+  The call returns `true` when the request is accepted; rendering can still be skipped if resources are unavailable.
 - **Order.** Each call blurs what is under it at that point, so a later panel frosts an earlier one where they
   overlap. A tint drawn with square corners over rounded ones shows past them: keep the radius small, or draw
   the tint in the same shape.
 - **Pose and clip.** As `fill`: it follows the current translation and the hook call's clip (`push_clip`).
   It is not an op of a `gui_paint` buffer.
 - **Cost.** A copy and six passes over the rectangle and three strengths around it, per panel, each frame.
-  Frame generation stays off while one is on screen, as under the menu blur.
+  Layered HDR also composites and copies the full frame for each panel. Frame generation stays off while a request is queued, as under the menu blur.
 
 ## Player faces
 
