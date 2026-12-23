@@ -11,7 +11,10 @@
 //! again soon after, then ever more rarely while the answer holds, and from the start when the
 //! render size, the loaded sections or the sample count changes.
 
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::{Duration, Instant};
+
+static TRIALS: AtomicU16 = AtomicU16::new(0);
 
 /// Frames of one turn.
 const TURN: u32 = 8;
@@ -67,7 +70,8 @@ pub struct PrepassTune {
     now: bool,
     key: Option<Key>,
     trial: Option<Trial>,
-    /// Counts trials, so a late time of an abandoned one is dropped.
+    /// The running trial's number, of all packs': a late time of an abandoned one, or of the
+    /// pack this one took over from, is dropped.
     serial: u16,
     wait: Duration,
     next: Option<Instant>,
@@ -109,7 +113,7 @@ impl PrepassTune {
         }
         if self.next.is_some_and(|at| now >= at) {
             self.next = None;
-            self.serial = self.serial.wrapping_add(1);
+            self.serial = TRIALS.fetch_add(1, Ordering::Relaxed);
             self.trial = Some(Trial {
                 frame: 0,
                 times: vec![Vec::new(); 2 * PAIRS as usize],

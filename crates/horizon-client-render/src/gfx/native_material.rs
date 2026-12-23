@@ -1393,7 +1393,9 @@ impl NativeMaterial {
                     let colour = msaa_with("horizon_material_fs_msaa", shaded);
                     let depth =
                         prepass.then(|| msaa_with("horizon_material_fs_depth_msaa", Depth::Write));
-                    (colour, depth)
+                    let plain =
+                        prepass.then(|| msaa_with("horizon_material_fs_msaa", Depth::Write));
+                    (colour, depth, plain)
                 });
                 let msaa_internal = pollster::block_on(msaa_internal.pop());
                 let msaa = match msaa_internal.or(pollster::block_on(msaa_scope.pop())) {
@@ -1406,8 +1408,10 @@ impl NativeMaterial {
                     }
                     None => msaa,
                 };
-                let (msaa, msaa_depth) =
-                    msaa.map_or((None, None), |(shaded, depth)| (Some(shaded), depth));
+                let (msaa, msaa_depth, msaa_plain) = msaa
+                    .map_or((None, None, None), |(shaded, depth, plain)| {
+                        (Some(shaded), depth, plain)
+                    });
                 // The grid's corners come from its group 1, not from vertex buffers.
                 let displaced = displaced.map(|d| {
                     pipeline(
@@ -1433,9 +1437,7 @@ impl NativeMaterial {
                         let solid = flat_with(layout, "horizon_material_fs_solid", 1, Depth::Write);
                         (solid, flat.1.clone())
                     }),
-                    msaa: msaa
-                        .as_ref()
-                        .map(|_| msaa_with("horizon_material_fs_msaa", Depth::Write)),
+                    msaa: msaa_plain,
                 });
                 (solid, translucent, flat, msaa, displaced, depth, plain)
             })
