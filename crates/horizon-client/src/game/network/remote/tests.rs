@@ -8408,3 +8408,48 @@ fn ghost_blocks_keep_the_servers_state_for_predictions_resends_and_level_changes
         assert_eq!(ghosts(game), 0);
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_ghost_block_put_in_a_column_by_its_unload_hook_does_not_outlive_the_column() {
+    use super::super::native_entity_refs::tests::with_client_game;
+    use mod_api::{ClientChunkUnloadEvent, ClientHost, Hooks, ModEntry};
+    use mod_platform::testing::with_mods;
+
+    static RAN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    struct GhostOnUnload;
+    #[mod_api::__subscriptions]
+    impl Hooks for GhostOnUnload {
+        fn client_chunk_unload(
+            &self,
+            host: &mut dyn ClientHost,
+            _event: &mut ClientChunkUnloadEvent<'_>,
+        ) {
+            let stone = host.block_state_id("minecraft:stone").unwrap();
+            assert!(host.client_set_block([1, 64, 1], stone));
+            RAN.store(true, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
+    with_mods(
+        vec![ModEntry::new("ghost_on_unload", Box::new(GhostOnUnload))].into(),
+        || {
+            with_client_game(|game| {
+                let (_reader, _writer) = connect_menu_test(game);
+                spawn_menu_test(game);
+                game.world.chunks.insert(
+                    (0, 0),
+                    std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+                );
+                // The client chunk hooks name the level the server told of.
+                game.remote.as_mut().unwrap().heard_level = Some("minecraft:overworld".into());
+                game.forget_remote_columns(&mut [(0, 0)].into_iter().collect(), true);
+                assert!(RAN.load(std::sync::atomic::Ordering::SeqCst), "the hook ran");
+                // The hook ghosted a block while the column was still there; the column
+                // left with the server's state, and no ghost is left to restore later.
+                assert!(!game.world.chunks.contains_key(&(0, 0)));
+                assert!(game.remote.as_ref().unwrap().ghost_blocks.is_empty());
+            });
+        },
+    );
+}

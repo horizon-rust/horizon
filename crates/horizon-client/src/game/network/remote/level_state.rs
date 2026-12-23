@@ -406,6 +406,9 @@ impl Game<'_> {
         for &(x, z) in &freed_at {
             self.client_chunk_unload(x, z, keep_terrain);
         }
+        // An unload hook may have put a ghost block in a departing column: it must not reach
+        // the far-terrain snapshot.
+        self.restore_ghost_blocks(Some(&*gone));
         // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
         // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
         // quiet spell after them (`update_world`, #19332).
