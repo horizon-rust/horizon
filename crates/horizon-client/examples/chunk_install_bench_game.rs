@@ -48,6 +48,7 @@ pub struct RemoteState {
     heard_level: Option<String>,
     chunk_format: Arc<ChunkFormat>,
     attachments: HashMap<Holder, ResidentAttachments>,
+    ghost_blocks: HashMap<[i32; 3], BlockStateId>,
 }
 
 /// Stand-in for the game's private `Game` struct, with the real `World` and
