@@ -11,7 +11,7 @@ impl Game<'_> {
             fov: s.fov,
             render_distance: s.render_distance,
             simulation_distance: s.simulation_distance,
-            brightness: s.gamma,
+            brightness: s.gamma.clamp(0.0, 1.0),
             max_fps: s.max_fps,
             vsync: s.vsync,
             fullscreen: s.fullscreen,
@@ -207,10 +207,12 @@ fn client_option_update(
         (OptionKind::Bool, ClientOptionValue::Bool(value)) => value.to_string(),
         (OptionKind::Int, ClientOptionValue::Int(value)) => value.to_string(),
         (OptionKind::Float, ClientOptionValue::Float(value)) => {
-            if !value.is_finite() {
+            if !value.is_finite()
+                || (matches!(option, ClientOption::Brightness) && !(0.0..=1.0).contains(&value))
+            {
                 return Err(ClientOptionError::Refused(
                     option,
-                    "expects a finite float".into(),
+                    "expects a finite float in the option range".into(),
                 ));
             }
             value.to_string()
@@ -478,6 +480,7 @@ mod tests {
         for (option, value) in [
             (ClientOption::Fov, ClientOptionValue::Float(f64::NAN)),
             (ClientOption::Fov, ClientOptionValue::Float(200.0)),
+            (ClientOption::Brightness, ClientOptionValue::Float(15.0)),
             (ClientOption::RenderDistance, ClientOptionValue::Int(1)),
             (ClientOption::Particles, ClientOptionValue::Int(3)),
             (ClientOption::MainHand, ClientOptionValue::Text("middle".into())),
