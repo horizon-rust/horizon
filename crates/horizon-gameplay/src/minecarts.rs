@@ -177,6 +177,9 @@ pub struct Minecart {
     /// a landing of three blocks or more and taken by the cart's next tick
     /// step (vanilla explodes inside the move itself).
     pub fall_blast: Option<f64>,
+    /// `Entity.propagateFallToPassengers`: the falls (distance, modifier) this tick's landings
+    /// hand to the riders, taken once the ticked cart is stored.
+    pub rider_falls: Vec<(f64, f32)>,
     /// `Entity.stuckSpeedMultiplier`: set by a cobweb the cart's box is in,
     /// scaled into its next move.
     pub stuck: Vec3,
@@ -624,6 +627,7 @@ impl Minecart {
             horizontal_collision: false,
             fall_distance: 0.0,
             fall_blast: None,
+            rider_falls: Vec::new(),
             stuck: Vec3::ZERO,
             hurt_time: 0,
             hurt_dir: 1,

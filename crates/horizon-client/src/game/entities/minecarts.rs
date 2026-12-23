@@ -1800,6 +1800,7 @@ impl Game<'_> {
                     let first_tick = self.carts[i].first_tick_now;
                     self.cart_fire_tick(id, i);
                     self.cart_cactus_tick(id, i);
+                    self.cart_rider_falls(id, i);
                     self.cart_lava_tick(id, i, first_tick);
                 }
             }
