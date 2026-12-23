@@ -167,7 +167,10 @@ fn a_trident_stays_its_throwers_while_another_region_holds_them() {
             let mut b = a.region_topology().born.into_iter().next().unwrap().game;
             b.lan.as_ref().unwrap().hub.publish_roster();
             let hub = &a.lan.as_ref().unwrap().hub;
-            assert!(hub.guest(13).is_none(), "the thrower is in the other region");
+            assert!(
+                hub.guest(13).is_none(),
+                "the thrower is in the other region"
+            );
             check(a, true, "other region");
             credits(&mut b, true);
             check(a, false, "other region, credits");
@@ -1069,7 +1072,10 @@ fn abandoned_region_cannot_overwrite_recovered_raids_or_dragon_fight() {
                 .map(|d| horizon_client::raid::Raids::from_nbt(&d, 0))
                 .expect("raids.dat must exist");
             assert_eq!(
-                disk_raids.map.get(&id).map(|r| (r.center, r.groups_spawned)),
+                disk_raids
+                    .map
+                    .get(&id)
+                    .map(|r| (r.center, r.groups_spawned)),
                 Some(([999, 64, 0], 3)),
                 "abandoned region must not overwrite newer recovered raids.dat"
             );
@@ -1415,9 +1421,7 @@ fn an_ender_pearl_goes_on_ticking_past_a_region_border_with_nobody_near() {
             assert!(!b.tickets.levels().entity_ticking(300, 0));
 
             hanging_pearl(a, FAR - 0.3);
-            a.creatures
-                .projectiles
-                .for_each_mut(|p| p.velocity.x = 0.5);
+            a.creatures.projectiles.for_each_mut(|p| p.velocity.x = 0.5);
             a.tickets.add_ender_pearl((299, 0));
             tick_pearls(a);
             a.hand_off_strays(None);

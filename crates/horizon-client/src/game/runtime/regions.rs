@@ -4516,7 +4516,10 @@ impl Game<'_> {
             dragons = by_region(
                 regions,
                 |d: &super::dragon::Dragon| v3(&d.position),
-                |take| self.dragon.extract_if(|d| Some(d.id) != fight_dragon && take(d)),
+                |take| {
+                    self.dragon
+                        .extract_if(|d| Some(d.id) != fight_dragon && take(d))
+                },
             );
             breath_clouds = split_resident(&mut self.breath_clouds, regions, |b| a3(&b.at));
             tridents = split_list(&mut self.tridents, regions, |t| v3(&t.position));

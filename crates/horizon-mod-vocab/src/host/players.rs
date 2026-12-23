@@ -452,17 +452,24 @@ pub trait PlayersClientHost {
     #[access(WorldOnly)]
     fn start_local_player_gliding(&mut self) -> bool;
     /// Side: client.
-    /// The local player's chest armor stack (armor slot 1, container slot 501), `None` when
+    /// The local player's chest armor stack (armor slot 1, container slot 561), `None` when
     /// there is no logged-in client world or the chest armor slot is empty.
     #[access(ClientSetup)]
     fn local_chest_armor(&self) -> Option<ItemStack>;
     /// Side: client.
-    /// Swap the local player's chest armor (container slot 501) with an inventory slot
+    /// The local player's stack in `slot` (`LivingEntity.getItemBySlot`): the selected hotbar
+    /// stack, the off hand or a worn armor piece. `None` when the slot is empty, for `Body` and
+    /// `Saddle`, which a player has not, and outside a logged-in client world. This is the
+    /// client's own copy, and it sends nothing.
+    #[access(ClientSetup)]
+    fn local_equipment(&self, slot: EquipmentSlot) -> Option<ItemStack>;
+    /// Side: client.
+    /// Swap the local player's chest armor (container slot 561) with an inventory slot
     /// `slot` (0..36) using pickup clicks, as a player dragging the chest armor would. True
     /// when the swap was made (the chest armor stack changed); false, with nothing changed,
     /// outside a logged-in client world, for a slot past the 36, for a spectator, while the
     /// hand holds a stack, or when the creative screen or a non-inventory container (chest,
-    /// furnace, crafting table, etc.) is open — chest armor slot 501 is clickable only while
+    /// furnace, crafting table, etc.) is open — chest armor slot 561 is clickable only while
     /// the player's own inventory menu is active. Horizon's default mode (integrated
     /// singleplayer and multiplayer) runs over `remote`, so each click goes out as a
     /// `ContainerClick`; otherwise the click is applied locally and nothing is sent. Returns
@@ -598,7 +605,7 @@ pub trait PlayersClientHost {
     /// restored). The swaps are not atomic: if a click fails or another mod
     /// cancels it through `client_packet_send`, some slots may already have
     /// changed. Works with chests, furnaces and crafting tables when both slots
-    /// map into the open menu (slot 501 is not required).
+    /// map into the open menu (slot 561 is not required).
     #[access(WorldOnly)]
     fn swap_inventory_slots(&mut self, slot_a: u8, slot_b: u8) -> bool;
 }

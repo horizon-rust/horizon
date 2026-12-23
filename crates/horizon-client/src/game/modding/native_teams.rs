@@ -370,9 +370,10 @@ impl Game<'_> {
             } else {
                 self.ally_side_of(owned.extra.owner?)?
             };
-            let Some(next) = self.ally_mob(owner).filter(|m| {
-                m.species() == Species::Vex || is_tamable(m) || is_equine(m.species())
-            }) else {
+            let Some(next) = self
+                .ally_mob(owner)
+                .filter(|m| m.species() == Species::Vex || is_tamable(m) || is_equine(m.species()))
+            else {
                 return Some(owner);
             };
             if seen.contains(&next.id) {
