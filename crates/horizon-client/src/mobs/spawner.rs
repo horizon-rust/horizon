@@ -719,7 +719,11 @@ pub fn display_mob(
     data.id()?;
     let mut entity = data.entity.clone();
     entity.remove(&JavaString::from("Pos"));
-    crate::entity_nbt::mob_from_nbt_remote(&Tag::Compound(entity), types, u32::MAX, registry)
+    let entity = Tag::Compound(entity);
+    let mut mob = crate::entity_nbt::mob_from_nbt_remote(&entity, types, u32::MAX, registry)?;
+    // `Entity.setOldPosAndRot` after a load: it never ticks, so its head would nod every frame.
+    mob.previous_head_pitch = mob.head_pitch;
+    Some(mob)
 }
 
 /// `WeightedList.getRandom`: one draw over the total weight, none when the
