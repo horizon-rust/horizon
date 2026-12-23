@@ -804,8 +804,8 @@ class CompareTests(unittest.TestCase):
                 f" let q = mod_api::__wire_record_{second}(&p); let answer = receiver.existing(&host, &q); }}\n"
                 "_ => return Err(crate::wire::WireError::Tag(id)) }\n}\n")
 
-    def compare_noted(self, base, head, ids):
-        """The gate's status with a new change note that names `ids`."""
+    def compare_noted(self, base, head, ids, published=lambda: ({"other"}, {"Players::other"})):
+        """The gate's status with a new change note that names `ids` and the names `published` reads of the last SDK."""
         snaps = Snapshots(self)
         roots = [Path(snaps.tmp.name, name) for name in ("base-root", "head-root")]
         for root in roots:
@@ -813,7 +813,8 @@ class CompareTests(unittest.TestCase):
         if ids:
             (roots[1] / "crates/horizon-mod-vocab/changes/taken-back.toml").write_text(
                 f"ids = {json.dumps(ids)}\nwhy = 'x'\nmigrate = 'y'\n", encoding="utf-8")
-        return snaps.run(base, head, listed={}, allow_added=True, base_root=roots[0], head_root=roots[1])
+        return snaps.run(base, head, listed={}, allow_added=True, base_root=roots[0], head_root=roots[1],
+                         published=published)
 
     def test_a_host_call_a_new_note_names_may_change_or_go(self):
         catalog = json.dumps({"hooks": [{"name": "existing"}]})
@@ -828,6 +829,31 @@ class CompareTests(unittest.TestCase):
                 self.assertIn("removed or changed with a change note (accepted): Players::online", text)
                 for ids in ([], ["method:Players::kick"], ["type:Players"]):
                     self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+                # A published call stays, whatever the note says.
+                status, text = self.compare_noted(base, head, ["method:Players::online"],
+                                                  lambda: ({"other"}, {"Players::online"}))
+                self.assertEqual(status, 1)
+                self.assertIn("a change note cannot remove or change them: Players::online", text)
+
+    def test_nothing_may_go_when_the_last_sdk_cannot_be_read(self):
+        def broken():
+            raise subprocess.CalledProcessError(128, "git fetch")
+        catalog = json.dumps({"hooks": [{"name": "existing"}]})
+        base = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS)}
+        head = {"catalog.json": catalog, "wire_guest_generated.rs": self.forwarders(self.BASE_CALLS[1:])}
+        for published in (broken, None):
+            status, text = self.compare_noted(base, head, ["call:Players::online"], published)
+            self.assertEqual(status, 1)
+            self.assertIn("The last published SDK could not be read", text)
+
+    def test_the_names_of_an_exported_surface(self):
+        surface = {"hooks": [{"id": "hook:join", "fields": [{"id": "hook:join.player"}]}],
+                   "traits": [{"id": "trait:MenusRegistrar", "methods": [{"id": "method:MenusRegistrar::menu"}]}]}
+        hooks, calls = gate.surface_names(surface, {"calls": [{"key": "BackendMut::kick"}]})
+        self.assertEqual(hooks, {"join"})
+        self.assertLessEqual({"BackendMut::kick", "MenusRegistrar::menu", "Registrar::menu"}, calls)
+        with self.assertRaises(ValueError):
+            gate.surface_names({"hooks": []}, {"calls": []})
 
     def test_a_noted_call_does_not_excuse_another(self):
         catalog = json.dumps({"hooks": [{"name": "existing"}]})
@@ -853,6 +879,7 @@ class CompareTests(unittest.TestCase):
         self.assertIn("removed or changed with a change note (accepted): taken", text)
         for ids in ([], ["hook:last"]):
             self.assertEqual(self.compare_noted(base, head, ids)[0], 1)
+        self.assertEqual(self.compare_noted(base, head, ["hook:taken"], lambda: ({"taken"}, {"Players::other"}))[0], 1)
 
     BASE_CALLS = [("Players::online#aa", 1091), ("Players::kick#bb", 1092), ("Chunk::forced#cc", 1100)]
 
