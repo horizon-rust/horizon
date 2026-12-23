@@ -3126,7 +3126,8 @@ fn decodable_densities(
                         DENSITIES
                     };
                     for (with, (_, entries)) in with.iter_mut().zip(&mods) {
-                        let has = |(b, id, _): &(&str, String, String)| *b == wanted && id == missing;
+                        let has =
+                            |(b, id, _): &(&str, String, String)| *b == wanted && id == missing;
                         if !*with && entries.iter().any(has) {
                             (*with, grew) = (true, true);
                         }
