@@ -85,6 +85,54 @@ fn content_shapes_drive_outline_and_collision() {
     fs::remove_dir_all(scratch).unwrap();
 }
 
+/// A shulker box's outline grows with its lid, except for a mod's box that declares `shapes`: it keeps them, a full
+/// block too.
+#[test]
+#[ignore = "daily"]
+fn a_shulker_like_box_keeps_the_outline_it_declares() {
+    use horizon_world::{collision::CachedCollisionRegistry, collision_context::EntityContextKind};
+    let Some(base) = prepared() else {
+        return;
+    };
+    let scratch = std::env::temp_dir().join(format!("horizon-content-box-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&scratch);
+    let m = folder_mod(
+        &scratch.join("mod"),
+        &[
+            ("horizon-mod.toml", &manifest("boxtest", "")),
+            (
+                "data/boxtest/horizon/block/crate.json",
+                r#"{"template":"minecraft:shulker_box","shapes":{"default":[[0.25,0,0.25,0.75,1,0.75]]}}"#,
+            ),
+            (
+                "data/boxtest/horizon/block/cube.json",
+                r#"{"template":"minecraft:shulker_box","shapes":{"default":[[0,0,0,1,1,1]]}}"#,
+            ),
+            (
+                "data/boxtest/horizon/block/plain.json",
+                r#"{"template":"minecraft:shulker_box"}"#,
+            ),
+        ],
+    );
+    let root = resource_root_fixture(&base, Path::new(""), &[m], &scratch.join("cache")).unwrap();
+    let registry = Assets::load(&root).unwrap().registry;
+    let (named, _) = nbt::read_named(
+        &fs::read(root.join("cached-collision.nbt")).unwrap(),
+        nbt::Limits::tables(),
+    )
+    .unwrap();
+    let cached = CachedCollisionRegistry::from_nbt(&named.tag, registry).unwrap();
+    let west = |name: &str| {
+        let state = registry.default_state(name).unwrap();
+        let outline = cached.context_outline_shape(state, EntityContextKind::Player);
+        outline.map(|shape| shape.boxes()[0].min_position().x)
+    };
+    assert_eq!(west("boxtest:crate"), Some(0.25));
+    assert_eq!(west("boxtest:cube"), Some(0.0));
+    assert_eq!(west("boxtest:plain"), None, "it follows the lid");
+    fs::remove_dir_all(&scratch).unwrap();
+}
+
 #[test]
 fn content_block_default_state_is_validated_and_overlaid() {
     let scratch = std::env::temp_dir().join(format!("horizon-mod-default-{}", std::process::id()));
