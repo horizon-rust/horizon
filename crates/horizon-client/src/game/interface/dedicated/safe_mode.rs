@@ -24,16 +24,22 @@ impl Game<'_> {
             world,
             &self.options.resources,
             &pack_finders::data_packs(&self.mods),
+            false,
         )
     }
 }
 
 impl SafeMode {
+    pub(in crate::game) fn singleplayer(world: &Path, resources: &Path) -> Result<Self> {
+        Self::begin(world, resources, &[], true)
+    }
+
     /// `additional` are the mods' packs to leave out with the world's.
-    pub(in crate::game) fn begin(
+    fn begin(
         world: &Path,
         resources: &Path,
         additional: &[std::sync::Arc<horizon_client::datapack::DataPack>],
+        keep_mods: bool,
     ) -> Result<SafeMode> {
         log_from(
             "main",
@@ -41,11 +47,20 @@ impl SafeMode {
             "Safe mode active, only vanilla datapack will be loaded",
         );
         let packs = pack_finders::data_repository(world, resources, additional);
-        let before = horizon_client::datapack::select_safe_mode(world, &packs)?;
+        let before_selection = horizon_client::save::data_pack_selection(world);
+        let before = if keep_mods {
+            horizon_client::datapack::select_safe_mode_with_mods(
+                world,
+                &packs,
+                before_selection.as_ref(),
+            )?
+        } else {
+            horizon_client::datapack::select_safe_mode(world, &packs)?
+        };
         Ok(SafeMode {
             world: world.to_owned(),
             before: Some(before),
-            before_selection: horizon_client::save::data_pack_selection(world),
+            before_selection,
         })
     }
 

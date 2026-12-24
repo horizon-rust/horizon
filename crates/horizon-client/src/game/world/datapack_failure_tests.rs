@@ -37,7 +37,11 @@ fn state(game: &super::Game<'_>) -> (String, bool) {
 #[test]
 #[ignore = "daily"]
 fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
-    if run_fresh_cases(NAME, "HORIZON_DATAPACK_FAILURE_CHILD", &["open"]) {
+    if run_fresh_cases(
+        NAME,
+        "HORIZON_DATAPACK_FAILURE_CHILD",
+        &["open", "locked", "late"],
+    ) {
         return;
     }
     with_client_game(|game| {
@@ -83,6 +87,40 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         );
         let answer = title.answer_datapack_failure("broken".into(), true);
         assert!(matches!(answer, horizon_client::title::Action::Play { .. }));
+        let case = std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").unwrap();
+        if case != "open" {
+            let world = std::path::Path::new("saves/broken");
+            let file = world.join("datapacks.json");
+            let original = b"{ \"enabled\": [\"file/faulty\"], \"disabled\": [] }\n";
+            std::fs::write(&file, original).unwrap();
+            let _other = (case == "locked").then(|| {
+                // A provisional write followed by rollback also changes the timestamp.
+                std::fs::File::options()
+                    .write(true)
+                    .open(&file)
+                    .unwrap()
+                    .set_modified(std::time::UNIX_EPOCH)
+                    .unwrap();
+                horizon_client::save::SessionLock::acquire(world).unwrap()
+            });
+            game.open_existing_world("broken").unwrap();
+            assert!(game.integrated.is_none());
+            assert!(matches!(
+                game.title.as_ref().unwrap().mode,
+                horizon_client::title::Mode::DatapackFailure {
+                    safe_failed: true,
+                    ..
+                }
+            ));
+            if case == "locked" {
+                assert_eq!(
+                    file.metadata().unwrap().modified().unwrap(),
+                    std::time::UNIX_EPOCH
+                );
+            }
+            assert_eq!(std::fs::read(file).unwrap(), original);
+            return;
+        }
         game.open_existing_world("broken").unwrap();
         assert_eq!(state(game), ("minecraft:diamond_block".into(), false));
         close(game);
