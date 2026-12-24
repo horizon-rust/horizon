@@ -5,6 +5,7 @@ import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from tools import parity_fuzz as fuzz
 from tools import parity_fuzz_scenarios as families
@@ -49,7 +50,11 @@ class DispenserSyncTests(unittest.TestCase):
         ops = fuzz.render(pulse, 0)
         syncs = [i for i, op in enumerate(ops) if op['op'] == 'sync_randoms']
         self.assertEqual(len(syncs), 2)  # the scenario's own, then the one at the fire
-        self.assertEqual(ops[syncs[0]], ops[syncs[1]])  # the same state, drawn from again at the fire
+        initial, resync = (ops[index] for index in syncs)
+        self.assertEqual(initial['uniquifier'], resync['uniquifier'])
+        self.assertEqual(initial['level_seed'], resync['level_seed'])
+        self.assertGreater(resync['entity_id'], initial['entity_id'])
+        self.assertEqual(resync['entity_id'] % 4, initial['entity_id'] % 4)
         self.assertEqual(ops[syncs[1] + 1]['op'], 'tick')  # the firing tick is the next op
         quiet = next(s for s in scenarios if not fires_a_dispenser(s))
         self.assertEqual(sum(op['op'] == 'sync_randoms' for op in fuzz.render(quiet, 0)), 1)
@@ -727,6 +732,22 @@ class CommandTreeTests(unittest.TestCase):
         finally:
             commands.TREE.clear()
             commands.TREE.update(old)
+
+    def test_a_walk_reads_nested_argument_types_and_selector_flags(self):
+        from tools import parity_fuzz_commands as commands
+
+        def branch(players_only):
+            return {'type': 'literal', 'children': {'target': {
+                'type': 'argument', 'argument': {'type': 'minecraft:entity', 'players_only': players_only,
+                                                 'single_result': True}, 'children': {'add': {
+                    'type': 'literal', 'children': {'name': {
+                        'type': 'argument', 'argument': {'type': 'minecraft:word'}, 'executable': True}}}}}}}
+
+        tree = {'type': 'root', 'children': {'effect': branch(True), 'tag': branch(False)}}
+        with patch.object(commands, 'TREE', tree):
+            made = [commands.command(random.Random(seed), 7) for seed in range(40)]
+        self.assertIn(('tag @e[tag=fz7,limit=1,sort=nearest] add fz', 'tag add'), made)
+        self.assertTrue(all(result[0].startswith('tag ') and result[0].endswith(' add fz') for result in made))
 
 
 class ShulkerHitTests(unittest.TestCase):

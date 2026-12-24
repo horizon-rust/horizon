@@ -13,6 +13,7 @@ mod conversion_identity;
 mod death_tail;
 mod hoglin_target;
 mod invisible_pass;
+mod mob_bodies;
 #[path = "../../creatures/mob_conversion.rs"]
 mod mob_conversion;
 #[cfg(test)]
@@ -3137,6 +3138,7 @@ impl Game<'_> {
                         self.set_mob_hurt_target(attacker, Some(id));
                     }
                 }
+                MobEvent::HitWrite(write) => self.apply_hit_write(*write),
                 MobEvent::ElderCurse { mob, at, silent } => self.elder_curse(mob, at, silent),
                 MobEvent::SetVelocity { target, velocity } => {
                     let v = Vec3::new(velocity[0], velocity[1], velocity[2]);
@@ -3922,6 +3924,9 @@ impl Game<'_> {
                     }
                 }
                 MobEvent::CrackTurtleEgg { pos } => self.crack_turtle_egg(pos)?,
+                MobEvent::StepBrittleIce { pos } => {
+                    self.brittle_ice_step(BlockPos::new(pos[0], pos[1], pos[2]))?
+                }
                 MobEvent::BedOccupied { pos, occupied } => self.set_bed_occupied(pos, occupied),
                 MobEvent::SetDoorOpen { pos, open } => {
                     let pos = BlockPos::new(pos[0], pos[1], pos[2]);
@@ -4488,6 +4493,11 @@ impl Game<'_> {
                 }
             }
         }
+    }
+    /// `BrittleIceBlock.stepOn` for an entity that may crack the ice at `pos`.
+    pub(in crate::game) fn brittle_ice_step(&mut self, pos: BlockPos) -> Result<()> {
+        self.with_level(|b, level, ticks| b.brittle_ice_step(level, ticks, pos));
+        self.process_level_events()
     }
     /// `TurtleEggBlock.decreaseEggs` after an entity's step or landing won its
     /// roll (`destroyEgg`): the break sound and the remaining eggs (a stack of
@@ -5144,12 +5154,14 @@ impl Game<'_> {
         let living_cause = attacker.or(owner).is_some();
         // The native damage hook's causing entity: the one given, or the
         // owner of the projectile that hit (`projectile_owner` outlives a
-        // projectile's other hits), not the guessed melee attacker.
+        // projectile's other hits), not the guessed melee attacker. A caller that knows no mob
+        // did it leaves the attack it landed the hit in: a player's, or none.
         let owner = owner.filter(|_| projectile);
-        let causing = known.map_or_else(
-            || attacker.or(owner).map_or(attack.attacker, |id| id as i32),
-            |known| known.map_or(0, |id| id as i32),
-        );
+        let causing = match known {
+            Some(Some(id)) => id as i32,
+            Some(None) => self.combat.attack().attacker,
+            None => attacker.or(owner).map_or(attack.attacker, |id| id as i32),
+        };
         let mut outcome = horizon_client::health::BlockOutcome::default();
         // The hit's own push, held back until after the shield's (`hurtServer`
         // runs `applyItemBlocking` before `dealDefaultKnockback`).
@@ -6455,11 +6467,12 @@ impl Game<'_> {
                 return;
             }
             "minecraft:chorus_flower" => {}
-            // SpeleothemBlock.onProjectileHit (pointed dripstone and sulfur spikes): a
-            // thrown trident faster than 0.6 breaks it.
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike"
-                if matches!(p.kind, ProjectileKind::Trident { .. })
-                    && p.arrow.as_ref().is_some_and(|a| a.hit_speed > 0.6) =>
+            // SpeleothemBlock.onProjectileHit (pointed dripstone, sulfur spikes and icicles):
+            // a thrown trident faster than 0.6 breaks it.
+            _ if (self.res.behaviours().data(state))
+                .is(horizon_world::level::classes::Class::Speleothem)
+                && matches!(p.kind, ProjectileKind::Trident { .. })
+                && p.arrow.as_ref().is_some_and(|a| a.hit_speed > 0.6) =>
             {
                 entity = None;
             }
@@ -9604,6 +9617,7 @@ impl Game<'_> {
     /// poses entities: a new frame of draws, the store restarted when the
     /// renderer's no longer matches. Once per frame, before any entity draws.
     pub(super) fn begin_skinning(&self) {
+        self.prune_stand_draws();
         let renderer = self.renderer.as_ref().filter(|r| r.skins_entities());
         match renderer.and_then(|r| r.skinned_models()) {
             Some(stored) => {
@@ -9713,7 +9727,6 @@ impl Game<'_> {
         alpha: f64,
         precheck: bool,
     ) -> impl FnMut(&Mob, &mut Vec<Vertex>) + '_ {
-        use super::entity::RenderEntityBounds as _;
         let atlas = &self.gui.atlas;
         let lookup = move |name: &str| atlas.sprites.get(name).map(|r| [r.u0, r.v0, r.u1, r.v1]);
         let scale = self.view_scale();
@@ -9748,127 +9761,44 @@ impl Game<'_> {
                 ..Default::default()
             });
         }
+        let view = mob_bodies::View {
+            camera,
+            alpha,
+            scale,
+            viewer,
+            precheck,
+            section_precheck,
+        };
+        // An ordinary scene's bodies are posed ahead on the frame pool.
+        let mut ahead = (skinning && !mob_packs.has_cem() && mod_api::__private::mods().is_empty())
+            .then(|| self.pose_mob_bodies(&view, &mob_packs))
+            .flatten();
         move |mob, out| {
-            // LevelRenderer: the entity the view looks out of is not drawn
-            // in first person.
-            if self.hides_as_camera(mob.id) {
-                return;
-            }
-            let is_player = &*mob.kind.id == "minecraft:player";
-            let d = glam::DVec3::new(mob.position.x, mob.position.y, mob.position.z) - camera;
-            // Entity.shouldRenderAtSqrDistance: 64 times the bounding box's
-            // mean edge, scaled by the view scale. RemotePlayer's box counts
-            // ten times.
-            let (w, h, _) = mob.dims();
-            let edge = (w + h + w) / 3.0 * if is_player { 10.0 } else { 1.0 };
-            let range = edge * 64.0 * scale;
-            if d.length_squared() >= range * range {
-                return;
-            }
-            let beam = horizon_client::mobs::guardian::beam(mob, alpha as f32);
-            // EntityRenderer.shouldRender: the renderer's interpolated culling box,
-            // grown by 0.5 (GuardianRenderer also draws while its beam is out). One only the
-            // ray scene's entity layer reaches is its alone (`ray_only`), with no outline.
-            let mut sight = super::entity_culling::Sight {
-                camera: true,
-                rays: false,
+            let (visit, posed) = match ahead.as_mut().and_then(|ahead| ahead.take(mob.id)) {
+                Some(taken) => taken,
+                None => (self.mob_visit(mob, &view), None),
             };
-            if beam.is_none() {
-                let (lo, hi) =
-                    horizon_client_gameplay::entity_occlusion::cull_box_with_dims(mob, alpha, w, h);
-                let (lo, hi) = (
-                    (lo - camera - glam::DVec3::splat(0.5)).as_vec3(),
-                    (hi - camera + glam::DVec3::splat(0.5)).as_vec3(),
-                );
-                match self.sight(lo, hi) {
-                    Some(seen) => sight = seen,
-                    None => return,
-                }
-            }
-            let outline = self.mob_outline(mob).filter(|_| sight.camera);
-            // Entity.DATA_SHARED_FLAGS_ID invisible (the flag the invisibility
-            // effect sets): `LivingEntityRenderer.submit` skips only the body (its
-            // outline still draws for a glowing mob, `getRenderType`) and runs every
-            // layer, so armour, held items, the head item, eyes, saddles and a carried
-            // block stay (`render::layers` leaves out the layers that check
-            // `isInvisible`), and a sulfur cube keeps its contained block
-            // (`SulfurCubeInnerLayer.submit`).
-            let invisible = mob.is_invisible();
-            // Entity.isInvisibleTo(viewer): a spectator sees it anyway, the
-            // body forced translucent (`LivingEntityRenderer.submit`).
-            let seen_invisible = invisible
-                && !horizon_client::scoreboard::invisible_to(
-                    self.mob_team_of(mob),
-                    viewer,
-                    self.spectator(),
-                    true,
-                );
-            // An invisible sulfur cube holding a renderable block also runs any registered
-            // mod living renderer (`mod_living_renderer_geometry`), which takes ownership
-            // and suppresses `sulfur_cube_body_geometry` when present.
-            let sulfur_cube_block = mob.species() == Species::SulfurCube
-                && self.sulfur_cube_contained_block(mob).is_some();
-            // The body no one sees, its layers drawn. Not for an illusioner, whose
-            // renderer draws its mirror images instead (`IllusionerRenderer.submit`), nor
-            // for a type a mod draws itself (`register_entity_renderers`): its renderer
-            // is told nothing of invisibility, so it would draw the body.
-            let pass = invisible_pass::invisible_mob_pass(
-                mob.species(),
+            let Some(visit) = visit else {
+                return;
+            };
+            let mob_bodies::Visit {
+                is_player,
+                beam,
+                outline,
                 invisible,
                 seen_invisible,
-                outline.is_some(),
-                sulfur_cube_block,
-                super::native_entity_renderers::living_renderer(mob).is_some(),
-            );
-            // A sulfur cube a mod draws stays in the loop for the mod's hooks; what its
-            // renderer drew is cut below, as for any invisible mob the loop draws whole.
-            if pass.skip {
-                return;
-            }
+                pass,
+                culling,
+            } = visit;
             let layers_only = pass.layers_only;
             let illusioner_mirrors = pass.illusioner_mirrors;
-            let culling = if precheck
-                && sight.camera
-                && outline.is_none()
-                && !is_player
-                && mob.kind.id.starts_with("minecraft:")
-                && (0..6).all(|slot| mob.extra.slot_stack(slot).is_none())
-                && beam.is_none()
-            {
-                self.entity_cull_decision(mob, alpha)
-            } else if !precheck
-                && sight.camera
-                && outline.is_none()
-                && !is_player
-                && mob.kind.id.starts_with("minecraft:")
-                && mob.extra.equipment.is_empty()
-                && beam.is_none()
-                && section_precheck
-                && super::native_entity_renderers::living_renderer(mob).is_none()
-                && !mob.render_glowing(self)
-                && self.terrain_sections_occlude(
-                    mob.render_bounds(alpha)
-                        .inflate(horizon_core::geometry::Vec3::new(1.0e-4, 1.0e-4, 1.0e-4)),
-                )
-            {
-                // In sections the cave-culling graph cannot reach: no terrain is drawn there, so
-                // no model needs building. Works while the camera moves and with mods loaded
-                // (the occlusion queries below need a still camera and no mods).
-                EntityCullDecision::Hidden
-            } else {
-                EntityCullDecision::CheckVertices
-            };
-            let culling = self.sighted_decision(sight, || culling);
-            if culling.hides_entity() {
-                return;
-            }
             let (entity_start, posed_start) = (out.len(), self.posed_vertices());
             self.mark_motion(entity_start, (1 << 32) | u64::from(mob.id));
             self.mark_entity(entity_start, &mob.kind.id);
             if !culling.rays_only() {
                 self.rendered_mobs.set(self.rendered_mobs.get() + 1);
             }
-            let packed = self.mob_packed_light(mob, alpha);
+            let packed = posed.map_or_else(|| self.mob_packed_light(mob, alpha), |(_, light)| light);
             // The mods' pre hooks (a player's `render_player_pre`, then `render_living_pre`),
             // before any of the vanilla model's parts (a sulfur cube's swallowed block) are
             // drawn. A cancel skips the rest of the entity's drawing and its post hooks; the
@@ -9900,6 +9830,8 @@ impl Game<'_> {
             // What it wears and holds as a mod's `render_worn_equipment` lets it be drawn, until
             // the next entity: its armour and body layers, wings, held and head items read it.
             let _equipment = self.mod_render_equipment(mob, false, alpha as f32);
+            // The colour of its own model as a mod's `render_living_tint` gave it.
+            let _tint = self.mod_render_tint(mob, false, alpha as f32);
             let _model_posed = self.mod_model_posed_scope(false);
             let layer_plan = self.entity_layer_plan(mob);
             let _stock_layers = (!layer_plan.hidden.is_empty()).then(|| {
@@ -9956,6 +9888,7 @@ impl Game<'_> {
             let (mut skinned, mut parts, added) = (None, None, layer_plan.layers);
             let want_parts = hooks.any_post_for(is_player) || added.is_some();
             let mut hands = horizon_client::mobs::render::HeldTransforms::default();
+            let mut held_drawn = false;
             let dynamic_skin = mob
                 .skin
                 .as_deref()
@@ -9965,6 +9898,16 @@ impl Game<'_> {
                     let mut models = self.skin_models.borrow_mut();
                     let mut frame = self.skin_frame.borrow_mut();
                     let mark = frame.mark();
+                    if let Some(body) = ahead
+                        .as_mut()
+                        .zip(posed)
+                        .and_then(|(ahead, (i, _))| ahead.bodies.append(i, &mut frame, out))
+                    {
+                        hands = body.hands;
+                        held_drawn = body.held;
+                        skinned = Some((mark, body.bounds));
+                        return;
+                    }
                     let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
                     horizon_client::mobs::render::render_skinned_with_packs(
                         mob,
@@ -10099,7 +10042,7 @@ impl Game<'_> {
             }
             // CustomHeadLayer (a pumpkin, skull or head item) included.
             if layers {
-                if !modded && !worn_first {
+                if !modded && !worn_first && !held_drawn {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some((&mut skinned, &hands));
                     self.mob_block_geometry(mob, camera, alpha, packed, skin, out);

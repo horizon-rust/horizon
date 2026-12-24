@@ -1516,9 +1516,9 @@ impl Game<'_> {
     /// column) at an entity-ticking loading level, with its entities loaded.
     /// Render light is no part of it: a far forceloaded column reads loaded
     /// before its light job, as vanilla's FULL chunk does.
-    fn command_chunk_loaded(&self, x: i32, z: i32) -> bool {
-        self.tickets.propagated_entity_ticking(x, z)
-            && self.world.chunks.contains_key(&(x, z))
+    fn command_chunk_loaded(&mut self, x: i32, z: i32) -> bool {
+        self.streaming.probe_full_column(&self.world, (x, z))
+            && self.tickets.propagated_entity_ticking(x, z)
             // Streaming queues the saved tags before making the column resident;
             // spawn_loaded_entities applies them before this chunk's entities run.
             && !self.world.loaded_entities.iter().any(|(key, _)| *key == (x, z))
@@ -1717,15 +1717,14 @@ impl Game<'_> {
         Ok((true, count))
     }
     /// The stored biome id `LevelReader.getBiome(BlockPos)` reads at `p`.
-    /// A column holding a biome per block (26.4's `ChunkAccess.getBiome`)
-    /// is read at the block itself: the zoom was already applied when the
-    /// sections were baked. A quart column still applies
+    /// A section holding a biome per block (26.4's `ChunkAccess.getBiome`)
+    /// is read at the block itself. A quart section still applies
     /// `BiomeManager.getBiome`'s zoom to pick among the eight quart cells
     /// around the block. None where the needed chunk isn't loaded.
     pub(in crate::game) fn zoomed_biome_id(&self, p: [i32; 3]) -> Option<u16> {
         let [x, y, z] = p;
         let chunk = self.world.chunks.get(&(x >> 4, z >> 4))?;
-        if chunk.block_biomes() {
+        if chunk.block_biomes_at_y(y) {
             return Some(chunk.biome(x, y, z));
         }
         let at = horizon_core::position::BlockPos::new(x, y, z);
@@ -1758,13 +1757,31 @@ impl Game<'_> {
             None => wanted == biome,
         }
     }
-    /// `#tag`: the biome tags the game's files and the world's packs define,
-    /// nested tags expanded; an unknown tag falls back to the game's built-in
-    /// table.
+    /// Resolve a biome tag once when the same predicate is applied to many blocks.
+    pub(in crate::game) fn biome_filter<'a>(
+        &'a self,
+        wanted: &'a str,
+    ) -> impl Fn(&str) -> bool + 'a {
+        let tag_matches = wanted
+            .strip_prefix('#')
+            .map(|tag| self.biome_tag_filter(tag));
+        move |biome| match &tag_matches {
+            Some(matches) => matches(biome),
+            None => wanted == biome,
+        }
+    }
+
     fn biome_tag_has(&self, tag: &str, biome: &str) -> bool {
+        self.biome_tag_filter(tag)(biome)
+    }
+
+    /// Resolve nested pack tags, falling back to the built-in table for unknown tags.
+    fn biome_tag_filter<'a>(&'a self, tag: &'a str) -> impl Fn(&str) -> bool + 'a {
         let entries = self.tag_entries("worldgen/biome", tag);
-        entries.iter().any(|id| id == biome)
-            || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+        move |biome| {
+            entries.iter().any(|id| id == biome)
+                || (entries.is_empty() && self.res.mob_data().biome_has(tag, biome))
+        }
     }
 }
 

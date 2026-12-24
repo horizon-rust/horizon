@@ -26,6 +26,7 @@ use horizon_core::random::LegacyRandom;
 use horizon_protocol::ids::play::clientbound as ids;
 use horizon_protocol::{
     entity_data::{Particle, ParticleData, Value, encode_optional_unsigned_int, serializer},
+    exhaustion_sync,
     packets::play::{self, Clientbound as C, Serverbound as S},
     text::{literal, translatable},
 };
@@ -112,6 +113,10 @@ const MAX_CHUNKS_PER_TICK: f32 = 64.0;
 /// (`Far::spare`). The rate it asks for and its link set the pace; the rate is the client's word, so this
 /// keeps one that asks for anything well inside the bytes a connection may have waiting.
 const HORIZON_MAX_CHUNKS_PER_TICK: f32 = 512.0;
+/// The single-player game's own pace (the memory connection). The view arrives in batches this size, so
+/// loading a saved world is not held to 64 columns a tick: at render distance 32 that alone takes two
+/// seconds. Nothing in normal travel reaches either figure.
+const MEMORY_CHUNKS_PER_TICK: f32 = 128.0;
 
 fn chunk_excess_pings(g: &Guest) -> u64 {
     let unanswered = g.record.as_deref().map_or(0, |r| r.unanswered());
@@ -545,6 +550,8 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// Where those entities have been lately, for the copies the clients have of them.
     pub solids: super::solids::Solids,
+    /// Where the shulker boxes' lids have been lately.
+    pub lids: super::lids::Lids,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -1387,6 +1394,7 @@ impl Hub {
             movement_checks: (true, true),
             entity_colliders: Vec::new(),
             solids: Default::default(),
+            lids: Default::default(),
             anticheat: None,
             provenance: None,
             chat_filter: None,
@@ -4630,12 +4638,15 @@ impl Hub {
         world: &'w World,
         streaming: Option<&crate::streaming::Streaming>,
     ) -> Option<Batch<'w>> {
-        let most = if self.far.as_ref().is_some_and(|far| far.spare()) {
-            HORIZON_MAX_CHUNKS_PER_TICK
-        } else {
-            MAX_CHUNKS_PER_TICK
-        };
+        let spare = self.far.as_ref().is_some_and(|far| far.spare());
         let budget = self.guests.update(i, |g| {
+            let most = if spare {
+                HORIZON_MAX_CHUNKS_PER_TICK
+            } else if g.address == super::conn::MEMORY_ADDRESS {
+                MEMORY_CHUNKS_PER_TICK
+            } else {
+                MAX_CHUNKS_PER_TICK
+            };
             // The first ticks after a placement send no chunks, keeping the packet order a
             // vanilla client is compared against. A Horizon client over a socket needs none of
             // that; the memory connection's one full batch waits for more columns to be ready.
@@ -5372,6 +5383,7 @@ impl Hub {
         self.clear_terrain_cache();
         self.entities.clear();
         self.solids.clear();
+        self.lids.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
@@ -5818,6 +5830,23 @@ impl Hub {
                     saturation: g.saturation,
                 }));
                 g.sent_health = Some(health);
+            }
+            // Exhaustion is omitted from SetHealth. A Horizon client that negotiated
+            // the channel is sent it when it crosses a 0.05 step, in the same vitals
+            // pass, so a threshold crossing's drop arrives with the saturation change.
+            if g.negotiated_exhaustion_sync() {
+                let exhaustion = exhaustion_sync::stepped(g.exhaustion());
+                if exhaustion_sync::changed(g.sent_exhaustion, exhaustion)
+                    && let Ok(data) = exhaustion_sync::encode(exhaustion)
+                {
+                    g.send(&C::CustomPayload(
+                        horizon_protocol::packets::configuration::CustomPayload {
+                            channel: exhaustion_sync::CHANNEL.into(),
+                            data,
+                        },
+                    ));
+                    g.sent_exhaustion = Some(exhaustion);
+                }
             }
         });
         let conn = self.guests[i].conn;
@@ -6398,10 +6427,10 @@ impl Hub {
                     self.guests.update(i, |g| {
                         g.unacknowledged = g.unacknowledged.saturating_sub(1);
                         // Worker decoding can put a batch's start and finish on different
-                        // frames. Keep the in-process owner at the usual cap so waiting
+                        // frames. Keep the in-process owner at its own cap so waiting
                         // for a frame cannot throttle delivery to one column per tick.
                         if g.address == super::conn::MEMORY_ADDRESS {
-                            g.chunks_per_tick = MAX_CHUNKS_PER_TICK;
+                            g.chunks_per_tick = MEMORY_CHUNKS_PER_TICK;
                             if g.unacknowledged == 0 {
                                 g.batch_quota = 1.0;
                             }
@@ -7466,6 +7495,7 @@ impl Hub {
         self.guests.update(i, |g| {
             // The client's new player starts from the defaults: health, experience and the rest follow.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);
@@ -8231,6 +8261,7 @@ impl Hub {
                 g.load_timeout = super::guest::CLIENT_LOADED_TIMEOUT;
                 g.loading = true;
                 g.sent_health = None;
+                g.reset_sent_exhaustion();
                 g.sent_effects.clear();
                 g.horizontal_collision = false;
                 g.vertical_collision = false;
@@ -8507,6 +8538,7 @@ impl Hub {
             // lastSentExp, lastSentHealth and lastSentFood; the client's new
             // player starts with the default air and no absorption.
             g.sent_health = None;
+            g.reset_sent_exhaustion();
             g.sent_xp = None;
             g.sent_score = 0;
             g.sent_air = (300, 0.0);

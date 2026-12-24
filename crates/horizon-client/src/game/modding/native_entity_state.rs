@@ -585,7 +585,7 @@ impl Game<'_> {
             .general
             .rows
             .iter_mut()
-            .find(|row| row.id == id)
+            .find(|row| row.id == id && !row.is_collidable())
             .is_some_and(|row| {
                 row.dimensions_override = Some((width, height));
                 true
@@ -1547,6 +1547,7 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,
@@ -1728,6 +1729,7 @@ mod tests {
                 drop_item: false,
                 fall_distance: 0.0,
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::falling(false, false),
                 saved: None,
                 size_answer: None,

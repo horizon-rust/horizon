@@ -509,9 +509,7 @@ impl Game<'_> {
         {
             new.state_triggered = old.state_triggered;
         }
-        if matches!(entity, BlockEntity::Mod(_)) {
-            self.take_loot_table(key, &placed, &mut entity);
-        }
+        self.take_loot_table(key, &placed, &mut entity);
         self.load_block_name(key, &entity, &placed);
         self.world.set_block_entity_metadata(key, &placed);
         self.world.block_entities.insert(key, entity);
@@ -1429,6 +1427,8 @@ mod styled_name_model_tests {
                 alerts.is_empty(),
                 "queued (uncompleted) eager save must not seal lower total prematurely: {alerts:?}"
             );
+            // A load ends the seal and is the only one until the chunk leaves again.
+            game.publish_provenance_census(Pass::Unload, &initial_48);
 
             // Fail the disk write: the ledger must STILL not seal 24.
             backend.release_next(Err("simulated region write error".into()));
@@ -1449,6 +1449,10 @@ mod styled_name_model_tests {
             ));
             ok_save.set_provenance(true);
             game.save = ok_save;
+            // An eager save leaves the chunk alone for ten seconds; an autosave ends that wait.
+            game.world
+                .modified
+                .autosaved(&[], std::time::Instant::now());
             game.world.mark_dirty((0, 0));
             game.save_chunks_eagerly();
             ok_backend.wait_for_write_start(1);
@@ -1464,6 +1468,7 @@ mod styled_name_model_tests {
                 alerts.is_empty(),
                 "unexpected alerts after completed save: {alerts:?}"
             );
+            game.publish_provenance_census(Pass::Unload, &current_24);
 
             game.publish_provenance_census(Pass::Load, &initial_48);
             sink.alerts(&mut alerts);
