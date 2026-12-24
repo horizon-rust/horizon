@@ -4429,16 +4429,14 @@ impl Streaming {
         owed
     }
 
-    /// A result `wait` already took out of the mailbox that a save waits for (`save_waits`).
+    /// The result `wait` already took out of the mailbox, if a save waits for it (`save_waits`):
+    /// the first deferred one, as `wait` takes none while there are any.
     fn deferred_for_save(&mut self) -> Option<Done> {
-        let waited_for = |done: &Done| {
-            matches!(
-                done,
-                Done::Decorated(..) | Done::Generated(..) | Done::Saved(..) | Done::LightView(..)
-            )
-        };
-        let at = self.deferred.iter().position(waited_for)?;
-        Some(self.deferred.remove(at))
+        let waited_for = matches!(
+            self.deferred.first()?,
+            Done::Decorated(..) | Done::Generated(..) | Done::Saved(..) | Done::LightView(..)
+        );
+        waited_for.then(|| self.deferred.remove(0))
     }
 
     /// Check out the proto saves, yielding for late full saves first.
