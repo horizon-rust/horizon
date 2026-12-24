@@ -109,6 +109,9 @@ pub struct ClientSession {
     /// orb's add waits here for the entity data that carries the value (the one state a packet leaves for the
     /// next).
     orb: Mutex<Option<play::AddEntity>>,
+    /// An explosion's push, held for the `explode` that follows it: clients through 26.3 have no
+    /// `add_entity_motion` and take the push from the explosion itself.
+    push: Mutex<Option<[f64; 3]>>,
     /// Other entities' data packets passed while the orb waits ([`ORB_LOOKAHEAD`]).
     orb_passed: AtomicU8,
     /// A packet to pass on after the one just translated ([`Self::next_serverbound`]).
@@ -236,6 +239,7 @@ impl ClientSession {
             biome_bits: AtomicU8::new(1),
             accepted: Mutex::new(None),
             orb: Mutex::new(None),
+            push: Mutex::new(None),
             orb_passed: AtomicU8::new(0),
             pending: Mutex::new(None),
             empty_item_tags: Mutex::new(HashSet::new()),
@@ -648,6 +652,12 @@ impl ClientSession {
         let mut r = Reader::new(body);
         let id = r.varint()?;
         let payload = r.rest();
+        // The server sends it only for the player's own push, right ahead of the explosion.
+        if id == cb::ADD_ENTITY_MOTION && self.version.at_most(ServerVersion::V26_3) {
+            let push = play::AddEntityMotion::read(&mut Reader::new(payload))?.impulse;
+            *self.push.lock().unwrap_or_else(|e| e.into_inner()) = Some(push);
+            return Ok((None, Vec::new()));
+        }
         if self.version.at_most(ServerVersion::V1_21_4) {
             let waiting = self.orb.lock().unwrap_or_else(|e| e.into_inner()).take();
             let orb = |add: &play::AddEntity, value: i32| {
@@ -1099,6 +1109,17 @@ impl ClientSession {
             )?
         {
             payload = next;
+        }
+        // Here the explosion is in 26.3's or 26.2's layout, with no knockback: the centre, the radius and the
+        // block count (32 bytes), then the flag. The older steps below keep what is put there.
+        if (state, id) == (State::Play, packet_ids::play::clientbound::EXPLODE)
+            && payload.get(32) == Some(&0)
+            && let Some(push) = self.push.lock().unwrap_or_else(|e| e.into_inner()).take()
+        {
+            let mut w = Writer::new();
+            w.bool(true);
+            push.iter().for_each(|v| w.f64(*v));
+            payload.splice(32..33, w.data);
         }
         // 1.21.2 reworked the recipe book (recipe displays, no ids a 1.21.1 client knows): a 1.21.1 client gets no
         // recipe book, so its update_recipes and place_ghost_recipe are not sent. Its recipe_book_add, _remove and
@@ -2401,6 +2422,51 @@ mod tests {
         // 26.3 refuses bytes after the lines, so the session refuses them too.
         w.data.push(0);
         assert!(s.serverbound(old_id, w.data).is_err());
+    }
+
+    /// `ClientboundExplodePacket` through 26.3: centre, radius, block count, then the optional knockback, which
+    /// 26.4 sends ahead as `add_entity_motion`.
+    #[test]
+    fn an_older_client_is_pushed_by_the_explosion() {
+        use packet_ids::play::clientbound as cb;
+        for version in [ServerVersion::V26_3, ServerVersion::V26_2] {
+            let s = ClientSession::in_play(version);
+            let push = [0.25, 1.5, -2.0];
+            let motion = play::Clientbound::AddEntityMotion(play::AddEntityMotion {
+                id: 1,
+                impulse: push,
+            });
+            assert_eq!(s.clientbound(&motion.encode()).unwrap(), None);
+            let blast = play::Clientbound::Explode(play::Explode {
+                center: [1.0, 2.0, 3.0],
+                radius: 4.0,
+                block_count: 5,
+                particle: Some(Particle {
+                    id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
+                    data: None,
+                }),
+                sound: None,
+                block_particles: Vec::new(),
+            });
+            let knockback = |body: Vec<u8>| {
+                let mut r = Reader::new(&body);
+                assert_eq!(
+                    r.varint().unwrap(),
+                    version
+                        .clientbound_id_down(State::Play, cb::EXPLODE)
+                        .unwrap()
+                );
+                r.bytes(32).unwrap();
+                r.bool()
+                    .unwrap()
+                    .then(|| [(); 3].map(|()| r.f64().unwrap()))
+            };
+            let sent = s.clientbound(&blast.encode()).unwrap().unwrap();
+            assert_eq!(knockback(sent), Some(push), "{version:?}");
+            // The next blast doesn't push again.
+            let sent = s.clientbound(&blast.encode()).unwrap().unwrap();
+            assert_eq!(knockback(sent), None, "{version:?}");
+        }
     }
 
     /// ServerboundSignUpdatePacket is the position, the four lines and the side in 26.3 and 26.4 alike, at id 62
