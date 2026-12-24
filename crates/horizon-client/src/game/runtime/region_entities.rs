@@ -1313,7 +1313,8 @@ impl Game<'_> {
             .as_ref()
             .map_or(super::region_tasks::SERVER, |l| l.id);
         let tasks = std::sync::Arc::clone(&self.regions.tasks);
-        for parcel in tasks.take_parcels(id, self.regions.abandoned.as_deref()) {
+        let abandoned = self.regions.abandoned.clone();
+        for parcel in tasks.take_parcels(id, abandoned.as_deref()) {
             if parcel.dim.is_none_or(|d| d == dim) {
                 if mark_resave && parcel.saved < written {
                     self.regions.saves.resave = true;

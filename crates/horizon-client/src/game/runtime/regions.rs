@@ -6502,6 +6502,60 @@ pub(super) mod tests {
         });
     }
 
+    /// The watchdog lets a region go while it runs the first of three tasks, of its own or of a cow it holds: the game
+    /// that goes on in its place runs the other two, once and in order. The first is not run again.
+    #[test]
+    #[ignore = "daily"]
+    fn tasks_after_the_one_a_region_hung_in_are_run_by_the_game_that_takes_its_place() {
+        crate::game::region_teleport_tests::on_server_stack(|| {
+            region_of_two_far_players(|a, _spare, _shared, _spares| {
+                let id = a.regions.link.as_ref().unwrap().id;
+                let mut server = spare_game(a);
+                server.dim = Dim::Overworld;
+                server.regions.tasks = Arc::clone(&a.regions.tasks);
+                server.regions.global = Arc::clone(&a.regions.global);
+                server.lan = a.lan.as_ref().map(|h| h.region_shell());
+                // The cow is in both: the server's game has read it again from the disk.
+                let cow = a.res.mob_types().get("minecraft:cow").unwrap().clone();
+                for game in [&mut *a, &mut *server] {
+                    let at = horizon_core::geometry::Vec3::new(4.5, 64.0, 4.5);
+                    game.mobs
+                        .push(crate::game::Mob::new(77_003, cow.clone(), at, 0.0));
+                    game.persist.uuids.insert(77_003, [0, 0, 0, 0xC03]);
+                }
+                let tasks = Arc::clone(&a.regions.tasks);
+                for of_the_cow in [false, true] {
+                    let mark = Arc::new(std::sync::atomic::AtomicBool::new(false));
+                    a.regions.abandoned = Some(Arc::clone(&mark));
+                    let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+                    for n in 1..=3 {
+                        let (ran, mark, queues) =
+                            (Arc::clone(&ran), Arc::clone(&mark), Arc::clone(&tasks));
+                        let run = move |w: &mut Game<'_>| {
+                            ran.lock().unwrap().push((w.regions.abandoned.is_some(), n));
+                            if n == 1 {
+                                mark.store(true, std::sync::atomic::Ordering::Release);
+                                queues.merge_region(id, crate::game::region_tasks::SERVER);
+                            }
+                        };
+                        if of_the_cow {
+                            tasks.entity(0xC03, run, None, None);
+                        } else {
+                            tasks.region(id, run, None);
+                        }
+                    }
+                    a.run_region_tasks();
+                    assert_eq!(*ran.lock().unwrap(), [(true, 1)], "the region that hung");
+                    server.run_region_tasks();
+                    a.run_region_tasks();
+                    server.run_region_tasks();
+                    let all = [(true, 1), (false, 2), (false, 3)];
+                    assert_eq!(*ran.lock().unwrap(), all, "of the cow: {of_the_cow}");
+                }
+            });
+        });
+    }
+
     /// The watchdog has marked a region but not moved its queues on yet, and the region wakes up: a player and a cow on
     /// their way to it are left to the server's game, which has both once the queues are its own.
     #[test]
@@ -8611,7 +8665,8 @@ pub(super) mod tests {
                 let server_parcels = a
                     .regions
                     .tasks
-                    .take_parcels(crate::game::region_tasks::SERVER, None);
+                    .take_parcels(crate::game::region_tasks::SERVER, None)
+                    .collect::<Vec<_>>();
                 assert!(
                     server_parcels
                         .iter()

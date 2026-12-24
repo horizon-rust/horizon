@@ -893,6 +893,7 @@ fn hands_over_and_writes(let_go: bool) {
                 ("UUID", horizon_core::nbt::Tag::IntArray(old.to_vec())),
             ]);
             a.save.save_entities(vec![((0, 0), vec![tag])]).unwrap();
+            a.world_root = a.save.root.clone();
             let file = playerdata::path(&a.world_root, uuid);
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(&file, b"as the last save left it").unwrap();

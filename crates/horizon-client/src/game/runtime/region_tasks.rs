@@ -203,10 +203,10 @@ pub(super) struct Tasks {
     regions: Mutex<FxHashMap<RegionId, VecDeque<Task>>>,
     /// Crossing entity parcels queued for each region (oldest first), kept separate from opaque
     /// task closures so terminal stops, spent checks, and watchdog recovery can drain them safely.
-    parcels: Mutex<FxHashMap<RegionId, Vec<super::region_entities::Parcel>>>,
+    parcels: Mutex<FxHashMap<RegionId, VecDeque<super::region_entities::Parcel>>>,
     /// Direct same-level player transfers queued for each region (oldest first), kept separate
     /// from opaque task closures so shutdown and spent checks never strand a player's sole live kit.
-    transfers: Mutex<FxHashMap<RegionId, Vec<PlayerTransfer>>>,
+    transfers: Mutex<FxHashMap<RegionId, VecDeque<PlayerTransfer>>>,
     /// The entities on their way through a portal, with their queues.
     pub(super) arrivals: super::region_arrivals::ArrivalList,
     /// The regions that are gone, with the one that took their place and since when.
@@ -246,17 +246,33 @@ pub(super) fn let_go(abandoned: Option<&AtomicBool>) -> bool {
     abandoned.is_some_and(|a| a.load(Ordering::Acquire))
 }
 
-/// What `queues` holds for `region`, taken out, unless the watchdog let the asking game go.
-fn take<T: Default>(
-    queues: &Mutex<FxHashMap<RegionId, T>>,
+/// What waits in `queues` for `region` now, oldest first. Each is taken only as it is asked for, so what is still queued
+/// when the watchdog lets the asking game go (`abandoned`), or its tick fails, is left to the game that goes on with it.
+/// What is queued meanwhile waits for the next call.
+fn take<'a, T>(
+    queues: &'a Mutex<FxHashMap<RegionId, VecDeque<T>>>,
     region: RegionId,
+    abandoned: Option<&'a AtomicBool>,
+) -> impl Iterator<Item = T> + 'a {
+    let waiting = lock(queues).get(&region).map_or(0, VecDeque::len);
+    (0..waiting).map_while(move |_| take_first(&mut lock(queues), region, abandoned))
+}
+
+/// The oldest of what `queues` holds for `key`, with their lock held. None once the watchdog let the asking game go.
+fn take_first<K: Copy + Eq + std::hash::Hash, T>(
+    queues: &mut FxHashMap<K, VecDeque<T>>,
+    key: K,
     abandoned: Option<&AtomicBool>,
-) -> T {
-    let mut queues = lock(queues);
+) -> Option<T> {
     if let_go(abandoned) {
-        return T::default();
+        return None;
     }
-    queues.remove(&region).unwrap_or_default()
+    let queue = queues.get_mut(&key)?;
+    let first = queue.pop_front();
+    if queue.is_empty() {
+        queues.remove(&key);
+    }
+    first
 }
 
 impl Tasks {
@@ -305,12 +321,12 @@ impl Tasks {
     ///
     /// This and the takes below leave a region's queue to the one that goes on with it once the region was let go
     /// (`abandoned`).
-    pub(super) fn take_region(
-        &self,
+    pub(super) fn take_region<'a>(
+        &'a self,
         region: RegionId,
-        abandoned: Option<&AtomicBool>,
-    ) -> Vec<Task> {
-        take(&self.regions, region, abandoned).into()
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = Task> + 'a {
+        take(&self.regions, region, abandoned)
     }
 
     /// The next sidebar's number, from 1.
@@ -323,26 +339,19 @@ impl Tasks {
         self.queued.load(Ordering::Relaxed) > 0
     }
 
-    /// The queued tasks of the entities `holds` says the asking game holds, oldest first.
-    pub(super) fn take_entities(
-        &self,
-        holds: impl Fn(u128) -> bool,
-        abandoned: Option<&AtomicBool>,
-    ) -> Vec<Task> {
-        let mut out = Vec::new();
-        let mut entities = lock(&self.entities);
-        if let_go(abandoned) {
-            return out;
-        }
-        entities.retain(|&uuid, queue| {
-            if !holds(uuid) {
-                return true;
-            }
-            out.extend(queue.drain(..));
-            false
-        });
-        self.queued.fetch_sub(out.len(), Ordering::Relaxed);
-        out
+    /// The entities with tasks queued that `holds` says the asking game holds, and how many each has.
+    pub(super) fn held_with_tasks(&self, holds: impl Fn(u128) -> bool) -> Vec<(u128, usize)> {
+        (lock(&self.entities).iter())
+            .filter(|&(&uuid, _)| holds(uuid))
+            .map(|(&uuid, queue)| (uuid, queue.len()))
+            .collect()
+    }
+
+    /// The oldest task of the entity `uuid`, for the game that holds it.
+    pub(super) fn take_entity(&self, uuid: u128, abandoned: Option<&AtomicBool>) -> Option<Task> {
+        let task = take_first(&mut lock(&self.entities), uuid, abandoned)?;
+        self.queued.fetch_sub(1, Ordering::Relaxed);
+        Some(task)
     }
 
     /// Queues an entity crossing parcel for `region`.
@@ -356,16 +365,16 @@ impl Tasks {
         if !let_go(abandoned) {
             (parcels.entry(self.goes_to(region)))
                 .or_default()
-                .push(parcel);
+                .push_back(parcel);
         }
     }
 
     /// Takes every crossing parcel queued for `region`, oldest first.
-    pub(super) fn take_parcels(
-        &self,
+    pub(super) fn take_parcels<'a>(
+        &'a self,
         region: RegionId,
-        abandoned: Option<&AtomicBool>,
-    ) -> Vec<super::region_entities::Parcel> {
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = super::region_entities::Parcel> + 'a {
         take(&self.parcels, region, abandoned)
     }
 
@@ -388,16 +397,16 @@ impl Tasks {
         if !let_go(abandoned) {
             (transfers.entry(self.goes_to(region)))
                 .or_default()
-                .push(PlayerTransfer { kit, arrival });
+                .push_back(PlayerTransfer { kit, arrival });
         }
     }
 
     /// Takes every player transfer queued for `region`, oldest first.
-    pub(super) fn take_transfers(
-        &self,
+    pub(super) fn take_transfers<'a>(
+        &'a self,
         region: RegionId,
-        abandoned: Option<&AtomicBool>,
-    ) -> Vec<PlayerTransfer> {
+        abandoned: Option<&'a AtomicBool>,
+    ) -> impl Iterator<Item = PlayerTransfer> + 'a {
         take(&self.transfers, region, abandoned)
     }
 
@@ -743,29 +752,36 @@ impl Game<'_> {
         // A command that ran in several regions has been held by its tick's end or never will be.
         self.regions.scatter_rx.clear();
         self.regions.routed_away = false;
-        for task in tasks.take_region(id, self.regions.abandoned.as_deref()) {
-            // Let go by the watchdog during one of them: the rest is dropped with it.
-            if self.region_abandoned() {
-                return;
-            }
+        let abandoned = self.regions.abandoned.clone();
+        let mark = abandoned.as_deref();
+        for task in tasks.take_region(id, mark) {
             (task.run)(self);
         }
-        for parcel in tasks.arrivals.take(id, self.regions.abandoned.as_deref()) {
+        for parcel in tasks.arrivals.take(id, mark) {
             self.add_arrivals(parcel);
         }
-        for transfer in tasks.take_transfers(id, self.regions.abandoned.as_deref()) {
+        for transfer in tasks.take_transfers(id, mark) {
             self.adopt_player(transfer.kit, transfer.arrival);
         }
-        for parcel in tasks.take_parcels(id, self.regions.abandoned.as_deref()) {
+        for parcel in tasks.take_parcels(id, mark) {
             self.adopt_parcel(parcel);
         }
         if tasks.has_entity_tasks() {
-            for task in tasks.take_entities(
-                |uuid| self.holds_entity(uuid),
-                self.regions.abandoned.as_deref(),
-            ) {
-                (task.run)(self);
+            for (uuid, waiting) in tasks.held_with_tasks(|uuid| self.holds_entity(uuid)) {
+                for _ in 0..waiting {
+                    // Once it has gone to another game, or died, the rest of its queue is no longer this game's.
+                    if !self.holds_entity(uuid) {
+                        break;
+                    }
+                    let Some(task) = tasks.take_entity(uuid, mark) else {
+                        break;
+                    };
+                    (task.run)(self);
+                }
             }
+        }
+        if self.region_abandoned() {
+            return;
         }
         // The commands whose picks every game has answered (region_scatter.rs).
         self.run_answered_picks();
@@ -778,14 +794,11 @@ impl Game<'_> {
     /// from being saved. Whether there were any.
     pub(super) fn run_queued_tasks(&mut self) -> bool {
         let id = self.queue_id();
-        let abandoned = self.regions.abandoned.as_deref();
-        let tasks = self.regions.tasks.take_region(id, abandoned);
-        let any = !tasks.is_empty();
-        for task in tasks {
-            // Let go by the watchdog during one of them: the rest is dropped with it.
-            if self.region_abandoned() {
-                break;
-            }
+        let tasks = std::sync::Arc::clone(&self.regions.tasks);
+        let abandoned = self.regions.abandoned.clone();
+        let mut any = false;
+        for task in tasks.take_region(id, abandoned.as_deref()) {
+            any = true;
             let run = std::panic::AssertUnwindSafe(|| (task.run)(self));
             if std::panic::catch_unwind(run).is_err() {
                 log::error!("regions: a task queued for region {id} failed at the stop");
@@ -1129,9 +1142,9 @@ mod tests {
         let mark = AtomicBool::new(false);
         let waiting = |region, mark: Option<&AtomicBool>| {
             [
-                tasks.take_region(region, mark).len(),
-                tasks.take_parcels(region, mark).len(),
-                tasks.take_transfers(region, mark).len(),
+                tasks.take_region(region, mark).count(),
+                tasks.take_parcels(region, mark).count(),
+                tasks.take_transfers(region, mark).count(),
             ]
         };
         let send = || {
@@ -1155,9 +1168,9 @@ mod tests {
         tasks.region(4, hit(&n), None);
         tasks.region(5, hit(&n), None);
         assert_eq!(tasks.region_len(4), 2);
-        assert_eq!(tasks.take_region(4, None).len(), 2);
+        assert_eq!(tasks.take_region(4, None).count(), 2);
         assert!(
-            tasks.take_region(4, None).is_empty(),
+            tasks.take_region(4, None).next().is_none(),
             "a task is taken once"
         );
         assert_eq!(
@@ -1200,7 +1213,7 @@ mod tests {
         assert_eq!(queued(), [1; 4]);
         mark.store(true, Ordering::Release);
         queue(2);
-        assert!(tasks.take_entities(|_| true, Some(&mark)).is_empty());
+        assert!(tasks.take_entity(0xA, Some(&mark)).is_none());
         assert!(tasks.take_gateways(|_| true, Some(&mark)).is_empty());
         assert_eq!(
             queued(),
@@ -1235,7 +1248,7 @@ mod tests {
             tasks.send_arrivals(gone, ArrivalParcel::of(ticket));
             assert_eq!(tasks.region_len(SERVER), sent + 1);
         }
-        assert_eq!(tasks.take_parcels(SERVER, None).len(), 2);
+        assert_eq!(tasks.take_parcels(SERVER, None).count(), 2);
         assert_eq!(tasks.arrivals.take(SERVER, None).len(), 2);
     }
 
@@ -1262,13 +1275,15 @@ mod tests {
         tasks.entity(0xB, hit(&n), None, None);
         assert!(tasks.has_entity_tasks());
         // A game that holds neither takes nothing and leaves everything queued.
-        assert!(tasks.take_entities(|_| false, None).is_empty());
+        assert!(tasks.held_with_tasks(|_| false).is_empty());
         assert_eq!(tasks.entity_len(0xA), 2);
         // The entity is handed to another game: that one holds it now, and takes its tasks.
-        assert_eq!(tasks.take_entities(|uuid| uuid == 0xA, None).len(), 2);
+        assert_eq!(tasks.held_with_tasks(|uuid| uuid == 0xA), [(0xA, 2)]);
+        while tasks.take_entity(0xA, None).is_some() {}
         assert_eq!(tasks.entity_len(0xA), 0);
         assert_eq!(tasks.entity_len(0xB), 1);
-        assert_eq!(tasks.take_entities(|_| true, None).len(), 1);
+        assert!(tasks.take_entity(0xB, None).is_some());
+        assert!(tasks.held_with_tasks(|_| true).is_empty());
         assert!(!tasks.has_entity_tasks(), "nothing is left queued");
     }
 
