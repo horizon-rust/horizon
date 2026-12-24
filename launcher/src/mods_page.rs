@@ -549,14 +549,6 @@ impl Mods {
             .is_some_and(|query| self.source().named(&query.text).is_some())
     }
 
-    /// Whether `p` may be a version made for another Minecraft: asked for by a filter or Show
-    /// everything, or `p` itself was asked for by name.
-    pub(super) fn any_version(&self, p: Option<&Project>) -> bool {
-        self.everything
-            || self.browse.filters.other_version()
-            || p.is_some_and(|p| self.named() && self.results.iter().any(|r| r.id == p.id))
-    }
-
     fn new_query(&self) -> Query {
         let everything = self.everything && self.source() != SourceId::Horizon;
         match self.java_for(self.kind) {
@@ -1551,23 +1543,20 @@ impl Launcher {
         if m.java.is_some() {
             return;
         }
-        // A version other than 26.3 asked for: check the newest file for 1.21 and later.
-        let todo: Vec<(Project, bool)> = found
+        let todo: Vec<Project> = found
             .into_iter()
             .filter(|p| p.kind == PackKind::Mod && p.source != SourceId::Horizon)
             .filter(|p| p.support().installable())
             .filter(|p| !m.checks.contains_key(&(p.source, p.id.clone())))
-            .map(|p| {
-                let everything = m.any_version(Some(&p));
-                (p, everything)
-            })
             .collect();
         if todo.is_empty() {
             return;
         }
-        for (p, _) in &todo {
+        for p in &todo {
             m.checks.insert((p.source, p.id.clone()), Checking::Running);
         }
+        // A version other than 26.3 asked for: check the newest file for 1.21 and later.
+        let everything = m.everything || m.browse.filters.other_version();
         let tx = m.tx.clone();
         let queue = std::sync::Mutex::new(todo.into_iter());
         std::thread::spawn(move || {
@@ -1576,9 +1565,7 @@ impl Launcher {
             std::thread::scope(|s| {
                 for _ in 0..CHECKING {
                     s.spawn(|| {
-                        while let Some((p, everything)) =
-                            queue.lock().unwrap_or_else(|e| e.into_inner()).next()
-                        {
+                        while let Some(p) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() {
                             let result = browser::source(p.source)
                                 .ok_or_else(|| {
                                     trf("{source} isn't set up.", &[("source", p.source.label())])
@@ -1936,7 +1923,7 @@ impl Launcher {
         if back.is_none() {
             self.mods.updates.remove(&key);
         }
-        let everything = self.mods.any_version(known.as_ref());
+        let everything = self.mods.everything || self.mods.browse.filters.other_version();
         // A modpack is ported for the selected version as soon as it is imported.
         let resources = self
             .selected()
@@ -3697,17 +3684,11 @@ mod tests {
                 mods.start_search(false);
                 mods.results = vec![p.clone()];
                 assert_eq!(mods.shown().len(), usize::from(listed), "{text}");
-                assert_eq!(mods.any_version(Some(&p)), listed, "{text}");
             }
             assert!(!mods.support(&p).installable());
-            // Typing on doesn't change what the results came from, and nothing else gets a
-            // version made for another Minecraft.
+            // Typing on doesn't change what the results came from.
             mods.text.set("something else".into());
             assert_eq!(mods.shown(), [0]);
-            assert!(!mods.any_version(None));
-            let mut other = p.clone();
-            other.id = "other".into();
-            assert!(!mods.any_version(Some(&other)));
         });
     }
 

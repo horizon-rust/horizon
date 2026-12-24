@@ -3,6 +3,7 @@
 //! (nothing is ported). The instance's `mod-browser.json` lists them, as for Horizon's folder.
 use super::installed::{self, Entry, Installed, Step};
 use super::{details, Kind, Project, Query, Source, Version};
+use crate::i18n::trf;
 use std::collections::HashMap;
 use std::path::Path;
 
@@ -82,16 +83,21 @@ impl Target {
     /// What it plays, as a search with no results names it: `Minecraft 1.21.1 with fabric`.
     pub fn describe(&self, kind: Kind) -> String {
         match (&self.loader, kind) {
-            (Some(l), Kind::Mod) => format!("Minecraft {} with {l}", self.minecraft),
-            _ => format!("Minecraft {}", self.minecraft),
+            (Some(loader), Kind::Mod) => trf(
+                "Minecraft {version} with {loader}",
+                &[("version", &self.minecraft), ("loader", loader)],
+            ),
+            _ => trf("Minecraft {version}", &[("version", &self.minecraft)]),
         }
     }
 
     fn no_version(&self, project: &Project) -> String {
-        format!(
-            "{} has no version for {}.",
-            project.title,
-            self.describe(project.kind)
+        trf(
+            "{project} has no version for {game}.",
+            &[
+                ("project", &project.title),
+                ("game", &self.describe(project.kind)),
+            ],
         )
     }
 
