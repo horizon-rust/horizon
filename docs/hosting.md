@@ -1179,6 +1179,7 @@ The environment variables still override it: `HORIZON_PARALLEL_TICK=0` keeps eve
 `HORIZON_REGION_THREADS=0` keep the older parallel tick without regions (`HORIZON_REGIONS=1` is what `enabled = true` sets).
 On Linux, `HORIZON_SERVER_QUOTA_CPUS=1` constrains dedicated region workers to the process's available parallelism,
 picking distinct allowed cores before SMT siblings to reduce the risk that busy workers exhaust a CPU quota ahead of the coordinator.
+If this would pin all region workers to one CPU, Horizon ignores the option and logs why.
 
 #### What changes with regions on
 
