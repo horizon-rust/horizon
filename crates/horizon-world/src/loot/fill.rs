@@ -74,7 +74,6 @@ impl LootData {
             random: random.clone(),
             biome: context.biome,
             visited: Vec::new(),
-            depth: 0,
             luck: context.luck,
             open_water: None,
             entity: entity.as_ref(),
