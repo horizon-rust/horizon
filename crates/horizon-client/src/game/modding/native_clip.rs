@@ -123,7 +123,10 @@ impl RayWorld for LevelClipRays<'_, '_> {
             {
                 return Ok(VoxelShape::block());
             }
-            if name.starts_with("minecraft:") && name.ends_with("shulker_box") {
+            // A mod's box with a shape of its own keeps it.
+            if self.registry.template(name).ends_with("shulker_box")
+                && facts.outline == [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            {
                 let progress = self
                     .anims
                     .and_then(|anims| anims.shulkers.get(&[p.x, p.y, p.z]))
