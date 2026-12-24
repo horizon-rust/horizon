@@ -309,7 +309,7 @@ impl Islands<'_> {
         use horizon_client::random_source;
         // `verify`: allocate seeds only in the serial copy, replay them in the grouped copy.
         // Neither the global counter nor the client threads' clock/seed policy is changed.
-        let serial = verifying().then(|| {
+        let serial = if verifying() {
             let mut serial = Group::new(
                 mobs.iter().map(|m| (**m).clone()).collect(),
                 snapshot.clone(),
@@ -319,10 +319,21 @@ impl Islands<'_> {
             // The copy gives no cloud doses: they are the real mobs' (none is due between turns
             // while the islands run).
             let doses = turns.doses.take();
-            let (_, seeds) = random_source::record_seeds(|| serial.run(turns, shared, None));
+            let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                random_source::record_seeds(|| serial.run(turns, shared, None))
+            }));
             (turns.doses, turns.cached_difficulty) = (doses, None);
-            (serial, seeds)
-        });
+            match outcome {
+                Ok((_, seeds)) => Some((serial, seeds)),
+                Err(payload) => {
+                    let mut restored = Group::new(Vec::new(), snapshot, start);
+                    restored.keep = vec![true; mobs.len()];
+                    return (restored, Some(payload));
+                }
+            }
+        } else {
+            None
+        };
         let n = mobs.len();
         let lanes = plan.groups.len();
         let draws = OrderedDraws::new(&start.random, lanes);

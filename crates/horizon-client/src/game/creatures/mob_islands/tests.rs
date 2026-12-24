@@ -1304,3 +1304,57 @@ fn island_turn_panic_restores_borrowed_pass_before_unwind() {
     game.tick_creature_entities()
         .expect("a subsequent tick runs cleanly after recovery");
 }
+
+/// A panic in the `verify` serial reference pass inside `run_borrowed` must also
+/// restore the owning mob list and lent level state via `dispatch_panic` before unwinding.
+#[test]
+#[ignore = "daily"]
+fn verify_serial_turn_panic_restores_borrowed_pass_before_unwind() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LANES.with(|l| l.set(None));
+            VERIFY.with(|v| v.set(false));
+            FAIL_TURN.with(|f| f.set(None));
+        }
+    }
+    let _reset = Reset;
+    let mut resources = None;
+    let mut game = separated_herds_game(&mut resources);
+    for m in &mut game.mobs {
+        m.no_ai = true;
+    }
+    let mob_count = game.mobs.len();
+    let expected_random = format!(
+        "{:?}",
+        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42))
+    );
+    game.world.random =
+        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42));
+    LANES.with(|l| l.set(Some(3)));
+    VERIFY.with(|v| v.set(true));
+    FAIL_TURN.with(|f| f.set(Some(0)));
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = game.tick_creature_entities();
+    }));
+    FAIL_TURN.with(|f| f.set(None));
+    VERIFY.with(|v| v.set(false));
+    let payload = caught.expect_err("verify serial turn panic propagates");
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(text, Some("injected mob turn failure"));
+    assert_eq!(
+        game.mobs.len(),
+        mob_count,
+        "owning mob list is restored instead of dropped"
+    );
+    assert_eq!(
+        format!("{:?}", game.world.random),
+        expected_random,
+        "lent level random is restored unchanged when the verify copy panics before any live turn"
+    );
+    game.tick_creature_entities()
+        .expect("a subsequent tick runs cleanly after verify-pass recovery");
+}
