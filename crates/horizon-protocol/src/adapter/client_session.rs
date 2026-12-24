@@ -425,7 +425,11 @@ impl ClientSession {
             return self.serverbound_26_4(state, id, payload);
         }
         // 26.3's punch took over the older swing of the main hand; an off-hand swing has no packet there.
-        if state == State::Play && id == swing_id(self.version) {
+        // 26.3 itself has its spectator_action at 26.2's swing id.
+        if state == State::Play
+            && self.version.at_most(ServerVersion::V26_2)
+            && id == swing_id(self.version)
+        {
             let hand = Reader::new(&payload).varint()?;
             return Ok((hand == 0).then_some((packet_ids::play::serverbound::PUNCH, Vec::new())));
         }
@@ -528,7 +532,10 @@ impl ClientSession {
                 self.tick_ended();
                 payload
             }
-            (State::Play, sb::SIGN_UPDATE) => sign_update_up(&payload)?,
+            // A 26.3 client already sends the side after the lines.
+            (State::Play, sb::SIGN_UPDATE) if self.version.at_most(ServerVersion::V26_2) => {
+                sign_update_up(&payload)?
+            }
             _ => payload,
         };
         let Some(ids) = self.version.ids() else {
@@ -1345,7 +1352,7 @@ impl ClientSession {
     }
 }
 
-/// An older client's serverbound `sign_update` (position, the side as a boolean, the four lines) in
+/// The serverbound `sign_update` of a client through 26.2 (position, the side as a boolean, the four lines) in
 /// 26.3's order (position, the four lines, the side as a VarInt): the mirror of translate's `sign_update`.
 fn sign_update_up(payload: &[u8]) -> Result<Vec<u8>> {
     let mut r = Reader::new(payload);
@@ -2394,6 +2401,45 @@ mod tests {
         // 26.3 refuses bytes after the lines, so the session refuses them too.
         w.data.push(0);
         assert!(s.serverbound(old_id, w.data).is_err());
+    }
+
+    /// ServerboundSignUpdatePacket is the position, the four lines and the side in 26.3 and 26.4 alike, at id 62
+    /// of both packets reports (#27941).
+    #[test]
+    fn a_26_3_clients_sign_update_reaches_the_server_as_sent() {
+        let s = ClientSession::in_play(ServerVersion::V26_3);
+        for (side, front) in [(0, false), (1, true)] {
+            let mut w = Writer::new();
+            w.i64(0x1234);
+            for line in ["a", "bb", "", "dddd"] {
+                w.string(line);
+            }
+            w.varint(side);
+            let (id, payload) = s.serverbound(62, w.data).unwrap().unwrap();
+            let play::Serverbound::SignUpdate(sign) =
+                play::Serverbound::decode(id, &payload).unwrap()
+            else {
+                panic!("not a sign_update");
+            };
+            assert_eq!(sign.lines, ["a", "bb", "", "dddd"].map(String::from));
+            assert_eq!(sign.front, front);
+        }
+    }
+
+    /// 26.3's `spectator_action` is its id 63, which 26.2 has as `swing`: neither a click on an entity (its
+    /// network id plus one) nor one on nothing (0) is read as an arm swing.
+    #[test]
+    fn a_26_3_client_spectating_an_entity_is_not_read_as_a_swing() {
+        let s = ClientSession::in_play(ServerVersion::V26_3);
+        for (payload, target) in [(vec![8], Some(7)), (vec![0], None)] {
+            let (id, payload) = s.serverbound(63, payload).unwrap().unwrap();
+            let play::Serverbound::SpectatorAction(action) =
+                play::Serverbound::decode(id, &payload).unwrap()
+            else {
+                panic!("not a spectator_action");
+            };
+            assert_eq!(action.target, target);
+        }
     }
 
     /// Every server-only/data-pack resource command argument rewrites to a server-completed string
