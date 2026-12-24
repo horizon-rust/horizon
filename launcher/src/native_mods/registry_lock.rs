@@ -554,7 +554,10 @@ impl RegistryLock {
     /// A crate of `taken`, which the mod locked at another version than the game's, has no record
     /// of what the mod's features add to the game's version. Such an edge has to lead to a crate
     /// the game or the mod pins; what the crate itself is, its checksum in the game's lock says.
-    #[allow(clippy::too_many_arguments)]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "one caller, and each is a list of its own that the resolution is checked against"
+    )]
     pub fn mod_edges(
         &self,
         mod_id: &str,
