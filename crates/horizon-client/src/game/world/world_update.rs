@@ -337,6 +337,7 @@ impl Game<'_> {
         let arm_first_load = std::mem::take(&mut self.lod_first_load);
         if let Some(source) = source {
             let mut lod = horizon_client::lod::Lod::new(source, self.worker_context());
+            lod.set_layout(self.world.layout());
             if arm_first_load {
                 lod.arm_first_load();
             }
@@ -914,15 +915,18 @@ impl Game<'_> {
         let arriving = view_arriving || self.remote_backlog_delays_frame();
         // Whether a smaller view has settled in this call.
         let mut settled = false;
-        // Which far tiles a zoom magnifies (`lod::ZoomAim`), read before
-        // `self.renderer.as_mut()` below borrows self mutably for the rest of
-        // this function. Cheap: trigonometry on one angle, or None when the
-        // view is not zoomed.
-        let lod_aim = self
+        // Live camera view for far-terrain 3D SSE + frustum planning
+        // (`lod::LodView`), read before `self.renderer.as_mut()` below borrows
+        // `self` mutably for the rest of this function.
+        let surface_size = self
+            .renderer
+            .as_ref()
+            .map_or([1920, 1080], |r| r.surface_size());
+        let lod_view = self
             .player
             .as_ref()
             .map(|p| [p.position.x, p.position.y, p.position.z])
-            .and_then(|camera| self.lod_aim(camera));
+            .map(|camera| self.lod_view(camera, surface_size));
         if let Some(renderer) = self.renderer.as_mut() {
             let g = &self.settings.horizon;
             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
@@ -1026,8 +1030,10 @@ impl Game<'_> {
             }
             if let (Some(lod), Some(player)) = (&mut self.lod, &self.player) {
                 let lod_distance = far_distance.min(horizon_client::lod::MAX_CHUNKS);
+                lod.set_layout(self.world.layout());
                 lod.set_near_loading(self.streaming.terrain_loading());
                 lod.set_reduced_detail(far_reduced);
+                lod.set_target_px(self.settings.horizon.lod_target_px_override());
                 // The covered columns change only with the complete ones and
                 // the render area: rebuilt then, not every frame.
                 let at = (
@@ -1055,7 +1061,7 @@ impl Game<'_> {
                 });
                 let camera = [player.position.x, player.position.y, player.position.z];
                 let meshes = horizon_client::spans::time("lod_update", || {
-                    lod.update(camera, detail, lod_distance, covered, lod_aim)
+                    lod.update(camera, detail, lod_distance, covered, lod_view)
                 });
                 let removed = lod.removed();
                 // Far tiles leaving are this shrink's unload, as a column
