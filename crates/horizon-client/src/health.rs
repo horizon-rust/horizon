@@ -1184,6 +1184,12 @@ impl PlayerHealth {
     /// health starts the hurt animation; `damageCooldownTime` (20 on a drop,
     /// 10 on a gain) is what lets `Hud.extractPlayerHealth` blink the hearts.
     pub fn flash_health_change(&mut self, health: f32) {
+        self.flash_health_change_for(health, 10);
+    }
+    /// [`Self::flash_health_change`] with a drop's `hurtTime` and `hurtDuration` of
+    /// `hurt_time` ticks (`client_local_hurt`). At 0 or less no flash or tilt is left, as
+    /// for a player never hurt.
+    pub fn flash_health_change_for(&mut self, health: f32, hurt_time: i32) {
         let damage = self.health() - health;
         if damage <= 0.0 {
             if damage < 0.0 {
@@ -1192,7 +1198,10 @@ impl PlayerHealth {
         } else {
             self.hurt.last_hurt = damage;
             self.hurt.cooldown = 20;
-            self.animate_hurt();
+            let hurt_time = hurt_time.max(0);
+            self.hurt.hurt_duration = hurt_time;
+            self.hurt.hurt_time = hurt_time;
+            self.hurt_animation_time = hurt_time;
         }
     }
 }

@@ -3080,6 +3080,22 @@ pub struct PreparedTextures {
     forcefield: (Vec<u8>, u32),
     /// The LabPBR maps' mip chains (normals, specular), their levels, layers and size.
     pbr: Option<(Vec<u8>, Vec<u8>, u32, u32, u32)>,
+    /// The HUD atlas's texture, when the GPU has it already ([`Self::with_atlas`]).
+    atlas: Option<wgpu::Texture>,
+    /// The textures `sprites` and `pbr` became ([`Self::uploaded`]).
+    uploaded: Option<SpriteTextures>,
+}
+/// The block sprites' arrays, their mip levels, and each one's LabPBR maps (normals, specular).
+struct SpriteTextures {
+    sprites: Vec<wgpu::Texture>,
+    levels: u32,
+    pbr: Option<Vec<[wgpu::Texture; 2]>>,
+}
+/// A renderer's GPU, for uploads on another thread ([`PreparedTextures::uploaded`]).
+pub struct Gpu {
+    adapter: wgpu::Adapter,
+    device: wgpu::Device,
+    queue: wgpu::Queue,
 }
 /// Every level of `layers` square RGBA layers of `size`, each the mean of four texels of the
 /// one above, layer major: the LabPBR maps' mips (their channels are data, not colour).
@@ -3162,7 +3178,138 @@ impl PreparedTextures {
             sprite_has_opaque_alpha,
             forcefield: mip_chain(forcefield.0, forcefield.1, &[], 0, 1),
             pbr: None,
+            atlas: None,
+            uploaded: None,
         }
+    }
+
+    /// The block sprites' and LabPBR maps' textures of `size` and `layers`, unless
+    /// [`Self::uploaded`] made them already.
+    fn sprite_textures(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        gl: bool,
+        size: u32,
+        layers: u32,
+    ) -> SpriteTextures {
+        if let Some(textures) = self.uploaded.take() {
+            return textures;
+        }
+        let split = self.split;
+        let mut mip_levels = 1;
+        // Keep every colour layer's companion, split by the same device limit. Native
+        // material stages read the first array; terrain packs stitch all of them.
+        let pbr = self
+            .pbr
+            .take()
+            .map(|(normals, specular, levels, map_layers, size)| {
+                let layer_bytes = normals.len() / map_layers as usize;
+                (0..map_layers.div_ceil(split))
+                    .map(|array| {
+                        let first = array * split;
+                        let used = (map_layers - first).min(split);
+                        let count = array_layers(used, gl);
+                        [("LabPBR normals", &normals), ("LabPBR specular", &specular)].map(
+                            |(label, data)| {
+                                let start = first as usize * layer_bytes;
+                                let mut data =
+                                    data[start..start + used as usize * layer_bytes].to_vec();
+                                data.resize(layer_bytes * count as usize, 0);
+                                upload::create_texture_with_data(
+                                    device,
+                                    queue,
+                                    &wgpu::TextureDescriptor {
+                                        label: Some(label),
+                                        size: wgpu::Extent3d {
+                                            width: size,
+                                            height: size,
+                                            depth_or_array_layers: count,
+                                        },
+                                        mip_level_count: levels,
+                                        sample_count: 1,
+                                        dimension: wgpu::TextureDimension::D2,
+                                        format: wgpu::TextureFormat::Rgba8Unorm,
+                                        usage: wgpu::TextureUsages::TEXTURE_BINDING
+                                            | wgpu::TextureUsages::COPY_SRC
+                                            | wgpu::TextureUsages::COPY_DST,
+                                        view_formats: &[],
+                                        texture_binding_view_dimension: None,
+                                    },
+                                    &data,
+                                )
+                            },
+                        )
+                    })
+                    .collect()
+            });
+        let sprites = std::mem::take(&mut self.sprites)
+            .into_iter()
+            .enumerate()
+            .map(|(array, (mut mips, levels))| {
+                let first = array as u32 * split;
+                let used = layers.saturating_sub(first).clamp(1, split);
+                let count = array_layers(used, gl);
+                // The extra layers are empty.
+                mips.resize(mips.len() / used as usize * count as usize, 0);
+                mip_levels = levels;
+                upload::create_texture_with_data(
+                    device,
+                    queue,
+                    &wgpu::TextureDescriptor {
+                        label: Some("Block sprites"),
+                        size: wgpu::Extent3d {
+                            width: size,
+                            height: size,
+                            depth_or_array_layers: count,
+                        },
+                        mip_level_count: levels,
+                        sample_count: 1,
+                        dimension: wgpu::TextureDimension::D2,
+                        format: wgpu::TextureFormat::Rgba8Unorm,
+                        usage: wgpu::TextureUsages::TEXTURE_BINDING
+                            | wgpu::TextureUsages::COPY_DST
+                            // Shader packs' atlas copies them (pack_atlas.rs).
+                            | wgpu::TextureUsages::COPY_SRC
+                            | wgpu::TextureUsages::STORAGE_BINDING,
+                        view_formats: &[],
+                        texture_binding_view_dimension: None,
+                    },
+                    &mips,
+                )
+            })
+            .collect();
+        SpriteTextures {
+            sprites,
+            levels: mip_levels,
+            pbr,
+        }
+    }
+    /// Make the block sprites' textures on `gpu` now, for a renderer that takes over from the
+    /// one it is of: on a thread beside a menu that keeps drawing (#27765). Left to that renderer
+    /// on OpenGL, whose one context the menu's frames would wait for, and where the GPU can't
+    /// hold `layers`.
+    pub fn uploaded(self, gpu: &Gpu, size: u32, layers: u32) -> Self {
+        let Ok((_, split)) = check_layers(&gpu.adapter, layers) else {
+            return self;
+        };
+        if gpu.adapter.get_info().backend == wgpu::Backend::Gl {
+            return self;
+        }
+        let mut prepared = self.resplit(layers, split);
+        let textures = prepared.sprite_textures(&gpu.device, &gpu.queue, false, size, layers);
+        prepared.uploaded = Some(textures);
+        prepared
+    }
+    /// The atlas texture of a renderer that is going away, made from the same `HudAtlas`: the
+    /// new renderer draws from it, and nothing is unpacked or uploaded again.
+    pub fn with_atlas(mut self, atlas: Option<wgpu::Texture>) -> Self {
+        self.atlas = atlas;
+        self
+    }
+    /// Whether the renderer needs no pixels of the HUD atlas.
+    pub fn has_atlas(&self) -> bool {
+        self.atlas.is_some()
     }
 
     /// With the resource packs' LabPBR `normals` and `specular` maps (`layers` layers of
@@ -3613,6 +3760,7 @@ impl Renderer {
         );
         let parallel = reuse::side_by_side(&device);
         let pipelines_step = crate::spans::startup::step("renderer.pipelines_textures");
+        let shown_panorama = previous.map(|renderer| &renderer.panorama);
         let terrain_step = crate::spans::startup::step("renderer.terrain_pipelines");
         let gpu_timer = timing::GpuTimer::new(&device, &queue);
         let shader = kept.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -4183,7 +4331,12 @@ impl Renderer {
         let world_post = world_post::Post::new(&device, frame_format);
         let stars = stars::Stars::new(&device, (frame_format, linear_light));
         let custom_sky = custom_sky::CustomSky::new(&device, (frame_format, linear_light));
-        let panorama = panorama::Panorama::new(&device, frame_format, panorama_faces.clone());
+        let panorama = panorama::Panorama::new(
+            &device,
+            frame_format,
+            panorama_faces.clone(),
+            shown_panorama,
+        );
         let world_primitives =
             world_primitives::WorldPrimitives::new(&device, (frame_format, linear_light));
         }
@@ -4201,7 +4354,7 @@ impl Renderer {
         let celestial_after_solid_globals = make_globals("Sky celestial globals");
         let crosshair_globals = make_globals("Debug crosshair globals");
         let mirror_globals = make_globals("Water mirror globals");
-        let prepared = match prepared {
+        let mut prepared = match prepared {
             Some(prepared) => prepared.resplit(layers, split),
             None => PreparedTextures::with_split(
                 sprite_pixels,
@@ -4212,89 +4365,12 @@ impl Renderer {
                 split,
             ),
         };
-        let mut mip_levels = 1;
         let gl = adapter.get_info().backend == wgpu::Backend::Gl;
-        // Keep every colour layer's companion, split by the same device limit. Native
-        // material stages read the first array; terrain packs stitch all of them.
-        let pbr_maps = prepared
-            .pbr
-            .map(|(normals, specular, levels, map_layers, size)| {
-                let layer_bytes = normals.len() / map_layers as usize;
-                (0..map_layers.div_ceil(split))
-                    .map(|array| {
-                        let first = array * split;
-                        let used = (map_layers - first).min(split);
-                        let count = array_layers(used, gl);
-                        [("LabPBR normals", &normals), ("LabPBR specular", &specular)].map(
-                            |(label, data)| {
-                                let start = first as usize * layer_bytes;
-                                let mut data =
-                                    data[start..start + used as usize * layer_bytes].to_vec();
-                                data.resize(layer_bytes * count as usize, 0);
-                                upload::create_texture_with_data(
-                                    &device,
-                                    &queue,
-                                    &wgpu::TextureDescriptor {
-                                        label: Some(label),
-                                        size: wgpu::Extent3d {
-                                            width: size,
-                                            height: size,
-                                            depth_or_array_layers: count,
-                                        },
-                                        mip_level_count: levels,
-                                        sample_count: 1,
-                                        dimension: wgpu::TextureDimension::D2,
-                                        format: wgpu::TextureFormat::Rgba8Unorm,
-                                        usage: wgpu::TextureUsages::TEXTURE_BINDING
-                                            | wgpu::TextureUsages::COPY_SRC
-                                            | wgpu::TextureUsages::COPY_DST,
-                                        view_formats: &[],
-                                        texture_binding_view_dimension: None,
-                                    },
-                                    &data,
-                                )
-                            },
-                        )
-                    })
-                    .collect()
-            });
-        let sprite_textures: Vec<wgpu::Texture> = prepared
-            .sprites
-            .into_iter()
-            .enumerate()
-            .map(|(array, (mut mips, levels))| {
-                let first = array as u32 * split;
-                let used = layers.saturating_sub(first).clamp(1, split);
-                let count = array_layers(used, gl);
-                // The extra layers are empty.
-                mips.resize(mips.len() / used as usize * count as usize, 0);
-                mip_levels = levels;
-                upload::create_texture_with_data(
-                    &device,
-                    &queue,
-                    &wgpu::TextureDescriptor {
-                        label: Some("Block sprites"),
-                        size: wgpu::Extent3d {
-                            width: sprite_size,
-                            height: sprite_size,
-                            depth_or_array_layers: count,
-                        },
-                        mip_level_count: levels,
-                        sample_count: 1,
-                        dimension: wgpu::TextureDimension::D2,
-                        format: wgpu::TextureFormat::Rgba8Unorm,
-                        usage: wgpu::TextureUsages::TEXTURE_BINDING
-                            | wgpu::TextureUsages::COPY_DST
-                            // Shader packs' atlas copies them (pack_atlas.rs).
-                            | wgpu::TextureUsages::COPY_SRC
-                            | wgpu::TextureUsages::STORAGE_BINDING,
-                        view_formats: &[],
-                        texture_binding_view_dimension: None,
-                    },
-                    &mips,
-                )
-            })
-            .collect();
+        let SpriteTextures {
+            sprites: sprite_textures,
+            levels: mip_levels,
+            pbr: pbr_maps,
+        } = prepared.sprite_textures(&device, &queue, gl, sprite_size, layers);
         let mut sprite_has_opaque_alpha = prepared.sprite_has_opaque_alpha;
         for anim in animations {
             if let Some(slot) = sprite_has_opaque_alpha.get_mut(anim.layer as usize)
@@ -4470,26 +4546,28 @@ impl Renderer {
             // STORAGE_BINDING: animated HUD/item/entity sprites update on the GPU (hud/animate.wgsl).
             atlas_usage |= wgpu::TextureUsages::STORAGE_BINDING;
         }
-        let atlas = upload::create_texture_with_data(
-            &device,
-            &queue,
-            &wgpu::TextureDescriptor {
-                label: Some("Shared atlas"),
-                size: wgpu::Extent3d {
-                    width: atlas_width,
-                    height: atlas_height,
-                    depth_or_array_layers: 1,
+        let atlas = prepared.atlas.unwrap_or_else(|| {
+            upload::create_texture_with_data(
+                &device,
+                &queue,
+                &wgpu::TextureDescriptor {
+                    label: Some("Shared atlas"),
+                    size: wgpu::Extent3d {
+                        width: atlas_width,
+                        height: atlas_height,
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: atlas_usage,
+                    view_formats: &[],
+                    texture_binding_view_dimension: None,
                 },
-                mip_level_count: 1,
-                sample_count: 1,
-                dimension: wgpu::TextureDimension::D2,
-                format: wgpu::TextureFormat::Rgba8Unorm,
-                usage: atlas_usage,
-                view_formats: &[],
-                texture_binding_view_dimension: None,
-            },
-            atlas_pixels,
-        );
+                atlas_pixels,
+            )
+        });
         let atlas_view = atlas.create_view(&Default::default());
         // vanilla's `GlintSampler`: enchanted_glint_item as its own texture,
         // repeated per pixel (`clamp: false`), linear without mipmaps
@@ -6298,34 +6376,21 @@ impl Renderer {
         self.light_palettes = palettes;
         self.lightmap_key = None;
     }
-    /// Reads the streaks of `atlas`'s rain and snow sprites, which the renderer
+    /// The GPU this renderer draws on.
+    pub fn gpu(&self) -> Gpu {
+        Gpu {
+            adapter: self.adapter.clone(),
+            device: self.device.clone(),
+            queue: self.queue.clone(),
+        }
+    }
+    /// The streaks of `atlas`'s rain and snow sprites, which the renderer
     /// holds, so the classic weather pass can draw only those.
     pub fn set_weather_streaks(&mut self, atlas: &crate::hud::HudAtlas) {
-        let pixels = atlas.pixels();
-        for (kind, name) in ["environment/rain", "environment/snow"]
-            .into_iter()
-            .enumerate()
-        {
-            let Some(&r) = atlas.sprites.get(name) else {
-                self.weather.set_streaks(&self.queue, kind, [0.0; 2], None);
-                continue;
-            };
-            let (x, y) = (
-                (r.u0 * atlas.width as f32).round() as u32,
-                (r.v0 * atlas.height as f32).round() as u32,
-            );
-            let (w, h) = r.texels((atlas.width, atlas.height));
-            // A pack's animated sheet changes its streaks frame by frame.
-            let animated =
-                (atlas.sprite_animations.iter()).any(|(a, _)| [a.u0, a.v0] == [r.u0, r.v0]);
-            let streaks = (!animated)
-                .then(|| {
-                    crate::weather::streaks(w, h, |i, j| {
-                        pixels[((y + j) * atlas.width + x + i) as usize * 4 + 3]
-                    })
-                })
-                .flatten();
-            (self.weather).set_streaks(&self.queue, kind, [r.u0, r.v0], streaks.as_deref());
+        for (kind, name) in crate::weather::SPRITES.into_iter().enumerate() {
+            let rect = (atlas.sprites.get(name)).map_or([0.0; 2], |r| [r.u0, r.v0]);
+            let streaks = atlas.weather_streaks[kind].as_deref();
+            self.weather.set_streaks(&self.queue, kind, rect, streaks);
         }
     }
     /// The resource packs' `core/position_tex_color` on the underwater overlay

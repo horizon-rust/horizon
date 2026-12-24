@@ -4008,10 +4008,15 @@ impl<R: RandomSource> Context<'_, R> {
         let Some(_level) = nesting::enter() else {
             return;
         };
-        if self.thrown || self.visited.iter().any(|v| v == name) {
+        // Only a named table can form a loop: an inline one is its own node of the JSON that
+        // holds it, so nothing tracks it.
+        let named = name != "<inline>";
+        if self.thrown || named && self.visited.iter().any(|v| v == name) {
             return;
         }
-        self.visited.push(name.to_owned());
+        if named {
+            self.visited.push(name.to_owned());
+        }
         let table_modifier = &table["modifier"];
         for pool in table["pools"].as_array().into_iter().flatten() {
             if self.thrown {
@@ -4046,7 +4051,9 @@ impl<R: RandomSource> Context<'_, R> {
                 });
             }
         }
-        self.visited.pop();
+        if named {
+            self.visited.pop();
+        }
     }
     /// LootPool.addRandomItem.
     fn add_random_item(&mut self, pool: &Value, sink: &mut Sink<'_, R>) {

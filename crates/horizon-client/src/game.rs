@@ -2317,6 +2317,7 @@ struct Game<'a> {
     dynamic_resolution: horizon_client::dynamic_resolution::DynamicResolution,
     /// The mobs `mob_geometry` drew last frame (`lastEntityRenderStateCount`).
     rendered_mobs: std::cell::Cell<usize>,
+    distant_mobs: std::cell::RefCell<creatures::distant_mobs::DistantMobs>,
     /// Whether a native mod requested background blur for this frame (`apply_screen_blur`).
     screen_blur_requested: std::cell::Cell<bool>,
     /// This frame's `DrawContext::blur_region` calls, which are capped.
@@ -8885,7 +8886,9 @@ impl Game<'_> {
             frame.draw(&mut hud, &self.gui.atlas, style, logo);
             pr.lap("pr_loading");
             drop(prepare);
-            return consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            self.hud_throttle.frame_ended(matches!(result, Ok(true)));
+            return result;
         }
         if let Some((progress, next)) = self.loading_overlay_preview_frame() {
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
@@ -8901,6 +8904,7 @@ impl Game<'_> {
             drop(prepare);
             let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
             self.frame_drawn = matches!(result, Ok(true));
+            self.hud_throttle.frame_ended(self.frame_drawn);
             if self.frame_drawn {
                 self.loading_overlay_preview.set(Some(next));
             }
@@ -9846,6 +9850,7 @@ impl Game<'_> {
         let _cleanup = spans::guard("pr_cleanup");
         // A frame the surface refused (occluded, lost, timed out) is `Ok(false)`.
         self.frame_drawn = matches!(result, Ok(true));
+        self.hud_throttle.frame_ended(self.frame_drawn);
         if self.frame_drawn
             && matches!(
                 self.loading_overlay_preview.get(),
@@ -9951,6 +9956,7 @@ impl Game<'_> {
         );
         let result = consume(renderer, &frame);
         self.frame_drawn = matches!(result, Ok(true));
+        self.hud_throttle.frame_ended(self.frame_drawn);
         drop(frame);
         self.hud_batch = hud;
         result
@@ -12474,6 +12480,7 @@ impl<'a> Game<'a> {
             ),
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),
+            distant_mobs: Default::default(),
             screen_blur_requested: Default::default(),
             blur_regions: Default::default(),
             spawn_counts: HashMap::new(),

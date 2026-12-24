@@ -3155,20 +3155,23 @@ impl<R: RandomSource> LootContext<'_, R> {
             return false;
         };
         let (name, table) = match &entry["value"] {
-            Value::String(name) => (name.as_str(), self.items.loot.get(name.as_str())),
-            inline @ Value::Object(_) => ("<inline>", Some(inline)),
+            Value::String(name) => (Some(name.as_str()), self.items.loot.get(name.as_str())),
+            // An inline table is its own node of the JSON that holds it: it cannot loop.
+            inline @ Value::Object(_) => (None, Some(inline)),
             _ => return false,
         };
         let Some(table) = table else {
             return false;
         };
-        let entered = NESTED_ROLLS.with(|v| {
-            let mut v = v.borrow_mut();
-            let fresh = !v.iter().any(|n| n == name);
-            if fresh {
-                v.push(name.to_owned());
-            }
-            fresh
+        let entered = name.is_none_or(|name| {
+            NESTED_ROLLS.with(|v| {
+                let mut v = v.borrow_mut();
+                let fresh = !v.iter().any(|n| n == name);
+                if fresh {
+                    v.push(name.to_owned());
+                }
+                fresh
+            })
         });
         if !entered {
             return false;
@@ -3184,7 +3187,9 @@ impl<R: RandomSource> LootContext<'_, R> {
             sink(random, stack, true)
         };
         let aborted = self.evaluate_inner(table, random, &mut entry_sink);
-        NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        if name.is_some() {
+            NESTED_ROLLS.with(|v| v.borrow_mut().pop());
+        }
         aborted
     }
     /// An enchantment function's `options` (`HolderSet`): a tag, a list or
