@@ -206,7 +206,7 @@ impl Game<'_> {
             } => self.save_who_uuid(*who),
             _ => None,
         };
-        let mob_owner = self.projectile_tnt_owner_uuid(p.owner_uuid, p.owner);
+        let mob_owner = self.projectile_owner_uuid_of(p.owner_uuid, p.owner);
         let owner = if p.owner == Some(horizon_client::mobs::Who::Player) {
             player_uuid
         } else {

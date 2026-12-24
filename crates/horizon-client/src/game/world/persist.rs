@@ -3089,11 +3089,11 @@ impl Game<'_> {
     pub(in crate::game) fn projectile_owner_uuid(&mut self, i: usize) -> Option<[i32; 4]> {
         let p = &self.creatures.projectiles[i];
         let (owner_uuid, owner) = (p.owner_uuid, p.owner);
-        self.projectile_tnt_owner_uuid(owner_uuid, owner)
+        self.projectile_owner_uuid_of(owner_uuid, owner)
     }
     /// [`Self::projectile_owner_uuid`] of a projectile out of the list (one
     /// landing its hit).
-    pub(in crate::game) fn projectile_tnt_owner_uuid(
+    pub(in crate::game) fn projectile_owner_uuid_of(
         &mut self,
         owner_uuid: Option<[i32; 4]>,
         owner: Option<Who>,
