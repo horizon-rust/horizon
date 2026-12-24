@@ -3953,6 +3953,7 @@ mod hopper_cart_transfer_tests {
                 },
             ));
             game.adv.loaded = true;
+            game.load_server_loot();
             let ai = game.adv.tree.by_id["parity:boat_loot"];
             for player in [false, true] {
                 game.next_entity += 1;
@@ -3986,6 +3987,7 @@ mod hopper_cart_transfer_tests {
     #[ignore = "daily"]
     fn chest_boat_with_items_drops_pending_table_without_rolling() {
         with_game(|game| {
+            game.load_server_loot();
             let sentinel = Some(ItemStack::new("minecraft:diamond", 17));
             for open in [false, true] {
                 for occupied in [1, 24, 27] {
@@ -4032,14 +4034,9 @@ mod hopper_cart_transfer_tests {
                         })
                         .unwrap();
                     assert_eq!(items[12], sentinel);
-                    // Horizon-only mixed state: never fill even the free slots.
-                    assert_eq!(items.iter().flatten().count(), occupied);
-                    assert!(
-                        items
-                            .iter()
-                            .flatten()
-                            .all(|item| Some(item) == sentinel.as_ref())
-                    );
+                    // `LootTable.fill`: what is there stays, and the roll takes free slots.
+                    assert_eq!(items.iter().filter(|s| **s == sentinel).count(), occupied);
+                    assert_eq!(items.iter().flatten().count() > occupied, occupied < 27);
                     assert!(game.persist.raw[&id].get("LootTable").is_none());
                     assert!(game.persist.raw[&id].get("LootTableSeed").is_none());
                     assert_eq!(game.boats.last().unwrap().items, items);

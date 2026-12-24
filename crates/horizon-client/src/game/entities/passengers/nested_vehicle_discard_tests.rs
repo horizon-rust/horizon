@@ -1056,6 +1056,8 @@ fn removed_vehicle_dismount_snaps_each_recursive_multiseat_passenger() {
                 let mut grandchild = Mob::new(75, pig, Vec3::ZERO, 0.0);
                 grandchild.extra.mount = Some(73);
                 game.mobs.push(grandchild);
+                // As in `with_vehicle_tree`: the drops must not take these ids.
+                game.next_entity = game.next_entity.max(75);
                 if cart {
                     game.hurt_cart(
                         0,

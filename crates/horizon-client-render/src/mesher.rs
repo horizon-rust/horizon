@@ -14,6 +14,7 @@ pub mod meshlet;
 mod mod_geometry;
 mod mod_sprites;
 mod mod_tint;
+pub mod narrow;
 pub mod packed;
 mod pane;
 pub mod part_tables;
@@ -502,6 +503,7 @@ mod section_mesh_tests {
             translucent: expected.translucent.clone(),
             packed: vec![[1; 6]],
             packed_far: true,
+            narrow: true,
             solid_tints: vec![0xFF_FFFF; 3],
             meshlets: meshlet::build_section_meshlets(&expected.sides, &expected.solid, &[]),
             ..Default::default()
@@ -510,7 +512,7 @@ mod section_mesh_tests {
         recycled.sort_solid_for_lod();
         assert!(recycled.meshlets.is_empty());
         assert!(recycled.packed.is_empty());
-        assert!(!recycled.packed_far);
+        assert!(!recycled.packed_far && !recycled.narrow);
         assert!(recycled.solid_tints.is_empty());
         assert_eq!(recycled.sides, expected.sides);
         assert_eq!(recycled.bounds, expected.bounds);
@@ -625,6 +627,8 @@ pub struct SectionMesh {
     /// `solid` in the compact layout (`packed`), when the renderer reads it and it is
     /// smaller; empty otherwise. Made by `sort_solid`.
     pub packed: Vec<[u32; 6]>,
+    /// `packed` is in the narrow form (`narrow`).
+    pub narrow: bool,
     /// Pre-built sub-section meshlets (`meshlet`) when hardware mesh shaders are enabled
     /// (`meshlet::packing_meshlets()`), built on the meshing worker thread in `sort_solid`.
     pub meshlets: Vec<meshlet::MeshletDesc>,
@@ -669,6 +673,7 @@ impl Default for SectionMesh {
             packed: Vec::new(),
             meshlets: Vec::new(),
             packed_far: false,
+            narrow: false,
             solid_tints: Vec::new(),
             solid_greedy: Vec::new(),
             visibility: ALL_VISIBLE,
@@ -714,6 +719,7 @@ impl SectionMesh {
         self.packed.clear();
         self.meshlets.clear();
         self.packed_far = false;
+        self.narrow = false;
         self.solid_tints.clear();
         self.solid_greedy.clear();
         self.block_entities.clear();
@@ -761,6 +767,7 @@ impl SectionMesh {
         );
         self.packed.clear();
         self.packed_far = false;
+        self.narrow = false;
         if packed::packing() && quads > 0 && self.solid_tints.len() == quads {
             packed::layout_into_with_greedy(
                 &self.solid,
@@ -786,6 +793,10 @@ impl SectionMesh {
             Some((min, max)) => Some(self.finish_bounds(min, max)),
             None => self.compute_bounds(),
         };
+        // After the meshlets, which read the 24-byte records.
+        if narrow::narrowing() && !self.packed.is_empty() {
+            self.narrow = narrow::narrow(&mut self.packed, quads);
+        }
     }
 
     /// Finishes section bounds by folding `translucent` vertices and `BOUNDS_PAD`
@@ -821,6 +832,7 @@ impl SectionMesh {
         self.packed.clear();
         self.meshlets.clear();
         self.packed_far = false;
+        self.narrow = false;
     }
 
     /// Merges coplanar opaque unit-cube faces into maximal rectangles within each
@@ -1250,20 +1262,16 @@ impl SectionMesh {
         if self.solid.is_empty() && self.translucent.is_empty() {
             return None;
         }
-        let mut min = glam::Vec3::splat(f32::INFINITY);
-        let mut max = glam::Vec3::splat(f32::NEG_INFINITY);
-        for v in &self.solid {
-            let p = glam::Vec3::from(v.pos);
-            min = min.min(p);
-            max = max.max(p);
-        }
-        for v in &self.translucent {
-            let p = glam::Vec3::from(v.pos);
+        // Four lanes at once: `Vec3`'s three scalar comparisons a vertex were 4 % of meshing.
+        let mut min = glam::Vec3A::splat(f32::INFINITY);
+        let mut max = glam::Vec3A::splat(f32::NEG_INFINITY);
+        for v in self.solid.iter().chain(&self.translucent) {
+            let p = glam::Vec3A::from_array(v.pos);
             min = min.min(p);
             max = max.max(p);
         }
         let pad = glam::Vec3::splat(Self::BOUNDS_PAD);
-        Some([min - pad, max + pad])
+        Some([glam::Vec3::from(min) - pad, glam::Vec3::from(max) + pad])
     }
 }
 pub const ALL_VISIBLE: u64 = (1 << 36) - 1;
@@ -4086,45 +4094,58 @@ impl Mesher<'_> {
                 &mut push,
             )
         };
-        let vertex = |tint: Option<u32>, i: usize, uv: [u16; 2]| {
-            let g = gray[i] as u32;
-            let rgb = match tint {
-                Some(t) => [16, 8, 0].map(|shift| g * (t >> shift & 255) / 255),
-                None => [g; 3],
-            };
+        // What the four corners hold besides their UVs, worked out once per face: a closure
+        // returning one vertex at a time was not inlined, and copying each back through the
+        // stack was a tenth of meshing.
+        let position: [[f32; 3]; 4] = std::array::from_fn(|i| {
             let p = q.positions[i];
-            let color = if self.separate_ao {
-                let ao_byte = u32::from(crate::fast_round::round_f32_to_u8(ao_factor[i] * 255.0));
-                ao_byte << 24 | (pack_rgb(rgb) & 0x00FF_FFFF)
-            } else if self.shader_pack {
-                for_shaders_format(emitting(pack_rgb(rgb), tier), None)
-            } else {
-                giving_off(emitting(pack_rgb(rgb), tier), state.emission)
-            };
-            TerrainVertex::packed_uv(
-                [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]],
-                uv,
-                0,
-                color,
-                pack_coords(lighting::with_min(coords[i], q.light)),
-            )
+            [p[0] + origin[0], p[1] + origin[1], p[2] + origin[2]]
+        });
+        let light: [u16; 4] =
+            std::array::from_fn(|i| pack_coords(lighting::with_min(coords[i], q.light)));
+        let colors = |tint: Option<u32>| -> [u32; 4] {
+            std::array::from_fn(|i| {
+                let g = gray[i] as u32;
+                let rgb = match tint {
+                    Some(t) => [16, 8, 0].map(|shift| g * (t >> shift & 255) / 255),
+                    None => [g; 3],
+                };
+                if self.separate_ao {
+                    let ao_byte =
+                        u32::from(crate::fast_round::round_f32_to_u8(ao_factor[i] * 255.0));
+                    ao_byte << 24 | (pack_rgb(rgb) & 0x00FF_FFFF)
+                } else if self.shader_pack {
+                    for_shaders_format(emitting(pack_rgb(rgb), tier), None)
+                } else {
+                    giving_off(emitting(pack_rgb(rgb), tier), state.emission)
+                }
+            })
         };
-        let vertices = |tint: Option<u32>, uv: [[f32; 2]; 4]| {
-            let fixed = uv.map(|uv| uv.map(|v| round_to_u16(v * UV_STEPS)));
-            std::array::from_fn::<_, 4, _>(|i| (vertex(tint, i, fixed[i]), uv[i]))
-        };
+        let face_colors = colors(tint);
+        let fixed = |uv: [[f32; 2]; 4]| uv.map(|uv| uv.map(|v| round_to_u16(v * UV_STEPS)));
         // Vanilla's pane models mirror some faces' textures; OptiFine's don't, so a tile's borders
         // land where the neighbours are: on a pane, tiles take the cube's own UVs.
         let standard = || q.positions.map(|p| standard_uv(q.facing, p));
         let tiled = !matches!(pick, Pick::Keep);
-        let corners = if let Some((_, rect)) = modded {
+        // The face's UVs in sprite units and in vertex fixed point.
+        let (uv, uv_fixed) = if let Some((_, rect)) = modded {
             // The face's own texture, squeezed into the rectangle of the picked sprite.
-            vertices(tint, q.uv.map(|uv| mod_sprites::squeeze(uv, rect)))
+            let uv = q.uv.map(|uv| mod_sprites::squeeze(uv, rect));
+            (uv, fixed(uv))
         } else if better_grass.is_some() || state.pane && tiled {
-            vertices(tint, standard())
+            let uv = standard();
+            (uv, fixed(uv))
         } else {
             // The face's own UVs, already packed: no per-vertex rounding.
-            std::array::from_fn(|i| (vertex(tint, i, face.uv_fixed[i]), q.uv[i]))
+            (q.uv, face.uv_fixed)
+        };
+        let vertices = |colors: [u32; 4], uv: [[u16; 2]; 4]| {
+            std::array::from_fn::<_, 4, _>(|i| {
+                TerrainVertex::packed_uv(position[i], uv[i], 0, colors[i], light[i])
+            })
+        };
+        let with_uv = |vertices: [TerrainVertex; 4], uv: [[f32; 2]; 4]| {
+            std::array::from_fn::<_, 4, _>(|i| (vertices[i], uv[i]))
         };
         // Opaque leaves (forceOpaque), leaves a leaf-culling mode proved internal and Opaque
         // Ice draw in the solid layer whatever their sprite.
@@ -4139,12 +4160,16 @@ impl Mesher<'_> {
         let own_translucent = self.translucent(own);
         let tile = |t: TileLayer| in_face_pass(t, own, own_translucent);
         match pick {
-            Pick::Keep => self.quad(out, force_solid, own, corners.map(|c| c.0), tint, look),
+            Pick::Keep => {
+                let v = vertices(face_colors, uv_fixed);
+                self.quad(out, force_solid, own, v, tint, look)
+            }
             Pick::Tile(t) => {
-                let v = corners.map(|c| c.0);
+                let v = vertices(face_colors, uv_fixed);
                 self.quad_as(out, force_solid, tile(t), v, false, tint, look);
             }
             Pick::Quarters(tiles) => {
+                let corners = with_uv(vertices(face_colors, uv_fixed), uv);
                 let cuts = cuts(&corners);
                 for s in cuts.windows(2) {
                     for t in cuts.windows(2) {
@@ -4173,7 +4198,7 @@ impl Mesher<'_> {
         // rotations).
         // Over a `ctm_compact` face, the same pieces: the same depths and sort centres.
         let cuts = match pick {
-            Pick::Quarters(_) => cuts(&corners),
+            Pick::Quarters(_) => cuts(&with_uv(vertices(face_colors, uv_fixed), uv)),
             _ => Cuts([0.0, 1.0, 1.0, 1.0], 2),
         };
         for overlay in overlays[..count].iter().flatten().copied() {
@@ -4189,7 +4214,8 @@ impl Mesher<'_> {
                 translucent: overlay.translucent || face_translucent,
                 opaque: false,
             };
-            let whole = vertices(tint, standard());
+            let uv = standard();
+            let whole = with_uv(vertices(colors(tint), fixed(uv)), uv);
             let overlay_look = look.tinted(tint.unwrap_or(packed::WHITE));
             for s in cuts.windows(2) {
                 for t in cuts.windows(2) {

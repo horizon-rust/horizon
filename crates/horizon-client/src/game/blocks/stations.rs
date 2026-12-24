@@ -715,7 +715,9 @@ impl Game<'_> {
         let (player, name) = (self.own_uuid(), self.own_profile_name());
         let mut result = s.result.clone();
         self.native_prepare_smithing(player, &name, s.pos, &mut result);
-        self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        if let Some(player) = self.player_handle_of(player, self.own_entity_id() as u32) {
+            self.native_prepare_smithing_result(player, &name, s.pos, &s.inputs, &mut result);
+        }
         s.result = result;
     }
     /// `slotsChanged` / `createResult` for the open station.
@@ -899,7 +901,8 @@ impl Game<'_> {
                             stack.count -= amount;
                         }
                         if stack.count > 0 {
-                            let fits = fits_inside_container_items(&self.loop_context, items, &stack);
+                            let fits =
+                                fits_inside_container_items(&self.loop_context, items, &stack);
                             contents.try_insert(items, &mut stack, fits);
                             if stack.count > 0 {
                                 // The rest refused to go back inside (a mod
@@ -3016,7 +3019,7 @@ mod tests {
 
         // Server side: fake player runs listeners in order in its turn, returns edits or None on cancel/stale.
         mod_platform::testing::with_mods(Arc::clone(&mods), || {
-            super::super::native_entity_refs::tests::with_game(|game| {
+            super::super::native_guest_turn_tests::with_guests(|game| {
                 let diamond_sword = api_stack("minecraft:diamond_sword", 1);
                 *replacement.lock().unwrap() = Some(diamond_sword.clone());
                 let inputs = AnvilUpdateInputs {
@@ -3080,6 +3083,14 @@ mod tests {
                     xp_cost: 3,
                     material_cost: 1,
                 };
+                let _server = crate::game::native_client_session::tests::logged_client(game);
+                game.player = Some(
+                    horizon_client::motion::PlayerMotion::new(
+                        game.motion,
+                        horizon_core::geometry::Vec3::new(0.5, 64.0, 0.5),
+                    )
+                    .unwrap(),
+                );
                 let local = game.local_player().unwrap();
                 *target.lock().unwrap() = Some(local);
 

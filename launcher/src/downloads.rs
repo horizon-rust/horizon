@@ -697,7 +697,7 @@ impl Downloader {
                                     completed: Vec::new(),
                                 };
                                 if validator.is_some() {
-                                    save_meta(&partial.meta, &meta).await;
+                                    save_meta(&partial.meta, &meta);
                                 } else {
                                     let _ = fs::remove_file(&partial.meta).await;
                                 }
@@ -727,7 +727,7 @@ impl Downloader {
                                         guard.completed.push(i);
                                         guard.completed.sort_unstable();
                                         guard.completed.dedup();
-                                        save_meta(&partial.meta, &guard).await;
+                                        save_meta(&partial.meta, &guard);
                                     }
                                     Ok::<(), Failure>(())
                                 }
@@ -1277,9 +1277,14 @@ fn parse_meta(bytes: &[u8], sha1: &str, size: Option<u64>) -> Option<PartialMeta
     }
     Some(meta)
 }
-async fn save_meta(path: &Path, meta: &PartialMeta) {
+/// Renamed into place so the meta stays whole. Synchronous, as the file is tiny: a task of its
+/// own would outlive a cancelled download and could write over, or bring back, its successor's meta.
+fn save_meta(path: &Path, meta: &PartialMeta) {
     if let Ok(bytes) = serde_json::to_vec(meta) {
-        let _ = fs::write(path, bytes).await;
+        let next = path.with_extension("meta.next");
+        if std::fs::write(&next, bytes).is_ok() {
+            let _ = std::fs::rename(next, path);
+        }
     }
 }
 fn sweep_partials(parent: &Path) {
@@ -1318,7 +1323,10 @@ fn sweep_partials_at(parent: &Path, now: SystemTime, max_age: Duration) {
         }
         // Deterministic resumable partials (.horizon-partial-<32-hex>.{part,meta}).
         if let Some(rest) = name.strip_prefix(PARTIAL_PREFIX) {
-            if let Some(key) = rest.strip_suffix(PARTIAL_DATA_SUFFIX) {
+            // A meta that `save_meta` staged and never renamed.
+            if rest.ends_with(".meta.next") {
+                let _ = std::fs::remove_file(entry.path());
+            } else if let Some(key) = rest.strip_suffix(PARTIAL_DATA_SUFFIX) {
                 if key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
                     partials.entry(key.to_owned()).or_default().0 = Some(entry.path());
                 }

@@ -3,6 +3,7 @@
 //! `ClientHost::send_spectator_teleport`).
 
 use super::{Game, Screen, remote::Remote};
+use horizon_core::equipment_slot::EquipmentSlot;
 use horizon_protocol::packets::play::{self, Serverbound as S};
 #[cfg(test)]
 use mod_api::prelude::*;
@@ -311,6 +312,15 @@ impl Game<'_> {
             .filter(|stack| stack.count > 0 && &*stack.item != "minecraft:air")
     }
 
+    /// Checked by the local rotation setters and reads: a logged-in client world with a local
+    /// player, else `NoWorld`.
+    fn local_rotation_ready(&self) -> Result<(), mod_api::LocalRotationError> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return Err(mod_api::LocalRotationError::NoWorld);
+        }
+        Ok(())
+    }
+
     /// `setYRot` / `setXRot` of the local player by a client mod: yaw as given, pitch `% 360`
     /// clamped to -90..90, the previous angles moved by as much (`Entity.turn`). Sends nothing:
     /// the tick's player sync (`remote_send_state`) carries the look.
@@ -319,9 +329,7 @@ impl Game<'_> {
         yaw: f32,
         pitch: f32,
     ) -> Result<(), mod_api::LocalRotationError> {
-        if self.native_session().is_none() || self.player.is_none() {
-            return Err(mod_api::LocalRotationError::NoWorld);
-        }
+        self.local_rotation_ready()?;
         if !(yaw.is_finite() && pitch.is_finite()) {
             return Err(mod_api::LocalRotationError::NotFinite);
         }
@@ -335,6 +343,132 @@ impl Game<'_> {
             model.previous_head_pitch += turned_pitch;
             model.head_pitch = pitch;
         }
+        Ok(())
+    }
+
+    /// The local player's previous view angles (`Entity.yRotO`, `Entity.xRotO`) set directly,
+    /// without wrapping or clamping and without changing the current view.
+    pub(in crate::game) fn set_local_rotation_previous(
+        &mut self,
+        yaw: f32,
+        pitch: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !(yaw.is_finite() && pitch.is_finite()) {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_head_pitch = pitch;
+        self.rope_rot_old = (yaw, pitch);
+        Ok(())
+    }
+
+    /// The local player's body yaw as `[current, previous]`
+    /// (`LivingEntity.yBodyRot`, `yBodyRotO`). `[0.0, 0.0]` before the body model exists.
+    pub(in crate::game) fn local_body_yaw(&self) -> Option<[f32; 2]> {
+        if self.native_session().is_none() || self.player.is_none() {
+            return None;
+        }
+        Some(
+            self.player_model
+                .as_ref()
+                .map_or([0.0, 0.0], |m| [m.body_yaw, m.previous_body_yaw]),
+        )
+    }
+
+    /// Builds the local player's body model from the player's position and type when it is not
+    /// there yet, with the same initial body yaw as `tick_player_model`.
+    fn ensure_local_player_model(&mut self) -> bool {
+        // Reconfiguration removes the player before its unload hook runs: a model left over
+        // from then is not the local player's.
+        let Some(p) = self.player.as_ref() else {
+            return false;
+        };
+        if self.player_model.is_some() {
+            return true;
+        }
+        let Some(kind) = self.res.player_type().clone() else {
+            return false;
+        };
+        let mut m = horizon_client::mobs::Mob::new(0, kind, p.position, self.yaw);
+        m.body_yaw = 0.0;
+        m.previous_body_yaw = 0.0;
+        m.head_pitch = self.pitch;
+        // The view turns from its own previous pitch, not from level, on the first frame.
+        m.previous_head_pitch = self.rope_rot_old.1;
+        if let Some(mount) = self
+            .riding
+            .and_then(|id| self.mobs.iter().find(|mob| mob.id == id))
+        {
+            m.extra.mount = Some(mount.id);
+            m.extra.vehicle_body = Some((mount.id, mount.previous_body_yaw, mount.body_yaw));
+        }
+        self.player_model = Some(m);
+        true
+    }
+
+    /// The local player's body model, built when it is not there yet; `NoWorld` when it cannot be.
+    fn local_player_model(
+        &mut self,
+    ) -> Result<&mut horizon_client::mobs::Mob, mod_api::LocalRotationError> {
+        self.ensure_local_player_model();
+        self.player_model
+            .as_mut()
+            .ok_or(mod_api::LocalRotationError::NoWorld)
+    }
+
+    /// Sets the local player's head yaw (`Entity.setYHeadRot`) without wrapping or touching the
+    /// previous head yaw.
+    pub(in crate::game) fn set_local_head_yaw(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.head_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's previous-frame head yaw (`Entity.yHeadRotO`) without wrapping or
+    /// touching the current head yaw.
+    pub(in crate::game) fn set_local_head_yaw_previous(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_head_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's body yaw (`LivingEntity.setYBodyRot`) without wrapping or
+    /// touching the previous body yaw.
+    pub(in crate::game) fn set_local_body_yaw(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.body_yaw = yaw;
+        Ok(())
+    }
+
+    /// Sets the local player's previous-frame body yaw (`LivingEntity.yBodyRotO`) without
+    /// wrapping or touching the current body yaw.
+    pub(in crate::game) fn set_local_body_yaw_previous(
+        &mut self,
+        yaw: f32,
+    ) -> Result<(), mod_api::LocalRotationError> {
+        self.local_rotation_ready()?;
+        if !yaw.is_finite() {
+            return Err(mod_api::LocalRotationError::NotFinite);
+        }
+        self.local_player_model()?.previous_body_yaw = yaw;
         Ok(())
     }
 
@@ -455,7 +589,7 @@ impl Game<'_> {
         true
     }
 
-    /// The local player's chest armor stack (armor slot 1, container slot 501), as worn by the
+    /// The local player's chest armor stack (armor slot 1, container slot 561), as worn by the
     /// local player; None outside a logged-in client world, and None when the chest armor slot
     /// is empty. It reads this window's own copy and sends nothing.
     pub(in crate::game) fn local_chest_armor(&self) -> Option<horizon_client::items::ItemStack> {
@@ -463,11 +597,29 @@ impl Game<'_> {
         self.armor[1].clone()
     }
 
+    /// The local player's stack in `slot` (`getItemBySlot`); None outside a logged-in client
+    /// world, for an empty slot and for the two slots a player has not.
+    pub(in crate::game) fn local_equipment(
+        &self,
+        slot: EquipmentSlot,
+    ) -> Option<horizon_client::items::ItemStack> {
+        self.native_session()?;
+        match slot {
+            EquipmentSlot::MainHand => self.held().cloned(),
+            EquipmentSlot::OffHand => self.offhand.clone(),
+            EquipmentSlot::Head => self.armor[0].clone(),
+            EquipmentSlot::Chest => self.armor[1].clone(),
+            EquipmentSlot::Legs => self.armor[2].clone(),
+            EquipmentSlot::Feet => self.armor[3].clone(),
+            EquipmentSlot::Body | EquipmentSlot::Saddle => None,
+        }
+    }
+
     /// Returns true when the open screen's menu maps the given inventory slot `s`
-    /// (and, when `require_chest` is set, the chest armor slot 501) the same way
+    /// (and, when `require_chest` is set, the chest armor slot 561) the same way
     /// the click path maps them, so a mod can test before clicking. `screen ==
     /// Screen::Inventory` alone is not enough: chest-like containers also open on
-    /// `Screen::Inventory` but use `container` (not `station`), and slot 501 is
+    /// `Screen::Inventory` but use `container` (not `station`), and slot 561 is
     /// not one of their slots. For a remote session the menu name comes from
     /// `remote_menu().1` (`"inventory"` when no menu is open); with no remote
     /// session there is no named local menu and this returns false. The creative
@@ -479,15 +631,15 @@ impl Game<'_> {
         }
         let name = self.remote_menu().1;
         Self::menu_slot_index(&name, s).is_some()
-            && (!require_chest || Self::menu_slot_index(&name, 501).is_some())
+            && (!require_chest || Self::menu_slot_index(&name, 561).is_some())
     }
 
-    /// Swap the local player's chest armor (container slot 501) with an inventory slot `slot`
+    /// Swap the local player's chest armor (container slot 561) with an inventory slot `slot`
     /// (0..36) using pickup clicks, as a player dragging the chest armor would. True when the
     /// swap was made (the chest armor stack changed); false, with nothing changed, outside a
     /// logged-in client world, for a slot past the 36, for a spectator, while the hand holds a
     /// stack, or when the creative screen or a non-inventory container (chest, furnace, crafting
-    /// table, etc.) is open — chest armor slot 501 is clickable only while the player's own
+    /// table, etc.) is open — chest armor slot 561 is clickable only while the player's own
     /// inventory menu is active. Both slots are checked against the same menu mapping the click
     /// path uses before the first click, so there is no cursor drift. Horizon's default mode
     /// (integrated singleplayer and multiplayer) runs over `remote`, so each click goes out as
@@ -508,7 +660,7 @@ impl Game<'_> {
         }
         let before = self.armor[1].clone();
         let swapped = self.click_inventory_slot(s, 0, horizon_client::menu::Input::Pickup)
-            && self.click_inventory_slot(501, 0, horizon_client::menu::Input::Pickup)
+            && self.click_inventory_slot(561, 0, horizon_client::menu::Input::Pickup)
             && (self.carried.is_none()
                 || self.click_inventory_slot(s, 0, horizon_client::menu::Input::Pickup));
         swapped && self.armor[1] != before
@@ -605,25 +757,8 @@ impl Game<'_> {
         if !yaw.is_finite() || self.native_local_status(player).is_none() {
             return Ok(false);
         }
-        let Some(p) = self.player.as_ref() else {
+        if !self.ensure_local_player_model() {
             return Ok(false);
-        };
-        if self.player_model.is_none() {
-            let Some(kind) = self.res.player_type().clone() else {
-                return Ok(false);
-            };
-            let mut m = horizon_client::mobs::Mob::new(0, kind, p.position, self.yaw);
-            m.body_yaw = 0.0;
-            m.previous_body_yaw = 0.0;
-            m.head_pitch = self.pitch;
-            if let Some(mount) = self
-                .riding
-                .and_then(|id| self.mobs.iter().find(|mob| mob.id == id))
-            {
-                m.extra.mount = Some(mount.id);
-                m.extra.vehicle_body = Some((mount.id, mount.previous_body_yaw, mount.body_yaw));
-            }
-            self.player_model = Some(m);
         }
         if let Some(m) = self.player_model.as_mut() {
             m.body_yaw = yaw;
@@ -1549,7 +1684,7 @@ pub(super) mod tests {
     }
 
     /// `swap_chest_armor` with a remote session and no container open: `remote_menu().1` is
-    /// `"inventory"`, slot 501 maps there, so the swap succeeds and moves the chest armor to
+    /// `"inventory"`, slot 561 maps there, so the swap succeeds and moves the chest armor to
     /// slot 0. Ignored in unit tests: `with_client_game` needs `HORIZON_TEST_RESOURCES`
     /// (daily job only).
     #[ignore = "daily"]
@@ -1604,7 +1739,7 @@ pub(super) mod tests {
             let carried_before = game.carried.clone();
             assert!(
                 !game.swap_chest_armor(0),
-                "creative screen: refuses (no slot-501 menu)"
+                "creative screen: refuses (no slot-561 menu)"
             );
             assert_eq!(game.armor[1], Some(stack), "chest armor unchanged");
             assert_eq!(game.carried, carried_before, "carried unchanged");
@@ -1612,7 +1747,7 @@ pub(super) mod tests {
     }
 
     /// With a chest (or any container) open on the remote, `remote_menu().1` is not
-    /// `"inventory"` and slot 501 is not in that menu, so `swap_chest_armor`
+    /// `"inventory"` and slot 561 is not in that menu, so `swap_chest_armor`
     /// must refuse before any click, leaving armor and carried untouched.
     /// Ignored in unit tests: `with_client_game` needs `HORIZON_TEST_RESOURCES` (daily job only).
     #[ignore = "daily"]
@@ -1634,7 +1769,7 @@ pub(super) mod tests {
     }
 
     /// `can_click_menu_slot` accepts a remote server with no menu open: `remote_menu().1` is
-    /// `"inventory"`, and both an inventory slot and the armor slot 501 map in it.
+    /// `"inventory"`, and both an inventory slot and the armor slot 561 map in it.
     #[ignore = "daily"]
     #[test]
     fn can_click_menu_slot_accepts_remote_without_menu() {
@@ -1643,13 +1778,13 @@ pub(super) mod tests {
             game.remote.as_mut().unwrap().menu.set(None);
             assert!(game.can_click_menu_slot(0, false), "inventory slot maps");
             assert!(
-                game.can_click_menu_slot(501, true),
+                game.can_click_menu_slot(561, true),
                 "armor slot maps (chest requirement met)"
             );
         });
     }
 
-    /// `can_click_menu_slot` rejects a remote server with a non-inventory menu open: slot 501
+    /// `can_click_menu_slot` rejects a remote server with a non-inventory menu open: slot 561
     /// does not map in a furnace menu, so neither an inventory slot nor the armor slot map
     /// when the chest requirement is applied.
     #[ignore = "daily"]
@@ -1664,10 +1799,10 @@ pub(super) mod tests {
                 .set(Some((1, "minecraft:furnace".to_owned())));
             assert!(
                 !game.can_click_menu_slot(0, true),
-                "furnace: slot 0 refused (armor slot 501 absent)"
+                "furnace: slot 0 refused (armor slot 561 absent)"
             );
             assert!(
-                !game.can_click_menu_slot(501, true),
+                !game.can_click_menu_slot(561, true),
                 "furnace: armor slot refused"
             );
         });
@@ -1691,7 +1826,7 @@ pub(super) mod tests {
                 "creative: hotbar slot refused"
             );
             assert!(
-                !game.can_click_menu_slot(501, true),
+                !game.can_click_menu_slot(561, true),
                 "creative: armor slot refused"
             );
         });
@@ -1819,6 +1954,130 @@ pub(super) mod tests {
                 !game.send_spectator_teleport([0, 0]),
                 "non-spectator teleport refused"
             );
+        });
+    }
+
+    /// `set_local_rotation_previous`, `local_body_yaw` and the local head/body yaw setters: each
+    /// writes its own field without disturbing the others, and needs a logged-in client world
+    /// with a local player.
+    #[ignore = "daily"]
+    #[test]
+    fn local_head_body_yaw_and_previous_rotation_setters() {
+        use mod_api::LocalRotationError;
+        with_client_game(|game| {
+            assert_eq!(game.local_body_yaw(), None, "no client world");
+            assert_eq!(
+                game.set_local_body_yaw(10.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            assert_eq!(
+                game.set_local_rotation_previous(10.0, 5.0),
+                Err(LocalRotationError::NoWorld)
+            );
+            let _server = logged_client(game);
+            assert_eq!(game.local_body_yaw(), None, "no local player");
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::ZERO,
+                )
+                .unwrap(),
+            );
+            game.yaw = 15.0;
+            game.pitch = -30.0;
+            game.rope_rot_old = (1.0, 2.0);
+            assert_eq!(game.local_body_yaw(), Some([0.0, 0.0]));
+
+            // Each yaw setter may be the one that builds the model: the pitch the view turns
+            // from is kept.
+            for set in [
+                super::Game::set_local_head_yaw,
+                super::Game::set_local_head_yaw_previous,
+                super::Game::set_local_body_yaw,
+                super::Game::set_local_body_yaw_previous,
+            ] {
+                game.player_model = None;
+                assert_eq!(set(game, 5.0), Ok(()));
+                let model = game.player_model.as_ref().unwrap();
+                assert_eq!((model.previous_head_pitch, model.head_pitch), (2.0, -30.0));
+            }
+            game.player_model = None;
+
+            assert_eq!(game.set_local_rotation_previous(100.0, -12.0), Ok(()));
+            assert_eq!(game.rope_rot_old, (100.0, -12.0));
+            assert_eq!(game.local_rotation(), Some([15.0, -30.0]));
+            assert_eq!(
+                game.set_local_rotation_previous(f32::NAN, 0.0),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(game.rope_rot_old, (100.0, -12.0));
+
+            assert_eq!(game.set_local_body_yaw(395.5), Ok(()));
+            assert_eq!(game.local_body_yaw(), Some([395.5, 0.0]));
+            assert_eq!(game.set_local_body_yaw_previous(12.5), Ok(()));
+            assert_eq!(game.local_body_yaw(), Some([395.5, 12.5]));
+            assert_eq!(
+                game.set_local_body_yaw(f32::INFINITY),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(game.local_body_yaw(), Some([395.5, 12.5]));
+
+            assert_eq!(game.set_local_head_yaw(77.0), Ok(()));
+            assert_eq!(game.set_local_head_yaw_previous(66.0), Ok(()));
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_yaw, model.previous_head_yaw), (77.0, 66.0));
+            assert_eq!(model.previous_head_pitch, -12.0);
+            assert_eq!(
+                game.set_local_head_yaw(f32::NAN),
+                Err(LocalRotationError::NotFinite)
+            );
+            assert_eq!(
+                game.set_local_head_yaw_previous(f32::NAN),
+                Err(LocalRotationError::NotFinite)
+            );
+            let model = game.player_model.as_ref().unwrap();
+            assert_eq!((model.head_yaw, model.previous_head_yaw), (77.0, 66.0));
+            assert_eq!(game.yaw, 15.0, "the view yaw is untouched");
+            assert_eq!(game.pitch, -30.0, "the view pitch is untouched");
+
+            let player = game.local_player().unwrap();
+            game.player = None;
+            assert!(
+                matches!(game.player_set_body_yaw(player, 1.0), Ok(false)),
+                "a model left without its player is not written"
+            );
+            assert_eq!(game.player_model.as_ref().unwrap().body_yaw, 395.5);
+        });
+    }
+
+    #[ignore = "daily"]
+    #[test]
+    fn local_equipment_reads_each_slot_from_its_own_place() {
+        use horizon_client::items::ItemStack;
+        use horizon_core::equipment_slot::EquipmentSlot as Slot;
+        with_client_game(|game| {
+            let _server = logged_client(game);
+            let stack = |item: &str| Some(ItemStack::new(item, 1));
+            game.selected = 2;
+            game.inventory[2] = stack("minecraft:stick");
+            game.offhand = stack("minecraft:shield");
+            game.armor = [
+                stack("minecraft:iron_helmet"),
+                stack("minecraft:iron_chestplate"),
+                stack("minecraft:iron_leggings"),
+                None,
+            ];
+            let read = |slot| game.local_equipment(slot).map(|s| s.item.to_string());
+            assert_eq!(read(Slot::MainHand).as_deref(), Some("minecraft:stick"));
+            assert_eq!(read(Slot::OffHand).as_deref(), Some("minecraft:shield"));
+            assert_eq!(read(Slot::Head).as_deref(), Some("minecraft:iron_helmet"));
+            assert_eq!(
+                read(Slot::Chest).as_deref(),
+                Some("minecraft:iron_chestplate")
+            );
+            assert_eq!(read(Slot::Legs).as_deref(), Some("minecraft:iron_leggings"));
+            assert_eq!(read(Slot::Feet), None, "nothing worn");
+            assert_eq!(read(Slot::Body), None);
         });
     }
 

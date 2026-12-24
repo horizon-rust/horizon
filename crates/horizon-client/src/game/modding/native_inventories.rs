@@ -1277,12 +1277,7 @@ mod tests {
                     )]),
                 )])),
             );
-            for item in [
-                large_string,
-                stack("minecraft:stone", 100),
-                firework,
-                predicate,
-            ] {
+            for item in [large_string, stack("minecraft:stone", 100), firework] {
                 let expected_live = {
                     let hub = &mut game.lan.as_mut().unwrap().hub;
                     hub.update_guest(12, |g| g.inventory[0] = Some(item.clone()));
@@ -1303,6 +1298,30 @@ mod tests {
                 assert_eq!(fs::read(&file).unwrap(), primary_before);
                 assert_eq!(fs::read(&backup).unwrap(), backup_before);
             }
+            // A lone surrogate is kept by the file, so that stack moves whole.
+            game.lan.as_mut().unwrap().hub.update_guest(12, |g| {
+                g.inventory[0] = Some(predicate.clone());
+            });
+            game.move_inventory_stack(
+                (12, NativeInventoryKind::Player, 0),
+                (42, NativeInventoryKind::Ender),
+                |stack| Ok(stack == &predicate),
+            )
+            .unwrap();
+            assert!(game.lan.as_ref().unwrap().hub.guests[0].inventory[0].is_none());
+            let saved = read_level(dir.path(), 42).unwrap().level;
+            // `NbtPredicate.CODEC` (`TagParser.LENIENT_CODEC`) writes its compound as a string.
+            predicate.data_mut().set_other(
+                "minecraft:can_break",
+                Some(Tag::compound([(
+                    "predicates",
+                    Tag::compound([(
+                        "minecraft:custom_data",
+                        Tag::String("{mark:\"\\uD800\"}".into()),
+                    )]),
+                )])),
+            );
+            assert_eq!(saved.ender_items[0], Some(predicate));
         });
     }
 

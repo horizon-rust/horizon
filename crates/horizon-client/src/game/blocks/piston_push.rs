@@ -17,6 +17,7 @@ use super::{
     minecarts::CartHit,
     move_gate::MoveWho,
 };
+use horizon_client::block_entity_anim::Shulker;
 use horizon_client::collisions::{
     EntityCollisions, SceneCollisions, no_collision_empty, with_piston_noclip,
 };
@@ -1796,6 +1797,27 @@ fn shulker_lid(facing: u8, lid: [f64; 6]) -> (Vec3, Aabb) {
     )
 }
 
+/// The lid of the box at `pos` moved from `before` to `after` in this tick: a guest's client moves
+/// its own, and pushes itself by it, once it hears of it.
+pub(in crate::game) fn note_lid(
+    hub: &mut horizon_client::lan::hub::Hub,
+    pos: [i32; 3],
+    facing: u8,
+    before: Shulker,
+    after: &Shulker,
+    push: Option<[f64; 6]>,
+) {
+    use horizon_client::lan::lids::{Push, at_rest};
+    let push = push.map(|lid| {
+        let (step, area) = shulker_lid(facing, lid);
+        Push { area, step }
+    });
+    let way = Direction::ALL[usize::from(facing) % Direction::ALL.len()].normal();
+    let lids = (at_rest(before), after);
+    hub.lids
+        .moved(&hub.config.dimension, (pos, way), lids, push, hub.ticks);
+}
+
 /// `Entity.move(MoverType.PISTON, movement)` for a pushed body: the movement
 /// it makes. The world's blocks stop it, and so does the world border:
 /// `Entity.collectCollidersIgnoringWorldBorder` adds the border's walls when
@@ -2291,7 +2313,7 @@ mod order_tests {
 
             // The geyser joined first: a piston starting after it pushes
             // after it, and the push wipes the 0.2 out.
-            assert!(game.run_command("setblock 7 202 5 minecraft:moving_piston"));
+            assert!(game.run_command("setblock 6 202 5 minecraft:moving_piston"));
             let piston = MovingPiston {
                 moved_state: stone,
                 direction: Direction::West,
@@ -2304,7 +2326,7 @@ mod order_tests {
                 id: 0,
             };
             game.block_ticks
-                .load_moving_piston(BlockPos::new(7, 202, 5), piston);
+                .load_moving_piston(BlockPos::new(6, 202, 5), piston);
             game.sync_moving_pistons();
             reset_tnt(game);
             tick_both(game);
@@ -2322,7 +2344,7 @@ mod order_tests {
             // piston pushes first, then the geyser's 0.2 stands.
             assert!(game.run_command("setblock 5 200 5 minecraft:air"));
             game.block_ticks
-                .load_moving_piston(BlockPos::new(7, 202, 5), piston);
+                .load_moving_piston(BlockPos::new(6, 202, 5), piston);
             game.sync_moving_pistons();
             assert!(game.run_command(
                 "setblock 5 200 5 minecraft:potent_sulfur[potent_sulfur_state=continuous]"
@@ -3012,7 +3034,7 @@ mod lid_push_tests {
                 game.res.facts(),
                 game.collision,
                 None,
-                false,
+                true,
                 &mut || 0.0,
                 None,
                 &game.motion.fluids,

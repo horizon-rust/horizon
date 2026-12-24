@@ -132,6 +132,40 @@ pub fn capability_providers_block_energy(
     Some(answer)
 }
 
+/// [`crate::PlacementContext`] as the SDK of 7ec3f5b46c had it: the view of a player, whoever
+/// places the block.
+#[derive(Clone, Debug, PartialEq, horizon_mod_api_macros::Wire)]
+#[non_exhaustive]
+pub struct PlacementContext {
+    pub pos: crate::BlockPos,
+    pub hit_pos: crate::BlockPos,
+    pub face: crate::Direction,
+    pub hit: [f64; 3],
+    pub inside: bool,
+    pub yaw: f32,
+    pub pitch: f32,
+    pub sneaking: bool,
+    pub item: Option<crate::ItemKey>,
+    pub replace_clicked: bool,
+}
+
+impl From<&crate::PlacementContext> for PlacementContext {
+    fn from(now: &crate::PlacementContext) -> Self {
+        Self {
+            pos: now.pos,
+            hit_pos: now.hit_pos,
+            face: now.face,
+            hit: now.hit,
+            inside: now.inside,
+            yaw: now.yaw,
+            pitch: now.pitch,
+            sneaking: now.sneaking,
+            item: now.item,
+            replace_clicked: now.replace_clicked,
+        }
+    }
+}
+
 /// One slot of a [`Screen`] as the SDK of c666da0ce8 had it.
 #[derive(Clone, Debug, Default, PartialEq, horizon_mod_api_macros::Wire)]
 // exhaustive: it stays as a published SDK had it
@@ -185,18 +219,23 @@ pub struct Screen {
     pub slots: Vec<Option<ScreenSlotOrPosition>>,
     pub inventory_y: f32,
     pub inventory_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    // Not a number: a mod from before sends no place at all.
+    #[wire(since = 3, absent = f32::NAN)]
     pub armor_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub armor_y: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub offhand_x: f32,
-    #[wire(since = 3, absent = 0.0)]
+    #[wire(since = 3, absent = f32::NAN)]
     pub offhand_y: f32,
     pub own_labels: bool,
     pub own_background: bool,
     pub recipe_book: Option<crate::RecipeBookTypeKey>,
     pub recipe_book_toggle: Option<[f32; 2]>,
+    /// Whether the armour column and the off-hand slot have no place, which that SDK couldn't say:
+    /// whatever it sends, the origin too, is where its mod wants them.
+    #[wire(since = 4, absent = [false; 2])]
+    pub unplaced: [bool; 2],
 }
 
 thread_local! {
@@ -220,10 +259,13 @@ pub fn answered_screen<R>(ask: impl FnOnce() -> R) -> (R, Option<crate::ScreenEx
 impl Screen {
     /// The parts today's API has it in.
     fn split(self) -> (crate::Screen, crate::ScreenExtras) {
-        let mut extras = crate::ScreenExtras::new().equipment(
-            [self.armor_x, self.armor_y],
-            [self.offhand_x, self.offhand_y],
-        );
+        let placed = |unplaced: bool, at: [f32; 2]| {
+            (!unplaced && !at.iter().all(|at| at.is_nan())).then_some(at)
+        };
+        let [no_armor, no_offhand] = self.unplaced;
+        let mut extras = crate::ScreenExtras::new();
+        extras.armor = placed(no_armor, [self.armor_x, self.armor_y]);
+        extras.offhand = placed(no_offhand, [self.offhand_x, self.offhand_y]);
         let mut slots = Vec::with_capacity(self.slots.len());
         for (index, slot) in self.slots.into_iter().enumerate() {
             slots.push(slot.map(|ScreenSlotOrPosition(slot)| {
@@ -254,6 +296,9 @@ impl From<&crate::Screen> for Screen {
     fn from(now: &crate::Screen) -> Self {
         let now = now.clone();
         let extras = ANSWERED.with_borrow(Clone::clone);
+        let unplaced = [extras.armor, extras.offhand].map(|at| at.is_none());
+        let [armor_x, armor_y] = extras.armor.unwrap_or_default();
+        let [offhand_x, offhand_y] = extras.offhand.unwrap_or_default();
         let mut icons = extras.slot_icons.into_iter();
         let slots = now.slots.into_iter().map(|slot| {
             let no_item_icon = icons.next().flatten();
@@ -270,14 +315,15 @@ impl From<&crate::Screen> for Screen {
             slots: slots.collect(),
             inventory_y: now.inventory_y,
             inventory_x: now.inventory_x,
-            armor_x: extras.armor[0],
-            armor_y: extras.armor[1],
-            offhand_x: extras.offhand[0],
-            offhand_y: extras.offhand[1],
+            armor_x,
+            armor_y,
+            offhand_x,
+            offhand_y,
             own_labels: now.own_labels,
             own_background: now.own_background,
             recipe_book: now.recipe_book,
             recipe_book_toggle: now.recipe_book_toggle,
+            unplaced,
         }
     }
 }

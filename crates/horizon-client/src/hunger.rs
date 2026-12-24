@@ -238,7 +238,7 @@ struct TickWorld<'a> {
 }
 impl TickWorld<'_> {
     /// The hurt entity's read-only snapshot for a starvation hurt's incoming hook
-    /// (`LevelHost::hit_entity`), read from the current player state as an ordinary
+    /// (`LevelRandomHost::hit_entity`), read from the current player state as an ordinary
     /// player hit takes it.
     fn hit_entity(&self) -> Option<mod_api::HitEntity> {
         let max_health = self

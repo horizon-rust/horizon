@@ -143,12 +143,20 @@ impl Game<'_> {
         if self.creative {
             return;
         }
-        let cell = self.stack_in_mut(slot);
-        if let Some(s) = cell.as_mut() {
-            s.count = s.count.saturating_sub(1);
-            if s.count == 0 {
-                *cell = None;
+        let shrink = |cell: &mut Option<ItemStack>| {
+            if let Some(s) = cell.as_mut() {
+                s.count = s.count.saturating_sub(1);
+                if s.count == 0 {
+                    *cell = None;
+                }
             }
+        };
+        shrink(self.stack_in_mut(slot));
+        // `any_block_use` reads the same stack object the placement shrank.
+        if let Some((hand, original)) = self.block_use_original.last_mut()
+            && *hand == self.hand
+        {
+            shrink(original);
         }
     }
     pub(super) fn tick_using(&mut self) {

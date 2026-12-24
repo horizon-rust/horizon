@@ -96,6 +96,18 @@ pub trait LevelsBackend {
     /// holds).
     #[access(WorldOnly)]
     fn level_structures_at(&self, level: LevelRef, pos: [i32; 3]) -> Option<Vec<StructureAt>>;
+    /// Side: server.
+    /// The structure starts chunk `chunk` refers to (`LevelChunk.getAllReferences` and
+    /// `StructureManager.startsForStructure`), each once, with the chunk that owns the start and
+    /// its pieces as a save writes them. As `level_structures_at`, it loads no chunk and builds
+    /// no start. None on a client, for a stale level, for a chunk that isn't loaded and for one
+    /// whose references can't be resolved now (a start the generator no longer holds).
+    #[access(WorldOnly)]
+    fn level_structure_starts(
+        &self,
+        level: LevelRef,
+        chunk: [i32; 2],
+    ) -> Option<Vec<StructureStartAt>>;
     /// Side: both.
     /// The block entities in the box from `min` to `max`, maxima exclusive, in the chunks of it
     /// that are loaded (`LevelChunk.getBlockEntities` over those chunks; Paper's

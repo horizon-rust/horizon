@@ -152,7 +152,7 @@ impl Game<'_> {
         None
     }
 
-    fn pick_root_vehicle(&self, id: u32) -> u32 {
+    pub(super) fn pick_root_vehicle(&self, id: u32) -> u32 {
         root_with_parents(id, &|id| self.pick_vehicle_parent(id))
     }
 
@@ -463,9 +463,7 @@ impl Game<'_> {
         {
             // LeashFenceKnotEntity.getPickResult: Items.LEAD.
             "minecraft:lead".to_owned()
-        } else if self.dragon.get(id).is_some()
-            || self.level_dragon_part(id).is_some()
-        {
+        } else if self.dragon.get(id).is_some() || self.level_dragon_part(id).is_some() {
             // EnderDragon extends Mob; EnderDragonPart.getPickResult delegates to parentMob.
             return self
                 .items()

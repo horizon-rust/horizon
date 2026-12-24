@@ -2480,7 +2480,8 @@ pub type BlockLootLevels<'a> = dyn Fn(&str, u32) -> u32 + 'a;
 /// `BlockState.getDrops` is given them).
 #[derive(Clone, Copy, Default)]
 pub struct BlockLootRoll<'a> {
-    /// Location predicate reader for command block loot, absent for ordinary breaks.
+    /// Answers a `location_check` from the level, None for one it does not
+    /// cover. The game's rolls bind it; a roll without a level has none.
     pub location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Retain emitted empty slots for command replacement output.
     pub keep_empty: bool,
@@ -2537,7 +2538,7 @@ struct LootContext<'a, R> {
     /// `LootContextParams.INTERACTING_ENTITY` (`"interacting_entity"`):
     /// who used on `interact_target`; none for a dispenser.
     interact_actor: Option<EntityTarget<'a>>,
-    /// Bound only for the actual loot-mine location subset.
+    /// [`BlockLootRoll::location`], or `ENTITY_INTERACT`'s missing ORIGIN.
     location: Option<&'a dyn Fn(&Value) -> Option<bool>>,
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
@@ -2798,33 +2799,32 @@ impl<R: RandomSource> LootContext<'_, R> {
             // Entity flags, equipment and damage-source predicates: none hold
             // for an unenchanted player kill without fire or lightning.
             "minecraft:entity_properties" | "minecraft:damage_source_properties" => false,
-            // A command's block-loot roll binds its own reader. Every other
-            // roll reads the place the game captured around it (a broken
-            // block's drops, an explosion's): the fields it holds answer, and
-            // the ones it cannot answer fail, as `loot.rs` requires. A roll
-            // with no captured place keeps this engine's historical answer of
-            // true (a double plant's other half is taken as there). The place
-            // holds the origin's facts only, so a check at an offset has
-            // nothing to read and keeps that answer too: `tall_grass` and
-            // `large_fern` gate each pool on the other half one block up or
-            // down (`BlockLootSubProvider.createDoublePlantWithSeedDrops`).
-            // Unknown types fail, as in loot.rs.
-            "minecraft:location_check" => match self.location {
-                Some(location) => location(c).unwrap_or(true),
-                None => horizon_world::loot::current_native_loot_place()
-                    .as_deref()
-                    .is_none_or(|place| {
-                        ["offsetX", "offsetY", "offsetZ"]
-                            .iter()
-                            .any(|axis| c[*axis].as_i64().is_some_and(|n| n != 0))
-                            || horizon_world::loot::evaluate_location_check(
-                                c,
-                                Some(place),
-                                None,
-                                &|registry, value| self.items.holder_set(registry, value),
-                            )
-                    }),
-            },
+            // The roll's reader answers from the level: `tall_grass` and
+            // `large_fern` ask for the other half at an offset
+            // (`BlockLootSubProvider.createDoublePlantWithSeedDrops`). What it
+            // leaves open at the origin reads the place the game captured
+            // around the roll, whose missing facts fail, as `loot.rs`
+            // requires. The rest (a roll without a level, or an offset
+            // predicate the reader does not cover) keeps this engine's
+            // historical answer of true.
+            "minecraft:location_check" => self
+                .location
+                .and_then(|location| location(c))
+                .unwrap_or_else(|| {
+                    ["offsetX", "offsetY", "offsetZ"]
+                        .iter()
+                        .any(|axis| c[*axis].as_i64().is_some_and(|n| n != 0))
+                        || horizon_world::loot::current_native_loot_place()
+                            .as_deref()
+                            .is_none_or(|place| {
+                                horizon_world::loot::evaluate_location_check(
+                                    c,
+                                    Some(place),
+                                    None,
+                                    &|registry, value| self.items.holder_set(registry, value),
+                                )
+                            })
+                }),
             // A mod's own kind: the condition hook answers.
             k if !c.is_null() && k.contains(':') && !k.starts_with("minecraft:") => {
                 let ctx = self.native_loot_context(random);

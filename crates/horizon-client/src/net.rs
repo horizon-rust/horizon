@@ -1835,6 +1835,7 @@ fn run(
     // join in place instead ([`login_once`]).
     let mut local = local;
     let mut rate_limit_waits = 0usize;
+    crate::chunk_ref_net::connect(address);
     let mut asked = None;
     let (mut c, profile) = loop {
         if cancelled.load(Ordering::Acquire) {
@@ -2331,13 +2332,16 @@ fn receive_play(
                 match bundling.take() {
                     Some(bundle) if bundle.is_empty() => {}
                     Some(bundle) => {
+                        // `bundle_bytes` stays: what its references expand to adds to it.
                         batch = Some(Vec::with_capacity(bundle.len()));
                         batch_left = bundle.len();
                         pending.extend(bundle);
                     }
-                    None => bundling = Some(Vec::new()),
+                    None => {
+                        bundling = Some(Vec::new());
+                        bundle_bytes = 0;
+                    }
                 }
-                bundle_bytes = 0;
                 continue;
             }
             if let Some(bundle) = bundling.as_mut() {
@@ -2367,6 +2371,31 @@ fn receive_play(
                 continue;
             }
             (id, payload, packet)
+        };
+        // A reference becomes its chunk here, before anything records or applies it.
+        let (id, payload, packet) = match crate::chunk_ref_net::ingress(&payload, &packet) {
+            crate::chunk_ref_net::Ingress::Pass => (id, payload, packet),
+            crate::chunk_ref_net::Ingress::Chunk(payload, packet) => {
+                // In a closed bundle the chunk is staged like any entry of it.
+                if batch.is_some() {
+                    bundle_bytes = bundle_bytes
+                        .saturating_add(bundle_entry_bytes(payload.capacity(), &packet));
+                    if send.stats().reserved_bytes.saturating_add(bundle_bytes) > send.capacity() {
+                        return Err(Reason::plain("bundle exceeds the incoming byte budget"));
+                    }
+                }
+                (
+                    horizon_protocol::ids::play::clientbound::LEVEL_CHUNK_WITH_LIGHT,
+                    payload,
+                    *packet,
+                )
+            }
+            crate::chunk_ref_net::Ingress::Miss(miss) => {
+                if let Some(w) = shared_writer.lock().unwrap().as_mut() {
+                    let _ = w.send(&miss.encode());
+                }
+                (id, payload, packet)
+            }
         };
         if let Some(rec) = recorder.lock().unwrap().as_ref()
             && rec.is_active()
@@ -2545,6 +2574,9 @@ fn receive_play(
                     receive_brand(&p, send);
                 }
             }
+            // Read already, above (`chunk_ref_net`).
+            play::Clientbound::CustomPayload(p)
+                if p.channel == horizon_protocol::chunk_ref::CHANNEL => {}
             // A far tile, straight to the sampler waiting for it.
             play::Clientbound::CustomPayload(p) if p.channel == crate::lod_net::CHANNEL => {
                 far.deliver(p.data);
@@ -2764,6 +2796,7 @@ fn configure(
     let mut content_verified = false;
     let mut reset_chat = false;
     payloads.begin_configuration();
+    crate::chunk_ref_net::close();
     let mut negotiation =
         horizon_protocol::payload_negotiation::Negotiation::new(payloads.local.manifest.clone());
     crate::datapack_net::clear_received();
@@ -2798,10 +2831,11 @@ fn configure(
                 .map_err(|error| Reason::plain(error.to_string()))?,
         }))
     };
-    // A failed negotiation names both builds when they differ.
+    // A failed negotiation names the missing mod, or both builds when they differ.
     let refused = |error: horizon_protocol::payload_negotiation::Error,
+                   negotiation: &horizon_protocol::payload_negotiation::Negotiation,
                    server_build: &Option<String>| {
-        negotiation_refused(initial, server_build.as_deref(), &error.to_string())
+        negotiation_refused(initial, server_build.as_deref(), negotiation, &error)
     };
     // Wait for the server to initiate negotiation (either via a Query on horizon:payloads
     // or by identifying itself as Horizon via minecraft:brand) so vanilla servers receive
@@ -2819,10 +2853,10 @@ fn configure(
                 if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
             {
                 let control = horizon_protocol::payload_negotiation::Control::decode(&p.data)
-                    .map_err(|error| refused(error, &server_build))?;
+                    .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if let Some(control) = negotiation
                     .receive(control)
-                    .map_err(|error| refused(error, &server_build))?
+                    .map_err(|error| refused(error, &negotiation, &server_build))?
                 {
                     send_control(control, &mut build_sent)?;
                 }
@@ -2843,6 +2877,13 @@ fn configure(
                     channel: crate::content_identity::CHANNEL.into(),
                     data: hash.to_vec(),
                 }))?;
+            }
+            cfg::Clientbound::CustomPayload(p) if crate::chunk_ref_net::asked(&p) => {
+                if let Some(answer) =
+                    crate::chunk_ref_net::answer(&p.data).map_err(Reason::plain)?
+                {
+                    reply(answer)?;
+                }
             }
             cfg::Clientbound::CustomPayload(p) if crate::viewed_levels_net::asked(&p) => {
                 reply(crate::viewed_levels_net::answer(&p.data).map_err(Reason::plain)?)?
@@ -2980,7 +3021,7 @@ fn configure(
                 } else {
                     negotiation.finish_without_offer().map(|()| false)
                 }
-                .map_err(|error| refused(error, &server_build))?;
+                .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if silent {
                     log::info!(
                         "The server did not answer horizon:payloads: Horizon's negotiated extensions are off"
@@ -3045,21 +3086,32 @@ fn horizon_server_brand(brand: &str) -> bool {
     matches!(brand, "horizon" | "horizon (Velocity)")
 }
 
-/// A failed `horizon:payloads` negotiation. In the first configuration it names the server's
-/// build (`None`: one from before builds were named, so older) and this one, unless they are the
-/// same; a reconfiguration keeps the negotiation's own error.
-fn negotiation_refused(initial: bool, server_build: Option<&str>, error: &str) -> Reason {
-    let this = crate::build_mismatch::this_build();
-    match initial
-        .then(|| crate::build_mismatch::refusal(server_build, Some(&this), error))
-        .flatten()
-    {
+/// A failed `horizon:payloads` negotiation. A mod one end lacks is named. Else, in the first
+/// configuration it names the server's build (`None`: one from before builds were named, so
+/// older) and this one, unless they are the same; a reconfiguration keeps the negotiation's own
+/// error.
+fn negotiation_refused(
+    initial: bool,
+    server_build: Option<&str>,
+    negotiation: &horizon_protocol::payload_negotiation::Negotiation,
+    error: &horizon_protocol::payload_negotiation::Error,
+) -> Reason {
+    let detail = error.to_string();
+    let mods = mod_api::__private::loaded_mods();
+    let text =
+        crate::build_mismatch::missing_mod(negotiation, error, false, mods.iter()).or_else(|| {
+            let this = crate::build_mismatch::this_build();
+            initial
+                .then(|| crate::build_mismatch::refusal(server_build, Some(&this), &detail))
+                .flatten()
+        });
+    match text {
         Some(text) => Reason {
             text: text.plain(),
             key: Some(crate::build_mismatch::KEY.to_owned()),
             exception: None,
         },
-        None => Reason::plain(error),
+        None => Reason::plain(detail),
     }
 }
 
@@ -3950,6 +4002,44 @@ mod tests {
                 false
             ));
         }
+    }
+
+    /// #27627: a server without a mod's payload says nothing about its build.
+    #[test]
+    fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
+        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        let mut builder = Manifest::builder();
+        builder
+            .register(
+                RegistrationPhase::Play,
+                "smart_inventory:action",
+                Flow::ToServer,
+                "1",
+                false,
+            )
+            .unwrap();
+        let local = crate::raw_payloads::Local::for_manifest(builder.finish().unwrap());
+        let payloads =
+            crate::raw_payloads::Transport::new(local, crate::raw_payloads::Side::Client);
+        let (result, ..) =
+            configure_announced("missing-mod", &payloads, true, None, &[] as &[Vec<u8>]);
+        let error = result.err().unwrap();
+        assert_eq!(
+            error.text.lines().next(),
+            Some(
+                "This server doesn't have the mod smart_inventory, and the mod only works if the server has it too. Turn the mod off to join."
+            )
+        );
+        assert!(
+            error
+                .text
+                .contains("incompatible payload smart_inventory:action")
+        );
+        assert!(!crate::reconnect::allowed(
+            &error.text,
+            error.key.as_deref(),
+            false
+        ));
     }
 
     #[test]
@@ -5414,6 +5504,122 @@ mod tests {
         let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
         assert!(matches!(event, Event::Reconfiguring));
         assert!(play.shut().is_err());
+    }
+
+    /// #26733: behind a proxy, a server that never asked for the chunk cache must not write to
+    /// the store of the one before it, whatever hash it names.
+    #[test]
+    fn a_server_that_does_not_ask_leaves_the_last_ones_chunks_alone() {
+        use horizon_protocol::{
+            chunk::{ChunkData, LightData},
+            chunk_ref::{self, Message},
+        };
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        fn next(play: &mut PlayLoop) -> play::Clientbound {
+            loop {
+                let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+                if let Event::Packet(packet) = event {
+                    return *packet;
+                }
+            }
+        }
+        /// Configured again, by a server that asks for `world`'s chunks or does not ask: the answer.
+        fn configured(play: &mut PlayLoop, world: Option<u64>) -> Option<Vec<u32>> {
+            play.send(play::Clientbound::StartConfiguration(Empty));
+            assert_eq!(
+                play.reply(),
+                play::Serverbound::ConfigurationAcknowledged(Empty)
+            );
+            let held = world.map(|world| {
+                let query = cfg::Clientbound::CustomPayload(cfg::CustomPayload {
+                    channel: chunk_ref::CHANNEL.into(),
+                    data: chunk_ref::query(world),
+                });
+                play.server.send(&query.encode()).unwrap();
+                match play.configuration_reply() {
+                    cfg::Serverbound::CustomPayload(p) => chunk_ref::read_answer(&p.data).unwrap(),
+                    other => panic!("{other:?}"),
+                }
+            });
+            play.server
+                .send(&cfg::Clientbound::FinishConfiguration(Empty).encode())
+                .unwrap();
+            assert_eq!(
+                play.configuration_reply(),
+                cfg::Serverbound::FinishConfiguration(Empty)
+            );
+            // Taken as the game takes them: the queue holds one `Reconfiguring` at a time.
+            loop {
+                let (event, _credit) = play.events.recv_timeout_owned(WAIT).unwrap().into_parts();
+                if matches!(event, Event::Reconfigured(..)) {
+                    return held;
+                }
+            }
+        }
+        let terrain = |byte: u8| {
+            play::Clientbound::LevelChunkWithLight(play::LevelChunkWithLight {
+                x: 3,
+                z: -4,
+                chunk: ChunkData {
+                    heightmaps: Vec::new(),
+                    buffer: vec![byte; 64],
+                    block_entities: Vec::new(),
+                },
+                light: LightData {
+                    sky_mask: Vec::new(),
+                    block_mask: Vec::new(),
+                    empty_sky_mask: Vec::new(),
+                    empty_block_mask: Vec::new(),
+                    sky: Vec::new(),
+                    block: Vec::new(),
+                },
+            })
+        };
+        let message = |m: Message| {
+            play::Clientbound::CustomPayload(cfg::CustomPayload {
+                channel: chunk_ref::CHANNEL.into(),
+                data: chunk_ref::encode(&m),
+            })
+        };
+        let at = chunk_ref::Chunk {
+            x: 3,
+            z: -4,
+            hash: 77,
+        };
+        // The payload after the one-byte packet id.
+        let payload = terrain(1).encode()[1..].to_vec();
+        let tags = chunk_ref::tags_range(&payload).unwrap();
+        let digest = crate::chunk_store::digest(&payload[..tags.start], &payload[tags.end..]);
+        let reference = message(Message::Reference(
+            at,
+            digest,
+            payload[tags.clone()].to_vec(),
+        ));
+
+        let mut play = PlayLoop::start("chunk-cache-proxy", 1 << 24);
+        assert_eq!(configured(&mut play, Some(5)), Some(Vec::new()));
+        play.send(message(Message::Store(at, tags.clone())));
+        play.send(terrain(1));
+        assert_eq!(next(&mut play), terrain(1));
+        play.send(reference.clone());
+        assert_eq!(next(&mut play), terrain(1));
+
+        // Another server of the proxy, with other terrain at the same place.
+        configured(&mut play, None);
+        play.send(message(Message::Store(at, tags)));
+        play.send(terrain(2));
+        assert_eq!(next(&mut play), terrain(2));
+
+        // Back, once the closed store's writer has written the chunk.
+        let deadline = std::time::Instant::now() + WAIT;
+        while configured(&mut play, Some(5)) != Some(vec![77]) {
+            assert!(std::time::Instant::now() < deadline, "never written");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        play.send(reference);
+        assert_eq!(next(&mut play), terrain(1));
+        assert!(play.shut().is_err());
+        let _ = std::fs::remove_dir_all(crate::chunk_store::root().unwrap());
     }
 
     /// #18380: waiting for room ends when the game drops its end, and a packet that could

@@ -729,6 +729,16 @@ impl Game<'_> {
                 files: &files,
                 hidden: &[],
             };
+            let files = super::world_rest::without_invalid_recipes(
+                root,
+                &overlay,
+                self.res.items(),
+                &self.pack.data_changes,
+            )?;
+            let overlay = horizon_world::loot::PackOverlay {
+                files: &files,
+                ..overlay
+            };
             let own = horizon_items::recipe_sources::sources(root, &overlay)?;
             let all = synced_sources(own, received, &types);
             let index = horizon_client::recipe_book::RecipeIndex::load_from_sources(&all);

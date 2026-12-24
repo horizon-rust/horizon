@@ -79,6 +79,7 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         crate::attachment_sync::CHANNEL
         | crate::general_entity::CHANNEL
         | crate::anvil_cost::CHANNEL
+        | crate::exhaustion_sync::CHANNEL
         | crate::head_rotation_sync::CHANNEL
         | crate::map_custom_data::CHANNEL
         | crate::menu_data::CHANNEL
@@ -87,7 +88,7 @@ fn uses_registered_payload_codec(channel: &str, play: bool, clientbound: bool) -
         | "horizon:recipe_content"
         | "horizon:selector_tokens" => play && clientbound,
         // Configuration both ways (the capability), play both ways (menu_extra & inventory slots).
-        crate::menu_extra::CHANNEL => true,
+        crate::menu_extra::CHANNEL | crate::chunk_ref::CHANNEL => true,
         "horizon:recipe_transfer" => play,
         crate::passage_sync::CROSS_CHANNEL => play && !clientbound,
         crate::player_displacement::CHANNEL => play,
@@ -256,9 +257,11 @@ mod tests {
             ("horizon:quiet_commands", [false, true, true, false]),
             ("horizon:mod_list", [true, false, false, false]),
             ("horizon:attachment_sync", [false, false, false, true]),
+            ("horizon:exhaustion_sync", [false, false, false, true]),
             ("horizon:head_rotation_sync", [false, false, false, true]),
             ("horizon:general_entity", [false, false, false, true]),
             ("horizon:menu_extra", [true, true, true, true]),
+            ("horizon:chunk_cache", [true, true, true, true]),
             ("horizon:anvil_cost", [false, false, false, true]),
             ("horizon:menu_data", [false, false, false, true]),
             ("horizon:map_custom_data", [false, false, false, true]),

@@ -103,8 +103,8 @@ impl crate::InventorySlot for BackSlot {
         &self,
         _host: &mut dyn crate::ServerHost,
         _player: crate::PlayerRef,
-    ) -> Option<(&'static str, u64)> {
-        Some(("demo:places", 1))
+    ) -> Option<crate::ModPlace> {
+        Some(crate::ModPlace::new("demo:places", 1))
     }
     fn may_place(
         &self,
@@ -131,27 +131,29 @@ fn inventory_slot_registration_requires_owned_unique_names_and_valid_geometry() 
             .inventory_slot("demo:back", slot(Some("demo:slot/backpack")))
             .is_ok()
     );
-    assert!(
-        registrar
-            .inventory_slot("demo:back", slot(Some("demo:slot/backpack")))
-            .is_err()
+    assert_eq!(
+        registrar.inventory_slot("demo:back", slot(Some("demo:slot/backpack"))),
+        Err(crate::InventorySlotRefusal::Duplicate)
     );
-    assert!(
-        registrar
-            .inventory_slot("other:back", slot(Some("demo:slot/backpack")))
-            .is_err()
+    assert_eq!(
+        registrar.inventory_slot("other:back", slot(Some("demo:slot/backpack"))),
+        Err(crate::InventorySlotRefusal::NotOwned)
     );
-    assert!(registrar.inventory_slot("back", slot(None)).is_err());
-    assert!(registrar.inventory_slot("demo:", slot(None)).is_err());
-    assert!(
-        registrar
-            .inventory_slot("demo:bad_sprite", slot(Some("bad_sprite")))
-            .is_err()
+    assert_eq!(
+        registrar.inventory_slot("back", slot(None)),
+        Err(crate::InventorySlotRefusal::BadId)
     );
-    assert!(
-        registrar
-            .inventory_slot("demo:empty_sprite_path", slot(Some("demo:")))
-            .is_err()
+    assert_eq!(
+        registrar.inventory_slot("demo:", slot(None)),
+        Err(crate::InventorySlotRefusal::BadId)
+    );
+    assert_eq!(
+        registrar.inventory_slot("demo:bad_sprite", slot(Some("bad_sprite"))),
+        Err(crate::InventorySlotRefusal::BadSprite)
+    );
+    assert_eq!(
+        registrar.inventory_slot("demo:empty_sprite_path", slot(Some("demo:"))),
+        Err(crate::InventorySlotRefusal::BadSprite)
     );
     assert!(
         registrar
@@ -165,10 +167,9 @@ fn inventory_slot_registration_requires_owned_unique_names_and_valid_geometry() 
                 .is_ok()
         );
     }
-    assert!(
-        registrar
-            .inventory_slot("demo:extra_64", slot(None))
-            .is_err()
+    assert_eq!(
+        registrar.inventory_slot("demo:extra_64", slot(None)),
+        Err(crate::InventorySlotRefusal::TooMany)
     );
     assert_eq!(registrar.parts.inventory_slots.len(), 64);
 }

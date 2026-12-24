@@ -938,23 +938,17 @@ fn loaded_mods_unknown_type_skips() {
     });
 }
 
-/// An unknown `minecraft:` kind keeps its existing path unchanged —
-/// preserved whatever its size, outside the quarantine bounds.
+/// An unknown `minecraft:` kind names no entity type (`EntityType.by`): as in
+/// vanilla it loads nothing, and no missing-mod quarantine keeps it.
 #[test]
 #[ignore = "daily"]
-fn unknown_minecraft_kind_keeps_its_existing_path() {
+fn unknown_minecraft_kind_loads_nothing() {
     with_types(|game| {
         game.others.clear();
-        let mut oversized = record_tag("minecraft:mystery", [7, 7, 7, 7], b"", Vec::new());
-        if let Tag::Compound(map) = &mut oversized {
-            map.insert(
-                "Extra".into(),
-                Tag::ByteArray(vec![0; limits::QUARANTINE_RECORD_LIMIT as usize + 1]),
-            );
-        }
-        game.spawn_loaded_entity((0, 0), oversized, None);
-        assert_eq!(game.others.len(), 1);
-        assert_eq!(game.others[0].kind, "minecraft:mystery");
+        let record = record_tag("minecraft:mystery", [7, 7, 7, 7], b"", Vec::new());
+        game.spawn_loaded_entity((0, 0), record, None);
+        assert!(game.others.is_empty());
+        assert!(game.persist.unknown.values().all(Vec::is_empty));
     });
 }
 

@@ -97,6 +97,30 @@ pub(super) fn cached_structures_reaching_in(
     reaching(chunk, pos, world.chunks.alias(), &|_| true, &starts)
 }
 
+/// The starts `chunk` refers to, each once, for a read that loads and builds nothing: None for
+/// an unloaded chunk, a level without the terrain that locates its references, and a reference
+/// whose starts aren't held, as [`cached_structures_reaching_in`].
+pub(super) fn cached_starts_of_chunk(
+    world: &horizon_client::world::World,
+    locator: Locator<'_>,
+    chunk: [i32; 2],
+) -> Option<Vec<Arc<StructureStart>>> {
+    let chunk = world.chunks.get(&(chunk[0], chunk[1]))?;
+    if chunk.structure_refs.is_empty() {
+        return Some(Vec::new());
+    }
+    let locator = locator()?;
+    let mut found: Vec<Arc<StructureStart>> = Vec::new();
+    for (id, (x, z)) in &chunk.structure_refs {
+        for start in locator.cached_starts_at(*x, *z)? {
+            if *start.name == **id && !found.iter().any(|held| Arc::ptr_eq(held, &start)) {
+                found.push(start);
+            }
+        }
+    }
+    Some(found)
+}
+
 /// The structures `chunk` refers to that hold `pos` by either read ([`Reach`]); `starts`
 /// gives a chunk's starts. None when it can't give those of a chunk a wanted reference names.
 /// With a chunk alias a start across an edge holds `pos` at one of its aliases.

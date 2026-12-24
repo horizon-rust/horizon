@@ -499,6 +499,9 @@ pub struct TerrainShape<'a> {
     pub looks: Option<&'a wgpu::BindGroupLayout>,
     /// The direct mesh-shader store's shape, when the renderer has a `MeshTerrain`.
     pub mesh: Option<&'a MeshShape>,
+    /// The GPU takes draws whose counts it wrote itself (`INDIRECT_EXECUTION`), which
+    /// `[displacement]`'s grid is drawn with. Intel Macs with an older Intel GPU have none.
+    pub indirect: bool,
 }
 
 /// The pack's direct mesh-shader solid terrain pipelines (`MaterialPipelines::mesh`).

@@ -64,6 +64,14 @@ fn with_blocks(blocks: &[(Pos, &str)], test: impl FnOnce(&mut Game<'_>)) {
     test(&mut game);
 }
 
+/// An item in the hopper at `pos`: an empty one with nothing to take sleeps and is not visited.
+fn keep_awake(game: &mut Game<'_>, pos: Pos) {
+    let Some(BlockEntity::Chest(items)) = game.world.block_entities.get_mut(&pos) else {
+        panic!("no hopper at {pos:?}");
+    };
+    items[0] = Some(ItemStack::new("minecraft:stone", 1));
+}
+
 fn stone_above(game: &mut Game<'_>, pos: Pos) {
     let at = [
         f64::from(pos.0) + 0.5,
@@ -147,6 +155,8 @@ fn an_added_entity_ticks_from_the_next_pass() {
     with_blocks(
         &[(A, "minecraft:hopper"), (B, "minecraft:hopper")],
         |game| {
+            keep_awake(game, A);
+            keep_awake(game, B);
             let mut slot = Mutate::new(|tick| place(tick.game, C, "minecraft:hopper"));
             game.tick_block_entities_with(&mut slot).unwrap();
             assert_eq!(slot.before, [A, B]);
@@ -172,6 +182,7 @@ fn a_nested_pass_leaves_the_enclosing_pass_its_scratch() {
             (C, "minecraft:hopper"),
         ],
         |game| {
+            keep_awake(game, C);
             let mut slot = Mutate::new(|tick| {
                 tick.game.tick_block_entities().unwrap();
                 // The nested pass ticked the spawner; the outer one has not yet.
@@ -184,7 +195,7 @@ fn a_nested_pass_leaves_the_enclosing_pass_its_scratch() {
             assert_eq!(slot.after, [A, B, C]);
             assert_eq!(
                 hopper_count(game, C),
-                1,
+                2,
                 "the outer pass's hopper took the item"
             );
             assert!(game.dropped.is_empty());

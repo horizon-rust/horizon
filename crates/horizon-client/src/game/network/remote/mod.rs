@@ -781,6 +781,9 @@ pub(super) struct Remote {
     /// mid-session (`studio::entity_mirror`).
     pub(super) entity_mirror: horizon_client::studio::entity_mirror::EntityMirror,
     pub(super) health: (f32, i32, f32),
+    /// The exhaustion `horizon:exhaustion_sync` last delivered. `None` until a
+    /// Horizon server sends it, and on a vanilla server.
+    pub(in crate::game) exhaustion: Option<f32>,
     pub(in crate::game) own_synced: OwnSynced,
     /// `LocalPlayer.flashOnSetHealth`: set by the first health the server
     /// sends; from then on a drop starts the hurt animation.
@@ -1822,6 +1825,12 @@ impl Game<'_> {
     }
     pub(super) fn remote_respawn(&mut self) {
         self.remote_respawn_body()
+    }
+    fn open_remote_death_screen(&mut self) {
+        self.open_remote_death_screen_body()
+    }
+    fn tick_remote_dead_player(&mut self) -> Result<()> {
+        self.tick_remote_dead_player_body()
     }
     pub(super) fn remote_screen_up(&self) -> bool {
         self.remote_screen_up_body()

@@ -1,7 +1,7 @@
 //! `/forceload`, `/fillbiome`, `/worldborder` and `/loot`.
 use super::{Arg, Context, Game, R, Target, err, items::Owner};
 use horizon_client::{
-    command::CommandError,
+    command::{CommandError, args::slot_range_ids},
     items::ItemStack,
     scoreboard_cmd::{Holder, Tracker},
     text::Text,
@@ -11,7 +11,9 @@ use horizon_core::position::ChunkPos;
 use horizon_core::random::RandomSource;
 
 /// `LocationCheck.test` / `BlockPredicate`: the measured loaded block-state subset.
-fn loot_location_block(
+/// None leaves the answer to the roll. That includes the origin of a roll with a
+/// captured `LootPlace`: it names the broken block, which may be gone by now.
+pub(in crate::game) fn loot_location_block(
     condition: &serde_json::Value,
     origin: [i32; 3],
     chunks: &horizon_client::chunk_map::ChunkMap,
@@ -52,6 +54,9 @@ fn loot_location_block(
         };
         // floor(integer block origin + .5 + integer offset), also for negatives.
         at[axis] = origin[axis].checked_add(offset)?;
+    }
+    if at == origin && horizon_world::loot::current_native_loot_place().is_some() {
+        return None;
     }
     // Unloaded positions are unsupported: never load or invent a block here.
     // `LocationPredicate.matches`: a block check fails where `Level.isLoaded` is false.
@@ -476,6 +481,7 @@ impl Game<'_> {
                         &name,
                         self.world.block_name(key).cloned(),
                         self.world.block_lock(key),
+                        self.world.pending_loot(key),
                     );
                     true
                 } else if let Some(saved) = self.block_entity_nbt(p) {
@@ -493,26 +499,13 @@ impl Game<'_> {
                     Some(Some(target)) => crate::game::native_entities::target_id(target),
                     Some(None) => None,
                 };
-                // The hook may borrow the live level mutably. Keep a read-only
-                // view of the location for this roll rather than borrow Game.
-                let mut chunks = horizon_client::chunk_map::ChunkMap::default();
-                // An aliased level's copy reads the location at any alias, as the level does.
-                chunks.set_alias(self.world.chunks.alias().clone());
-                for (&key, chunk) in self.world.chunks.iter() {
-                    chunks.insert(key, chunk.clone());
-                }
                 let items = self
                     .server_items
                     .clone()
                     .unwrap_or_else(|| std::sync::Arc::new(world_items!(self).clone()));
-                let registry = self.pack.assets.registry;
-                let location = |condition: &serde_json::Value| {
-                    loot_location_block(condition, p, &chunks, registry, &items)
-                };
                 let roll = horizon_client::items::BlockLootRoll {
                     held: tool.as_ref(),
                     keep_empty,
-                    location: Some(&location),
                     breaker: entity.is_some(),
                     ..Default::default()
                 };
@@ -688,7 +681,14 @@ impl Game<'_> {
                             &[&p[0], &p[1], &p[2]],
                         ));
                     }
-                    return Err(err("commands.item.target.no_such_slot", &[&slot_name]));
+                    // LootCommand.blockReplace reports the numeric SlotArgument index.
+                    let slot_id = slot_range_ids(&slot_name)
+                        .and_then(|ids| ids.into_iter().next())
+                        .map(|id| id.to_string());
+                    return Err(err(
+                        "commands.item.target.no_such_slot",
+                        &[&slot_id.as_deref().unwrap_or(&slot_name)],
+                    ));
                 }
                 for i in 0..count {
                     let slot = match &prefix {

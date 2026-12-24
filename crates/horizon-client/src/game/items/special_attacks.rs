@@ -54,7 +54,13 @@ impl Game<'_> {
             .map(|(_, b)| b);
         // The sweep and the sounds read the charge, which the hit then spends.
         let sweep = self.sweep_before_hit("minecraft:ender_dragon", false);
-        let hurt = self.hit_special(id, amount, true, DamageKind::PlayerAttack, None);
+        // `Player.createAttackSource`: `MaceItem.getItemDamageSource` names a smash.
+        let kind = if self.smash_attack() {
+            DamageKind::MaceSmash
+        } else {
+            DamageKind::PlayerAttack
+        };
+        let hurt = self.hit_special(id, amount, true, kind, None);
         if let (Some(area), Hurt::Landed { .. }) = (area, hurt) {
             let dragon_id = self.dragon_part_owner_id(id).unwrap_or(id);
             let origin = self
@@ -64,15 +70,12 @@ impl Game<'_> {
             let (knockback, _) = self.extra_knockback("minecraft:ender_dragon", origin, scale);
             self.attack_effects(area, sweep, None, false, super::mace::Spared::Nothing, None);
             self.set_player_hurt_target(None);
-            self.post_attack_dragon_burst(dragon_id);
-            // `itemAttackInteraction` on the part's parent dragon: the
-            // post-attack effects run first, then `postHurtEnemy` wears the
-            // weapon. A crystal is no LivingEntity, so destroying one never
-            // wears it.
-            if self.hit_dragon_part(id).is_some()
-                && let Some(stack) = self.held().cloned()
-            {
-                self.weapon_wear(&stack);
+            // `itemAttackInteraction` hands the weapon the part's parent dragon.
+            // A crystal is no LivingEntity: only the post-attack effects run.
+            if self.hit_dragon_part(id).is_some() {
+                self.weapon_hit_dragon(dragon_id);
+            } else {
+                self.post_attack_dragon_burst(dragon_id);
             }
             self.special_attack_slowdown(knockback);
             self.special_attack_exhaustion();

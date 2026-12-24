@@ -12,6 +12,11 @@ impl Game<'_> {
         self.draw_item_icon(batch, stack, x, y, -1, false);
         self.draw_item_decorations(batch, stack, x, y, None);
     }
+    /// `GuiGraphicsExtractor.fakeItem`: the icon alone, no stock count, damage bar or cooldown.
+    pub(super) fn draw_fake_item(&self, batch: &mut HudBatch, stack: &ItemStack, x: f32, y: f32) {
+        self.draw_item_icon(batch, stack, x, y, -1, false);
+        self.native_item_decorations(stack, x, y, batch);
+    }
     /// The icon of `stack` at (x, y): the resolved item model, unless an `item_icon_draw`
     /// listener cancels it and draws its own. `slot` is the container screen slot the icon
     /// is drawn for, `-1` for none; `carried` marks the stack on the cursor.
@@ -167,9 +172,12 @@ impl Game<'_> {
         };
         // Client-only: a mod may replace or hide the bar vanilla just chose.
         self.native_item_bar(stack, &mut bar);
+        // Client-only: a mod may change, recolour or hide the count vanilla is about to draw.
+        let (count_text, count_color) = self.item_count_text(stack, count_text);
         let decorations = hud_overlays::ItemDecorations {
             count: stack.count,
             count_text,
+            count_color,
             bar,
             cooldown: self.cooldowns.percent(&cooldown, partial),
         };

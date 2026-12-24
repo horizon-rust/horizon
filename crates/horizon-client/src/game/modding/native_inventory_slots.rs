@@ -11,7 +11,7 @@ use horizon_protocol::{
     packets::{custom_payload::CustomPayload, play::Clientbound as C},
 };
 use mod_api::{
-    HostTransaction, InventorySlot, ItemPlace, MenuRef, PlayerRef, ServerHost,
+    HostTransaction, InventorySlot, ItemPlace, MenuRef, ModPlace, PlayerRef, ServerHost,
 };
 
 /// Internal slot index base for mod inventory slots (`2000..2064`, above `Creative::DISPLAY` and
@@ -144,7 +144,7 @@ impl Game<'_> {
         let mut resolved = Vec::with_capacity(defs.len());
         let mut bindings = Vec::with_capacity(defs.len());
         for (id, def) in defs {
-            let Some((provider, key)) = def.behavior.place(self, player) else {
+            let Some(ModPlace { provider, key, .. }) = def.behavior.place(self, player) else {
                 continue;
             };
             bindings.push((
@@ -299,6 +299,19 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         }
+        // As in `AbstractContainerMenu.doClick`: the next click of a drag only ends it.
+        if let Some(lan) = self.lan.as_mut()
+            && let Some(menu) = (lan.menus.get_mut(&conn))
+                .and_then(|menus| menus.crafting.inventory.as_mut())
+                .filter(|menu| menu.quick_crafting())
+        {
+            menu.reset_quick_craft();
+            if let Some(gi) = lan.hub.guests.connection_index(conn) {
+                lan.hub.send_inventory(gi);
+            }
+            self.sync_guest_inventory_extra_slots(conn, true);
+            return;
+        }
         let Some((_, def)) = mod_api::__private::parts_installation::inventory_slots()
             .into_iter()
             .find(|(slot, _)| *slot == id)
@@ -313,7 +326,7 @@ impl Game<'_> {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         };
-        let Some((provider, key)) = def.behavior.place(self, player) else {
+        let Some(ModPlace { provider, key, .. }) = def.behavior.place(self, player) else {
             self.sync_guest_inventory_extra_slots(conn, true);
             return;
         };
@@ -387,7 +400,9 @@ impl Game<'_> {
                     right,
                 );
             }
-            ExtraClick::QuickMove => quick_move_to_inventory(host, uuid, &at, max),
+            ExtraClick::QuickMove => {
+                quick_move_to_inventory(host, uuid, &at, backing.as_ref(), max)
+            }
         };
         let done = if observation.is_some() {
             let place = backing.as_ref().expect("validated provenance backing");
@@ -497,7 +512,11 @@ impl Game<'_> {
     /// leaves the click to `InventoryMenu.quickMoveStack`: for a stack vanilla would equip in an
     /// empty armour or off-hand slot, and when no registered slot takes it. Worn armour and the
     /// off hand always stay with vanilla, whose slots decide whether their stack may leave.
-    pub(in crate::game) fn quick_move_into_inventory_extra(&mut self, conn: u32, slot: i16) -> bool {
+    pub(in crate::game) fn quick_move_into_inventory_extra(
+        &mut self,
+        conn: u32,
+        slot: i16,
+    ) -> bool {
         let Some(bindings) = self
             .lan
             .as_ref()
@@ -517,17 +536,41 @@ impl Game<'_> {
             if g.sender.menu_extra_rev < 3 || g.dead || g.spectator() {
                 return None;
             }
+            // The next click of a drag only ends it.
+            let menu = lan.menus.get(&conn)?.crafting.inventory.as_ref();
+            if menu.is_some_and(|menu| menu.quick_crafting()) {
+                return None;
+            }
             let stack = g.inventory.get(index)?.clone()?;
-            let equips = match horizon_client::item_sync::equippable_slot(&stack, self.items())
-                .as_deref()
-            {
-                Some("head") => g.armor[0].is_none(),
-                Some("chest") => g.armor[1].is_none(),
-                Some("legs") => g.armor[2].is_none(),
-                Some("feet") => g.armor[3].is_none(),
-                Some("offhand") => g.offhand.is_none(),
-                _ => false,
-            };
+            // As `InventoryMenu`'s own shift-click asks: a mod may hold the stack in its slot.
+            let gives_up = horizon_client::menu::apply_menu_slot_pickup(
+                Some(&*self),
+                horizon_client::menu::PLAYER_INVENTORY_MENU,
+                index,
+                &stack,
+                horizon_client::menu::SlotContext {
+                    player: Some(g.uuid),
+                    pos: None,
+                    container: mod_api::MenuContainer::Player,
+                    slots: &[],
+                    main_crafting: None,
+                    grid: &g.craft_grid,
+                    result: std::slice::from_ref(&g.craft_result),
+                    snapshot: None,
+                },
+            );
+            if !gives_up {
+                return None;
+            }
+            let equips =
+                match horizon_client::item_sync::equippable_slot(&stack, self.items()).as_deref() {
+                    Some("head") => g.armor[0].is_none(),
+                    Some("chest") => g.armor[1].is_none(),
+                    Some("legs") => g.armor[2].is_none(),
+                    Some("feet") => g.armor[3].is_none(),
+                    Some("offhand") => g.offhand.is_none(),
+                    _ => false,
+                };
             (!equips).then_some((g.uuid, stack))
         }) else {
             return false;
@@ -546,7 +589,7 @@ impl Game<'_> {
             return false;
         };
         for (id, def) in mod_api::__private::parts_installation::inventory_slots() {
-            let Some((provider, key)) = def.behavior.place(self, player) else {
+            let Some(ModPlace { provider, key, .. }) = def.behavior.place(self, player) else {
                 continue;
             };
             let backing = def.behavior.provenance_place(self, player);
@@ -783,8 +826,15 @@ fn click_inventory_extra_pickup(
 
 /// Move the stack at the mod place `at` into the player's inventory as `moveItemStackTo(9, 45)`
 /// does: onto matching stacks, then into empty slots, main inventory before hotbar. What finds
-/// no room stays at `at`. `max` is the stack's largest size.
-fn quick_move_to_inventory(host: &mut dyn ServerHost, player: u128, at: &ItemPlace, max: u32) {
+/// no room stays at `at`. `backing` is where `at` keeps its stack, which is no destination when
+/// it is a player slot itself; `max` is the stack's largest size.
+fn quick_move_to_inventory(
+    host: &mut dyn ServerHost,
+    player: u128,
+    at: &ItemPlace,
+    backing: Option<&ItemPlace>,
+    max: u32,
+) {
     let _ = host.transaction(|host, tx| -> Result<(), ()> {
         let held = at.resource(host).ok_or(())?;
         let have = at.amount(host);
@@ -795,6 +845,9 @@ fn quick_move_to_inventory(host: &mut dyn ServerHost, player: u128, at: &ItemPla
         for merge in [true, false] {
             for slot in (9..36).chain(0..9) {
                 let place = ItemPlace::PlayerSlot { player, slot };
+                if backing == Some(&place) {
+                    continue;
+                }
                 let here = place.resource(host);
                 if here.is_some() != merge || here.is_some_and(|here| here != held) {
                     continue;

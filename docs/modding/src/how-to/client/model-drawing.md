@@ -288,8 +288,9 @@ Each mob and player in view gets the render hook pair once a frame, NeoForge's
 1. `render_player_pre(player, who, draw, hidden, canceled)`, for a player only (`who` is its
    profile name and whether it is this window's own);
 2. `render_living_pre(entity, draw, hidden, canceled)`, before the entity's model;
-3. `render_worn_equipment(entity, equipment)`, when neither pre hook canceled
-   ([below](#a-living-entitys-armour-and-held-items));
+3. `render_worn_equipment(entity, equipment)` and `render_living_tint(entity, tint)`, when neither
+   pre hook canceled ([below](#a-living-entitys-armour-and-held-items),
+   [tint](#tinting-a-mobs-or-players-own-model));
 4. the model and its vanilla layers, or in their place the renderer a mod registered for its type
    ([entity renderers](entity-renderers.md)), then the layers mods added to its type
    ([entity layers](entity-layers.md));
@@ -399,6 +400,29 @@ Typed humanoid parts have separate storage, so all twelve fit alongside the eigh
 - In `render_player_pre`, `hidden.hide_named("cape")` leaves out the player's cape instead (vanilla's
   `showCape`): what a mod's armour over the back needs, as Mekanism's MekaSuit hides it.
 
+## Tinting a mob's or player's own model
+
+`render_living_tint(entity, tint)` colours the model vanilla draws, or makes it see-through, without
+replacing it. It is asked once a frame for each mob and player in view, this window's own included,
+right after `render_living_pre` when neither pre hook canceled. `event.tint` starts white
+(`0xFFFFFFFF`, ARGB) and multiplies the model's own tint (`LivingEntityRenderer.getModelTint`: a
+tropical fish's base colour, a wet or angry wolf's), as vanilla's `ARGB.multiply` does. An alpha
+below 255 draws the model translucent, as vanilla draws an invisible teammate's; on a body the game
+already draws see-through it multiplies that body's alpha.
+
+```rust,ignore
+fn render_living_tint(&self, _: &dyn ClientHost, event: &mut RenderLivingTintEvent<'_>) {
+    if event.entity.custom_name == Some("ghost") {
+        event.tint = 0x80FF_FFFF; // half see-through
+    }
+}
+```
+
+Only the entity's own model takes the tint, with its emissive overlay and the parts a `.jem`
+textures itself. Its armour, held items and other layers, and the mods' layers, keep their colours:
+colour what it wears and holds with `render_worn_equipment` ([below](#a-living-entitys-armour-and-held-items)).
+A type drawn by a mod's registered renderer draws its own colours. With no listener nothing is asked.
+
 ## A player's skin for your own model
 
 A mod that builds a player's model itself (a 3D map drawing every player from above, a
@@ -481,12 +505,12 @@ draw.unlit(false);
 
 ### Posing a player's body
 
-`set_player_pose(player, who, player_uuid, pose)` lets a mod pose a player's head, body, arms and legs, as an emote
+`set_player_pose(player, who, player_ref, pose)` lets a mod pose a player's head, body, arms and legs, as an emote
 or a body tracker does. It is asked once a frame for each other player in the level and for this
 window's own player, before the frame draws any of them, and only while a mod listens: with none,
 nothing is posed or built. `player` is the render state at the frame's partial tick (`partial`,
 `age`), so a mod times its animation between ticks itself; `who` is the profile name and whether it
-is this window's own player, and `player_uuid` the profile's UUID, the one the server knows the player
+is this window's own player, and `player_ref` its handle, whose `uuid()` is the one the server knows the player
 by, so a pose a mod's payload names by UUID finds its model. A player whose name or UUID the client
 doesn't know yet is not asked, as for `render_player_pre`.
 

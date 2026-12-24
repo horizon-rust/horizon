@@ -794,6 +794,13 @@ fn handle_method(
     if GOAL_VIEW_READS.contains(&name) {
         docs.push_str("///\n/// In a mob's goal tick ([`GoalContext::host`](crate::GoalContext::host)) this reads\n/// the active mob or a disjoint live mob when available; player reads use the\n/// game host. Other unsupported reads retain their typed refusal.\n");
     }
+    if let Some(deprecated) = entry
+        .attrs
+        .iter()
+        .find(|attr| attr.path().is_ident("deprecated"))
+    {
+        docs.push_str(&format!("{}\n", deprecated.to_token_stream()));
+    }
     let backend = match (mutable, tier.client()) {
         (true, true) => "client_backend_mut_of",
         (true, false) => "backend_mut_of",
