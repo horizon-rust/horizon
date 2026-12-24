@@ -53,8 +53,15 @@ impl Renderer {
             copies.section(key, mesh);
         }
         let facts = MeshFacts::of(mesh);
+        let had_upload_time = self.section_uploaded.contains_key(&key);
         let fading = self.before_mesh(key, &facts);
         let mut section = self.upload_mesh(mesh, crate::mesher::UV_STEPS as u16);
+        // `before_mesh` stamped a first mesh's upload time; with no room in the arena nothing
+        // was uploaded, so the stamp goes: a later upload fades in from its own time, and
+        // `is_section_compiled_and_visible` does not read a fade that never began.
+        if section.is_none() && !facts.empty && !had_upload_time {
+            self.section_uploaded.remove(&key);
+        }
         if let Some(s) = section.as_mut().filter(|_| self.ray_looks) {
             s.ray_looks = [&mesh.solid_looks, &mesh.translucent_looks].map(|l| l[..].into());
         }
