@@ -520,15 +520,19 @@ impl Game<'_> {
                     [ox + dx, oy + dy, 16.0, 16.0],
                     horizon_client::widgets::Kind::Slot,
                 );
-                let Some(stack) = window.stack(slot) else {
-                    continue;
-                };
                 let (x, y) = (ox + dx, oy + dy);
                 let over = hovered_slot == Some(slot);
                 let index = (slot - Creative::DISPLAY) as i32;
                 if over {
                     self.draw_slot_highlight(batch, false, x, y, Some(("creative", index)));
                 }
+                // An empty cell is a slot too: it lights up like a full one.
+                let Some(stack) = window.stack(slot) else {
+                    if over {
+                        self.draw_slot_highlight(batch, true, x, y, Some(("creative", index)));
+                    }
+                    continue;
+                };
                 self.draw_item(batch, stack, x, y);
                 if horizon_client::widgets::narrating() {
                     // The item, with its column and row in the grid (26.4).
