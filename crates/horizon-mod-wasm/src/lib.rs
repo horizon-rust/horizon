@@ -819,7 +819,10 @@ fn initialize_modules(modules: &[WasmMod], inventory: &[mod_api::PackageInfo]) -
     succeeded
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the start's inputs, each from another source"
+)]
 fn load_available_std(
     std: Option<&[u8]>,
     packages: Vec<WasmPackage>,
@@ -906,7 +909,10 @@ fn group_uses<'a>(uses: &UsesById, ids: impl Iterator<Item = &'a str>) -> Option
     Some(all)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the start's inputs, each from another source"
+)]
 fn load_with_cache(
     std_member: &[u8],
     packages: Vec<WasmPackage>,
