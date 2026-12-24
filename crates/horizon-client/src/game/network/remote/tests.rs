@@ -1515,20 +1515,25 @@ fn a_servers_spawn_keeps_its_dimension_for_the_compass() {
     with_game(|game| {
         let (_reader, _writer) = connect_menu_test(game);
         spawn_menu_test(game);
-        for dimension in ["minecraft:the_nether", "minecraft:overworld"] {
+        // The Nether's spawn lies outside the border of the level the player is in.
+        game.border.set_size(100.0);
+        for (dimension, pos) in [
+            ("minecraft:the_nether", [500, 70, -900]),
+            ("minecraft:overworld", [5, 70, -9]),
+        ] {
             // The level state is kept for a frame.
             game.frames += 1;
             game.handle_packet(C::SetDefaultSpawnPosition(SetDefaultSpawnPosition {
                 pos: GlobalPos {
                     dimension: dimension.into(),
-                    pos: [5, 70, -9],
+                    pos,
                 },
                 yaw: 0.0,
                 pitch: 0.0,
             }))
             .unwrap();
             let target = game.with_item_level(|level| level.respawn.clone()).unwrap();
-            assert_eq!((&*target.dimension, target.pos), (dimension, [5, 70, -9]));
+            assert_eq!((&*target.dimension, target.pos), (dimension, pos));
         }
     });
 }
