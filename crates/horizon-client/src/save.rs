@@ -5917,6 +5917,20 @@ pub fn restore_level_data_from_old(dir: &Path) -> bool {
 fn backup_stamp() -> String {
     chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
 }
+/// Keep the damaged file under a recovery name before allowing new progress.
+/// Linking first prevents replacing a backup made in the same second.
+pub fn set_aside_player_json(path: &Path) -> std::io::Result<PathBuf> {
+    let stem = path
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .ok_or_else(|| std::io::Error::other("invalid player file name"))?;
+    let backup = path.with_file_name(format!("{stem}_corrupted_{}.json", backup_stamp()));
+    fs::hard_link(path, &backup)?;
+    sync_folder(path)?;
+    fs::remove_file(path)?;
+    Ok(backup)
+}
+
 /// `LevelStorageAccess.getUnfixedDataTagWithFallback`, which the dedicated server's `Main` calls:
 /// a level.dat that does not read falls back to level.dat_old, which is restored in its place
 /// (`restoreLevelDataFromOld`). Whether it did; `false` leaves the world as it was, for the
