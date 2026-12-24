@@ -1,6 +1,6 @@
 //! The types a published SDK lets mods write out in full keep their field and variant sets
 //! (`docs/design/mod-api/struct-kinds.md`).
-use crate::diff::{ChangeKind, Class, diff};
+use crate::diff::{ChangeKind, Class, container, diff};
 use crate::{Surface, Type, TypeKind, leaf};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -19,7 +19,17 @@ pub struct Break {
 pub fn newly_broken(published: &Surface, old: &Surface, new: &Surface) -> BTreeMap<Break, String> {
     let before = breaks(published, old);
     let mut now = breaks(published, new);
-    now.retain(|broken, _| !before.contains_key(broken));
+    // A change that brings back a part of what the base had dropped doesn't break the rest.
+    let had: BTreeSet<&str> = old.entries().map(|(id, _)| id).collect();
+    let paths = public_paths(old);
+    now.retain(|broken, _| {
+        let whole = container(&broken.id).unwrap_or_else(|| broken.id.clone());
+        let kept = match &broken.path {
+            Some(path) => paths.get(&*broken.id).is_some_and(|p| p.contains(path)),
+            None => had.contains(&*whole),
+        };
+        kept && !before.contains_key(broken)
+    });
     now
 }
 
@@ -76,14 +86,8 @@ pub fn explained(ids: &BTreeSet<String>, id: &str, old: &Surface, new: &Surface)
     if ids.contains(id) {
         return true;
     }
-    let owner = match id.strip_prefix("method:") {
-        Some(path) => path
-            .rsplit_once("::")
-            .map(|(path, _)| format!("trait:{path}")),
-        None => id.rsplit_once('.').map(|(path, _)| path.to_owned()),
-    };
     let lists = |surface: &Surface, id: &str| surface.entries().any(|(entry, _)| entry == id);
-    owner.is_some_and(|owner| {
+    container(id).is_some_and(|owner| {
         ids.contains(&owner) && (!lists(new, &owner) || !(lists(old, id) || lists(new, id)))
     })
 }
@@ -271,6 +275,25 @@ mod tests {
         let broken = newly_broken(&published, &base, &exported(&["give", "new::give"]));
         let paths: Vec<_> = broken.keys().map(|b| (&*b.id, b.path.as_deref())).collect();
         assert_eq!(paths, [("fn:give", Some("items::give"))]);
+    }
+
+    #[test]
+    fn bringing_back_a_part_of_what_was_gone_breaks_nothing() {
+        let none = surface(&[]);
+        let published = exported(&["give", "items::give"]);
+        assert!(newly_broken(&published, &none, &exported(&["give"])).is_empty());
+        let screen = |members| {
+            surface(&[Shape {
+                name: "Screen",
+                kind: TypeKind::Struct,
+                open: true,
+                members,
+                hidden: "",
+            }])
+        };
+        let (published, back) = (screen(&["a", "b"]), screen(&["a", "c"]));
+        assert!(newly_broken(&published, &none, &back).is_empty());
+        assert!(!newly_broken(&published, &published, &back).is_empty());
     }
 
     #[test]

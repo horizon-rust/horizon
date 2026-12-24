@@ -236,7 +236,7 @@ fn entries(surface: &Surface) -> BTreeMap<String, Entry> {
 
 /// The container of a member record: a trait method's or associated item's trait, a field's
 /// or variant's type, a hook argument's hook.
-fn container(id: &str) -> Option<String> {
+pub(crate) fn container(id: &str) -> Option<String> {
     let (kind, rest) = id.split_once(':')?;
     match kind {
         "method" | "assoc" => Some(format!("trait:{}", rest.rsplit_once("::")?.0)),
