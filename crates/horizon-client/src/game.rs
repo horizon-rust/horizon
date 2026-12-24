@@ -7001,7 +7001,6 @@ impl Game<'_> {
         self.skin_models
             .borrow_mut()
             .restart(&mut self.skin_frame.borrow_mut());
-        *self.distant_mobs.get_mut() = Default::default();
         self.skin_frame.borrow_mut().clear_draws();
     }
     /// Voxel traversal that also stops at fluid source blocks (bucket pick).
