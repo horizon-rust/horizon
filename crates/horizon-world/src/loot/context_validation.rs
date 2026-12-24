@@ -27,30 +27,43 @@ impl LootData {
     fn faulty_table_report(&self) -> Vec<String> {
         let mut names: Vec<&String> = self.tables.0.keys().collect();
         names.sort_unstable();
-        let (mut report, mut faulty, mut visits) = (Vec::new(), 0, 0);
+        // One walk for all, so a resource many tables share is checked once.
+        // FISHING's parameters are a superset of CHEST's, and a table of another type has its
+        // own: only what is wrong in every context is reported.
+        let mut walk = Validation::new(self, true);
+        walk.any_context = true;
+        let (mut report, mut faulty, mut unchecked, mut visits) = (Vec::new(), 0, 0, 0);
         for name in names {
-            // FISHING's parameters are a superset of CHEST's, and a table of another type has
-            // its own: only what is wrong in every context is reported.
-            let mut walk = Validation::new(self, true);
-            walk.any_context = true;
-            if let Err(problem) = walk.reference(Registry::Table, name) {
-                faulty += 1;
-                if faulty <= REPORTED {
-                    let culprit = walk
-                        .culprit
-                        .map_or_else(String::new, |id| format!(" ({id})"));
-                    report.push(format!("Faulty loot table {name}: {problem}{culprit}"));
+            // A pack of huge tables must not hold up the load.
+            if visits > MAX_VISITS * 16 {
+                unchecked += 1;
+                continue;
+            }
+            walk.visits = 0;
+            walk.culprit = None;
+            match walk.reference(Registry::Table, name) {
+                Ok(_) => {}
+                Err(OVER_BUDGET) => unchecked += 1,
+                Err(problem) => {
+                    faulty += 1;
+                    if faulty <= REPORTED {
+                        let culprit = walk
+                            .culprit
+                            .take()
+                            .map_or_else(String::new, |id| format!(" ({id})"));
+                        report.push(format!("Faulty loot table {name}: {problem}{culprit}"));
+                    }
                 }
             }
-            // A pack of huge tables must not hold up the load.
             visits += walk.visits;
-            if visits > MAX_VISITS * 16 {
-                report.push("Too much loot data: the remaining tables are not checked".into());
-                break;
-            }
         }
         if faulty > REPORTED {
             report.push(format!("{} more faulty loot tables", faulty - REPORTED));
+        }
+        if unchecked > 0 {
+            report.push(format!(
+                "Loot tables not checked, the check's budget being used up: {unchecked}"
+            ));
         }
         report
     }
@@ -68,7 +81,8 @@ const MAX_DEPTH: u32 = 512;
 /// The most steps one walk takes. A tag is walked member by member each time it is named, so a
 /// few small files could otherwise ask for any amount of work.
 const MAX_VISITS: u32 = 1 << 18;
-const TOO_LARGE: &str = "the loot resources are too deep or too large to check";
+const TOO_DEEP: &str = "the loot resources nest too deeply";
+const OVER_BUDGET: &str = "the check's budget is used up";
 
 #[derive(Clone, Copy, Eq, Hash, PartialEq)]
 enum Registry {
@@ -81,8 +95,11 @@ struct Validation<'a> {
     data: &'a LootData,
     fishing: bool,
     visiting: HashSet<(Registry, String)>,
-    completed: HashMap<(Registry, String), Option<bool>>,
+    /// What passed, with how many steps deep its walk went.
+    completed: HashMap<(Registry, String), (Option<bool>, u32)>,
     depth: u32,
+    /// The deepest step since the resource being walked was entered.
+    peak: u32,
     visits: u32,
     /// Every context parameter counts as present and no branch as dead: the check at load.
     any_context: bool,
@@ -98,6 +115,7 @@ impl<'a> Validation<'a> {
             visiting: HashSet::new(),
             completed: HashMap::new(),
             depth: 0,
+            peak: 0,
             visits: 0,
             any_context: false,
             culprit: None,
@@ -107,10 +125,11 @@ impl<'a> Validation<'a> {
     /// Every cycle of the recursion passes through here.
     fn step<T>(&mut self, walk: impl FnOnce(&mut Self) -> Check<T>) -> Check<T> {
         if self.depth == MAX_DEPTH {
-            return Err(TOO_LARGE);
+            return Err(TOO_DEEP);
         }
         self.visit()?;
         self.depth += 1;
+        self.peak = self.peak.max(self.depth);
         let result = walk(self);
         self.depth -= 1;
         result
@@ -118,7 +137,7 @@ impl<'a> Validation<'a> {
 
     fn visit(&mut self) -> Check {
         if self.visits == MAX_VISITS {
-            return Err(TOO_LARGE);
+            return Err(OVER_BUDGET);
         }
         self.visits += 1;
         Ok(())
@@ -128,7 +147,12 @@ impl<'a> Validation<'a> {
         // Counted before the memo: each member of a tag costs a visit.
         self.visit()?;
         let id = (registry, loot_id(id));
-        if let Some(&known) = self.completed.get(&id) {
+        if let Some(&(known, height)) = self.completed.get(&id) {
+            // Met further in than where it passed, it may no longer fit.
+            if self.depth + height > MAX_DEPTH {
+                return Err(TOO_DEEP);
+            }
+            self.peak = self.peak.max(self.depth + height);
             return Ok(known);
         }
         let value = match registry {
@@ -144,6 +168,7 @@ impl<'a> Validation<'a> {
             self.culprit = Some(named(registry, &id.1));
             return Err("a loot resource refers to itself");
         }
+        let outer = std::mem::replace(&mut self.peak, self.depth);
         let result = match registry {
             Registry::Table => self.table(value).map(|()| None),
             Registry::Modifier => self.modifier(value).map(|()| None),
@@ -151,8 +176,9 @@ impl<'a> Validation<'a> {
         };
         self.visiting.remove(&id);
         if let Ok(known) = result {
-            self.completed.insert(id, known);
+            self.completed.insert(id, (known, self.peak - self.depth));
         }
+        self.peak = self.peak.max(outer);
         result
     }
 
@@ -605,5 +631,50 @@ mod tests {
              (table minecraft:gone_10)"
         );
         assert_eq!(report[20], "6 more faulty loot tables");
+    }
+
+    #[test]
+    fn the_load_checks_a_shared_table_once_and_sets_the_budget_apart() {
+        let naming = |id: &str| json!({"type": "minecraft:loot_table", "value": id});
+        let table = |entries: Vec<Value>| json!({"pools": [{"rolls": 1, "entries": entries}]});
+        // 1,100 valid tables that all use one of 1,000 entries.
+        let item = json!({"type": "minecraft:item", "name": "minecraft:stone"});
+        let shared = ("loot_table/shared.json".to_owned(), table(vec![item; 1000]));
+        let users = (0..1100).map(|i| {
+            let user = table(vec![naming("minecraft:shared")]);
+            (format!("loot_table/user_{i}.json"), user)
+        });
+        let loot = loot_with("shared", users.chain([shared]));
+        assert_eq!(loot.faulty_table_report(), Vec::<String>::new());
+
+        // One table that names a tag of 1,000 tables 1,000 times: too much work, not a fault.
+        let members: Vec<_> = (0..1000).map(|i| format!("minecraft:{i}")).collect();
+        let tag = (
+            "tags/loot_table/wide.json".to_owned(),
+            json!({"values": members}),
+        );
+        let files = (0..1000).map(|i| (format!("loot_table/{i}.json"), json!({"pools": []})));
+        let fan = table(vec![naming("#minecraft:wide"); 1000]);
+        let fan = ("loot_table/fan.json".to_owned(), fan);
+        let loot = loot_with("fan", files.chain([tag, fan]));
+        assert_eq!(
+            loot.faulty_table_report(),
+            ["Loot tables not checked, the check's budget being used up: 1"]
+        );
+    }
+
+    #[test]
+    fn the_load_reports_a_deep_chain_whatever_was_checked_before_it() {
+        // Sorted from the end of the chain: each table finds the next one already checked.
+        let files = (0..400).map(|i| {
+            let entries = match i {
+                0 => json!([]),
+                _ => json!([{"type": "minecraft:loot_table", "value": format!("minecraft:{:03}", i - 1)}]),
+            };
+            let table = json!({"pools": [{"rolls": 1, "entries": entries}]});
+            (format!("loot_table/{i:03}.json"), table)
+        });
+        let report = loot_with("deep-report", files).faulty_table_report();
+        assert!(report[0].contains("nest too deeply"), "{report:?}");
     }
 }
