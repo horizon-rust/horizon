@@ -198,6 +198,8 @@ impl Game<'_> {
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 self.stats = Default::default();
+                // handleLogin's new ClientLevel owns the maps; a Respawn carries them over.
+                self.maps.forget_level();
                 self.mining = None;
                 self.potions.effects.clear();
                 self.riding = None;
