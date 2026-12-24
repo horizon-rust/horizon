@@ -633,7 +633,7 @@ pub(super) fn compile(
     let asks = inventory.added_crates > 0 || !local_macros.is_empty();
     inventory.proc_macros.extend(local_macros);
     if asks && !options.consent.is_some_and(|ask| ask(&inventory)) {
-        return Err(crate::i18n::tr("Registry dependency compilation was not approved").into());
+        return Err(inventory.refusal().into());
     }
     let shared = stage_shared_libraries(
         out,

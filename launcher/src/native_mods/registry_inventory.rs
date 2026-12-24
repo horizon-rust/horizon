@@ -46,6 +46,14 @@ impl Inventory {
             &[("count", &self.added_crates.to_string())],
         )
     }
+    /// What the build says when the player declines.
+    pub(super) fn refusal(&self) -> String {
+        if self.added_crates > 0 {
+            return crate::i18n::tr("Registry dependency compilation was not approved").to_owned();
+        }
+        let what = crate::i18n::tr("Compiling the mod's own proc macros was not approved");
+        format!("{what}: {}", self.proc_macros.join(", "))
+    }
     pub fn detail(&self) -> String {
         let none = crate::i18n::tr("None");
         let scripts = self.build_scripts.join(", ");
@@ -806,5 +814,8 @@ checksum='{}'
         let shown = format!("{}\n{}", inventory.label(), inventory.detail());
         assert!(!shown.to_lowercase().contains("registry"), "{shown}");
         assert!(shown.contains("bundled-derive 1.0.0"), "{shown}");
+        let refused = inventory.refusal();
+        assert!(!refused.to_lowercase().contains("registry"), "{refused}");
+        assert!(refused.contains("bundled-derive 1.0.0"), "{refused}");
     }
 }

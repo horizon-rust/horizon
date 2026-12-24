@@ -1,4 +1,5 @@
 {
+  "Compiling the mod's own proc macros was not approved": "Компиляция собственных процедурных макросов мода не была разрешена",
   "Native mod runs its own code while compiling": "Нативный мод запускает собственный код при компиляции",
   "The mod brings its own proc macros: native code that runs on this computer during compilation, before the game starts. Declining stops the compilation.": "Мод содержит собственные процедурные макросы: это нативный код, который выполняется на этом компьютере во время компиляции, до запуска игры. Отказ остановит компиляцию.",
   "\"I'm playing\" ping": "Сигнал «Я играю»",
