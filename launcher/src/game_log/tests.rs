@@ -233,6 +233,9 @@ fn a_name_that_marks_a_token_does_not_keep_the_token_in_the_log() {
     let names = vec!["token".to_string(), "accessToken".to_string()];
     let out = private("token:abc123:069a79f4 --accessToken sekret", None, &names);
     assert!(!out.contains("abc123") && !out.contains("sekret"), "{out}");
+    let home = Path::new("/home/Session ID is");
+    let out = private("/home/Session ID is abc123", Some(home), &[]);
+    assert!(!out.contains("abc123"), "{out}");
 }
 
 #[test]

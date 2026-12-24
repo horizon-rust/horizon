@@ -221,7 +221,8 @@ pub fn names(homes: &[&Path]) -> Vec<String> {
 pub fn private(text: &str, home: Option<&Path>, names: &[String]) -> String {
     // Borrowed until something actually changes: a name that never occurs in the log must
     // not cost a copy of the whole log per name.
-    let mut out: Cow<'_, str> = Cow::Borrowed(text);
+    // Tokens first: replacing the home folder or a name could take away what marks one.
+    let mut out = without_tokens(Cow::Borrowed(text));
     if let Some(home) = home
         .map(|h| h.to_string_lossy().into_owned())
         .filter(|h| h.len() > 1)
@@ -230,8 +231,6 @@ pub fn private(text: &str, home: Option<&Path>, names: &[String]) -> String {
         out = replace_all(out, &home.replace('\\', "/"), "~");
         out = replace_all(out, &home.replace('/', "\\"), "~");
     }
-    // Before the names: a player called `token` would otherwise take away what marks one.
-    out = without_tokens(out);
     for name in names {
         out = replace_word(out, name, "<player>");
     }
