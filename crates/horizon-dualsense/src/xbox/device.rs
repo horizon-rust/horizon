@@ -795,6 +795,10 @@ impl Writer {
                 Some(at) => rx.recv_timeout(at.saturating_duration_since(Instant::now())),
                 None => rx.recv().map_err(|_| RecvTimeoutError::Disconnected),
             };
+            // Not what was queued before the Link went.
+            if self.stop.load(Ordering::Relaxed) {
+                break;
+            }
             match message {
                 Ok(Message::Rumble(rumble, sent)) => {
                     if WORKERS.must_wait(self.target, &self.stop) {
