@@ -18,6 +18,8 @@ fn game(test: impl FnOnce(&mut Game<'_>)) {
     with_guests(|game| {
         game.build_registries();
         game.set_allow_commands(true);
+        // The guests are entities 12 and 13.
+        game.next_entity = game.next_entity.max(13);
         game.world.chunks.insert(
             (0, 0),
             std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
