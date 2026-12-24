@@ -6630,7 +6630,7 @@ impl Hub {
                     }
                 }
                 S::Punch(p) => {
-                    self.anticheat_swing(i, events);
+                    self.anticheat_swing(i);
                     events.push(HostEvent::Packet(conn, Box::new(S::Punch(p))));
                 }
                 S::ClientTickEnd(_) => {

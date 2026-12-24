@@ -67,8 +67,6 @@ pub struct Anticheat {
     dropped_logs: Arc<AtomicU64>,
     /// The backlog credit of players who left, with the hub tick they left on.
     lag_credits: Arc<Mutex<HashMap<u128, (LagCredit, u64)>>>,
-    /// `timer` / `autoclicker` wall-clock reference.
-    start: Instant,
     /// When the previous server tick started, for the timer's balance and wall-clock VL decay.
     pub(super) last_tick: Option<Instant>,
     #[cfg(any(test, feature = "test-anticheat-clock"))]
@@ -174,7 +172,6 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: None,
-            start: Instant::now(),
             clock_ms: 0.0,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -208,7 +205,6 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: self.test_now_ms,
-            start: self.start,
             clock_ms: self.clock_ms,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -308,15 +304,6 @@ impl Anticheat {
         } else {
             hub_ticks as f64 * 50.0
         }
-    }
-
-    /// Wall-clock time (ms) at which a packet being read arrives.
-    fn arrival_ms(&self) -> f64 {
-        #[cfg(any(test, feature = "test-anticheat-clock"))]
-        if let Some(now) = self.test_now_ms {
-            return now;
-        }
-        self.start.elapsed().as_secs_f64() * 1000.0
     }
 
     /// Supply the elapsed time used by flags and violation-level reads in a test fixture.
@@ -692,6 +679,7 @@ impl Hub {
 
     /// ServerboundClientTickEndPacket: one client tick spent.
     pub(super) fn anticheat_tick_end(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        self.anticheat_clicks(i, events);
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
@@ -821,34 +809,20 @@ impl Hub {
                 .iter()
                 .find(|g| g.entity_id == target && g.placed && g.dimension == attacker.dimension)
             {
-                use horizon_anticheat::combat::ReachOutcome;
                 let dims = victim.dimensions();
-                let hw = f64::from(dims.width) * 0.5;
-                let h = f64::from(dims.height);
-                let victim_pos = victim.position;
-                let reach_foul = match victim.anticheat.target_history.check_reach_lag_comp(
+                let reach_foul = victim.anticheat.target_history.check_reach_lag_comp(
                     attacker_eye,
-                    now_ticks,
+                    horizon_anticheat::combat::TargetPosSample {
+                        tick: now_ticks,
+                        pos: victim.position,
+                        half_width: f64::from(dims.width) * 0.5,
+                        height: f64::from(dims.height),
+                    },
                     ping_ms,
                     attacker_creative,
                     Some(attacker_reach),
                     &ac.config.reach,
-                ) {
-                    ReachOutcome::Exceeded(foul) => Some(foul),
-                    ReachOutcome::InRange => None,
-                    ReachOutcome::NoHistory => horizon_anticheat::combat::check_reach_with_attr(
-                        horizon_anticheat::combat::ReachInput {
-                            attacker_eye,
-                            target_pos: victim_pos,
-                            target_half_width: hw,
-                            target_height: h,
-                            creative: attacker_creative,
-                            ping_ms,
-                        },
-                        Some(attacker_reach),
-                        &ac.config.reach,
-                    ),
-                };
+                );
                 if let Some(foul) = reach_foul {
                     let hitbox_miss =
                         foul.hitbox_ray(attacker_eye, attacker_yaw, attacker_pitch, 0.45);
@@ -999,40 +973,47 @@ impl Hub {
     }
 
     /// ServerboundPunchPacket: the arm swung, for `combat` and `autoclicker`.
-    pub(super) fn anticheat_swing(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+    pub(super) fn anticheat_swing(&mut self, i: usize) {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        let arrival_ms = ac.arrival_ms();
         let run_auto = ac.config.runs(Check::Autoclicker);
-        let auto_cfg = ac.config.autoclicker.clone();
-        let foul = self.guests.update(i, |g| {
+        self.guests.update(i, |g| {
             g.anticheat.attacks.swing();
-            // Attack held on a block swings every tick: no click to time.
+            // Attack held on a block swings every tick: no click to count.
             if run_auto && !g.anticheat.digs.mining() {
-                g.anticheat.autoclicker.record_click(arrival_ms, &auto_cfg)
-            } else {
-                None
+                g.anticheat.autoclicker.click();
             }
         });
+    }
+
+    /// ServerboundClientTickEndPacket for `autoclicker`: the client tick's clicks are all heard.
+    fn anticheat_clicks(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return;
+        };
+        if !ac.config.runs(Check::Autoclicker) {
+            return;
+        }
+        let config = &ac.config.autoclicker;
+        let max_drift = config.max_drift_clicks;
+        let foul = (self.guests).update(i, |g| g.anticheat.autoclicker.tick_end(config));
         if let Some(foul) = foul {
             let detail = format!(
-                "robotic click cadence (mean {:.1}ms, var {:.2}ms^2, entropy {:.2})",
-                foul.mean_ms, foul.variance_ms2, foul.entropy
+                "clicked {:.1} times a second for 10 s, never more than {:.2} clicks off that rate",
+                foul.clicks_per_second, foul.drift_clicks
             );
             self.flag_with_evidence(
                 i,
                 Check::Autoclicker,
                 2.0,
                 &detail,
-                foul.variance_ms2,
-                auto_cfg.max_variance_ms2,
+                foul.drift_clicks,
+                max_drift,
                 Some(horizon_anticheat::SignalKind::ClickCadence),
                 Some(CheckEvidence::Autoclicker {
-                    mean_ms: foul.mean_ms,
-                    variance_ms2: foul.variance_ms2,
-                    entropy: foul.entropy,
-                    consistency: foul.consistency,
+                    clicks_per_second: foul.clicks_per_second,
+                    drift_clicks: foul.drift_clicks,
                 }),
                 events,
                 Setback::Allow(None),
@@ -2062,10 +2043,8 @@ impl Hub {
                     gcd_anomaly: expected,
                 },
                 Check::Autoclicker => CheckEvidence::Autoclicker {
-                    mean_ms: observed,
-                    variance_ms2: observed,
-                    entropy: expected,
-                    consistency: 0.0,
+                    clicks_per_second: 0.0,
+                    drift_clicks: observed,
                 },
                 Check::WorldInteraction => CheckEvidence::WorldInteraction {
                     observed_ticks: observed,

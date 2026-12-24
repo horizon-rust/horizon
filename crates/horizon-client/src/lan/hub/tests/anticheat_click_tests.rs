@@ -1,4 +1,5 @@
-//! `autoclicker` and attack held on a block: `continueAttack` swings the arm every tick it mines.
+//! `autoclicker`: clicks counted per client tick, and attack held on a block, where `continueAttack`
+//! swings the arm every tick it mines.
 use super::pending_move_tests::{InboxItem, drain, standing, tick_end};
 use super::*;
 use horizon_anticheat::{Check, Config};
@@ -28,11 +29,16 @@ fn dig(action: i32) -> S {
 
 /// One client tick, 50 ms after the last: `packets`, then a swing.
 fn tick(hub: &mut Hub, packets: Vec<S>) {
+    tick_with_swings(hub, packets, 1);
+}
+
+fn tick_with_swings(hub: &mut Hub, packets: Vec<S>, swings: usize) {
     hub.ticks += 1;
     let now = hub.ticks as f64 * 50.0;
     hub.anticheat.as_mut().unwrap().set_test_clock_ms(now);
     hub.guests.update(0, |g| {
-        let packets = packets.into_iter().chain([S::Punch(Empty), tick_end()]);
+        let swings = std::iter::repeat_with(|| S::Punch(Empty)).take(swings);
+        let packets = packets.into_iter().chain(swings).chain([tick_end()]);
         g.inbox.extend(packets.map(InboxItem::uncredited));
     });
     drain(hub);
@@ -65,12 +71,13 @@ fn attack_held_on_a_block_is_no_autoclicker() {
 }
 
 #[test]
-fn a_robotic_cadence_after_digging_is_still_caught() {
+fn a_steady_rate_after_digging_is_still_caught() {
     let mut hub = hub();
     tick(&mut hub, vec![dig(0)]);
     tick(&mut hub, vec![dig(2)]);
-    for _ in 0..30 {
-        tick(&mut hub, Vec::new());
+    // 13 clicks a second, as the client's ticks have them.
+    for t in 0..220 {
+        tick_with_swings(&mut hub, Vec::new(), (t + 1) * 13 / 20 - t * 13 / 20);
     }
     assert!(level(&hub) > 0.0);
 }

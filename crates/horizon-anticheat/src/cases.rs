@@ -143,10 +143,8 @@ pub enum CheckEvidence {
         expected: f64,
     },
     Autoclicker {
-        mean_ms: f64,
-        variance_ms2: f64,
-        entropy: f64,
-        consistency: f64,
+        clicks_per_second: f64,
+        drift_clicks: f64,
     },
     Rotation {
         mean_dyaw: f64,

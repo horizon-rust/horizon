@@ -433,14 +433,12 @@ checks! {
         snap_deg: f64 = 75.0,
     }
 
-    /// Autoclicker: click interval variance and Shannon entropy analysis (never flags human jitter).
+    /// Autoclicker: clicks at one steady rate for ten seconds, which no hand holds.
     autoclicker: Autoclicker => AutoclickerConfig [CheckMode::LogOnly, 8.0, 10.0, 0.4, 0, 2] {
-        /// Maximum mean click interval (ms) eligible for cadence analysis (125ms = 8 CPS).
-        max_interval_ms: f64 = 125.0,
-        /// Maximum variance (ms^2) considered robotic.
-        max_variance_ms2: f64 = 12.0,
-        /// Maximum Shannon entropy considered robotic.
-        max_entropy: f64 = 0.85,
+        /// Slower clicking is not judged: a held use key alone swings five times a second.
+        min_clicks_per_second: f64 = 8.0,
+        /// How far, in clicks, the count may stray from one steady rate and still be a machine's.
+        max_drift_clicks: f64 = 1.1,
     }
 
     /// Criticals: repeated hits claiming airborne/ground mismatch.
@@ -633,7 +631,7 @@ pub struct Player {
     pub target_history: combat::TargetHistory,
     /// Rotation / aim delta tracker.
     pub rotation: rotation::RotationTracker,
-    /// Click cadence tracker for autoclicker analysis.
+    /// Its clicks per client tick, for `autoclicker`.
     pub autoclicker: autoclicker::ClickTracker,
     /// World interaction tracker (fast-break / nuker / scaffold).
     pub world_tracker: world::WorldTracker,
