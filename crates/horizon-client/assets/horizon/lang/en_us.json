@@ -1359,6 +1359,8 @@
   "horizon.mods.warning.discouraged_missing": "Loading %s without %s is discouraged.%s",
   "horizon.mods.warning.override_discouraged": "Override applied: %s's manifest rule for %s warns instead of refusing.%s",
   "horizon.mods.warning.override_dropped": "Override applied: %s no longer enforces its manifest rule for %s.%s",
+  "horizon.mods.warning.skipped_data": "This mod's file %s has a mistake, so the game left it out: %s",
+  "horizon.mods.warning.skipped_data_more": "The game left out %s more of this mod's files. The game log names them.",
   "horizon.screenshot.canceled": "Screenshot canceled",
   "horizon.screenshot.success_hdr": "Saved screenshot as %s and %s",
   "horizon.graphics.os_energy_saver": "The OS's energy saver is on: the system's own switch, which these settings don't set.",

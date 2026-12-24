@@ -4129,8 +4129,10 @@ pub fn resolved_resources(
             }
         }
     }
+    horizon_mod_package::skipped_data::clear();
     data_repair::drop_invalid(&mut changes);
     old_names::update(&mut changes);
+    data_repair::drop_refused(&mut changes);
     let mut assets_base = base_source.clone();
     if prepared != base {
         // Held before the first read: a prune in another game can't retire it meanwhile.
