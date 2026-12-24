@@ -475,6 +475,61 @@ fn parse_search_page(found: &Value, query: &Query) -> Result<SearchPage, String>
     })
 }
 
+/// Whether a looked-up project is what a search of `kind` lists. A data pack's project says
+/// `mod`, whether or not it has a mod's files beside the data pack's.
+fn is_kind(p: &Value, kind: Kind) -> bool {
+    let named = p["project_type"].as_str().and_then(kind_of);
+    let lists = |field: &str, value: &str| {
+        p[field]
+            .as_array()
+            .is_some_and(|all| all.iter().any(|v| v == value))
+    };
+    let datapack = lists("loaders", "datapack") || lists("all_project_types", "datapack");
+    match kind {
+        Kind::DataPack => named == Some(Kind::DataPack) || (named == Some(Kind::Mod) && datapack),
+        Kind::Mod => {
+            named == Some(Kind::Mod)
+                && (!datapack || super::java::LOADERS.iter().any(|l| lists("loaders", l)))
+        }
+        _ => named == Some(kind),
+    }
+}
+
+/// The page of a `#slug` or `#id` search: the project when it is of the kind searched. The
+/// filters don't narrow it: the player asked for this one, and its support says how it runs.
+fn named_page(found: Option<&Value>, query: &Query) -> SearchPage {
+    let project = found
+        .filter(|p| query.offset == 0 && is_kind(p, query.kind))
+        .and_then(parse_project)
+        .map(|mut project| {
+            // `parse_project` keeps only the versions Horizon's own support reads. A Java
+            // instance's is asked about too ([`super::java_instance::Target::mark`]).
+            if let Some(v) = &query.filters.game_version {
+                let made_for = found.is_some_and(|p| strings(&p["game_versions"]).contains(v));
+                if made_for && !project.game_versions.contains(v) {
+                    project.game_versions.push(v.clone());
+                }
+            }
+            match query.kind {
+                Kind::DataPack => project.as_datapack(),
+                _ => project,
+            }
+        });
+    SearchPage {
+        total: Some(usize::from(project.is_some())),
+        projects: project.into_iter().collect(),
+        next_offset: None,
+    }
+}
+
+/// Whether a player may see and install this version: an unlisted one is left out of search,
+/// not withdrawn, and an unlisted project's can all be unlisted.
+fn offered(version: &Value) -> bool {
+    version["status"]
+        .as_str()
+        .is_none_or(|s| matches!(s, "listed" | "unlisted"))
+}
+
 impl Source for Modrinth {
     fn id(&self) -> SourceId {
         SourceId::Modrinth
@@ -485,6 +540,23 @@ impl Source for Modrinth {
     }
 
     fn search_page(&self, query: &Query) -> Result<SearchPage, String> {
+        if let Some(name) = self.id().named(&query.text) {
+            if query.offset > 0 {
+                return Ok(named_page(None, query));
+            }
+            let found = read_found(ask(&format!("{API}/project/{}", encode(name))))?;
+            let mut page = named_page(found.as_ref(), query);
+            // A project names no author, as a search hit does; without the answer it shows none.
+            for p in &mut page.projects {
+                let members = get(&format!("{API}/project/{}/members", encode(&p.id)));
+                p.author = details::modrinth_details(&Value::Null, &members.unwrap_or_default())
+                    .authors
+                    .into_iter()
+                    .next()
+                    .unwrap_or_default();
+            }
+            return Ok(page);
+        }
         let found = get(&search_url(query))?;
         parse_search_page(&found, query)
     }
@@ -502,7 +574,7 @@ impl Source for Modrinth {
                 .as_array()
                 .into_iter()
                 .flatten()
-                .filter(|v| v["status"].as_str().is_none_or(|s| s == "listed"))
+                .filter(|v| offered(v))
                 .filter_map(parse_version),
         );
         if project.kind == Kind::Shader {
@@ -575,20 +647,37 @@ impl Source for Modrinth {
     }
 }
 
-fn get(url: &str) -> Result<Value, String> {
-    let response = super::download::agent(url)
+/// What a request came back with.
+type Answer = Result<ureq::Response, Box<ureq::Error>>;
+
+fn ask(url: &str) -> Answer {
+    super::download::agent(url)
         .get(url)
         .call()
-        .map_err(|e| match e {
-            ureq::Error::Status(429, _) => {
-                "Modrinth asks to slow down: try again in a minute.".into()
-            }
-            ureq::Error::Status(code, _) => format!("Modrinth answered {code}."),
-            ureq::Error::Transport(t) => format!("No connection to Modrinth: {t}"),
-        })?;
+        .map_err(Box::new)
+}
+
+fn get(url: &str) -> Result<Value, String> {
+    read(ask(url))
+}
+
+fn read(answer: Answer) -> Result<Value, String> {
+    let response = answer.map_err(|e| match *e {
+        ureq::Error::Status(429, _) => "Modrinth asks to slow down: try again in a minute.".into(),
+        ureq::Error::Status(code, _) => format!("Modrinth answered {code}."),
+        ureq::Error::Transport(t) => format!("No connection to Modrinth: {t}"),
+    })?;
     response
         .into_json()
         .map_err(|e| format!("Modrinth's answer wasn't readable: {e}"))
+}
+
+/// [`read`], with `None` when Modrinth has nothing under that name (404).
+fn read_found(answer: Answer) -> Result<Option<Value>, String> {
+    match answer {
+        Err(e) if matches!(*e, ureq::Error::Status(404, _)) => Ok(None),
+        answer => read(answer).map(Some),
+    }
 }
 
 /// Percent-encoding for a query value or a path segment.
@@ -645,6 +734,110 @@ mod search_page_tests {
         assert_eq!(last.next_offset, None);
         assert_eq!(last.total, Some(3));
         assert!(parse_search_page(&json!({}), &query).is_err());
+    }
+
+    fn named(project: &Value, kind: Kind) -> Vec<Project> {
+        let page = named_page(Some(project), &Query::new("#x", kind));
+        assert_eq!(page.next_offset, None);
+        assert_eq!(page.total, Some(page.projects.len()));
+        page.projects
+    }
+
+    #[test]
+    fn a_named_project_is_listed_only_as_its_own_kind() {
+        // An unlisted resource pack, as `GET /project/pvc-plus` answers.
+        let pack = json!({
+            "id": "oKsOeGEg", "slug": "pvc-plus", "project_type": "resourcepack",
+            "status": "unlisted", "title": "PVC+", "loaders": ["minecraft"],
+            "game_versions": ["26.3", GAME],
+        });
+        assert_eq!(named(&pack, Kind::ResourcePack)[0].id, "oKsOeGEg");
+        for kind in [Kind::Mod, Kind::Modpack, Kind::Shader, Kind::DataPack] {
+            assert!(named(&pack, kind).is_empty(), "{kind:?}");
+        }
+        let mut later = Query::new("#pvc-plus", Kind::ResourcePack);
+        later.offset = 20;
+        let page = named_page(Some(&pack), &later);
+        assert!(page.projects.is_empty() && page.next_offset.is_none());
+
+        let both = json!({
+            "id": "8oi3bsk5", "slug": "terralith", "project_type": "mod",
+            "loaders": ["datapack", "fabric"], "game_versions": [GAME],
+        });
+        assert_eq!(named(&both, Kind::Mod)[0].kind, Kind::Mod);
+        let as_pack = &named(&both, Kind::DataPack)[0];
+        assert_eq!(as_pack.kind, Kind::DataPack);
+        assert_eq!(as_pack.page, "https://modrinth.com/datapack/terralith");
+        // Marked by its types rather than its loaders.
+        let typed = json!({
+            "id": "x", "project_type": "mod", "loaders": ["fabric"],
+            "all_project_types": ["mod", "datapack"],
+        });
+        assert_eq!(named(&typed, Kind::DataPack).len(), 1);
+        assert_eq!(named(&typed, Kind::Mod).len(), 1);
+        let only_pack = json!({"id": "x", "project_type": "mod", "loaders": ["datapack"]});
+        assert_eq!(named(&only_pack, Kind::DataPack).len(), 1);
+        assert!(named(&only_pack, Kind::Mod).is_empty());
+        let only_mod = json!({"id": "x", "project_type": "mod", "loaders": ["fabric"]});
+        assert!(named(&only_mod, Kind::DataPack).is_empty());
+    }
+
+    #[test]
+    fn a_named_project_that_is_missing_is_no_error() {
+        let status = |code| {
+            Err(ureq::Error::Status(code, ureq::Response::new(code, "", "").unwrap()).into())
+        };
+        assert_eq!(read_found(status(404)), Ok(None));
+        for code in [429, 500, 503] {
+            assert!(read_found(status(code)).is_err(), "{code}");
+        }
+        let transport = ureq::get("http://[").call().unwrap_err();
+        assert!(matches!(transport, ureq::Error::Transport(_)));
+        assert!(read_found(Err(transport.into())).is_err());
+        assert!(named_page(None, &Query::new("#x", Kind::Mod))
+            .projects
+            .is_empty());
+    }
+
+    #[test]
+    fn unlisted_versions_are_offered() {
+        for (status, shown) in [
+            ("listed", true),
+            ("unlisted", true),
+            ("archived", false),
+            ("draft", false),
+            ("scheduled", false),
+        ] {
+            assert_eq!(offered(&json!({"status": status})), shown, "{status}");
+        }
+        assert!(offered(&json!({})));
+    }
+
+    /// A Java instance's version is kept when the project lists it, so its fit can be said.
+    #[test]
+    fn a_named_project_says_whether_it_fits_a_java_instance() {
+        let target = super::super::java_instance::Target {
+            minecraft: "1.20.1".into(),
+            loader: Some("quilt".into()),
+        };
+        let query = target.query("#x", Kind::Mod);
+        let blocked = |games: Value, loader: &str| {
+            let p = json!({"id": "x", "title": "X", "project_type": "mod",
+                "loaders": [loader], "game_versions": games});
+            let mut page = named_page(Some(&p), &query);
+            target.mark(&mut page.projects);
+            page.projects[0].blocked.clone()
+        };
+        assert_eq!(blocked(json!(["1.20.1", "1.21.1", GAME]), "fabric"), None);
+        for other in [
+            blocked(json!(["1.21.1", GAME]), "fabric"),
+            blocked(json!(["1.20.1"]), "forge"),
+        ] {
+            assert_eq!(
+                other.as_deref(),
+                Some("X has no version for Minecraft 1.20.1 with quilt.")
+            );
+        }
     }
 
     #[test]

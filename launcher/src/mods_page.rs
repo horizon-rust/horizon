@@ -542,6 +542,21 @@ impl Mods {
         }
     }
 
+    /// Whether the results are the one project the search named (`#pvc-plus`), not a search's.
+    fn named(&self) -> bool {
+        self.submitted
+            .as_ref()
+            .is_some_and(|query| self.source().named(&query.text).is_some())
+    }
+
+    /// Whether `p` may be a version made for another Minecraft: asked for by a filter or Show
+    /// everything, or `p` itself was asked for by name.
+    pub(super) fn any_version(&self, p: Option<&Project>) -> bool {
+        self.everything
+            || self.browse.filters.other_version()
+            || p.is_some_and(|p| self.named() && self.results.iter().any(|r| r.id == p.id))
+    }
+
     fn new_query(&self) -> Query {
         let everything = self.everything && self.source() != SourceId::Horizon;
         match self.java_for(self.kind) {
@@ -794,10 +809,11 @@ impl Mods {
         let show_other_apis = self.can_filter_build()
             && self.kind == PackKind::Shader
             && !self.browse.filters.works_on;
+        let every = self.everything || show_other_apis || self.named();
         // Registry gaps stay visible while being checked and on failure: the player can
         // inspect the target and the other releases even when Install isn't available.
         // One that turned out not to fit leaves, unless the player lifts the filter.
-        shown(&self.results, self.everything || show_other_apis, |p| {
+        shown(&self.results, every, |p| {
             let ruled_out = self.browse.filters.works_on
                 && self
                     .about(p)
@@ -835,7 +851,10 @@ impl Mods {
             );
         }
         if self.java_for(p.kind).is_some() {
-            return Support::Works;
+            return match &p.blocked {
+                Some(why) => Support::No(why.clone()),
+                None => Support::Works,
+            };
         }
         let metadata = p.support();
         if p.kind == PackKind::Mod && p.source == SourceId::Horizon && metadata.installable() {
@@ -1317,6 +1336,7 @@ impl Launcher {
             return;
         };
         let (tx, search) = (m.tx.clone(), m.search);
+        let java = m.java_for(m.kind).filter(|_| m.named()).cloned();
         let discovery = Arc::downgrade(&m.discovery);
         let retained = (source == SourceId::Horizon)
             .then(|| m.shown.as_ref().map(|p| p.id.clone()))
@@ -1337,7 +1357,13 @@ impl Launcher {
                 .flatten();
             let result = browser::source(source)
                 .ok_or_else(|| trf("{source} isn't set up.", &[("source", source.label())]))
-                .and_then(|s| s.search_page(&query));
+                .and_then(|s| s.search_page(&query))
+                .map(|mut page| {
+                    if let Some(target) = &java {
+                        target.mark(&mut page.projects);
+                    }
+                    page
+                });
             let ids: Vec<_> = match (&result, source) {
                 (Ok(page), SourceId::Horizon) if page.projects.is_empty() => {
                     // picked_project keeps the last card. Its previous worker expired
@@ -1525,20 +1551,23 @@ impl Launcher {
         if m.java.is_some() {
             return;
         }
-        let todo: Vec<Project> = found
+        // A version other than 26.3 asked for: check the newest file for 1.21 and later.
+        let todo: Vec<(Project, bool)> = found
             .into_iter()
             .filter(|p| p.kind == PackKind::Mod && p.source != SourceId::Horizon)
             .filter(|p| p.support().installable())
             .filter(|p| !m.checks.contains_key(&(p.source, p.id.clone())))
+            .map(|p| {
+                let everything = m.any_version(Some(&p));
+                (p, everything)
+            })
             .collect();
         if todo.is_empty() {
             return;
         }
-        for p in &todo {
+        for (p, _) in &todo {
             m.checks.insert((p.source, p.id.clone()), Checking::Running);
         }
-        // A version other than 26.3 asked for: check the newest file for 1.21 and later.
-        let everything = m.everything || m.browse.filters.other_version();
         let tx = m.tx.clone();
         let queue = std::sync::Mutex::new(todo.into_iter());
         std::thread::spawn(move || {
@@ -1547,7 +1576,9 @@ impl Launcher {
             std::thread::scope(|s| {
                 for _ in 0..CHECKING {
                     s.spawn(|| {
-                        while let Some(p) = queue.lock().unwrap_or_else(|e| e.into_inner()).next() {
+                        while let Some((p, everything)) =
+                            queue.lock().unwrap_or_else(|e| e.into_inner()).next()
+                        {
                             let result = browser::source(p.source)
                                 .ok_or_else(|| {
                                     trf("{source} isn't set up.", &[("source", p.source.label())])
@@ -1905,7 +1936,7 @@ impl Launcher {
         if back.is_none() {
             self.mods.updates.remove(&key);
         }
-        let everything = self.mods.everything || self.mods.browse.filters.other_version();
+        let everything = self.mods.any_version(known.as_ref());
         // A modpack is ported for the selected version as soon as it is imported.
         let resources = self
             .selected()
@@ -3103,6 +3134,8 @@ impl Launcher {
                 tr("Searching…").into()
             } else if !m.results.is_empty() {
                 tr("Nothing found that runs in Horizon. Show everything lists the rest.").into()
+            } else if m.named() {
+                tr("Nothing found.").into()
             } else if let Some(target) = m.java_for(m.kind) {
                 trf(
                     "Nothing found for {target}.",
@@ -3648,6 +3681,33 @@ mod tests {
             mods.source = SourceId::Modrinth;
             assert!(!mods.can_filter_build());
             assert!(mods.shown().is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_project_asked_for_by_name_stays_listed_when_it_doesnt_run(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let mut mods = Mods::new(cx);
+            mods.set_kind(PackKind::ResourcePack);
+            assert_eq!(mods.source(), SourceId::Modrinth);
+            let mut p = project(mods.kind, mods.source());
+            p.blocked = Some("Incompatible".into());
+            for (text, listed) in [("pvc-plus", false), ("#", false), ("#pvc-plus", true)] {
+                mods.text.set(text.into());
+                mods.start_search(false);
+                mods.results = vec![p.clone()];
+                assert_eq!(mods.shown().len(), usize::from(listed), "{text}");
+                assert_eq!(mods.any_version(Some(&p)), listed, "{text}");
+            }
+            assert!(!mods.support(&p).installable());
+            // Typing on doesn't change what the results came from, and nothing else gets a
+            // version made for another Minecraft.
+            mods.text.set("something else".into());
+            assert_eq!(mods.shown(), [0]);
+            assert!(!mods.any_version(None));
+            let mut other = p.clone();
+            other.id = "other".into();
+            assert!(!mods.any_version(Some(&other)));
         });
     }
 

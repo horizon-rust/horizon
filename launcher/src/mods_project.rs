@@ -439,7 +439,7 @@ impl Launcher {
         let tx = self.mods.tx.clone();
         let p = project.clone();
         let needs_review = self.mods.needs_pack_review(&p);
-        let everything = self.mods.everything || self.mods.browse.filters.other_version();
+        let everything = self.mods.any_version(Some(&p));
         self.mods.browse.request += 1;
         let request = self.mods.browse.request;
         let instance_home = self.mods.home();

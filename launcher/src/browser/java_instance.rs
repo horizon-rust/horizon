@@ -87,6 +87,25 @@ impl Target {
         }
     }
 
+    fn no_version(&self, project: &Project) -> String {
+        format!(
+            "{} has no version for {}.",
+            project.title,
+            self.describe(project.kind)
+        )
+    }
+
+    /// Says on each project a player asked for by name ([`super::SourceId::named`]) when it isn't
+    /// made for this instance: unlike a search's results, nothing filtered it.
+    pub fn mark(&self, named: &mut [Project]) {
+        for p in named.iter_mut().filter(|p| p.blocked.is_none()) {
+            let loads = p.kind != Kind::Mod || p.loaders.iter().any(|l| self.accepts(l));
+            if !loads || !p.game_versions.contains(&self.minecraft) {
+                p.blocked = Some(self.no_version(p));
+            }
+        }
+    }
+
     /// The newest version made for this instance, a file for its own loader before one it
     /// only accepts (a Fabric file in a Quilt instance).
     pub fn pick<'a>(&self, kind: Kind, versions: &'a [Version]) -> Option<&'a Version> {
@@ -267,15 +286,7 @@ impl Planner<'_> {
             }
             return Err(match versions.iter().find_map(|v| v.blocked.clone()) {
                 Some(why) => format!("{} can't be installed from here: {why}", project.title),
-                None => format!(
-                    "{} has no version for Minecraft {}{}.",
-                    project.title,
-                    target.minecraft,
-                    match (project.kind, &target.loader) {
-                        (Kind::Mod, Some(l)) => format!(" with {l}"),
-                        _ => String::new(),
-                    }
-                ),
+                None => target.no_version(&project),
             }
             .into());
         };
