@@ -2310,6 +2310,7 @@ struct Game<'a> {
     dynamic_resolution: horizon_client::dynamic_resolution::DynamicResolution,
     /// The mobs `mob_geometry` drew last frame (`lastEntityRenderStateCount`).
     rendered_mobs: std::cell::Cell<usize>,
+    distant_mobs: std::cell::RefCell<creatures::distant_mobs::DistantMobs>,
     /// Whether a native mod requested background blur for this frame (`apply_screen_blur`).
     screen_blur_requested: std::cell::Cell<bool>,
     /// This frame's `DrawContext::blur_region` calls, which are capped.
@@ -12467,6 +12468,7 @@ impl<'a> Game<'a> {
             ),
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),
+            distant_mobs: Default::default(),
             screen_blur_requested: Default::default(),
             blur_regions: Default::default(),
             spawn_counts: HashMap::new(),
