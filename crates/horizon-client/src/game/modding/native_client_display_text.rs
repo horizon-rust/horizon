@@ -25,7 +25,7 @@ fn text_display_text(kind: &str, data: Option<&[(u8, i32, Value)]>) -> Option<En
 }
 
 impl Game<'_> {
-    /// `TextDisplay.getText` as this client holds it; `None` for a stale handle, an entity this
+    /// `TextDisplay.getText` as this client draws it (legacy `§` codes resolved); `None` for a stale handle, an entity this
     /// client is not shown, or another kind of entity.
     pub(super) fn client_display_text(&self, entity: EntityRef) -> Option<EngineText> {
         let (kind, _) = self.native_client_tracked(entity)?;

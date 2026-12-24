@@ -366,8 +366,9 @@ pub trait ClientViewClientHost {
     #[access(ClientSetup)]
     fn client_living_snapshot(&self, entity: EntityRef) -> Option<ClientLivingSnapshot>;
     /// Side: client.
-    /// The text of the text display `entity`, as this client holds it from the entity data the
-    /// server sent (`TextDisplay.getText`): servers use these as holograms. Empty text when the
+    /// The text of the text display `entity`, as this client draws it from the entity data the
+    /// server sent (`TextDisplay.getText` with a string's legacy `§` codes applied as colours,
+    /// not kept as literal characters): servers use these as holograms. Empty text when the
     /// server sent none (the default). `None` for a stale handle, an entity this client is not
     /// shown, or another kind of entity, and an error for a text deeper than 512 component
     /// nodes. Reads only; asks the server for nothing.

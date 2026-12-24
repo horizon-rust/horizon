@@ -191,7 +191,9 @@ a plain read-only value with no conversion into `LivingRef`;
 that handle carries writes.
 
 `ClientHost::client_display_text(entity)` reads the text of a text display the server shows this
-client, such as a hologram label or timer, from the entity data the server sent. It is empty
+client, such as a hologram label or timer, as the display draws it from the entity data the
+server sent (a string's legacy `§` codes are applied as colours, not kept as characters, unlike
+vanilla's `TextDisplay.getText`). It is empty
 when the server sent none (the default), and `None` for a stale handle, an entity this client is
 not shown, or another kind of entity.
 
