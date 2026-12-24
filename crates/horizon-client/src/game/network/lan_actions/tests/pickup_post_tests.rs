@@ -3,10 +3,8 @@
 //! with literal counts.
 use crate::game::Game;
 use horizon_client::items::ItemStack;
-use horizon_client::lan::{Out, PlayerSender};
 use horizon_client::motion::PlayerMotion;
 use horizon_core::geometry::Vec3;
-use horizon_protocol::packets::play::Clientbound as C;
 use mod_api::{
     Hooks, ItemPickedUpEvent, ItemPickedUpPartialEvent, ItemPickedUpPostEvent, ModEntry,
     ServerHost, TriState,
@@ -517,59 +515,5 @@ fn guest_pickup_hooks_name_the_ground_item_entity() {
             assert_eq!(state.posted, vec![id]);
             assert_eq!(ground(game, id), None, "the pickaxe was taken");
         });
-    });
-}
-
-/// A partial pickup sends no `TakeItemEntity`, as vanilla's does; a whole one
-/// sends the stack's count.
-#[test]
-#[ignore = "daily"]
-fn a_guest_is_sent_the_take_packet_only_for_a_whole_pickup() {
-    crate::game::native_guest_turn_tests::with_guests(|game| {
-        let (tx, received) = std::sync::mpsc::channel();
-        game.lan
-            .as_mut()
-            .unwrap()
-            .hub
-            .update_guest(12, |guest| {
-                guest.sender = PlayerSender::new(tx, Default::default());
-            })
-            .unwrap();
-        let mut takes = |room: u32| {
-            clear_ground(game);
-            game.lan
-                .as_mut()
-                .unwrap()
-                .hub
-                .update_guest(12, |guest| {
-                    guest
-                        .inventory
-                        .fill(Some(ItemStack::new("minecraft:stone", 64)));
-                    guest.offhand = Some(ItemStack::new("minecraft:stone", 64));
-                    guest.inventory[0] = apples(room);
-                })
-                .unwrap();
-            spawn(game, [3.0, 64.0, 5.0], &CASE);
-            while received.try_recv().is_ok() {}
-            let gi = game.guest_index(12).unwrap();
-            game.guest_pickups(gi);
-            std::iter::from_fn(|| received.try_recv().ok())
-                .flat_map(|out| match out {
-                    Out::Packet(body) => vec![body],
-                    Out::Packets(bodies) => bodies,
-                    Out::Disconnect(reason) => panic!("the guest was disconnected: {reason:?}"),
-                })
-                .filter_map(|body| {
-                    let mut reader = horizon_protocol::buf::Reader::new(&body);
-                    let id = reader.varint().unwrap();
-                    match C::decode(id, reader.rest()).unwrap() {
-                        C::TakeItemEntity(take) => Some(take.amount),
-                        _ => None,
-                    }
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(takes(5), Vec::<i32>::new(), "5 of 8 fit");
-        assert_eq!(takes(8), [8], "all 8 fit");
     });
 }

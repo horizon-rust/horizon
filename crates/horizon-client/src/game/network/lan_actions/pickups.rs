@@ -100,10 +100,7 @@ impl Game<'_> {
     }
 
     /// One resident item entity pickup for guest `conn`: returns `(count_taken, take_before)`
-    /// where `take_before` is `Some(before)` when the caller should send `TakeItemEntity`:
-    /// only when the whole stack was taken. Vanilla's `Inventory.add` answers false when
-    /// only part fits, so `ItemEntity.playerTouch` sends nothing and a client, which takes
-    /// the packet's amount off its copy, keeps the drop.
+    /// where `take_before` is `Some(before)` when the caller should send `TakeItemEntity`.
     fn guest_touch_item_inner(
         &mut self,
         conn: u32,
@@ -217,7 +214,7 @@ impl Game<'_> {
                 None,
             );
         }
-        (count, (after.is_some() && left == 0).then_some(before))
+        (count, after.is_some().then_some(before))
     }
 
     /// `Player.aiStep` touching arrows in the guest's box grown by (1, 0.5, 1):

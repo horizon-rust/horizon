@@ -198,11 +198,8 @@ when the server sent none (the default), and `None` for a stale handle, an entit
 not shown, or another kind of entity.
 
 `ClientHost::client_item_entity_stack(entity)` reads the stack of a dropped item entity the server
-shows this client (`ItemEntity.getItem`), as the server last sent it, less what a take packet has removed
-since. A player who picks up only part of a stack sends no take packet, so the old count stays until the server
-sends the stack again. It is `None` for a
-stale handle, an entity this client is not shown, another kind of entity, or an empty or unreadable
-stack.
+shows this client (`ItemEntity.getItem`), as this client holds it. It is `None` for a stale handle, an
+entity this client is not shown, another kind of entity, or an empty or unreadable stack.
 
 `ClientHost::client_entity_flags(entity)` reads whether an entity the server shows this client is
 `invisible` and `glowing`, as the server synced them (`Entity.DATA_SHARED_FLAGS_ID`): use it to tell

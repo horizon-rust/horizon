@@ -1298,18 +1298,8 @@ impl Game<'_> {
                         collector,
                     );
                 }
-                // `handleTakeItemEntity` shrinks an item by the packet's amount and removes it
-                // only when empty. A vanilla server sends the count from before the pickup.
-                let rest = self
-                    .dropped
-                    .iter_mut()
-                    .find(|d| d.id == p.item as u32)
-                    .and_then(|d| {
-                        d.stack.count = d.stack.count.saturating_sub(p.amount.max(0) as u32);
-                        (d.stack.count > 0).then_some(())
-                    });
                 // An orb stays: the server may still hold merged ones in it.
-                if !orb && rest.is_none() {
+                if !orb {
                     self.remove_entity(p.item);
                 }
             }
