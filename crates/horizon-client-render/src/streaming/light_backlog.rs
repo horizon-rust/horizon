@@ -198,6 +198,26 @@ mod tests {
     }
 
     #[test]
+    fn a_change_left_over_is_not_undone_by_the_last_light_job_in_flight() {
+        // In the middle column: one beside unlit ones is lit again whatever happens.
+        let torch = (8, 0, 8);
+        let mut level = Level::new(&[(torch, TORCH)], None);
+        level.streaming.center = (-2, 0);
+        // Lit from blocks that still have the torch, and the only job in flight.
+        let job = level.hand_out((0, 0));
+        // Beside the player, so lit first, and too far from the job's column to race it.
+        set(&mut level, (-16, 20, 8), STONE);
+        set(&mut level, torch, AIR);
+        level
+            .streaming
+            .relight_within(&mut level.world, Duration::ZERO);
+        assert!(level.streaming.light_backlog.positions.contains(&torch));
+        level.land(job);
+        level.settle();
+        level.assert_light_follows_blocks();
+    }
+
+    #[test]
     fn a_frame_the_player_edits_in_lights_everything() {
         let mut level = level();
         tick(&mut level);

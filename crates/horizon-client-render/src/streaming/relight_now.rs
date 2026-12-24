@@ -18,8 +18,8 @@ fn light_reaches((x, z): (i32, i32), key: (i32, i32)) -> bool {
 }
 
 impl Streaming {
-    /// Takes a lit column's light into its chunk (`Done::Lit`), `snapshot` being
-    /// the edit sequence the blocks it was lit from had reached.
+    /// Takes a lit column's light into its chunk (`Done::Lit`). Its snapshot is the edit
+    /// sequence the blocks it was lit from had reached.
     ///
     /// Light from before an edit near the column is not taken: the edit is already lit in the
     /// columns around it, and what it took away from this one can't be found from there again
@@ -32,9 +32,10 @@ impl Streaming {
         x: i32,
         z: i32,
         mut sections: Vec<Light>,
-        snapshot: u64,
     ) {
+        // Before the snapshot goes: edits are logged only while a job has one.
         self.light_backlog_first(world, [(x, z)]);
+        let snapshot = self.light_snapshots.remove(&(x, z)).unwrap_or(u64::MAX);
         let raced = self
             .light_log
             .iter()
@@ -139,7 +140,7 @@ pub(super) mod tests {
     }
 
     /// A light job that was handed out, and what it made of the blocks of that moment.
-    struct InFlight {
+    pub(in crate::streaming) struct InFlight {
         key: Column,
         light: Vec<Light>,
     }
@@ -194,7 +195,7 @@ pub(super) mod tests {
         }
 
         /// What `complete_commit` does for a column in `World::dirty_light`.
-        fn hand_out(&mut self, key: Column) -> InFlight {
+        pub(in crate::streaming) fn hand_out(&mut self, key: Column) -> InFlight {
             self.world.dirty_light.remove(&key);
             let light = self.light_from_blocks(key);
             let streaming = &mut self.streaming;
@@ -207,11 +208,11 @@ pub(super) mod tests {
         }
 
         /// What an update does with `Done::Lit`.
-        fn land(&mut self, InFlight { key, light }: InFlight) {
+        pub(in crate::streaming) fn land(&mut self, InFlight { key, light }: InFlight) {
             self.streaming.lighting.remove(&key);
-            let snapshot = self.streaming.light_snapshots.remove(&key).unwrap();
+            assert!(self.streaming.light_snapshots.contains_key(&key));
             self.streaming
-                .apply_lit(&mut self.world, key.0, key.1, light, snapshot);
+                .apply_lit(&mut self.world, key.0, key.1, light);
         }
 
         /// A block changes in a tick, and the next update lights the edit.
