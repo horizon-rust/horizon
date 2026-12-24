@@ -264,8 +264,12 @@ pub fn upgrade_older_world_with(
     progress: &horizon_world::datafix::progress::UpgradeProgress,
 ) -> Result<()> {
     require_no_conversion_journal(world)?;
-    let Some(version) = saved_data_version(world) else {
-        return Ok(());
+    let version = match try_saved_data_version(world) {
+        Ok(version) => version,
+        Err(DatIssue::Missing) => return Ok(()),
+        Err(DatIssue::Unreadable(reason)) => {
+            return Err(format!("upgrading {}: {reason}", level_dat_path(world).display()).into());
+        }
     };
     if version >= i64::from(WORLD_DATA_VERSION)
         && !horizon_world::datafix::files::data_files_need_upgrade(world)
@@ -296,8 +300,12 @@ pub fn needs_world_upgrade(world: &Path) -> bool {
     })
 }
 fn saved_data_version(world: &Path) -> Option<i64> {
-    let root = read_current_level_dat(world)?;
-    Some(root.get("Data").map_or(i64::from(WORLD_DATA_VERSION), |d| {
+    try_saved_data_version(world).ok()
+}
+
+fn try_saved_data_version(world: &Path) -> std::result::Result<i64, DatIssue> {
+    let root = try_read_dat(&level_dat_path(world))?;
+    Ok(root.get("Data").map_or(i64::from(WORLD_DATA_VERSION), |d| {
         number(d.get("DataVersion")).unwrap_or(-1) // saves of 1.8 and before have none
     }))
 }
@@ -5401,6 +5409,9 @@ pub fn try_read_dat_with_bytes(path: &Path) -> std::result::Result<(Vec<u8>, Tag
 /// `upgrade_older_world` only runs for an older level.dat (#20903).
 pub fn read_player_dat(path: &Path) -> Option<Tag> {
     let mut tag = read_dat(path)?;
+    if !matches!(tag, Tag::Compound(_)) {
+        return None;
+    }
     upgrade_player_tag(&mut tag);
     Some(tag)
 }
@@ -5862,6 +5873,9 @@ pub fn level_data_needs_recovery(world: &Path) -> Option<DatIssue> {
     match level_dat_issue(world, false)? {
         DatIssue::Missing if !is_native_world(world) && !world.join("level.dat_old").exists() => {
             None
+        }
+        DatIssue::Unreadable(reason) if !is_native_world(world) => {
+            Some(DatIssue::Unreadable(format!("level.dat: {reason}")))
         }
         issue => Some(issue),
     }

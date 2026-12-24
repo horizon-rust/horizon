@@ -1801,16 +1801,40 @@ fn an_older_player_file_is_upgraded_as_it_loads() {
     )
     .unwrap()
     .0;
-    write_dat(&path(&dir, 9), old).unwrap();
-    let mut g = guest();
-    g.uuid = 9;
-    assert!(load(&mut g, &dir, &Default::default()));
-    let slot = |i: usize| {
-        let s = g.inventory[i].as_ref().expect("a stack");
-        (s.item.to_string(), s.count, s.damage)
+    let file = path(&dir, 9);
+    write_dat(&file, old).unwrap();
+    let check_inventory = || {
+        let mut g = guest();
+        g.uuid = 9;
+        assert!(load(&mut g, &dir, &Default::default()));
+        let slot = |i: usize| {
+            let s = g.inventory[i].as_ref().expect("a stack");
+            (s.item.to_string(), s.count, s.damage)
+        };
+        assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
+        assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
     };
-    assert_eq!(slot(0), ("minecraft:diamond".to_owned(), 5, 0));
-    assert_eq!(slot(1), ("minecraft:diamond_sword".to_owned(), 1, 5));
+    check_inventory();
+
+    // A real upgrade skips the broken primary and leaves the older fallback
+    // for the same read-time item conversion on the next join.
+    let fallback = file.with_extension("dat_old");
+    std::fs::rename(&file, &fallback).unwrap();
+    let before = std::fs::read(&fallback).unwrap();
+    let broken = &before[..before.len() / 2];
+    std::fs::write(&file, broken).unwrap();
+    write_dat(
+        &dir.join("level.dat"),
+        Tag::compound([("Data", Tag::compound([("DataVersion", Tag::Int(5136))]))]),
+    )
+    .unwrap();
+    crate::save::upgrade_older_world(&dir).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), broken);
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
+    check_inventory();
+    let kept = backups(&dir, 9);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(std::fs::read(&kept[0]).unwrap(), broken);
 }
 
 /// #20903: migrating an offline owner's older player file upgrades it as it

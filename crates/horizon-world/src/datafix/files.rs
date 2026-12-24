@@ -57,37 +57,44 @@ fn read_capped(path: &Path, max: usize) -> io::Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
+fn at_path(path: &Path) -> impl FnOnce(io::Error) -> io::Error + '_ {
+    |e| io::Error::new(e.kind(), format!("{}: {e}", path.display()))
+}
+
 /// `NbtIo.readCompressed`: the root compound of a gzip NBT file, if it exists.
 pub fn read_dat(path: &Path) -> io::Result<Option<Tag>> {
-    let limits = Limits::saved();
-    // Stored size may exceed the decoded cap by gzip's overhead; the
-    // decoded cap applies after inflation (`Limits::max_stored_bytes`).
-    let Some(bytes) = read_capped(path, limits.max_stored_bytes())? else {
-        return Ok(None);
-    };
-    let raw = Compression::Gzip.decode(&bytes, limits.max_bytes)?;
-    let (root, _) = nbt::read_named(&raw, limits).map_err(|e| invalid(e.to_string()))?;
-    Ok(Some(root.tag))
+    read_nbt(path, false).map_err(at_path(path))
 }
 
 /// `SavedDataStorage.readTagFromDisk`: a file without the gzip header is plain NBT.
 pub fn read_saved_dat(path: &Path) -> io::Result<Option<Tag>> {
+    read_nbt(path, true).map_err(at_path(path))
+}
+
+fn read_nbt(path: &Path, allow_plain: bool) -> io::Result<Option<Tag>> {
     let limits = Limits::saved();
     let Some(bytes) = read_capped(path, limits.max_stored_bytes())? else {
         return Ok(None);
     };
-    let raw = if bytes.starts_with(&[0x1f, 0x8b]) {
+    let raw = if !allow_plain || bytes.starts_with(&[0x1f, 0x8b]) {
         Compression::Gzip.decode(&bytes, limits.max_bytes)?
     } else {
         bytes
     };
     let (root, _) = nbt::read_named(&raw, limits).map_err(|e| invalid(e.to_string()))?;
+    if !matches!(root.tag, Tag::Compound(_)) {
+        return Err(invalid("expected a root compound"));
+    }
     Ok(Some(root.tag))
 }
 
 /// `NbtIo.writeCompressed`, creating the parent folders, through a
 /// temporary file renamed over `path`.
 pub fn write_dat(path: &Path, tag: &Tag) -> io::Result<()> {
+    write_nbt(path, tag).map_err(at_path(path))
+}
+
+fn write_nbt(path: &Path, tag: &Tag) -> io::Result<()> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
@@ -992,7 +999,7 @@ fn upgrade_regions_with_threads(
             };
             match progress
                 .check()
-                .and_then(|()| upgrade_region_file(path, &staging, &fix))
+                .and_then(|()| upgrade_region_file(path, &staging, &fix).map_err(at_path(path)))
             {
                 Ok(()) => progress.progress.increment_finished_operations(),
                 Err(e) => {
@@ -1407,18 +1414,51 @@ fn tag_to_json(t: &Tag) -> Json {
     }
 }
 
+// PlayerDataStorage's recovery copies are neither live files nor reasons to
+// run another upgrade, even when they happen to contain readable old data.
+fn player_files(folder: &Path, suffix: &str) -> Vec<PathBuf> {
+    let mut files = files_with_suffix(folder, suffix);
+    files.retain(|p| {
+        !p.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .contains("_corrupted_")
+    });
+    files
+}
+
+// Only a failed read is recoverable. Leave the original and .dat_old for
+// PlayerDataStorage.load, and still report any failure to commit a write.
+fn player_input<T>(input: io::Result<T>) -> Option<T> {
+    input
+        .inspect_err(|e| log::warn!("World upgrade left unreadable player data unchanged: {e}"))
+        .ok()
+}
+
+fn upgrade_player_file(path: &Path, target: i32) -> io::Result<()> {
+    if let Some(Some(mut tag)) = player_input(read_dat(path)) {
+        super::update_player_to(&mut tag, target);
+        write_dat(path, &tag)?;
+    }
+    Ok(())
+}
+
 fn upgrade_json(path: &Path, ty: Ty) -> io::Result<()> {
     upgrade_json_to(path, ty, CURRENT)
 }
 
 fn upgrade_json_to(path: &Path, ty: Ty, to: i32) -> io::Result<()> {
-    let text = fs::read_to_string(path)?;
-    let parsed =
-        parse_json(&text).ok_or_else(|| invalid(format!("bad JSON in {}", path.display())))?;
+    let input = fs::read_to_string(path).and_then(|text| {
+        parse_json(&text)
+            .filter(|v| matches!(v, Json::Obj(_)))
+            .ok_or_else(|| invalid("invalid player JSON"))
+    });
+    let Some(parsed) = player_input(input.map_err(at_path(path))) else {
+        return Ok(());
+    };
     let out = upgraded_json(&parsed, ty, to);
-    // In place, a truncated file would not parse, the upgrade would fail before
-    // level.dat is stamped and the world would not open, at every open (#18771).
-    write_via_temporary(path, out.as_bytes())
+    // Commit through a sibling so a failed write preserves the original (#18771).
+    write_via_temporary(path, out.as_bytes()).map_err(at_path(path))
 }
 fn parse_json(text: &str) -> Option<Json> {
     let units: Vec<u16> = text.encode_utf16().collect();
@@ -1503,9 +1543,9 @@ pub fn upgrade_world_data_with(
             })
         })
         .collect();
-    let players = files_with_suffix(&base.join("players/data"), ".dat");
-    let advancements = files_with_suffix(&base.join("players/advancements"), ".json");
-    let stats = files_with_suffix(&base.join("players/stats"), ".json");
+    let players = player_files(&base.join("players/data"), ".dat");
+    let advancements = player_files(&base.join("players/advancements"), ".json");
+    let stats = player_files(&base.join("players/stats"), ".json");
     // Counting, as `FileFixerUpper.countFiles` does before the work.
     progress.set_type(UpgradeType::Regions);
     let mut total = players.len() + advancements.len() + stats.len();
@@ -1545,11 +1585,7 @@ pub fn upgrade_world_data_with(
     upgrade_saved_data(&base.join("data"), &run)?;
     for file in players {
         run.check()?;
-        if let Some(mut tag) = read_dat(&file)? {
-            super::update_player(&mut tag);
-            set(&mut tag, "DataVersion", Tag::Int(CURRENT));
-            write_dat(&file, &tag)?;
-        }
+        upgrade_player_file(&file, CURRENT)?;
         progress.increment_finished_operations();
     }
     for file in advancements {
@@ -1609,14 +1645,11 @@ pub fn upgrade_band(base: &Path, target: i32) -> io::Result<()> {
             super::update_region_tag_to(Ty::PoiChunk, tag, target)
         })?;
     }
-    for file in files_with_suffix(&base.join("playerdata"), ".dat") {
-        if let Some(mut tag) = read_dat(&file)? {
-            super::update_player_to(&mut tag, target);
-            write_dat(&file, &tag)?;
-        }
+    for file in player_files(&base.join("playerdata"), ".dat") {
+        upgrade_player_file(&file, target)?;
     }
     for (folder, ty) in [("advancements", Ty::Advancements), ("stats", Ty::Stats)] {
-        for file in files_with_suffix(&base.join(folder), ".json") {
+        for file in player_files(&base.join(folder), ".json") {
             upgrade_json_to(&file, ty, target)?;
         }
     }
@@ -1681,7 +1714,7 @@ pub fn upgrade_world_with(base: &Path, progress: &UpgradeProgress) -> io::Result
 /// level.dat says). Unreadable files do not count, so a current world that
 /// opens today keeps opening.
 pub fn data_files_need_upgrade(base: &Path) -> bool {
-    for file in files_with_suffix(&base.join("players/data"), ".dat") {
+    for file in player_files(&base.join("players/data"), ".dat") {
         if let Ok(Some(tag)) = read_dat(&file)
             && data_version(&tag, -1) < CURRENT
         {
@@ -1689,12 +1722,12 @@ pub fn data_files_need_upgrade(base: &Path) -> bool {
         }
     }
     for folder in ["players/advancements", "players/stats"] {
-        for file in files_with_suffix(&base.join(folder), ".json") {
+        for file in player_files(&base.join(folder), ".json") {
             let Ok(text) = fs::read_to_string(&file) else {
                 continue;
             };
             let units: Vec<u16> = text.encode_utf16().collect();
-            if let Some(parsed) = json::parse_lenient(&units)
+            if let Some(parsed @ Json::Obj(_)) = json::parse_lenient(&units)
                 && data_version(&json_to_tag(&parsed), 1343) < CURRENT
             {
                 return true;
@@ -1851,7 +1884,12 @@ mod upgrade_tests {
         // Not a valid region file name, so opening it fails mid-upgrade.
         fs::write(region.join("broken.mca"), b"x").unwrap();
 
-        assert!(upgrade_world(&base).is_err());
+        assert!(
+            upgrade_world(&base)
+                .unwrap_err()
+                .to_string()
+                .contains("broken.mca")
+        );
         assert_eq!(level_version(&base), old);
 
         fs::remove_file(region.join("broken.mca")).unwrap();

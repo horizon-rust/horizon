@@ -399,9 +399,7 @@ impl Stats {
 /// A player's advancements or statistics file written whole (`save::write_durable`): a crash
 /// during the write leaves the old file, and a failure names the file.
 pub fn write_player_json(path: &Path, json: &serde_json::Value) -> Result<(), String> {
-    let text = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
-    horizon_client::save::write_durable(path, text.as_bytes())
-        .map_err(|e| format!("{} is not saved: {e}", path.display()))
+    write_player_json_fenced(path, json, None)
 }
 /// [`write_player_json`], unless the game that writes is `abandoned` by the time the file would be replaced.
 pub fn write_player_json_fenced(
@@ -409,6 +407,23 @@ pub fn write_player_json_fenced(
     json: &serde_json::Value,
     abandoned: Option<&AtomicBool>,
 ) -> Result<(), String> {
+    // A failed load starts with empty counters/progress. Don't let the next autosave
+    // replace the unreadable file the world upgrade left for recovery. Validate the
+    // existing object without building a second tree of all the player's records.
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if !serde_json::from_slice::<&serde_json::value::RawValue>(&bytes)
+                .is_ok_and(|value| value.get().starts_with('{'))
+            {
+                return Err(format!(
+                    "{} is unreadable, leaving it unchanged",
+                    path.display()
+                ));
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(format!("{} is not saved: {e}", path.display())),
+    }
     let text = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
     horizon_client::save::write_durable_fenced(path, text.as_bytes(), abandoned)
         .map(|_| ())
@@ -578,6 +593,20 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&world);
+    }
+
+    #[test]
+    fn autosave_keeps_unreadable_player_json() {
+        let world =
+            std::env::temp_dir().join(format!("horizon-json-recovery-{}", std::process::id()));
+        let path = player_json(&world, "stats", [1, 2, 3, 4]);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, br#"{"stats":"#).unwrap();
+        assert!(read_stats_json(&path).is_none());
+        let error = write_player_json(&path, &serde_json::json!({"stats": {}})).unwrap_err();
+        assert!(error.contains(&path.display().to_string()));
+        assert_eq!(std::fs::read(&path).unwrap(), br#"{"stats":"#);
+        std::fs::remove_dir_all(world).unwrap();
     }
 
     /// An advancements file is replaced whole: when the new one cannot be written, the old one is
