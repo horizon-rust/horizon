@@ -211,7 +211,10 @@ impl Game<'_> {
             return Ok(false);
         }
         let bounds = f.bounds();
-        let swept = bounds.expand_towards(wanted);
+        // With the block's own size too: a mod may shrink it, and the portal step still sweeps
+        // that box.
+        let block = horizon_client::falling_block::bounds(from);
+        let swept = bounds.union_bounds(block).expand_towards(wanted);
         let (min, max) = (swept.min_position(), swept.max_position());
         // The cells of the whole move, which its effects, fall damage and concrete's water clip
         // read; the collision below also reads the shapes that reach in from outside them.
