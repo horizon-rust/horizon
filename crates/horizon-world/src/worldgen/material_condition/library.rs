@@ -181,8 +181,8 @@ impl MaterialRuleLibrary {
                 filler_gap: self.compiler.get_sampler(self.roots[roots[2]])?,
                 // Even above the vein, richness can populate a cache read
                 // later by the scalar filler gap. Keep the whole volume when
-                // that read can distinguish the sign of a cached zero.
-                positive_y: if self.compiler.graph().observes_zero_sign() {
+                // a scalar read could differ from the cached bulk value.
+                positive_y: if !self.compiler.graph().can_skip_cache_fills() {
                     [i32::MIN, i32::MAX]
                 } else {
                     self.compiler

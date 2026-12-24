@@ -599,32 +599,45 @@ fn richness_above_the_vein_preserves_the_cached_zero_read_by_filler_gap() {
 
     let registry = registry();
     let blocks = BlockStateJsonCodec::new(&registry, BTreeSet::new()).unwrap();
-    let definitions = BTreeMap::from([
-        ("test:y".into(), r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":0,"to_value":1}"#.into()),
-        ("test:zero".into(), r#"{"type":"cache","input":{"type":"mul","left":"test:y",
-            "right":{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":-1,"to_value":-2}}}"#.into()),
-    ]);
-    // Richness reads the cache only above Y=0. Its bulk product at and below
-    // zero is -0, whereas scalar multiplication short-circuits to +0.
-    let rule = r#"{"type":"ore_vein","ore_block":"iron_ore","raw_ore_block":"iron_ore",
+    // Bulk multiplication produces -0 or NaN at Y=0. Scalar multiplication
+    // short-circuits the zero left operand and returns +0 in both cases.
+    for (right, reader, places_ore) in [
+        (
+            r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":-1,"to_value":-2}"#,
+            r#"{"type":"reciprocal","input":"test:zero"}"#,
+            true,
+        ),
+        (
+            r#"{"type":"log","input":"test:y"}"#,
+            r#"{"type":"sub","left":"test:zero","right":1}"#,
+            false,
+        ),
+    ] {
+        let definitions = BTreeMap::from([
+            ("test:y".into(), r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":0,"to_value":1}"#.into()),
+            ("test:zero".into(), format!(r#"{{"type":"cache","input":{{"type":"mul","left":"test:y","right":{right}}}}}"#)),
+            ("test:reader".into(), reader.into()),
+        ]);
+        let rule = r#"{"type":"ore_vein","ore_block":"iron_ore","raw_ore_block":"iron_ore",
         "filler_block":"stone","raw_ore_chance":0,
         "density":{"type":"range_choice","input":"test:y","min_inclusive":0,"max_exclusive":1,
             "when_in_range":1,"when_out_of_range":0},
         "richness":{"type":"range_choice","input":"test:y","min_inclusive":0,"max_exclusive":1,
             "when_in_range":1,"when_out_of_range":"test:zero"},
-        "filler_gap":{"type":"reciprocal","input":"test:zero"}}"#;
-    let mut library = MaterialRuleLibrary::from_json(
-        &BTreeMap::from([("test:vein".into(), rule.into())]),
-        &MaterialConditionRegistry::default(),
-        &blocks,
-        DensityRegistry::from_json(&BTreeMap::new(), &definitions).unwrap(),
-        0,
-        false,
-    )
-    .unwrap();
-    let rule = library.rule("test:vein").unwrap();
-    let case = Case::new(0, "minecraft:plains", &registry);
-    let expected = case.per_block(rule.clone());
-    assert_ne!(count(&expected, ORE), 0);
-    assert_same(&case.fused(&rule, &mut None), &expected);
+        "filler_gap":"test:reader"}"#;
+        let mut library = MaterialRuleLibrary::from_json(
+            &BTreeMap::from([("test:vein".into(), rule.into())]),
+            &MaterialConditionRegistry::default(),
+            &blocks,
+            DensityRegistry::from_json(&BTreeMap::new(), &definitions).unwrap(),
+            0,
+            false,
+        )
+        .unwrap();
+        let rule = library.rule("test:vein").unwrap();
+        let case = Case::new(0, "minecraft:plains", &registry);
+        let expected = case.per_block(rule.clone());
+        assert_eq!(count(&expected, ORE) > 0, places_ore);
+        assert_same(&case.fused(&rule, &mut None), &expected);
+    }
 }

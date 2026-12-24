@@ -224,7 +224,13 @@ impl DensityCompiler {
             let sampler = Arc::new(CachingDensitySampler::new(cache_id, sampler)?);
             let range = self.graph.range(optimized)?;
             let axes = self.domain_axes(optimized)?;
+            // A compiler-owned cache preserves its input's proof. Arbitrary
+            // external bindings have no such guarantee.
+            let proven = self.graph.can_skip_cache_fills();
             let prepared = self.graph.bind(sampler, range, axes)?;
+            if proven {
+                self.graph.skippable.push(self.graph.skippable[optimized.0]);
+            }
             self.prepared.insert(input, prepared);
             return Ok(prepared);
         }
