@@ -50,6 +50,10 @@ impl StoredItems {
         if let Some(stored) = self.entities.remove(&id) {
             to.entities.insert(id, stored);
         }
+        if self.crossed.remove(&id) {
+            to.crossed.insert(id);
+            to.look = None;
+        }
     }
     /// What another region remembers of the entities it hands over.
     pub(super) fn crossed(&mut self, other: &mut Self) {
@@ -299,5 +303,20 @@ impl Game<'_> {
             });
             stored.crossed.extend(crossed);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A region splits before what another one handed over is written.
+    #[test]
+    fn what_waits_to_be_written_moves_with_its_entity() {
+        let (mut from, mut to) = (StoredItems::default(), StoredItems::default());
+        from.crossed.extend([1, 2]);
+        from.move_to(1, &mut to);
+        assert!(to.crossed.contains(&1) && !from.crossed.contains(&1));
+        assert!(from.crossed.contains(&2) && !to.crossed.contains(&2));
     }
 }
