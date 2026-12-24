@@ -2308,6 +2308,8 @@ struct Game<'a> {
     gpu_culling_auto: horizon_client::autotune::GpuCullingAuto,
     /// Dynamic Resolution: the scale it has the world at (`frame_autotune`).
     dynamic_resolution: horizon_client::dynamic_resolution::DynamicResolution,
+    /// Logs a frame rate that fell far at unchanged settings.
+    slowdown: frame_autotune::SlowdownWatch,
     /// The mobs `mob_geometry` drew last frame (`lastEntityRenderStateCount`).
     rendered_mobs: std::cell::Cell<usize>,
     /// Whether a native mod requested background blur for this frame (`apply_screen_blur`).
@@ -9808,7 +9810,7 @@ impl Game<'_> {
         pr.lap("pr_frame");
         // Renderer encoding and GPU waiting belong to render, not prepare.
         drop(prepare);
-        let debug_passes = self.debug_lists_gpu_passes();
+        let debug_passes = self.debug_lists_gpu_passes() || self.slowdown.times_passes();
         let mut prepared_draws = std::mem::take(&mut *self.prepared_model_draws.borrow_mut());
         let result = match self.renderer.as_mut() {
             Some(renderer) => {
@@ -9930,7 +9932,7 @@ impl Game<'_> {
         frame.glint_ticks = self.glint_frame.scroll_ticks();
         frame.pack.frame_timing = self.frame_timing();
         frame.menu_blur = self.menu_blur();
-        let debug_passes = self.debug_lists_gpu_passes();
+        let debug_passes = self.debug_lists_gpu_passes() || self.slowdown.times_passes();
         let renderer = self
             .renderer
             .as_mut()
@@ -11552,6 +11554,18 @@ impl Game<'_> {
                                     r,
                                     (ms(cpu), ms(presented)),
                                 );
+                                // Idle or in the background the frame limit is lower, and a GPU
+                                // that rests lowers its clocks.
+                                if settled
+                                    && self.focused
+                                    && self.last_input.elapsed() < Duration::from_secs(60)
+                                {
+                                    self.slowdown.frame(
+                                        (&self.settings.horizon, self.settings.render_distance),
+                                        r,
+                                        (ms(cpu), ms(presented)),
+                                    );
+                                }
                             }
                             // The frame's CPU, phase and block-entity series align with its
                             // frame time below, so they are recorded with it — all skipped
@@ -12466,6 +12480,7 @@ impl<'a> Game<'a> {
                 horizon_client::gfx::adapter().is_some_and(|a| a.kind == "integrated"),
             ),
             dynamic_resolution: Default::default(),
+            slowdown: Default::default(),
             rendered_mobs: Default::default(),
             screen_blur_requested: Default::default(),
             blur_regions: Default::default(),
