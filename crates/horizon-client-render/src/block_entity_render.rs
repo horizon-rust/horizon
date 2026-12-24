@@ -2654,6 +2654,8 @@ impl BlockEntityRenderer {
                 // Past Simple Distant Decorations a sign has nothing to draw: its board is terrain.
                 let decoration = matches!(kind, Kind::Sign { .. } | Kind::Banner { .. });
                 let far = decoration
+                    // A preview asks with the setting off: leave the world's answers alone.
+                    && scene.simple_from != 0
                     && self
                         .distant
                         .lock()
@@ -2662,13 +2664,16 @@ impl BlockEntityRenderer {
                 // A far banner is all in its section's buffer, pole, flag and patterns.
                 let still = far && matches!(kind, Kind::Banner { .. });
                 if distance_sq > distance * distance || (far && !still) {
-                    // A sign's kept text is part of its section's buffer: take it out.
-                    if matches!(kind, Kind::Sign { .. })
+                    // A sign's kept text and a still banner's flag are part of their
+                    // section's buffer: take them out.
+                    if decoration
                         && let Some(cache) = cache.as_deref_mut()
                         && let Ok(index) = active_entries.binary_search_by_key(
                             &static_local_index(pos, section_min_y),
                             |(index, _)| *index,
                         )
+                        && (matches!(kind, Kind::Sign { .. })
+                            || active_entries[index].1.key.pose[1] != 0)
                     {
                         active_entries.remove(index);
                         cache.len -= 1;
@@ -3098,7 +3103,7 @@ impl BlockEntityRenderer {
         vertices: &mut Vec<Vertex>,
     ) {
         vertices.clear();
-        if matches!(kind, Kind::Banner { .. }) && !self.is_still(pos) {
+        if matches!(kind, Kind::Banner { .. }) && !self.is_still(scene, pos) {
             self.render_banner_pole(
                 shapes,
                 scene,
@@ -3123,16 +3128,18 @@ impl BlockEntityRenderer {
             );
         }
     }
-    fn is_still(&self, pos: [i32; 3]) -> bool {
-        self.distant
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .contains(&pos)
+    fn is_still(&self, scene: &Scene, pos: [i32; 3]) -> bool {
+        scene.simple_from != 0
+            && self
+                .distant
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .contains(&pos)
     }
     /// What a banner's cached geometry follows beyond its pole: nothing while it waves,
     /// its layers once it is still and the flag is cached too.
     fn banner_key_pose(&self, scene: &Scene, pos: [i32; 3]) -> [u32; 2] {
-        if !self.is_still(pos) {
+        if !self.is_still(scene, pos) {
             return [0; 2];
         }
         let mut layers = FxHasher::default();
@@ -4283,7 +4290,7 @@ impl BlockEntityRenderer {
         };
         let phase = if pos == STANDALONE_POS {
             0.0
-        } else if self.is_still(pos) {
+        } else if self.is_still(scene, pos) {
             // The middle of the wave.
             0.25
         } else {
