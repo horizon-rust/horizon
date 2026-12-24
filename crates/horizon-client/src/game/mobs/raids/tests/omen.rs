@@ -3,17 +3,34 @@
 use super::*;
 use crate::game::native_guest_turn_tests::with_guests;
 
-fn enter_village(game: &mut Game<'_>, conn: u32, y: i32) {
+fn claim_table(game: &mut Game<'_>, y: i32) {
+    use horizon_client::chunk::Chunk;
+    if !game.world.loaded(3, 5) {
+        game.world
+            .chunks
+            .insert((0, 0), std::sync::Arc::new(Chunk::empty(0, 0)));
+    }
+    let table = game
+        .pack
+        .assets
+        .registry
+        .default_state("minecraft:fletching_table")
+        .unwrap();
+    game.world.set(3, y, 5, table).unwrap();
     let kind = game
         .res
         .mob_types()
         .get("minecraft:villager")
         .unwrap()
         .clone();
-    let pos = Vec3::new(3.0, f64::from(y), 5.0);
-    let mut villager = Mob::new(100 + conn, kind, pos, 0.0);
+    let mut villager = Mob::new(y as u32, kind, Vec3::new(3.5, f64::from(y), 6.5), 0.0);
     villager.extra.home = Some([3, y, 5]);
     game.mobs.push(villager);
+}
+
+fn enter_village(game: &mut Game<'_>, conn: u32, y: i32) {
+    claim_table(game, y);
+    let pos = Vec3::new(3.0, f64::from(y), 5.0);
     game.as_guest(conn, |game| {
         game.player.as_mut().unwrap().position = pos;
         assert!(matches!(
