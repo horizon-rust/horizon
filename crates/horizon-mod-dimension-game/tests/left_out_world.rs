@@ -1,6 +1,8 @@
 //! A world saved with a native mod's block, opened by a game that leaves the mod out because its
 //! library isn't installed (#27742): the client asks before it opens the world, a dedicated server
-//! refuses, and neither writes anything to it. Needs the prepared resources; skipped without them.
+//! refuses, and neither writes anything to it, whether or not the world says which mods it was saved with.
+//! Needs the prepared resources; skipped without them. With `HORIZON_TEST_OFFSCREEN=1` the client draws, which
+//! needs a graphics adapter, and the test also presses Don't Open.
 #![cfg(unix)]
 use serde_json::Value;
 use std::{
@@ -16,11 +18,18 @@ use std::{
 };
 
 const LONG: Duration = Duration::from_secs(300);
-const LEFT_OUT: &str = "needs left_out_lib ^1, which isn't installed";
-const CONTENT_LEFT_OUT: &str =
-    "left_out_content refused: its dependency left_out_addon didn't load";
-const ARE_BLOCKS: &str =
-    "execute if block 0 100 0 left_out_addon:machine if block 0 101 0 left_out_content:machine";
+/// A native mod and a content mod without their library, and what needs the native one: a content mod, and a
+/// native mod that is switched off.
+const LEFT_OUT: [&str; 4] = [
+    "native mod left_out_addon refused: needs left_out_lib ^1, which isn't installed",
+    "content mod left_out_skin refused: needs left_out_lib ^1, which isn't installed",
+    "content mod left_out_content refused: its dependency left_out_addon didn't load",
+    "native mod left_out_off refused: its dependency left_out_addon didn't load",
+];
+/// The mods whose blocks the question names; the switched-off one isn't left out by the game.
+const ASKED: [&str; 3] = ["left_out_addon", "left_out_content", "left_out_skin"];
+const ARE_BLOCKS: &str = "execute if block 0 100 0 left_out_addon:machine \
+     if block 0 101 0 left_out_content:machine if block 0 102 0 left_out_skin:machine";
 
 fn resources() -> Option<PathBuf> {
     let root = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -71,6 +80,34 @@ fn assert_unchanged(before: &BTreeMap<PathBuf, Option<Vec<u8>>>, world: &Path, l
         "the world changed: {changed:?}\n{}",
         log.join("\n")
     );
+}
+
+fn write_world(files: &BTreeMap<PathBuf, Option<Vec<u8>>>, dir: &Path) {
+    fs::create_dir_all(dir).unwrap();
+    // A folder comes before what is in it.
+    for (name, bytes) in files {
+        match bytes {
+            None => fs::create_dir(dir.join(name)).unwrap(),
+            Some(bytes) => fs::write(dir.join(name), bytes).unwrap(),
+        }
+    }
+}
+
+/// Takes the records of its mods out of the world, as one saved before they existed has none.
+fn forget_mods(world: &Path) {
+    use horizon_client::save;
+    let mut level = save::read_current_level_dat(world).unwrap();
+    let horizon_core::nbt::Tag::Compound(root) = &mut level else {
+        panic!("{level:?}")
+    };
+    root.remove(&"fml".into());
+    assert!(root.remove(&"horizon".into()).is_some());
+    save::write_dat(&save::level_dat_path(world), level).unwrap();
+}
+
+/// Whether the client draws, so that its buttons can be pressed.
+fn offscreen() -> bool {
+    std::env::var_os("HORIZON_TEST_OFFSCREEN").is_some_and(|on| on == "1")
 }
 
 /// The game with its mod packages beside it, and the folders of its runs.
@@ -220,7 +257,12 @@ impl Install {
     fn client(&self, args: &[&str]) -> (Game, Control) {
         let socket = self.path("ctl.sock");
         let _ = fs::remove_file(&socket);
-        let mut all = vec!["--headless", "--control-socket", socket.to_str().unwrap()];
+        let display = if offscreen() {
+            "--offscreen"
+        } else {
+            "--headless"
+        };
+        let mut all = vec![display, "--control-socket", socket.to_str().unwrap()];
         all.extend(args);
         let mut game = self.start("client", &all);
         let started = Instant::now();
@@ -354,79 +396,84 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
     fs::write(install.path("server/eula.txt"), "eula=true\n").unwrap();
     let world = install.path("server/world");
 
-    // The world is saved with a block of the mod and one of a content mod that needs it.
+    // The world is saved with a block of each mod that will be left out.
     let mut server = install.server();
     server.wait_for("Done (");
     server.console("forceload add 0 0");
     server.wait_for("force load");
-    server.console("setblock 0 100 0 left_out_addon:machine");
-    server.wait_for("Changed the block");
-    server.console("setblock 0 101 0 left_out_content:machine");
-    server.wait_for("Changed the block");
+    for (y, id) in (100..).zip(ASKED) {
+        server.console(&format!("setblock 0 {y} 0 {id}:machine"));
+        server.wait_for("Changed the block");
+    }
     server.console(ARE_BLOCKS);
     server.wait_for("Test passed");
     server.console("stop");
     assert!(server.ended().success(), "{}", server.log.join("\n"));
-    let saved = contents(&world);
+    let as_saved = contents(&world);
 
-    // The library is gone: the server names what is missing and doesn't open the world.
+    // The library is gone. A world that keeps records of its mods, then one from before there were any.
     install.set_library(false);
-    let mut server = install.server();
-    assert!(!server.ended().success(), "{}", server.log.join("\n"));
-    let log = server.log.join("\n");
-    for text in [
-        LEFT_OUT,
-        CONTENT_LEFT_OUT,
-        "Mods are missing",
-        "--allowMissingMods",
-    ] {
-        assert!(log.contains(text), "no {text:?}:\n{log}");
-    }
-    assert_unchanged(&saved, &world, &server.log);
-
-    // The client asks, for a world opened from the title and for one named at launch.
     let save = install.path("client/saves/World");
-    fs::create_dir_all(&save).unwrap();
-    for (name, bytes) in &saved {
-        match bytes {
-            None => fs::create_dir_all(save.join(name)).unwrap(),
-            Some(bytes) => {
-                fs::create_dir_all(save.join(name).parent().unwrap()).unwrap();
-                fs::write(save.join(name), bytes).unwrap();
-            }
-        }
-    }
     fs::write(
         install.path("client/options.txt"),
         "onboardAccessibility:false\n",
     )
     .unwrap();
-    for args in [&[][..], &["--world", "World"]] {
-        let (mut client, mut control) = install.client(args);
-        if args.is_empty() {
-            control.wait_for_menu(&mut client, |_| true);
-            let opened = control.send("open World");
-            assert!(opened["error"].is_null(), "{opened}");
+    for recorded in [true, false] {
+        if !recorded {
+            forget_mods(&world);
         }
-        let question = control.wait_for_menu(&mut client, |mode| mode == "missing-mods");
-        let missing = question["missing"].as_array().unwrap();
-        assert!(
-            missing
-                .iter()
-                .any(|m| m["mod"] == "left_out_addon" && m["blocks"] == true),
-            "{question}"
-        );
-        // Nobody answers: the question stays, and the world closed behind it.
-        thread::sleep(Duration::from_secs(2));
-        let state = control.send("state");
-        assert_eq!(state["menu"]["mode"], "missing-mods", "{state}");
-        assert!(state["player"].is_null(), "{state}");
-        control.send("quit");
-        client.ended();
-        let log = client.log.join("\n");
-        assert!(log.contains(LEFT_OUT), "{log}");
-        assert!(log.contains(CONTENT_LEFT_OUT), "{log}");
-        assert_unchanged(&saved, &save, &client.log);
+        let saved = contents(&world);
+        assert_eq!(saved == as_saved, recorded);
+
+        // The server names what is missing and doesn't open the world.
+        let mut server = install.server();
+        assert!(!server.ended().success(), "{}", server.log.join("\n"));
+        let log = server.log.join("\n");
+        let unsaid = "it doesn't say which mods it was saved with";
+        assert_eq!(log.contains(unsaid), !recorded, "{log}");
+        for text in LEFT_OUT
+            .iter()
+            .chain(&["Mods are missing", "--allowMissingMods"])
+        {
+            assert!(log.contains(text), "no {text:?}:\n{log}");
+        }
+        assert_unchanged(&saved, &world, &server.log);
+
+        // The client asks, for a world opened from the title and for one named at launch.
+        let _ = fs::remove_dir_all(&save);
+        write_world(&saved, &save);
+        for args in [&[][..], &["--world", "World"]] {
+            let (mut client, mut control) = install.client(args);
+            if args.is_empty() {
+                control.wait_for_menu(&mut client, |_| true);
+                let opened = control.send("open World");
+                assert!(opened["error"].is_null(), "{opened}");
+            }
+            let question = control.wait_for_menu(&mut client, |mode| mode == "missing-mods");
+            let missing: Vec<_> = (question["missing"].as_array().unwrap().iter())
+                .map(|m| (m["mod"].as_str().unwrap(), m["blocks"] == true))
+                .collect();
+            assert_eq!(missing, ASKED.map(|id| (id, recorded)), "{question}");
+            let answered = offscreen();
+            if answered {
+                let pressed = control.send("click-button Don't Open");
+                assert!(pressed["error"].is_null(), "{pressed}");
+            }
+            // The question stays until it is answered, and the world is closed either way.
+            thread::sleep(Duration::from_secs(2));
+            let state = control.send("state");
+            let mode = state["menu"]["mode"].as_str().expect("a title menu");
+            assert_eq!(mode != "missing-mods", answered, "{state}");
+            assert!(state["player"].is_null(), "{state}");
+            control.send("quit");
+            client.ended();
+            let log = client.log.join("\n");
+            for text in LEFT_OUT {
+                assert!(log.contains(text), "no {text:?}:\n{log}");
+            }
+            assert_unchanged(&saved, &save, &client.log);
+        }
     }
 
     // With the library back, the world opens with its blocks.
