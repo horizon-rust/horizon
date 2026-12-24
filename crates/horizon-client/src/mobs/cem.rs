@@ -660,10 +660,12 @@ fn vanilla_part(model: &str, part: &str) -> String {
     let spider = matches!(model, "spider" | "cave_spider");
     let renamed: Option<String> = match (model, part) {
         (_, "headwear") => Some("hat".into()),
-        (_, "back_left_leg") => Some("left_hind_leg".into()),
-        (_, "back_right_leg") => Some("right_hind_leg".into()),
-        (_, "front_left_leg") => Some("left_front_leg".into()),
-        (_, "front_right_leg") => Some("right_front_leg".into()),
+        // The quadrupeds' own names are `leg1` to `leg4`: there these four are free for a
+        // pack's bones, as in Fresh Animations' ravager and axolotl.
+        (_, "back_left_leg") if !quadruped => Some("left_hind_leg".into()),
+        (_, "back_right_leg") if !quadruped => Some("right_hind_leg".into()),
+        (_, "front_left_leg") if !quadruped => Some("left_front_leg".into()),
+        (_, "front_right_leg") if !quadruped => Some("right_front_leg".into()),
         (_, _) if quadruped && n("leg").is_some_and(|i| (1..=4).contains(&i)) => {
             n("leg").map(|i| LEGS[i - 1].into())
         }
