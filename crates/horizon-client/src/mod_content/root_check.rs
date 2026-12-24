@@ -102,23 +102,68 @@ fn check_file(path: &Path, len: u64) -> std::result::Result<(), String> {
 }
 
 /// Held while one game builds under `cache`: another started at the same time waits, then
-/// reuses the root. Without it there is no build: two builders delete each other's folders.
-pub(super) fn build_lock(cache: &Path) -> Result<fs::File> {
-    let path = cache.join("mod-content.lock");
+/// reuses the root. `None` where the drive can't lock the file: see [`build_apart`].
+pub(super) fn build_lock(cache: &Path) -> Option<fs::File> {
     let lock = || -> std::io::Result<fs::File> {
         let file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(&path)?;
+            .open(cache.join("mod-content.lock"))?;
         file.lock()?;
         Ok(file)
     };
-    lock().map_err(|error| {
-        let english = crate::lang::Language::load(&[], crate::lang::DEFAULT);
-        let message = english.get("horizon.mods.cache_unlockable").unwrap();
-        format!("{}\n{}: {error}", message, path.display()).into()
-    })
+    lock()
+        .inspect_err(|e| {
+            static LOGGED: std::sync::Once = std::sync::Once::new();
+            LOGGED.call_once(|| {
+                log::warn!("Horizon: mod content is built without a lock: {e}");
+            });
+        })
+        .ok()
+}
+
+/// Follows a root's name in a folder built without the lock: `<root>-own-<process>-<random>`.
+pub(super) const OWN: &str = "-own-";
+
+/// The build without the lock, where another game may be building too: in a folder of this
+/// process's own, renamed to `out` once finished. Nothing of another builder's is deleted, and
+/// the caller prunes nothing. `usable` says whether `out` can be loaded. Returns the root to load.
+pub(super) fn build_apart(
+    out: &Path,
+    build: impl FnOnce(&Path) -> Result<()>,
+    usable: impl Fn() -> bool,
+) -> Result<PathBuf> {
+    let random =
+        std::hash::BuildHasher::hash_one(&std::collections::hash_map::RandomState::new(), 0u8);
+    let named = |path: &Path, suffix: String| {
+        let mut name = path.as_os_str().to_owned();
+        name.push(suffix);
+        PathBuf::from(name)
+    };
+    let own = named(out, format!("{OWN}{}-{random:016x}", std::process::id()));
+    if let Err(error) = build(&own) {
+        let _ = fs::remove_dir_all(&own);
+        return Err(error);
+    }
+    let mut renamed = fs::rename(&own, out);
+    if renamed.is_err() && !usable() {
+        // What holds the name can't be loaded. Moved aside, not deleted: a later prune takes it.
+        let _ = fs::rename(out, named(&own, "-old".into()));
+        renamed = fs::rename(&own, out);
+    }
+    match renamed {
+        Ok(()) => Ok(out.to_owned()),
+        // Another builder's finished root got there first.
+        Err(_) if usable() => {
+            let _ = fs::remove_dir_all(&own);
+            Ok(out.to_owned())
+        }
+        Err(e) => {
+            log::warn!("Horizon: mod content stays in {}: {e}", own.display());
+            Ok(own)
+        }
+    }
 }
 
 /// For damage only a parser sees, which the start's check lets through: when a load of the
@@ -243,20 +288,40 @@ mod tests {
     }
 
     #[test]
-    fn nothing_is_built_without_the_build_lock() {
+    fn without_the_lock_a_game_builds_apart_and_deletes_nothing() {
         let scratch = tempfile::tempdir().unwrap();
         let (base, cache) = base_and_cache(scratch.path());
         // A folder at the lock's name can't be opened as a lock file.
         fs::create_dir_all(cache.join("mod-content.lock")).unwrap();
-        let inventory = horizon_mod_package::enabled::EnabledMods::new([(
-            "code_only".into(),
-            mod_api::Side::Both,
-        )]);
-        let error = resource_root(&base, Path::new(""), &[], &cache, &inventory).unwrap_err();
-        assert!(error.to_string().contains("mod-content.lock"), "{error}");
-        // The roots' folder holds lock files only, no root.
-        let mut entries = fs::read_dir(cache.join("mod-content")).unwrap().flatten();
-        assert!(entries.all(|entry| entry.path().is_file()));
+        let roots = cache.join("mod-content");
+        // Old enough for any prune to take.
+        let old = |name: &str| {
+            let dir = roots.join(name);
+            fs::create_dir_all(&dir).unwrap();
+            fs::write(dir.join(STAMP), b"x").unwrap();
+            let two_days = std::time::Duration::from_secs(2 * 86400);
+            fs::File::options()
+                .write(true)
+                .open(dir.join(STAMP))
+                .unwrap()
+                .set_modified(std::time::SystemTime::now() - two_days)
+                .unwrap();
+            dir
+        };
+        let another_root = old("00000000000000aa");
+        let another_builder = old("00000000000000bb-own-1-00000000000000ff");
+        let root = code_only_root(&base, &cache);
+        assert_eq!(code_only_root(&base, &cache), root);
+        assert!(another_root.exists() && another_builder.exists());
+        // Those two and this game's root: none of its own folders is left over.
+        let folders = fs::read_dir(&roots).unwrap().flatten();
+        assert_eq!(folders.filter(|entry| entry.path().is_dir()).count(), 3);
+        // A later build that gets the lock clears the other builder's old folder.
+        fs::remove_dir(cache.join("mod-content.lock")).unwrap();
+        let inventory =
+            horizon_mod_package::enabled::EnabledMods::new([("other".into(), mod_api::Side::Both)]);
+        resource_root(&base, Path::new(""), &[], &cache, &inventory).unwrap();
+        assert!(!another_builder.exists());
     }
 
     #[test]
