@@ -1256,10 +1256,10 @@ class VerifyGateTests(unittest.TestCase):
 
     def test_queue_lint_off_leaves_only_the_lint_part_out_of_only_the_merge_queue(self):
         # GitHub compares the job's `if` without case, so the gate does too.
-        for value in ("off", "OFF"):
+        for value in ("off", "OFF", "oFf"):
             with self.subTest(value=value):
                 self.assertTrue(self.passes(**self.QUEUE, LINT="skipped", QUEUE_LINT=value))
-        for value in ("", "on", "false"):
+        for value in ("", "on", "false", "off ", "office"):
             with self.subTest(value=value):
                 self.assertFalse(self.passes(**self.QUEUE, LINT="skipped", QUEUE_LINT=value))
         self.assertFalse(self.passes(**self.QUEUE, LINT="failure", QUEUE_LINT="off"))
