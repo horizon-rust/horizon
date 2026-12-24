@@ -6,6 +6,43 @@ impl Renderer {
     pub fn has_section(&self, key: SectionKey) -> bool {
         self.sections.contains(key)
     }
+    /// `LevelRenderer.isSectionCompiledAndVisible`: whether the section
+    /// containing block `pos` has been compiled and accepted (including an
+    /// empty section) and its fade-in visibility has reached
+    /// `CHUNK_VISIBILITY_THRESHOLD` (`0.3`).
+    pub fn is_section_compiled_and_visible(&self, pos: [i32; 3], fade_seconds: f32) -> bool {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return false;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        let compiled = self.has_mesh(key);
+        let fade_ms = self.chunk_fade_millis(fade_seconds);
+        let now = std::time::Instant::now();
+        section_fade::section_compiled_and_visible(
+            compiled,
+            self.section_uploaded.get(&key),
+            fade_ms,
+            now,
+        )
+    }
+    /// `SectionOcclusionGraph.runUpdates`: the section holding block `pos`, all air in a loaded
+    /// chunk, counts as compiled from now on without waiting for its neighbours, unless it was
+    /// already. Its own mesh replaces this one as any later mesh would.
+    pub fn compile_air_section(&mut self, pos: [i32; 3]) {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        if !self.has_mesh(key) {
+            self.upload(key, &SectionMesh::default());
+        }
+    }
+    /// Whether the section at `key` has its mesh (`set_detail`), an empty one too.
+    fn has_mesh(&self, key: SectionKey) -> bool {
+        self.detail_columns
+            .get(&(key.0, key.2))
+            .is_some_and(|mask| mask.contains(key.1 as usize))
+    }
     /// Bring the cave culling graph up to date for `camera` without waiting:
     /// a search this starts runs on its worker while the frame is prepared,
     /// and `render` takes it if it has finished.
@@ -31,8 +68,15 @@ impl Renderer {
             copies.section(key, mesh);
         }
         let facts = MeshFacts::of(mesh);
+        let had_upload_time = self.section_uploaded.contains_key(&key);
         let fading = self.before_mesh(key, &facts);
         let mut section = self.upload_mesh(mesh, crate::mesher::UV_STEPS as u16);
+        // `before_mesh` stamped a first mesh's upload time; with no room in the arena nothing
+        // was uploaded, so the stamp goes: a later upload fades in from its own time, and
+        // `is_section_compiled_and_visible` does not read a fade that never began.
+        if section.is_none() && !facts.empty && !had_upload_time {
+            self.section_uploaded.remove(&key);
+        }
         if let Some(s) = section.as_mut().filter(|_| self.ray_looks) {
             s.ray_looks = [&mesh.solid_looks, &mesh.translucent_looks].map(|l| l[..].into());
         }

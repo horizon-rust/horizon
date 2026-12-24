@@ -1420,6 +1420,7 @@
   "{support} in Horizon": "在 Horizon 中：{support}",
   "{tag} has no build for the selected game architecture.": "{tag} 没有适用于所选游戏架构的版本。",
   "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection only moves to it when you pick it.": "{tag} 比已安装的 {newest} 更旧：将作为回滚版本安装。只有你主动选择它时，当前选择才会切换过去。",
+  "{time} across all instances": "所有实例共 {time}",
   "{time} in total · last played {when}": "累计 {time} · 上次游玩：{when}",
   "{title} wasn't updated: {error}": "{title} 未更新：{error}",
   "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.": "{title} 目前不会改变 Horizon 中的任何内容：Horizon 还不会读取它的 {files}。",

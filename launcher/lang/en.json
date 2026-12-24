@@ -2009,6 +2009,7 @@
   "{tag} has no build for the selected game architecture.": "{tag} has no build for the selected game architecture.",
   "{tag} has no build for this platform.": "{tag} has no build for this platform.",
   "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection only moves to it when you pick it.": "{tag} is older than {newest}, which is installed: installing it as a rollback. The selection only moves to it when you pick it.",
+  "{time} across all instances": "{time} across all instances",
   "{time} in total · last played {when}": "{time} in total · last played {when}",
   "{title} wasn't updated: {error}": "{title} wasn't updated: {error}",
   "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.": "{title} would change nothing in Horizon yet: Horizon doesn't read its {files}.",

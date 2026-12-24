@@ -1117,21 +1117,28 @@ class PrReadyTests(unittest.TestCase):
             # A stale report from an earlier run must not be summarised as this step's.
             (report_dir / "cargo-timing.html").write_text("const UNIT_DATA = [];\n")
             html = f"<script>\nconst UNIT_DATA = {json.dumps(units)};\n</script>\n"
+            stale = f"const UNIT_DATA = {json.dumps([{**units[0], 'duration': 17.0}])};\n"
+            other_reports = [report_dir / f"cargo-timing-tests-{crate}.html"
+                             for crate in ("horizon-game-discovery", "horizon-gameplay")]
+            for other in other_reports:
+                other.write_text(stale)
             cargo = Path(fake_bin / "cargo")
             cargo.write_text("#!/bin/sh\n"
                              "mkdir -p \"$CARGO_TARGET_DIR/cargo-timings\"\n"
                              f"printf '%s' {shlex.quote(html)} > \"$CARGO_TARGET_DIR/cargo-timings/cargo-timing.html\"\n"
                              "echo built\n")
             cargo.chmod(0o755)
-            step = pr_ready.Step("tests: horizon-core", "cargo test --timings --locked")
-            step.timings, step.timings_slug = True, "tests-horizon-core"
+            step = pr_ready.Step("tests: horizon-game", "cargo test --timings --locked")
+            step.timings, step.timings_slug = True, "tests-horizon-game"
             env = {"PATH": str(fake_bin) + os.pathsep + os.environ["PATH"], "CARGO_TARGET_DIR": str(target)}
             with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
             self.assertEqual(step.timings_lines[0], "units=2 wall=9.0s summed=10.0s")
             self.assertIn("slow lib (build)", step.timings_lines[1])
-            self.assertTrue((report_dir / "cargo-timing-tests-horizon-core.html").is_file())
+            self.assertTrue((report_dir / "cargo-timing-tests-horizon-game.html").is_file())
+            for other in other_reports:
+                self.assertEqual(other.read_text(), stale)
             self.assertNotIn("@@pr_ready:timings", step.output)
 
     @unittest.skipUnless(POSIX_BASH and os.name != "nt", "executes the POSIX self-check")
@@ -1171,7 +1178,7 @@ class PrReadyTests(unittest.TestCase):
             self.assertEqual(step.timings_lines[0], "units=2 wall=5.0s summed=8.0s")
             self.assertIn("first lib (build)", step.timings_lines[1])
             self.assertIn("second lib (build)", step.timings_lines[2])
-            self.assertTrue((report_dir / "cargo-timing-clippy-1.html").is_file())
+            self.assertTrue((report_dir / "cargo-timing-clippy--1.html").is_file())
             self.assertTrue((report_dir / "cargo-timing-clippy.html").is_file())
 
     def test_collect_timings_copies_and_summarises_a_report(self):
