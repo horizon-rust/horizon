@@ -11599,33 +11599,32 @@ impl Renderer {
         // cloud program still draws the vanilla mesh.
         let mod_clouds = native_render::world_clouds_hooked() && !oit_on && !pack_draws_clouds;
         let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds) && !mod_clouds;
-        let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
-            frame.clouds.as_ref().filter(|_| native_clouds)
-        {
-            let prepared = crate::spans::time("clouds", || {
-                self.clouds.prepare(&self.device, &self.queue, input)
-            });
-            let Some((quads, uniform)) = prepared else {
-                // The mesh is built again once there is room.
-                self.clouds.forget();
-                return self.abandon_frame(frame_targets::Abandoned::grown(
-                    encoder,
-                    copies,
-                    surface_frame,
-                    fg_frames,
-                    backstop,
-                ));
+        let (cloud_quads, cloud_offset, cloud_alpha) =
+            if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
+                let prepared = crate::spans::time("clouds", || {
+                    self.clouds.prepare(&self.device, &self.queue, input)
+                });
+                let Some((quads, uniform)) = prepared else {
+                    // The mesh is built again once there is room.
+                    self.clouds.forget();
+                    return self.abandon_frame(frame_targets::Abandoned::grown(
+                        encoder,
+                        copies,
+                        surface_frame,
+                        fg_frames,
+                        backstop,
+                    ));
+                };
+                self.uploads.buffer(
+                    &mut encoder,
+                    &self.cloud_uniform,
+                    0,
+                    bytemuck::bytes_of(&uniform),
+                );
+                (quads, uniform.offset(), uniform.alpha())
+            } else {
+                (0, [0.0; 3], 0.0)
             };
-            self.uploads.buffer(
-                &mut encoder,
-                &self.cloud_uniform,
-                0,
-                bytemuck::bytes_of(&uniform),
-            );
-            (quads, uniform.offset(), uniform.alpha())
-        } else {
-            (0, [0.0; 3], 0.0)
-        };
         // Cull the 16 angular cloud sectors against the camera frustum on the
         // stack (zero heap allocation, coalescing into 1–2 draw calls per pass).
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);

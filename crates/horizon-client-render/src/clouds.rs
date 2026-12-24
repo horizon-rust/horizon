@@ -1130,7 +1130,10 @@ mod tests {
             if uniform.offset()[0] == -1.0 {
                 break;
             }
-            assert!(std::time::Instant::now() < deadline, "the next mesh never came");
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the next mesh never came"
+            );
             std::thread::yield_now();
         }
         // Across the texture's edge the mesh before it still stands one step back.
