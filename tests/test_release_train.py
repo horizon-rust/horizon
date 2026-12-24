@@ -593,6 +593,15 @@ class NightlyTrainTests(unittest.TestCase):
         self.assertTrue(train.nightly_decision(True, "forced", self.PRS, None, 30, force=True)[0])
         self.assertFalse(train.nightly_decision(True, "forced", self.PRS, 7, 0, force=True)[0])
 
+    def test_skip_release_does_not_make_another_nightly_urgent(self):
+        excluded = {"number": 2, "labels": ["release-now", "skip-release"], "paths": ["crates/hidden.rs"]}
+        release, reason, urgent = train.nightly_decision(
+            True, "an older change is ready", [*self.PRS, excluded], None, train.NIGHTLY_CAP,
+        )
+        self.assertFalse(release)
+        self.assertFalse(urgent)
+        self.assertIn(f"{train.NIGHTLY_CAP} Nightlies today", reason)
+
     def listing(self, runs):
         """`gh run list` over `runs` (newest first), as GitHub answers it; records each call."""
         calls = []

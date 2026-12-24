@@ -170,6 +170,33 @@ class GuardTests(unittest.TestCase):
         code, out, _ = self.guard("--approved", approved)
         self.assertEqual(code, 0, out)
 
+    def test_head_spellings_check_the_committed_catalog_and_review_record(self):
+        committed = '{"a": "Manzana", "b": "Ban\u0101ns"}\n'
+        self.write(f"{LANG}/xx.json", committed)
+        self.write(f"{REVIEW}/xx.json", committed)
+        head = self.commit("approved translation")
+        approved = self.approved(committed)
+        self.write(f"{LANG}/xx.json", '{"a": "Manzana", "b": "Uncommitted draft"}\n')
+        self.write(f"{REVIEW}/xx.json", '{"a": "Manzana", "b": "Withdrawn in a draft"}\n')
+        for ref in ((), ("--head", "HEAD"), ("--head", head)):
+            with self.subTest(ref=ref):
+                result = subprocess.run(
+                    [sys.executable, l10n_merge_guard.__file__, "--root", str(self.root),
+                     "--base", self.base, "--approved", approved, *ref],
+                    capture_output=True, encoding="utf-8",
+                )
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                self.assertIn("only approved strings", result.stdout)
+
+    def test_a_committed_catalog_git_cannot_read_stops_the_check(self):
+        self.write(f"{LANG}/xx.json", '{"a": "Manzana", "b": "Nobody proofread this"}\n')
+        self.commit("unproofread")
+        blob = self.git("rev-parse", f"HEAD:{LANG}/xx.json").strip()
+        (self.root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        code, out, err = self.guard()
+        self.assertEqual(code, 2, out + err)
+        self.assertIn("git cannot read HEAD:", err)
+
     def test_a_patch_is_judged_before_anything_applies_it(self):
         self.assertEqual(run("--patch", self.patch(f"{LANG}/xx.json"), "--paths-only")[0], 0)
         code, out, _ = run("--patch", self.patch(".github/workflows/l10n-paths.yml"), "--paths-only")

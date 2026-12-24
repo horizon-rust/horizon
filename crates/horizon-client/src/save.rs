@@ -3109,7 +3109,7 @@ fn write_region_batch(
                 continue;
             }
         };
-        let Ok(mut region) = region.lock() else {
+        let Ok(mut locked) = region.lock() else {
             failures.fail(
                 keys(),
                 format!("{folder} region {rx},{rz}: region file poisoned"),
@@ -3120,8 +3120,8 @@ fn write_region_batch(
         let mut changed = false;
         for (pos, record) in &list {
             let result = match record {
-                Some(record) => region.write(*pos, record).map(|()| true),
-                None => region.clear(*pos, timestamp),
+                Some(record) => locked.write(*pos, record).map(|()| true),
+                None => locked.clear(*pos, timestamp),
             };
             match result {
                 Ok(written) => changed |= written,
@@ -3134,9 +3134,10 @@ fn write_region_batch(
         // A clear retried after a failed sync changes nothing: the header in
         // memory has the chunk gone already, but only a sync puts it on the
         // disk.
-        if (changed || region.has_staged_changes())
-            && let Err(e) = region.sync()
-        {
+        let staged = changed || locked.has_staged_changes();
+        // Chunks of this region load and generate while the disk works.
+        drop(locked);
+        if staged && let Err(e) = RegionFile::sync_shared(&region) {
             failures.fail(keys(), format!("{folder} region {rx},{rz}: {e}"));
         }
     }
@@ -8588,11 +8589,17 @@ impl<G: ChunkGenerator> ChunkGenerator for Persistent<G> {
         self.inner.idle(worker);
     }
     fn proto(&self, worker: &mut G::Worker, x: i32, z: i32) -> crate::streaming::Proto {
-        let mut proto = self.inner.proto(worker, x, z);
-        if let Some(saved) = self
+        let saved = self
             .save
-            .load_proto(x, z, self.registry.registry, &self.biomes)
-        {
+            .load_proto(x, z, self.registry.registry, &self.biomes);
+        // A saved proto chunk resumes where it was saved, as vanilla's does.
+        // A record from another slot (a copied region file) is laid over this slot's own terrain.
+        let mut proto = saved
+            .as_ref()
+            .filter(|saved| (saved.column.x, saved.column.z) == (x, z))
+            .and_then(|saved| self.inner.resume_proto(worker, saved))
+            .unwrap_or_else(|| self.inner.proto(worker, x, z));
+        if let Some(saved) = saved {
             self.inner.restore_proto(&mut proto, saved);
         }
         proto
