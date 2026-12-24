@@ -1520,7 +1520,7 @@ impl Launcher {
 
     /// Checks the Java mods among `found` that aren't checked yet, a few at a time, on threads:
     /// a cached check answers at once, else the jar is downloaded and read.
-    fn mods_check(&mut self, found: Vec<Project>) {
+    pub(super) fn mods_check(&mut self, found: Vec<Project>) {
         let m = &mut self.mods;
         if m.java.is_some() {
             return;
@@ -2249,7 +2249,7 @@ impl Launcher {
     /// Opens a project's page from Home's installed list; Back returns to Home's Installed mods tab.
     pub(super) fn mods_open_from_home(&mut self, project: Project) {
         self.mods_load();
-        self.mods_open(project);
+        self.mods_open_page(project, false);
         self.go(Page::Mods);
         self.mods_back_home = true;
     }
@@ -2257,7 +2257,9 @@ impl Launcher {
     /// Reopens a project after an error without losing the page from which it was reached.
     pub(super) fn mods_reopen(&mut self, project: Project) {
         let back_home = self.mods_back_home;
-        self.mods_open(project);
+        // One the installed list opened, whose source never answered, is looked up again.
+        let looked_up = self.mods.browse.looked_up();
+        self.mods_open_page(project, looked_up);
         self.mods_back_home = back_home;
     }
 

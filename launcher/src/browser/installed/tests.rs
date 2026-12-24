@@ -1522,7 +1522,8 @@ fn publish_batch_lets_a_later_change_take_the_place_an_earlier_one_left() {
 }
 
 /// The launcher opens a saved listing with the system, so only an https page of the mod's own
-/// source counts: not a file, another scheme or a look-alike host.
+/// source counts, by its plain address: not a file, another scheme, a look-alike host, another
+/// part of the site, or one with a query or fragment.
 #[test]
 fn a_listing_is_a_page_of_its_own_source() {
     let listing = |source: &str, page: &str| {
@@ -1535,6 +1536,7 @@ fn a_listing_is_a_page_of_its_own_source() {
     };
     for (source, page) in [
         ("modrinth", "https://modrinth.com/mod/a"),
+        ("modrinth", "https://modrinth.com/resourcepack/a_b-1.2+c!"),
         ("horizon", "https://playhorizon.dev/mods/a"),
         (
             "curse-forge",
@@ -1550,7 +1552,29 @@ fn a_listing_is_a_page_of_its_own_source() {
         "https://modrinth.com.example/mod/a",
         "https://playhorizon.dev/mods/a",
         "file:///etc/passwd",
+        "https://modrinth.com/mod",
+        "https://modrinth.com/mod/",
+        "https://modrinth.com/a",
+        "https://modrinth.com/settings/a",
+        "https://modrinth.com/mod/a/versions",
+        "https://modrinth.com/mod/../settings",
+        "https://modrinth.com/mod/..",
+        "https://modrinth.com/mod/%2e%2e",
+        "https://modrinth.com/mod/a?next=//example.com",
+        "https://modrinth.com/mod/a#x",
+        "https://modrinth.com/mod/a b",
     ] {
         assert_eq!(listing("modrinth", page), None, "{page}");
+    }
+    for (source, page) in [
+        ("horizon", "https://playhorizon.dev/mods/auth/login"),
+        ("horizon", "https://playhorizon.dev/mods/a?rate=5"),
+        ("curse-forge", "https://www.curseforge.com/linkout/a"),
+        (
+            "curse-forge",
+            "https://www.curseforge.com/minecraft/mc-mods/a/download",
+        ),
+    ] {
+        assert_eq!(listing(source, page), None, "{page}");
     }
 }

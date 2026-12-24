@@ -7,7 +7,7 @@ use crate::a11y::A11yName;
 use crate::glass_ui::{self as ui, white};
 use build_mode::ModKind;
 use glass_home_lists::Listener;
-use horizon_launcher::browser::{installed, Project};
+use horizon_launcher::browser::{self, installed, Project};
 use horizon_launcher::github_mods;
 use horizon_theme::glass::{ink, radius};
 use instance_mods::ModRow;
@@ -357,13 +357,8 @@ impl Launcher {
             .as_ref()
             .and_then(|n| n.origin.as_ref())
             .map(|origin| self.github_actions(origin, busy || self.github.busy(), cx));
-        let project = row
-            .entry
-            .as_ref()
-            .filter(|entry| entry.listing().is_some())
-            .map(installed_project);
-        let destination = project
-            .map(|project| ModDestination::Project(Box::new(project)))
+        let destination = (row.entry.as_ref())
+            .and_then(installed_destination)
             .or_else(|| {
                 row.native
                     .as_ref()
@@ -747,9 +742,8 @@ impl Launcher {
         if let Some((entry, page)) =
             (row.entry.as_ref()).and_then(|e| Some((e, e.listing()?.to_owned())))
         {
-            let project = installed_project(entry);
-            menu = menu
-                .child(
+            if let Some(ModDestination::Project(project)) = installed_destination(entry) {
+                menu = menu.child(
                     item(
                         "page",
                         tr("Open mod page").into(),
@@ -759,26 +753,25 @@ impl Launcher {
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
                             this.mods.route_open = None;
-                            this.mods_open_from_home(project.clone());
-                            cx.notify();
-                        },
-                    )),
-                )
-                .child(
-                    item(
-                        "external",
-                        tr("Open link").into(),
-                        tr("The mod's listing in your browser").to_string(),
-                        false,
-                    )
-                    .on_click(cx.listener(
-                        move |this, _: &ClickEvent, _, cx| {
-                            this.mods.route_open = None;
-                            cx.open_url(&page);
+                            this.mods_open_from_home(project.as_ref().clone());
                             cx.notify();
                         },
                     )),
                 );
+            }
+            menu = menu.child(
+                item(
+                    "external",
+                    tr("Open link").into(),
+                    tr("The mod's listing in your browser").to_string(),
+                    false,
+                )
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.mods.route_open = None;
+                    cx.open_url(&page);
+                    cx.notify();
+                })),
+            );
         }
         if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
             let url = origin.source_url();
@@ -990,12 +983,23 @@ fn forget_missing_result(result: Result<bool, String>, name: &str) -> Result<(),
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, Debug, PartialEq)]
 enum ModDestination {
     Project(Box<Project>),
     External(String),
 }
 
+/// Where an installed entry's name leads: its page in the launcher, or its listing in the web
+/// browser when the launcher can't ask its source (CurseForge). None without a listing.
+fn installed_destination(entry: &installed::Entry) -> Option<ModDestination> {
+    let listing = entry.listing()?;
+    Some(match browser::source(entry.source) {
+        Some(_) => ModDestination::Project(Box::new(installed_project(entry))),
+        None => ModDestination::External(listing.to_owned()),
+    })
+}
+
+/// What the installed list kept of a project, for its page to look the rest up.
 fn installed_project(entry: &installed::Entry) -> Project {
     Project {
         source: entry.source,
@@ -1087,6 +1091,34 @@ mod tests {
         assert!(!notice_above_tabs(Mods, true));
         assert!(notice_above_tabs(Mods, false), "the list is being read");
         assert!(notice_above_tabs(Worlds, true));
+    }
+
+    /// The launcher can't ask CurseForge for a project's page, so its listing opens in the browser.
+    #[test]
+    fn an_installed_name_opens_in_the_launcher_only_where_its_source_answers() {
+        let destination = |source: &str, page: &str| {
+            let entry = serde_json::from_value(serde_json::json!({
+                "source": source, "project": "a", "slug": "a", "title": "A", "kind": "mod",
+                "version": "1", "number": "1", "file": "mods/a.jar", "checksum": "", "page": page,
+            }))
+            .unwrap();
+            installed_destination(&entry)
+        };
+        for (source, page) in [
+            ("modrinth", "https://modrinth.com/mod/a"),
+            ("horizon", "https://playhorizon.dev/mods/a"),
+        ] {
+            assert!(matches!(
+                destination(source, page),
+                Some(ModDestination::Project(p)) if p.id == "a"
+            ));
+        }
+        let page = "https://www.curseforge.com/minecraft/mc-mods/a";
+        assert_eq!(
+            destination("curse-forge", page),
+            Some(ModDestination::External(page.into()))
+        );
+        assert_eq!(destination("curse-forge", "https://example.com/a"), None);
     }
 
     #[test]
