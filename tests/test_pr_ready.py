@@ -667,6 +667,23 @@ class PrReadyTests(unittest.TestCase):
         self.assertEqual(libraries, {"core"})
         self.assertEqual(pr_ready.dependent_crates(["core"], dependencies), ["build", "core", "dev", "optional"])
 
+    def test_cargo_metadata_is_read_as_utf8_whatever_the_code_page(self):
+        # Cargo prints UTF-8; without an encoding, Windows decodes it with the code page (cp1251 here).
+        root = pr_ready.ROOT / "Проекты"
+        metadata = {"workspace_members": ["core"], "target_directory": str(root / "target"), "packages": [
+            {"id": "core", "name": "core", "manifest_path": str(root / "crates/core/Cargo.toml"),
+             "targets": [{"kind": ["lib"]}], "dependencies": []}]}
+
+        def run(command, **kwargs):
+            out = json.dumps(metadata, ensure_ascii=False).encode("utf-8")
+            return mock.Mock(stdout=out.decode(kwargs.get("encoding") or "cp1251"))
+
+        with mock.patch.object(pr_ready, "ROOT", root), mock.patch.object(pr_ready.subprocess, "run", side_effect=run):
+            with self.subTest("packages"):
+                self.assertEqual(pr_ready.packages(), ({"core": "crates/core"}, {"core"}, {"core": set()}))
+            with self.subTest("timings"), mock.patch.object(pr_ready, "timings_workspace", return_value=""):
+                self.assertEqual(pr_ready.timings_target_dir(None, {}), root / "target")
+
     def test_scope_warns_on_size_and_mixed_areas(self):
         self.assertEqual(pr_ready.scope_warnings({"crates/horizon-client/src/game.rs", "tools/test_food_parity.py",
                                                   "mods/horizon/src/test/java/dev/horizonlab/parity/X.java",
