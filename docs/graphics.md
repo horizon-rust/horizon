@@ -129,7 +129,7 @@ decodes and is cached with it, so the option costs nothing while it is off.
 
 Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla skips only the up and down ones (`MangroveRootsBlock.skipRendering`), so Off, Solid and Solid Aggressive draw every shared side. For Hidden, the block behind may be more roots, a leaf or a full opaque cube.
 
-A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that may replace block models (anything besides `vanilla`) turns leaf culling off, as it does for entity culling.
+A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that overrides or filters leaf assets turns leaf culling off, mangrove roots included. One that changes only the roots does not.
 
 ## Simple distant chunks
 
