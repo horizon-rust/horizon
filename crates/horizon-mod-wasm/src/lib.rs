@@ -1005,9 +1005,11 @@ fn group_uses<'a>(uses: &UsesById, ids: impl Iterator<Item = &'a str>) -> Option
 }
 
 /// A member that didn't link for want of a function no member has (`LinkError::Unresolved`),
-/// when it depends on a native mod: it was built calling that library's code, which a wasm mod
-/// can't, since the two never link (horizon-rust/horizon#27537). Says so, naming the library, and
-/// what reaches it instead.
+/// when it depends on a native mod: a module built calling that library's code (its crate in
+/// `Cargo.toml`) fails this way, since a wasm mod and a native one never link
+/// (horizon-rust/horizon#27537). The symbol doesn't say which crate it came from, so the
+/// refusal names the native libraries as the likely cause, and only for a function import
+/// (`env.`), not for another namespace's (`wasi_snapshot_preview1.`).
 fn unresolved_across_targets(
     why: Refusal,
     manifests: &[(&str, &Manifest)],
@@ -1019,40 +1021,30 @@ fn unresolved_across_targets(
     };
     let Some((_, manifest)) = manifests
         .iter()
-        .find(|(name, _)| text.starts_with(&format!("{name}: imports ")))
+        .find(|(name, _)| text.starts_with(&format!("{name}: imports env.")))
     else {
         return why;
     };
     let libraries: Vec<&str> = dependencies::from_manifest(&manifest.dependencies, side)
         .into_iter()
-        .filter(|dependency| {
-            manifests.iter().all(|(_, m)| m.id != dependency.id)
-                && native.iter().any(|m| m.id == dependency.id)
-        })
-        .map(|dependency| {
-            native
-                .iter()
-                .find(|m| m.id == dependency.id)
-                .unwrap()
-                .id
-                .as_str()
-        })
+        .filter(|dependency| manifests.iter().all(|(_, m)| m.id != dependency.id))
+        .filter_map(|dependency| native.iter().find(|m| m.id == dependency.id))
+        .map(|library| library.id.as_str())
         .collect();
     if libraries.is_empty() {
         return why;
     }
+    let (named, are) = match libraries.as_slice() {
+        [one] => ((*one).to_owned(), "is a native mod"),
+        many => (many.join(", "), "are native mods"),
+    };
     Refusal::Runtime(format!(
-        "{text}: {} is a wasm mod and {} native, so it can't call {} code; it reaches {} \
-         through the game: content by id, mod_api capabilities, and capabilities whose handler \
-         trait is marked #[mod_api::extension]. Rebuild it without the library's crate in \
-         Cargo.toml",
+        "{text}. {} depends on {named}, which {are}: if it was built calling that code (the \
+         library's crate in Cargo.toml), rebuild it without the crate, since a wasm mod can't \
+         call a native mod's code. It reaches the library through the game: content by id, \
+         mod_api capabilities, and capabilities whose handler trait is marked \
+         #[mod_api::extension]",
         manifest.id,
-        match libraries.as_slice() {
-            [one] => format!("{one} is"),
-            many => format!("{} are", many.join(", ")),
-        },
-        if libraries.len() == 1 { "its" } else { "their" },
-        if libraries.len() == 1 { "it" } else { "them" },
     ))
 }
 
@@ -2026,18 +2018,19 @@ mod tests {
     #[test]
     fn an_add_on_calling_a_native_librarys_code_is_told_it_is_native() {
         crate::test_stack::on_guest_stack(|| {
-            let calls_library = |id: &str, deps: &str| {
+            let importing = |id: &str, deps: &str, module: &str, name: &str| {
                 let mut package = package(id, "1.0.0", deps, 'b', "t", "");
-                package.module = wat::parse_str(
+                package.module = wat::parse_str(format!(
                     r#"(module
                         (@custom "dylink.0" "\01\04\00\00\00\00")
                         (import "env" "memory" (memory 1))
-                        (import "env" "chemlib_tanks" (func (result i32)))
-                    )"#,
-                )
+                        (import "{module}" "{name}" (func (result i32)))
+                    )"#
+                ))
                 .unwrap();
                 package
             };
+            let calls_library = |id: &str, deps: &str| importing(id, deps, "env", "chemlib_tanks");
             let chemlib = native("chemlib", "1.0.0", "");
             let side = horizon_mod_package::manifest::Side::Both;
             let refused = |packages| {
@@ -2060,8 +2053,8 @@ mod tests {
             };
             assert!(
                 why.starts_with(
-                    "libaddon.so: imports env.chemlib_tanks, which no earlier member has: \
-                     addon is a wasm mod and chemlib is native, so it can't call its code"
+                    "libaddon.so: imports env.chemlib_tanks, which no earlier member has. addon \
+                     depends on chemlib, which is a native mod: if it was built calling that code"
                 ),
                 "{why}"
             );
@@ -2072,6 +2065,20 @@ mod tests {
                 plain[0].1,
                 Refusal::Runtime(
                     "libalone.so: imports env.chemlib_tanks, which no earlier member has".into()
+                )
+            );
+            // Nor for an import of another namespace than functions', which no library has.
+            let wasi = refused(vec![importing(
+                "addon",
+                "chemlib = '^1'",
+                "wasi_snapshot_preview1",
+                "fd_write",
+            )]);
+            assert_eq!(
+                wasi[0].1,
+                Refusal::Runtime(
+                    "libaddon.so: imports wasi_snapshot_preview1.fd_write, which no earlier member has"
+                        .into()
                 )
             );
         });

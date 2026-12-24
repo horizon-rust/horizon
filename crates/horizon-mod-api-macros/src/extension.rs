@@ -159,6 +159,7 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
         let sig = &method.sig;
         let method_name = &sig.ident;
         let method_text = method_name.to_string();
+        let call_name = format!("{name}::{method_text}");
         if !sig.generics.params.is_empty() || sig.asyncness.is_some() || sig.unsafety.is_some() {
             return Err(error(
                 sig,
@@ -260,7 +261,9 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 let mut __args = #krate::wire::Writer::new();
                 #(#encode)*
                 let __answer = #krate::ExtensionHandler::call(&*self.0, __host, #index, __args.bytes());
-                #krate::wire::Reader::decode::<#answer>(&__answer).unwrap_or_default()
+                #krate::wire::Reader::decode::<#answer>(&__answer).unwrap_or_else(|_| {
+                    #krate::extension_unanswered(__host, #call_name)
+                })
             }
         });
         let is_unit = matches!(&answer, Type::Tuple(tuple) if tuple.elems.is_empty());

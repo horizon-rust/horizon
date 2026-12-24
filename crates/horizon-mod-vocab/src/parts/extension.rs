@@ -8,6 +8,7 @@
 //! group, takes the crossing form and calls the handler through the macro's proxy.
 use super::*;
 use crate::wire::{Reader, Wire, WireError, Writer};
+use std::any::TypeId;
 
 /// A capability handler trait marked `#[mod_api::extension]`, which a capability's providers
 /// answer across native and wasm mods. The macro implements it for `dyn Trait`; a mod doesn't.
@@ -20,8 +21,30 @@ pub trait Extension: Send + Sync + 'static {
     /// `handler`, a handler on the other side, as the trait: each method is an encoded call.
     fn proxy(handler: Box<dyn ExtensionHandler>) -> Box<Self>;
     /// Makes call `method`, with its encoded `args`, on `handler` and answers its encoded
-    /// answer; an empty answer for a call it can't decode, which the proxy reads as the default.
+    /// answer; an empty answer for a call it can't decode, which the proxy reads as unanswered
+    /// ([`extension_unanswered`]).
     fn serve(handler: &Self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Vec<u8>;
+}
+
+/// What a proxy's call answers when the other side didn't complete it (its mod stopped, or it
+/// answered nothing it could read), `call` naming the trait and method.
+///
+/// Outside a transaction, the answer type's default: nothing the provider wrote can be undone
+/// then, and the caller goes on as with a handler that did nothing. In an open transaction, a
+/// panic: as a handler's own panic would on one side, it unwinds through `host.transaction`,
+/// which aborts, so nothing the provider wrote before it stopped is committed by a caller that
+/// took the default for a no-op.
+// hidden: called by the code `#[mod_api::extension]` writes.
+#[doc(hidden)]
+#[track_caller]
+pub fn extension_unanswered<T: Default>(host: &mut dyn ServerHost, call: &str) -> T {
+    if host.transaction_lifecycle() == crate::TransactionLifecycle::Open {
+        panic!(
+            "{call} wasn't answered: the mod providing it stopped. The open transaction is \
+             aborted, so nothing it wrote is kept"
+        );
+    }
+    T::default()
 }
 
 /// A handler of an [`Extension`] trait as it crosses between native and wasm mods: each call is
@@ -189,11 +212,17 @@ impl<T: ?Sized + Extension> ItemCrossing<T> {
         }
     }
 }
+/// An entity extension key's identity: its trait's, with its context's layout, so two keys whose
+/// contexts encode differently (`i32` and `u32`) are two capabilities.
+fn entity_identity<T: ?Sized + Extension, C: Wire>() -> u64 {
+    crate::wire::layout_mix(T::identity(), C::layout(&mut Vec::new()))
+}
+
 impl<T: ?Sized + Extension, C: Wire + 'static> EntityCrossing<T, C> {
     pub(crate) const fn entity() -> Self {
         Self {
             name: T::NAME,
-            identity: T::identity,
+            identity: entity_identity::<T, C>,
             out: |provider| Arc::new(EntityOut(provider)),
             back: |provider| Arc::new(EntityBack(provider, PhantomData)),
         }
@@ -213,8 +242,40 @@ pub struct ExtensionProvider<C: ?Sized + 'static> {
     /// target, or in another wasm group, the [`Unsupported`](crate::wire::Unsupported) marker.
     pub(crate) local: Arc<dyn Any + Send + Sync>,
     pub(crate) crossing: Arc<C>,
-    /// The crossing form as the asker's `L`, made at its first lookup.
-    pub(crate) adapted: Arc<OnceLock<Arc<dyn Any + Send + Sync>>>,
+    /// The crossing form as each asker's `L`, made at its first lookup: one per concrete `L`,
+    /// since two copies of the trait are two Rust types of one identity.
+    pub(crate) adapted: Arc<Adapters>,
+}
+
+/// The crossing form adapted to each asker's provider type: an append-only chain, so a lookup
+/// borrows its adapter for as long as the provider lives, and a new type is added without a lock.
+#[derive(Default)]
+pub(crate) struct Adapters(OnceLock<Box<Adapter>>);
+struct Adapter {
+    kind: TypeId,
+    value: Box<dyn Any + Send + Sync>,
+    next: Adapters,
+}
+
+impl Adapters {
+    /// The adapter of type `L`, made with `make` if none is yet.
+    fn get_or_make<L: Send + Sync + 'static>(&self, make: impl FnOnce() -> L) -> Option<&L> {
+        let mut make = Some(make);
+        let mut slot = self;
+        loop {
+            let adapter = slot.0.get_or_init(|| {
+                Box::new(Adapter {
+                    kind: TypeId::of::<L>(),
+                    value: Box::new(make.take().expect("made once")()),
+                    next: Adapters::default(),
+                })
+            });
+            if adapter.kind == TypeId::of::<L>() {
+                return adapter.value.downcast_ref();
+            }
+            slot = &adapter.next;
+        }
+    }
 }
 
 impl<C: ?Sized> Clone for ExtensionProvider<C> {
@@ -259,8 +320,7 @@ impl<C: ?Sized> ExtensionProvider<C> {
             return None;
         }
         self.adapted
-            .get_or_init(|| Arc::new((crossing.back)(self.crossing.clone())))
-            .downcast_ref::<L>()
+            .get_or_make(|| (crossing.back)(self.crossing.clone()))
     }
 }
 

@@ -317,6 +317,10 @@ fn item_and_entity_extension_providers_cross_both_ways() {
         .unwrap();
     exercise(&*handler, &mut world);
     let robot = mod_api::EntityRef::new(mod_api::WorldEpoch::new(1), 9);
+    // A key of another context type is another capability, though the trait is the same.
+    const BY_INDEX: EntityCapabilityKey<dyn ChemicalHandler, u32> =
+        EntityCapabilityKey::extension("test:entity_chemical");
+    assert!(entity.lookup(&BY_INDEX).is_none());
     let entity = entity.lookup(&ENTITY_CHEMICAL).unwrap().clone();
     assert!(entity.provide(&mut world, robot, None).is_none());
     let handler = entity
@@ -373,6 +377,34 @@ mod copy {
     }
 }
 
+/// A third mod's copy of the trait: another Rust type of the same identity.
+mod copy2 {
+    use super::ChemicalStack;
+    use mod_api::ServerHost;
+    #[mod_api::extension]
+    pub trait ChemicalHandler: Send + Sync {
+        fn tanks(&self, host: &mut dyn ServerHost) -> usize;
+        fn contents(&self, host: &mut dyn ServerHost, tank: usize) -> Option<ChemicalStack>;
+        fn insert(
+            &self,
+            host: &mut dyn ServerHost,
+            tx: &mod_api::Transaction,
+            stack: &ChemicalStack,
+            simulate: bool,
+        ) -> u64;
+        fn accepts(
+            &self,
+            host: &mut dyn ServerHost,
+            chemical: &str,
+            tanks: &[u32],
+            tag: Option<&str>,
+        ) -> Vec<String>;
+        fn clear(&self, host: &mut dyn ServerHost);
+    }
+    pub const CHEMICAL: mod_api::CapabilityKey<dyn ChemicalHandler> =
+        mod_api::CapabilityKey::extension("test:chemical");
+}
+
 /// An add-on with its own copy of the trait takes the library's provider; one built with an
 /// older version of the trait passes it over rather than misreading its calls.
 #[test]
@@ -402,14 +434,28 @@ fn a_copy_of_the_trait_is_the_same_capability_and_an_older_version_is_passed_ove
         amount: 5,
     };
     assert_eq!(handler.insert(&mut world, &tx, &stack, false), 5);
-    assert_eq!(handler.contents(&mut world, 0), Some(stack));
+    assert_eq!(handler.contents(&mut world, 0), Some(stack.clone()));
+    // A third copy asking the same provider gets its own adapter, and the first keeps its own.
+    let third = native
+        .lookup(&copy2::CHEMICAL)
+        .expect("another copy's lookup takes the provider too")
+        .provide(&mut world, at())
+        .unwrap();
+    assert_eq!(third.contents(&mut world, 0), Some(copy_stack(&stack)));
+    assert!(native.lookup(&copy::CHEMICAL).is_some());
     assert!(native.lookup(&copy::older::CHEMICAL).is_none());
 }
 
-/// A handler whose wasm mod stopped answers each call with its answer's default.
+fn copy_stack(stack: &ChemicalStack) -> ChemicalStack {
+    stack.clone()
+}
+
+/// A handler whose wasm mod stopped answers each call with its answer's default outside a
+/// transaction; in one it panics, so `host.transaction` aborts rather than commit what the
+/// provider wrote before it stopped.
 #[test]
 fn a_call_the_other_side_cant_complete_answers_the_default() {
-    use mod_api::Extension;
+    use mod_api::{Extension, HostTransaction, TransactionLifecycle};
     struct Stopped;
     impl mod_api::ExtensionHandler for Stopped {
         fn call(&self, _: &mut dyn ServerHost, _: u32, _: &[u8]) -> Vec<u8> {
@@ -417,11 +463,26 @@ fn a_call_the_other_side_cant_complete_answers_the_default() {
         }
     }
     let handler = <dyn ChemicalHandler>::proxy(Box::new(Stopped));
-    let mut world = World;
-    assert_eq!(handler.tanks(&mut world), 0);
-    assert_eq!(handler.contents(&mut world, 0), None);
-    assert!(handler.accepts(&mut world, "x", &[1], None).is_empty());
-    handler.clear(&mut world);
+    let mut host = mod_api::testing::FakeHost::new();
+    let world: &mut dyn ServerHost = &mut host;
+    assert_eq!(handler.tanks(world), 0);
+    assert_eq!(handler.contents(world, 0), None);
+    assert!(handler.accepts(world, "x", &[1], None).is_empty());
+    handler.clear(world);
+    let stack = ChemicalStack {
+        chemical: "mekanism:oxygen".into(),
+        amount: 5,
+    };
+    let aborted = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        world.transaction(|world, tx| Ok::<_, ()>(handler.insert(world, tx, &stack, false)))
+    }));
+    let why = aborted.expect_err("an unanswered call in a transaction doesn't pass for a no-op");
+    let why = why.downcast_ref::<String>().cloned().unwrap_or_default();
+    assert!(
+        why.starts_with("ChemicalHandler::insert wasn't answered"),
+        "{why}"
+    );
+    assert_eq!(world.transaction_lifecycle(), TransactionLifecycle::None);
     // A call it can't decode, or a method it doesn't have, is served as nothing.
     let tank = Tank::default();
     let mut world = World;

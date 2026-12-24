@@ -44,14 +44,16 @@ handler directly. A mod on the other side gets a handler that encodes each call;
 provider's side, makes it with the host of the call, and sends the answer back. Each method takes `&self`, then
 `host: &mut dyn ServerHost`, then [Wire values](../wire-types.md) (by value, `&T`, `&str`, `&[T]`, or an `Option` of
 one of those), and answers a Wire value that is also `Default`. A call the other side can't complete, because its
-mod stopped, answers that default. Anything else (`&mut` arguments, generic methods, returned trait objects) doesn't
+mod stopped, answers that default outside a transaction. Inside one it panics, as a handler's own panic would, so
+`host.transaction` aborts and nothing the provider wrote before it stopped is committed. Anything else (`&mut` arguments, generic methods, returned trait objects) doesn't
 compile, naming the method.
 
 The add-on compiles against the trait without linking the library's code. Put the trait, its Wire types and the key
 in a crate with no state that both mods depend on, or write the same trait in the add-on: the trait's name, its
 methods and their argument and answer types make two copies one capability. A lookup passes over a provider built
 with another version of the trait, warning once, rather than misreading its calls. `ItemCapabilityKey::extension`
-and `EntityCapabilityKey::extension` work the same way; an entity key's context must be a Wire value.
+and `EntityCapabilityKey::extension` work the same way; an entity key's context must be a Wire value, and its layout
+is part of the identity, so keys whose contexts encode differently are two capabilities.
 
 ## One name, one handler type
 
