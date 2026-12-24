@@ -238,12 +238,12 @@ impl Game<'_> {
             }
         }
         if let Some(r) = self.remote.as_mut() {
-            if position_canceled {
-                // The server has not heard of the position (a client mod's move included):
-                // keep what it still has and report again next tick.
-                r.position_sender.request_position();
-            } else if position_sent {
+            if position_sent {
                 r.local_position_base = None;
+            } else if position_canceled && r.local_position_base.is_some() {
+                // The server has not heard of a client mod's move: keep what it still has
+                // and report again next tick. Other cancelled reports stay dropped.
+                r.position_sender.request_position();
             }
         }
         for (slot, stack) in creative_slots {
