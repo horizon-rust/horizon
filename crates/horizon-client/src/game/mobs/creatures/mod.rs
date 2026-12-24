@@ -5270,16 +5270,7 @@ impl Game<'_> {
                 horizon_client::advancements::DamageView {
                     kind: damage_type.to_owned(),
                     is_direct: own_cause || (!projectile && struck_by.is_none()),
-                    // A rocket's burst names the rocket.
-                    direct: if rocket {
-                        Some(horizon_client::advancements::EntityView {
-                            kind: "minecraft:firework_rocket".to_owned(),
-                            position: from.unwrap_or_default(),
-                            ..Default::default()
-                        })
-                    } else {
-                        struck_by.or_else(|| source.clone().filter(|_| !projectile))
-                    },
+                    direct: struck_by.or_else(|| source.clone().filter(|_| !projectile)),
                     source,
                     original: amount,
                     actual: outcome.dealt,

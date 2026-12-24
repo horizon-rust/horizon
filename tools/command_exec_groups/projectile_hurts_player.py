@@ -16,6 +16,10 @@ SHOTS = [
     ('wind_charge', '', True),
     ('small_fireball', '', True),
     ('fireball', 'ExplosionPower:0b', True),
+    # Its burst hurts, not the hit: `FireworkRocketEntity.dealExplosionDamage`. Without an owner:
+    # a summoned rocket's mob owner isn't resolved yet.
+    ('firework_rocket', 'LifeTime:3,FireworksItem:{id:"minecraft:firework_rocket",count:1,components:'
+     '{"minecraft:fireworks":{explosions:[{shape:"small_ball",colors:[I;255]}]}}}', False),
 ]
 # `/damage @s 3 <type> by <projectile> [from <shooter>]`.
 COMMANDS = [
@@ -28,7 +32,7 @@ COMMANDS = [
 ]
 # Every projectile is summoned with the tag; the others are fields of one kind.
 NBT = {'tagged': '{Tags:["h25237"]}', 'crit': '{crit:1b}', 'dangerous': '{dangerous:1b}',
-       'explosion_power': '{ExplosionPower:0b}'}
+       'explosion_power': '{ExplosionPower:0b}', 'life_time': '{LifeTime:3}'}
 KINDS = sorted({shot[0] for shot in SHOTS} | {command[0] for command in COMMANDS} | {'husk'})
 
 

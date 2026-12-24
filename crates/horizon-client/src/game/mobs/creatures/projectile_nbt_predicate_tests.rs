@@ -568,3 +568,30 @@ fn a_projectile_that_hurts_the_player_is_the_direct_entity() {
         });
     }
 }
+
+/// `FireworkRocketEntity.dealExplosionDamage`: the bursting rocket is the
+/// direct entity, with the compound it had in the air.
+#[test]
+#[ignore = "daily"]
+fn a_bursting_rocket_is_tested_by_its_compound() {
+    let criteria = r#"
+        "burst": {"trigger": "minecraft:entity_hurt_player", "conditions": {"damage": {"type":
+            {"is_direct": false, "direct_entity": {"minecraft:entity_type": "minecraft:firework_rocket",
+             "minecraft:nbt": "{LifeTime:3}"}}}}},
+        "other": {"trigger": "minecraft:entity_hurt_player", "conditions": {"damage": {"type":
+            {"direct_entity": {"minecraft:nbt": "{LifeTime:4}"}}}}}"#;
+    with_criteria("rocket-burst", criteria, |game| {
+        let mut rocket =
+            horizon_gameplay::fireworks::Rocket::remote(305, Vec3::new(1.5, 65.0, 0.5), Vec3::ZERO);
+        rocket.lifetime = 3;
+        rocket.life = 3;
+        rocket.explosions.push(Default::default());
+        game.rockets.push(rocket);
+        game.tick_rockets();
+        assert!(game.rockets.is_empty());
+        let events = std::mem::take(&mut game.player.as_mut().unwrap().events);
+        game.record_combat(&events);
+        assert!(game.adv.progress.has(ID, "burst"));
+        assert!(!game.adv.progress.has(ID, "other"));
+    });
+}

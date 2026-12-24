@@ -1,5 +1,6 @@
 # An entity predicate's nbt on a projectile: the test game reads the prepared 26.3 data.
 # PACKAGE TEST TARGET daily REASON, sorted.
+horizon-client game::creatures::projectile_nbt_predicate_tests::a_bursting_rocket_is_tested_by_its_compound lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_dragon_killed_by_damage_by_a_snowball_has_a_snowball_direct_entity lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_dragon_killed_by_damage_without_by_has_no_direct_entity lib daily resources
 horizon-client game::creatures::projectile_nbt_predicate_tests::a_kill_by_arrow_tests_the_arrow_compound lib daily resources
