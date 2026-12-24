@@ -1793,6 +1793,7 @@ impl Item {
                         | H::GraphicsApi
                         | H::TerrainPipeline
                         | H::TranslucentBatching
+                        | H::SimpleDistantChunks
                 )
                 | Item::Vanilla(
                     Opt::GuiScale

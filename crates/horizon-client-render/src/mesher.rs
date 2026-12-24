@@ -67,6 +67,18 @@ pub fn greedy_meshing() -> bool {
     GREEDY_MESHING.load(Ordering::Relaxed)
 }
 
+static DISTANT_MERGING: AtomicBool = AtomicBool::new(false);
+
+/// Whether Simple Distant Chunks is on, whose sections merge their faces.
+pub fn set_distant_merging(on: bool) {
+    DISTANT_MERGING.store(on, Ordering::Relaxed);
+}
+
+/// Whether some sections' faces are merged where the renderer can read that.
+pub(crate) fn merges_faces() -> bool {
+    greedy_meshing() || DISTANT_MERGING.load(Ordering::Relaxed)
+}
+
 /// `Vertex::normal` of a baked-colour quad of an `entitySolid` model: the render type culls
 /// back faces, which the entity pipelines here do not, so `entity.wgsl` discards them.
 pub const CULL_BACK: [i8; 4] = [0, 0, 0, 1];
