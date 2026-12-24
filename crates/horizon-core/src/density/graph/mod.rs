@@ -435,11 +435,23 @@ struct Entry {
     equality_id: FunctionId,
     hash_variant: bool,
 }
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum DivisorShape {
+    Other,
+    BlendAlpha,
+    Positive,
+}
+#[derive(Clone, Copy, Debug)]
+struct SkipInfo {
+    bounds: Interval,
+    shape: DivisorShape,
+}
+
 #[derive(Clone, Debug, Default)]
 pub struct DensityGraph {
     // One bound per proven node in insertion order. Stop at the first
     // unknown (including an external binding) and never resume.
-    skippable: Vec<Interval>,
+    skippable: Vec<SkipInfo>,
     entries: Vec<Entry>,
     interned: HashMap<(Vec<u64>, bool), FunctionId>,
     equal: HashMap<Vec<u64>, FunctionId>,
@@ -459,9 +471,49 @@ impl DensityGraph {
         self.skippable.len() == self.entries.len()
     }
 
+    // Range endpoints alone cannot prove a divisor nonzero. Even a
+    // positive gradient can round to zero, and min can hide its scale.
+    // Vanilla's three factors are cache(lerp(blend_alpha, 10, spline)).
+    // Zero tangents prevent overshoot between positive control values.
+    fn divisor_shape(&self, node: &GraphNode) -> DivisorShape {
+        use DivisorShape::*;
+        fn positive(value: f32) -> bool {
+            (1.0 / 16.0..=1024.0).contains(&value)
+        }
+        fn positive_spline(spline: &CubicSpline<FunctionId>) -> bool {
+            match spline {
+                CubicSpline::Constant(value) => positive(*value),
+                CubicSpline::Multipoint(curve) => curve
+                    .points
+                    .iter()
+                    .all(|p| p.derivative == 0.0 && positive_spline(&p.value)),
+            }
+        }
+        let shape = |id: FunctionId| self.skippable[id.0].shape;
+        match *node {
+            GraphNode::Constant(value) if positive(value) => Positive,
+            GraphNode::Spline(ref spline) if positive_spline(spline) => Positive,
+            GraphNode::WorldField(WorldField::BlendAlpha) => BlendAlpha,
+            GraphNode::Cache(input)
+            | GraphNode::Reference { input, .. }
+            | GraphNode::Slice { input, .. } => shape(input),
+            GraphNode::Lerp {
+                alpha,
+                first,
+                second,
+            } if shape(alpha) == BlendAlpha
+                && shape(first) == Positive
+                && shape(second) == Positive =>
+            {
+                Positive
+            }
+            _ => Other,
+        }
+    }
+
     fn skip_range(&self, node: &GraphNode) -> Option<Interval> {
         use GraphNode::*;
-        let child = |id: FunctionId| self.skippable[id.0];
+        let child = |id: FunctionId| self.skippable[id.0].bounds;
         // Spline locations and derivatives are raw pack floats. Reject
         // degenerate segments and leave room for their intermediate products.
         fn bounded_spline(spline: &CubicSpline<FunctionId>) -> bool {
@@ -496,17 +548,11 @@ impl DensityGraph {
             {
                 return None;
             }
-            // Vanilla divides by the positive overworld factor. A divisor
-            // reaching either zero (or overflowing its reciprocal) is unsafe.
             Binary {
                 kind: GraphBinary::Divide,
                 right,
                 ..
-            } if child(right).contains(0.0)
-                || child(right).min().abs().min(child(right).max().abs()) < f32::MIN_POSITIVE =>
-            {
-                return None;
-            }
+            } if self.skippable[right.0].shape != DivisorShape::Positive => return None,
             Spline(ref spline) if !bounded_spline(spline) => return None,
             // Min/max may propagate a zero's sign, but neither they nor the
             // numeric comparisons in either choice distinguish it downstream.
@@ -645,7 +691,10 @@ impl DensityGraph {
         if self.can_skip_cache_fills()
             && let Some(bounds) = self.skip_range(&node)
         {
-            self.skippable.push(bounds);
+            self.skippable.push(SkipInfo {
+                bounds,
+                shape: self.divisor_shape(&node),
+            });
         }
         let equality_id = *self.equal.entry(key.clone()).or_insert(id);
         self.entries.push(Entry {

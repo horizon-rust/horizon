@@ -599,23 +599,39 @@ fn richness_above_the_vein_preserves_the_cached_zero_read_by_filler_gap() {
 
     let registry = registry();
     let blocks = BlockStateJsonCodec::new(&registry, BTreeSet::new()).unwrap();
-    // Bulk multiplication produces -0 or NaN at Y=0. Scalar multiplication
+    // Bulk arithmetic produces -0 or NaN at Y=0. Scalar multiplication or division
     // short-circuits the zero left operand and returns +0 in both cases.
-    for (right, reader, places_ore) in [
+    for (op, right, reader, places_ore) in [
         (
+            "mul",
             r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":-1,"to_value":-2}"#,
             r#"{"type":"reciprocal","input":"test:zero"}"#,
             true,
         ),
         (
+            "mul",
             r#"{"type":"log","input":"test:y"}"#,
+            r#"{"type":"sub","left":"test:zero","right":1}"#,
+            false,
+        ),
+        (
+            "div",
+            // At Y=0 the interpolated endpoint rounds to zero: 1 + (1e-9 - 1).
+            r#"{"type":"gradient","axis":"y","from_coordinate":-1,"to_coordinate":0,"from_value":1,"to_value":1e-9}"#,
+            r#"{"type":"sub","left":"test:zero","right":1}"#,
+            false,
+        ),
+        (
+            "div",
+            // The min hides the large endpoint from a range-only check.
+            r#"{"type":"min","left":{"type":"gradient","axis":"y","from_coordinate":-1,"to_coordinate":0,"from_value":1e6,"to_value":0.001},"right":1}"#,
             r#"{"type":"sub","left":"test:zero","right":1}"#,
             false,
         ),
     ] {
         let definitions = BTreeMap::from([
             ("test:y".into(), r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":0,"to_value":1}"#.into()),
-            ("test:zero".into(), format!(r#"{{"type":"cache","input":{{"type":"mul","left":"test:y","right":{right}}}}}"#)),
+            ("test:zero".into(), format!(r#"{{"type":"cache","input":{{"type":"{op}","left":"test:y","right":{right}}}}}"#)),
             ("test:reader".into(), reader.into()),
         ]);
         let rule = r#"{"type":"ore_vein","ore_block":"iron_ore","raw_ore_block":"iron_ore",
@@ -637,7 +653,10 @@ fn richness_above_the_vein_preserves_the_cached_zero_read_by_filler_gap() {
         let rule = library.rule("test:vein").unwrap();
         let case = Case::new(0, "minecraft:plains", &registry);
         let expected = case.per_block(rule.clone());
-        assert_eq!(count(&expected, ORE) > 0, places_ore);
+        assert_eq!(
+            (0..16).any(|x| (0..16).any(|z| expected.block(x, 0, z) == ORE)),
+            places_ore
+        );
         assert_same(&case.fused(&rule, &mut None), &expected);
     }
 }
