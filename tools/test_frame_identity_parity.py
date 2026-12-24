@@ -459,6 +459,8 @@ def prepare_features(game):
     game.command('gamemode survival')
     # 🤖 Agent: No HUD and no hand, which swings while a block is broken.
     game.ctl('key', 'f1', 'tap')
+
+
 SCENES = {
     # 🤖 Agent: name: (where, time of day, the player's feet, yaw, pitch)
     'day_water': ('overworld', 6000, (X + 0.5, Y + 3, Z - 9.5), 0, 25),

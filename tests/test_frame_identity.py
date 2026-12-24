@@ -271,11 +271,11 @@ class SessionCheckTests(unittest.TestCase):
     def test_a_crack_or_a_border_that_is_not_in_its_picture_is_reported(self):
         for scene in identity.FEATURE_SCENES:
             self.shot(f'features.{scene}.png')
-        self.shot('features.crack.png', self.rows[::-1])
         self.assertEqual(identity.session_checks(self.dir, ['features']), [
+            "features.crack: the same as wall: it wasn't drawn",
             "features.crack_glass: the same as glass_wall: it wasn't drawn",
             "features.border: the same as corner: it wasn't drawn"])
-        for scene in ('crack_glass', 'border'):
+        for scene in identity.FEATURES:
             self.shot(f'features.{scene}.png', self.rows[::-1])
         self.assertEqual(identity.session_checks(self.dir, ['features']), [])
 
