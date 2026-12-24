@@ -1658,6 +1658,7 @@ mod tests {
         let (_, mods) = grow_listener();
         mod_platform::testing::with_mods(mods, || {
             with_logged_in_client(|game| {
+                game.options.execution_role = crate::game::execution_role::ExecutionRole::Client;
                 // Boat
                 let boat_pkt = add_entity_packet(game, 60, "minecraft:oak_boat", [2.0, 65.0, 0.0]);
                 game.handle_packet(boat_pkt).unwrap();
