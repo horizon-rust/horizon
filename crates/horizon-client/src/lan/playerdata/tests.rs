@@ -57,10 +57,7 @@ fn a_player_whose_file_fails_in_a_batch_gets_no_seal() {
     }
     assert!(!path(dir.path(), 102).exists());
     assert!(
-        autosaves
-            .error
-            .as_ref()
-            .is_some_and(|e| e.to_string().contains("P2")),
+        autosaves.error.as_deref().is_some_and(|e| e.contains("P2")),
         "{:?}",
         autosaves.error
     );
@@ -843,6 +840,40 @@ fn write_player_copies_aside_a_destination_no_load_backed_up() {
 }
 
 #[test]
+fn an_io_error_refuses_login_before_fallback_and_allows_a_later_join() {
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let mut level = Level {
+        player_uuid: Some(uuid_ints(45)),
+        ..Level::default()
+    };
+    level.write(world).unwrap();
+    assert!(save(&holding(45, "minecraft:diamond", 5), world));
+    let file = path(world, 45);
+    let held = file.with_extension("held");
+    std::fs::rename(&file, &held).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    let fallback = file.with_extension("dat_old");
+    let before = std::fs::read(&fallback).unwrap();
+    let mut g = guest();
+    g.uuid = 45;
+    let error = try_load_disk(&mut g, world, &Default::default(), false).unwrap_err();
+    assert!(error.to_string().contains(&file.display().to_string()));
+    assert!(Level::try_read_with_registry(world, Default::default(), true).is_err());
+    assert!(
+        Level::try_read_with_registry(world, Default::default(), false)
+            .unwrap()
+            .is_some()
+    );
+    assert!(backups(world, 45).is_empty());
+    assert_eq!(std::fs::read(&fallback).unwrap(), before);
+    std::fs::remove_dir(&file).unwrap();
+    std::fs::rename(&held, &file).unwrap();
+    assert!(try_load_disk(&mut g, world, &Default::default(), false).unwrap());
+    assert_eq!(first_item(&g), Some(("minecraft:diamond", 5)));
+}
+
+#[test]
 fn non_compound_player_data_is_preserved_before_loading_the_fallback() {
     let dir = tempfile::tempdir().unwrap();
     let file = path(dir.path(), 45);
@@ -881,22 +912,10 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     }
     let mut g = guest();
     g.uuid = 44;
-    assert!(load(&mut g, &dir, &Default::default()));
-    let error = save_now(&g, &dir).unwrap_err();
-    assert!(error.contains("cannot back up"), "{error}");
-    let mut saves = Autosaves::default();
-    saves.enqueue(&g, &dir);
-    assert!(saves.completed(true).is_empty());
-    let error = saves.writes_finished().unwrap_err();
-    assert!(
-        error
-            .downcast_ref::<PlayerWriteError>()
-            .unwrap()
-            .backup_failed
-    );
-    assert!(saves.writes_finished().unwrap());
-    assert_eq!(saves.take_blocked_backups(), [44]);
-    assert!(saves.take_blocked_backups().is_empty());
+    let error = try_load_disk(&mut g, &dir, &Default::default(), false).unwrap_err();
+    assert_eq!(error.kind(), std::io::ErrorKind::AlreadyExists);
+    assert_eq!(first_item(&g), None, "the fallback must not be applied");
+    assert!(!g.placed);
     assert_eq!(std::fs::read(&file).unwrap(), b"cut short");
     assert_eq!(std::fs::read(&fallback).unwrap(), before);
     for destination in &planted {

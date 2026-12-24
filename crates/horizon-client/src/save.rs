@@ -5390,18 +5390,22 @@ pub fn try_read_dat_with_bytes(path: &Path) -> std::result::Result<(Vec<u8>, Tag
     // The stored size may exceed the decoded cap by gzip's overhead (see
     // `Limits::max_stored_bytes`); the decoded cap applies after inflation.
     let bytes = read_dat_bytes(path, Limits::saved().max_stored_bytes())?;
+    let tag = decode_dat_bytes(&bytes)?;
+    Ok((bytes, tag))
+}
+
+fn decode_dat_bytes(bytes: &[u8]) -> std::result::Result<Tag, DatIssue> {
     let inflated;
-    let raw: &[u8] = match Compression::Gzip.decode(&bytes, Limits::saved().max_bytes) {
+    let raw: &[u8] = match Compression::Gzip.decode(bytes, Limits::saved().max_bytes) {
         Ok(raw) => {
             inflated = raw;
             &inflated
         }
-        Err(_) => &bytes,
+        Err(_) => bytes,
     };
-    let tag = crate::recipe_book::read_saved(raw)
+    crate::recipe_book::read_saved(raw)
         .map(|(named, _)| named.tag)
-        .map_err(|e| DatIssue::Unreadable(e.to_string()))?;
-    Ok((bytes, tag))
+        .map_err(|e| DatIssue::Unreadable(e.to_string()))
 }
 /// `PlayerDataStorage.load`: a player file (`players/data/<uuid>.dat`), brought to the current
 /// version by `DataFixTypes.PLAYER.updateToCurrentVersion` as it is read. A world 26.3 has opened
@@ -5413,7 +5417,7 @@ pub fn read_player_dat(path: &Path) -> Option<Tag> {
     Some(tag)
 }
 
-pub(crate) fn read_player_compound(path: &Path) -> Option<Tag> {
+fn read_player_compound(path: &Path) -> Option<Tag> {
     read_dat(path).filter(|tag| matches!(tag, Tag::Compound(_)))
 }
 
@@ -5951,86 +5955,59 @@ fn restore_level_dat(dir: &Path) {
         let _ = fs::rename(old, path);
     }
 }
-/// `PlayerDataStorage.backup`: a player file that fails to load is copied to
-/// `<uuid>_corrupted_<time>.dat` at load, before the `.dat_old` fallback.
-///
-/// Vanilla copies with `REPLACE_EXISTING|COPY_ATTRIBUTES`. Horizon deliberately
-/// refuses an existing destination instead (`create_new`): a file already standing
-/// at the `_corrupted_<time>` name (the stamp has one-second resolution), or a
-/// planted symlink there, is left alone rather than truncated or followed out of
-/// the player-data directory. With no existing destination the copy is vanilla's.
-pub(crate) fn back_up_unreadable_player(path: &Path) {
-    if let Err(e) = preserve_player_file(path) {
-        log::warn!("Horizon: {e}");
-    }
+/// PlayerDataStorage.load: only a missing or safely preserved primary may
+/// fall back. An I/O error never means a new player.
+pub(crate) fn load_player_file(path: &Path) -> std::io::Result<Option<Tag>> {
+    let mut tag = match read_or_preserve_player(path)? {
+        Some(tag) => tag,
+        None => match read_or_preserve_player(&path.with_extension("dat_old"))? {
+            Some(tag) => tag,
+            None => return Ok(None),
+        },
+    };
+    upgrade_player_tag(&mut tag);
+    Ok(Some(tag))
 }
 
-/// A blocked recovery copy needs operator attention. Keep it distinct from
-/// transient errors through the queued and batched player writers.
-#[derive(Debug)]
-pub struct PlayerWriteError {
-    pub(crate) message: String,
-    pub backup_failed: bool,
+fn read_or_preserve_player(path: &Path) -> std::io::Result<Option<Tag>> {
+    read_player_input(path)
+        .map_err(|e| std::io::Error::new(e.kind(), format!("{}: {e}", path.display())))
 }
 
-impl std::fmt::Display for PlayerWriteError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for PlayerWriteError {}
-
-impl PlayerWriteError {
-    pub(crate) fn at(path: &Path, error: Box<dyn std::error::Error>) -> Self {
-        match error.downcast::<Self>() {
-            Ok(error) => *error,
-            Err(error) => Self::other(format!("{} is not saved: {error}", path.display())),
-        }
-    }
-
-    pub(crate) fn other(message: String) -> Self {
-        Self {
-            message,
-            backup_failed: false,
-        }
-    }
-}
-
-// The load may still use .dat_old if the copy failed. Every writer must
-// establish that the primary is safe to replace before rotating either file.
-fn preserve_player_file(path: &Path) -> std::result::Result<(), PlayerWriteError> {
-    try_preserve_player_file(path).map_err(|e| PlayerWriteError {
-        message: format!(
-            "cannot back up {}, leaving the player file unchanged: {e}",
-            path.display()
-        ),
-        backup_failed: true,
-    })
-}
-
-fn try_preserve_player_file(path: &Path) -> std::io::Result<()> {
+fn read_player_input(path: &Path) -> std::io::Result<Option<Tag>> {
+    use std::io::Read;
     match fs::symlink_metadata(path) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
         Ok(meta) if !meta.is_file() => return Err(std::io::Error::other("not a regular file")),
         Ok(_) => {}
     }
-    if read_player_compound(path).is_some() {
-        return Ok(());
+    let mut file = fs::File::open(path)?;
+    let max = Limits::saved().max_stored_bytes();
+    let mut bytes = Vec::new();
+    (&mut file).take(max as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() <= max
+        && let Ok(tag @ Tag::Compound(_)) = decode_dat_bytes(&bytes)
+    {
+        return Ok(Some(tag));
     }
+    // Preserve exactly what failed to decode, without reopening the source.
+    // For oversized files stream the remainder from the same handle.
+    back_up_player(path, &bytes, file)?;
+    Ok(None)
+}
+
+fn back_up_player(path: &Path, bytes: &[u8], rest: fs::File) -> std::io::Result<()> {
+    use std::io::Read;
     let stem = path
         .file_stem()
         .and_then(|s| s.to_str())
         .ok_or_else(|| std::io::Error::other("invalid player file name"))?;
-    // The same unreadable bytes already copied aside (by the load that
-    // preceded this save, say) are not copied again under a later second's
-    // stamp: one copy of a given broken file is enough. The comparison
-    // reads through the load's bounded reader, so a source or a candidate
-    // backup past that bound is never read whole: the scan just misses,
-    // and an oversized source still gets the streaming copy below.
+    // A previous login may already have preserved these exact bytes.
     let max = Limits::saved().max_stored_bytes();
-    if let (Ok(bytes), Some(parent)) = (read_dat_bytes(path, max), path.parent()) {
+    if bytes.len() <= max
+        && let Some(parent) = path.parent()
+    {
         let prefix = format!("{stem}_corrupted_");
         if let Ok(entries) = fs::read_dir(parent) {
             for entry in entries.flatten() {
@@ -6053,7 +6030,7 @@ fn try_preserve_player_file(path: &Path) -> std::io::Result<()> {
         }
     }
     let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
-    let mut source = fs::File::open(path)?;
+    let mut source = bytes.chain(rest);
     let mut backup = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
@@ -6621,15 +6598,6 @@ fn replace_unreadable(bad: &Path, why: &str, path: &Path, temporary: &Path) -> R
 fn put_in_place(path: &Path, temporary: &Path, allow: impl FnOnce() -> bool) -> Result<bool> {
     let turn = turn_at(path);
     let _turn = turn.lock().unwrap_or_else(|e| e.into_inner());
-    // Owner, guest, fenced and batched saves all commit here. Check under
-    // the same lock as the rename, including when a load never ran.
-    if path.parent().is_some_and(|p| p.ends_with("players/data"))
-        && path.extension().is_some_and(|ext| ext == "dat")
-        && let Err(error) = preserve_player_file(path)
-    {
-        let _ = fs::remove_file(temporary);
-        return Err(error.into());
-    }
     if !allow() {
         return Ok(false);
     }
@@ -7287,6 +7255,8 @@ impl Level {
     /// The actual world opening is `Level::read_with_registry`.
     pub fn read(dir: &Path) -> Option<Self> {
         Self::read_root(dir, read_level_dat(dir)?, Default::default(), false)
+            .ok()
+            .flatten()
     }
     /// Load a world using its session rule definitions: the actual world
     /// opening, whose player-file read is vanilla `PlayerDataStorage.load`'s
@@ -7296,7 +7266,22 @@ impl Level {
         dir: &Path,
         registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
     ) -> Option<Self> {
-        Self::read_root(dir, read_level_dat(dir)?, registry, true)
+        Self::try_read_with_registry(dir, registry, true)
+            .ok()
+            .flatten()
+    }
+
+    /// Only single-player startup admits an owner. A dedicated server checks
+    /// individual files at login, independently of opening the world.
+    pub fn try_read_with_registry(
+        dir: &Path,
+        registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
+        load_owner: bool,
+    ) -> std::io::Result<Option<Self>> {
+        let Some(root) = read_level_dat(dir) else {
+            return Ok(None);
+        };
+        Self::read_root(dir, root, registry, load_owner)
     }
     /// Read the current world metadata without falling back to level.dat_old.
     /// `readLevelSummary`: a `Data.version` `makeLevelSummary` rejects makes the
@@ -7313,6 +7298,8 @@ impl Level {
             Default::default(),
             false,
         )
+        .ok()
+        .flatten()
     }
     /// `backup_unreadable`: only an actual player load backs a player file
     /// that does not read up aside first (vanilla `PlayerDataStorage.load`,
@@ -7326,11 +7313,13 @@ impl Level {
         root: Tag,
         registry: std::sync::Arc<crate::gamerules::RuleRegistry>,
         backup_unreadable: bool,
-    ) -> Option<Self> {
+    ) -> std::io::Result<Option<Self>> {
         if is_native_guard(&root) {
-            return None;
+            return Ok(None);
         }
-        let data = root.get("Data")?;
+        let Some(data) = root.get("Data") else {
+            return Ok(None);
+        };
         let n = |t: Option<&Tag>| number(t).unwrap_or(0);
         let mut level = Self {
             rule_registry: registry,
@@ -7456,15 +7445,16 @@ impl Level {
         // file; if it does not read, copy it aside (`<uuid>_corrupted_<time>.dat`) before
         // its `.dat_old` is tried, as the guest load does. Probe reads try the same files
         // for their settings and copy nothing.
-        let owner = uuid.and_then(|u| {
-            let name = uuid_text(u);
-            let main = player_dir.join(format!("{name}.dat"));
-            let read = read_player_dat(&main);
-            if backup_unreadable && read.is_none() {
-                back_up_unreadable_player(&main);
+        let owner = if let Some(uuid) = uuid {
+            let main = player_dir.join(format!("{}.dat", uuid_text(uuid)));
+            if backup_unreadable {
+                load_player_file(&main)?
+            } else {
+                read_player_dat(&main).or_else(|| read_player_dat(&main.with_extension("dat_old")))
             }
-            read.or_else(|| read_player_dat(&player_dir.join(format!("{name}.dat_old"))))
-        });
+        } else {
+            None
+        };
         level.singleplayer_file = owner.is_some();
         let player = owner.or_else(|| data.get("Player").cloned());
         level.player_uuid = uuid_from_tag(player.as_ref().and_then(|p| p.get("UUID"))).or(uuid);
@@ -7476,7 +7466,7 @@ impl Level {
             level.read_player(p);
         }
         level.player_extra = player;
-        Some(level)
+        Ok(Some(level))
     }
     pub fn read_player(&mut self, p: &Tag) {
         self.player_impulse = None;
@@ -7969,6 +7959,10 @@ impl Level {
             .join("players")
             .join("data")
             .join(format!("{}.dat", uuid_text(uuid)));
+        // A legacy Data.Player can be saved without a preceding file load.
+        if !self.singleplayer_file {
+            read_or_preserve_player(&player_file)?;
+        }
         write_dat(&player_file, self.player_tag())
     }
 
@@ -8874,18 +8868,15 @@ mod biome_tests;
 /// waited for its own.
 pub fn write_dats_durable(files: Vec<(PathBuf, Tag)>) -> Vec<std::result::Result<(), String>> {
     write_dats_durable_with(files, |_| false)
-        .into_iter()
-        .map(|r| r.map_err(|e| e.message))
-        .collect()
 }
 
 /// [`write_dats_durable`], with `refuse(k)` saying whether helper `k` is refused before it starts
 /// (as a container's thread limit refuses one). The calling thread stages files itself, from the
 /// same queue as its helpers: a helper that can't start leaves its share to it, never a panic.
-pub(crate) fn write_dats_durable_with(
+fn write_dats_durable_with(
     files: Vec<(PathBuf, Tag)>,
     refuse: impl Fn(usize) -> bool,
-) -> Vec<std::result::Result<(), PlayerWriteError>> {
+) -> Vec<std::result::Result<(), String>> {
     type Staged = Option<(PathBuf, std::result::Result<PathBuf, String>)>;
     let count = files.len();
     if count == 0 {
@@ -8922,9 +8913,11 @@ pub(crate) fn write_dats_durable_with(
     let mut folders: Vec<(PathBuf, Vec<usize>)> = Vec::new();
     for (i, entry) in staged.into_iter().enumerate() {
         let (path, temporary) = entry.expect("every file is staged");
-        let placed = temporary
-            .map_err(Into::into)
-            .and_then(|temporary| put_in_place(&path, &temporary, || true).map(|_| ()));
+        let placed = temporary.and_then(|temporary| {
+            put_in_place(&path, &temporary, || true)
+                .map(|_| ())
+                .map_err(|e| e.to_string())
+        });
         if placed.is_ok() {
             match folders
                 .iter_mut()
@@ -8934,15 +8927,12 @@ pub(crate) fn write_dats_durable_with(
                 None => folders.push((path.clone(), vec![i])),
             }
         }
-        results.push(placed.map_err(|e| PlayerWriteError::at(&path, e)));
+        results.push(placed.map_err(|e| format!("{}: {e}", path.display())));
     }
     for (sample, members) in folders {
         if let Err(e) = sync_folder(&sample) {
             for i in members {
-                results[i] = Err(PlayerWriteError::other(format!(
-                    "{}: folder not synced: {e}",
-                    sample.display()
-                )));
+                results[i] = Err(format!("{}: folder not synced: {e}", sample.display()));
             }
         }
     }
