@@ -110,6 +110,21 @@ fn api_after_loss(
     }
 }
 
+/// `api_after_loss` for `recover_renderer_with_retry`: the API to insist on (`None`: whichever
+/// opens, as Auto names none) and its fallback.
+fn recovery_apis(
+    recoveries: u8,
+    lost: Option<GraphicsApi>,
+    picked: GraphicsApi,
+) -> Result<(Option<GraphicsApi>, GraphicsApi)> {
+    let api = api_after_loss(recoveries, lost, picked, std::env::consts::OS)
+        .ok_or("the graphics device was lost again after recovery")?;
+    // A repeated loss moves on for good: falling back to `picked` would return to the API
+    // that keeps losing it.
+    let fallback = if recoveries == 0 { picked } else { api };
+    Ok(((api != GraphicsApi::Auto).then_some(api), fallback))
+}
+
 /// The window the game opens in, `size` in winit's units.
 fn create_window(
     event_loop: &ActiveEventLoop,
@@ -274,19 +289,11 @@ impl Loading {
         // Drop the old surface and device before opening another on this window.
         let lost = self.renderer.take().and_then(|old| old.graphics_api());
         let picked = self.settings.horizon.effective_api().with_env();
-        let api = api_after_loss(self.device_recoveries, lost, picked, std::env::consts::OS)
-            .ok_or("the graphics device was lost again after recovery")?;
-        // A repeated loss moves on for good: falling back to `picked` would return to the API
-        // that keeps losing it.
-        let fallback = if self.device_recoveries == 0 {
-            picked
-        } else {
-            api
-        };
+        let (preferred, fallback) = recovery_apis(self.device_recoveries, lost, picked)?;
         self.device_recoveries += 1;
         log::warn!(
             "Horizon: rebuilding the loading screen on {} after graphics device loss",
-            api.name()
+            preferred.unwrap_or(fallback).name()
         );
         let offscreen = self.options.as_ref().is_some_and(|o| o.offscreen);
         let ray_tracing_pack = shader_packs::picked_pack_shape(&self.settings).ray_tracing;
@@ -304,7 +311,7 @@ impl Loading {
         #[cfg(not(windows))]
         let _ = event_loop;
         let renderer = recover_renderer_with_retry(
-            Some(api),
+            preferred,
             fallback,
             &DEVICE_RECOVERY_RETRY_DELAYS,
             std::thread::sleep,
@@ -330,6 +337,8 @@ impl Loading {
         let window = renderer.surface_window().clone();
         if window.id() != old_window.id() {
             self.fullscreen = horizon_client::window::FullscreenState::new(fullscreen);
+            // The old window's key releases don't arrive any more.
+            self.menu.release_keys();
         }
         self.window = Some(window);
         self.renderer = Some(renderer);
@@ -531,15 +540,18 @@ impl Loading {
                 ),
             )
         };
-        let renderer = startup::time("renderer.world", || {
+        let renderer = startup::time("renderer.world", || -> Result<Renderer> {
             match build(previous.as_ref(), loaded.renderer_cpu.take(), api) {
                 // The loading screen's device was lost under it: start over on a new one.
                 Err(e) if previous.as_ref().is_some_and(Renderer::device_lost) => {
                     log::warn!("Horizon: rebuilding the world renderer: {e}");
                     let lost = previous.take().and_then(|old| old.graphics_api());
+                    let (preferred, fallback) =
+                        recovery_apis(self.device_recoveries, lost, api.with_env())?;
+                    self.device_recoveries += 1;
                     recover_renderer_with_retry(
-                        lost,
-                        api,
+                        preferred,
+                        fallback,
                         &DEVICE_RECOVERY_RETRY_DELAYS,
                         std::thread::sleep,
                         Renderer::graphics_api,
@@ -800,6 +812,16 @@ mod tests {
         // The player's own pick is retried, never replaced.
         assert_eq!(windows(0, Vulkan, Vulkan), Some(Vulkan));
         assert_eq!(windows(1, Vulkan, Vulkan), None);
+        // Auto is no API a renderer can match, so the first one that opens is taken.
+        assert_eq!(recovery_apis(0, None, Auto).unwrap(), (None, Auto));
+        assert_eq!(
+            recovery_apis(0, Some(Vulkan), Auto).unwrap(),
+            (Some(Vulkan), Auto)
+        );
+        // The API that keeps losing its device is not the fallback.
+        let (preferred, fallback) = recovery_apis(1, Some(Vulkan), Auto).unwrap();
+        assert_eq!(preferred, Some(fallback));
+        assert_ne!(fallback, Vulkan);
     }
 
     #[test]
