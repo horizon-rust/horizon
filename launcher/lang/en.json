@@ -9,6 +9,7 @@
   "1 mod in {name}": "1 mod in {name}",
   "1 of your {count} mods doesn't work with {build} yet.": "1 of your {count} mods doesn't work with {build} yet.",
   "1 pack in {name}": "1 pack in {name}",
+  "Not adjusted to this Nightly: it uses the name {name} for something of its own.": "Not adjusted to this Nightly: it uses the name {name} for something of its own.",
   "{name} is back": "{name} is back",
   "1 screenshot": "1 screenshot",
   "1 server in {name}": "1 server in {name}",

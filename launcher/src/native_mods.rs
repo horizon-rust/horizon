@@ -3267,7 +3267,20 @@ fn pipeline(
             &[("route", route.name())],
         ))?;
         // What compiles: the mods, those with new names in this SDK as the renamed copies.
-        let (mods, renamed) = renames::sources(&projects, &game.api, &root().join("renamed-mods"))?;
+        let renames::Sources {
+            bundles: mods,
+            renamed,
+            as_written,
+        } = renames::sources(&projects, &game.api, &root().join("renamed-mods"))?;
+        for (id, name) in &as_written {
+            append_log(&format!(
+                "{id}: {}",
+                trf(
+                    "Not adjusted to this Nightly: it uses the name {name} for something of its own.",
+                    &[("name", name)]
+                )
+            ))?;
+        }
         for id in &renamed {
             append_log(&format!(
                 "{id}: {}",

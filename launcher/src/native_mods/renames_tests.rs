@@ -28,7 +28,16 @@ fn built(name: &str, list: Option<&str>, source: &str) -> (String, String, Vec<S
     }
     let bundle = crate::native_mods::bundle_in(&package).unwrap().unwrap();
     let project = Project::read(&bundle).unwrap();
-    let (bundles, ids) = sources(&[project], &api, &root.join("renamed")).unwrap();
+    // Left there by an earlier version of the mod.
+    let stale = root.join("renamed/greeter/src/gone.rs");
+    fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    fs::write(&stale, "").unwrap();
+    let Sources {
+        bundles,
+        renamed: ids,
+        ..
+    } = sources(&[project], &api, &root.join("renamed")).unwrap();
+    assert!(ids.is_empty() || !stale.exists(), "a copy starts fresh");
     let read = |dir: &Path| fs::read_to_string(dir.join("src/lib.rs")).unwrap();
     (read(&bundles[0].dir), read(&package), ids)
 }
@@ -70,6 +79,48 @@ fn a_mod_with_a_new_name_of_its_own_compiles_as_it_was_written() {
     let source = "use mod_api::Machine;\nstruct MachineWithFacing;\n";
     let (compiled, _, ids) = built("renames-taken", Some(&list(1, A)), source);
     assert_eq!((compiled.as_str(), ids.len()), (source, 0));
+}
+
+/// A variant, a field or a stringified word under another name would still compile and save another
+/// key; a rename of punctuation would change what the code does.
+#[test]
+fn a_name_the_mod_means_itself_is_never_renamed() {
+    for (case, own) in [
+        ("variant", "enum Kind { Machine }\n"),
+        ("field", "struct S { Machine: u8 }\n"),
+        ("public", "pub struct Machine;\n"),
+        ("stringified", "const K: &str = stringify!(Machine);\n"),
+        (
+            "own-macro",
+            "macro_rules! key { ($n:ident) => { stringify!($n) } }\nfn f() { key!(Machine); }\n",
+        ),
+        ("module-below", "struct Machine;\nmod below;\n"),
+    ] {
+        let source = format!("use mod_api::Level;\n{own}");
+        let (compiled, _, ids) = built(&format!("renames-own-{case}"), Some(&list(1, A)), &source);
+        assert_eq!(
+            (compiled.as_str(), ids.len()),
+            (source.as_str(), 0),
+            "{case}"
+        );
+    }
+    // A private one stays; the SDK's, written as its path, still gets the new name.
+    let source = "struct Machine;\nfn f(_: Machine) -> mod_api::Machine { loop {} }\n";
+    let (compiled, _, _) = built("renames-private", Some(&list(1, A)), source);
+    assert_eq!(
+        compiled,
+        "struct Machine;\nfn f(_: Machine) -> mod_api::MachineWithFacing { loop {} }\n"
+    );
+}
+
+#[test]
+fn a_row_may_change_names_only() {
+    let root = dir("renames-punctuation");
+    let row = "[[made_for.rename]]\nfrom = \"a . b\"\nto = \"a :: b\"\n";
+    let text = format!("format = 1\n[[made_for]]\nhorizon = \"{A}\"\n{row}");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(root.join(FILE), text).unwrap();
+    assert!(read(&root, A).is_err());
 }
 
 /// The list this SDK ships: every row can be read, and says why it is safe.

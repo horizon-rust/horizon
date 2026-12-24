@@ -5,9 +5,12 @@
 //!
 //! Only whole Rust tokens change, on their own line, so an error names the author's own line. A
 //! mod made for a build the list doesn't name is not touched.
+#[path = "own_names.rs"]
+mod own_names;
+
 use super::api::Project;
 use super::Bundle;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -58,6 +61,13 @@ fn read(api: &Path, pin: &str) -> Result<Vec<Rename>, String> {
                     "{FILE}: a rename needs as many tokens as it replaces"
                 ));
             }
+            // Only a name may change, into one name: nothing else about the code does.
+            let name = |token: &str| syn::parse_str::<syn::Ident>(token).is_ok();
+            let changes_a_name_only =
+                (from.iter().zip(&to)).all(|(from, to)| from == to || (name(from) && name(to)));
+            if !changes_a_name_only {
+                return Err(format!("{FILE}: a rename may only change names"));
+            }
             renames.push(Rename { from, to });
         }
     }
@@ -94,8 +104,17 @@ fn lex(source: &str) -> Vec<Token> {
     out
 }
 
-/// `source` with every row of `renames` applied, or none when nothing in it has a new name.
-fn rename(source: &str, renames: &[Rename]) -> Option<String> {
+/// The name written at `at` as a path into the SDK.
+fn of_the_sdk(tokens: &[Token], at: usize) -> bool {
+    let text = |back: usize| at.checked_sub(back).map(|at| tokens[at].0.as_str());
+    matches!(text(3), Some("mod_api" | "horizon_mod_api"))
+        && text(2) == Some(":")
+        && text(1) == Some(":")
+}
+
+/// `source` with every row of `renames` applied, or none when nothing in it has a new name. The
+/// names in `own` are the file's own unless written as the SDK's path.
+fn rename(source: &str, renames: &[Rename], own: &HashSet<String>) -> Option<String> {
     let tokens = lex(source);
     let mut changes: Vec<(&std::ops::Range<usize>, &str)> = Vec::new();
     let mut at = 0;
@@ -106,7 +125,7 @@ fn rename(source: &str, renames: &[Rename]) -> Option<String> {
         });
         for (n, to) in here.iter().flat_map(|rename| rename.to.iter().enumerate()) {
             let (text, range) = &tokens[at + n];
-            if text != to {
+            if text != to && (!own.contains(text) || of_the_sdk(&tokens, at + n)) {
                 changes.push((range, to));
             }
         }
@@ -139,61 +158,102 @@ fn rust_files(dir: &Path, out: &mut Vec<(PathBuf, String)>) -> Result<(), String
     Ok(())
 }
 
+/// What the list does to a mod.
+enum Adjusted {
+    /// The files that get a new name; none when the list has nothing for this mod.
+    Files(Vec<(PathBuf, String)>),
+    /// The mod stays as it was written: it has this name for something of its own, and it
+    /// can't be told apart from the SDK's.
+    AsWritten(String),
+}
+
 /// `bundle`'s files that need a new name in the SDK whose `api` slice is given, renamed.
-///
-/// None of them when the mod already uses one of the new names for something of its own: a
-/// renamed call could then reach that.
-fn renamed(bundle: &Bundle, api: &Path) -> Result<Vec<(PathBuf, String)>, String> {
+fn renamed(bundle: &Bundle, api: &Path) -> Result<Adjusted, String> {
     let renames = read(api, &bundle.native().horizon)?;
     if renames.is_empty() {
-        return Ok(Vec::new());
+        return Ok(Adjusted::Files(Vec::new()));
     }
     let mut files = Vec::new();
     rust_files(&bundle.dir, &mut files)?;
-    let new: HashSet<&str> = renames
-        .iter()
-        .flat_map(|rename| rename.to.iter().filter(|to| !rename.from.contains(to)))
-        .map(String::as_str)
-        .collect();
-    let taken = files
-        .iter()
-        .any(|(_, source)| lex(source).iter().any(|(text, _)| new.contains(&**text)));
-    if taken {
-        return Ok(Vec::new());
+    let files: Vec<_> = (files.into_iter())
+        .map(|(path, source)| {
+            let tokens = lex(&source).into_iter().map(|(text, _)| text).collect();
+            (path, source, tokens)
+        })
+        .collect::<Vec<(PathBuf, String, Vec<String>)>>();
+    let pairs = || {
+        (renames.iter())
+            .flat_map(|rename| rename.from.iter().zip(&rename.to))
+            .filter(|(from, to)| from != to)
+    };
+    // A renamed call could otherwise reach the mod's own thing of the new name.
+    let new: HashSet<&str> = pairs().map(|(_, to)| to.as_str()).collect();
+    let taken = (files.iter())
+        .flat_map(|(_, _, tokens)| tokens)
+        .find(|token| new.contains(&***token));
+    if let Some(name) = taken {
+        return Ok(Adjusted::AsWritten(name.clone()));
     }
-    Ok(files
-        .into_iter()
-        .filter_map(|(path, source)| Some((path, rename(&source, &renames)?)))
-        .collect())
+    let old: HashSet<&str> = pairs().map(|(from, _)| from.as_str()).collect();
+    let own: HashMap<PathBuf, HashSet<String>> = match own_names::in_files(&files, &old) {
+        Ok(own) => own,
+        Err(name) => return Ok(Adjusted::AsWritten(name)),
+    };
+    let none = HashSet::new();
+    Ok(Adjusted::Files(
+        (files.into_iter())
+            .filter_map(|(path, source, _)| {
+                let own = own.get(&path).unwrap_or(&none);
+                let renamed = rename(&source, &renames, own)?;
+                Some((path, renamed))
+            })
+            .collect(),
+    ))
+}
+
+/// What the mods compile from.
+pub(super) struct Sources {
+    /// Each mod's bundle, or a renamed copy of it.
+    pub bundles: Vec<Bundle>,
+    /// The ids of the renamed ones.
+    pub renamed: Vec<String>,
+    /// The ids of those left as written, each with the name that is why.
+    pub as_written: Vec<(String, String)>,
 }
 
 /// What `projects` compile from: each mod's bundle, or a copy of it under `to` when the SDK's list
-/// renames something in it; and the ids of those.
-pub(super) fn sources(
-    projects: &[Project<'_>],
-    api: &Path,
-    to: &Path,
-) -> Result<(Vec<Bundle>, Vec<String>), String> {
-    let mut ids = Vec::new();
-    let mut bundles = Vec::new();
+/// renames something in it.
+pub(super) fn sources(projects: &[Project<'_>], api: &Path, to: &Path) -> Result<Sources, String> {
+    let mut sources = Sources {
+        bundles: Vec::new(),
+        renamed: Vec::new(),
+        as_written: Vec::new(),
+    };
     for project in projects {
         let mut bundle = project.bundle.clone();
-        let files = renamed(&bundle, api)?;
-        if !files.is_empty() {
-            let id = &bundle.manifest.id;
-            let dir = to.join(id);
-            super::copy_bundle(&bundle, &dir)?;
-            for (path, source) in files {
-                let inside = path.strip_prefix(&bundle.dir).map_err(|e| e.to_string())?;
-                let path = dir.join(inside);
-                fs::write(&path, source).map_err(|e| format!("{}: {e}", path.display()))?;
+        let id = bundle.manifest.id.clone();
+        match renamed(&bundle, api)? {
+            Adjusted::AsWritten(name) => sources.as_written.push((id, name)),
+            Adjusted::Files(files) if files.is_empty() => {}
+            Adjusted::Files(files) => {
+                // A fresh copy: a file an earlier version had must not stay in the build.
+                let dir = to.join(&id);
+                if dir.exists() {
+                    fs::remove_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+                }
+                super::copy_bundle(&bundle, &dir)?;
+                for (path, source) in files {
+                    let inside = path.strip_prefix(&bundle.dir).map_err(|e| e.to_string())?;
+                    let path = dir.join(inside);
+                    fs::write(&path, source).map_err(|e| format!("{}: {e}", path.display()))?;
+                }
+                sources.renamed.push(id);
+                bundle.dir = dir;
             }
-            ids.push(id.clone());
-            bundle.dir = dir;
         }
-        bundles.push(bundle);
+        sources.bundles.push(bundle);
     }
-    Ok((bundles, ids))
+    Ok(sources)
 }
 
 #[cfg(test)]
