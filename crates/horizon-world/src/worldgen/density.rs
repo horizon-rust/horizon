@@ -585,23 +585,39 @@ mod tests {
     #[test]
     fn masked_choice_preserves_the_cached_zero_and_nan() {
         use horizon_core::noise::DensityVolume;
-        // Bulk multiplication produces -0 or NaN at Y=0. Scalar multiplication
+        // Bulk arithmetic produces -0 or NaN at Y=0. Scalar multiplication or division
         // short-circuits the zero left operand and returns +0 in both cases.
-        for (right, reader, negative_infinity) in [
+        for (op, right, reader, negative_infinity) in [
             (
+                "mul",
                 r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":-1,"to_value":-2}"#,
                 r#"{"type":"reciprocal","input":"test:zero"}"#,
                 true,
             ),
             (
+                "mul",
                 r#"{"type":"log","input":"test:y"}"#,
+                r#"{"type":"sub","left":"test:zero","right":1}"#,
+                false,
+            ),
+            (
+                "div",
+                // At Y=0 the interpolated endpoint rounds to zero: 1 + (1e-9 - 1).
+                r#"{"type":"gradient","axis":"y","from_coordinate":-1,"to_coordinate":0,"from_value":1,"to_value":1e-9}"#,
+                r#"{"type":"sub","left":"test:zero","right":1}"#,
+                false,
+            ),
+            (
+                "div",
+                // The min hides the large endpoint from a range-only check.
+                r#"{"type":"min","left":{"type":"gradient","axis":"y","from_coordinate":-1,"to_coordinate":0,"from_value":1e6,"to_value":0.001},"right":1}"#,
                 r#"{"type":"sub","left":"test:zero","right":1}"#,
                 false,
             ),
         ] {
             let definitions = BTreeMap::from([
                 ("test:y".into(), r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":0,"to_value":1}"#.into()),
-                ("test:zero".into(), format!(r#"{{"type":"cache","input":{{"type":"mul","left":"test:y","right":{right}}}}}"#)),
+                ("test:zero".into(), format!(r#"{{"type":"cache","input":{{"type":"{op}","left":"test:y","right":{right}}}}}"#)),
                 ("test:reader".into(), reader.into()),
             ]);
             let mut registry = DensityRegistry::from_json(&BTreeMap::new(), &definitions).unwrap();
