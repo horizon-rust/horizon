@@ -46,12 +46,25 @@ impl Game<'_> {
         let bx = player.position.x.floor() as i32;
         let bz = player.position.z.floor() as i32;
         let camera_y = (player.position.y + f64::from(self.eye)).floor() as i32;
-        let section_ready = match self.renderer.as_ref() {
-            Some(renderer) => renderer
-                .is_section_compiled_and_visible([bx, camera_y, bz], self.settings.chunk_fade),
-            None => self.streaming.is_lit(bx >> 4, bz >> 4),
-        };
         let shape = self.world.shape;
+        let (column, eye) = ((bx >> 4, bz >> 4), [bx, camera_y, bz]);
+        let lit = self.streaming.is_lit(column.0, column.1);
+        let section_ready = match self.renderer.as_mut() {
+            Some(renderer) => {
+                // A limbo may send the player's chunk alone, whose sections no mesh job takes.
+                let air = lit
+                    && self.world.chunks.get(&column).is_some_and(|chunk| {
+                        chunk
+                            .section_index(camera_y)
+                            .is_some_and(|sy| chunk.sections[sy].is_uniform(self.world.air.0))
+                    });
+                if air {
+                    renderer.compile_air_section(eye);
+                }
+                renderer.is_section_compiled_and_visible(eye, self.settings.chunk_fade)
+            }
+            None => lit,
+        };
         let check = horizon_client::level_loading::PlayerCheck {
             outside_build_height: camera_y < shape.min_y || camera_y >= shape.min_y + shape.height,
             spectator: player.spectator,

@@ -15,10 +15,7 @@ impl Renderer {
             return false;
         };
         let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
-        let compiled = self
-            .detail_columns
-            .get(&(key.0, key.2))
-            .is_some_and(|mask| mask.contains(sy));
+        let compiled = self.has_mesh(key);
         let fade_ms = self.chunk_fade_millis(fade_seconds);
         let now = std::time::Instant::now();
         section_fade::section_compiled_and_visible(
@@ -27,6 +24,24 @@ impl Renderer {
             fade_ms,
             now,
         )
+    }
+    /// `SectionOcclusionGraph.runUpdates`: the section holding block `pos`, all air in a loaded
+    /// chunk, counts as compiled from now on without waiting for its neighbours, unless it was
+    /// already. Its own mesh replaces this one as any later mesh would.
+    pub fn compile_air_section(&mut self, pos: [i32; 3]) {
+        let Some(sy) = self.layout.section_index(pos[1]) else {
+            return;
+        };
+        let key = (pos[0] >> 4, sy as i32, pos[2] >> 4);
+        if !self.has_mesh(key) {
+            self.upload(key, &SectionMesh::default());
+        }
+    }
+    /// Whether the section at `key` has its mesh (`set_detail`), an empty one too.
+    fn has_mesh(&self, key: SectionKey) -> bool {
+        self.detail_columns
+            .get(&(key.0, key.2))
+            .is_some_and(|mask| mask.contains(key.1 as usize))
     }
     /// Bring the cave culling graph up to date for `camera` without waiting:
     /// a search this starts runs on its worker while the frame is prepared,
