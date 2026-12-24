@@ -88,11 +88,11 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         let answer = title.answer_datapack_failure("broken".into(), true);
         assert!(matches!(answer, horizon_client::title::Action::Play { .. }));
         let case = std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").unwrap();
+        let world = std::path::Path::new("saves/broken");
+        let file = world.join("datapacks.json");
+        let original = b"{ \"enabled\": [\"file/faulty\"], \"disabled\": [] }\n";
+        std::fs::write(&file, original).unwrap();
         if case != "open" {
-            let world = std::path::Path::new("saves/broken");
-            let file = world.join("datapacks.json");
-            let original = b"{ \"enabled\": [\"file/faulty\"], \"disabled\": [] }\n";
-            std::fs::write(&file, original).unwrap();
             let _other = (case == "locked").then(|| {
                 // A provisional write followed by rollback also changes the timestamp.
                 std::fs::File::options()
@@ -124,6 +124,12 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         game.open_existing_world("broken").unwrap();
         assert_eq!(state(game), ("minecraft:diamond_block".into(), false));
         close(game);
+        assert!(!world.read_dir().unwrap().flatten().any(|entry| {
+            entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("datapacks.json.restore-")
+        }));
 
         std::fs::write(
             predicates.join("broken.json"),
