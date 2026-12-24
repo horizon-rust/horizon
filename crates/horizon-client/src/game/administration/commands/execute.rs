@@ -1357,12 +1357,12 @@ impl Game<'_> {
             Target::Rocket(id) => {
                 let r = self.rockets.iter().find(|r| r.id == id)?;
                 let (owner, guest, uuid) = (r.owner, r.guest, r.owner_uuid);
-                uuid.or_else(|| self.owner_uuid_of(owner, guest))
+                uuid.or_else(|| self.tnt_owner_uuid(owner, guest))
             }
             Target::Fangs(id) => {
                 let f = self.fangs.list.iter().find(|f| f.id == id)?;
                 let (owner, uuid) = ((f.owner != 0).then_some(Who::Mob(f.owner)), f.owner_uuid);
-                uuid.or_else(|| self.owner_uuid_of(owner, None))
+                uuid.or_else(|| self.tnt_owner_uuid(owner, None))
             }
             Target::Cloud(id) => {
                 let cloud = self.breath_clouds.iter().find(|c| c.id == id)?;

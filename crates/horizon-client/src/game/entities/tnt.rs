@@ -326,7 +326,7 @@ impl Game<'_> {
         let owner = self.tnts[i]
             .primer
             .map(uuid_ints)
-            .or_else(|| self.owner_uuid_of(self.tnts[i].owner, self.tnts[i].guest));
+            .or_else(|| self.tnt_owner_uuid(self.tnts[i].owner, self.tnts[i].guest));
         let t = &self.tnts[i];
         let mut tag = horizon_client::entity_nbt::tnt_to_nbt(
             t.position,
@@ -359,12 +359,12 @@ impl Game<'_> {
         let (owner, guest, primer) = (t.owner, t.guest, t.primer);
         primer
             .map(uuid_ints)
-            .or_else(|| self.owner_uuid_of(owner, guest))
+            .or_else(|| self.tnt_owner_uuid(owner, guest))
             .or_else(|| horizon_client::entity_nbt::tnt_owner(self.persist.raw.get(&id)?))
     }
     /// `EntityReference.of(owner)`: the UUID of the player (on `guest`, else
     /// the level's own) or mob that owns a TNT or a rocket.
-    pub(super) fn owner_uuid_of(
+    pub(super) fn tnt_owner_uuid(
         &mut self,
         owner: Option<Who>,
         guest: Option<u32>,
