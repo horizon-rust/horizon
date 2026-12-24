@@ -11554,19 +11554,27 @@ impl Game<'_> {
                                     r,
                                     (ms(cpu), ms(presented)),
                                 );
-                                // Idle or in the background the frame limit is lower, and a GPU
-                                // that rests lowers its clocks.
-                                if settled
-                                    && self.focused
-                                    && self.last_input.elapsed() < Duration::from_secs(60)
-                                {
-                                    self.slowdown.frame(
-                                        (&self.settings.horizon, self.settings.render_distance),
-                                        r,
-                                        (ms(cpu), ms(presented)),
-                                    );
-                                }
                             }
+                            if self.title.is_some() {
+                                self.slowdown.leave_world();
+                            }
+                            // Idle or in the background the frame limit is lower, and a GPU that
+                            // rests lowers its clocks.
+                            let counts = !exporting
+                                && settled
+                                && self.focused
+                                && self.last_input.elapsed() < Duration::from_secs(60);
+                            self.slowdown.frame(
+                                (
+                                    &self.settings.horizon,
+                                    self.settings.render_distance,
+                                    self.dim.id(),
+                                ),
+                                r,
+                                presented_elapsed
+                                    .filter(|_| counts)
+                                    .map(|presented| (ms(cpu), ms(presented))),
+                            );
                             // The frame's CPU, phase and block-entity series align with its
                             // frame time below, so they are recorded with it — all skipped
                             // together for the first frame after a Suspended/Occluded gap.

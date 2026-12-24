@@ -98,9 +98,9 @@ const SLOW_MS: f32 = 33.0;
 /// How long the passes are timed before the line is written, in milliseconds.
 const TIMING_MS: f32 = 5_000.0;
 
-/// What must stay the same for two times to compare: the settings, the render distance and the
-/// image's size.
-type Setup = (Graphics, i32, [u32; 2]);
+/// What must stay the same for two times to compare: the settings, the render distance, the
+/// dimension and the image's size.
+type Setup = (Graphics, i32, &'static str, [u32; 2]);
 
 /// Notices, once per run, that the game got far slower than it was in the last ten minutes with
 /// nothing changed, and logs what a bug report needs: such a slowdown is gone after a restart, and
@@ -131,25 +131,37 @@ impl SlowdownWatch {
         self.found.is_some()
     }
 
-    /// One presented frame of `r` in a loaded world, in the focused window: its CPU and whole
-    /// time in milliseconds.
+    /// Another world is another baseline.
+    pub(super) fn leave_world(&mut self) {
+        *self = Self {
+            done: self.done,
+            ..Self::default()
+        };
+    }
+
+    /// One presented frame of `r`: its CPU and whole time in milliseconds, or `None` for one that
+    /// doesn't count (no loaded world, a window in the background, an idle player).
     pub(super) fn frame(
         &mut self,
-        (g, render_distance): (&Graphics, i32),
+        (g, render_distance, dimension): (&Graphics, i32, &'static str),
         r: &Renderer,
-        (cpu_ms, frame_ms): (f32, f32),
+        times: Option<(f32, f32)>,
     ) {
         if self.done {
             return;
         }
+        let Some((cpu_ms, frame_ms)) = times else {
+            self.interrupt();
+            return;
+        };
         let size = [r.config.width, r.config.height];
         let same = self
             .setup
             .as_ref()
-            .is_some_and(|s| s.0 == *g && s.1 == render_distance && s.2 == size);
+            .is_some_and(|s| s.0 == *g && (s.1, s.2, s.3) == (render_distance, dimension, size));
         if !same {
             *self = Self {
-                setup: Some((g.clone(), render_distance, size)),
+                setup: Some((g.clone(), render_distance, dimension, size)),
                 ..Self::default()
             };
         }
@@ -158,6 +170,12 @@ impl SlowdownWatch {
         if let Some(slowdown) = self.observe(times, frame_ms) {
             log::warn!("Horizon: {}", slowdown_line(slowdown, r));
         }
+    }
+
+    /// The game is not being played now: passes being timed for the line stop costing time. The
+    /// next verdict starts them again if it is still slow then.
+    fn interrupt(&mut self) {
+        self.found = None;
     }
 
     /// One frame's CPU, GPU (where it was read) and waiting time; a slowdown once its passes were
@@ -302,7 +320,13 @@ mod tests {
         assert_eq!(play(&mut watch, 60, 21.0), 0);
         assert_eq!(play(&mut watch, 60, 3.0), 0);
         assert!(!watch.times_passes());
-        // It stays slow: its passes are timed, then it is reported.
+        // It stays slow: its passes are timed, but not while the game is paused.
+        while !watch.times_passes() {
+            assert_eq!(play(&mut watch, 1, 60.0), 0);
+        }
+        watch.interrupt();
+        assert!(!watch.times_passes());
+        // Back in the game it is still slow: timed again, then reported.
         assert_eq!(play(&mut watch, 60, 60.0), 1);
         assert!(!watch.times_passes());
         assert_eq!(play(&mut watch, 300, 3.0), 0);
