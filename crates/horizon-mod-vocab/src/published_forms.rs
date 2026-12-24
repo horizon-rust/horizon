@@ -409,14 +409,17 @@ pub fn registrar_menu_recipe_book(
 /// The calls of [`crate::Registrar`] a native mod's source made with an earlier SDK, under
 /// names of their own: the launcher writes them for the old ones (`mod-renames.toml`).
 impl dyn crate::Registrar + '_ {
+    // hidden: only source the launcher renamed names it (`mod-renames.toml`)
     #[doc(hidden)]
     pub fn block_container_with_facing(&mut self, block: &crate::BlockKey, sent: ModContainer) {
         registrar_block_container(self, block, sent);
     }
+    // hidden: only source the launcher renamed names it (`mod-renames.toml`)
     #[doc(hidden)]
     pub fn block_energy_with_facing(&mut self, block: &crate::BlockKey, sent: ModEnergyBuffer) {
         registrar_block_energy(self, block, sent);
     }
+    // hidden: only source the launcher renamed names it (`mod-renames.toml`)
     #[doc(hidden)]
     pub fn menu_recipe_book_with_slots(
         &mut self,
