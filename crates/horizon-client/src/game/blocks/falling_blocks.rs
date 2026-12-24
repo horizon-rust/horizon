@@ -271,16 +271,18 @@ impl Game<'_> {
         // waiting for the server: both are told from the cells alone, without the
         // collision scan.
         let bounds = f.bounds();
+        let swept = bounds.expand_towards(wanted);
         let unobstructed = !gate.skipped()
             && entities.is_empty()
+            // The resolver asks this of the swept box too.
             && !(self.border.geometry()).is_inside_close_to_border(
                 f.position.x,
                 f.position.z,
-                bounds,
+                swept,
             );
         let known = if !unobstructed {
             None
-        } else if collisions.blocks.cells_without_collision(bounds.expand_towards(wanted)) {
+        } else if collisions.blocks.cells_without_collision(swept) {
             Some(wanted)
         } else {
             collisions.blocks.level_ground_move(bounds, wanted)
