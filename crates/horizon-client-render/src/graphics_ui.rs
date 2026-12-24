@@ -10,8 +10,8 @@ use crate::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LOD_DISK_CACHE_STEPS, LeafCullingMode, Overlay, Pacing,
         ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
-        SIMPLE_DISTANT_MOBS_STEPS, SIMPLE_DISTANT_STEPS, TerrainPipelineMode, Upscaling,
-        lod_disk_cache_label,
+        SIMPLE_DECORATION_STEPS, SIMPLE_DISTANT_MOBS_STEPS, SIMPLE_DISTANT_STEPS,
+        TerrainPipelineMode, Upscaling, lod_disk_cache_label,
     },
     graphics_style::Cost,
     lang,
@@ -138,6 +138,7 @@ pub enum H {
     AnimatedTextures,
     DitherCutoutMips,
     SimpleDistantChunks,
+    SimpleDistantDecorations,
     SimpleDistantMobs,
     PresentMode,
     Pacing,
@@ -536,6 +537,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::SimpleDistantChunks,
                             Medium,
                             "Farther chunks lose small plants and see-through leaves.",
+                        ),
+                        h(
+                            H::SimpleDistantDecorations,
+                            Medium,
+                            "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
                         ),
                         h(
                             H::SimpleDistantMobs,
@@ -994,6 +1000,13 @@ impl H {
                 let i = steps.take_while(|&&d| d < g.simple_distant_chunks).count();
                 Some(i as f32 / (SIMPLE_DISTANT_STEPS.len() - 1) as f32)
             }
+            H::SimpleDistantDecorations => {
+                let steps = SIMPLE_DECORATION_STEPS.iter();
+                let i = steps
+                    .take_while(|&&d| d < g.simple_distant_decorations)
+                    .count();
+                Some(i as f32 / (SIMPLE_DECORATION_STEPS.len() - 1) as f32)
+            }
             H::SimpleDistantMobs => {
                 let steps = SIMPLE_DISTANT_MOBS_STEPS.iter();
                 let i = steps.take_while(|&&d| d < g.simple_distant_mobs).count();
@@ -1029,6 +1042,7 @@ impl H {
             H::EntityCullingPrecheck => Some(32),
             H::UploadBudget => Some((UPLOAD_STEPS.len() - 1) as u32),
             H::SimpleDistantChunks => Some((SIMPLE_DISTANT_STEPS.len() - 1) as u32),
+            H::SimpleDistantDecorations => Some((SIMPLE_DECORATION_STEPS.len() - 1) as u32),
             H::SimpleDistantMobs => Some((SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as u32),
             H::Workers => Some(max_workers()),
             H::ResolutionScale => Some(30),
@@ -1122,6 +1136,10 @@ impl H {
             H::SimpleDistantChunks => match g.simple_distant_chunks {
                 0 => labelled("Simple Distant Chunks", "Off"),
                 n => labelled("Simple Distant Chunks", lang::tr("%s chunks", &[&n])),
+            },
+            H::SimpleDistantDecorations => match g.simple_distant_decorations {
+                0 => labelled("Simple Distant Decorations", "Off"),
+                n => labelled("Simple Distant Decorations", lang::tr("%s blocks", &[&n])),
             },
             H::SimpleDistantMobs => match g.simple_distant_mobs {
                 0 => labelled("Simple Distant Mobs", "Off"),
@@ -1231,6 +1249,10 @@ impl H {
             H::SimpleDistantChunks => {
                 let i = (v * (SIMPLE_DISTANT_STEPS.len() - 1) as f32).round() as usize;
                 g.simple_distant_chunks = SIMPLE_DISTANT_STEPS[i]
+            }
+            H::SimpleDistantDecorations => {
+                let i = (v * (SIMPLE_DECORATION_STEPS.len() - 1) as f32).round() as usize;
+                g.simple_distant_decorations = SIMPLE_DECORATION_STEPS[i]
             }
             H::SimpleDistantMobs => {
                 let i = (v * (SIMPLE_DISTANT_MOBS_STEPS.len() - 1) as f32).round() as usize;
@@ -1455,6 +1477,7 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "animatedTextures" => H::AnimatedTextures,
         "ditherCutoutMips" => H::DitherCutoutMips,
         "simpleDistantChunks" => H::SimpleDistantChunks,
+        "simpleDistantDecorations" => H::SimpleDistantDecorations,
         "simpleDistantMobs" => H::SimpleDistantMobs,
         "presentMode" => H::PresentMode,
         "framePacing" => H::Pacing,

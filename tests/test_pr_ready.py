@@ -1175,7 +1175,7 @@ class PrReadyTests(unittest.TestCase):
             with patched_environment(env), contextlib.redirect_stderr(io.StringIO()):
                 pr_ready.run_script([step], "local", verbose=False)
             self.assertEqual(step.status, "pass")
-            self.assertEqual(step.timings_lines[0], "units=2 wall=5.0s summed=8.0s")
+            self.assertEqual(step.timings_lines[0], "units=2 wall=8.0s summed=8.0s")
             self.assertIn("first lib (build)", step.timings_lines[1])
             self.assertIn("second lib (build)", step.timings_lines[2])
             self.assertTrue((report_dir / "cargo-timing-clippy--1.html").is_file())

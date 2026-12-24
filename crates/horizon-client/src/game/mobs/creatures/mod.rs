@@ -2636,10 +2636,7 @@ impl Game<'_> {
                     .map(from_loot)
                     .collect()
             }
-            _ => self
-                .res
-                .items()
-                .loot_table(table, false, None, &mut self.world.random),
+            _ => world_items!(self).loot_table(table, false, None, &mut self.world.random),
         };
         let dropped = !stacks.is_empty();
         for d in stacks {
