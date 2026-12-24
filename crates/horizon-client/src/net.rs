@@ -1728,7 +1728,7 @@ fn login_once(
                 let keys = SessionKeys::derive(
                     &shared,
                     SessionInfo {
-                        protocol: PROTOCOL_VERSION,
+                        protocol: c.session_protocol(),
                         salt: hello.salt,
                         authentication_requested: hello.should_authenticate,
                     },
