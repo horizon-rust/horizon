@@ -1033,6 +1033,14 @@ impl RegionFile {
         Ok(())
     }
 
+    /// The writes and clears that are staged dropped, for a caller that
+    /// wants all of them or none. A header commit that began stays.
+    pub fn discard(&mut self) {
+        if self.commit_unfinished.is_none() {
+            self.discard_staged();
+        }
+    }
+
     /// The writes and clears since the last commit dropped, after their
     /// sectors could not be synced: the header in memory is the last one
     /// written to the file again (kept in memory, so this can't fail

@@ -8552,6 +8552,7 @@ impl Game<'_> {
         {
             return;
         }
+        self.save_items_that_crossed();
         let deadline = self
             .server_tick_deadline
             .unwrap_or_else(|| Instant::now() + self.clock.tick_duration());

@@ -132,6 +132,7 @@ pub(super) struct Parcel {
 /// What a game remembers of entities by id, outside their own structs.
 #[derive(Default)]
 struct Memory {
+    stored_items: super::save_together::StoredItems,
     attachments: Vec<(u32, horizon_mod_runtime::attachments::Attachments)>,
     uuids: Vec<(u32, [i32; 4])>,
     raw: Vec<(u32, horizon_core::nbt::Tag)>,
@@ -1065,6 +1066,7 @@ impl Game<'_> {
             if let Some(s) = self.persist.passenger_slots.remove(&id) {
                 m.passenger_slots.push((id, s));
             }
+            (self.persist.stored_items).move_to(id, &mut m.stored_items);
             if self.persist.unsaved.remove(&id) {
                 m.unsaved.push(id);
             }
@@ -1191,6 +1193,7 @@ impl Game<'_> {
             .append(&mut ominous_spawners.into_iter().collect());
         self.tnts.extend(tnts);
         let Memory {
+            mut stored_items,
             attachments,
             uuids,
             raw,
@@ -1224,6 +1227,7 @@ impl Game<'_> {
         }
         self.persist.raw.extend(raw);
         self.persist.passenger_slots.extend(passenger_slots);
+        self.persist.stored_items.crossed(&mut stored_items);
         self.persist.unsaved.extend(unsaved);
         self.persist.no_physics.extend(no_physics);
         self.persist.forced_meta.extend(forced_meta);
