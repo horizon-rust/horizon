@@ -529,10 +529,6 @@ impl Game<'_> {
         if !self.mount_active() || self.remote.is_some() {
             return false;
         }
-        // The next tick closes it: its slots are no longer the mount's.
-        if self.mount_menu.open.as_ref().is_some_and(|o| o.replaced) {
-            return true;
-        }
         let Some(r) = self.renderer.as_ref() else {
             return true;
         };
@@ -544,6 +540,15 @@ impl Game<'_> {
             return true;
         };
         let shift = self.has_shift_down();
+        self.mount_click_slot(slot, right, shift)
+    }
+    /// The click on `slot`; false leaves it to the inventory's own handling.
+    fn mount_click_slot(&mut self, slot: usize, right: bool, shift: bool) -> bool {
+        // The next tick closes a replaced menu: a stack put in its slots now
+        // would go to a chest the mount no longer has.
+        if self.mount_menu.open.as_ref().is_some_and(|o| o.replaced) {
+            return true;
+        }
         if shift {
             self.mount_quick_move(slot);
         } else if slot >= SADDLE {
