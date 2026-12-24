@@ -78,7 +78,7 @@ StagedVertexBuffer.finishLastVertexBuilder	skip:other		closes the last mesh buil
 StagedVertexBuffer.upload	port	crates/horizon-client-render/src/gfx/arena.rs::Arena::alloc	gap: minor: vertex ranges come from the arena; the copy is Uploads::buffer
 StagedVertexBuffer.uploadDrawsToBuffers	inline	crates/horizon-client-render/src/gfx/upload.rs::Uploads::buffer	copies the staged vertex data into the buffers
 StagedVertexBuffer.decodeSortingPoints	port	crates/horizon-client-render/src/gfx/translucency.rs::quad_center	gap: minor: the centre of one quad from two corners; reading the vertex buffer itself is not here
-StagedVertexBuffer.getExecuteInfo	skip:other		describes a draw for execution; Horizon issues draws in gfx.rs::Renderer::draw_sections_from
+StagedVertexBuffer.getExecuteInfo	skip:other		describes a draw for execution; Horizon issues draws in gfx/section_store.rs::Renderer::draw_sections_from
 StagedVertexBuffer.requestIndexCount	port	crates/horizon-client-render/src/gfx/arena.rs::Arena::indices	gap: minor: the index buffer is sized when created, not requested per draw
 StagedVertexBuffer.endFrame	port	crates/horizon-client-render/src/gfx/arena.rs::Arena::trim	gap: minor: releases unused pages; no fence-based recycling
 StagedVertexBuffer.close	skip:other		releases buffers; Rust drops them
