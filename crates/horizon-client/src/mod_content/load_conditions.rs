@@ -720,12 +720,27 @@ pub fn resource_root_with_conditions(
     // The lock file goes beside the root, so the folder must exist before the hold.
     fs::create_dir_all(&roots)?;
     let _preparing = retain_root(&out);
-    if fs::read(out.join(STAMP)).is_ok_and(|s| s == stamp.as_bytes())
-        && fs::read(out.join(horizon_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
-            serde_json::from_slice::<horizon_mod_package::enabled::EnabledMods>(&bytes)
-                .is_ok_and(|loaded| &loaded == inventory)
-        })
-    {
+    let reusable = || -> std::result::Result<bool, String> {
+        Ok(super::root_check::check(&out, &stamp)?
+            && fs::read(out.join(horizon_mod_package::enabled::MARKER)).is_ok_and(|bytes| {
+                serde_json::from_slice::<horizon_mod_package::enabled::EnabledMods>(&bytes)
+                    .is_ok_and(|loaded| &loaded == inventory)
+            }))
+    };
+    let mut found = reusable();
+    let mut _building = None;
+    if found != Ok(true) {
+        // Another game may be building it: look again once it is done.
+        _building = super::root_check::build_lock(cache);
+        found = reusable();
+    }
+    if let Err(why) = &found {
+        log::warn!(
+            "Horizon: the mod content cache {} is damaged ({why}); building it again",
+            out.display()
+        );
+    }
+    if found == Ok(true) {
         // A reused root warns as the build did.
         let warnings = fs::read_to_string(out.join(WARNINGS)).unwrap_or_default();
         warnings.lines().for_each(|w| log::warn!("Horizon: {w}"));
@@ -749,7 +764,7 @@ pub fn resource_root_with_conditions(
         )?;
         overlay.write(GENERATED_FILES, b"[]")?;
     }
-    fs::write(out.join(STAMP), stamp)?;
+    super::root_check::publish(&out, &stamp)?;
     // Old roots go on a thread of their own: removing one linked file by file takes seconds, and
     // the start would wait for each. Tests prune inline: a detached prune holds lock files open
     // while a test removes its cache, which Windows refuses.

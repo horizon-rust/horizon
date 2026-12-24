@@ -3713,6 +3713,7 @@ impl Overlay<'_> {
         if fs::symlink_metadata(&path).is_ok() {
             fs::remove_file(&path)?;
         }
+        // Synced once the whole root is built (`root_check::publish`).
         fs::write(path, bytes)?;
         self.written
             .lock()
@@ -3759,10 +3760,18 @@ fn link_file(
     if !symlink && hard_link(target, at).is_ok() {
         return Ok(());
     }
-    fs::copy(target, at).map(|_| ())
+    fs::copy(target, at)?;
+    // The root's own bytes, not the base's: they too reach the disk before the root counts.
+    // A read-only copy can't be opened to flush.
+    if let Ok(copy) = fs::OpenOptions::new().write(true).open(at) {
+        copy.sync_all()?;
+    }
+    Ok(())
 }
 
+mod root_check;
 mod root_lifetime;
+pub use root_check::discard_if_named;
 use root_lifetime::prune_roots;
 
 pub use root_lifetime::{RootHold, retain_root};
