@@ -99,6 +99,8 @@ struct Validation<'a> {
     visiting: HashSet<(Registry, String)>,
     /// What passed, with how many steps deep its walk went.
     completed: HashMap<(Registry, String), (Option<bool>, u32)>,
+    /// What failed whatever met it, with the culprit: a resource many tables share is read once.
+    failed: HashMap<(Registry, String), (&'static str, Option<String>)>,
     depth: u32,
     /// The deepest step since the resource being walked was entered.
     peak: u32,
@@ -116,6 +118,7 @@ impl<'a> Validation<'a> {
             fishing,
             visiting: HashSet::new(),
             completed: HashMap::new(),
+            failed: HashMap::new(),
             depth: 0,
             peak: 0,
             visits: 0,
@@ -157,6 +160,10 @@ impl<'a> Validation<'a> {
             self.peak = self.peak.max(self.depth + height);
             return Ok(known);
         }
+        if let Some((problem, culprit)) = self.failed.get(&id) {
+            self.culprit.clone_from(culprit);
+            return Err(*problem);
+        }
         let data = self.data;
         let value = match registry {
             // Read and dropped again: the load walks every table, and keeping each one parsed
@@ -180,8 +187,15 @@ impl<'a> Validation<'a> {
             Registry::Predicate => self.condition(&value),
         };
         self.visiting.remove(&id);
-        if let Ok(known) = result {
-            self.completed.insert(id, (known, self.peak - self.depth));
+        match result {
+            Ok(known) => {
+                self.completed.insert(id, (known, self.peak - self.depth));
+            }
+            // Met from elsewhere, these two may pass.
+            Err(TOO_DEEP | OVER_BUDGET) => {}
+            Err(problem) => {
+                self.failed.insert(id, (problem, self.culprit.clone()));
+            }
         }
         self.peak = self.peak.max(outer);
         result
@@ -665,6 +679,32 @@ mod tests {
         assert_eq!(
             loot.faulty_table_report(),
             ["Loot tables not checked, the check's budget being used up: 1"]
+        );
+    }
+
+    #[test]
+    fn the_load_walks_a_shared_broken_table_once() {
+        let naming = |id: &str| json!({"type": "minecraft:loot_table", "value": id});
+        let table = |entries: Vec<Value>| json!({"pools": [{"rolls": 1, "entries": entries}]});
+        // 1,100 tables that use one of 1,000 entries, the last of them naming nothing.
+        let item = json!({"type": "minecraft:item", "name": "minecraft:stone"});
+        let mut entries = vec![item; 1000];
+        entries.push(naming("minecraft:gone"));
+        let shared = ("loot_table/shared.json".to_owned(), table(entries));
+        let users = (0..1100).map(|i| {
+            let user = table(vec![naming("minecraft:shared")]);
+            (format!("loot_table/user_{i:04}.json"), user)
+        });
+        let report = loot_with("broken-shared", users.chain([shared])).faulty_table_report();
+        // Every one is checked, and each names what is missing.
+        assert_eq!(report.len(), REPORTED + 1, "{report:?}");
+        assert_eq!(report[REPORTED], "1081 more faulty loot tables");
+        assert!(
+            report
+                .iter()
+                .take(REPORTED)
+                .all(|line| line.contains("gone")),
+            "{report:?}"
         );
     }
 
