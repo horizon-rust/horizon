@@ -1179,6 +1179,28 @@ impl Enchantments {
         self.apply_filtered_value(&e.effects[component], level, ctx, (random, None), value)
     }
 
+    /// [`Self::modify_value`] with nobody to ask about: an effect whose requirements read a
+    /// victim, an attacker, a damage source or a place is left out, also under an `inverted`,
+    /// which would pass for the missing one.
+    pub fn modify_value_without_target(
+        &self,
+        stack: &ItemStack,
+        component: &str,
+        random: &mut LegacyRandom,
+        mut value: f32,
+    ) -> f32 {
+        for (id, level) in stack.all_enchantments().iter() {
+            let Some(effects) = self.get(id).and_then(|e| e.effects[component].as_array()) else {
+                continue;
+            };
+            let alone = effects.iter().filter(|e| !asks_context(&e["requirements"]));
+            let alone = Value::Array(alone.cloned().collect());
+            let ctx = EffectContext::default();
+            value = self.apply_filtered_value(&alone, *level, &ctx, (random, None), value);
+        }
+        value
+    }
+
     /// `Enchantment.modifyEntityFilteredValue`: requirements use the loot
     /// context's level random and the value effect uses the entity's random.
     pub fn modify_entity_value(
@@ -1246,6 +1268,24 @@ impl Enchantments {
             }
         }
         value
+    }
+
+    /// Bounds of [`Self::modify_unfiltered_value`] over every random draw of the
+    /// component's effects: equal for deterministic effects, and widened where a
+    /// `remove_binomial` can change the value. Reads no random stream.
+    pub fn modify_unfiltered_value_bounds(
+        &self,
+        stack: &ItemStack,
+        component: &str,
+        value: f32,
+    ) -> (f32, f32) {
+        let (mut lo, mut hi) = (value, value);
+        for (id, level) in stack.all_enchantments().iter() {
+            if let Some(effect) = self.get(id).and_then(|e| e.effects.get(component)) {
+                (lo, hi) = value_effect_bounds(effect, *level, (lo, hi));
+            }
+        }
+        (lo, hi)
     }
 
     /// `EnchantmentHelper.pickHighestLevel`: choose the highest-level
@@ -1408,6 +1448,37 @@ impl Enchantments {
         }
         rows
     }
+    /// `EnchantmentHelper.forEachModifier(ItemStack, EquipmentSlot, ...)`: the
+    /// `minecraft:attributes` effects of `stack`'s enchantments that apply in a slot, each
+    /// once (`Enchantment.matchingSlot`). `covers` answers whether a slot group holds the
+    /// slot; a row takes the first group of its enchantment that does.
+    pub fn modifier_rows_in_slot(
+        &self,
+        stack: &ItemStack,
+        covers: impl Fn(&str) -> bool,
+    ) -> Vec<crate::item_data::ModifierRow> {
+        let mut rows = Vec::new();
+        for (id, level) in stack.all_enchantments().iter() {
+            let Some(e) = self.get(id) else { continue };
+            let Some(slot) = e.slots.iter().find(|slot| covers(slot)) else {
+                continue;
+            };
+            for a in e.effects["minecraft:attributes"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                rows.push(crate::item_data::ModifierRow::new(
+                    a["attribute"].as_str().unwrap_or(""),
+                    a["id"].as_str().unwrap_or(""),
+                    f64::from(level_value(&a["amount"], *level)),
+                    a["operation"].as_str().unwrap_or("add_value"),
+                    slot,
+                ));
+            }
+        }
+        rows
+    }
     /// Sum of `add_value` amounts of one attribute from enchantments on `stack`.
     pub fn attribute_add(&self, stack: Option<&ItemStack>, attribute: &str) -> f64 {
         stack.map_or(0.0, |s| {
@@ -1555,6 +1626,20 @@ impl Enchantments {
             "minecraft:enchantment_active_check" => false,
             _ => false,
         }
+    }
+}
+
+/// Whether an effect's `requirements` need more than the enchantment's level and a random draw.
+fn asks_context(c: &Value) -> bool {
+    match c["type"].as_str().or(c["condition"].as_str()) {
+        Some("minecraft:random_chance") => false,
+        Some("minecraft:inverted") => asks_context(&c["term"]),
+        Some("minecraft:all_of" | "minecraft:any_of") => c["terms"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .any(asks_context),
+        _ => !c.is_null(),
     }
 }
 
@@ -1714,6 +1799,44 @@ pub fn level_value(v: &Value, level: u32) -> f32 {
         _ => 0.0,
     }
 }
+/// Bounds of a value effect's result over every random outcome, for an input
+/// known only to be in `value`: contains every value [`apply_value_effect`] can
+/// return for any random state.
+fn value_effect_bounds(effect: &Value, level: u32, value: (f32, f32)) -> (f32, f32) {
+    let (lo, hi) = value;
+    let span = |c: f32| {
+        let (a, b) = (lo * c, hi * c);
+        if a <= b { (a, b) } else { (b, a) }
+    };
+    match effect["type"].as_str().unwrap_or("") {
+        "minecraft:add" => {
+            let c = level_value(&effect["value"], level);
+            (lo + c, hi + c)
+        }
+        "minecraft:multiply" => span(level_value(&effect["factor"], level)),
+        "minecraft:set" => {
+            let c = level_value(&effect["value"], level);
+            (c, c)
+        }
+        "minecraft:remove_binomial" => {
+            // `remove_binomial` keeps `n - removed`: a negative `n` is unchanged,
+            // and for a non-negative `n` the result is between 0 and `n`.
+            let p = level_value(&effect["chance"], level);
+            if p <= 0.0 || hi < 0.0 {
+                (lo, hi)
+            } else {
+                (lo.min(0.0), hi)
+            }
+        }
+        "minecraft:all_of" => effect["effects"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .fold(value, |v, e| value_effect_bounds(e, level, v)),
+        _ => value,
+    }
+}
+
 /// `EnchantmentValueEffect.process`.
 pub fn apply_value_effect(
     effect: &Value,
@@ -1758,6 +1881,43 @@ pub fn apply_value_effect(
 pub mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn unfiltered_value_bounds_are_tight_for_deterministic_effects_and_widen_random_ones() {
+        let component = "minecraft:trident_spin_attack_strength";
+        let fixed = json!({"effects":{"minecraft:trident_spin_attack_strength":{
+            "type":"minecraft:all_of","effects":[
+                {"type":"minecraft:set","value":{"type":"minecraft:linear","base":1.5,"per_level_above_first":0.75}},
+                {"type":"minecraft:add","value":0.5}
+            ]
+        }}});
+        let random_effect = json!({"effects":{"minecraft:trident_spin_attack_strength":{
+            "type":"minecraft:all_of","effects":[
+                {"type":"minecraft:set","value":4.0},
+                {"type":"minecraft:remove_binomial","chance":0.5}
+            ]
+        }}});
+        let data = Enchantments::default()
+            .with_entries([("test:fixed", &fixed), ("test:random", &random_effect)])
+            .unwrap()
+            .unwrap();
+        let mut stack = ItemStack::new("minecraft:trident", 1);
+        stack
+            .data_mut()
+            .enchantments
+            .extend([("test:fixed".into(), 3)]);
+        assert_eq!(
+            data.modify_unfiltered_value_bounds(&stack, component, 0.0),
+            (3.5, 3.5)
+        );
+        let mut stack = ItemStack::new("minecraft:trident", 1);
+        stack
+            .data_mut()
+            .enchantments
+            .extend([("test:random".into(), 1)]);
+        let (lo, hi) = data.modify_unfiltered_value_bounds(&stack, component, 0.0);
+        assert!(lo <= 0.0 && hi >= 4.0, "{lo}..={hi}");
+    }
 
     #[test]
     fn level_value_clamping_uses_the_lower_bound_first() {
@@ -2722,6 +2882,36 @@ pub mod tests {
                 &pool
             )
             .is_empty()
+        );
+    }
+
+    #[test]
+    fn a_value_without_a_target_leaves_out_every_effect_that_asks_for_one() {
+        let zombie = json!({"type":"minecraft:entity_properties","entity":"this",
+            "predicate":{"minecraft:entity_type":"minecraft:zombie"}});
+        let not_fire = json!({"type":"minecraft:damage_source_properties",
+            "predicate":{"tags":[{"id":"#minecraft:is_fire","expected":false}]}});
+        let always = json!({"type":"minecraft:random_chance","chance":1.0});
+        let add = |value: f32, requirements: Value| json!({"effect":{"type":"minecraft:add","value":value},"requirements":requirements});
+        let definition = json!({"effects":{"minecraft:damage":[
+            {"effect":{"type":"minecraft:add","value":1.0}},
+            add(2.0, always.clone()),
+            add(4.0, json!({"type":"minecraft:inverted","term":zombie})),
+            add(8.0, not_fire.clone()),
+            add(16.0, json!({"type":"minecraft:all_of","terms":[always, not_fire]})),
+            {"effect":{"type":"minecraft:multiply","factor":2.0}},
+        ]}});
+        let enchantments = Enchantments::default()
+            .with_entries([("test:mixed", &definition)])
+            .unwrap()
+            .unwrap();
+        let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+        sword.enchant("test:mixed", 1);
+        let mut random = LegacyRandom::new(1);
+        assert_eq!(
+            enchantments.modify_value_without_target(&sword, "minecraft:damage", &mut random, 7.0),
+            20.0,
+            "(7 + 1 + 2) * 2"
         );
     }
 

@@ -565,9 +565,15 @@ def main():
         advancements.update(contact_advancements())
 
     try:
+        from .command_exec_groups import loot_command_context
         from .command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
     except ImportError:
+        from command_exec_groups import loot_command_context
         from command_exec_groups.crossbow_effects import ENCHANTMENT, GROUP
+    loot_context_group = any(name == loot_command_context.GROUP for name, _ in groups)
+    if loot_context_group:
+        predicates.update(loot_command_context.PREDICATES)
+        loot_tables.update(loot_command_context.LOOT_TABLES)
 
     def install_world_fixtures(world, saved_folder):
         if any(name == template_sources.GROUP for name, _ in groups):
@@ -578,6 +584,8 @@ def main():
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_text(json.dumps(ENCHANTMENT), encoding='utf-8')
         install_datapack_fixtures(world, predicates, functions, jars['server'], advancements, loot_tables, recipes=recipes)
+        if loot_context_group:
+            loot_command_context.install(world)
 
     run(['javac', '--release', lock['minecraft']['java_major'], '-proc:none', '-cp', str(jars['server']) + os.pathsep + dependency_path, '-d', classes, oracle], 'compile-java')
     vanilla_dir = build / 'vanilla'
@@ -615,7 +623,8 @@ def main():
                     any(re.fullmatch(r'[0-9a-f]{1,16}', b) is None for b in r['bits']) for r in direct)):
             sys.exit('Java direct underwater reference prerequisite failed')
     if args.reference_only:
-        reference = [json.loads(line) for line in (build / 'vanilla.jsonl').read_text().splitlines()]
+        with (build / 'vanilla.jsonl').open(encoding='utf-8') as output:
+            reference = [json.loads(line) for line in output]
         recorded = [op for op in script if records(op)]
         if len(recorded) != len(reference):
             sys.exit('reference-only record count differs')

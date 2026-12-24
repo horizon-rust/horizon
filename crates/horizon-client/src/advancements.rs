@@ -4,6 +4,7 @@
 //! conditions advancements use).
 mod state_ranges;
 
+use horizon_command::args::slot_range_ids;
 use horizon_world::lazy_json::LazyJson;
 use serde_json::Value;
 use std::{
@@ -1706,52 +1707,6 @@ fn slots(v: &Value, e: &EntityView, w: &dyn World) -> bool {
         })
     })
 }
-/// The numbered slots a `SlotRanges` name selects. These are the exact names
-/// its codec accepts (`container.N`, `container.*` and so on); any other
-/// name is no range and fails.
-fn slot_range_ids(name: &str) -> Option<Vec<i32>> {
-    let fixed = |ids: &[i32]| Some(ids.to_vec());
-    match name {
-        "contents" => fixed(&[0]),
-        "weapon" | "weapon.mainhand" => fixed(&[98]),
-        "weapon.offhand" => fixed(&[99]),
-        "weapon.*" => fixed(&[98, 99]),
-        "armor.head" => fixed(&[103]),
-        "armor.chest" => fixed(&[102]),
-        "armor.legs" => fixed(&[101]),
-        "armor.feet" => fixed(&[100]),
-        "armor.body" => fixed(&[105]),
-        "armor.*" => fixed(&[103, 102, 101, 100, 105]),
-        "saddle" => fixed(&[106]),
-        "horse.chest" | "player.cursor" => fixed(&[499]),
-        _ => {
-            for (prefix, start, len) in [
-                ("container.", 0, 54),
-                ("hotbar.", 0, 9),
-                ("inventory.", 9, 27),
-                ("enderchest.", 200, 27),
-                ("mob.inventory.", 300, 8),
-                ("horse.", 500, 15),
-                ("player.crafting.", 500, 4),
-            ] {
-                let Some(rest) = name.strip_prefix(prefix) else {
-                    continue;
-                };
-                if rest == "*" {
-                    return Some((start..start + len).collect());
-                }
-                let Ok(i) = rest.parse::<i32>() else {
-                    return None;
-                };
-                if i < 0 || i >= len || i.to_string() != rest {
-                    return None;
-                }
-                return Some(vec![start + i]);
-            }
-            None
-        }
-    }
-}
 /// The rest of `PlayerPredicate.matches` (expected from it): the experience
 /// level in the `level` bounds; the food (`FoodPredicate.matches`); each
 /// `stats` entry's value (0 when never counted) in its bounds; each listed
@@ -2172,6 +2127,11 @@ fn predicate_references(
     w: &dyn World,
     active: &mut BTreeSet<String>,
 ) -> Result<(), InvalidReference> {
+    // A chain past the shared limit is refused as a loop is; the evaluation that follows a
+    // passing check is then no deeper.
+    let Some(_level) = horizon_world::loot::nesting::enter() else {
+        return Err(InvalidReference::Cycle);
+    };
     match v {
         Value::String(id) => {
             let id = full(id).into_owned();

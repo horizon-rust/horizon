@@ -37,6 +37,44 @@ pub trait ItemsHost {
     #[access(Metadata)]
     fn item_default_component(&self, item: ItemKey, component: &str) -> Option<Tag>;
     /// Side: both.
+    /// `Item.getDefaultAttributeModifiers(slot)`: item `item`'s prototype
+    /// `minecraft:attribute_modifiers` list, after data-pack processing, filtered to the
+    /// modifiers whose slot group applies in `slot` (`EquipmentSlotGroup.test`). Each entry
+    /// is an [`ItemAttributeModifier`] with its attribute, modifier and slot group; rows the
+    /// API cannot name are left out. None for an item the registry does not hold. This is the
+    /// item type's default list, not a stack's component override and without the
+    /// `item_attribute_modifier` hook.
+    #[access(Metadata)]
+    fn item_default_attribute_modifiers(
+        &self,
+        item: ItemKey,
+        slot: EquipmentSlot,
+    ) -> Option<Vec<ItemAttributeModifier>>;
+    /// Side: both.
+    /// `ItemStack.forEachModifier(EquipmentSlot, ...)` (the effective per-slot
+    /// `getAttributeModifiers(slot)`): the attribute modifiers `stack` grants in `slot`,
+    /// in order: its own `minecraft:attribute_modifiers` component or its item type's,
+    /// after `item_attribute_modifier` edits, filtered by slot group (a mod group's
+    /// covered slots included), then its enchantments' `minecraft:attributes` effects
+    /// whose slot groups match `slot`, with vanilla's `/<slot>` modifier id suffix. Each
+    /// entry is an [`ItemAttributeModifier`]; rows the API cannot name are left out. None
+    /// for an item the registry does not hold.
+    #[access(WorldOnly)]
+    fn item_stack_attribute_modifiers(
+        &self,
+        stack: &ItemStack,
+        slot: EquipmentSlot,
+    ) -> Option<Vec<ItemAttributeModifier>>;
+    /// Side: both.
+    /// `damage` after `stack`'s enchantments, for a melee blow at no particular target
+    /// (`EnchantmentHelper.modifyDamage`): the `minecraft:damage` effects run over it in order.
+    /// An effect that asks for a victim, an attacker or a damage source does not apply, so
+    /// Sharpness counts and Smite, Bane of Arthropods, Impaling and Power do not. The mace's
+    /// smash bonus is not included. The level random does not advance. None for an item the
+    /// registry does not hold.
+    #[access(WorldOnly)]
+    fn item_modify_damage(&self, stack: &ItemStack, damage: f32) -> Option<f32>;
+    /// Side: both.
     /// Item `item`'s cooking-fuel burn time in ticks (`FuelValues.burnDuration` of its `cooking_fuel`
     /// component, the data pack's context int provider resolved), None where it is no fuel. API
     /// @API:item_components@.

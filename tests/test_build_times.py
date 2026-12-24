@@ -187,6 +187,11 @@ FAKE_CARGO = textwrap.dedent('''
         probe = any(("build-times probe" in pathlib.Path(f).read_text()) for f in state["watch"])
         built = target / "built"
         cold = not built.exists()
+        failed_noop = target / "failed-noop"
+        if state.get("fail_on_noop") and not cold and not probe and not failed_noop.exists():
+            failed_noop.touch()
+            print("error: the fake compiler refuses the no-op build")
+            sys.exit(101)
         built.write_text("x")
         units = state["cold_units"] if cold else (state["edit_units"] if probe else [])
         if not state.get("no_timings"):
@@ -333,6 +338,16 @@ class RunTests(unittest.TestCase):
         self.assertIn("refuses the edit", entry["runs"][0]["error"])
         self.assertIn("FAILED", out)
         self.assertEqual(list((self.root / ".local/build-times").glob("pending-*.json")), [])
+
+    def test_a_failed_noop_build_fails_the_run_and_keeps_later_measurements(self):
+        self.state["fail_on_noop"] = True
+        self.write_state()
+        code, report, out, _ = self.report("--profiles", "dev", "--only", "incremental", "--crates", "horizon-items")
+        self.assertEqual(code, 1)
+        self.assertFalse(report["noop"]["dev"]["ok"])
+        self.assertRegex(out, r"no-op dev: .* FAILED")
+        self.assertTrue(report["incremental"]["dev"]["horizon-items"]["ok"])
+        self.assertEqual([any(call["seen_probe"]) for call in self.builds()], [False, False, True, False])
 
     def test_a_failed_edit_is_built_back_before_the_next_crate_is_measured(self):
         # else the next measurement also pays for recompiling the crate that failed

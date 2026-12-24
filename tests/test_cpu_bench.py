@@ -1,5 +1,6 @@
 """tools/cpu_bench_compare.py and tools/cpu_bench_callgrind.py verdict/parse logic (no box is used)."""
 
+import json
 import sys
 import tempfile
 import unittest
@@ -62,6 +63,36 @@ class CompareAnalyzeTests(unittest.TestCase):
         self.assertTrue(summary["complete_evidence"])
         self.assertFalse(summary["oracle_checksum_identical"])
         self.assertEqual(summary["checksums"], ["abc", "xyz"])
+
+    def test_missing_sidecar_keys_fall_back_to_stdout(self):
+        cfg = compare_cfg(metric_json_key="median", checksum_json_key="checksum")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_compare_results(Path(tmp))
+            for output in (root / "runs").glob("*.out"):
+                median = 100 if "-base-" in output.stem else 90
+                output.write_text(json.dumps({"median": median, "checksum": "same"}), encoding="utf-8")
+                output.with_suffix(".json").write_text('{"metadata": true}', encoding="utf-8")
+            (root / "runs" / "pair1-base-1.json").write_text('{"median": 105}', encoding="utf-8")
+            summary = compare.analyze(root, cfg)
+
+        self.assertEqual(summary["verdict"], "WIN")
+        self.assertEqual(summary["valid_runs"], 16)
+        self.assertEqual(summary["checksum_present"], 16)
+        self.assertEqual(summary["pairs"][0]["base"], [105, 100])
+        self.assertEqual(summary["pairs"][0]["branch"], [90, 90])
+
+    def test_a_null_checksum_is_missing_not_the_text_none(self):
+        cfg = compare_cfg(metric_json_key="median", checksum_json_key="checksum")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = write_compare_results(Path(tmp))
+            for output in (root / "runs").glob("*.out"):
+                median = 100 if "-base-" in output.stem else 90
+                output.write_text(json.dumps({"median": median, "checksum": None}), encoding="utf-8")
+                output.with_suffix(".json").write_text('{"checksum": null}', encoding="utf-8")
+            summary = compare.analyze(root, cfg)
+
+        self.assertEqual(summary["checksum_present"], 0)
+        self.assertEqual(summary["verdict"], "INCONCLUSIVE (checksum oracle unavailable)")
 
     def test_missing_checksum_reading_gates_win(self):
         with tempfile.TemporaryDirectory() as tmp:

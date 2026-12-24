@@ -3,6 +3,7 @@
 use super::Game;
 use horizon_client::items::ItemStack;
 use horizon_client::lan::guest::Guest;
+use horizon_client::lan::lids::Near;
 use horizon_client::lan::prediction::excuse::{self, Live};
 use horizon_client::lan::prediction::launch::{Charge, Told};
 use horizon_client::lan::prediction::turn::Turn;
@@ -174,6 +175,11 @@ impl Game<'_> {
             .world_tables
             .as_ref()
             .map_or_else(|| self.res.suffocation(), |t| &t.suffocation);
+        let lids = host
+            .hub
+            .guest(conn)
+            .map(|g| host.hub.lids.near(&g.dimension, g.position))
+            .unwrap_or_default();
         let over = host
             .hub
             .update_guest(conn, |g| {
@@ -209,9 +215,9 @@ impl Game<'_> {
                     motion.item_use_slows_sprint = item_use.is_some_and(|(_, slows)| slows);
                 }
                 let run = |body: &mut PlayerMotion, keys, sprinting| {
-                    // Game.sync_player_body's part that depends on the blocks.
-                    body.nudge = super::closest_space_nudge(body, &self.world, suffocation);
-                    MotionWorld {
+                    let met = body.lids.take();
+                    let shown = met.map(|(at, _)| lids.show(&mut self.world, at));
+                    let mut motion = MotionWorld {
                         entities: &[],
                         player: body,
                         scene: &mut self.world,
@@ -223,9 +229,29 @@ impl Game<'_> {
                         damage_hooks: &self.damage_hooks,
                         tag_items: Some(world_items!(self)),
                         block_registries: Some(&self.pack.block_registries),
+                    };
+                    let mut pushed = Ok(());
+                    for push in met
+                        .into_iter()
+                        .filter(|m| m.1)
+                        .flat_map(|m| lids.pushes(m.0))
+                    {
+                        if pushed.is_ok() && motion.player.bounds().intersects(push.area) {
+                            pushed = motion.replayed_lid_push(push.step);
+                        }
                     }
-                    .replayed_tick(keys, sprinting)
+                    // Game.sync_player_body's part that depends on the blocks.
+                    motion.player.nudge =
+                        super::closest_space_nudge(motion.player, motion.scene, suffocation);
+                    let played = pushed.and_then(|()| motion.replayed_tick(keys, sprinting));
+                    if let Some(shown) = shown {
+                        Near::restore(&mut self.world, shown);
+                    }
+                    played
                 };
+                if let Some(record) = g.record.as_deref_mut() {
+                    record.lids = lids.span();
+                }
                 let turn = Turn {
                     held,
                     waiting,
@@ -334,7 +360,10 @@ impl Game<'_> {
                 .riptide_charge
                 .filter(|_| item_use.is_some())
                 .map(|charge| {
-                    format!("minecraft:trident (the client's, riptide {})", charge.level)
+                    format!(
+                        "minecraft:trident (the client's, riptide {})",
+                        charge.strength
+                    )
                 }),
         }
         .unwrap_or_else(|| "none".to_owned());
@@ -513,31 +542,37 @@ impl Game<'_> {
     /// sends no second use: one that was refused sends the next four ticks later, and the charge
     /// starts again from it).
     pub(super) fn guest_riptide_used(&mut self, conn: u32, off_hand: bool) {
-        let level = self
+        // Bounds of the guest's spin strength, not a sample of any player's random: the guest
+        // client draws its own stream, so a random-valued effect cannot be previewed from one
+        // draw here. The upper bound decides whether the item is a Riptide trident.
+        let strength = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
             .and_then(|g| {
-                if off_hand {
-                    g.offhand.as_ref()
+                let stack = if off_hand {
+                    g.offhand.as_ref()?
                 } else {
-                    g.inventory.get(g.selected)?.as_ref()
+                    g.inventory.get(g.selected)?.as_ref()?
+                };
+                if &*stack.item != "minecraft:trident" || self.trident_next_damage_will_break(stack)
+                {
+                    return None;
                 }
+                Some(self.trident_spin_strength_bounds(stack).1)
             })
-            .filter(|stack| {
-                &*stack.item == "minecraft:trident" && !self.trident_next_damage_will_break(stack)
-            })
-            .map_or(0, |stack| stack.enchantment_level("minecraft:riptide"));
-        let wet = level > 0 && self.guest_may_be_wet(conn);
+            .unwrap_or(0.0);
+        let riptide = strength.is_finite() && strength > 0.0;
+        let wet = riptide && self.guest_may_be_wet(conn);
         let Some(host) = self.lan.as_mut() else {
             return;
         };
         let _ = host.hub.update_guest(conn, |g| {
             // Counted from the tick the hub heard the use in.
             let since = g.record.as_deref().and_then(|record| record.used_at());
-            g.riptide_charge = since.filter(|_| level > 0).map(|since| Charge {
+            g.riptide_charge = since.filter(|_| riptide).map(|since| Charge {
                 since,
-                level: level.min(255) as u8,
+                strength: f64::from(strength),
                 off_hand,
                 wet,
             });
@@ -559,15 +594,22 @@ impl Game<'_> {
         else {
             return;
         };
-        let level = self
+        let bounds = self
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
             .filter(|g| charge.wet && g.vehicle.is_none())
-            .and_then(|g| Self::charged_trident(g, &charge))
-            .filter(|stack| !self.trident_next_damage_will_break(stack))
-            .map_or(0, |stack| stack.enchantment_level("minecraft:riptide"));
-        if level == 0 || !self.guest_may_be_wet(conn) {
+            .and_then(|g| {
+                let stack = Self::charged_trident(g, &charge)?;
+                if self.trident_next_damage_will_break(stack) {
+                    return None;
+                }
+                Some(self.trident_spin_strength_bounds(stack))
+            });
+        let Some((low, high)) = bounds else {
+            return;
+        };
+        if !low.is_finite() || !high.is_finite() || high <= 0.0 || !self.guest_may_be_wet(conn) {
             return;
         }
         let Some(host) = self.lan.as_mut() else {
@@ -579,16 +621,21 @@ impl Game<'_> {
                 return;
             };
             if charge.full(at) {
-                let (level, lift) = (level.min(255) as u8, g.on_ground);
+                let (strength, lift) = (f64::from(high), g.on_ground);
+                // The hub's speed bound uses the upper bound, which any honest draw obeys.
                 g.riptide_launch = Some(Told {
                     at,
-                    level,
+                    strength,
                     lift,
                     from: g.position,
                     look: None,
                 });
-                if let Some(record) = g.record.as_deref_mut() {
-                    record.launched(level, lift);
+                // A launch is only recorded for the replay when the component's value is
+                // certain; a random-valued component is not authorized from one preview draw.
+                if low == high
+                    && let Some(record) = g.record.as_deref_mut()
+                {
+                    record.launched(strength, lift);
                 }
             }
         });

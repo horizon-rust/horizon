@@ -95,7 +95,10 @@ installed. Every cancellable hook's event has a `cancelled` field: a mod without
 `false`, since it is not called once the event is cancelled. A mod that receives cancelled events and sets it back to
 `false` lets the game's behaviour run, and the mods after it are told again. An event the game hands over already
 cancelled reaches only mods that receive cancelled events. `receive_cancelled` on a hook without a cancel does not
-compile, and `#[listener]` is for a mod's hooks only: a part is called for its own thing, in no order.
+compile, and `#[listener]` is for a mod's hooks only: a part is called for its own thing, in no order. A native
+`serverbound_packet_body` listener can also carry `packets = [...]` to select the packet type ids it hears
+(`minecraft:sign_update` or `sign_update`); omitted means every packet, wasm mods cannot use it, and
+`serverbound_packet` listeners stay independent.
 
 A mod that records what happened (a block log, an audit) listens last, `#[listener(priority = i32::MIN)]`, without
 `receive_cancelled`: it is then told only of what every other mod let through, with their rewrites made, such as the
@@ -229,7 +232,7 @@ Client draws never advance the server's stream, so don't assume both sides draw 
 same value when predicting movement.
 
 `LevelRandomHost` provides vanilla's `Level.random` so
-mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. `LevelTicksHost` adds scheduling through
+mod draws come in vanilla's order. Damage listeners (`living_incoming_damage`, `living_damage_pre`, `living_damage_post`) can call `level.hit()` on their `LevelRandomHost` to borrow a `HitHost` with read-only live views of the victim (`HitHost::victim`) and causing entity (`HitHost::causing`) as `LivingView`s, plus read-only access to their attachments via `view.holder()` (writes refuse with `AttachmentError::ReadOnlyHolder`). On wasm, `level.hit()` returns `None`: live bodies cannot cross the guest boundary. On a server, `level.hit_mut()` lends the same `HitHost` for writing in these hooks and `living_shield_block`: push an entity or set its velocity or invulnerable time, add or remove an effect, play a sound, send particles. They are queued, also when the hook cancels the hit: the hurt entity's own velocity and invulnerable time change before the hit goes on, the rest once it is over. `LevelTicksHost` adds scheduling through
 `schedule_block_tick` and `schedule_fluid_tick`, while
 `LevelWriteHost` adds random access, `set_block`, `set_block_property`, `play_sound` and
 `send_particles` and `level_event` (`levelEvent`, queued in order with the write's own events)

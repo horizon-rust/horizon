@@ -301,6 +301,7 @@ impl Game<'_> {
                 on_ground: entity_nbt::flag(&tag, "OnGround"),
                 support: Default::default(),
                 stuck: Vec3::ZERO,
+                touched_water: false,
                 damage: horizon_client::falling_block::Damage::from_nbt(
                     &tag,
                     self.res.behaviours().is_anvil_tag(state),
@@ -931,12 +932,11 @@ impl Game<'_> {
     /// Resident and off-level mobs, and riders saved through their mount, all come here.
     fn put_riding(&mut self, tag: &mut Tag, object: MobObject, id: u32) {
         use crate::game::commands::Target;
-        let vehicle = self.passenger_vehicle_target(Target::Mob(id));
-        if let (Some(at), Tag::Compound(c)) =
-            (vehicle.and_then(|v| self.target_position(v)), &mut *tag)
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(Target::Mob(id))
+            && let Tag::Compound(compound) = tag
         {
-            let pos = [at[0], self.mob_at(object).position.y, at[2]];
-            c.insert(
+            let pos = [x, self.mob_at(object).position.y, z];
+            compound.insert(
                 "Pos".into(),
                 Tag::List(pos.map(|v| Tag::Double(v.to_bits())).into()),
             );
