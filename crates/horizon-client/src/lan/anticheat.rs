@@ -833,15 +833,8 @@ impl Hub {
                     ),
                 };
                 if let Some(foul) = reach_foul {
-                    let hitbox_miss = horizon_anticheat::combat::check_hitbox_ray(
-                        attacker_eye,
-                        attacker_yaw,
-                        attacker_pitch,
-                        victim_pos,
-                        hw,
-                        h,
-                        0.45,
-                    );
+                    let hitbox_miss =
+                        foul.hitbox_ray(attacker_eye, attacker_yaw, attacker_pitch, 0.45);
                     let sig = if hitbox_miss.is_some() {
                         horizon_anticheat::SignalKind::HitboxAngle
                     } else {
@@ -870,7 +863,7 @@ impl Hub {
                             observed_blocks: foul.observed,
                             allowed_blocks: foul.allowed,
                             eye_height: eye_h as f32,
-                            target_half_width: hw as f32,
+                            target_half_width: foul.target_half_width as f32,
                         }),
                         events,
                         Setback::Allow(None),

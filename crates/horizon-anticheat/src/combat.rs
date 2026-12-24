@@ -108,6 +108,32 @@ pub struct ReachInput {
 pub struct ReachFoul {
     pub observed: f64,
     pub allowed: f64,
+    /// The target's pose `observed` was measured to: with lag compensation a past one, which the
+    /// aim has to be judged against too.
+    pub target_pos: [f64; 3],
+    pub target_half_width: f64,
+    pub target_height: f64,
+}
+
+impl ReachFoul {
+    /// [`check_hitbox_ray`] against the pose the distance was measured to.
+    pub fn hitbox_ray(
+        &self,
+        attacker_eye: [f64; 3],
+        yaw_deg: f32,
+        pitch_deg: f32,
+        max_miss_blocks: f64,
+    ) -> Option<HitboxFoul> {
+        check_hitbox_ray(
+            attacker_eye,
+            yaw_deg,
+            pitch_deg,
+            self.target_pos,
+            self.target_half_width,
+            self.target_height,
+            max_miss_blocks,
+        )
+    }
 }
 
 /// Result when attacker's look ray misses the target's expanded hitbox.
@@ -165,7 +191,8 @@ impl TargetHistory {
         }
     }
 
-    /// Evaluates reach against the minimum-distance sample in `[now_tick - ping_ticks - 1 ..= now_tick - ping_ticks + 1]`.
+    /// Evaluates reach against the minimum-distance sample in `[now_tick - ping_ticks - 1 ..= now_tick - ping_ticks + 1]`,
+    /// of equally near ones the one closest to `now_tick - ping_ticks`.
     pub fn check_reach_lag_comp(
         &self,
         attacker_eye: [f64; 3],
@@ -183,7 +210,7 @@ impl TargetHistory {
         let lo = target_tick.saturating_sub(1);
         let hi = target_tick.saturating_add(1);
 
-        let mut best: Option<ReachFoul> = None;
+        let mut best: Option<(ReachFoul, u64)> = None;
         let mut any_in_window = false;
         for k in 0..self.len {
             let s = self.samples[(self.head + k) % TARGET_HISTORY_CAP];
@@ -204,8 +231,11 @@ impl TargetHistory {
                 let Some(foul) = res else {
                     return ReachOutcome::InRange;
                 };
-                if best.is_none_or(|b| foul.observed < b.observed) {
-                    best = Some(foul);
+                let off = s.tick.abs_diff(target_tick);
+                if best.is_none_or(|(b, b_off)| {
+                    foul.observed < b.observed || (foul.observed == b.observed && off < b_off)
+                }) {
+                    best = Some((foul, off));
                 }
             }
         }
@@ -213,7 +243,7 @@ impl TargetHistory {
             return ReachOutcome::NoHistory;
         }
         match best {
-            Some(foul) => ReachOutcome::Exceeded(foul),
+            Some((foul, _)) => ReachOutcome::Exceeded(foul),
             None => ReachOutcome::InRange,
         }
     }
@@ -437,12 +467,44 @@ pub fn check_reach_with_attr(
     (dist > allowed).then_some(ReachFoul {
         observed: dist,
         allowed,
+        target_pos: input.target_pos,
+        target_half_width: input.target_half_width,
+        target_height: input.target_height,
     })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A target out of reach walks sideways while the attack is on its way: the aim was on it
+    /// where the attacker saw it, and is off it where it is now.
+    #[test]
+    fn the_aim_is_judged_where_the_reach_was_measured() {
+        let (eye, half_width, height) = ([0.0, 1.62, 0.0], 0.3, 1.8);
+        let mut history = TargetHistory::default();
+        for tick in 0..=10 {
+            history.push(TargetPosSample {
+                tick,
+                pos: [(tick as f64 - 6.0) * 0.28, 0.0, 6.0],
+                half_width,
+                height,
+            });
+        }
+        let now = [4.0 * 0.28, 0.0, 6.0];
+        let config = crate::ReachConfig::default();
+        // 200 ms ago, tick 6, it stood straight ahead (yaw 0 looks along +Z).
+        let ReachOutcome::Exceeded(foul) =
+            history.check_reach_lag_comp(eye, 10, 200, false, None, &config)
+        else {
+            panic!("6 blocks away is out of reach");
+        };
+        assert_eq!(foul.target_pos, [0.0, 0.0, 6.0]);
+        assert_eq!(foul.hitbox_ray(eye, 0.0, 0.0, 0.45), None);
+        assert!(check_hitbox_ray(eye, 0.0, 0.0, now, half_width, height, 0.45).is_some());
+        // An aim off the pose it was measured to still counts as a miss.
+        assert!(foul.hitbox_ray(eye, 45.0, 0.0, 0.45).is_some());
+    }
 
     #[test]
     fn a_vanilla_tick_is_clean() {
