@@ -88,10 +88,13 @@ thread_local! {
 
 fn own_random() -> bool {
     #[cfg(test)]
-    if OWN_RANDOM.with(std::cell::Cell::get) {
-        return true;
+    {
+        OWN_RANDOM.with(std::cell::Cell::get)
     }
-    false
+    #[cfg(not(test))]
+    {
+        horizon_client::parallel::mobs_own_random()
+    }
 }
 
 /// What decides each turn besides the group, read at the turn as the serial loop reads it.

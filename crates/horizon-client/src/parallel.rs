@@ -279,6 +279,12 @@ pub fn villagers_own_random() -> bool {
     OWN_RANDOM_TEST.load(Ordering::Relaxed)
 }
 
+/// Level draws stay ordered for every worker count. Kept for native callers
+/// that use the draw policy to choose their source.
+pub fn mobs_own_random() -> bool {
+    false
+}
+
 /// An independent stream for testing the alternative draw policy.
 pub fn mob_turn_random(id: u32, game_time: i64) -> horizon_core::random::LegacyRandom {
     let mut z = (u64::from(id) << 32) ^ (game_time as u64) ^ 0x6d6f_625f_7475_726e;

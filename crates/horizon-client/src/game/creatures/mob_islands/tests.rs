@@ -283,8 +283,13 @@ fn actual_reaches_cover_links_villages_and_bounded_moves() {
         })
         .collect();
     let mut snapshot: Vec<_> = mobs.iter().map(|m| m.seen(None, game.items())).collect();
-    // A bell in the first herd's acquisition range, placed before `turns` borrows
-    // the world (the claim assertions below read it through `reaches`).
+    // A bell in the first herd's acquisition range (chunk (1, 0)), placed before
+    // `turns` borrows the world (the claim assertions below read it through `reaches`).
+    if !game.world.chunks.contains_key(&(1, 0)) {
+        game.world
+            .chunks
+            .insert((1, 0), Arc::new(horizon_client::chunk::Chunk::empty(1, 0)));
+    }
     let bell = game
         .pack
         .assets
@@ -943,6 +948,9 @@ fn grouped_as_serial<'a>(
         for requested in [1, 3] {
             (game.mobs, game.world.random, game.died) =
                 (mobs.clone(), random.clone(), died.clone());
+            // JoinList::clone drops its residency binding; rebind so host paths
+            // like apply_fox_consumption can resolve mobs by entity handle.
+            game.reset_entity_residency();
             LANES.with(|l| l.set(Some(requested)));
             VERIFY.with(|v| v.set(verify && requested > 1));
             CHECK.with(|c| c.set((0, 0)));
@@ -1002,6 +1010,7 @@ fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
     let herds = game.mobs.clone();
     for species in ["wolf", "cat", "parrot"] {
         game.mobs = herds.clone();
+        game.reset_entity_residency();
         game.spawn_mob(
             &format!("minecraft:{species}"),
             [2.5, 65.0, 2.5],
@@ -1156,14 +1165,23 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     // it has just started eating, so it does not finish yet.
     game.tick_creature_entities().unwrap();
     assert_eq!(game.mobs[0].position, Vec3::new(106.5, 150.0, 10.5));
-    game.mobs[0].extra.ints[1] = 600;
+    // A zero-motion first step can clear the on-ground flag. Put the fox
+    // on its feet at the start of the actual consumption turn.
+    let fox = &mut game.mobs[0];
+    fox.on_ground = true;
+    fox.velocity = Vec3::ZERO;
+    fox.ai.target = None;
+    fox.extra.ints[1] = 600;
     let groups = grouped_as_serial(&mut game, 1, "fox", |_| {});
     assert_eq!(groups, groups_for(3));
     let fox = &game.mobs[0];
     assert!(
         fox.position.y < 100.0 && fox.extra.main_hand_id().is_none(),
-        "the fox ate its fruit and really teleported down to the herd: {:?}",
-        fox.position
+        "expected a fed fox down among the herd, got {:?}, hand {:?}, eat ticks {}, on ground {}",
+        fox.position,
+        fox.extra.main_hand_id(),
+        fox.extra.ints[1],
+        fox.on_ground
     );
 }
 
