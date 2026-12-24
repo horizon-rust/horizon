@@ -320,21 +320,18 @@ pub fn main_with(
                 let resolved = horizon_mod_package::dependencies::resolve_manifests(
                     &manifests, side, &overrides,
                 )
-                .map_err(|error| (error.to_string(), error))
                 .and_then(|order| {
-                    horizon_mod_package::dependencies::resolve_links(&inputs)
-                        .map_err(|e| (format!("code link requirements refused: {e}"), e))?;
-                    Ok(order)
+                    horizon_mod_package::dependencies::resolve_links(&inputs).map(|_| order)
                 });
                 let order = match resolved {
                     Ok(order) => order,
-                    Err((message, error)) => {
+                    Err(error) => {
                         // One without a library it needs stays out; anything else stops the start.
                         let code: Vec<_> =
                             (running.iter().copied()).chain(&wasm.manifests).collect();
                         match horizon_mod_wasm::without_library(&error, &code, side) {
                             Some(out) => return Err(vec![out]),
-                            None => stop(message),
+                            None => stop(error.to_string()),
                         }
                     }
                 };
