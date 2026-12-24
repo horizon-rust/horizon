@@ -128,6 +128,9 @@ impl Game<'_> {
     pub(in crate::game) fn command_target_nbt(&mut self, t: Target) -> Option<Tag> {
         self.in_read_target_level(t, |g| {
             let mut body = g.entity_nbt_in_level(t)?;
+            if !matches!(t, Target::Mob(_) | Target::Guest(_) | Target::General(_)) {
+                g.put_saved_passenger_position(&mut body, t);
+            }
             if !matches!(
                 t,
                 Target::Mob(_)
@@ -234,6 +237,26 @@ impl Game<'_> {
     ) -> Tag {
         let mut tag = self.trident_body_nbt(t, uuid);
         self.put_landed_projectile_passengers(&mut tag, t.id);
+        tag
+    }
+    /// `Entity.saveWithoutId` of the rocket `r`, its riders under `Passengers`;
+    /// `r` is out of the list while it bursts.
+    pub(in crate::game) fn rocket_nbt(&mut self, r: &horizon_gameplay::fireworks::Rocket) -> Tag {
+        let player_uuid = self.saved_player_uuid();
+        let uuid = self.uuid_for(r.id);
+        let mut tag = self.rocket_body_nbt(r, uuid, player_uuid);
+        self.put_landed_projectile_passengers(&mut tag, r.id);
+        tag
+    }
+    /// [`Self::rocket_nbt`] without the riders.
+    fn rocket_body_nbt(
+        &self,
+        r: &horizon_gameplay::fireworks::Rocket,
+        uuid: [i32; 4],
+        player_uuid: Option<[i32; 4]>,
+    ) -> Tag {
+        let mut tag = r.to_nbt(uuid, player_uuid, self.persist.raw.get(&r.id));
+        self.save_portal_cooldown(r.id, &mut tag);
         tag
     }
     /// [`Self::trident_nbt`] without the riders.
@@ -408,9 +431,7 @@ impl Game<'_> {
             Target::Rocket(id) => {
                 let uuid = self.uuid_for(id);
                 let r = self.rockets.iter().find(|r| r.id == id)?;
-                let mut tag = r.to_nbt(uuid, player_uuid, self.persist.raw.get(&id));
-                self.save_portal_cooldown(id, &mut tag);
-                tag
+                self.rocket_body_nbt(r, uuid, player_uuid)
             }
             Target::Cloud(id) => {
                 let uuid = self.uuid_for(id);

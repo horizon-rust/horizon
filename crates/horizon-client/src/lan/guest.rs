@@ -16,7 +16,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use horizon_protocol::{
-    attachment_sync, head_rotation_sync,
+    attachment_sync, exhaustion_sync, head_rotation_sync,
     item::Stack,
     packets::{
         configuration::{ClientInformation, CustomPayload},
@@ -270,6 +270,16 @@ pub fn trace_movement() -> bool {
     *ENABLED.get_or_init(|| std::env::var_os("HORIZON_TRACE_MOVEMENT").is_some_and(|v| v == "1"))
 }
 
+/// The server's distances, as a client was told them.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Distances {
+    /// The view distance, which the client's own is held to.
+    pub view: i32,
+    /// The chunk radius: the view, or the far ring's.
+    pub radius: i32,
+    pub simulation: i32,
+}
+
 pub struct Guest {
     /// Identity generation and journal binding
     pub residency: crate::join_seq::residency::member::Member,
@@ -324,9 +334,14 @@ pub struct Guest {
     /// A mod's personal sidebar is on this client (`Game::native_sidebar`); it is gone with the
     /// connection.
     pub personal_sidebar: bool,
+    /// The number of the last personal sidebar sent or taken away, 0 before the first
+    /// (`Game::sidebar_send`).
+    pub personal_sidebar_number: u64,
     /// A mod's one-shot sidebar objective is on this client (`Game::native_send_sidebar`),
     /// apart from the personal one; it is gone with the connection.
     pub sent_sidebar_exists: bool,
+    /// As `personal_sidebar_number`, of the one-shot sidebar.
+    pub sent_sidebar_number: u64,
     /// The one-shot sidebar uses slot 1 or is waiting for the managed sidebar to clear.
     /// A world write to slot 1 ends that claim without removing the objective.
     pub sent_sidebar_claims_slot: bool,
@@ -359,6 +374,9 @@ pub struct Guest {
     pub recipe_sync: super::recipes::PlayerRecipeSync,
     /// The chunk radius this client is sent.
     pub view_distance: i32,
+    /// The server's distances this client knows, from Login on: how a hub that takes the player over sees that
+    /// they changed on the way.
+    pub(super) distances_told: Option<Distances>,
     pub position: [f64; 3],
     /// Where the player's chunk tickets stay while they are not at `position`.
     /// `None`: they are at `position`'s chunk. `Some(chunk)`: a teleport sent
@@ -655,6 +673,9 @@ pub struct Guest {
     pub ender_items: Vec<Option<ItemStack>>,
     /// What a native mod's menu shows (`Slots::Native`), while one is open.
     pub native_menu: Vec<Option<ItemStack>>,
+    /// Slot by slot, a count that menu shows in place of the stack's own, kept with the
+    /// stack it was set over. Only the packet carries it; see [`super::containers::MenuIcons`].
+    pub native_menu_counts: Vec<Option<(ItemStack, u32)>>,
     pub health: f32,
     /// The saved `AbsorptionAmount`, until the player's first body on the
     /// server takes it (the body holds the live amount).
@@ -693,6 +714,9 @@ pub struct Guest {
     pub menu_state: i32,
     /// `lastSentHealth`, `lastSentFood` and `lastFoodSaturationZero`.
     pub sent_health: Option<(f32, i32, bool)>,
+    /// The exhaustion the player's client was last sent on `horizon:exhaustion_sync`.
+    /// `None` until the first send, and again after a respawn, dimension change or reconnect.
+    pub sent_exhaustion: Option<f32>,
     pub sent_xp: Option<(f32, i32, i32)>,
     /// The score (`Player.DATA_SCORE_ID`) the player's client was last sent.
     pub sent_score: i32,
@@ -1115,7 +1139,9 @@ impl Guest {
             disconnect_pending: false,
             leaving: false,
             personal_sidebar: false,
+            personal_sidebar_number: 0,
             sent_sidebar_exists: false,
+            sent_sidebar_number: 0,
             sent_sidebar_claims_slot: false,
             display_objectives: crate::fast_hash::FxHashMap::default(),
             uuid: j.uuid,
@@ -1130,6 +1156,7 @@ impl Guest {
             jitter_ms: 0,
             last_latency_ms: 0,
             view_distance: i32::from(j.info.view_distance).max(2).min(view_distance),
+            distances_told: None,
             info: j.info,
             brand: j.brand,
             recipe_sync: Default::default(),
@@ -1258,6 +1285,7 @@ impl Guest {
             craft_result: None,
             ender_items: vec![None; 27],
             native_menu: Vec::new(),
+            native_menu_counts: Vec::new(),
             health: 20.0,
             saved_absorption: None,
             food: 20,
@@ -1276,6 +1304,7 @@ impl Guest {
             sent_carried: Some(None),
             menu_state: 0,
             sent_health: None,
+            sent_exhaustion: None,
             sent_xp: None,
             sent_score: 0,
             sent_air: (300, 0.0),
@@ -1416,6 +1445,23 @@ impl Guest {
             self.sender.payload_transport(),
             head_rotation_sync::CHANNEL,
         )
+    }
+    /// Whether the guest's play epoch has exhaustion sync negotiated (a vanilla client
+    /// never offers it, and a Horizon client offers it only when a loaded mod asked).
+    pub fn negotiated_exhaustion_sync(&self) -> bool {
+        crate::raw_payloads::negotiated(self.sender.payload_transport(), exhaustion_sync::CHANNEL)
+    }
+    /// Clear the last-sent exhaustion so the next vitals pass sends it again.
+    pub fn reset_sent_exhaustion(&mut self) {
+        self.sent_exhaustion = None;
+    }
+    /// The body's exhaustion, or the loaded body's until the first body exists.
+    pub fn exhaustion(&self) -> f32 {
+        self.motion
+            .as_ref()
+            .map(|m| m.health.food.exhaustion)
+            .or_else(|| self.loaded_body.as_ref().map(|b| b.food_exhaustion))
+            .unwrap_or(0.0)
     }
     /// Whether the guest's play epoch has `horizon:mod_particle_data` negotiated: it reads a
     /// mod particle's four numbers (`ParticleData::ModData`). An older Horizon build never
@@ -4626,5 +4672,24 @@ mod tests {
         guest.body_yaw = 412.5;
         guest.tick_head_turn(false);
         assert_eq!(guest.body_yaw, 410.0);
+    }
+
+    /// Respawn, dimension change and reconnect clear the last-sent exhaustion so the
+    /// next vitals pass sends it again. Production reset paths call
+    /// [`Guest::reset_sent_exhaustion`].
+    #[test]
+    fn resetting_sent_exhaustion_asks_for_another_send() {
+        let mut guest = guest_at([0.5, 64.0, 0.5]);
+        assert_eq!(guest.sent_exhaustion, None);
+        guest.sent_exhaustion = Some(1.25);
+        assert!(!horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
+        guest.reset_sent_exhaustion();
+        assert!(horizon_protocol::exhaustion_sync::changed(
+            guest.sent_exhaustion,
+            1.25
+        ));
     }
 }

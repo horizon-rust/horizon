@@ -201,7 +201,7 @@ def run_one(binary: dict, extra_env: dict, test_args: list[str], timed: bool = F
     """Run one test binary with its output in a temporary file, never raising: a binary that cannot start fails.
 
     `timed`: also list its tests and write libtest's per-test log, for the timing guard (`listed`, `log`)."""
-    result = {"binary": binary, "output": tempfile.TemporaryFile("w+", errors="replace"), "max_rss_kib": 0}
+    result = {"binary": binary, "output": tempfile.TemporaryFile("w+", errors="replace"), "max_rss_kib": None}
     env = {**os.environ, **extra_env, **binary["env"]}
     log = None
     timed = timed and binary.get("libtest", True)
@@ -221,10 +221,14 @@ def run_one(binary: dict, extra_env: dict, test_args: list[str], timed: bool = F
             os.unlink(log)
         return result
     result["pid"] = process.pid
-    _, wait_status, usage = os.wait4(process.pid, 0)
-    process.returncode = code = os.waitstatus_to_exitcode(wait_status)
+    if hasattr(os, "wait4"):
+        _, wait_status, usage = os.wait4(process.pid, 0)
+        process.returncode = code = os.waitstatus_to_exitcode(wait_status)
+        result["max_rss_kib"] = usage.ru_maxrss
+    else:
+        code = process.wait()
     status = "ok" if code == 0 else f"killed by signal {-code}" if code < 0 else f"exit {code}"
-    result.update(status=status, seconds=time.monotonic() - started, max_rss_kib=usage.ru_maxrss)
+    result.update(status=status, seconds=time.monotonic() - started)
     if log:
         result["log"] = read_log(Path(log).read_text(errors="replace"))
         os.unlink(log)
@@ -257,8 +261,9 @@ def report(result: dict) -> list[str]:
     """Print one finished binary's output, streamed from its file, and return its failed test names.
 
     The tests that skipped for missing data are left in `result["data_skips"]`."""
-    print(f"     Running {result['binary']['label']} [{result['seconds']:.1f}s, "
-          f"max RSS {result['max_rss_kib'] // 1024} MiB]")
+    kib = result["max_rss_kib"]
+    rss = f"{kib // 1024} MiB" if kib is not None else "unavailable"
+    print(f"     Running {result['binary']['label']} [{result['seconds']:.1f}s, max RSS {rss}]")
     output, failed_tests = result["output"], []
     result["data_skips"] = []
     output.seek(0)
@@ -430,11 +435,13 @@ def main(argv: list[str]) -> int:
                      for test, (_, seconds) in result.get("log", {}).items() if seconds is not None)
         if limits and (lost := untimed(result)):
             missing.append((result["binary"]["label"], lost))
-        peaks.append((result["max_rss_kib"], result["binary"]["label"]))
+        if result["max_rss_kib"] is not None:
+            peaks.append((result["max_rss_kib"], result["binary"]["label"]))
         if result["status"] != "ok":
             failures.append((result["binary"]["label"], result["status"], failed_tests))
     print(f"ran {len(binaries)} test binaries in {time.monotonic() - started:.1f}s; {len(failures)} failed")
-    print("largest resident sets: " + ", ".join(f"{label} {kib // 1024} MiB" for kib, label in sorted(peaks)[-5:][::-1]))
+    peak_summary = ", ".join(f"{label} {kib // 1024} MiB" for kib, label in sorted(peaks)[-5:][::-1])
+    print(f"largest resident sets: {peak_summary or 'unavailable'}")
     slow = []
     if limits:
         _, warnings = timing_verdict(times, *limits)
