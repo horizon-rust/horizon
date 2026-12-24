@@ -68,11 +68,18 @@ fn shows_body(species: Species) -> bool {
 #[derive(Default)]
 pub(super) struct MountMenu {
     open: Option<Open>,
+    /// The mounts a guest's turn wrote by command (and whether their inventory
+    /// was replaced): the menu put aside for the turn hears of them after it.
+    written: Vec<(u32, bool)>,
 }
 impl MountMenu {
     /// The mount whose menu is open.
     pub(super) fn opened_mob(&self) -> Option<u32> {
         self.open.as_ref().map(|o| o.mob)
+    }
+    /// What the turn that held this menu wrote ([`Game::mount_menu_written`]).
+    pub(super) fn take_written(&mut self) -> Vec<(u32, bool)> {
+        std::mem::take(&mut self.written)
     }
 }
 struct Open {
@@ -266,6 +273,9 @@ impl Game<'_> {
     /// A command wrote mount `id`'s chest: an open menu's copy takes the new
     /// contents, so closing it doesn't put the old ones back.
     pub(super) fn mount_menu_written(&mut self, id: u32, replaced: bool) {
+        if self.lan_acting.is_some() {
+            self.mount_menu.written.push((id, replaced));
+        }
         if self.remote.is_some() || self.mount_menu.opened_mob() != Some(id) {
             return;
         }
@@ -518,6 +528,10 @@ impl Game<'_> {
         // A server's menu: the click goes out like any container click.
         if !self.mount_active() || self.remote.is_some() {
             return false;
+        }
+        // The next tick closes it: its slots are no longer the mount's.
+        if self.mount_menu.open.as_ref().is_some_and(|o| o.replaced) {
+            return true;
         }
         let Some(r) = self.renderer.as_ref() else {
             return true;
