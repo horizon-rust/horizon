@@ -117,6 +117,10 @@ A new call replaces the current muffle; `ticks` of 0 ends it immediately. The ef
 
 Play the accompanying sound through `ClientHost::play_local_sound` with a `SoundPlay`.
 
+For interface sounds, `SoundPlay::ui(id)` plays at the listener without distance attenuation, at volume and
+pitch `1.0`. To match an ordinary vanilla button click, use
+`SoundPlay::ui("minecraft:ui.button.click").with_volume(0.25)`.
+
 ## Per-sound filters and shared reverbs
 
 `SoundPlay::effects` (`SoundEffects`, defaulting to `SoundEffects::NONE`) lets a client mod shape an individual sound's gain, direct filtering, and sends to three shared reverb buses. Set it through `SoundPlay::with_effects` (for `play_local_sound`) or by editing `sound.effects` in `Hooks::play_sound`.

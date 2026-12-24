@@ -14,7 +14,7 @@ use horizon_world::{
         LandingSound,
     },
     entity_obstruction::EntityIdentity,
-    level::LevelEvent,
+    level::{LevelEvent, classes::Class},
     registry::BlockStateId,
 };
 
@@ -200,14 +200,13 @@ impl Game<'_> {
     /// `FallingBlockEntity.causeFallDamage`: impact damage and anvil wear,
     /// before block effects and portal handling can transfer the entity.
     pub(super) fn falling_block_impact(&mut self, block: &mut FallingBlock, distance: f64) {
-        let name = self.res.facts().get(block.state).name.clone();
         // `FallingBlockEntity.causeFallDamage` asks the block's class
         // (`AnvilBlock`), never its name.
         let anvil = self.res.behaviours().is_anvil(block.state);
-        let stalactite = matches!(
-            &*name,
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike"
-        );
+        // `SpeleothemBlock.getFallDamageSource`: pointed dripstone, sulfur spikes and icicles.
+        let stalactite = (self.res.behaviours())
+            .data(block.state)
+            .is(Class::Speleothem);
         if let Some(impact) = block.damage.impact(distance) {
             if impact.amount > 0.0 {
                 let mob_kind = if stalactite {
@@ -297,17 +296,18 @@ impl Game<'_> {
     /// `FallingBlockEntity.tick`: finish a landing, including the placed block
     /// entity and the carried `TileEntityData` applied through loadWithComponents.
     pub(super) fn finish_falling_block(&mut self, block: FallingBlock, pos: [i32; 3]) {
-        let name = self.res.facts().get(block.state).name.clone();
-        // Fallable.onBrokenAfterFall: the anvil's, the pointed dripstone's and
-        // the sulfur spike's level event (AnvilBlock and SpeleothemBlock send
-        // none from a silent entity). The anvil is its class, not its name.
-        let anvil = self.res.behaviours().is_anvil(block.state);
-        let sound_event = match &*name {
-            "minecraft:pointed_dripstone" => Some(1045),
-            "minecraft:sulfur_spike" => Some(1052),
-            _ if anvil => Some(1029),
-            _ => None,
-        };
+        // Fallable.onBrokenAfterFall: the anvil's level event, or a speleothem's
+        // `getStalactiteLandingSound` (AnvilBlock and SpeleothemBlock send none
+        // from a silent entity). Each is its class, not its name.
+        let data = self.res.behaviours().data(block.state);
+        let sound_event = [
+            (Class::PointedDripstone, 1045),
+            (Class::SulfurSpike, 1052),
+            (Class::Icicle, 1055),
+            (Class::Anvil, 1029),
+        ]
+        .into_iter()
+        .find_map(|(class, event)| data.is(class).then_some(event));
         let silent = block.silent();
         if block.damage.cancel_drop {
             if let Some(id) = sound_event {
@@ -319,12 +319,7 @@ impl Game<'_> {
                         source: None,
                     });
                 }
-            } else if self
-                .res
-                .behaviours()
-                .data(block.state)
-                .is(horizon_world::level::classes::Class::Brushable)
-            {
+            } else if data.is(Class::Brushable) {
                 // BrushableBlock.onBrokenAfterFall.
                 let at = BlockPos::new(pos[0], pos[1], pos[2]);
                 self.level_events.push(LevelEvent::LevelEvent {

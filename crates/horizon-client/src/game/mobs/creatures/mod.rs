@@ -6466,11 +6466,12 @@ impl Game<'_> {
                 return;
             }
             "minecraft:chorus_flower" => {}
-            // SpeleothemBlock.onProjectileHit (pointed dripstone and sulfur spikes): a
-            // thrown trident faster than 0.6 breaks it.
-            "minecraft:pointed_dripstone" | "minecraft:sulfur_spike"
-                if matches!(p.kind, ProjectileKind::Trident { .. })
-                    && p.arrow.as_ref().is_some_and(|a| a.hit_speed > 0.6) =>
+            // SpeleothemBlock.onProjectileHit (pointed dripstone, sulfur spikes and icicles):
+            // a thrown trident faster than 0.6 breaks it.
+            _ if (self.res.behaviours().data(state))
+                .is(horizon_world::level::classes::Class::Speleothem)
+                && matches!(p.kind, ProjectileKind::Trident { .. })
+                && p.arrow.as_ref().is_some_and(|a| a.hit_speed > 0.6) =>
             {
                 entity = None;
             }

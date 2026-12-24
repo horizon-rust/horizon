@@ -2054,6 +2054,15 @@ def loot_set_name_and_components():
     return ops + setup('/setblock 2 220 2 minecraft:air')
 
 
+def loot_block_slot_diagnostic():
+    """Block loot uses numeric slot IDs while /item reports the requested range name."""
+    table = '{pools:[{rolls:1,entries:[{type:"minecraft:item",name:"minecraft:apple"}]}]}'
+    return [*setup('/setblock 3 206 3 barrel'),
+            cmd(f'/loot replace block 3 206 3 weapon.offhand loot {table}'),
+            cmd(f'/loot replace block 3 206 3 container.30 loot {table}'),
+            cmd('/item replace block 3 206 3 weapon.offhand with minecraft:apple')]
+
+
 def saved_passenger_horizontal_position():
     """Saved riders take the vehicle's X/Z and keep their own Y and live position."""
     stand = '@e[type=armor_stand,tag=saved_mount,limit=1]'
@@ -9505,6 +9514,7 @@ def groups():
         ('levels', levels()),
         ('end portal entities', end_portal_entities()),
         ('items and loot', items_and_loot()),
+        ('loot block slot diagnostic', loot_block_slot_diagnostic()),
         ('saved passenger horizontal position', saved_passenger_horizontal_position()),
         ('loot world pack tables', loot_world_pack_tables()),
         ('numeric array edits', numeric_array_edits()),
