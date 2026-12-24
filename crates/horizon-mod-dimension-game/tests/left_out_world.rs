@@ -79,7 +79,7 @@ impl Install {
         install.package("left_out_lib", "[native]");
         let addon = install.package(
             "left_out_addon",
-            "capabilities = ['registries']\n[dependencies]\nleft_out_lib = '^1'\n[native]",
+            "[dependencies]\nleft_out_lib = '^1'\n[native]",
         );
         let blocks = addon.join("data/left_out_addon/horizon/block");
         fs::create_dir_all(&blocks).unwrap();
@@ -101,7 +101,7 @@ impl Install {
         fs::write(
             dir.join("horizon-mod.toml"),
             format!(
-                "id = '{id}'\nname = '{id}'\nversion = '1.0.0'\napi = '0.2'\nside = 'both'\n{manifest}\n\
+                "id = '{id}'\nname = '{id}'\nversion = '1.0.0'\napi = '0.2'\nside = 'both'\ncapabilities = ['registries']\n{manifest}\n\
                  game = '{}'\nhorizon = '{}'\nmixins = '{}'\n",
                 horizon_core::VANILLA_VERSION,
                 "a".repeat(40),
@@ -341,8 +341,7 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
     assert!(!log.contains("Done ("), "{log}");
     assert_unchanged(&saved, &world, &server.log);
 
-    // The client asks, for a world opened from the title and for one named at launch, and
-    // Don't Open (Escape) leaves it closed.
+    // The client asks, for a world opened from the title and for one named at launch.
     let save = install.path("client/saves/World");
     fs::create_dir_all(&save).unwrap();
     for (name, bytes) in &saved {
@@ -374,8 +373,11 @@ fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
                 .any(|m| m["mod"] == "left_out_addon" && m["blocks"] == true),
             "{question}"
         );
-        control.send("key esc tap");
-        control.wait_for_menu(&mut client, |mode| mode != "missing-mods");
+        // Nobody answers: the question stays, and the world closed behind it.
+        thread::sleep(Duration::from_secs(2));
+        let state = control.send("state");
+        assert_eq!(state["menu"]["mode"], "missing-mods", "{state}");
+        assert!(state["player"].is_null(), "{state}");
         control.send("quit");
         client.ended();
         let log = client.log.join("\n");
