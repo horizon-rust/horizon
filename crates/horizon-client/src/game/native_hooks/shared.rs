@@ -4368,7 +4368,7 @@ impl Game<'_> {
             self.settings
                 .mods
                 .info
-                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, None));
+                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
             Installed {
                 id: m.id.clone(),
                 title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4384,7 +4384,7 @@ impl Game<'_> {
                 self.settings
                     .mods
                     .info
-                    .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, None));
+                    .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
                 Installed {
                     id: m.id.clone(),
                     title: [m.name.as_str(), " ", m.version.as_str()].concat(),

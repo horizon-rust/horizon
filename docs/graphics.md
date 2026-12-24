@@ -131,6 +131,17 @@ Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla sk
 
 A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that overrides or filters leaf assets turns leaf culling off, mangrove roots included. One that changes only the roots does not.
 
+## Simple distant mobs
+
+**Simple Distant Mobs** (Performance, under Far Detail; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail. It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
+
+- A far mob is posed once in four frames, a quarter of them each frame. Its limbs and head hold that pose in between, while it still moves and turns every frame. Light and texture changes can be three frames late.
+- Its armour and held items are not drawn, nor another player's armour, ears, shoulder parrots and stuck arrows. What makes a mob look like itself stays: wool, markings, a slime's outer shell, glowing eyes, clothing, saddles, a horse's or wolf's body armour, a llama's carpet, capes and elytra.
+- Glowing, burning and invisible mobs, the ender dragon and the wither are never changed. Name tags are never changed. A hurt or dying mob keeps animating every frame.
+- Other players with their own skin still animate every frame.
+
+A mob is near again once it is four blocks inside the distance.
+
 ## Simple distant chunks
 
 **Simple Distant Chunks** (Performance, under Far Detail; a slider from Off to 64 chunks, off by default) meshes full chunks past that distance with less detail. It is stored as `simpleDistantChunks` in `horizon-graphics.txt`, and no preset changes it. It changes only section meshes, not far terrain.

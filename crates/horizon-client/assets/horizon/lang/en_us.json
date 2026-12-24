@@ -775,6 +775,8 @@
   "Farther chunks lose small plants and see-through leaves.": "Farther chunks lose small plants and see-through leaves.",
   "Simple Distant Decorations": "Simple Distant Decorations",
   "Far signs lose text, frames and armor stands items (not maps), banners freeze.": "Far signs lose text, frames and armor stands items (not maps), banners freeze.",
+  "Simple Distant Mobs": "Simple Distant Mobs",
+  "Far mobs animate less often and lose armor and held items.": "Far mobs animate less often and lose armor and held items.",
   "Screenshot Quality": "Screenshot Quality",
   "F2 screenshots at this many times the game's resolution. Higher takes longer.": "F2 screenshots at this many times the game's resolution. Higher takes longer.",
   "Frame Generation": "Frame Generation",
