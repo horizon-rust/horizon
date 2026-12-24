@@ -11167,7 +11167,10 @@ impl Renderer {
                 let first_sort = !s.sort.is_sorted();
                 if (first_sort || nearby || scheduled)
                     && (!first_sort
-                        || take_translucent_sort_budget(s.translucent, &mut translucent_sort_budget))
+                        || take_translucent_sort_budget(
+                            s.translucent,
+                            &mut translucent_sort_budget,
+                        ))
                     && let Some(indices) =
                         s.sort
                             .update(camera.to_array(), origin, &mut self.translucent_sorter)
@@ -11236,7 +11239,10 @@ impl Renderer {
                 let scheduled = (instance + count - self.translucency_cursor) % count < budget;
                 if (first_sort || scheduled)
                     && (!first_sort
-                        || take_translucent_sort_budget(s.translucent, &mut translucent_sort_budget))
+                        || take_translucent_sort_budget(
+                            s.translucent,
+                            &mut translucent_sort_budget,
+                        ))
                     && let Some(indices) = s.sort.update_lod(
                         camera.to_array(),
                         v.key.origin(),

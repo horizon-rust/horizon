@@ -21,11 +21,13 @@ jobs:
         env:
           HOSTED: 'true'
         run: tools/ci/install_rust.sh libasound2-dev libudev-dev
-      - name: Use the CI Rust toolchain
-        run: rustup default stable
+      - name: Install CI stable Rust toolchain
+        run: rustup toolchain install stable --profile minimal --component rustfmt --component clippy
       - name: Fetch the official main baseline
         run: git fetch --no-tags https://github.com/horizon-rust/horizon.git main:refs/remotes/upstream/main
       - name: Run pr_ready against upstream main
+        env:
+          RUSTUP_TOOLCHAIN: stable
         run: |
           set -o pipefail
           HORIZON_NO_AUDIO=1 HORIZON_TELEMETRY_URL=off \

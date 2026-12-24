@@ -871,7 +871,7 @@ impl Game<'_> {
                 && uploads
                     .iter()
                     .map(|(_, mesh)| horizon_client::streaming::upload_mesh_bytes(mesh))
-                    .fold(0, |total, size| total.saturating_add(size))
+                    .fold(0u64, |total, size| total.saturating_add(size))
                     <= AUTO_UPLOAD_BYTES;
             if fast_path {
                 horizon_client::spans::time("upload", || {
