@@ -318,7 +318,8 @@ pub fn start(
             .is_some_and(|v| v.trim().eq_ignore_ascii_case("false")),
         prevent_proxy: config
             .effective_property(dir, "prevent-proxy-connections")
-            .is_some_and(|v| v.trim().eq_ignore_ascii_case("true")),
+            // `Boolean.parseBoolean`, as the game reads it: no trimming.
+            .is_some_and(|v| v.eq_ignore_ascii_case("true")),
         waiting: Admission::new(config.server.max_players as usize),
         gate: Mutex::new(GameGate {
             phase: Gate::Holding,

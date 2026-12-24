@@ -1074,7 +1074,7 @@ impl Config {
         if w.name.is_empty()
             || w.name.contains(['/', '\\'])
             // `D:x` leaves the server folder for drive D on Windows.
-            || (w.name.len() >= 2 && w.name.as_bytes()[1] == b':')
+            || matches!(w.name.as_bytes(), [drive, b':', ..] if drive.is_ascii_alphabetic())
             || matches!(
                 w.name.as_str(),
                 "." | ".." | "backups" | "logs" | ".horizon"
@@ -2422,9 +2422,11 @@ words_file = \"../a.txt\"
             let refused = Config::parse(&text).unwrap_err();
             assert!(refused.contains("world.name"), "{refused}");
         }
-        // A colon later in the name is no drive: a Linux world keeps its name.
-        let text = TEMPLATE.replace("name = \"world\"", "name = \"sky: two\"");
-        assert_eq!(Config::parse(&text).unwrap().world.name, "sky: two");
+        // Only a letter names a drive: other worlds with a colon keep their names.
+        for name in ["sky: two", "1:world"] {
+            let text = TEMPLATE.replace("name = \"world\"", &format!("name = \"{name}\""));
+            assert_eq!(Config::parse(&text).unwrap().world.name, name);
+        }
     }
 
     #[test]
