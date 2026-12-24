@@ -881,6 +881,8 @@ impl Flat {
         self.free_ids.push(id);
     }
     pub fn clear(&mut self) {
+        // The sorted pages go with the arenas': nothing here may keep them.
+        self.drop_direct();
         self.pages.clear();
         self.looks.clear();
         self.looks_state = None;
@@ -915,6 +917,8 @@ impl Flat {
         }
         self.by_source_scratch.shrink_to_fit();
         self.block_ids_scratch.shrink_to_fit();
+        self.direct_data.shrink_to_fit();
+        self.direct_sorted.shrink_to_fit();
         let storage = wgpu::BufferUsages::STORAGE;
         if let Some(origins) = grown(device, "Section origins by id", 16, storage) {
             self.origins = origins;
@@ -1007,11 +1011,15 @@ impl Flat {
         }
         true
     }
-    /// Lets go of the frame's flat bindings and calls: it draws section by section.
-    fn unbind(&mut self) {
+    /// Lets go of the frame's direct draws and the index buffers they read.
+    fn drop_direct(&mut self) {
         self.direct_data.clear();
         self.direct_quads = None;
         self.direct_sorted.clear();
+    }
+    /// Lets go of the frame's flat bindings and calls: it draws section by section.
+    fn unbind(&mut self) {
+        self.drop_direct();
         self.phase2_group = None;
         self.groups.clear();
         self.calls.clear();
@@ -1120,9 +1128,7 @@ impl Flat {
             self.unbind();
             return false;
         }
-        self.direct_data.clear();
-        self.direct_quads = None;
-        self.direct_sorted.clear();
+        self.drop_direct();
         if self.direct {
             direct_plan(&self.range_data, &self.segments, &mut self.direct_data);
             self.direct_quads = Some(quads.clone());
@@ -2776,5 +2782,23 @@ mod tests {
         assert!(flat.range_capacity > 1);
         assert_eq!(flat.phase2_call_capacity, 4);
         assert!(flat.phase2_group.is_some());
+        // Direct draws let go of their index buffers when the arenas do, on a dimension change
+        // (`clear`) too, and give their room back with the world.
+        flat.direct = true;
+        for leaves in [false, true] {
+            assert!(frame(&mut flat, &mut uploads, false));
+            assert!(flat.direct_quads.is_some() && !flat.direct_data.is_empty());
+            flat.direct_sorted.push((0, sorted.clone()));
+            if leaves {
+                flat.release(&device);
+                assert_eq!(
+                    (flat.direct_data.capacity(), flat.direct_sorted.capacity()),
+                    (0, 0)
+                );
+            } else {
+                flat.clear();
+            }
+            assert!(flat.direct_quads.is_none() && flat.direct_sorted.is_empty());
+        }
     }
 }
