@@ -2912,6 +2912,7 @@ fn client_handles_reach_a_custom_level() {
         assert_eq!(game.dimension_facts_for(stale_key).coordinate_scale, 1.0);
         let mut registries = (*game.remote.as_ref().unwrap().registries).clone();
         let json = serde_json::json!({"min_y": 0, "height": 256,
+        "logical_height": 256, "has_skylight": true, "has_ceiling": false,
         "coordinate_scale": 4.0, "ambient_light": 0.3,
         "attributes": {"minecraft:gameplay/fast_lava": true},
         "horizon": {"sky": {
@@ -2967,8 +2968,6 @@ fn client_handles_reach_a_custom_level() {
             ("coordinate_scale", serde_json::json!(0.0)),
             ("coordinate_scale", serde_json::json!("NaN")),
             ("coordinate_scale", serde_json::Value::Null),
-            ("ambient_light", serde_json::json!("NaN")),
-            ("ambient_light", serde_json::Value::Null),
             ("monster_spawn_block_light_limit", serde_json::json!(16)),
             ("monster_spawn_block_light_limit", serde_json::json!(-1)),
             ("skybox", serde_json::json!("invalid")),
@@ -2987,6 +2986,21 @@ fn client_handles_reach_a_custom_level() {
             game.enter_remote_dimension(&spawn, false, Reason::Other);
             assert_eq!(game.dimension_type().coordinate_scale, 8.0, "{field}");
             assert!(game.dimension_type().fast_lava);
+        }
+        // An ambient light that is no number refuses the registries, as vanilla's codec does.
+        for value in [serde_json::json!("NaN"), serde_json::Value::Null] {
+            let mut invalid = json.clone();
+            invalid["ambient_light"] = value;
+            let mut registries = (*game.remote.as_ref().unwrap().registries).clone();
+            registries.registries.insert(
+                "minecraft:dimension_type".into(),
+                vec![(
+                    "minecraft:the_nether".into(),
+                    Some(horizon_client::scoreboard::json_to_tag(&invalid)),
+                )],
+            );
+            let why = game.set_registries(Arc::new(registries)).unwrap_err();
+            assert!(why.to_string().contains("ambient_light"), "{why}");
         }
         let min = f64::from(1.0E-5_f32);
         let max = 30_000_000.0_f64;
