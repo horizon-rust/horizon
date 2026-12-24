@@ -564,8 +564,8 @@ pub(crate) struct Trust {
     list: Option<Releases>,
     /// Whether this reading has already refreshed Horizon's signed lists from the network.
     refreshed: bool,
-    /// Why that refresh got no new releases list, when a host served none or one that was refused.
-    not_refreshed: Option<String>,
+    /// Why a host gave that refresh no good releases list. Another host may still have given one.
+    list_problem: Option<String>,
     /// The keys Horizon's releases are signed with, whichever the roles name. They never let an
     /// SDK in: they only tell one the list doesn't name from one nobody at Horizon signed.
     signers: Vec<PublicKey>,
@@ -599,7 +599,7 @@ impl Trust {
         }
         let mut trust = Self::from_snapshot(&snapshot);
         trust.refreshed = refreshed;
-        trust.not_refreshed = (snapshot.refused.iter().chain(&snapshot.failed))
+        trust.list_problem = (snapshot.refused.iter().chain(&snapshot.failed))
             .find(|(kind, _)| *kind == dist::Kind::Releases)
             .map(|(_, why)| why.clone());
         trust.anchor = anchor;
@@ -687,7 +687,7 @@ impl Trust {
             kept_keys,
             list,
             refreshed: true,
-            not_refreshed: None,
+            list_problem: None,
             signers: horizon_release_sign::trusted_keys(),
             anchor: Anchor::built_in(),
         }
@@ -700,7 +700,7 @@ impl Trust {
             kept_keys: Vec::new(),
             list: None,
             refreshed: true,
-            not_refreshed: None,
+            list_problem: None,
             signers: Vec::new(),
             anchor: Anchor::built_in(),
         }
@@ -1355,12 +1355,14 @@ fn signed_index(
 fn not_listed(trust: &Trust, tag: &str) -> String {
     let fix = if std::env::var_os("HORIZON_SDK_BASE").is_some_and(|base| !base.is_empty()) {
         "HORIZON_SDK_BASE keeps the list from being updated: run once without it".to_owned()
-    } else if let Some(why) = &trust.not_refreshed {
-        format!("The list couldn't be updated ({why}): try again later")
     } else {
-        "A new SDK is added to the list a few minutes after its files: try again then. If it's \
-         an old one, move to a newer build: cargo horizon-mod update"
-            .to_owned()
+        let problem = (trust.list_problem.as_ref())
+            .map(|why| format!(". One download of the list failed: {why}"))
+            .unwrap_or_default();
+        format!(
+            "A new SDK is added to the list a few minutes after its files: try again then. If \
+             it's an old one, move to a newer build: cargo horizon-mod update{problem}"
+        )
     };
     format!(
         "{tag} is signed by Horizon, but the releases list this computer has doesn't name it, so \

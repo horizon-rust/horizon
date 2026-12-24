@@ -1334,7 +1334,10 @@ fn a_signed_sdk_the_list_does_not_name_yet_is_refused_without_a_tampering_alarm(
 
     publish_list(2, &[&tag], &forger);
     let error = attempt(vec![signer]).unwrap_err();
-    assert!(error.contains("The list couldn't be updated ("), "{error}");
+    assert!(
+        error.contains("One download of the list failed: "),
+        "{error}"
+    );
     assert!(!dir.exists());
 
     publish_list(2, &[&tag], &chain.releases);
