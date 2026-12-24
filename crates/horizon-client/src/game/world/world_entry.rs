@@ -1361,6 +1361,7 @@ impl Game<'_> {
             }
         };
         if let Some(loot) = &loot {
+            loot.warn_faulty_tables();
             self.sync_loot_enchantment_answers(loot);
         }
         if !mod_api::__private::mods().is_empty()

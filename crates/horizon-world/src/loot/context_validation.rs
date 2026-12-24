@@ -1,4 +1,4 @@
-//! Context checks for explicit tables used by the loot command.
+//! Checks of loot tables: their context for the loot command, and their structure at load.
 
 use super::{LootData, loot_id};
 use serde_json::Value;
@@ -8,21 +8,56 @@ impl LootData {
     /// `ValidationWrapper.validateAndGet`: validate against CHEST or FISHING.
     /// Both allow ORIGIN and THIS_ENTITY. FISHING also provides TOOL.
     pub fn valid_command_loot_context(&self, table: &Value, fishing: bool) -> bool {
-        let result = Validation {
-            data: self,
-            fishing,
-            visiting: HashSet::new(),
-            completed: HashMap::new(),
-            depth: 0,
-            visits: 0,
-        }
-        .table(table);
+        let result = Validation::new(self, fishing).table(table);
         if let Err(problem) = result {
             log::warn!("Failed to validate loot table for the command: {problem}");
         }
         result.is_ok()
     }
+
+    /// Logs the tables a data pack got wrong. Vanilla refuses the whole reload for them;
+    /// Horizon loads them and rolls what it can.
+    pub fn warn_faulty_tables(&self) {
+        for line in self.faulty_table_report() {
+            log::warn!("{line}");
+        }
+    }
+
+    /// One line for each of the first [`REPORTED`] faulty tables, then a count of the rest.
+    fn faulty_table_report(&self) -> Vec<String> {
+        let mut names: Vec<&String> = self.tables.0.keys().collect();
+        names.sort_unstable();
+        let (mut report, mut faulty, mut visits) = (Vec::new(), 0, 0);
+        for name in names {
+            // FISHING's parameters are a superset of CHEST's, and a table of another type has
+            // its own: only what is wrong in every context is reported.
+            let mut walk = Validation::new(self, true);
+            walk.any_context = true;
+            if let Err(problem) = walk.reference(Registry::Table, name) {
+                faulty += 1;
+                if faulty <= REPORTED {
+                    let culprit = walk
+                        .culprit
+                        .map_or_else(String::new, |id| format!(" ({id})"));
+                    report.push(format!("Faulty loot table {name}: {problem}{culprit}"));
+                }
+            }
+            // A pack of huge tables must not hold up the load.
+            visits += walk.visits;
+            if visits > MAX_VISITS * 16 {
+                report.push("Too much loot data: the remaining tables are not checked".into());
+                break;
+            }
+        }
+        if faulty > REPORTED {
+            report.push(format!("{} more faulty loot tables", faulty - REPORTED));
+        }
+        report
+    }
 }
+
+/// The faulty tables the load names one by one.
+const REPORTED: usize = 20;
 
 type Check<T = ()> = Result<T, &'static str>;
 
@@ -49,9 +84,26 @@ struct Validation<'a> {
     completed: HashMap<(Registry, String), Option<bool>>,
     depth: u32,
     visits: u32,
+    /// Every context parameter counts as present and no branch as dead: the check at load.
+    any_context: bool,
+    /// The missing or looping resource a failed walk met.
+    culprit: Option<String>,
 }
 
-impl Validation<'_> {
+impl<'a> Validation<'a> {
+    fn new(data: &'a LootData, fishing: bool) -> Self {
+        Self {
+            data,
+            fishing,
+            visiting: HashSet::new(),
+            completed: HashMap::new(),
+            depth: 0,
+            visits: 0,
+            any_context: false,
+            culprit: None,
+        }
+    }
+
     /// Every cycle of the recursion passes through here.
     fn step<T>(&mut self, walk: impl FnOnce(&mut Self) -> Check<T>) -> Check<T> {
         if self.depth == MAX_DEPTH {
@@ -83,9 +135,13 @@ impl Validation<'_> {
             Registry::Table => self.data.tables.get(&id.1),
             Registry::Modifier => self.data.modifiers.get(&id.1),
             Registry::Predicate => self.data.predicates.get(&id.1),
-        }
-        .ok_or("a referenced loot resource is missing")?;
+        };
+        let Some(value) = value else {
+            self.culprit = Some(named(registry, &id.1));
+            return Err("a referenced loot resource is missing");
+        };
         if !self.visiting.insert(id.clone()) {
+            self.culprit = Some(named(registry, &id.1));
             return Err("a loot resource refers to itself");
         }
         let result = match registry {
@@ -175,8 +231,10 @@ impl Validation<'_> {
             return Ok(());
         }
         match kind(value) {
-            "enchanted_count_increase" => Err("attacking_entity is unavailable"),
-            "copy_state" => Err("block_state is unavailable"),
+            "enchanted_count_increase" if !self.any_context => {
+                Err("attacking_entity is unavailable")
+            }
+            "copy_state" if !self.any_context => Err("block_state is unavailable"),
             "apply_bonus" if !self.fishing => Err("tool is unavailable"),
             "copy_name" | "copy_components" if !self.has_target(&value["source"]) => {
                 Err("the modifier's source is unavailable")
@@ -196,7 +254,8 @@ impl Validation<'_> {
                     .ok_or("the source of custom data is unavailable")
             }
             "enchant_randomly" | "enchant_with_levels"
-                if value["include_additional_cost_component"].as_bool() == Some(true) =>
+                if !self.any_context
+                    && value["include_additional_cost_component"].as_bool() == Some(true) =>
             {
                 Err("additional_cost_component_allowed is unavailable")
             }
@@ -248,7 +307,8 @@ impl Validation<'_> {
     /// Only statically known conditions can hide unavailable parameters.
     /// `LootItemCondition.canPass` treats an unknown result as reachable.
     fn condition(&mut self, value: &Value) -> Check<Option<bool>> {
-        self.step(|walk| walk.condition_step(value))
+        let known = self.step(|walk| walk.condition_step(value))?;
+        Ok(if self.any_context { None } else { known })
     }
 
     fn condition_step(&mut self, value: &Value) -> Check<Option<bool>> {
@@ -320,7 +380,9 @@ impl Validation<'_> {
 
     fn provider_step(&mut self, value: &Value) -> Check {
         let fields: &[&str] = match kind(value) {
-            "enchantment_level" => return Err("enchantment_level is unavailable"),
+            "enchantment_level" if !self.any_context => {
+                return Err("enchantment_level is unavailable");
+            }
             "score" => {
                 if kind(&value["target"]) == "context"
                     && !self.has_target(&value["target"]["target"])
@@ -364,12 +426,24 @@ impl Validation<'_> {
     }
 
     fn has_target(&self, value: &Value) -> bool {
+        if self.any_context {
+            return true;
+        }
         match value.as_str() {
             Some("tool") => self.fishing,
             None | Some("this") => true,
             Some(_) => false,
         }
     }
+}
+
+fn named(registry: Registry, id: &str) -> String {
+    let kind = match registry {
+        Registry::Table => "table",
+        Registry::Modifier => "item modifier",
+        Registry::Predicate => "predicate",
+    };
+    format!("{kind} {id}")
 }
 
 fn combine(terms: impl IntoIterator<Item = Check<Option<bool>>>, any: bool) -> Check<Option<bool>> {
@@ -494,5 +568,42 @@ mod tests {
         };
         assert!(loot.valid_command_loot_context(&naming_the_tag(10), false));
         assert!(!loot.valid_command_loot_context(&naming_the_tag(1000), false));
+    }
+
+    #[test]
+    fn the_load_names_faulty_tables_up_to_a_limit() {
+        let naming = |id: String| json!({"pools": [{"rolls": 1, "entries": [{"type": "minecraft:loot_table", "value": id}]}]});
+        // Fine in some context, so nothing to report, though no chest could run it.
+        let block = json!({"pools": [{"rolls": 1, "entries": [{
+            "type": "minecraft:item", "name": "minecraft:stone",
+            "modifier": {"type": "minecraft:copy_state", "block": "minecraft:stone"}}]}]});
+        let files = [
+            ("loot_table/block.json".to_owned(), block),
+            (
+                "loot_table/a_loop.json".to_owned(),
+                naming("minecraft:a_loop".into()),
+            ),
+        ]
+        .into_iter()
+        .chain((10..35).map(|i| {
+            (
+                format!("loot_table/broken_{i}.json"),
+                naming(format!("minecraft:gone_{i}")),
+            )
+        }));
+        let report = loot_with("report", files).faulty_table_report();
+
+        assert_eq!(report.len(), 21);
+        assert_eq!(
+            report[0],
+            "Faulty loot table minecraft:a_loop: a loot resource refers to itself \
+             (table minecraft:a_loop)"
+        );
+        assert_eq!(
+            report[1],
+            "Faulty loot table minecraft:broken_10: a referenced loot resource is missing \
+             (table minecraft:gone_10)"
+        );
+        assert_eq!(report[20], "6 more faulty loot tables");
     }
 }
