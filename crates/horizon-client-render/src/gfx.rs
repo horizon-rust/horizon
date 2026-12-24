@@ -645,9 +645,14 @@ fn translucent_split(batching: bool, flat_draws: bool, terrain: bool, shadow: bo
     batching && !(flat_draws && (terrain || shadow))
 }
 
-/// The compact layout of solid quads, unless `HORIZON_PACKED_QUADS=0` (A/B checks).
-fn packed_wanted() -> bool {
-    std::env::var("HORIZON_PACKED_QUADS").as_deref() != Ok("0")
+/// Windows Vulkan drivers on both GeForce and Radeon have drawn corrupt terrain
+/// after travelling (#28198). Keep the wide layout there until the cause is isolated.
+fn packed_wanted(backend: wgpu::Backend, windows: bool, setting: Option<&str>) -> bool {
+    match setting {
+        Some("0") => false,
+        Some("1") => true,
+        _ => !(windows && backend == wgpu::Backend::Vulkan),
+    }
 }
 
 /// Whether a `shaders/` pack's shadow pass draws its solid list (draws `solid` of `draws`) with
@@ -5711,7 +5716,12 @@ impl Renderer {
         };
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
-        let packed_quads = flat.is_some() && !pack_starts_wide && packed_wanted();
+        let packed_on = packed_wanted(
+            adapter_info.backend,
+            cfg!(windows),
+            std::env::var("HORIZON_PACKED_QUADS").ok().as_deref(),
+        );
+        let packed_quads = flat.is_some() && !pack_starts_wide && packed_on;
         packed::pack_quads(packed_quads);
         // The visibility buffer's ids name 24-byte records.
         let narrow_quads = packed_quads && !visbuffer::wanted(&device);
@@ -5877,6 +5887,11 @@ impl Renderer {
             );
         }
         if previous.is_none() {
+            if cfg!(windows) && adapter_info.backend == wgpu::Backend::Vulkan && !packed_on {
+                startup_step(format_args!(
+                    "using wide terrain vertices on Windows Vulkan (#28198, HORIZON_PACKED_QUADS=1 to opt in to compact quads)"
+                ));
+            }
             startup_step(format_args!(
                 "pipelines ready (multi-draw {}, occlusion culling {}, GPU culling {}, GPU timer {})",
                 on_off(multi_draw),
@@ -5948,7 +5963,7 @@ impl Renderer {
             ray_looks: false,
             look_groups: None,
             world_held: false,
-            packed_on: packed_wanted(),
+            packed_on,
             cull_on: cull.is_some(),
             sides_on: true,
             gpu_culling: None,
