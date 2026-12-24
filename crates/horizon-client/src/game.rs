@@ -8894,6 +8894,7 @@ impl Game<'_> {
             drop(prepare);
             let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
             self.frame_drawn = matches!(result, Ok(true));
+            self.hud_throttle.frame_ended(self.frame_drawn);
             if self.frame_drawn {
                 self.loading_overlay_preview.set(Some(next));
             }
@@ -9839,6 +9840,7 @@ impl Game<'_> {
         let _cleanup = spans::guard("pr_cleanup");
         // A frame the surface refused (occluded, lost, timed out) is `Ok(false)`.
         self.frame_drawn = matches!(result, Ok(true));
+        self.hud_throttle.frame_ended(self.frame_drawn);
         if self.frame_drawn
             && matches!(
                 self.loading_overlay_preview.get(),
@@ -9944,6 +9946,7 @@ impl Game<'_> {
         );
         let result = consume(renderer, &frame);
         self.frame_drawn = matches!(result, Ok(true));
+        self.hud_throttle.frame_ended(self.frame_drawn);
         drop(frame);
         self.hud_batch = hud;
         result
