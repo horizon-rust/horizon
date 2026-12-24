@@ -165,6 +165,8 @@ struct Graph {
     tags: BTreeMap<Key, Vec<(String, bool)>>,
     /// The content mods' files among the ones above.
     mods: BTreeMap<Key, ModFile>,
+    /// The pack of each definition above that is not the built-in one's.
+    from: BTreeMap<Key, String>,
 }
 
 struct ModFile {
@@ -391,6 +393,10 @@ pub(super) fn check(
             match result {
                 Ok(value) => {
                     graph.errors.remove(&key);
+                    match pack.id.as_str() {
+                        "vanilla" => graph.from.remove(&key),
+                        id => graph.from.insert(key.clone(), id.to_owned()),
+                    };
                     graph.values.insert(key, value);
                 }
                 Err(error) => {
@@ -615,7 +621,18 @@ impl Graph {
         }
         for (key, value) in &self.values {
             let mut edges = Vec::new();
-            let references = match fields::references(value, key.registry, &mut self.fields) {
+            let mut warnings = Vec::new();
+            let references =
+                fields::references(value, key.registry, &mut self.fields, &mut warnings);
+            for (at, problem) in warnings {
+                let (ns, name) = key.id.split_once(':').expect("canonical resource id");
+                log::warn!(
+                    "Horizon: data pack {}: data/{ns}/{}/{name}.json{at}: {problem}; vanilla refuses to load this",
+                    self.from.get(key).map_or("vanilla", String::as_str),
+                    key.registry.directory(),
+                );
+            }
+            let references = match references {
                 Ok(references) => references,
                 Err(problems) => {
                     faulty.insert(key.clone(), problems.join("; "));

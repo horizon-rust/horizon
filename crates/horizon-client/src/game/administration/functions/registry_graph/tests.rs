@@ -35,6 +35,40 @@ fn shared_targets_and_unknown_fields_are_not_cycles_or_references() {
 }
 
 #[test]
+fn conditions_vanilla_cannot_decode_are_warned_of_and_not_refused() {
+    let mut fields = fields::Fields::default();
+    for (condition, warned) in [
+        (
+            json!({"type":"inverted", "term":{"type":"no_such"}}),
+            Some((".term", "Unknown loot condition type no_such")),
+        ),
+        (
+            json!({"type":"minecraft:environment_attribute_check", "value":1}),
+            Some((
+                "",
+                "No key attribute in loot condition environment_attribute_check",
+            )),
+        ),
+        (
+            json!({"type":"enchantment_active_check"}),
+            Some((
+                "",
+                "No key active in loot condition enchantment_active_check",
+            )),
+        ),
+        (json!({"type":"mymod:anything"}), None),
+        (json!({"type":"random_chance", "chance":1}), None),
+    ] {
+        let mut warnings = Vec::new();
+        let checked =
+            fields::references(&condition, Registry::Predicate, &mut fields, &mut warnings);
+        assert!(checked.is_ok(), "{condition}");
+        let expected = warned.map(|(at, problem)| (at.to_owned(), problem.to_owned()));
+        assert_eq!(warnings, Vec::from_iter(expected), "{condition}");
+    }
+}
+
+#[test]
 fn binding_errors_precede_cycles_and_include_inline_holders() {
     let mut graph = Graph::default();
     predicate(
@@ -401,15 +435,23 @@ fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
     use horizon_assets::resource_source::Resource;
     let vanilla = tempfile::tempdir().unwrap();
     let truth = r#"{"type":"minecraft:all_of","terms":[]}"#;
-    let replaced = vanilla.path().join("data/minecraft/predicate/replaced.json");
+    let replaced = vanilla
+        .path()
+        .join("data/minecraft/predicate/replaced.json");
     std::fs::create_dir_all(replaced.parent().unwrap()).unwrap();
     std::fs::write(&replaced, truth).unwrap();
     let files = [
         ("p/predicate/good", truth),
         ("p/predicate/no_type", r#"{"terms":[]}"#),
-        ("p/predicate/unbound", r#"{"type":"inverted","term":"p:no_type"}"#),
+        (
+            "p/predicate/unbound",
+            r#"{"type":"inverted","term":"p:no_type"}"#,
+        ),
         ("p/predicate/loop", r#"{"type":"inverted","term":"p:loop"}"#),
-        ("p/tags/predicate/yes", r#"{"values":["p:good","p:missing"]}"#),
+        (
+            "p/tags/predicate/yes",
+            r#"{"values":["p:good","p:missing"]}"#,
+        ),
         ("p/loot_table/no_rolls", r#"{"pools":[{"entries":[]}]}"#),
         ("minecraft/predicate/replaced", "[]"),
     ];
@@ -437,8 +479,14 @@ fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
     };
     let (_, skipped) = check("vanilla").unwrap();
     let mut predicates = BTreeMap::from(
-        ["p:good", "p:no_type", "p:loop", "p:unbound", "minecraft:replaced"]
-            .map(|id| (id.to_owned(), Value::Null)),
+        [
+            "p:good",
+            "p:no_type",
+            "p:loop",
+            "p:unbound",
+            "minecraft:replaced",
+        ]
+        .map(|id| (id.to_owned(), Value::Null)),
     );
     skipped.restore("predicate", &mut predicates);
     let truth = serde_json::from_str(truth).unwrap();
@@ -510,13 +558,17 @@ fn a_mods_tag_entries_that_name_nothing_leave_the_others() {
     assert!(!skipped.contains("predicate/one:user"));
     let (world, _) = pack(
         "world",
-        &[("minecraft/tags/predicate/t", r#"{"values":["one:missing"]}"#)],
+        &[(
+            "minecraft/tags/predicate/t",
+            r#"{"values":["one:missing"]}"#,
+        )],
     );
     let error = check(&[&content, &world]).err().unwrap();
     assert!(error.to_string().contains("one:missing"), "{error}");
 
     // A pack hides the predicate vanilla's own entry names: refused, though the mods name it too.
-    let filter = r#"{"pack":{},"filter":{"block":[{"namespace":"minecraft","path":"predicate/x.json"}]}}"#;
+    let filter =
+        r#"{"pack":{},"filter":{"block":[{"namespace":"minecraft","path":"predicate/x.json"}]}}"#;
     let filter = [("pack.mcmeta".to_owned(), Resource::bytes(filter.into()))];
     let hides = DataPack::from_source("world".into(), ResourceSource::indexed(filter.into()));
     let error = check(&[&content, &hides]).err().unwrap();
