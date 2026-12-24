@@ -7573,7 +7573,17 @@ fn an_absent_chunk_does_not_wait_for_the_region_file() {
     assert!(present.recv_timeout(Duration::from_millis(50)).is_err());
     drop(writing);
     let present = present.recv_timeout(Duration::from_secs(5)).unwrap();
-    assert_eq!(present, Ok(Some(tag)));
+    assert_eq!(present, Ok(Some(tag.clone())));
+
+    // One a batch deleted and then gave up on is never seen as absent.
+    let mut writing = region.lock().unwrap();
+    assert!(writing.clear(ChunkPos::new(1, 2), 1).unwrap());
+    let kept = read(1, 2);
+    assert!(kept.recv_timeout(Duration::from_millis(50)).is_err());
+    writing.discard();
+    drop(writing);
+    let kept = kept.recv_timeout(Duration::from_secs(5)).unwrap();
+    assert_eq!(kept, Ok(Some(tag)));
 
     // Written and deleted chunks are seen by the next read.
     write_region_records(&root, &cache, "region", None, &[((2, 1), &record)]).unwrap();

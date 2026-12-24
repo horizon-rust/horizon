@@ -213,8 +213,9 @@ impl Seek for Disk {
 
 /// Which chunks a [`RegionFile`] holds, for a reader that must not wait for
 /// the file: the writer keeps that locked through a whole batch and its syncs.
-/// Each slot follows the header in memory, so it says what a
-/// [`read`](RegionFile::read) at that moment would find a place for.
+/// Each slot follows the header in memory, but a cleared one counts as held
+/// until the file's header has it cleared too: until then the clear can still
+/// be dropped ([`RegionFile::discard`]), and a reader must wait to know.
 #[derive(Default)]
 pub struct HeldChunks([AtomicU64; 16]);
 impl HeldChunks {
@@ -245,7 +246,8 @@ pub struct RegionFile {
     position: ChunkPos,
     offsets: [u32; 1024],
     timestamps: [u32; 1024],
-    /// The slots `offsets` gives a place, kept in step with it.
+    /// The slots `offsets` gives a place, and those cleared since the header
+    /// was last written.
     held: Arc<HeldChunks>,
     /// The sectors in use (`RegionBitmap`): the header's two and every
     /// chunk's, and the old sectors of the chunks written or cleared since
@@ -971,7 +973,6 @@ impl RegionFile {
         }
         self.finish_commit()?;
         self.offsets[i] = 0;
-        self.held.set(i, false);
         self.timestamps[i] = timestamp;
         if !self.pending_removals.contains(&i) {
             self.pending_removals.push(i);
@@ -1231,6 +1232,7 @@ impl RegionFile {
         self.commit_unfinished = None;
         self.header_staged = false;
         self.durable = self.offsets;
+        self.held.set_all(&self.offsets);
         self.durable_timestamps = self.timestamps;
         let old = std::mem::take(&mut self.pending_free);
         if self.overlaps {
