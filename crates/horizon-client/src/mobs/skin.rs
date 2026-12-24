@@ -1091,7 +1091,12 @@ mod tests {
             let got = kept.push(&mut frame, base).unwrap();
             assert_eq!(frame.vertices, expected.vertices);
             for (a, b) in frame.parts.iter().zip(&expected.parts) {
-                for (a, b) in a.matrix.iter().chain(&a.normal).zip(b.matrix.iter().chain(&b.normal)) {
+                for (a, b) in a
+                    .matrix
+                    .iter()
+                    .chain(&a.normal)
+                    .zip(b.matrix.iter().chain(&b.normal))
+                {
                     assert!((a - b).abs() < 1.0e-5, "{a} {b}");
                 }
             }
