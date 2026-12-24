@@ -61,7 +61,7 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
 | Performance | chunk builder | `options.txt` |
-| | battery mode, far detail, simple distant chunks ([below](#simple-distant-chunks)), chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| | battery mode, far detail, LOD disk cache, simple distant chunks ([below](#simple-distant-chunks)), chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
 | Advanced | graphics API, terrain pipeline, translucent batching, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |
@@ -127,7 +127,20 @@ decodes and is cached with it, so the option costs nothing while it is off.
 - **Solid Aggressive** also marks a leaf with exactly one open side, thinning the cutout shell by one layer. Concave edges and one-block holes look chunkier; this is the largest change to a canopy's visible surface of the two solid modes.
 - **Hollow** removes a quad only when the block on the other side is a known leaf. Faces toward air, cavities, partial models, missing chunks, a section boundary and the end of a column stay. This saves the most geometry but gaps can see straight through a canopy.
 
-A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that may replace block models (anything besides `vanilla`) turns leaf culling off, as it does for entity culling.
+Hidden and Hollow also cover the side faces two mangrove roots share. Vanilla skips only the up and down ones (`MangroveRootsBlock.skipRendering`), so Off, Solid and Solid Aggressive draw every shared side. For Hidden, the block behind may be more roots, a leaf or a full opaque cube.
+
+A full opaque cube means `RenderShape::Model`, `can_occlude`, `solid_render` and a full collision shape. Glass, water, slabs, stairs, chests and unknown or partial models are not opaque neighbours, so they always expose a leaf. Missing chunks, missing sections, the column's Y limits, section boundaries and the mask's outer shell are unknown rather than assumed to continue, so nothing is hidden at an edge the worker cannot see (or that the neighbouring section may not have meshed yet). A resource pack that overrides or filters leaf assets turns leaf culling off, mangrove roots included. One that changes only the roots does not.
+
+## Simple distant mobs
+
+**Simple Distant Mobs** (Performance, under Far Detail; a slider from Off to 64 blocks, off by default) draws mobs and other players past that distance with less detail. It is stored as `simpleDistantMobs` in `horizon-graphics.txt`, and no preset changes it. It only changes drawing.
+
+- A far mob is posed once in four frames, a quarter of them each frame. Its limbs and head hold that pose in between, while it still moves and turns every frame. Light and texture changes can be three frames late.
+- Its armour and held items are not drawn, nor another player's armour, ears, shoulder parrots and stuck arrows. What makes a mob look like itself stays: wool, markings, a slime's outer shell, glowing eyes, clothing, saddles, a horse's or wolf's body armour, a llama's carpet, capes and elytra.
+- Glowing, burning and invisible mobs, the ender dragon and the wither are never changed. Name tags are never changed. A hurt or dying mob keeps animating every frame.
+- Other players with their own skin still animate every frame.
+
+A mob is near again once it is four blocks inside the distance.
 
 ## Simple distant chunks
 
@@ -156,7 +169,7 @@ Coverage and detail improve progressively; a large selected radius does not mean
 
 Ordinary Overworld atmospheric fog extends with the selected LOD distance. Fog Off disables distance haze at large ranges too; fluid, darkness and boss fog retain their limits.
 
-The setting is stored as `lodDistance` in `horizon-graphics.txt`; `0` disables it. Far Detail (Full or Reduced) sets how finely the distant terrain is drawn (Reduced draws about a quarter of the far quads). Existing `renderDistance` in `options.txt` keeps its normal meaning for full chunks.
+The setting is stored as `lodDistance` in `horizon-graphics.txt`; `0` disables it. Far Detail (Full or Reduced) sets how finely the distant terrain is drawn (Reduced draws about a quarter of the far quads). LOD Disk Cache (`lodDiskCacheMiB`: `0`, `512`, `2048`, `8192` or `unlimited`; 512 by default) is how much distant terrain each dimension of a single-player world keeps on disk (`horizon_lod/`); a new choice counts from the next world load, and Off writes nothing more but leaves the files that are there. Existing `renderDistance` in `options.txt` keeps its normal meaning for full chunks.
 
 The block textures' video memory is `textureBudgetMiB` in `horizon-graphics.txt` (no Video Settings row yet): `0`, the default, keeps Horizon's own 256 MiB (64 MiB on a machine with at most 4 GiB of RAM, 128 MiB with at most 8 GiB), which samples a high-resolution resource pack's block textures down (to 128 px); a larger number in MiB (up to 16384) keeps more of it. It applies when resources next load.
 

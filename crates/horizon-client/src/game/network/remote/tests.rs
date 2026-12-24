@@ -4049,7 +4049,7 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         game.player.as_mut().unwrap().flying = true;
         assert_eq!(player.abilities(game).map(|a| a.flying), Some(true));
 
-        // Food from SetHealth; the client keeps no exhaustion.
+        // Food from SetHealth; exhaustion stays the documented 0 until the channel delivers it.
         game.handle_packet(C::SetHealth(play::SetHealth {
             health: 20.0,
             food: 5,
@@ -4061,6 +4061,20 @@ fn client_player_reads_answer_from_the_local_players_copy() {
             (food.level, food.saturation, food.exhaustion),
             (5, 1.5, 0.0)
         );
+        assert_eq!(game.remote.as_ref().unwrap().exhaustion, None);
+        game.handle_packet(C::CustomPayload(
+            horizon_protocol::packets::configuration::CustomPayload {
+                channel: horizon_protocol::exhaustion_sync::CHANNEL.into(),
+                data: horizon_protocol::exhaustion_sync::encode(1.25).unwrap(),
+            },
+        ))
+        .unwrap();
+        let food = player.food(game).unwrap();
+        assert_eq!(
+            (food.level, food.saturation, food.exhaustion),
+            (5, 1.5, 1.25)
+        );
+        assert_eq!(game.remote.as_ref().unwrap().exhaustion, Some(1.25));
         assert_eq!(player.needs_food(game), Some(true));
         assert_eq!(player.has_enough_food(game), Some(false));
 
@@ -5593,6 +5607,9 @@ fn a_reconfiguring_client_plays_menu_music_and_never_indexes_past_the_biomes() {
     r.reconfiguring = Some(ticks);
     game.player = None;
     assert_eq!(game.situational_music().0, Some(Music::menu()));
+    // The silent output stands in for a loaded one: an engine that is not loaded starts nothing,
+    // and the manager keeps no track that did not start.
+    game.audio.engine.loaded = true;
     // A new manager waits its first 100 ticks, then starts the menu track.
     let menu = (0..=100).any(|_| {
         game.tick_music();
@@ -7064,6 +7081,64 @@ fn flint_and_steel_use_on_ends_the_click() {
     assert!(done, "flint and steel useOn must end the click");
 }
 
+#[test]
+#[ignore = "daily"]
+fn own_damage_rumbles_before_health_and_only_once() {
+    use horizon_protocol::packets::play::{self, Clientbound as C};
+    mod_platform::testing::with_mods(Vec::new().into(), || {
+        super::super::native_entity_refs::tests::with_client_game(|game| {
+            let (client, _server) = horizon_protocol::connection::Pipe::pair();
+            game.connect_local(client, "hurt-feedback").unwrap();
+            let remote = game.remote.as_mut().unwrap();
+            remote.logged_in = true;
+            remote.entity_id = 7;
+            game.player = Some(
+                horizon_client::motion::PlayerMotion::new(
+                    game.motion,
+                    horizon_core::geometry::Vec3::new(3.0, 64.0, 4.0),
+                )
+                .unwrap(),
+            );
+            game.input_source = None;
+            game.settings.controller.enabled = true;
+            game.settings.controller.vibration = true;
+            game.pad.in_use = true;
+            let health = |health| {
+                C::SetHealth(play::SetHealth {
+                    health,
+                    food: 20,
+                    saturation: 5.0,
+                })
+            };
+            let hit = |id| {
+                C::DamageEvent(play::DamageEvent {
+                    id,
+                    source_type: 0,
+                    cause: None,
+                    direct: None,
+                    position: None,
+                })
+            };
+            let reason = |game: &mut super::Game<'_>| {
+                game.pad_command(&["pad", "status"]).unwrap()["last_rumble"]["reason"].clone()
+            };
+            game.handle_packet(health(20.0)).unwrap();
+            game.handle_packet(hit(8)).unwrap();
+            assert!(reason(game).is_null());
+            game.handle_packet(hit(7)).unwrap();
+            assert_eq!(reason(game), "hurt");
+            // A duplicate pulse would replace the intervening menu tick.
+            game.pad_rumble(horizon_client::gamepad::Rumble::RadialSlot);
+            let tick = reason(game);
+            assert_ne!(tick, "hurt");
+            game.handle_packet(health(16.0)).unwrap();
+            assert_eq!(reason(game), tick);
+            game.handle_packet(health(14.0)).unwrap();
+            assert_eq!(reason(game), "hurt");
+        });
+    });
+}
+
 /// `LivingEntity.handleDamageEvent`: the hurt player's own client plays its
 /// hurt sound at `(nextFloat() - nextFloat()) * 0.2F + 1.0F` from the player's
 /// own random, not at `getVoicePitch`, which is a constant 1.0 for a player.
@@ -7479,6 +7554,7 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (mut reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
 
         let anvil = game
             .remote
@@ -7548,7 +7624,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
         let r = game.remote.as_ref().unwrap();
         assert_eq!(r.inventory_state_id, 42);
         assert_eq!(r.menu_state_id, 7);
-        let open_menu = game.screen_menu().expect("open chest menu handle");
+        let open_menu = game
+            .local_player()
+            .and_then(|p| p.container_menu(game))
+            .expect("open chest menu handle");
         assert_eq!(open_menu.state_id(game), Some(7));
         game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
             container: 2,

@@ -4,7 +4,7 @@
 //! return to the owner, pickup) with `ThrownTridentRenderer`, and Channeling's
 //! lightning on a hit (`channeling.json`).
 use super::level_sounds::LevelSound;
-use super::{Game, commands::Target, minecarts::CartHit};
+use super::{Game, commands::Target, creatures::ProjectileHitter, minecarts::CartHit};
 use horizon_client::{
     arrows::{Pickup, back_off, clip_block_hit},
     collisions::SceneCollisions,
@@ -13,12 +13,12 @@ use horizon_client::{
     lan::guest::Guest,
     mesher::Vertex,
     mobs::{Damage, DamageKind, Species, Who, anim::Poses},
-    projectiles::border_stop,
+    projectiles::{Projectile, ProjectileKind, border_stop},
 };
 use horizon_core::{
     geometry::{Aabb, Vec3, traverse_blocks},
     position::BlockPos,
-    random::RandomSource,
+    random::{EntityRandom, LegacyRandom, RandomSource},
 };
 use mod_api::SoundSource;
 
@@ -94,6 +94,52 @@ impl Game<'_> {
     fn trident_sound(&self, stack: &ItemStack) -> String {
         trident_sound(self.item_enchantments(), stack)
     }
+    /// `EnchantmentHelper.getTridentSpinAttackStrength` over `random`: the stack's
+    /// `minecraft:trident_spin_attack_strength` effects, starting at 0.
+    pub(in crate::game) fn trident_spin_strength_with(
+        &self,
+        stack: &ItemStack,
+        random: &mut EntityRandom,
+    ) -> f32 {
+        self.item_enchantments().modify_unfiltered_value(
+            stack,
+            "minecraft:trident_spin_attack_strength",
+            random,
+            0.0,
+        )
+    }
+    /// Bounds of the spin strength over every random draw of the component's
+    /// effects, reading no random stream. Equal for the stock effect; wider for
+    /// a data pack whose effect can consume randomness.
+    pub(in crate::game) fn trident_spin_strength_bounds(&self, stack: &ItemStack) -> (f32, f32) {
+        self.item_enchantments().modify_unfiltered_value_bounds(
+            stack,
+            "minecraft:trident_spin_attack_strength",
+            0.0,
+        )
+    }
+    /// The same read for a preview: clones the player's random so a query never
+    /// advances it.
+    pub(in crate::game) fn trident_spin_strength(&self, stack: &ItemStack) -> f32 {
+        let mut random = self.player.as_ref().map_or_else(
+            || EntityRandom::own(LegacyRandom::new(0)),
+            |p| p.random.clone(),
+        );
+        self.trident_spin_strength_with(stack, &mut random)
+    }
+    /// The same read on a player's live random, as `use` and `releaseUsing` draw it.
+    fn trident_spin_strength_live(&mut self, stack: &ItemStack) -> f32 {
+        let enchantments = self.item_enchantments().clone();
+        let Some(player) = self.player.as_mut() else {
+            return 0.0;
+        };
+        enchantments.modify_unfiltered_value(
+            stack,
+            "minecraft:trident_spin_attack_strength",
+            &mut player.random,
+            0.0,
+        )
+    }
     /// `TridentItem.use`: start the throw unless one more use would break it.
     /// Returns false for `InteractionResult.FAIL` (about to break, or Riptide
     /// while dry) so callers neither dip the hand nor consume the click.
@@ -103,7 +149,7 @@ impl Game<'_> {
         {
             return false;
         }
-        let riptide = stack.enchantment_level("minecraft:riptide") > 0;
+        let riptide = self.trident_spin_strength_live(stack) > 0.0;
         if self.trident_next_damage_will_break(stack) || (riptide && !self.in_water_or_rain()) {
             return false;
         }
@@ -203,9 +249,10 @@ impl Game<'_> {
         let Some(eye) = self.eye_position() else {
             return;
         };
-        let riptide = stack.enchantment_level("minecraft:riptide");
+        let strength = self.trident_spin_strength_live(&stack);
+        let riptide = strength > 0.0;
         // `releaseUsing` checks the wet/passenger conditions, then nextDamageWillBreak again.
-        if riptide > 0 && (!self.in_water_or_rain() || self.riding.is_some()) {
+        if riptide && (!self.in_water_or_rain() || self.riding.is_some()) {
             return;
         }
         if self.trident_next_damage_will_break(&stack) {
@@ -221,16 +268,14 @@ impl Game<'_> {
         if self.remote.is_none() {
             self.award_stat("used", "minecraft:trident", 1);
         }
-        if riptide > 0 {
+        if riptide {
             // `hurtWithoutBreaking` and the sound belong to the server; a server's
             // client only launches.
             let server_client = self.remote.is_some();
             if !server_client {
                 self.hurt_held_without_breaking(1);
             }
-            // trident_spin_attack_strength: 1.5 + 0.75 per level above the first.
             let spin_stack = self.held().cloned();
-            let strength = 1.5 + 0.75 * (riptide as f32 - 1.0);
             let push = horizon_world::view_direction::riptide_push(self.pitch, self.yaw, strength);
             if let Some(p) = self.player.as_mut() {
                 p.velocity = p.velocity.add_vector(push);
@@ -381,6 +426,7 @@ impl Game<'_> {
             fall_distance: 0.0,
             sound_event: horizon_client::entity_nbt::TRIDENT_HIT_GROUND.to_owned(),
             was_touching_water: false,
+            was_touching_lava: false,
             age: 0,
             owner: 0,
             guest: self.lan_acting,
@@ -661,8 +707,10 @@ impl Game<'_> {
         }
         true
     }
-    /// Apply the environment before impact callbacks can change the world.
+    /// `Entity.applyEffectsFromBlocks`: apply movement effects before impact callbacks run.
     fn trident_block_effects(&mut self, t: &mut ThrownTrident, from: Vec3, to: Vec3) {
+        use horizon_world::fluid::FluidKind;
+
         let extinguished = {
             let rain = self.arrow_rain();
             // Block-contact hooks are already delivered by the game's inside pass.
@@ -670,7 +718,7 @@ impl Game<'_> {
             let (fall_distance, fire_ticks, facts) = (t.fall_distance, t.fire_ticks, scene.facts);
             // HoneyBlock.entityInside, at the end of the move; `doSlideMovement`
             // resets the fall.
-            let (ticks, extinguished, _) =
+            let (ticks, extinguished, visited_fluids) =
                 scene.apply_block_effects(from, to, fall_distance, fire_ticks, |state, p, _| {
                     if &*facts.get(state).name == "minecraft:honey_block"
                         && let Some(v) = horizon_client::projectiles::honey_slide(
@@ -686,6 +734,22 @@ impl Game<'_> {
                     }
                 });
             t.fire_ticks = ticks;
+            // `Entity.updateFallDistanceAndCheckFallDamage`, after honey or other block effects.
+            let dy = to.y - from.y;
+            if dy < 0.0 {
+                t.fall_distance -= dy;
+            }
+            if t.on_ground {
+                t.fall_distance = 0.0;
+            } else if t.was_touching_water
+                || visited_fluids
+                    .iter()
+                    .any(|f| f.same_family(FluidKind::Water))
+            {
+                t.fall_distance *= 0.0;
+            } else if t.was_touching_lava {
+                t.fall_distance *= 0.5;
+            }
             extinguished
         };
         if extinguished {
@@ -733,7 +797,7 @@ impl Game<'_> {
             far.conn,
             far.entity_id as i32,
             place.position,
-            f64::from(1.62f32),
+            place.eye_height,
             place.health > 0.0 && place.game_mode != horizon_client::lan::guest::SPECTATOR,
             place.game_mode == 1,
         ))
@@ -752,6 +816,59 @@ impl Game<'_> {
             .map(|c| c.guest.map_or(Who::Player, |_| Who::Mob(c.id as u32)))
             .or_else(|| t.owner_uuid.and_then(|uuid| self.who_by_uuid(uuid)));
         (owner, who)
+    }
+    /// `Projectile.onHitBlock`: `BlockState.onProjectileHit` of the block `t` flew into, as its
+    /// thrower. `t` is back in its list (at `index`) meanwhile, for the mods that hear the block;
+    /// none when one discarded it.
+    fn trident_block_reaction(
+        &mut self,
+        index: usize,
+        t: ThrownTrident,
+        owner: Option<Who>,
+        block: BlockPos,
+        at: Vec3,
+        face: [i32; 3],
+    ) -> Option<ThrownTrident> {
+        let kind = ProjectileKind::Trident {
+            critical: t.critical,
+        };
+        let mut hit = Projectile::new(kind, t.position, owner);
+        hit.id = t.id;
+        hit.guest = t.guest.filter(|_| owner == Some(Who::Player));
+        hit.owner_uuid = t.owner_uuid;
+        hit.can_break.clone_from(&t.can_break);
+        hit.velocity = t.velocity;
+        if let Some(arrow) = &mut hit.arrow {
+            arrow.hit_speed = t.velocity.length();
+        }
+        let (id, burning) = (t.id, t.fire_ticks > 0);
+        self.tridents.insert(index.min(self.tridents.len()), t);
+        let pos = [block.x, block.y, block.z];
+        let react = |g: &mut Self, hit: &Projectile| {
+            let hitter = ProjectileHitter::of(hit);
+            if let Err(error) = g.projectile_block_impact(&hitter, pos, at, face) {
+                log::error!("trident block impact: {error}");
+            }
+            g.projectile_breaks_block(hit, pos);
+            if burning {
+                g.burning_projectile_hit(hit, pos);
+            }
+            let nbt = |g: &mut Self| g.command_target_nbt(Target::Trident(id));
+            g.target_block_hit(&hitter, nbt, pos, at, face);
+        };
+        let as_guest = (hit.guest).and_then(|conn| self.as_guest_here(conn, |g| react(g, &hit)));
+        if as_guest.is_none() {
+            if hit.guest.is_some() {
+                // They have left: it hits without a live owner (`guest_projectile_hit`).
+                (hit.owner, hit.guest) = (None, None);
+            }
+            react(self, &hit);
+        }
+        if self.persist.removals.contains(&Target::Trident(id)) {
+            return None;
+        }
+        let index = self.tridents.iter().position(|t| t.id == id)?;
+        Some(self.tridents.remove(index))
     }
     pub(super) fn tick_tridents(&mut self) {
         if self.tridents.is_empty() {
@@ -1387,7 +1504,18 @@ impl Game<'_> {
                             t.position = stop;
                             t.canceled_impact_inside = true;
                         }
-                    } else if let Some((stop, block, _)) = clip {
+                    } else if let Some((stop, block, face)) = clip {
+                        // AbstractArrow.onHitBlock: `lastState`, then the block
+                        // reacts while the trident still has its speed.
+                        t.last_state = Some(self.world.block(block.x, block.y, block.z));
+                        if let Some(at) = hit_at {
+                            let owner = owner.map(|_| Who::Player).or(owner_who);
+                            let back = self.trident_block_reaction(i, t, owner, block, at, face);
+                            let Some(back) = back else {
+                                continue;
+                            };
+                            t = back;
+                        }
                         // Projectile.onHit on a block: PROJECTILE_LAND at the
                         // block's centre.
                         self.projectile_landed_by(
@@ -1420,7 +1548,6 @@ impl Game<'_> {
                         t.position = stop;
                         t.velocity = Vec3::ZERO;
                         t.in_ground = true;
-                        t.last_state = Some(self.world.block(block.x, block.y, block.z));
                         t.shake = 7;
                         // `AbstractArrow.onHitBlock`: `setCritArrow(false)`, `setPierceLevel(0)`.
                         t.critical = false;
@@ -1462,7 +1589,9 @@ impl Game<'_> {
                 t.first_tick = false;
                 t.has_been_shot = true;
                 let rain = self.arrow_rain();
-                t.was_touching_water = self.arrow_scene(&rain).in_water(t.position);
+                let scene = self.arrow_scene(&rain);
+                t.was_touching_water = scene.in_water(t.position);
+                t.was_touching_lava = scene.in_lava(t.position);
                 // Entity.updateInWaterStateAndDoFluidPushing: resetFallDistance in water.
                 if t.was_touching_water {
                     t.fall_distance = 0.0;
@@ -1768,6 +1897,53 @@ mod tests {
             // (4, 0, 2) * -0.1, then the air drag.
             assert_eq!(t.velocity.x, -0.4 * f64::from(0.99_f32));
             assert_eq!(t.velocity.z, -0.2 * f64::from(0.99_f32));
+        });
+    }
+
+    /// `SpeleothemBlock.onProjectileHit`: a trident faster than 0.6 breaks pointed dripstone when
+    /// its thrower may (`Player.mayBreak` refuses in adventure mode), and then falls.
+    #[test]
+    #[ignore = "daily"]
+    fn a_players_trident_breaks_pointed_dripstone() {
+        use horizon_core::geometry::Vec3;
+        const SURVIVAL: i32 = 0;
+        const ADVENTURE: i32 = 2;
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            let empty = horizon_client::chunk::Chunk::empty(0, 0);
+            game.world.chunks.insert((0, 0), std::sync::Arc::new(empty));
+            let registry = game.pack.assets.registry;
+            let dripstone = registry.default_state("minecraft:pointed_dripstone");
+            let dripstone = dripstone.unwrap();
+            // The forced chunk ticks entities once its ticket is applied.
+            game.tickets.update(None);
+            for (mode, speed, far, breaks) in [
+                (SURVIVAL, 1.0, false, true),
+                (SURVIVAL, 0.5, false, false),
+                (ADVENTURE, 1.0, false, false),
+                // Another region holds the thrower.
+                (ADVENTURE, 1.0, true, false),
+            ] {
+                game.world.set(8, 64, 8, dripstone).unwrap();
+                let hub = &mut game.lan.as_mut().unwrap().hub;
+                hub.update_guest(12, |g| g.game_mode = mode).unwrap();
+                if far {
+                    hub.publish_roster();
+                    hub.guests.retain(|g| g.conn != 12);
+                }
+                let start = Vec3::new(8.1, 64.5, 8.5);
+                let mut t = super::ThrownTrident::remote(83, start, 0.0, 0.0);
+                t.velocity = Vec3::new(speed, 0.0, 0.0);
+                t.owner_uuid = Some(horizon_client::lan::playerdata::uuid_ints(12));
+                game.tridents.push(t);
+                game.tick_tridents();
+                let case = format!("mode {mode}, speed {speed}, far {far}");
+                assert!(game.tridents[0].in_ground, "{case}");
+                let left = game.world.block(8, 64, 8);
+                assert_eq!(left != dripstone, breaks, "{case}");
+                game.tick_tridents();
+                assert_eq!(game.tridents[0].in_ground, !breaks, "{case}");
+                game.tridents.clear();
+            }
         });
     }
 
@@ -2604,6 +2780,23 @@ mod tests {
             trident.pickup = super::Pickup::Allowed;
             assert!(game.trident_taken(&trident, &creative));
             assert!(game.dropped.is_empty());
+        });
+    }
+
+    /// `EnchantmentHelper.getTridentSpinAttackStrength`: a plain trident has no spin, Riptide
+    /// I gives 1.5 and Riptide III gives 3.0 through the real vanilla definitions.
+    #[test]
+    #[ignore = "daily"]
+    fn trident_spin_strength_comes_from_the_component() {
+        crate::game::native_entity_refs::tests::with_game(|game| {
+            let plain = super::ItemStack::new("minecraft:trident", 1);
+            assert_eq!(game.trident_spin_strength(&plain), 0.0);
+            let mut one = plain.clone();
+            one.enchant("minecraft:riptide", 1);
+            assert_eq!(game.trident_spin_strength(&one), 1.5);
+            let mut three = plain;
+            three.enchant("minecraft:riptide", 3);
+            assert_eq!(game.trident_spin_strength(&three), 3.0);
         });
     }
 

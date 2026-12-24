@@ -1195,6 +1195,25 @@ pub(super) fn content_root(
         let _step = horizon_client::spans::startup::step("mods.overlay");
         admitted_overlay(root, sources, &jar_store)?
     };
+    let jarless = sources.refused.lock().unwrap().clone();
+    let refused = sources.content_refused.lock().unwrap().clone();
+    horizon_client::save::level_mods::leave_out(
+        (jarless.into_iter().flat_map(|missing| missing.owners))
+            .chain(refused.into_iter().map(|(id, _)| id)),
+    );
+    // A cached file only a parser finds damaged: the cache goes, to be built again.
+    let prepared = overlay.root.prepared().to_path_buf();
+    register_content(root, overlay).map_err(|error| {
+        horizon_client::mod_content::discard_if_named(&prepared, &error.to_string())
+            .map_or(error, Into::into)
+    })
+}
+
+/// [`content_root`]'s registrations from the overlay it built.
+fn register_content(
+    root: &std::path::Path,
+    overlay: ContentOverlay,
+) -> horizon_client::Result<horizon_assets::resource_source::ResourceRoot> {
     let world_fluids = horizon_client::mod_content::register_world_fluids(&overlay.mods)?;
     register_block_entity_types(overlay.root.prepared(), &overlay.mods)?;
     if overlay.announce {

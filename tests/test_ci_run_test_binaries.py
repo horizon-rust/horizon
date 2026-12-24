@@ -8,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 import unittest.mock
 from tests.environment import patched_environment
@@ -101,6 +102,17 @@ class RunTestBinariesTests(unittest.TestCase):
         result = {"binary": {"label": "pkg"}, "output": output, "seconds": 1.0, "max_rss_kib": 0}
         with contextlib.redirect_stdout(io.StringIO()):
             self.assertEqual(runner.report(result), ["a::bad", "a::plain"])
+
+    def test_test_binaries_run_without_wait4(self):
+        binary = {"label": "child", "executable": sys.executable, "cwd": str(ROOT), "env": {}}
+        for code, expected in ((0, "ok"), (17, "exit 17")):
+            with self.subTest(code=code), unittest.mock.patch.object(runner, "os", SimpleNamespace(environ=os.environ)):
+                result = runner.run_one(binary, {}, ["-c", f"print('child output'); raise SystemExit({code})"])
+                with contextlib.redirect_stdout(io.StringIO()) as output:
+                    runner.report(result)
+                self.assertEqual(result["status"], expected)
+                self.assertIn("child output", output.getvalue())
+                self.assertIn("max RSS unavailable", output.getvalue())
 
     def test_the_log_gives_each_tests_status_and_time(self):
         # The records libtest writes (an ignored test's message follows `ignored:` and may hold spaces and colons).

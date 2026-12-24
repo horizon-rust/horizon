@@ -556,6 +556,8 @@ struct Launcher {
     /// When page switches last checked every account's sign-in.
     auth_checked: Option<Instant>,
     sign_in_target: Option<account::Account>,
+    /// Why the restart the failed sign-in needs didn't happen.
+    sign_in_restart_failed: Option<String>,
     auth_busy: HashMap<String, u64>,
     auth_next: u64,
     /// An ownership recheck Play asked for while another account job for its account was
@@ -637,6 +639,8 @@ struct Launcher {
     download_seen: Option<(Instant, usize)>,
     /// The tab open under Home's hero (`home_tabs.rs`).
     home_tab: home_tabs::HomeTab,
+    /// The open Mods project was reached from Home's Installed mods tab.
+    mods_back_home: bool,
     /// Home's Play or folder menu, while open (glass look).
     home_menu: glass_home::HomeMenu,
     /// Whether the pointer is over Home's folder button, which then shows its ⋯.
@@ -747,11 +751,11 @@ actions!(horizon_launcher, [Quit, CloseWindow]);
 fn shut_down(cx: &mut App) {
     play_step::stop_on_quit();
     backend::prepare_job::stop_on_quit();
-    servers_page::stop_on_quit();
+    internet::stop_on_quit();
     telemetry::send_before_exit();
     // A downloaded launcher update goes in once this process has exited; the game keeps running.
     horizon_launcher::update_handoff::on_close();
-    cx.quit()
+    internet::quit(cx)
 }
 
 /// The macOS shortcuts: Cmd+Q quits, Cmd+W closes the window.

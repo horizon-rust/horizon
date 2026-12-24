@@ -4368,7 +4368,7 @@ impl Game<'_> {
             self.settings
                 .mods
                 .info
-                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, None));
+                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
             Installed {
                 id: m.id.clone(),
                 title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4378,10 +4378,28 @@ impl Game<'_> {
                 native: None,
             }
         }));
-        self.settings
-            .mods
-            .installed
-            .retain(|row| !rows.iter().any(|code| code.id == row.id));
+        let refused: Vec<_> = (native.refused().iter())
+            .map(|package| {
+                let m = &package.manifest;
+                self.settings
+                    .mods
+                    .info
+                    .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
+                Installed {
+                    id: m.id.clone(),
+                    title: [m.name.as_str(), " ", m.version.as_str()].concat(),
+                    description: m.description.clone(),
+                    problem: crate::entry::code_refusal(&m.id)
+                        .map(|why| format!("Not loaded: {why}")),
+                    dev: false,
+                    native: None,
+                }
+            })
+            .collect();
+        self.settings.mods.installed.retain(|row| {
+            !(rows.iter().chain(&refused)).any(|code| code.id == row.id)
+        });
+        self.settings.mods.installed.extend(refused);
         for mut row in rows {
             let settings = self.native_page_settings(&row.id);
             let mappings: Vec<KeyMapping> = registered
@@ -5375,7 +5393,14 @@ mod tests {
             let error = root.unwrap_err().to_string();
             assert!(error.contains("be_test:shared"), "{error}");
             assert!(error.contains("be_test:missing"), "{error}");
-            assert!(!std::path::Path::new(".horizon-cache").exists());
+            // Nothing was prepared: at most the lock the preparation ran under.
+            for entry in std::fs::read_dir(".horizon-cache/mod-content")
+                .into_iter()
+                .flatten()
+            {
+                let path = entry.unwrap().path();
+                assert_eq!(path.extension(), Some("lock".as_ref()), "{path:?}");
+            }
             return;
         }
         if let Some(id) = unknown {
@@ -7280,7 +7305,7 @@ pub(super) mod particle_count_tests {
 id = "particle_frame"
 name = "Particle Frame"
 version = "1.0.0"
-api = "0.1"
+api = "0.2"
 [material]
 file = "material.wgsl"
 [[particle_lights]]

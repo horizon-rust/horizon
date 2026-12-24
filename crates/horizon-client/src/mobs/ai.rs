@@ -205,7 +205,9 @@ mod inside_walk_tests {
                 install_walk_hooks();
             },
             |w, types| {
+                // A zombie is `#immune_to_freezing` since 26.4.
                 let mut mob = mob_at_move(types);
+                mob.kind = Arc::new(types.types["minecraft:pig"].clone());
                 let mut level = crate::health::TestLevel::new(0);
                 let mut events = Vec::new();
                 crate::block_contact::in_level(Some("minecraft:overworld"), || {
@@ -1727,6 +1729,14 @@ pub(crate) fn effects_from_blocks(
             // Enderman.hurtServer finishes before stepOn returns; the scan
             // below still uses the movements captured before that hurt.
             hurt_teleports(m, w, events);
+        }
+        // BrittleIceBlock.shouldEntityIncreaseCracking for a mob: not one of
+        // the tagged kinds, and only with mob griefing.
+        if name == "minecraft:brittle_ice"
+            && !w.entity_type_is("minecraft:does_not_break_brittle_ice", &m.kind.id)
+            && w.can_grief(m.id)
+        {
+            events.push(MobEvent::StepBrittleIce { pos: [x, y, z] });
         }
         // TurtleEggBlock.stepOn: a mob never steps carefully, so an egg under
         // it breaks one time in a hundred (`destroyEgg`), unless it is a turtle
