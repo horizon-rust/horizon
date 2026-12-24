@@ -3,7 +3,6 @@
 //! reads the pack files: the crafting tables, the stations, the book and the network copy agree.
 use super::{Ingredient, Items, mod_kinds};
 use crate::Result;
-use horizon_assets::resource_source::ResourceSource;
 use horizon_items::recipe_sources::{invalid_files, source_path};
 use horizon_world::loot::PackOverlay;
 use serde_json::Value;
@@ -35,7 +34,7 @@ impl SkippedRecipes {
         root: &std::path::Path,
         overlay: &PackOverlay,
         items: &Items,
-        content: &ResourceSource,
+        owner: impl Fn(&str, &str) -> Option<String>,
         from_mod: impl Fn(&str) -> bool,
     ) -> Result<Self> {
         let invalid = invalid_files(root, overlay, from_mod, |id, file| {
@@ -46,7 +45,8 @@ impl SkippedRecipes {
                 .into_iter()
                 .map(|(id, reason)| {
                     let path = source_path(&id);
-                    let owner = content.owner_of(&path).unwrap_or("(unknown)");
+                    let owner = owner(&id, &path);
+                    let owner = owner.as_deref().unwrap_or("(unknown)");
                     horizon_mod_package::skipped_data::report(owner, &path, &reason);
                     format!("recipe/{id}")
                 })

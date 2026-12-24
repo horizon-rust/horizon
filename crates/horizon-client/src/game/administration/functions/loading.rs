@@ -100,17 +100,24 @@ impl PackStack {
             files, suppliers, ..
         } = DataStore::load(&packs);
         let mut files: Vec<_> = files.into_iter().collect();
-        let from_mod = |id: &str| {
+        let winner = |id: &str| {
             let supplier = suppliers.get(&format!("recipe/{id}"));
-            supplier.and_then(|places| places.last()) == Some(&content)
+            supplier.and_then(|places| places.last()).copied()
+        };
+        let from_mod = |id: &str| {
+            winner(id).is_some_and(|at| at == content || packs[at].registering_mod().is_some())
         };
         let overlay = PackOverlay {
             files: &files,
             hidden,
             conditions,
         };
-        let source = self.content.source();
-        let skipped = match SkippedRecipes::find(root, &overlay, items, source, from_mod) {
+        let owner = |id: &str, path: &str| {
+            let registered = winner(id).and_then(|at| packs[at].registering_mod());
+            let owner = registered.or_else(|| self.content.source().owner_of(path));
+            owner.map(str::to_owned)
+        };
+        let skipped = match SkippedRecipes::find(root, &overlay, items, owner, from_mod) {
             Ok(skipped) => self.skipped_recipes.get_or_init(|| skipped),
             Err(error) => return vec![error.to_string()],
         };

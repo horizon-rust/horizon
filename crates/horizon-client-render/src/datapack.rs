@@ -46,6 +46,12 @@ impl DataPack {
     pub fn source(&self) -> &ResourceSource {
         &self.source
     }
+    /// The mod that registered this pack (`add_pack_finders`, id `mod/<mod>:<path>`). A folder's
+    /// or zip's id is `file/<name>`, so a player's pack can't pass for one.
+    pub fn registering_mod(&self) -> Option<&str> {
+        let location = self.id.strip_prefix("mod/")?;
+        location.split(':').next()
+    }
     /// Every file path under `prefix` (relative to the pack root).
     pub fn list(&self, prefix: &str) -> Vec<String> {
         self.source.list(prefix)

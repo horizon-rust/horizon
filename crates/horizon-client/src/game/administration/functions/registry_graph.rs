@@ -175,7 +175,8 @@ struct ModFile {
     entries: std::ops::Range<usize>,
 }
 
-/// The content mods' data, which the built-in pack serves with vanilla's.
+/// The content mods' data, which the built-in pack serves with vanilla's. The data packs that mods
+/// register themselves are theirs too.
 pub(super) struct ModData<'a> {
     pub source: &'a ResourceSource,
     /// The folder of vanilla's own files, for one a mod's invalid file replaces.
@@ -186,6 +187,7 @@ impl ModData<'_> {
     fn owner(&self, pack: &DataPack, path: &str) -> Option<String> {
         (pack.id == "vanilla" && self.source.contains(path))
             .then(|| self.source.owner_of(path).unwrap_or("(unknown)").to_owned())
+            .or_else(|| pack.registering_mod().map(str::to_owned))
     }
 
     fn vanilla(&self, path: &str) -> Option<Value> {

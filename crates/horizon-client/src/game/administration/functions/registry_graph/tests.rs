@@ -451,6 +451,9 @@ fn a_mods_bad_files_are_skipped_and_a_world_packs_refuse_the_load() {
     );
     assert!(skipped.contains("loot_table/p:no_rolls"));
     assert!(check("world").is_err());
+    // A data pack a mod registered is no part of the content mods' data, and is a mod's all the same.
+    assert!(check("mod/p:datapack").unwrap().1.contains("loot_table/p:no_rolls"));
+    assert!(check("file/p").is_err());
 }
 
 /// Vanilla's file of a tag and the mods' reach the check as one. Only the entries that name nothing

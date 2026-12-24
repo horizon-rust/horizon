@@ -187,6 +187,17 @@ mod recipes {
         in_world: Files,
         below_vanilla: bool,
     ) -> (Vec<String>, Vec<String>, horizon_client::Result<Recipes>) {
+        load_over("world", vanilla, in_mod, in_world, below_vanilla)
+    }
+
+    /// [`load`] with `id` as the id of the pack that holds `in_world`.
+    fn load_over(
+        id: &str,
+        vanilla: Files,
+        in_mod: Files,
+        in_world: Files,
+        below_vanilla: bool,
+    ) -> (Vec<String>, Vec<String>, horizon_client::Result<Recipes>) {
         let scratch = tempfile::tempdir().unwrap();
         let root = scratch.path();
         let folder = root.join("data/minecraft/recipe");
@@ -196,9 +207,9 @@ mod recipes {
         }
         let none = ResourceSource::default();
         let mut stack = pack_stack(root, root, &none, &source(in_mod), true, &[], &[]);
-        let world = DataPack::from_source("world".into(), source(in_world));
+        let world = DataPack::from_source(id.into(), source(in_world));
         stack.packs = vec![Arc::new(world)];
-        stack.enabled = vec!["world".into()];
+        stack.enabled = vec![id.into()];
         stack.below_vanilla = usize::from(below_vanilla);
 
         let mut items = Items::empty();
@@ -258,6 +269,14 @@ mod recipes {
             assert!(errors[0].contains("data/voltz/recipe/gear.json"));
             assert!(recipes.is_err());
         }
+    }
+
+    #[test]
+    fn an_invalid_recipe_of_a_pack_a_mod_registered_is_skipped() {
+        let pack = [("bad", UNUSED_KEY), ("good", GOOD)];
+        let (errors, files, _) = load_over("mod/voltz:datapack", &[], &[], &pack, false);
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(files, ["recipe/voltz:good"]);
     }
 
     /// A recipe a mod replaces is never read, so it can't refuse the load.
