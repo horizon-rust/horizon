@@ -808,6 +808,7 @@ mod in_flight;
 mod material_animate;
 #[cfg(test)]
 mod material_animation_tests;
+mod quad_cull;
 pub mod safe_start;
 pub use hdr::{Calibration as HdrCalibration, Output as HdrOutput};
 pub use output::{DisplayReading, EffectiveOutput, FrameConfiguration, FrameRequest};
@@ -1115,6 +1116,7 @@ struct GpuStaticEntitySection {
     capacity: u64,
     revision: u64,
     vertices: u32,
+    blended: bool,
 }
 const STATIC_ENTITY_POOL_MAX_BYTES: u64 = 16 << 20;
 const STATIC_ENTITY_POOL_MAX_ORIGINS: usize = 256;
@@ -2176,6 +2178,9 @@ pub struct Renderer {
     cull_non_hiz_override: bool,
     /// Solid quads facing away from the eye are left out (`mesher::Sides`).
     sides_on: bool,
+    /// Per-quad culling of the solid draws (`quad_cull`), where it is wanted and the device
+    /// makes it.
+    quad_cull: Option<quad_cull::QuadCull>,
     /// The near solid sections culled and drawn on the GPU (`gpu_culling`): its pass,
     /// records and fades while it is on, where it is offered (`gpu_culling_offer`, mirrored
     /// for the settings in `graphics::gpu_culling_offer`), and whether the last frame drew
@@ -2183,6 +2188,8 @@ pub struct Renderer {
     gpu_culling: Option<gpu_culling::GpuCulling>,
     gpu_culling_offer: crate::graphics::GpuCullingOffer,
     gpu_frame: bool,
+    /// Whether the last frame drew its terrain flat (`flat_frame`).
+    drew_flat: bool,
     /// GPU frames since GPU culling was switched on: the first and every 64th after it
     /// check its records (`check_gpu_records`).
     #[cfg(debug_assertions)]
@@ -2253,6 +2260,8 @@ pub struct Renderer {
     cube: cube_capture::Job,
     entity_pipeline: wgpu::RenderPipeline,
     static_entity_pipeline: wgpu::RenderPipeline,
+    /// The same, blending: for the sections holding sign text.
+    static_text_pipeline: wgpu::RenderPipeline,
     static_entity_group: wgpu::BindGroup,
     static_entity_transform: wgpu::Buffer,
     static_entity_camera: Option<DVec3>,
@@ -2270,6 +2279,7 @@ pub struct Renderer {
     cloud_capacity: u64,
     cloud_index_buffer: wgpu::Buffer,
     cloud_index_capacity: u64,
+    cloud_rebuild: crate::clouds::Rebuild,
     cloud_uniform: wgpu::Buffer,
     cloud_group: wgpu::BindGroup,
     additive_pipeline: wgpu::RenderPipeline,
@@ -4813,6 +4823,46 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::One,
             operation: wgpu::BlendOperation::Add,
         };
+        let static_entities = |blend, fragment| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Static block entities"),
+                layout: Some(&static_entity_layout),
+                vertex: wgpu::VertexState {
+                    module: &static_entity_shader,
+                    entry_point: Some("vs_static_entity"),
+                    compilation_options: Default::default(),
+                    buffers: &static_entity_vertex,
+                },
+                primitive: wgpu::PrimitiveState::default(),
+                depth_stencil: Some(wgpu::DepthStencilState {
+                    format: wgpu::TextureFormat::Depth32Float,
+                    depth_write_enabled: Some(true),
+                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
+                    stencil: Default::default(),
+                    bias: Default::default(),
+                }),
+                multisample: Default::default(),
+                fragment: Some(wgpu::FragmentState {
+                    module: &static_entity_shader,
+                    entry_point: Some(fragment),
+                    compilation_options: wgpu::PipelineCompilationOptions {
+                        constants: &linear_blend::frame_constants(frame_format, linear_light),
+                        ..Default::default()
+                    },
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: frame_format,
+                        // fs_entity's discard handles binary cutout alpha. Any
+                        // sprite with fractional alpha stays on the blended
+                        // dynamic entity path; a section with sign text blends,
+                        // as a pack's font may have partly clear pixels.
+                        blend,
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
         // Attribute 7: 6 is the entity vertex buffer's glint UV.
         let lightning_attributes = wgpu::vertex_attr_array![7=>Float32x3];
         let lightning_vertex = [
@@ -5054,44 +5104,8 @@ impl Renderer {
                 write_mask: wgpu::ColorWrites::ALL,
             })
         });
-        let static_entity_pipeline =
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some("Static block entities"),
-                layout: Some(&static_entity_layout),
-                vertex: wgpu::VertexState {
-                    module: &static_entity_shader,
-                    entry_point: Some("vs_static_entity"),
-                    compilation_options: Default::default(),
-                    buffers: &static_entity_vertex,
-                },
-                primitive: wgpu::PrimitiveState::default(),
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: wgpu::TextureFormat::Depth32Float,
-                    depth_write_enabled: Some(true),
-                    depth_compare: Some(wgpu::CompareFunction::GreaterEqual),
-                    stencil: Default::default(),
-                    bias: Default::default(),
-                }),
-                multisample: Default::default(),
-                fragment: Some(wgpu::FragmentState {
-                    module: &static_entity_shader,
-                    entry_point: Some("fs_entity_unmarked"),
-                    compilation_options: wgpu::PipelineCompilationOptions {
-                        constants: &linear_blend::frame_constants(frame_format, linear_light),
-                        ..Default::default()
-                    },
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: frame_format,
-                        // fs_entity's discard handles binary cutout alpha. Any
-                        // sprite with fractional alpha stays on the blended
-                        // dynamic entity path.
-                        blend: None,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            });
+        let static_entity_pipeline = static_entities(None, "fs_entity_unmarked");
+        let static_text_pipeline = static_entities(Some(alpha_blend), "fs_entity");
         let energy_swirl_pipeline = entity_pipeline_with(EntityPipelineOptions {
             label: "Energy swirls",
             cull_mode: None,
@@ -5532,7 +5546,13 @@ impl Renderer {
         // With flat draws' page groups the per-section solid draws read their vertices from
         // the page too (`Flat::page_group`), in either layout of the solid quads
         // (`mesher::packed`): only the origins stay a vertex buffer, at slot 1.
-        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) = match &flat {
+        // Quad culling's passes are made with the renderer, not by the first frame that culls:
+        // compiling them then would be a hitch.
+        let quad_hiz = cull
+            .as_ref()
+            .and_then(cull::Cull::hiz_read_layout)
+            .filter(|_| quad_cull::wanted(&adapter.get_info(), &device));
+        let (solid, solid_opaque, solid_cutout, solid_mirror, flipped, quad_cull) = match &flat {
             Some(f) => {
                 let pulled_layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                     label: Some("Horizon terrain layout (pulled)"),
@@ -5572,10 +5592,31 @@ impl Renderer {
                     );
                     let flipped =
                         section("Terrain solid (flipped)", "vs_section", "fs_solid", front);
+                    let quad_cull = quad_hiz.and_then(|hiz| {
+                        quad_cull::QuadCull::new(&device, &terrain_shader(), hiz)
+                    });
                 }
-                (solid, solid_opaque, solid_cutout, solid_mirror, flipped)
+                (
+                    solid,
+                    solid_opaque,
+                    solid_cutout,
+                    solid_mirror,
+                    flipped,
+                    quad_cull,
+                )
             }
-            None => buffered.unwrap_or_else(buffered_solids),
+            None => {
+                let (solid, solid_opaque, solid_cutout, solid_mirror, flipped) =
+                    buffered.unwrap_or_else(buffered_solids);
+                (
+                    solid,
+                    solid_opaque,
+                    solid_cutout,
+                    solid_mirror,
+                    flipped,
+                    None,
+                )
+            }
         };
         // The solid quads in the compact layout where every pass reads it; the first world
         // frames settle it for the picked pack (`follow_packed_layout`).
@@ -5819,8 +5860,10 @@ impl Renderer {
             cull_on: cull.is_some(),
             sides_on: true,
             gpu_culling: None,
+            quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
+            drew_flat: false,
             #[cfg(debug_assertions)]
             gpu_checks: 0,
             cull,
@@ -5868,6 +5911,7 @@ impl Renderer {
             cube: Default::default(),
             entity_pipeline,
             static_entity_pipeline,
+            static_text_pipeline,
             weather,
             crumbling_pipeline,
             shadow_blob_pipeline,
@@ -5879,6 +5923,7 @@ impl Renderer {
             cloud_capacity: 4,
             cloud_index_buffer,
             cloud_index_capacity: 6,
+            cloud_rebuild: Default::default(),
             cloud_uniform,
             cloud_group,
             additive_pipeline,
@@ -6447,7 +6492,7 @@ impl Renderer {
         }
         // The camera's transform was written by commands that never ran.
         self.static_entity_camera = None;
-        self.cloud_mesh.forget();
+        self.cloud_rebuild.forget();
         self.border_stale = true;
         self.animations.forget();
         self.material_animations.forget();
@@ -7878,6 +7923,7 @@ impl Renderer {
         // The clouds grew to the tallest layer drawn; a new renderer makes four vertices
         // and a fresh mesh, whose vertex, cell and mask room starts empty.
         self.cloud_mesh = Default::default();
+        self.cloud_rebuild.release();
         let cloud_usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
         let cloud_size = 4 * std::mem::size_of::<Vertex>() as u64;
         if let Some(buffer) =
@@ -7891,6 +7937,10 @@ impl Renderer {
         // grew, and the bind group that held its origins, go with it (#19332).
         if let Some(cull) = &mut self.cull {
             cull.release(&self.device);
+        }
+        // Quad culling binds the world's arena pages: they go with it.
+        if let Some(quads) = &mut self.quad_cull {
+            quads.release();
         }
         // The visibility buffer's IDs and block tables were sized by a world's pages.
         if let Some(vis) = &mut self.visbuf {
@@ -10696,6 +10746,16 @@ impl Renderer {
                 counters_frame: self.own_timing.as_ref().is_some_and(|t| t.counters_frame()),
             },
         );
+        // Where quads are culled one by one, every frame culls: they hide far more than
+        // whole sections do.
+        let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
+            && !self.drew_flat
+            && self.visbuf.is_none()
+            && mirror_plane.is_none()
+            && (self.external.as_deref())
+                .filter(|_| !frame.title)
+                .and_then(|n| n.terrain_layers())
+                .is_none();
         let mut cull = self
             .cull
             .as_mut()
@@ -10715,7 +10775,10 @@ impl Renderer {
                     && !mesh_frame
                     && visible.len() >= c.min_sections
             })
-            .and_then(|cull| cull.begin(&self.device).then_some(cull));
+            .and_then(|cull| {
+                let always = quads_wanted && cull.hiz_read_layout().is_some();
+                cull.begin(&self.device, always).then_some(cull)
+            });
         self.phase2_draws.clear();
         self.phase2_pages.clear();
         self.solid_runs.clear();
@@ -11737,93 +11800,48 @@ impl Renderer {
         // cloud program still draws the vanilla mesh.
         let mod_clouds = native_render::world_clouds_hooked() && !oit_on && !pack_draws_clouds;
         let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds) && !mod_clouds;
-        let (cloud_quads, cloud_offset, cloud_alpha) = if let Some(input) =
-            frame.clouds.as_ref().filter(|_| native_clouds)
-        {
-            let (rebuilt, uniform) =
-                crate::spans::time("clouds", || self.cloud_mesh.prepare(input));
-            let vertices = self.cloud_mesh.vertex_count() as u64;
-            if rebuilt && vertices > 0 {
-                if vertices > self.cloud_capacity {
-                    let capacity = vertices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<Vertex>() as u64;
-                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-                    let made = frame_targets::buffer(&self.device, "Cloud vertices", size, usage);
-                    let Some(buffer) = made else {
-                        // The mesh is uploaded again once there is room.
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
+        let (cloud_quads, cloud_offset, cloud_alpha) =
+            if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
+                let prepared = crate::spans::time("clouds", || {
+                    let target = crate::clouds::Target {
+                        mesh: &mut self.cloud_mesh,
+                        vertices: &mut self.cloud_buffer,
+                        capacity: &mut self.cloud_capacity,
+                        indices: &mut self.cloud_index_buffer,
+                        index_capacity: &mut self.cloud_index_capacity,
                     };
-                    self.cloud_capacity = capacity;
-                    self.cloud_buffer = buffer;
-                }
-                let tile_indices = self.cloud_mesh.tile_indices.len() as u64;
-                if tile_indices > self.cloud_index_capacity {
-                    let capacity = tile_indices.next_power_of_two();
-                    let size = capacity * std::mem::size_of::<u32>() as u64;
-                    let usage = wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST;
-                    let made =
-                        frame_targets::buffer(&self.device, "Cloud tile indices", size, usage);
-                    let Some(buffer) = made else {
-                        self.cloud_mesh.forget();
-                        return self.abandon_frame(frame_targets::Abandoned::grown(
-                            encoder,
-                            copies,
-                            surface_frame,
-                            fg_frames,
-                            backstop,
-                        ));
-                    };
-                    self.cloud_index_capacity = capacity;
-                    self.cloud_index_buffer = buffer;
-                }
-                let mesh = &self.cloud_mesh;
-                let bytes = vertices * std::mem::size_of::<Vertex>() as u64;
-                self.uploads.write_buffer(
-                    &mut encoder,
-                    &self.cloud_buffer,
-                    0,
-                    bytes,
-                    |mut view| {
-                        let mut at = 0;
-                        mesh.write_vertices(|quad| {
-                            let quad: &[u8] = bytemuck::cast_slice(quad);
-                            view.slice(at..at + quad.len()).copy_from_slice(quad);
-                            at += quad.len();
-                        });
-                    },
-                );
+                    self.cloud_rebuild
+                        .prepare(target, &self.device, &self.queue, input)
+                });
+                let Some((quads, uniform)) = prepared else {
+                    // The mesh is built again once there is room.
+                    self.cloud_rebuild.forget();
+                    return self.abandon_frame(frame_targets::Abandoned::grown(
+                        encoder,
+                        copies,
+                        surface_frame,
+                        fg_frames,
+                        backstop,
+                    ));
+                };
                 self.uploads.buffer(
                     &mut encoder,
-                    &self.cloud_index_buffer,
+                    &self.cloud_uniform,
                     0,
-                    bytemuck::cast_slice(&self.cloud_mesh.tile_indices),
+                    bytemuck::bytes_of(&uniform),
                 );
-            }
-            self.uploads.buffer(
-                &mut encoder,
-                &self.cloud_uniform,
-                0,
-                bytemuck::bytes_of(&uniform),
-            );
-            ((vertices / 4) as u32, uniform.offset(), uniform.alpha())
-        } else {
-            (0, [0.0; 3], 0.0)
-        };
+                (quads, uniform.offset(), uniform.alpha())
+            } else {
+                (0, [0.0; 3], 0.0)
+            };
         // Cull the 16 angular cloud sectors against the camera frustum on the
         // stack (zero heap allocation, coalescing into 1–2 draw calls per pass).
         let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
         let mut cloud_range_count = 0usize;
         if cloud_quads > 0 {
-            let top_y = self.cloud_mesh.tile_top();
+            let top_y = self.cloud_rebuild.tile_top();
             let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_mesh.tiles();
+            let tiles = self.cloud_rebuild.tiles();
             let n = tiles.len();
             if (4..=16).contains(&n) {
                 let mut min_x = [0.0f32; 16];
@@ -12235,6 +12253,7 @@ impl Renderer {
                             capacity,
                             revision: 0,
                             vertices: 0,
+                            blended: false,
                         },
                     );
                 }
@@ -12274,6 +12293,7 @@ impl Renderer {
                 static_bytes_uploaded += vertices * std::mem::size_of::<Vertex>() as u64;
                 gpu.revision = snapshot.revision;
                 gpu.vertices = vertices as u32;
+                gpu.blended = snapshot.blended;
             }
             if missed {
                 self.static_entity_pool.clear();
@@ -12715,6 +12735,7 @@ impl Renderer {
             });
             flat.bind_looks(self.look_groups.as_ref());
         }
+        self.drew_flat = flat_frame;
         if flat_frame {
             section_draw_calls = self.flat.as_ref().map_or(0, |f| f.shadow_calls[0]);
         }
@@ -13339,6 +13360,50 @@ impl Renderer {
                     store: wgpu::StoreOp::Store,
                 },
             })];
+            // Per-quad culling of the solid draws, where the frame's test reads a depth pyramid
+            // and the solid pass is the usual one.
+            let listed: u64 = self.draws[..solid_draws as usize]
+                .iter()
+                .map(|d| u64::from(d[0] / 6))
+                .sum();
+            let mut quads_culled = false;
+            if let Some(quads) = &mut self.quad_cull
+                && quads.gate.listed(listed)
+                && culling
+                && !flat_frame
+                && !mesh_frame
+                && mirror.is_none()
+                && !split_solid
+                && !pack_draws_terrain
+                && material.is_none()
+                && self.visbuf.is_none()
+                && solid_draws > 0
+                && let Some(cull) = &self.cull
+                && let Some(hiz) = cull.hiz_read_group()
+            {
+                let depth = world_depth.texture();
+                quads_culled = quads.prepare(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &mut self.arena,
+                    quad_cull::Lists {
+                        draws: &self.draws[..solid_draws as usize],
+                        pages: &self.draw_pages[..solid_draws as usize],
+                        phase1: phase1_draws as usize,
+                        sections: visible.len(),
+                        section_draws: &cull.phase2,
+                        origins: &self.instances,
+                        globals: &self.globals,
+                        size: [depth.width(), depth.height()],
+                        hiz,
+                    },
+                    self.own_timing.as_mut(),
+                );
+            }
+            if let Some(quads) = &mut self.quad_cull {
+                quads.end_frame(quads_culled);
+            }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("Horizon world"),
@@ -13878,8 +13943,21 @@ impl Renderer {
                             // its pass, or one of their own on Metal), then
                             // what they found in sight, in a pass that loads
                             // both targets (it reads the test's results).
+                            let quads = self
+                                .quad_cull
+                                .as_ref()
+                                .filter(|_| quads_culled)
+                                .zip(self.flat.as_ref());
                             for (pipeline, draws, _) in passes {
                                 pass.set_pipeline(pipeline);
+                                if let Some((quads, flat)) = quads {
+                                    quads.draw(&mut pass, flat, false, self.multi_draw_limit);
+                                    pass.set_index_buffer(
+                                        self.indices.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                    continue;
+                                }
                                 self.draw_sections_from(
                                     &mut pass,
                                     &self.indirect,
@@ -13900,6 +13978,15 @@ impl Renderer {
                             }
                             drop(pass);
                             cull.test_pass(&mut encoder, self.own_timing.as_mut());
+                            if let Some((quads, _)) = quads {
+                                // With no box to test, nothing built this frame's pyramid.
+                                if !cull.tests() {
+                                    cull.build_hiz(&mut encoder, self.own_timing.as_mut());
+                                }
+                                if let Some(hiz) = cull.hiz_read_group() {
+                                    quads.test(&mut encoder, hiz, self.own_timing.as_mut());
+                                }
+                            }
                             pass = match &surface {
                                 Some(surface) => terrain_pass(
                                     &mut encoder,
@@ -13930,6 +14017,14 @@ impl Renderer {
                             pass.stage(self.own_timing.as_mut(), "solid terrain phase 2");
                             for (pipeline, _, draws) in passes {
                                 pass.set_pipeline(pipeline);
+                                if let Some((quads, flat)) = quads {
+                                    quads.draw(&mut pass, flat, true, self.multi_draw_limit);
+                                    pass.set_index_buffer(
+                                        self.indices.slice(..),
+                                        wgpu::IndexFormat::Uint32,
+                                    );
+                                    continue;
+                                }
                                 self.draw_sections_from(
                                     &mut pass,
                                     &cull.phase2,
@@ -14173,30 +14268,39 @@ impl Renderer {
             }
             if static_entity_quads > 0 {
                 pass.stage(self.own_timing.as_mut(), "static block entities");
-                external::set_entity_pipeline(
-                    &mut pass,
-                    entity_stage,
-                    &self.static_entity_pipeline,
-                    true,
-                    self.entity_quads.group(),
-                );
-                pass.set_bind_group(0, &self.entity_group, &[]);
-                pass.set_bind_group(1, &self.static_entity_group, &[]);
-                pass.set_index_buffer(
-                    self.static_entity_indices.slice(..),
-                    wgpu::IndexFormat::Uint32,
-                );
-                for section in frame.visible_static_block_entity_sections {
-                    let Some(gpu) = self.static_entity_sections.get(section) else {
-                        continue;
-                    };
-                    let quads = gpu.vertices / 4;
-                    if quads == 0 {
-                        continue;
+                for (blended, pipeline) in [
+                    (false, &self.static_entity_pipeline),
+                    (true, &self.static_text_pipeline),
+                ] {
+                    let mut set = false;
+                    for section in frame.visible_static_block_entity_sections {
+                        let Some(gpu) = self.static_entity_sections.get(section) else {
+                            continue;
+                        };
+                        let quads = gpu.vertices / 4;
+                        if quads == 0 || gpu.blended != blended {
+                            continue;
+                        }
+                        if !set {
+                            set = true;
+                            external::set_entity_pipeline(
+                                &mut pass,
+                                entity_stage.map(|stage| stage.for_retained(blended)),
+                                pipeline,
+                                true,
+                                self.entity_quads.group(),
+                            );
+                            pass.set_bind_group(0, &self.entity_group, &[]);
+                            pass.set_bind_group(1, &self.static_entity_group, &[]);
+                            pass.set_index_buffer(
+                                self.static_entity_indices.slice(..),
+                                wgpu::IndexFormat::Uint32,
+                            );
+                        }
+                        pass.set_vertex_buffer(0, gpu.buffer.slice(..));
+                        pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
+                        pass.draw_indexed(0..quads * 6, 0, 0..1);
                     }
-                    pass.set_vertex_buffer(0, gpu.buffer.slice(..));
-                    pass.set_vertex_buffer(1, gpu.origin_buffer.slice(..));
-                    pass.draw_indexed(0..quads * 6, 0, 0..1);
                 }
                 pass.set_bind_group(0, &self.group, &[]);
             }

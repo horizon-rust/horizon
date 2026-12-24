@@ -6096,7 +6096,10 @@ impl Game<'_> {
                 banner: &|p, visit| self.visit_banner_layers_at(p, visit),
                 skull: &|p| self.skull_skin_at(p),
                 glyph: &|c| self.gui.atlas.glyph_cell(c),
-                glyphs: self.gui.atlas.font.epoch(),
+                glyphs: (
+                    self.gui.atlas.font.epoch(),
+                    horizon_client::lang::generation(),
+                ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
             };
