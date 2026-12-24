@@ -1027,7 +1027,7 @@ impl Game<'_> {
                     return;
                 }
                 if let Some(host) = self.lan.as_mut() {
-                    let ac_events = host.hub.anticheat_container_click(conn);
+                    let ac_events = host.hub.anticheat_container_click(conn, &p);
                     for ev in ac_events {
                         self.lan_log_event(ev);
                     }

@@ -1208,7 +1208,12 @@ impl Hub {
     }
 
     /// Records a container click for `inventory` (`sprinting while clicking` / `burst`).
-    pub fn anticheat_container_click(&mut self, conn: u32) -> Vec<HostEvent> {
+    /// Called before the click changes a slot.
+    pub fn anticheat_container_click(
+        &mut self,
+        conn: u32,
+        p: &horizon_protocol::packets::play::ContainerClick,
+    ) -> Vec<HostEvent> {
         let mut events = Vec::new();
         let Some(ac) = self.anticheat.as_deref() else {
             return events;
@@ -1226,9 +1231,23 @@ impl Hub {
         let cfg = ac.config.inventory.clone();
         let sprinting_moving = self.guests[i].client_sprinting && self.guests[i].movement_this_tick;
         if let Some(foul) = self.guests.update(i, |g| {
+            let item = usize::try_from(p.slot).ok().and_then(|slot| {
+                // The slot as the player saw it: one of the open menu's, else of the inventory's.
+                let sent = match &g.menu {
+                    Some(m) if m.window == p.container => &m.sent,
+                    _ => &g.menu_sent,
+                };
+                Some(sent.get(slot)?.as_ref()?.item.clone())
+            });
+            let click = horizon_anticheat::inventory::ContainerClick {
+                slot: p.slot,
+                button: p.button,
+                input: p.input,
+                item: item.as_deref(),
+            };
             g.anticheat
                 .inventory_tracker
-                .on_click(now_ms, sprinting_moving, &cfg)
+                .on_packet(now_ms, sprinting_moving, click, &cfg)
         }) {
             let detail = if foul.moving_while_open {
                 "clicked container while actively sprinting".to_owned()
