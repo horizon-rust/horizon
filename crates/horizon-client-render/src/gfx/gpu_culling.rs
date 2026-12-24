@@ -1224,7 +1224,7 @@ impl BoxTest {
                 layout: Some(&compute_layout),
                 module: &module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: super::cull::WORKGROUP_WRITTEN_FIRST,
                 cache: None,
             })
         });
@@ -1397,7 +1397,7 @@ impl GpuCulling {
                 layout: Some(&pipeline_layout),
                 module: &module,
                 entry_point: Some(entry),
-                compilation_options: Default::default(),
+                compilation_options: super::cull::WORKGROUP_WRITTEN_FIRST,
                 cache: None,
             })
         });

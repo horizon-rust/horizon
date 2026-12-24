@@ -237,6 +237,17 @@ fn hiz_downsample(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 ";
 
+/// For compute stages that write their workgroup memory before they read it. Vulkan leaves
+/// the zeroing WGSL asks for to the driver, and AMD's compiler for GCN 5 does it in every
+/// wave of a workgroup with no barrier after it: among 256 lanes, four waves there, a late
+/// wave can erase what an earlier one stored. GPU culling's scan then counts wrong, and
+/// draws can come from slots no section filled this frame (#27799).
+pub(super) const WORKGROUP_WRITTEN_FIRST: wgpu::PipelineCompilationOptions<'static> =
+    wgpu::PipelineCompilationOptions {
+        constants: &[],
+        zero_initialize_workgroup_memory: false,
+    };
+
 /// Multi-mip shared-memory SPD (Single-Pass Downsampler) for conservative reversed-Z
 /// min-depth Hi-Z pyramid construction: downsamples 2..=5 mips per dispatch using a
 /// 16x16 workgroup (32x32 tile of mip 0, reducing through shared memory down to 2x2).
@@ -763,7 +774,7 @@ impl Hiz {
                 layout: Some(&spd_pipeline_layout),
                 module: &spd_module,
                 entry_point: Some("hiz_spd"),
-                compilation_options: Default::default(),
+                compilation_options: WORKGROUP_WRITTEN_FIRST,
                 cache: None,
             });
             let make_param = |mips: u32| {
