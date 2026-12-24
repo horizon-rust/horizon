@@ -279,6 +279,16 @@ mod recipes {
         assert_eq!(files, ["recipe/voltz:good"]);
     }
 
+    #[test]
+    fn an_invalid_recipe_of_a_mods_own_pack_leaves_the_good_one_under_it() {
+        let over = [("gear", UNUSED_KEY)];
+        let (errors, files, recipes) =
+            load_over("mod/voltz:datapack", &[], &[("gear", GOOD)], &over, false);
+        assert_eq!(errors, [""; 0]);
+        assert_eq!(files, ["recipe/voltz:gear"]);
+        assert!(recipes.unwrap().recipe("voltz:gear").is_some());
+    }
+
     /// A recipe a mod replaces is never read, so it can't refuse the load.
     #[test]
     fn a_vanilla_recipe_a_mod_replaces_is_not_checked() {
@@ -349,6 +359,45 @@ mod broken_mod_files {
         assert!(stack.skipped_files.set(skipped).is_ok());
         let files: Vec<_> = content_overlay(&stack).into_iter().map(|(key, _)| key).collect();
         assert_eq!(files, ["loot_table/voltz:good"]);
+    }
+
+    /// A mod's own pack above the built-in one gives way to the good file under it, also with
+    /// what mods contribute merged between the two.
+    #[test]
+    fn a_skipped_file_of_a_mods_own_pack_leaves_the_one_under_it() {
+        let root = tempfile::tempdir().unwrap();
+        let good = r#"{"pools":[]}"#;
+        let mut stack = stack(
+            root.path(),
+            &[("loot_table/x", good)],
+            &[("loot_table/x", r#"{"pools":[{"entries":[]}]}"#)],
+        );
+        let id = "mod/voltz:datapack";
+        let upper = stack.packs[0].source().clone();
+        stack.packs = vec![Arc::new(DataPack::from_source(id.into(), upper))];
+        stack.enabled = vec![id.into()];
+        let mod_data = registry_graph::ModData {
+            source: stack.content.source(),
+            root: root.path(),
+        };
+        let (_, skipped) = registry_graph::check(
+            &stack.selected_packs(),
+            Default::default(),
+            &LoadConditions::new([]),
+            &mod_data,
+            &Default::default(),
+        )
+        .unwrap();
+        assert!(stack.skipped_files.set(skipped).is_ok());
+        let other = ("loot_table/voltz:y".to_owned(), good.as_bytes().to_vec());
+        for contributed in [Vec::new(), vec![other]] {
+            let files = overlay_files(&stack, contributed);
+            let (_, versions) = files
+                .iter()
+                .find(|(key, _)| key == "loot_table/voltz:x")
+                .unwrap();
+            assert_eq!(versions.last().unwrap(), good.as_bytes());
+        }
     }
 
     /// A slot source only its codec refuses goes, with the one that needs it. A world pack's same

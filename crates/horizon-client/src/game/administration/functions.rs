@@ -321,19 +321,20 @@ impl PackStack {
         below.push(&self.content);
         (below, above)
     }
-    fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+    /// Takes the mods' invalid files out of the content tables' layers, `upper` lying over
+    /// `lower`: a skipped file goes from the layer that supplies it, so a good one under a mod's
+    /// own pack stays. Vanilla's own is read from the resource root, below them all.
+    fn drop_skipped_files(
+        &self,
+        lower: &mut BTreeMap<String, Vec<Vec<u8>>>,
+        upper: &mut BTreeMap<String, Vec<Vec<u8>>>,
+    ) {
         if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
-            files.retain(|key, versions| skipped.retain(key, versions));
+            lower.retain(|key, versions| upper.contains_key(key) || skipped.retain(key, versions));
+            upper.retain(|key, versions| skipped.retain(key, versions));
         }
-    }
-    /// Takes the content mods' invalid files out of the merged `files`: vanilla's own is read from
-    /// the resource root, below them.
-    fn drop_skipped_files(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
-        self.drop_skipped_recipes(files);
         if let Some(skipped) = self.skipped_files.get() {
-            // A pack above the mods with the same file would have replaced theirs. A pack below the
-            // built-in one does not come back, as below any other file that wins and fails.
-            files.retain(|key, _| !skipped.contains(key));
+            skipped.take_out(lower, upper);
         }
     }
 }
@@ -398,7 +399,7 @@ pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> 
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
     let mut files = DataStore::load(&packs).files;
-    stack.drop_skipped_files(&mut files);
+    stack.drop_skipped_files(&mut files, &mut BTreeMap::new());
     files.into_iter().collect()
 }
 
@@ -422,7 +423,9 @@ pub(super) fn overlay_files(
     // retain the highest priority.
     let (base, above) = stack.overlay_layers();
     let mut files = DataStore::load(&base).files;
-    stack.drop_skipped_files(&mut files);
+    let mut store = DataStore::load(&above);
+    // Before the mods' files come between the two: `above` may supply the file to take out.
+    stack.drop_skipped_files(&mut files, &mut store.files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
@@ -430,7 +433,6 @@ pub(super) fn overlay_files(
         }
         files.entry(path).or_default().push(bytes);
     }
-    let store = DataStore::load(&above);
     // The packs above the built-in pack hide what their filters match of
     // everything below them (the base layers and the mods' files), as of
     // each other's (`DataStore::load`). A pack below the built-in one hides
