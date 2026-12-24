@@ -7,7 +7,9 @@ use std::{borrow::Cow, collections::HashMap};
 
 /// An id with its namespace.
 fn full(id: &str) -> Cow<'_, str> {
-    if id.contains(':') {
+    if id.starts_with(':') {
+        format!("minecraft{id}").into()
+    } else if id.contains(':') {
         id.into()
     } else {
         format!("minecraft:{id}").into()
@@ -145,6 +147,10 @@ mod tests {
         ));
         assert!(!holds(
             check("overworld", json!(24000), json!({"min": 14001})),
+            level()
+        ));
+        assert!(holds(
+            check(":overworld", json!(24000), json!(14000)),
             level()
         ));
         // Without a period the days count on.

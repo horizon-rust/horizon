@@ -8363,6 +8363,10 @@ impl Game<'_> {
             self.keys.held(Action::Sneak) || self.keys.raw(&winit::keyboard::KeyCode::ShiftRight);
         let held_damage = held.as_ref().map_or(0, |h| h.damage as i32);
         let held_extra = held.as_ref().and_then(|h| h.extra.clone());
+        let shear_place = (shears && self.mobs[index].species() == Species::Sheep).then(|| {
+            let at = self.mobs[index].position;
+            self.loot_place_at([at.x, at.y, at.z], None)
+        });
         let m = &mut self.mobs[index];
         if !m.alive() {
             return Ok(false);
@@ -8478,12 +8482,15 @@ impl Game<'_> {
                 m.extra.sheared = true;
                 let color = horizon_client::mobs::render::DYE_NAMES[m.extra.color as usize & 15];
                 drops_table = format!("minecraft:shearing/sheep/{color}");
-                let stacks = world_items!(self).loot_table(
-                    &drops_table,
-                    false,
-                    None,
-                    &mut self.world.random,
-                );
+                let place = shear_place.unwrap_or_default();
+                let stacks = horizon_world::loot::with_native_loot_place(place, || {
+                    world_items!(self).loot_table(
+                        &drops_table,
+                        false,
+                        None,
+                        &mut self.world.random,
+                    )
+                });
                 drops.extend(stacks.into_iter().map(|s| (s.item.to_string(), s.count)));
                 wool = true;
                 let ctx = self.who_context(Some(horizon_client::mobs::Who::Player), None);
@@ -9115,8 +9122,8 @@ impl Game<'_> {
             LevelSound::new(sound, [at.x, at.y, at.z], 1.0, 1.0).in_source(SoundSource::Players);
         self.play_bound_sound(shear, mob.0, None);
         self.mobs[index].extra.sheared = true;
-        let mut stacks = self.sequence_loot(table, table, tool.as_ref());
         let origin = [at.x, at.y, at.z];
+        let mut stacks = self.sequence_loot(table, table, tool.as_ref(), origin);
         let player = Some(self.native_acting_id());
         self.native_use_drops(
             table,

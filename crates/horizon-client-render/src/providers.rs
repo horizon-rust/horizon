@@ -330,7 +330,8 @@ mod tests {
             ints: HashMap::from([
                 ("test:layers/one".to_owned(), constant),
                 ("test:layers/add_one".to_owned(), add_one),
-            ]),
+            ])
+            .into(),
             floats: HashMap::new(),
         };
         assert_eq!(named.layer_chance(&json!("test:layers/one")), 1.0);
@@ -584,7 +585,7 @@ mod tests {
             },
         );
         let providers = Providers {
-            ints: HashMap::from([("test:burn".to_owned(), json!(42))]),
+            ints: HashMap::from([("test:burn".to_owned(), json!(42))]).into(),
             floats: HashMap::from([("test:speed".to_owned(), json!(2.5))]),
         };
         let patched = |id: &str, burn: Tag, speed: Tag| {

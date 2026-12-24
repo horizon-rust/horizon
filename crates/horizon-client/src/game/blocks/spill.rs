@@ -725,14 +725,27 @@ impl GameLevel<'_> {
         state: BlockStateId,
         table: &'static str,
     ) {
-        let drops = self.items.interact_loot(
-            table,
-            self.registry,
-            state,
-            &mut self.world.random,
-            self.rand_sequences,
-            self.seed,
-        );
+        let biome = self
+            .world
+            .chunks
+            .get(&(pos.x >> 4, pos.z >> 4))
+            .map(|c| {
+                let biome = c.biome(pos.x & 15, pos.y, pos.z & 15);
+                self.biomes.get(biome).name.clone()
+            });
+        let at = (pos.x, pos.y, pos.z);
+        let origin = [pos.x, pos.y, pos.z].map(|c| f64::from(c) + 0.5);
+        let place = self.unpack_place(origin, at, biome, None);
+        let drops = horizon_world::loot::with_native_loot_place(place, || {
+            self.items.interact_loot(
+                table,
+                self.registry,
+                state,
+                &mut self.world.random,
+                self.rand_sequences,
+                self.seed,
+            )
+        });
         let start = self.spill.spawns.len();
         for stack in drops {
             if &*stack.item != "minecraft:air" && stack.count > 0 {

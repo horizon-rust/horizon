@@ -2771,6 +2771,10 @@ impl<R: RandomSource> Context<'_, R> {
                     let p = self.float(&v["p"]);
                     (0..n).filter(|_| self.random.next_float() < p).count() as i32
                 }
+                // `EnchantmentLevelProvider`, rounded as `Math.round` does.
+                "minecraft:enchantment_level" => {
+                    horizon_core::jmath::round_f32(level_value(&v["amount"], self.enchant_level))
+                }
                 _ => 0,
             },
             _ => 0,
@@ -7513,6 +7517,52 @@ mod damage_context_tests {
         assert_eq!(chance(&data, Some([0.5, 64.0, 0.5])), 0.75);
         assert_eq!(chance(&data, Some([0.5, 0.0, 0.5])), 0.25);
         assert_eq!(chance(&data, None), 0.25);
+    }
+
+    /// A `time_check` bound of `enchantment_level` in an equipment-drop
+    /// requirement reads the effect's level: 5 at level 3, not 0.
+    #[test]
+    fn a_time_bound_reads_the_enchantment_level() {
+        let root = std::env::temp_dir().join(format!("loot-time-level-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let files = [
+            ("items.json", r#"{"minecraft:diamond_sword": {}}"#),
+            (
+                "data/minecraft/loot_table/test.json",
+                r#"{"pools":[{"rolls":1,"entries":[{"type":"minecraft:item","name":"minecraft:stone"}]}]}"#,
+            ),
+            (
+                "data/minecraft/enchantment/test_drop.json",
+                r#"{"supported_items":"minecraft:diamond_sword","max_level":3,
+                    "slots":["mainhand"],
+                    "effects":{"minecraft:equipment_drops":[
+                      {"effect":{"type":"minecraft:add","value":0.5},"enchanted":"attacker",
+                       "requirements":{"type":"minecraft:time_check","clock":"minecraft:overworld",
+                         "value":{"min":{"type":"minecraft:enchantment_level",
+                           "amount":{"type":"minecraft:linear","base":1.0,"per_level_above_first":2.0}}}}}
+                    ]}}"#,
+            ),
+        ];
+        for (name, text) in files {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, text).unwrap();
+        }
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &PackOverlay::NONE, &defaults).unwrap();
+        let _ = std::fs::remove_dir_all(&root);
+        let at = |time: i64| {
+            let place = LootPlace {
+                level: Some(LootLevel {
+                    clocks: vec![("minecraft:overworld".to_owned(), time)],
+                    ..LootLevel::default()
+                }),
+                ..LootPlace::default()
+            };
+            with_native_loot_place(place, || chance(&data, None))
+        };
+        assert_eq!(at(3), 0.0, "before the bound");
+        assert_eq!(at(5), 0.5, "at the bound");
     }
 
     #[test]

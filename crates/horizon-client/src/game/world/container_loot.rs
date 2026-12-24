@@ -485,7 +485,7 @@ impl super::GameLevel<'_> {
     /// facts at `ORIGIN` for its `location_check`s, so capture them here as
     /// `Game::loot_place_at` does for a player's open. Structures and the
     /// smokey fact stay uncaptured: this level carries neither.
-    fn unpack_place(
+    pub(in crate::game) fn unpack_place(
         &self,
         origin: [f64; 3],
         at: (i32, i32, i32),
