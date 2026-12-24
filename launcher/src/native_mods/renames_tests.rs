@@ -1,0 +1,94 @@
+//! The renames a published SDK lists, on source as a mod wrote it.
+use super::*;
+use crate::native_mods::tests::{dir, write_bundle, A, B};
+
+const LIST: &str = r#"
+[[made_for.rename]]
+from = "Machine"
+to = "MachineWithFacing"
+[[made_for.rename]]
+from = "fn changed ( & self"
+to = "fn changed_v2 ( & self"
+"#;
+
+/// A mod made for `A` with `source`, against an SDK with `list`: its source as it compiles, the
+/// one its package keeps, and the mods said to be renamed.
+fn built(name: &str, list: Option<&str>, source: &str) -> (String, String, Vec<String>) {
+    let root = dir(name);
+    let (package, api) = (root.join("greeter"), root.join("api"));
+    write_bundle(&package, "greeter", source);
+    fs::write(
+        package.join("Cargo.toml"),
+        "[package]\nname='greeter'\nversion='0.1.0'\n[dependencies]\nhorizon-mod-api={ path = '.horizon/sdk/api/crates/horizon-mod-api' }\n",
+    )
+    .unwrap();
+    fs::create_dir_all(&api).unwrap();
+    if let Some(list) = list {
+        fs::write(api.join(FILE), list).unwrap();
+    }
+    let bundle = crate::native_mods::bundle_in(&package).unwrap().unwrap();
+    let project = Project::read(&bundle).unwrap();
+    let (bundles, ids) = sources(&[project], &api, &root.join("renamed")).unwrap();
+    let read = |dir: &Path| fs::read_to_string(dir.join("src/lib.rs")).unwrap();
+    (read(&bundles[0].dir), read(&package), ids)
+}
+
+fn list(format: i64, pin: &str) -> String {
+    format!("format = {format}\n[[made_for]]\nhorizon = \"{pin}\"\n{LIST}")
+}
+
+#[test]
+fn whole_tokens_get_their_new_name_on_their_own_line_and_the_package_stays() {
+    let source = "// Machine é\nuse mod_api::{Machine, Machines};\nconst A: &str = \"Machine\";\n\
+                  impl Part for B {\n    fn changed(\n        &self,\n    ) { level.changed(); m!(Machine { x }) }\n}\n";
+    let (compiled, kept, ids) = built("renames-tokens", Some(&list(1, A)), source);
+    assert_eq!(
+        compiled,
+        "// Machine é\nuse mod_api::{MachineWithFacing, Machines};\nconst A: &str = \"Machine\";\n\
+         impl Part for B {\n    fn changed_v2(\n        &self,\n    ) { level.changed(); m!(MachineWithFacing { x }) }\n}\n"
+    );
+    assert_eq!(kept, source);
+    assert_eq!(ids, ["greeter"]);
+}
+
+#[test]
+fn a_mod_the_list_is_not_for_compiles_as_it_was_written() {
+    let source = "use mod_api::Machine;\n";
+    for (case, list) in [
+        ("another-build", Some(list(1, B))),
+        ("later-format", Some(list(2, A))),
+        ("no-list", None),
+    ] {
+        let (compiled, _, ids) = built(&format!("renames-{case}"), list.as_deref(), source);
+        assert_eq!((compiled.as_str(), ids.len()), (source, 0), "{case}");
+    }
+}
+
+/// A renamed call could otherwise reach the mod's own function of that name.
+#[test]
+fn a_mod_with_a_new_name_of_its_own_compiles_as_it_was_written() {
+    let source = "use mod_api::Machine;\nstruct MachineWithFacing;\n";
+    let (compiled, _, ids) = built("renames-taken", Some(&list(1, A)), source);
+    assert_eq!((compiled.as_str(), ids.len()), (source, 0));
+}
+
+/// The list this SDK ships: every row can be read, and says why it is safe.
+#[test]
+fn the_shipped_list_is_read_whole() {
+    let folder = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crates/horizon-mod-vocab");
+    let list: toml::Table = fs::read_to_string(folder.join(FILE))
+        .unwrap()
+        .parse()
+        .unwrap();
+    for made_for in list["made_for"].as_array().unwrap() {
+        let rows = made_for["rename"].as_array().unwrap();
+        let read = read(&folder, made_for["horizon"].as_str().unwrap()).unwrap();
+        assert_eq!(read.len(), rows.len());
+        for row in rows {
+            assert!(
+                row["why"].as_str().is_some_and(|why| why.len() > 20),
+                "{row}"
+            );
+        }
+    }
+}
