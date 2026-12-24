@@ -1246,9 +1246,13 @@ impl Game<'_> {
             let min = v["min"].as_f64().unwrap_or(0.) as i32;
             let max = v["max"].as_f64().unwrap_or(0.) as i32;
             match &*full(v["type"].as_str().unwrap_or("minecraft:constant")) {
-                "minecraft:uniform" => rng
+                "minecraft:uniform" if !v["min"].is_object() && !v["max"].is_object() => rng
                     .next_int_between_inclusive(min, max.max(min))
                     .unwrap_or(min),
+                // A binomial, or a uniform between other providers.
+                "minecraft:uniform" | "minecraft:binomial" => {
+                    horizon_items::items::int_provider(v, rng)
+                }
                 _ => v["value"].as_f64().unwrap_or(0.) as i32,
             }
         };

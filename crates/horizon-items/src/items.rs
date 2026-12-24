@@ -2567,6 +2567,10 @@ struct LootContext<'a, R> {
     /// Command replacement consumes the emitted list positions, including empty stacks.
     keep_empty: bool,
 }
+/// `ContextIntProvider.getInt` outside a roll, for `/item modify`.
+pub fn int_provider(v: &Value, random: &mut impl RandomSource) -> i32 {
+    LootContext::int_number(v, random)
+}
 impl<'a, R> LootContext<'a, R> {
     fn new(
         items: &'a Items,

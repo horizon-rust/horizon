@@ -66,6 +66,38 @@ fn item_replace_jukebox_accepts_music_disc_cat() {
     });
 }
 
+/// `SetItemCountFunction` takes any `ContextIntProvider`, and `Registry.byNameCodec` reads a type
+/// without a namespace as `minecraft`'s.
+#[test]
+#[ignore = "daily"]
+fn item_modify_reads_binomial_counts_and_types_without_a_namespace() {
+    with_game(|game| {
+        assert!(game.run_command("setblock 4 200 4 chest"));
+        for (modifier, count) in [
+            (r#"{type:"set_count",count:5}"#, 5),
+            (
+                r#"{type:"minecraft:set_count",count:{type:"minecraft:binomial",n:10,p:1.0}}"#,
+                10,
+            ),
+            (
+                r#"{type:"set_count",count:{type:"uniform",min:{type:"binomial",n:7,p:1.0},max:7}}"#,
+                7,
+            ),
+            (r#"{type:"set_count",count:{type:"constant",value:3}}"#, 3),
+        ] {
+            assert!(
+                game.run_command("item replace block 4 200 4 container.0 with minecraft:stone")
+            );
+            assert!(game.run_command(&format!("item modify block 4 200 4 container.0 {modifier}")));
+            assert_eq!(
+                game.slot_get(&Slot::Block([4, 200, 4], 0)).map(|s| s.count),
+                Some(count),
+                "{modifier}"
+            );
+        }
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn loot_empty_replace_jukebox_preserves_music_disc_13() {
