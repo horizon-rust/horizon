@@ -274,6 +274,11 @@ impl LightTables {
         bottom & 0xF != 0
             || ((top | bottom) >= 16 && self.packed_blocked(top, bottom, Direction::Down as usize))
     }
+    /// What `streaming/gpu_light.rs` gives its shaders: `info` by state, the closed faces by pair of
+    /// types, and the number of types.
+    pub(crate) fn gpu_tables(&self) -> (&[u32], &[u8], usize) {
+        (&self.info, &self.block_masks, self.types)
+    }
     pub fn emission(&self, state: u32) -> u8 {
         self.cells[state as usize].emission
     }

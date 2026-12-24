@@ -768,6 +768,8 @@
   "Opaque Ice": "Opaque Ice",
   "Draws ice in the solid pass, without its see-through texture.": "Draws ice in the solid pass, without its see-through texture.",
   "Greedy Meshing": "Greedy Meshing",
+  "GPU Chunk Loading": "GPU Chunk Loading",
+  "Makes new terrain, light and meshes on the GPU. From the next world load.": "Makes new terrain, its light and its meshes on the GPU. From the next world load.",
   "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.": "Merges matching opaque cube faces when Smooth Lighting is Off and Blend is 0.",
   "Requires Smooth Lighting: Off and Biome Blend: 0.": "Requires Smooth Lighting: Off and Biome Blend: 0.",
   "Distant Plant Dither": "Distant Plant Dither",

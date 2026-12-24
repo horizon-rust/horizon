@@ -1,0 +1,32 @@
+// One section to mesh: its job, its block entities and lights.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 256) in;
+
+void main() {
+    uint job = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (job >= min(counts[N_JOBS], cap_jobs)) return;
+    uint r = gl_LocalInvocationIndex, key = keys[job];
+    if (r < J_WORDS) JOB(job, r) = r == J_KEY ? key : 0u;
+    uint slot = slot_at(origin_of(key)), special = 0u;
+    // Nothing but air is no block entity and no light.
+    for (uint left = rows[(slot * 256u + r) * 2u] >> 16; left != 0u; left &= left - 1u) {
+        uint i = slot * 4096u + (r << 4 | findLSB(left));
+        if ((hot[blocks[i >> 1] >> ((i & 1u) * 16u) & 0xFFFFu] & (H_BLOCK_ENTITY | 15u)) != 0u)
+            special |= left & -left;
+    }
+    if (special == 0u) return;
+    uint to = atomicAdd(counts[N_SPECIALS], bitCount(special));
+    for (; special != 0u; special &= special - 1u, to++) {
+        uint cell = r << 4 | findLSB(special), i = slot * 4096u + cell;
+        uint id = blocks[i >> 1] >> ((i & 1u) * 16u) & 0xFFFFu, h = hot[id];
+        if (to >= cap_specials) {
+            atomicOr(counts[N_ERRORS], ERR_FULL);
+            break;
+        }
+        specials[to * 3u] = key;
+        specials[to * 3u + 1u] = cell | uint((h & H_BLOCK_ENTITY) != 0u) << 12 | uint((h & 15u) != 0u) << 13;
+        specials[to * 3u + 2u] = id;
+    }
+}

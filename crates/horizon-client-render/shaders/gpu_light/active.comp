@@ -1,0 +1,41 @@
+// Which sections light can move in: those with an open cell the sky doesn't reach, or an emitter, within a section of
+// where the light comes from (it travels at most 14 cells). An invocation per section.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint id = gl_GlobalInvocationID.x;
+    if (id >= columns * H) return;
+    int sy = int(id % H);
+    uint flags = sections[id].flags;
+    bool open = (flags & PASS) != 0u;
+    uint near_sky = 0u, near_emitter = 0u;
+    for (int dz = -1; dz <= 1; dz++)
+        for (int dx = -1; dx <= 1; dx++)
+            for (int y = max(sy - 1, 0); y <= min(sy + 1, int(H) - 1); y++) {
+                uint n = around(id, dx, dz, uint(y));
+                if (n == NONE) continue;
+                near_sky |= lit[n] & 1u;
+                near_emitter |= sections[n].flags & EMITS;
+            }
+    bool sky = open && (lit[id] & 2u) != 0u && near_sky != 0u;
+    bool block = (flags & EMITS) != 0u || (open && near_emitter != 0u);
+    bool inner = near[id / H * 10u + 9u] != 0u;
+    place[id * 2u] = place[id * 2u + 1u] = NONE;
+    head[id * 2u] = (lit[id] & 1u) != 0u ? 15u : 0u;
+    head[id * 2u + 1u] = 0u;
+    if (sky) {
+        uint at = atomicAdd(active_args[0], 1u);
+        if (at < max_active) active_[at] = id;
+        place[id * 2u] = at;
+        atomicAdd(active_sky, 1u);
+    }
+    if (block) {
+        uint at = atomicAdd(active_args[0], 1u);
+        if (at < max_active) active_[at] = id | 1u << 31;
+        place[id * 2u + 1u] = at;
+    }
+    if (inner && (sky || lit[id] == 3u)) mixed[atomicAdd(mixed_args[0], 1u)] = id;
+    if (inner && block) mixed[atomicAdd(mixed_args[0], 1u)] = id | 1u << 31;
+}

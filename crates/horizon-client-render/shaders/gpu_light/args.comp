@@ -1,0 +1,11 @@
+// The dispatch sizes after `active.comp`: the lists' lengths, and whether they fit.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 1) in;
+void main() {
+    if (active_args[0] > max_active) {
+        overflow |= 2u;
+        active_args[0] = mixed_args[0] = 0u;
+    }
+}

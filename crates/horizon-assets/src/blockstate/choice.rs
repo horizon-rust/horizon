@@ -151,6 +151,32 @@ impl<T> CompiledChoices<T> {
         }
     }
 
+    /// What `for_each` draws from, for a GPU table: whether it seeds each
+    /// part anew (a multipart root), and per part its weights' total (0 where nothing is drawn)
+    /// and its entries with the running ends.
+    #[doc(hidden)]
+    pub fn draw_lists(&self, selected: &SelectedModels) -> (bool, Vec<(i32, Vec<(i32, &T)>)>) {
+        let list = |choice: &'_ Choice<T>| match choice {
+            Choice::Single(_) => 0,
+            Choice::Weighted { total, .. } => *total,
+        };
+        fn entries<T>(choice: &Choice<T>) -> Vec<(i32, &T)> {
+            match choice {
+                Choice::Single(value) => vec![(0, value)],
+                Choice::Weighted { variants, ends, .. } => {
+                    ends.iter().copied().zip(variants).collect()
+                }
+            }
+        }
+        let of = |choice| (list(choice), entries(choice));
+        match selected {
+            SelectedModels::Variant(index) => (false, vec![of(&self.variants[*index])]),
+            SelectedModels::Multipart(indices) => (
+                true,
+                indices.iter().map(|&i| of(&self.multipart[i])).collect(),
+            ),
+        }
+    }
     /// Append selected variants without allocating intermediate part lists.
     pub fn collect<'a>(
         &'a self,

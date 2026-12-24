@@ -155,7 +155,8 @@ pub(super) mod tests {
         /// Stone below y 0 and a stone roof at `ROOF` over 5x5 columns, changed by `blocks`,
         /// with the light of the inner 3x3 worked out except for `unlit`.
         pub(in crate::streaming) fn new(blocks: &[(Cell, u32)], unlit: Option<Column>) -> Self {
-            horizon_threads::jobs::configure(1);
+            // As the other tests: the first one sizes the pool for all, and `band_ranks` blocks a worker.
+            horizon_threads::jobs::configure(3);
             let (_scratch, assets, render, meshes, biomes) = crate::mesher::source_tests::fixture();
             let context = Arc::new(WorkerContext {
                 assets: Arc::new(assets),

@@ -343,6 +343,22 @@ const ADJACENCY: [Adjacency; 6] = [
     adjacency(D::West),
     adjacency(D::East),
 ];
+/// [`ADJACENCY`] for a shader, by face: the corners' directions (3 bits
+/// each) with the remapped vertices from bit 12 (2 bits each), then each corner's eight weight
+/// indices (4 bits each).
+pub(super) fn adjacency_words() -> [[u32; 5]; 6] {
+    std::array::from_fn(|face| {
+        let a = &ADJACENCY[face];
+        let mut out = [0u32; 5];
+        for i in 0..4 {
+            out[0] |= (a.corners[i] as u32) << (3 * i) | (a.remap[i] as u32) << (12 + 2 * i);
+            for k in 0..8 {
+                out[i + 1] |= u32::from(a.weights[i][k]) << (4 * k);
+            }
+        }
+        out
+    })
+}
 /// `prepareQuadFlat` for a quad without a cull face: light from the
 /// neighbour when the quad is flush with the face (cubic), else from the block
 /// itself. `shape` is the quad's baked [`QuadShape`].

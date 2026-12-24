@@ -1,0 +1,27 @@
+// One quad `shade` left: its record goes to its section, with the slots it takes besides.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "mesh.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = (gl_WorkGroupID.y * 256u + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(counts[N_OTHERS], cap_others)) return;
+    uint head = others[i * 3u], word = others[i * 3u + 1u], rank = others[i * 3u + 2u];
+    uint job = head >> 12, kind = shaded[i * 13u + 12u];
+    uint slot = slot_of(job, ITEM_PART(word), rank), to = slot * 6u;
+    if (JOB(job, J_BASE) + JOB(job, J_SLOTS) > cap_arena) return;
+    uint w[6];
+    [[unroll]] for (uint k = 0u; k < 6u; k++) w[k] = shaded[i * 13u + k];
+    if (kind == BOXED && JOB(job, J_BOXED) != 0u) {
+        uint more = atomicAdd(JOB(job, J_BOX_AT), 1u);
+        w[5] |= more - slot;
+        [[unroll]] for (uint k = 0u; k < 6u; k++) arena[more * 6u + k] = shaded[i * 13u + 6u + k];
+    } else if (kind != RECORD) {
+        uint more = atomicAdd(JOB(job, J_FULL_AT), 4u);
+        write_vertices(more, item_quad(job, head & 4095u, word, rank >> 31 != 0u));
+        w = uint[](more - slot, 0u, 0u, 0u, 0u, 0x80000000u);
+    }
+    [[unroll]] for (uint k = 0u; k < 6u; k++) arena[to + k] = w[k];
+}

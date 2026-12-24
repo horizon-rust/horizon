@@ -1,0 +1,33 @@
+// The sky's own light: down each column to the first cell that dampens it or the first closed face. An invocation does
+// 32 columns of cells. (A section of one state beside a shaped cell has bits of its own, so its faces are in them.)
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 64) in;
+void main() {
+    uint column = gl_GlobalInvocationID.x >> 3, w = gl_GlobalInvocationID.x & 7u;
+    if (column >= columns) return;
+    uint sky = 0xffffffffu;
+    for (uint sy = H; sy-- > 0u;) {
+        uint id = column * H + sy;
+        Section s = sections[id];
+        bool own = s.slot != NONE, edges = (s.flags & EDGES) != 0u;
+        uint all = 0xffffffffu, any = 0u;
+        for (uint y = 16u; y-- > 0u;) {
+            uint at = y * 8u + w;
+            // The world's top layer is lit whatever it holds (`light_chunk` starts there).
+            bool top = sy == H - 1u && y == 15u;
+            if (own && sky != 0u && !top) {
+                sky &= bits_at(s.slot, SKY, at);
+                if (edges) sky &= ~bits_at(s.slot, BLOCK_Y, at);
+            } else if (!own && !top && (s.flags & CLEAR) == 0u) {
+                sky = 0u;
+            }
+            source[id * W + at] = sky;
+            all &= sky;
+            any |= sky;
+        }
+        uint found = uint(any != 0u) | uint(all != 0xffffffffu) << 1;
+        atomicOr(lit[id], found);
+    }
+}

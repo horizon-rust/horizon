@@ -48,6 +48,10 @@ impl XoroshiroPositionalRandom {
     pub const fn new(lo: u64, hi: u64) -> Self {
         Self { lo, hi }
     }
+    /// Its two halves, low first.
+    pub const fn halves(&self) -> (u64, u64) {
+        (self.lo, self.hi)
+    }
 }
 impl PositionalRandom for XoroshiroPositionalRandom {
     type Source = XoroshiroRandom;

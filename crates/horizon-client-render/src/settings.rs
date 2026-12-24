@@ -1107,6 +1107,13 @@ pub enum Opt {
 }
 
 impl Settings {
+    /// With GPU Chunk Loading on: where its compiled shaders are kept, and whether the CPU makes everything
+    /// too and compares (`HORIZON_CHECK_GPU_CHUNKS`, for development).
+    pub fn gpu_chunk_loading(&self) -> Option<(std::path::PathBuf, bool)> {
+        let folder = std::env::current_dir().ok()?.join(".horizon-cache/gpu");
+        let compare = std::env::var_os("HORIZON_CHECK_GPU_CHUNKS").is_some();
+        (self.horizon.gpu_chunk_loading).then_some((folder, compare))
+    }
     /// GUI scaling inputs for this settings owner.
     pub fn gui_scale_inputs(&self) -> crate::hud::GuiScale {
         crate::hud::GuiScale {

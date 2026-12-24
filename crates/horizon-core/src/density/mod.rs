@@ -42,7 +42,9 @@ mod rounding;
 mod selection;
 pub use rounding::{RoundMode, RoundSampler};
 mod power;
+mod shape;
 pub use power::{PowerSampler, compile_constant_exponent};
+pub use shape::{SamplerShape, SplineChild, SplineNode};
 mod slice;
 pub use slice::{SliceAxes, SliceSampler};
 mod spline;
@@ -476,6 +478,10 @@ impl SamplerContext {
 pub type CellRangeMemo = crate::fast_hash::FxHashMap<usize, Option<Interval>>;
 
 pub trait DensitySampler: std::fmt::Debug + Send + Sync {
+    /// The arithmetic this sampler compiles to, for exporters. `None` if it can't say.
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        None
+    }
     /// Bound a terrain cell. None rejects tiling the graph. NAI keeps the
     /// cell on the bulk path. Before capture every child must be checked.
     /// Children are reached through [`Self::cell_range_shared`], adding
@@ -745,6 +751,9 @@ fn visit(
 #[derive(Clone, Copy, Debug)]
 pub struct ConstantSampler(pub f32);
 impl DensitySampler for ConstantSampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::Constant(self.0))
+    }
     fn slab_inputs<'a>(
         &'a self,
         _: &'a SamplerContext,
@@ -863,6 +872,16 @@ impl GradientSampler {
     }
 }
 impl DensitySampler for GradientSampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::Gradient {
+            axis: self.axis,
+            tiling: self.tiling,
+            from: self.from,
+            to: self.to,
+            value: self.value,
+            factor: self.factor,
+        })
+    }
     fn slab_inputs<'a>(
         &'a self,
         _: &'a SamplerContext,
@@ -950,6 +969,13 @@ pub struct NoiseSampler {
     pub y_scale: f64,
 }
 impl DensitySampler for NoiseSampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::Noise {
+            noise: &self.noise,
+            xz_scale: self.xz_scale,
+            y_scale: self.y_scale,
+        })
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(Vec::new())
     }
@@ -1002,6 +1028,16 @@ pub struct ShiftedNoiseSampler {
     pub shift_z: Arc<dyn DensitySampler>,
 }
 impl DensitySampler for ShiftedNoiseSampler {
+    fn shape(&self) -> Option<SamplerShape<'_>> {
+        Some(SamplerShape::ShiftedNoise {
+            noise: &self.source.noise,
+            xz_scale: self.source.xz_scale,
+            y_scale: self.source.y_scale,
+            shift_x: &self.shift_x,
+            shift_y: self.shift_y.as_ref(),
+            shift_z: &self.shift_z,
+        })
+    }
     fn pointwise_inputs(&self) -> Option<Vec<&Arc<dyn DensitySampler>>> {
         Some(
             [

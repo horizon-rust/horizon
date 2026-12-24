@@ -1212,7 +1212,7 @@ impl<'a> MeshFacts<'a> {
             block_entities: &mesh.block_entities,
             lights: &mesh.lights,
             bounds: mesh.bounds,
-            empty: mesh.solid.is_empty() && mesh.translucent.is_empty(),
+            empty: mesh.solid_quads() == 0 && mesh.translucent.is_empty(),
             deferred: mesh.deferred,
         }
     }

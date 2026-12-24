@@ -118,6 +118,21 @@ pub trait ChunkGenerator: Send + Sync + 'static {
     /// chunks saved them, and a start is read back from there when it is needed.
     fn forget_kept_starts(&self) {}
     fn proto(&self, worker: &mut Self::Worker, x: i32, z: i32) -> Proto;
+    /// Whether something other than this worker is making the chunk: `ready` gives what to call,
+    /// once, when [`Self::proto`] will have it.
+    fn defer(
+        &self,
+        _worker: &mut Self::Worker,
+        _x: i32,
+        _z: i32,
+        _ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        false
+    }
+    /// How many chunks to keep in generation when they are deferred, if more than the workers need.
+    fn deferred_jobs(&self) -> usize {
+        0
+    }
     fn decorates(&self) -> bool {
         false
     }
@@ -322,8 +337,12 @@ pub type Own = Arc<dyn Fn(i32, i32) -> Option<Tenure> + Send + Sync>;
 trait Saves: LodSource + ProtoAccess {
     fn save_protos(&self, protos: &[&Proto]);
     fn save_finished(&self, chunk: Chunk);
+    fn deferred_jobs(&self) -> usize;
 }
 impl<G: ChunkGenerator> Saves for G {
+    fn deferred_jobs(&self) -> usize {
+        ChunkGenerator::deferred_jobs(self)
+    }
     fn save_protos(&self, protos: &[&Proto]) {
         ChunkGenerator::save_protos(self, protos);
     }
@@ -352,6 +371,8 @@ struct MeshSettings {
     defer: bool,
     /// Meshed with less detail ([`DistantDetail`]).
     distant: bool,
+    /// A worker must mesh it: the GPU gave it back, or there are too few to be worth a batch.
+    on_cpu: bool,
     /// Distant sections may be flat-lit and merged: every reader of the mesh takes merged
     /// quads.
     merge_distant: bool,
@@ -359,10 +380,14 @@ struct MeshSettings {
 enum Job {
     /// A chunk to read or generate, and the [`Tenure::since`] it is read under.
     Generate(i32, i32, Option<u64>),
+    /// A chunk [`ChunkGenerator::defer`] put off, now that it is made.
+    Deferred(i32, i32),
     /// A region to decorate, with the final chunks in it (region index and
     /// the chunk as it is): their slots hold nothing until the worker makes
     /// their proto chunks.
     Decorate(i32, i32, Box<[Proto; 9]>, Vec<(usize, Chunk)>),
+    /// A decoration of `Shared::chain` whose turn has come.
+    DecorateNext(i32, i32),
     /// A proto chunk to finish, its position, and the [`Tenure::since`] it is finished under.
     /// With the flag, another streamer may have finished and saved the chunk since the proto was made: a saved
     /// one is taken instead.
@@ -371,6 +396,10 @@ enum Job {
     /// for in the save under: the saved one is taken instead, if there is one.
     Recheck(Chunk, Option<u64>),
     Light(i32, i32, Box<Region>, u64, bool),
+    /// A column the GPU lit, or gave back: what to call on a worker for its light.
+    Lit(Box<dyn FnOnce() -> Done + Send>),
+    /// A section the GPU meshed: what to call on a worker for its mesh.
+    Meshed(Box<dyn FnOnce(&Shared) -> Done + Send>),
     Mesh(
         i32,
         i32,
@@ -403,6 +432,8 @@ pub enum Done {
     /// A decorated region, the region indices of its final chunks and what
     /// decoration wrote into them.
     Decorated(i32, i32, Box<[Proto; 9]>, Vec<usize>, FinalWrites),
+    /// A decoration of `Shared::chain`, and the proto chunks no other one there needs.
+    DecoratedNext(i32, i32, Vec<((i32, i32), Proto)>),
     Lit(i32, i32, Vec<crate::chunk::Light>, u64),
     Meshed(i32, i32, i32, SectionMesh, u64),
     Saved(Vec<((i32, i32), Proto)>),
@@ -418,6 +449,16 @@ struct Queued {
     bias: i64,
     order: u64,
     job: Job,
+}
+impl Queued {
+    /// Ahead of every other: it holds memory that others wait for.
+    fn first(self) -> Self {
+        Self {
+            priority: i64::MIN,
+            at: None,
+            ..self
+        }
+    }
 }
 impl PartialEq for Queued {
     fn eq(&self, o: &Self) -> bool {
@@ -443,6 +484,11 @@ struct Shared {
     /// What meshing reads (block models and sprites), swapped when resource
     /// packs reload; each mesh job takes the current one.
     context: RwLock<Arc<WorkerContext>>,
+    /// Meshes sections and lights new columns on the GPU, if it is on ([`Streaming::use_gpu`]).
+    /// Another one with every context, whose tables it has.
+    gpu_mesher: RwLock<Option<Arc<gpu_mesh::GpuMesher>>>,
+    gpu_light: std::sync::OnceLock<gpu_light::GpuLight>,
+    chain: decoration_chain::Chain,
     done: Mailbox,
     /// Only workers use this pool; frames never wait for its lock. Retaining
     /// cleared buffers avoids racing the renderer for the process heap.
@@ -455,6 +501,11 @@ struct Shared {
     /// reaches `abort_generation`. The load and save waits check this so a
     /// worker panic does not leave them blocked until the server notices.
     emergency: std::sync::OnceLock<Arc<std::sync::atomic::AtomicBool>>,
+}
+impl Shared {
+    fn gpu_mesher(&self) -> Option<Arc<gpu_mesh::GpuMesher>> {
+        self.gpu_mesher.read().unwrap().clone()
+    }
 }
 #[derive(Default)]
 struct MeshPool {
@@ -987,6 +1038,18 @@ fn decoration_queue(
     std::collections::BinaryHeap::from(ranked)
 }
 
+/// Which chunks may have become ready to decorate. Looking at every waiting chunk takes most of an update
+/// at a large render distance, so it is done once a period, and between that only near what changed.
+#[derive(Default)]
+struct DecorationLook {
+    /// Still to be looked at, lowest rank first.
+    queue: std::collections::BinaryHeap<std::cmp::Reverse<(u64, i32, i32)>>,
+    /// Chunks whose proto chunk came (back) or that were decorated since.
+    changed: Vec<(i32, i32)>,
+    /// When every waiting chunk was last looked at.
+    all_at: Option<std::time::Instant>,
+}
+
 /// Keep only decoration ranks that can still matter: within the active ranges
 /// (where arriving protos are kept) or already held in `protos`. Out-of-range
 /// `generating` chunks are dropped on arrival (`Done::Proto`), so keeping
@@ -1356,6 +1419,8 @@ pub struct Streaming {
     /// reaches them waits, as vanilla's features run one after the other and
     /// each sees what the one before placed.
     decorating_finals: HashSet<(i32, i32)>,
+    /// The chunks whose decorations are in `Shared::chain`, counted in `decorating`.
+    chained: FxHashSet<(i32, i32)>,
     /// Save jobs in flight.
     saving: usize,
     /// Proto chunks checked out to a worker for their light view.
@@ -1363,6 +1428,9 @@ pub struct Streaming {
     /// Vanilla's decoration order around the player, and the centre and
     /// radius it was last ranked for.
     decoration_order: DecorationOrder,
+    /// The chunk each chunk's decoration waited for when last asked: most still wait for the same one.
+    decoration_waits: FxHashMap<(i32, i32), (i32, i32)>,
+    decoration_look: DecorationLook,
     order_area: Option<((i32, i32), i32)>,
     /// What the queued jobs' priorities were computed from (`requeue`): the
     /// centre, the band, the extra areas, and the forced chunks.
@@ -1508,6 +1576,9 @@ pub struct Streaming {
     forced_cover: Option<ForcedCover>,
     /// Mesh the sections for drawing (false on a server thread).
     pub mesh: bool,
+    /// Where the GPU's compiled shaders are kept and whether to compare, if it is on.
+    gpu: Option<(std::path::PathBuf, bool)>,
+    mesh_wave: gpu_mesh::Wave,
     /// The pregeneration band (`set_band`).
     band: Option<Band>,
     /// The columns and the next row the band's decoration ranks were given
@@ -1893,10 +1964,13 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
         let started = (job_stats::enabled() || matches!(job.job, Job::Mesh(..))).then(|| {
             let kind = match &job.job {
                 Job::Generate(..) => 1,
-                Job::Decorate(..) => 2,
+                Job::Deferred(..) => 7,
+                Job::Decorate(..) | Job::DecorateNext(..) => 2,
                 Job::Finish(..) | Job::Recheck(..) => 3,
                 Job::Light(..) => 4,
+                Job::Lit(..) => 8,
                 Job::Mesh(..) => 5,
+                Job::Meshed(..) => 9,
                 _ => 6,
             };
             // The other jobs (saves, light views, freed meshes) are many and short: counted, not
@@ -1909,13 +1983,23 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
             (kind, cpu)
         });
         let _tag = horizon_threads::heap_tag(match &job.job {
-            Job::Generate(..) => "stream.generate",
-            Job::Decorate(..) => "stream.decorate",
+            Job::Generate(..) | Job::Deferred(..) => "stream.generate",
+            Job::Decorate(..) | Job::DecorateNext(..) => "stream.decorate",
             Job::Finish(..) | Job::Recheck(..) => "stream.finish",
             Job::Light(..) => "stream.light",
+            Job::Lit(..) => "stream.light",
             Job::Mesh(..) => "stream.mesh",
+            Job::Meshed(..) => "stream.mesh",
             _ => "stream.other",
         });
+        let (priority, at, bias, order) = (job.priority, job.at, job.bias, job.order);
+        let again = move |job| Queued {
+            priority,
+            at,
+            bias,
+            order,
+            job,
+        };
         let done = self.locals.with(
             worker,
             || {
@@ -1932,7 +2016,7 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
                         generator: self.generator.worker(),
                         light_scratch: None,
                     },
-                    |shared| self.run_job(job.job, shared, local),
+                    |shared| self.run_job(job.job, &again, shared, local),
                 )
             },
         );
@@ -1978,9 +2062,11 @@ impl<G: ChunkGenerator> Source for Jobs<G> {
     }
 }
 impl<G: ChunkGenerator> Jobs<G> {
+    /// `again` puts a job in the place of this one in the queue.
     fn run_job(
         &self,
         job: Job,
+        again: &(impl Fn(Job) -> Queued + Copy + Send + 'static),
         shared_worker: &mut PoolWorker<G::Worker>,
         local: &mut WorkerLocal,
     ) -> Option<Done> {
@@ -2000,11 +2086,27 @@ impl<G: ChunkGenerator> Jobs<G> {
                     Done::Generated(chunk, read)
                 }
                 None => {
+                    let mut ready = || -> Box<dyn FnOnce() + Send> {
+                        let (shared, again) = (shared.clone(), *again);
+                        Box::new(move || {
+                            let job = again(Job::Deferred(x, z));
+                            shared.queue.lock().unwrap().push(job);
+                            horizon_threads::jobs::pool().notify();
+                        })
+                    };
+                    if generator.defer(&mut *worker, x, z, &mut ready) {
+                        return None;
+                    }
                     let proto = generator.proto(&mut *worker, x, z);
                     let decorated = generator.is_decorated(&proto);
                     Done::Proto(x, z, proto, decorated)
                 }
             },
+            Job::Deferred(x, z) => {
+                let proto = generator.proto(&mut *worker, x, z);
+                let decorated = generator.is_decorated(&proto);
+                Done::Proto(x, z, proto, decorated)
+            }
             Job::Decorate(x, z, mut region, finals) => {
                 // The final chunks' proto chunks, made here: a
                 // generated proto chunk holding their blocks.
@@ -2032,6 +2134,24 @@ impl<G: ChunkGenerator> Jobs<G> {
                 }
                 let finals = finals.into_iter().map(|(i, _)| i).collect();
                 Done::Decorated(x, z, region, finals, writes)
+            }
+            Job::DecorateNext(x, z) => {
+                let (keys, mut region) = shared.chain.start((x, z))?;
+                generator.decorate(&mut *worker, &mut region);
+                let (free, ready) = shared.chain.end((x, z), keys, *region);
+                if !ready.is_empty() {
+                    let mut queue = shared.queue.lock().unwrap();
+                    queue.extend(ready.iter().map(|&((x, z), priority)| Queued {
+                        priority,
+                        at: Some((x, z)),
+                        ..again(Job::DecorateNext(x, z))
+                    }));
+                }
+                // This worker takes one itself.
+                for _ in 1..ready.len() {
+                    horizon_threads::jobs::pool().notify();
+                }
+                Done::DecoratedNext(x, z, free)
             }
             Job::Finish(proto, (x, z), read, shared) => {
                 let saved = shared.then(|| generator.load(x, z)).flatten();
@@ -2072,6 +2192,9 @@ impl<G: ChunkGenerator> Jobs<G> {
                 return None;
             }
             Job::Light(x, z, region, seq, sky) => {
+                if sky && gpu_light::light_later(shared, light, (x, z), &region, seq, again) {
+                    return None;
+                }
                 let scratch = light_scratch.get_or_insert_with(LightScratch::new);
                 Done::Lit(
                     x,
@@ -2086,8 +2209,22 @@ impl<G: ChunkGenerator> Jobs<G> {
                     seq,
                 )
             }
+            Job::Lit(finish) => finish(),
+            Job::Meshed(finish) => finish(shared),
             Job::Mesh(x, sy, z, region, model_data, seq, settings) => {
                 let context = shared.context.read().unwrap().clone();
+                if gpu_mesh::mesh_later(
+                    shared,
+                    &context,
+                    (x, sy, z),
+                    &region,
+                    &model_data,
+                    seq,
+                    &settings,
+                    again,
+                ) {
+                    return None;
+                }
                 let recycled = shared.meshes.lock().unwrap().take();
                 let mesh = mesh_section(
                     &context,
@@ -2129,6 +2266,7 @@ pub struct WorkerContext {
 mod alias_lod;
 mod band_ranks;
 mod bounded;
+mod decoration_chain;
 mod distant_detail;
 mod dynamic_emission;
 mod queue_census;
@@ -2138,6 +2276,9 @@ mod forced_cover;
 mod forced_ring;
 pub mod immediate_mesh;
 pub use deferred::NEAR_CHUNKS;
+pub mod gpu_batches;
+mod gpu_light;
+mod gpu_mesh;
 mod light_backlog;
 mod mesh_job;
 mod regenerate;
@@ -2183,6 +2324,49 @@ impl Streaming {
         ));
         Self::with_workers(generator, context, threads, workers)
     }
+    /// Lights new columns and meshes sections on the GPU, whichever of them this level does, from when it is
+    /// ready (docs/gpu-chunk-loading.md), or says in the log why not. `folder` is where compiled shaders
+    /// are kept. With `compare`, the CPU does it all too, and its results are used.
+    pub fn use_gpu(&mut self, folder: &std::path::Path, compare: bool) {
+        self.gpu = Some((folder.into(), compare));
+        self.mesh_on_gpu();
+        if !self.remote && self.sky_light {
+            let tables = self.shared.context.read().unwrap().light.clone();
+            match gpu_light::GpuLight::open(&tables, folder.into(), compare) {
+                Ok(gpu) => drop(self.shared.gpu_light.set(gpu)),
+                Err(why) => log::info!("Horizon: no light on the GPU: {why}"),
+            }
+        }
+    }
+    fn mesh_on_gpu(&self) {
+        let Some((folder, compare)) = &self.gpu else {
+            return;
+        };
+        let context = self.shared.context.read().unwrap().clone();
+        let mut gpu = None;
+        if self.mesh && !self.nether_shading {
+            match gpu_mesh::GpuMesher::open(&context, folder.clone(), *compare) {
+                Ok(new) => gpu = Some(Arc::new(new)),
+                Err(why) => log::info!("Horizon: no meshing on the GPU: {why}"),
+            }
+        }
+        // Dropped without the lock: it waits for its last batch.
+        let _old = std::mem::replace(&mut *self.shared.gpu_mesher.write().unwrap(), gpu);
+    }
+    /// Waits until the GPU is ready to light and to mesh, or can't. For benchmarks and tests.
+    pub fn wait_for_gpu(&self) -> [bool; 2] {
+        [
+            self.shared.gpu_light.get().is_some_and(|gpu| gpu.wait()),
+            self.shared.gpu_mesher().is_some_and(|gpu| gpu.wait()),
+        ]
+    }
+    /// What the GPU did of the light and of the meshing.
+    pub fn gpu_counts(&self) -> [Option<Arc<gpu_batches::Counts>>; 2] {
+        [
+            self.shared.gpu_light.get().map(|gpu| gpu.counts()),
+            self.shared.gpu_mesher().map(|gpu| gpu.counts()),
+        ]
+    }
     fn with_workers<G: ChunkGenerator>(
         generator: Arc<G>,
         context: Arc<WorkerContext>,
@@ -2192,6 +2376,9 @@ impl Streaming {
         let shared = Arc::new(Shared {
             queue: Mutex::new(BinaryHeap::new()),
             context: RwLock::new(context.clone()),
+            gpu_mesher: Default::default(),
+            gpu_light: Default::default(),
+            chain: Default::default(),
             done: Mailbox::default(),
             meshes: Mutex::new(MeshPool::default()),
             aborted: std::sync::atomic::AtomicBool::new(false),
@@ -2271,9 +2458,12 @@ impl Streaming {
             dropped_new: Default::default(),
             decorating: 0,
             decorating_finals: HashSet::new(),
+            chained: Default::default(),
             saving: 0,
             viewing: Default::default(),
             decoration_order: DecorationOrder::default(),
+            decoration_waits: Default::default(),
+            decoration_look: DecorationLook::default(),
             order_area: None,
             queue_basis: Default::default(),
             finishing: Default::default(),
@@ -2343,6 +2533,8 @@ impl Streaming {
             cover_current: false,
             forced_cover: None,
             mesh: true,
+            gpu: None,
+            mesh_wave: Default::default(),
             band: None,
             band_ranked: None,
             immediate_faces: None,
@@ -2453,6 +2645,7 @@ impl Streaming {
             self.dropped_new.remove(&key);
             self.failed.remove(&key);
             self.decorated.insert(key);
+            self.decoration_look.changed.push(key);
             self.decorated_scan.dirty = true;
             self.protos.remove(&key);
             self.light_views.remove(&key);
@@ -2505,6 +2698,7 @@ impl Streaming {
     pub fn reload_resources(&mut self, world: &mut World, context: Arc<WorkerContext>) {
         world.mesh_reads_two_above = context.render.connected.reads_two_above();
         *self.shared.context.write().unwrap() = context;
+        self.mesh_on_gpu();
         self.reload_sections(world);
     }
     /// `LevelExtractor.allChanged`: discard mesh work made before the reload and
@@ -2726,6 +2920,7 @@ impl Streaming {
                 continue;
             }
             self.protos.insert(key, Some(proto));
+            self.decoration_look.changed.push(key);
             self.written.insert(key);
         }
         for key in &failed {
@@ -2739,6 +2934,7 @@ impl Streaming {
         // around it wait for the failed one, which is asked for again later.
         if failed.is_empty() {
             self.decorated.insert((x, z));
+            self.decoration_look.changed.push((x, z));
             self.decorated_scan.dirty = true;
         }
         if world.chunks.contains_key(&(x, z)) {
@@ -2755,6 +2951,31 @@ impl Streaming {
             }
         }
     }
+    /// A decoration of the chain ended, and `protos` came back from it.
+    fn receive_decorated_next(
+        &mut self,
+        x: i32,
+        z: i32,
+        protos: Vec<((i32, i32), Proto)>,
+        world: &World,
+    ) {
+        self.generation_scan.exhausted = false;
+        // Not there after `abort_generation`.
+        if self.chained.remove(&(x, z)) {
+            self.decorating -= 1;
+        }
+        self.keep_chained((protos.into_iter()).filter(|(key, _)| !world.chunks.contains_key(key)));
+        self.decorated.insert((x, z));
+        self.decoration_look.changed.push((x, z));
+        self.decorated_scan.dirty = true;
+    }
+    fn keep_chained(&mut self, protos: impl IntoIterator<Item = ((i32, i32), Proto)>) {
+        for (key, proto) in protos {
+            self.protos.insert(key, Some(proto));
+            self.decoration_look.changed.push(key);
+            self.written.insert(key);
+        }
+    }
     /// Saved proto chunks come back; those now out of range are dropped by
     /// the next `update`.
     fn receive_saved(&mut self, protos: Vec<((i32, i32), Proto)>, world: &World) {
@@ -2766,6 +2987,7 @@ impl Streaming {
                 continue;
             }
             self.protos.insert(key, Some(proto));
+            self.decoration_look.changed.push(key);
         }
     }
     /// A read-only view of checked-out protos independent of the streaming borrow.
@@ -2868,6 +3090,7 @@ impl Streaming {
             return None;
         }
         self.decorated.insert(key);
+        self.decoration_look.changed.push(key);
         // Generated columns are saved like edited ones, as vanilla saves
         // every chunk it generates (marked once the column is installed).
         let fresh = chunk.fresh;
@@ -2969,6 +3192,7 @@ impl Streaming {
             return;
         }
         self.protos.insert((x, z), Some(proto));
+        self.decoration_look.changed.push((x, z));
         if let Some(view) = view {
             self.light_views.insert((x, z), Arc::new(view));
         }
@@ -3293,6 +3517,7 @@ impl Streaming {
                     } else if self.in_range(x, z, 4) || self.near_finished(x, z, 2) {
                         self.light_views.remove(&(x, z));
                         self.protos.insert((x, z), Some(proto));
+                        self.decoration_look.changed.push((x, z));
                         if decorated || !self.decorates {
                             self.decorated_scan.dirty = true;
                             self.decorated.insert((x, z));
@@ -3301,6 +3526,9 @@ impl Streaming {
                 }
                 Done::Decorated(x, z, region, finals, writes) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
+                }
+                Done::DecoratedNext(x, z, protos) => {
+                    self.receive_decorated_next(x, z, protos, world);
                 }
                 Done::Generated(chunk, read) => {
                     if let Some(chunk) = self.receive_generated(chunk, read, world) {
@@ -3624,6 +3852,8 @@ impl Streaming {
                     decorated.contains(&(x, z)) || chunks.contains_key(&(x, z))
                 });
             self.order_area = Some((self.center, self.radius));
+            self.decoration_waits.clear();
+            self.decoration_look.all_at = None;
             let ranges = Ranges {
                 center: self.center,
                 radius: self.radius,
@@ -3636,7 +3866,9 @@ impl Streaming {
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
-        if self.decorates && self.decorating < workers * 2 * scale && !self.protos.is_empty() {
+        if !self.decorates || self.protos.is_empty() {
+            self.decoration_look.changed.clear();
+        } else if self.decorating < workers * CHAINED {
             // A wanted chunk holds back higher-ranked ones only if it can be
             // decorated: its 3x3 neighbourhood is (or will be) generated as
             // protos, none of them already final. A failed neighbour is none
@@ -3662,7 +3894,12 @@ impl Streaming {
             };
             // Out for the call: ranking reads the streamer's ranges.
             let mut order = std::mem::take(&mut self.decoration_order);
-            let mut wanted = {
+            let mut look = std::mem::take(&mut self.decoration_look);
+            // Without a decoration in flight nothing may change until something is found.
+            let all = self.alias.is_some()
+                || self.decorating == 0
+                || (look.all_at).is_none_or(|at| now.duration_since(at) >= UPDATE_PERIOD);
+            {
                 let ranges = Ranges {
                     center: self.center,
                     radius: self.radius,
@@ -3673,47 +3910,73 @@ impl Streaming {
                     band: self.band.as_ref(),
                     alias: &self.alias,
                 };
-                decoration_queue(
-                    &mut order,
-                    self.protos
-                        .iter()
-                        .filter(|&(&(x, z), proto)| {
-                            proto.is_some()
-                                && !self.decorated.contains(&(x, z))
-                                && !world.chunks.contains_key(&(x, z))
-                                && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
-                        })
-                        .map(|(&k, _)| k),
-                    |x, z| ranges.priority(x, z),
-                )
-            };
+                // Its proto chunk may be out for a decoration beside it.
+                let wanted = |(x, z): (i32, i32)| {
+                    !self.decorated.contains(&(x, z))
+                        && !self.chained.contains(&(x, z))
+                        && !world.chunks.contains_key(&(x, z))
+                        && (ranges.in_range(x, z, 2) || ranges.near_finished(x, z, 1))
+                };
+                if all {
+                    look.changed.clear();
+                    look.all_at = Some(now);
+                    look.queue = decoration_queue(
+                        &mut order,
+                        self.protos.keys().copied().filter(|&at| wanted(at)),
+                        |x, z| ranges.priority(x, z),
+                    );
+                } else {
+                    // A chunk waits for those within two of it. One without a rank gets it when all are
+                    // looked at.
+                    let near: FxHashSet<_> = (look.changed.drain(..))
+                        .flat_map(|(x, z)| (0..25).map(move |i| (x + i % 5 - 2, z + i / 5 - 2)))
+                        .collect();
+                    look.queue.extend(
+                        (near.into_iter())
+                            .filter(|at| self.protos.contains_key(at) && wanted(*at))
+                            .filter_map(|(x, z)| Some((order.rank(x, z)?, x, z)))
+                            .map(std::cmp::Reverse),
+                    );
+                }
+            }
             self.decoration_order = order;
-            if !wanted.is_empty() {
+            if !look.queue.is_empty() {
                 // Most wanted chunks are blocked, and the same neighbours are
                 // asked about for each of them: what `waits_for` says is kept for
                 // the pass (nothing it reads changes in it but `decorated`, which
                 // updates the entry). Without it, scheduling at render distance 32
                 // took most of the thread that runs it while the world loaded.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
-                while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= workers * 2 * scale {
+                while self.decorating < workers * CHAINED {
+                    let Some(std::cmp::Reverse((_, x, z))) = look.queue.pop() else {
                         break;
-                    }
-                    let alias = self.alias.clone();
-                    let stored = move |x: i32, z: i32| alias.chunk(x, z);
-                    if self
-                        .decoration_order
-                        .blocked_stored(x, z, stored, |nx, nz| {
-                            if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
-                                return known;
-                            }
-                            let known = waits_for(self, nx, nz);
-                            waiting.borrow_mut().insert((nx, nz), known);
-                            known
-                        })
+                    };
+                    // Queued by an earlier pass, or twice.
+                    if self.decorated.contains(&(x, z))
+                        || self.chained.contains(&(x, z))
+                        || !self.protos.contains_key(&(x, z))
                     {
                         continue;
                     }
+                    let alias = self.alias.clone();
+                    let stored = |x: i32, z: i32| alias.chunk(x, z);
+                    let last = self.decoration_waits.get(&(x, z)).copied();
+                    let waits = self.decoration_order.blocker(x, z, last, stored, |nx, nz| {
+                        if let Some(&known) = waiting.borrow().get(&(nx, nz)) {
+                            return known;
+                        }
+                        // The chain keeps the order of what is in it.
+                        let known = !self.chained.contains(&(nx, nz)) && waits_for(self, nx, nz);
+                        waiting.borrow_mut().insert((nx, nz), known);
+                        known
+                    });
+                    if let Some(waits) = waits {
+                        if last != Some(waits) {
+                            self.decoration_waits.insert((x, z), waits);
+                        }
+                        continue;
+                    }
+                    self.decoration_waits.remove(&(x, z));
                     // On an aliased level a neighbour across the aliased edge is its stored chunk:
                     // the region's slots hold it where its alias lies.
                     let keys: [(i32, i32); 9] = std::array::from_fn(|i| {
@@ -3732,8 +3995,40 @@ impl Streaming {
                     let has_final = keys.iter().any(|k| world.chunks.contains_key(k));
                     if has_final && !self.saves_beside_final {
                         self.decorated.insert((x, z));
+                        look.changed.push((x, z));
                         self.decorated_scan.dirty = true;
                         waiting.borrow_mut().insert((x, z), false);
+                        continue;
+                    }
+                    let whole = |k: &(i32, i32)| match self.protos.get(k) {
+                        Some(Some(proto)) => self.generated(proto),
+                        _ => true,
+                    };
+                    if !has_final && keys.iter().all(whole) {
+                        let priority = self.distance(x, z) * 4 + 1;
+                        let protos = std::cell::RefCell::new(&mut self.protos);
+                        let there = |k| matches!(protos.borrow().get(&k), Some(Some(_)));
+                        let take = |k| {
+                            self.light_views.remove(&k);
+                            let proto = protos.borrow_mut().insert(k, None).flatten();
+                            proto.expect("present proto")
+                        };
+                        let added = (self.shared.chain).add((x, z), keys, priority, there, take);
+                        if let Some(now) = added {
+                            self.decorating += 1;
+                            self.chained.insert((x, z));
+                            // Those that waited for it can join the chain.
+                            look.changed.push((x, z));
+                            waiting.borrow_mut().insert((x, z), false);
+                            if now {
+                                self.submit(Some((x, z)), 1, Job::DecorateNext(x, z));
+                            }
+                        }
+                        continue;
+                    }
+                    // The chain may still write into the final chunks.
+                    let chained = |i| self.chained.contains(&stored(x + i % 5 - 2, z + i / 5 - 2));
+                    if (0..25).any(chained) {
                         continue;
                     }
                     if !keys.iter().all(|k| {
@@ -3763,9 +4058,11 @@ impl Streaming {
                     self.submit(Some((x, z)), 1, Job::Decorate(x, z, region, finals));
                 }
             }
+            self.decoration_look = look;
         }
         hz_laps.lap("st_decorate");
-        self.schedule_generation(world, workers * 3 * scale);
+        let deferred = self.saves.deferred_jobs();
+        self.schedule_generation(world, (workers * 3 * scale).max(deferred));
         hz_laps.lap("st_generate");
         // Lighting once all neighbours exist, nearest first and only as
         // much of it as the workers can chew. Vanilla's light engine also
@@ -3776,7 +4073,12 @@ impl Streaming {
         // were queued for (#3629). What stays in `dirty_light` is asked
         // for again, from the current centre, as capacity frees.
         if !world.dirty_light.is_empty() {
-            let room = (workers * 4 * scale).saturating_sub(self.lighting.len());
+            let room = workers * 4 * scale;
+            let room = match self.shared.gpu_light.get() {
+                Some(gpu) if gpu.is_open() => room.max(gpu_light::ROOM),
+                _ => room,
+            };
+            let room = room.saturating_sub(self.lighting.len());
             {
                 let ranges = self.ranges();
                 for &(x, z) in world.dirty_light.iter() {
@@ -3869,7 +4171,12 @@ impl Streaming {
         // Meshes waiting for upload count too: when uploads fall behind (a
         // low frame rate at a wide distance), meshing on held gigabytes of
         // them until the system swapped.
-        let room = (self.workers * 32).saturating_sub(self.meshing.len() + self.upload_backlog);
+        let in_flight = self.workers * 32;
+        let in_flight = match self.shared.gpu_mesher() {
+            Some(gpu) if gpu.is_open() => in_flight.max(gpu_mesh::ROOM),
+            _ => in_flight,
+        };
+        let room = in_flight.saturating_sub(self.meshing.len() + self.upload_backlog);
         // Column by column: skip scanning dirty columns entirely when no mesh
         // room is available or nothing is dirty.
         if room > 0 && !world.dirty_sections.is_empty() {
@@ -3988,8 +4295,10 @@ impl Streaming {
                 &mut batch,
             );
             self.meshed_total += resolved as u64;
+            let on_cpu = !self.mesh_wave.goes_on(now, submitted);
             for job in &mut batch {
                 if let Job::Mesh(x, _, z, .., settings) = &mut job.job {
+                    settings.on_cpu = on_cpu;
                     settings.distant =
                         self.distant_detail
                             .assign(self.center, &self.alias, (*x, *z));
@@ -4185,6 +4494,10 @@ impl Streaming {
         self.failed.clear();
         self.decorating = 0;
         self.decorating_finals.clear();
+        // To be saved: earlier decorations wrote into them.
+        self.chained.clear();
+        let protos = self.shared.chain.clear();
+        self.keep_chained(protos);
         self.finishing.clear();
         self.decorated_scan.dirty = true;
         self.viewing.clear();
@@ -4216,6 +4529,7 @@ impl Streaming {
         self.light_views.shrink_to_fit();
         self.decorated.shrink_to_fit();
         self.decorating_finals.shrink_to_fit();
+        self.chained.shrink_to_fit();
         self.viewing.shrink_to_fit();
         self.finishing.shrink_to_fit();
         self.lighting.shrink_to_fit();
@@ -4372,6 +4686,7 @@ impl Streaming {
                 self.saves.save_protos(&refs);
                 for proto in protos {
                     self.protos.insert(proto.pos, Some(proto.proto));
+                    self.decoration_look.changed.push(proto.pos);
                 }
             }
         } else {
@@ -5474,6 +5789,9 @@ impl Ranges<'_> {
     /// circles, so a fixed margin alone misses the corners of those squares
     /// (render distance 2 never finished the chunks next to the player).
     fn near_finished(&self, x: i32, z: i32, reach: i32) -> bool {
+        if !self.alias.is_some() {
+            return self.near_finished_flat(x, z, reach);
+        }
         self.images(x, z)
             .any(|(x, z)| self.near_finished_flat(x, z, reach))
     }
@@ -5499,6 +5817,9 @@ impl Ranges<'_> {
             || self.in_band(x, z, 1 + reach)
     }
     fn in_range(&self, x: i32, z: i32, margin: i32) -> bool {
+        if !self.alias.is_some() {
+            return self.in_range_flat(x, z, margin);
+        }
         self.images(x, z)
             .any(|(x, z)| self.in_range_flat(x, z, margin))
     }
@@ -5756,6 +6077,10 @@ const INLINE_RELIGHT_MAX: usize = 4096;
 /// 50 ms), and more often while `pump_chunks` fills the tick's slack (each time
 /// a job finishes, 5 ms apart at most); a window updates once a frame.
 const UPDATE_PERIOD: std::time::Duration = std::time::Duration::from_millis(50);
+
+/// The decorations handed out at once, for each worker: more than it does in a tick, as most of them wait for
+/// another one (`decoration_chain`).
+const CHAINED: usize = 64;
 
 /// Whether a mesh job may be admitted for the current in-flight work: cold
 /// (no mesh timing estimate yet) and an empty workload (no job in flight yet,
@@ -7674,6 +7999,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            on_cpu: false,
             merge_distant: false,
         };
         let mut meshed = FxHashSet::default();
@@ -7843,6 +8169,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant: false,
+            on_cpu: false,
             merge_distant: false,
         }
     }

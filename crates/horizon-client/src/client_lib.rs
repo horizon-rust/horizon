@@ -3,9 +3,14 @@
 #![forbid(unsafe_code)]
 extern crate self as horizon_client;
 #[cfg(test)]
+#[cfg(not(feature = "game-allocator"))]
 #[global_allocator]
 static TEST_ALLOCATOR: horizon_threads::allocation_probe::Allocator =
     horizon_threads::allocation_probe::Allocator;
+// For the benchmarks: the game's own allocator, for timings that stand for the game.
+#[cfg(feature = "game-allocator")]
+#[global_allocator]
+static GAME_ALLOCATOR: horizon_threads::GameAllocator = horizon_threads::GAME_ALLOCATOR;
 pub mod advancements;
 pub mod ambience;
 pub mod animate_tick;

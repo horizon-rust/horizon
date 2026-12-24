@@ -9,6 +9,8 @@ pub use block_layers::BlockLayerTable;
 pub use mod_api::client::mesher::TintSource;
 mod fluid;
 pub mod fluid_records;
+#[doc(hidden)]
+pub mod gpu_tables;
 mod leaf_culling;
 mod lighting;
 pub mod meshlet;
@@ -49,6 +51,7 @@ pub use mod_tint::{
     ModTintValues, has_custom_block_tint_sources, register_block_tint_sources,
     register_color_resolvers,
 };
+pub(crate) use sides::grouping;
 #[cfg(test)]
 pub(crate) use sides::sort_tinted;
 pub use sides::{Part, Sides, group_parts};
@@ -618,6 +621,7 @@ impl QuadLook {
     }
 }
 
+#[derive(Clone)]
 pub struct SectionMesh {
     pub solid: Vec<TerrainVertex>,
     /// One source per quad when a shader pack meshes terrain; independent of its sprite
@@ -731,6 +735,34 @@ impl SectionMesh {
     /// boundary when shader packs with vertex displacement (e.g. waving foliage, water) are active.
     pub const BOUNDS_PAD: f32 = 0.5;
 
+    /// How many solid quads it has: a mesh the GPU made has them only packed.
+    pub fn solid_quads(&self) -> usize {
+        if self.solid.is_empty() {
+            self.sides.quads() as usize
+        } else {
+            self.solid.len() / 4
+        }
+    }
+    /// Finishes a mesh whose `quads` solid quads came sorted and packed (`packed`), as `sort_solid` does.
+    pub(crate) fn take_packed(&mut self, quads: u32, ends: [u32; 14], planes: [f32; 7]) {
+        self.pack_translucent();
+        if quads == 0 {
+            return;
+        }
+        self.sides = Sides::sorted(ends, planes);
+        if meshlet::packing_meshlets() {
+            meshlet::build_section_meshlets_into(
+                &self.sides,
+                &[],
+                &self.packed,
+                &mut self.meshlets,
+            );
+        }
+        if narrow::narrowing() {
+            self.narrow = narrow::narrow(&mut self.packed, quads as usize, &[]);
+        }
+    }
+
     /// Retain geometry capacity after an upload, but none of its old contents.
     pub fn clear(&mut self) {
         self.solid.clear();
@@ -835,8 +867,11 @@ impl SectionMesh {
             self.narrow = narrow::narrow(&mut self.packed, quads, sources);
             self.narrow_sourced = self.narrow && !sources.is_empty();
         }
+        self.pack_translucent();
+    }
+    /// The translucent quads' records; a shader pack draws their vertices.
+    fn pack_translucent(&mut self) {
         self.translucent_packed.clear();
-        // A shader pack draws translucent vertices.
         if narrow::narrowing() && !narrow::sourcing() {
             fluid_records::pack(&self.translucent, &mut self.translucent_packed);
         }

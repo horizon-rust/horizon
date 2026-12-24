@@ -236,6 +236,33 @@ impl FaceVisibility {
             }
         }
     }
+    /// What `should_render_face` reads of a state, for a GPU's table:
+    /// its faces' shape IDs, its block, and its skip rule (`SkipRendering` order), `bars_tag`,
+    /// `face_occluding_ice_tag`, connections and connection properties.
+    pub fn export_state(&self, id: BlockStateId) -> Option<([u32; 6], u32, [u8; 5])> {
+        let s = self.states.get(id.0 as usize)?;
+        let rule = [
+            s.definition.skip as u8,
+            u8::from(s.definition.bars_tag),
+            u8::from(s.definition.face_occluding_ice_tag),
+            s.connections,
+            s.connection_properties,
+        ];
+        Some((s.faces, s.block.0, rule))
+    }
+    /// The number of face shapes, and by `own * shapes + neighbour`
+    /// whether a face shows against its neighbour's (`should_render_face`'s join).
+    pub fn export_joins(&self) -> (usize, Vec<bool>) {
+        let n = self.faces.len();
+        let joins = (0..n * n)
+            .map(|i| {
+                let (own, neighbour) = (&self.faces[i / n], &self.faces[i % n]);
+                own.join_is_not_empty(neighbour, ShapeOp::ONLY_FIRST)
+                    .unwrap_or(true)
+            })
+            .collect();
+        (n, joins)
+    }
     /// The state's occlusion face toward `direction` (`getFaceOcclusionShape`) and
     /// its shared ID: 0 is the empty singleton, 1 the full-block singleton.
     pub fn occlusion_face(

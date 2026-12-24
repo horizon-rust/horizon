@@ -1,12 +1,12 @@
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-pub const KINDS: [&str; 7] = [
-    "load", "generate", "decorate", "finish", "light", "mesh", "other",
+pub const KINDS: [&str; 10] = [
+    "load", "generate", "decorate", "finish", "light", "mesh", "other", "unpack", "lit", "meshed",
 ];
 static ENABLED: AtomicBool = AtomicBool::new(false);
-static NANOS: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
-static COUNT: [AtomicU64; 7] = [const { AtomicU64::new(0) }; 7];
+static NANOS: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
+static COUNT: [AtomicU64; 10] = [const { AtomicU64::new(0) }; 10];
 const UNSEEDED: u64 = u64::MAX;
-static EWMA_NANOS: [AtomicU64; 7] = [const { AtomicU64::new(UNSEEDED) }; 7];
+static EWMA_NANOS: [AtomicU64; 10] = [const { AtomicU64::new(UNSEEDED) }; 10];
 pub fn enable(on: bool) {
     ENABLED.store(on, Ordering::Relaxed);
 }

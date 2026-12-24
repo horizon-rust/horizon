@@ -1,0 +1,21 @@
+// One quad of the general kind (`others`): its record, kept until its section has a place.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "mesh.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = (gl_WorkGroupID.y * 256u + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(counts[N_OTHERS], cap_others)) return;
+    uint head = others[i * 3u], word = others[i * 3u + 1u], rank = others[i * 3u + 2u];
+    uint w[6], ends[6];
+    uint kind = pack(item_quad(head >> 12, head & 4095u, word, rank >> 31 != 0u), w, ends);
+    [[unroll]] for (uint k = 0u; k < 6u; k++) {
+        shaded[i * 13u + k] = w[k];
+        shaded[i * 13u + 6u + k] = ends[k];
+    }
+    shaded[i * 13u + 12u] = kind;
+    if (kind == BOXED) atomicAdd(JOB(head >> 12, J_BOX), 1u);
+    if (kind == WHOLE) atomicAdd(JOB(head >> 12, J_FULL), 1u);
+}

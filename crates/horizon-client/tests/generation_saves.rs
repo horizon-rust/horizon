@@ -607,9 +607,9 @@ fn saved_proto_block_entities_keep_their_id() {
 
 /// What the game's generator, `Persistent`, passes on of beside-final decoration: the block
 /// entities a decoration made in a chunk saved by an older version reach `World` only if
-/// `Persistent` forwards `final_block_entities` (the trait default is none).
+/// `Persistent` forwards `final_block_entities` (the trait default is none). So with `defer`.
 #[test]
-fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
+fn persistent_forwards_block_entities_of_final_chunks_and_deferred_chunks() {
     use horizon_client::{
         chunk::block_entity::BlockEntity,
         save::{Persistent, SaveDir},
@@ -623,6 +623,19 @@ fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
         }
         fn finish(&self, _: Proto) -> Chunk {
             Chunk::empty(0, 0)
+        }
+        fn defer(
+            &self,
+            _: &mut (),
+            _: i32,
+            _: i32,
+            ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+        ) -> bool {
+            ready()();
+            true
+        }
+        fn deferred_jobs(&self) -> usize {
+            1024
         }
         fn final_block_entities(
             &self,
@@ -660,6 +673,13 @@ fn persistent_forwards_the_block_entities_decoration_made_in_a_final_chunk() {
     let made = generator.final_block_entities(&[(&proto, &[([1, 64, 2], 5)])]);
     assert_eq!(made.len(), 1, "Persistent drops the block entities");
     assert_eq!(made[0].0, (1, 64, 2));
+    // And the chunks something else makes (terrain on the GPU).
+    let mut calls = 0;
+    let deferred = generator.defer(&mut (), 0, 0, &mut || {
+        calls += 1;
+        Box::new(|| {})
+    });
+    assert!(deferred && calls == 1 && generator.deferred_jobs() == 1024);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

@@ -261,6 +261,11 @@ const fn fluid_shade(nether: bool, shader_pack_lighting: bool, face: Direction) 
     }
 }
 
+/// The overworld's quantized shades by `Direction`, for a GPU table.
+pub(super) fn quantized_shades() -> [f32; 6] {
+    Direction::ALL.map(|d| fluid_shade(false, false, d).quantized)
+}
+
 /// Emits one fluid cell at section-relative `[x, y, z]`. `parts` holds the client `BlockPart`
 /// answers read here: a face a neighbour hides (`should_hide_adjacent_fluid_face`) is not drawn,
 /// and a side uses the overlay sprite where its neighbour says so (`should_display_fluid_overlay`).

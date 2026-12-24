@@ -205,6 +205,7 @@ impl TerrainBlockStates for GenBlockStates {
 /// The seed-independent resources, at the path the internals list names.
 pub mod data;
 pub use data::GeneratorData;
+pub mod gpu;
 #[cfg(test)]
 use data::{RING_CACHE_LIMIT, build_tags};
 mod noise_settings;
@@ -2575,6 +2576,15 @@ trait SeededPipeline: Send + Sync {
     }
     /// Empty the caches that only spare work ([`OverworldGenerator::release_caches`]).
     fn release_caches(&self) {}
+    /// [`OverworldGenerator::gpu_parts`].
+    fn gpu_parts(&self) -> Result<gpu::Parts<'_>, String>;
+    fn gpu_prepare(&self, worker: &mut WorkerState, pos: ChunkPos) -> Option<gpu::Prepared>;
+    fn gpu_proto(
+        &self,
+        tile: &gpu::Tile,
+        pos: ChunkPos,
+        prepared: gpu::Prepared,
+    ) -> Result<ProtoChunk, GeneratorError>;
     /// The exact `end_island_decorated` origins in a chunk, without terrain.
     fn end_island_origins(&self, chunk: ChunkPos) -> Vec<[i32; 3]>;
     fn sea_level(&self) -> i32;
@@ -2758,6 +2768,20 @@ where
         self.lattice_cache.clear();
         self.surface_levels.clear();
         self.carver_cache.clear();
+    }
+    fn gpu_parts(&self) -> Result<gpu::Parts<'_>, String> {
+        self.gpu_level()
+    }
+    fn gpu_prepare(&self, worker: &mut WorkerState, pos: ChunkPos) -> Option<gpu::Prepared> {
+        self.gpu_prepare_chunk(worker, pos)
+    }
+    fn gpu_proto(
+        &self,
+        tile: &gpu::Tile,
+        pos: ChunkPos,
+        prepared: gpu::Prepared,
+    ) -> Result<ProtoChunk, GeneratorError> {
+        self.gpu_proto_chunk(tile, pos, prepared)
     }
     fn cache_census(&self) -> CacheCensus {
         let (biome_chunks, biome_bytes) = self.biome_cache.census();

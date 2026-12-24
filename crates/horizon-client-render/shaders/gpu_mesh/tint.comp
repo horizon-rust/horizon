@@ -1,0 +1,83 @@
+// The blended biome colours of one layer of a section (`Tints::get`): for each kind its quads read,
+// 256 colours, each the mean of the 5 x 5 blocks around it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 256) in;
+#define SIDE_ 20u
+shared uint first_color;
+shared uint of_block[400];
+shared uint color_[400];
+shared uvec2 across[320]; // sums over five in a row: red | blue << 16, green
+
+double at_(uint i) {
+    return packDouble2x32(uvec2(math_[i], math_[i + 1u]));
+}
+double corner_(uint gradient, dvec2 p) {
+    double attenuation = 0.5LF - p.x * p.x - p.y * p.y - 0.0LF * 0.0LF;
+    if (attenuation < 0.0LF) return 0.0LF;
+    double squared = attenuation * attenuation;
+    const vec2 G[12] = vec2[](vec2(1, 1), vec2(-1, 1), vec2(1, -1), vec2(-1, -1), vec2(1, 0), vec2(-1, 0), vec2(1, 0),
+                              vec2(-1, 0), vec2(0, 1), vec2(0, -1), vec2(0, 1), vec2(0, -1));
+    dvec2 g = dvec2(G[gradient]);
+    return squared * squared * (g.x * p.x + g.y * p.y);
+}
+uint gradient(uint i, uint j) {
+    return math_[(i + math_[j & 255u]) & 255u] % 12u;
+}
+float get2(double x, double y) {
+    x = x + at_(256u);
+    y = y + at_(258u);
+    double skew = at_(260u), unskew = at_(262u);
+    double shift = (x + y) * skew;
+    int i = int(floor(x + shift)), j = int(floor(y + shift));
+    double back = double(i + j) * unskew;
+    double dx = x - (double(i) - back), dy = y - (double(j) - back);
+    uint a = dx > dy ? 1u : 0u, b = 1u - a;
+    uint u = uint(i) & 255u, v = uint(j) & 255u;
+    double first = corner_(gradient(u, v), dvec2(dx, dy));
+    double second = corner_(gradient(u + a, v + b), dvec2(dx - double(a) + unskew, dy - double(b) + unskew));
+    double third = corner_(gradient(u + 1u, v + 1u), dvec2(dx - 1.0LF + 2.0LF * unskew, dy - 1.0LF + 2.0LF * unskew));
+    return float(70.0LF * (first + second + third));
+}
+uint color_at(uint biome_, uint kind, ivec2 block_) {
+    if (kind == 1u && colors[biome_ * 5u + 4u] != 0u)
+        return double(get2(double(block_.x) * 0.0225LF, double(block_.y) * 0.0225LF)) < -0.1LF ? 0x4C763Cu : 0x6A7039u;
+    return colors[biome_ * 5u + kind - 1u];
+}
+
+void main() {
+    uint id = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (id >= min(counts[N_TINTWORK], cap_tintwork)) return;
+    uint layer = tintwork[id], kinds = layers[layer * 2u];
+    ivec3 origin = origin_of(JOB(layer >> 4, J_KEY)) + ivec3(-2, layer & 15u, -2);
+    uint r = gl_LocalInvocationIndex, need = bitCount(kinds) * 256u;
+    if (r == 0u) {
+        first_color = atomicAdd(counts[N_TINTS], need);
+        bool full = first_color + need > cap_tints;
+        if (full) atomicOr(counts[N_ERRORS], ERR_FULL);
+        // The batch is refused; what still runs must read inside the list.
+        layers[layer * 2u + 1u] = full ? 0u : first_color;
+    }
+    barrier();
+    uint to = first_color;
+    if (to + need > cap_tints) return;
+    for (uint i = r; i < 400u; i += 256u) of_block[i] = biome(origin + ivec3(i % SIDE_, 0, i / SIDE_));
+    for (uint left = kinds; left != 0u; left &= left - 1u, to += 256u) {
+        uint kind = findLSB(left);
+        barrier();
+        for (uint i = r; i < 400u; i += 256u)
+            color_[i] = color_at(of_block[i], kind, corner * 16 + origin.xz + ivec2(i % SIDE_, i / SIDE_));
+        barrier();
+        for (uint i = r; i < 320u; i += 256u) {
+            uint from = i / 16u * SIDE_ + i % 16u;
+            uvec2 sum = uvec2(0u);
+            [[unroll]] for (uint k = 0u; k < 5u; k++) sum += uvec2(color_[from + k] & 0xFF00FFu, color_[from + k] >> 8 & 0xFFu);
+            across[i] = sum;
+        }
+        barrier();
+        uvec2 sum = uvec2(0u);
+        [[unroll]] for (uint k = 0u; k < 5u; k++) sum += across[r + 16u * k];
+        tints[to + r] = (sum.x >> 16) / 25u << 16 | sum.y / 25u << 8 | (sum.x & 0xFFFFu) / 25u;
+    }
+}

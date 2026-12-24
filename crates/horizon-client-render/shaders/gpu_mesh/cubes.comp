@@ -1,0 +1,32 @@
+// One whole face of a block's cube: a 24-byte record.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "mesh.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = (gl_WorkGroupID.y * 256u + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(counts[N_CUBES], cap_cubes)) return;
+    uint head = cubes[i * 3u], word = cubes[i * 3u + 1u], rank = cubes[i * 3u + 2u];
+    uint job = head >> 12, cell = head & 4095u, face = ITEM_FACE(word);
+    ivec3 g = origin_of(JOB(job, J_KEY)) + cell_of(cell);
+    Quad q;
+    shade_face(job, cell, g, block(g), face, rank >> 31 != 0u, q);
+    uint l[4];
+    [[unroll]] for (uint k = 0u; k < 4u; k++) l[k] = (q.light[k] & 0xFFu) >> 2 | (q.light[k] >> 10) << 6;
+    uint slot = slot_of(job, ITEM_PART(word), rank), to = slot * 6u;
+    if (slot >= cap_arena) return;
+    arena[to] = q.tint | q.alpha << 24;
+    arena[to + 1u] = q.gray[0] | q.gray[1] << 8 | q.gray[2] << 16 | q.gray[3] << 24;
+    arena[to + 2u] = FACE(face, 18u);
+    arena[to + 3u] = q.layer | l[0] << 16;
+    arena[to + 4u] = l[1] | l[2] << 12;
+    // The template is the block at the origin: a face on its far side lies at 1, and at 16 it is
+    // block 15's with the side bit.
+    uint orient = FACE(face, 19u), nibble = 4u * (orient >> 12 & 3u);
+    uint place_ = (cell & 15u) | (cell >> 8) << 4 | (cell >> 4 & 15u) << 8;
+    bool far = (orient & 0xFFFu) != 0u, last = far && (place_ >> nibble & 15u) == 15u;
+    place_ += far && !last ? 1u << nibble : 0u;
+    arena[to + 5u] = l[3] | (orient & 0x3F000u | place_ | uint(last) << 14) << 12;
+}

@@ -97,6 +97,7 @@ impl Streaming {
             leaf_culling: self.leaf_culling,
             defer: false,
             distant: false,
+            on_cpu: false,
             // A shader pack's decoder and the ray scene's vertices do not take merged quads,
             // and a pack that reads per-quad looks keeps smooth light.
             merge_distant: !self.shader_pack
@@ -168,6 +169,7 @@ mod tests {
             leaf_culling: LeafCullingMode::Off,
             defer: false,
             distant,
+            on_cpu: false,
             merge_distant: false,
         }
     }

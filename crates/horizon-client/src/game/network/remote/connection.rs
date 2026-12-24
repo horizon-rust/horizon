@@ -266,6 +266,9 @@ impl Game<'_> {
         );
         streaming.remote = true;
         streaming.radius = self.settings.render_distance;
+        if let Some((folder, compare)) = self.settings.gpu_chunk_loading() {
+            streaming.use_gpu(&folder, compare);
+        }
         self.streaming = streaming;
         self.world = Game::world_for_mods(self.res.facts().air, 0);
         self.save = Arc::new(SaveDir::new(
@@ -590,6 +593,9 @@ impl Game<'_> {
         );
         streaming.remote = true;
         streaming.radius = self.settings.render_distance;
+        if let Some((folder, compare)) = self.settings.gpu_chunk_loading() {
+            streaming.use_gpu(&folder, compare);
+        }
         self.streaming = streaming;
         self.world = Game::world_for_mods(self.res.facts().air, 0);
         self.save = Arc::new(SaveDir::new(

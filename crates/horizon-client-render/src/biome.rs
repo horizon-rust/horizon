@@ -647,6 +647,11 @@ impl Biomes {
             frozen: info.frozen,
         })
     }
+    /// The noise swamp grass reads, for a GPU table.
+    #[doc(hidden)]
+    pub fn info_noise(&self) -> &SimplexNoise {
+        &self.info_noise
+    }
     pub fn grass(&self, id: u16, x: f64, z: f64) -> u32 {
         let b = self.get(id);
         match b.modifier {

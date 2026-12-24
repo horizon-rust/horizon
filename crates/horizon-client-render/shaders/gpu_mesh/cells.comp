@@ -1,0 +1,296 @@
+// 64 cells of a section that may show something: which quads they give, how many of each part and in
+// which order, and what their section must know of them.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "common.glsl"
+#include "mesh.glsl"
+#define CELLS 64u
+layout(local_size_x = 64) in;
+shared uvec4 totals_a[16], totals_b[16];
+shared uint totals_c[16];
+shared uint lo[3], hi[3], plane_[6], seen, animated[4];
+shared uint first_cube, first_other, first_clear;
+
+/// Floats as integers of the same order.
+uvec3 ordered(vec3 v) {
+    uvec3 bits = floatBitsToUint(v);
+    return mix(bits | 0x80000000u, ~bits, notEqual(bits & 0x80000000u, uvec3(0u)));
+}
+
+// What this cell's quads add up to. Picked by comparing, not by index: indexed variables go to memory.
+uvec4 count_a, count_b;
+uint count_others;
+vec3 low, high;
+vec3 side_low, side_high; // the planes of the sides facing +x, +y, +z and of those facing back
+uint sides_mine;
+uvec4 animated_mine;
+#define IS(i) uvec4(equal(uvec4(i), uvec4(0u, 1u, 2u, 3u)))
+
+void add(uint part) {
+    uvec4 one = IS(part >> 1 & 3u) << (16u * (part & 1u));
+    if (part < 8u) count_a += one;
+    else count_b += one;
+}
+#define CUBES_PART 15u
+void note_layer(uint index) {
+    if (index != 0u) animated_mine |= IS(index >> 5) << (index & 31u);
+}
+/// `side` faces along its bucket's axis, on which all of `at`, a corner, tells the plane.
+void note_plane(uint side, vec3 at) {
+    if (side == 2u) return;
+    sides_mine |= 1u << side;
+    bvec3 axis = equal(uvec3(BUCKET_AXIS[side]), uvec3(0u, 1u, 2u));
+    if (side < 4u) side_low = mix(side_low, min(side_low, at), axis);
+    else side_high = mix(side_high, max(side_high, at), axis);
+}
+/// The side a face lies on. Off the 1/16 grid the block's place can round two corners together, so
+/// only the placed corners tell.
+uint side_of(uint face, uint meta, bool offset_, vec3 origin) {
+    if ((meta >> 27 & 3u) != 0u && !offset_) return meta >> 29;
+    vec3 p[4];
+    [[unroll]] for (uint i = 0u; i < 4u; i++)
+        p[i] = vec3(f(FACE(face, 3u * i)), f(FACE(face, 3u * i + 1u)), f(FACE(face, 3u * i + 2u))) + origin;
+    return bucket(p);
+}
+/// This cell's next rank in `part`.
+uint next_rank(uint part) {
+    uvec4 is = IS(part >> 1 & 3u), v = part < 8u ? count_a : count_b;
+    uint pair = v.x * is.x + v.y * is.y + v.z * is.z + v.w * is.w;
+    add(part);
+    return pair >> (16u * (part & 1u)) & 0xFFFFu;
+}
+void write_item(uint list, uint to, uvec3 item) {
+    uint cap = list == 0u ? cap_cubes : list == 1u ? cap_others : cap_clears;
+    if (to >= cap) {
+        atomicOr(counts[N_ERRORS], ERR_FULL);
+        return;
+    }
+    [[unroll]] for (uint i = 0u; i < 3u; i++) {
+        if (list == 0u) cubes[to * 3u + i] = item[i];
+        else if (list == 1u) others[to * 3u + i] = item[i];
+        else clears[to * 3u + i] = item[i];
+    }
+}
+/// The section's active cell number `n`: the last row with no more than `n` before it, then the bit.
+uint nth_cell(uint job, uint n) {
+    uint row = 0u;
+    [[unroll]] for (uint step_ = 128u; step_ != 0u; step_ >>= 1)
+        if ((active_[job * 256u + row + step_] >> 16) <= n) row += step_;
+    uint word = active_[job * 256u + row], bits = word & 0xFFFFu, left = n - (word >> 16), at = 0u;
+    [[unroll]] for (uint half_ = 8u; half_ != 0u; half_ >>= 1) {
+        uint below = bitCount(bits & ((1u << half_) - 1u));
+        if (left >= below) {
+            left -= below;
+            bits >>= half_;
+            at += half_;
+        }
+    }
+    return row << 4 | at;
+}
+
+void main() {
+    uint id = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (id >= min(counts[N_SLICES], cap_slices)) return;
+    uint slice = slices[id], job = slice >> 6, r = gl_LocalInvocationIndex;
+    uint c = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+    if (r == 0u) {
+        for (uint i = 0u; i < 3u; i++) {
+            lo[i] = 0xFFFFFFFFu;
+            hi[i] = 0u;
+        }
+        for (uint i = 0u; i < 6u; i++) plane_[i] = i < 3u ? 0xFFFFFFFFu : 0u;
+        for (uint i = 0u; i < 4u; i++) animated[i] = 0u;
+        seen = 0u;
+        // Cells are numbered by subgroup: every one must be full.
+        if (gl_NumSubgroups * gl_SubgroupSize != CELLS || gl_NumSubgroups > 16u)
+            atomicOr(counts[N_ERRORS], ERR_SUBGROUP);
+    }
+    barrier();
+
+    uint n_ = (slice & 63u) * CELLS + c;
+    bool on = n_ < JOB(job, J_ACTIVE);
+    uint cell = on ? nth_cell(job, n_) : 0u;
+    ivec3 local = cell_of(cell), g = origin_of(JOB(job, J_KEY)) + local;
+    vec3 at = vec3(local);
+    count_a = count_b = animated_mine = uvec4(0u);
+    count_others = sides_mine = 0u;
+    low = side_low = vec3(1e9);
+    high = side_high = vec3(-1e9);
+    uint kinds = 0u;
+
+    uint state = on ? block(g) : 0u, h = hot[state], biome_ = JOB(job, J_BIOME);
+    Fluid o;
+    o.drawn = 0u;
+    uint fluid_sides = 0u; // four bits a quad
+    if (state != 0u && FAMILY(h) != 0u) {
+        o = fluid_of(g, state);
+        for (uint left = o.drawn & FLUID_QUADS; left != 0u; left &= left - 1u) {
+            uint n = findLSB(left);
+            vec3 pos[4];
+            fluid_corners(g, o, n, pos);
+            [[unroll]] for (uint i = 0u; i < 4u; i++) {
+                low = min(low, pos[i]);
+                high = max(high, pos[i]);
+            }
+            // The top's sprite hangs on the flow: `fluid_quad` notes it.
+            if (n >= 2u) note_layer(fluid_sprite(o, n, false) >> 16);
+            if (o.family == 1u) {
+                add(CLEAR);
+            } else {
+                uint side = bucket(pos);
+                if (n < 8u) fluid_sides |= side << (4u * n);
+                note_plane(side, pos[0]);
+                count_others++;
+                add(side * 2u + 1u); // no opaque layer bit
+            }
+        }
+        if (o.family == 1u && (o.drawn & FLUID_QUADS) != 0u && !uniform_tint(biome_, 4u)) kinds |= 1u << 4;
+    }
+    uint picked[MAX_PARTS], models_ = 0u, visible = 0u;
+    bool ao = false, offset_ = false;
+    vec3 origin = at;
+    if (state != 0u && (h & H_MODEL) != 0u)
+        models_ = pick_models(state, ivec3(corner.x * 16 + g.x, g.y + MIN_Y, corner.y * 16 + g.z), picked);
+    if (models_ != 0u) {
+        uint mask = 0u;
+        for (uint i = 0u; i < models_; i++) mask |= models[picked[i] * 3u + 2u];
+        [[unroll]] for (uint d = 0u; d < 6u; d++)
+            if ((mask >> d & 1u) != 0u && shows(state, block(g + NORMAL[d]), d)) visible |= 1u << d;
+        if (visible == 0u && (mask & 64u) == 0u) models_ = 0u;
+        else {
+            ao = (h & 15u) == 0u && (models[picked[0] * 3u + 2u] >> 7 & 1u) != 0u;
+            offset_ = (COLD(state, 0u) >> 14 & 1u) != 0u;
+            if (offset_) origin = model_origin(state, g);
+        }
+    }
+    for (uint m = 0u; m < models_; m++) {
+        uint first_face = models[picked[m] * 3u], n = models[picked[m] * 3u + 1u], flags = models[picked[m] * 3u + 2u];
+        if ((flags & visible & 63u) == 0u && (flags & 64u) == 0u) continue;
+        for (uint i = 0u; i < n; i++) {
+            uint face = first_face + i, meta = FACE(face, 16u), cull = meta & 7u;
+            if (cull != 7u && (visible >> cull & 1u) == 0u) continue;
+            uint look = FACE(face, 17u);
+            bool clear = (meta >> 26 & 1u) != 0u;
+            // The extent on each axis: `bounds` holds down, up, north, south, west, east.
+            vec3 a = vec3(f(FACE(face, 24u)), f(FACE(face, 20u)), f(FACE(face, 22u))) + origin;
+            vec3 b = vec3(f(FACE(face, 25u)), f(FACE(face, 21u)), f(FACE(face, 23u))) + origin;
+            low = min(low, a);
+            high = max(high, b);
+            note_layer(look >> 20 & 255u);
+            uint kind = tint_kind(state, meta);
+            if (kind - 1u < 4u && !uniform_tint(biome_, kind)) kinds |= 1u << kind;
+            if (clear) {
+                add(CLEAR);
+                continue;
+            }
+            uint side = side_of(face, meta, offset_, origin);
+            add(side * 2u + (look >> 28 & 1u));
+            note_plane(side, a);
+            if ((meta >> 27 & 1u) != 0u && !offset_) add(CUBES_PART);
+            else count_others++;
+        }
+    }
+    if (kinds != 0u) {
+        uint layer = job * 16u + (cell >> 8);
+        // The first to need a colour in this layer asks for them.
+        if (atomicOr(layers[layer * 2u], kinds) == 0u) {
+            uint work = atomicAdd(counts[N_TINTWORK], 1u);
+            if (work < cap_tintwork) tintwork[work] = layer;
+            else atomicOr(counts[N_ERRORS], ERR_FULL);
+        }
+    }
+
+    // How many come before this cell's: within its subgroup, then in the subgroups before.
+    uvec4 before_a = subgroupExclusiveAdd(count_a), before_b = subgroupExclusiveAdd(count_b);
+    uint before_c = subgroupExclusiveAdd(count_others);
+    uvec4 sum_a = subgroupAdd(count_a), sum_b = subgroupAdd(count_b);
+    uint sum_c = subgroupAdd(count_others);
+    uvec3 all_low = ordered(subgroupMin(low)), all_high = ordered(subgroupMax(high));
+    uvec3 planes_low = ordered(subgroupMin(side_low)), planes_high = ordered(subgroupMax(side_high));
+    uint all_sides = subgroupOr(sides_mine);
+    uvec4 layers_ = subgroupOr(animated_mine);
+    if (subgroupElect()) {
+        totals_a[gl_SubgroupID] = sum_a;
+        totals_b[gl_SubgroupID] = sum_b;
+        totals_c[gl_SubgroupID] = sum_c;
+        // S_PLANES: the sides +x, +z, +y, -z, -x, -y.
+        const uint AXIS[6] = uint[](0u, 2u, 1u, 2u, 0u, 1u);
+        [[unroll]] for (uint i = 0u; i < 3u; i++) {
+            atomicMin(lo[i], all_low[i]);
+            atomicMax(hi[i], all_high[i]);
+            atomicMin(plane_[i], planes_low[AXIS[i]]);
+            atomicMax(plane_[3u + i], planes_high[AXIS[3u + i]]);
+        }
+        [[unroll]] for (uint i = 0u; i < 4u; i++) atomicOr(animated[i], layers_[i]);
+        atomicOr(seen, all_sides);
+    }
+    barrier();
+    for (uint i = 0u; i < gl_SubgroupID; i++) {
+        before_a += totals_a[i];
+        before_b += totals_b[i];
+        before_c += totals_c[i];
+    }
+    if (r == 0u) {
+        uvec4 a = uvec4(0u), b = uvec4(0u);
+        uint n = 0u;
+        for (uint i = 0u; i < gl_NumSubgroups; i++) {
+            a += totals_a[i];
+            b += totals_b[i];
+            n += totals_c[i];
+        }
+        uint cube_count = b.w >> 16;
+        b.w &= 0xFFFFu;
+        first_cube = cube_count != 0u ? atomicAdd(counts[N_CUBES], cube_count) : 0u;
+        first_other = n != 0u ? atomicAdd(counts[N_OTHERS], n) : 0u;
+        first_clear = b.w != 0u ? atomicAdd(counts[N_CLEARS], b.w) : 0u;
+        [[unroll]] for (uint i = 0u; i < 4u; i++) {
+            SLICE(id, S_COUNTS + i) = a[i];
+            SLICE(id, S_COUNTS + 4u + i) = b[i];
+            SLICE(id, S_ANIMATED + i) = animated[i];
+        }
+        [[unroll]] for (uint i = 0u; i < 3u; i++) {
+            SLICE(id, S_BOUNDS + i) = lo[i];
+            SLICE(id, S_BOUNDS + 3u + i) = hi[i];
+            SLICE(id, S_PLANES + i) = plane_[i];
+            SLICE(id, S_PLANES + 3u + i) = plane_[3u + i];
+        }
+        SLICE(id, S_SEEN) = seen | uint((a.x | a.y | a.z | a.w | b.x | b.y | b.z | b.w) != 0u) << 7;
+    }
+    barrier();
+
+    uint cube = first_cube + (before_b.w >> 16), other = first_other + before_c;
+    uint clear_ = first_clear + (before_b.w & 0xFFFFu);
+    count_a = before_a;
+    count_b = before_b;
+    uint head = job << 12 | cell, of_slice = (slice & 63u) << 16;
+    for (uint left = o.drawn & FLUID_QUADS; left != 0u; left &= left - 1u) {
+        uint n = findLSB(left), part = CLEAR;
+        if (o.family != 1u) {
+            uint side = n < 8u ? fluid_sides >> (4u * n) & 15u : 0u;
+            if (n >= 8u) {
+                vec3 pos[4];
+                fluid_corners(g, o, n, pos);
+                side = bucket(pos);
+            }
+            part = side * 2u + 1u;
+        }
+        uvec3 item = uvec3(head, n | part << 24 | ITEM_FLUID, next_rank(part) | of_slice);
+        if (part == CLEAR) write_item(2u, clear_++, item);
+        else write_item(1u, other++, item);
+    }
+    for (uint m = 0u; m < models_; m++) {
+        uint first_face = models[picked[m] * 3u], n = models[picked[m] * 3u + 1u], flags = models[picked[m] * 3u + 2u];
+        if ((flags & visible & 63u) == 0u && (flags & 64u) == 0u) continue;
+        for (uint i = 0u; i < n; i++) {
+            uint face = first_face + i, meta = FACE(face, 16u), cull = meta & 7u;
+            if (cull != 7u && (visible >> cull & 1u) == 0u) continue;
+            bool clear = (meta >> 26 & 1u) != 0u;
+            uint part = clear ? CLEAR : side_of(face, meta, offset_, origin) * 2u + (FACE(face, 17u) >> 28 & 1u);
+            uvec3 item = uvec3(head, face | part << 24, next_rank(part) | of_slice | uint(ao) << 31);
+            if (clear) write_item(2u, clear_++, item);
+            else if ((meta >> 27 & 1u) != 0u && !offset_) write_item(0u, cube++, item);
+            else write_item(1u, other++, item);
+        }
+    }
+}

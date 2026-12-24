@@ -2576,6 +2576,7 @@ dependencies = [
  "horizon-core",
  "horizon-engine-slots",
  "horizon-game-discovery",
+ "horizon-gpu-terrain",
  "horizon-guest-stack",
  "horizon-hooks",
  "horizon-items",
@@ -2664,6 +2665,7 @@ dependencies = [
  "horizon-command",
  "horizon-controllers",
  "horizon-core",
+ "horizon-gpu-compute",
  "horizon-guest-stack",
  "horizon-hdr",
  "horizon-hooks",
@@ -2869,6 +2871,24 @@ dependencies = [
  "horizon-mod-vocab",
  "horizon-protocol",
  "horizon-threads",
+ "horizon-world",
+ "log",
+ "serde_json",
+]
+
+[[package]]
+name = "horizon-gpu-compute"
+version = "0.1.0"
+dependencies = [
+ "ash",
+]
+
+[[package]]
+name = "horizon-gpu-terrain"
+version = "0.1.0"
+dependencies = [
+ "horizon-core",
+ "horizon-gpu-compute",
  "horizon-world",
  "log",
  "serde_json",

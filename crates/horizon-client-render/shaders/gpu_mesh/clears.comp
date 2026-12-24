@@ -1,0 +1,19 @@
+// One translucent quad: four vertices, and the centre the CPU sorts it by.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+#include "mesh.glsl"
+layout(local_size_x = 64) in;
+
+void main() {
+    uint i = (gl_WorkGroupID.y * 256u + gl_WorkGroupID.x) * 64u + gl_LocalInvocationIndex;
+    if (i >= min(counts[N_CLEARS], cap_clears)) return;
+    uint head = clears[i * 3u], word = clears[i * 3u + 1u], rank = clears[i * 3u + 2u];
+    uint job = head >> 12, cell = head & 4095u;
+    uint n = offset_in(job, CLEAR, rank);
+    if (JOB(job, J_BASE) + JOB(job, J_SLOTS) > cap_arena || JOB(job, J_CENTRES) + n >= cap_centres) return;
+    Quad q = item_quad(job, cell, word, rank >> 31 != 0u);
+    write_vertices(JOB(job, J_BASE) + JOB(job, J_CLEAR_AT) + 4u * n, q);
+    uint to = (JOB(job, J_CENTRES) + n) * 3u;
+    [[unroll]] for (uint k = 0u; k < 3u; k++) centres[to + k] = floatBitsToUint((q.pos[0][k] + q.pos[2][k]) / 2.0);
+}

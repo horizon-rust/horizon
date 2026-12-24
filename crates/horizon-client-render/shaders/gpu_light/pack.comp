@@ -1,0 +1,64 @@
+// What the CPU needs of a section's light: one value, or 512 words of nibbles in index order.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 128) in;
+shared uint any_, all_, start;
+
+// The low 8 bits, a nibble each.
+uint spread(uint v) {
+    v = (v | v << 12) & 0x000f000fu;
+    v = (v | v << 6) & 0x03030303u;
+    return (v | v << 3) & 0x11111111u;
+}
+void main() {
+    uint entry = mixed[gl_WorkGroupID.x], w = gl_LocalInvocationIndex;
+    uint id = entry & 0x7fffffffu, kind = entry >> 31, at = place[id * 2u + kind];
+    uint b[4];
+    if (at == NONE) {
+        b[0] = b[1] = b[2] = b[3] = source[id * W + w];
+    } else {
+        b = uint[](0u, 0u, 0u, 0u);
+        for (uint level = 1u; level < 16u; level++) {
+            uint set = levels[(at * 15u + 15u - level) * W + w];
+            // Light n is in the sets 1 to n: a bit of n flips at every multiple of its value.
+            b[0] ^= set;
+            if ((level & 1u) == 0u) b[1] ^= set;
+            if ((level & 3u) == 0u) b[2] ^= set;
+            if (level == 8u) b[3] = set;
+        }
+    }
+    // Every cell the same: each bit all ones or all zeros, in every word.
+    uint any = 0u, all = 0u;
+    for (uint k = 0u; k < 4u; k++) {
+        any |= uint(b[k] != 0u) << k;
+        all |= uint(b[k] == 0xffffffffu) << k;
+    }
+    if (w == 0u) {
+        any_ = 0u;
+        all_ = 15u;
+    }
+    barrier();
+    if (any != 0u) atomicOr(any_, any);
+    if (all != 15u) atomicAnd(all_, all);
+    barrier();
+    if (w == 0u) {
+        start = NONE;
+        if (any_ == all_) head[id * 2u + kind] = any_;
+        else {
+            start = atomicAdd(packed_words, 512u);
+            if (start + 512u > max_packed) {
+                atomicOr(overflow, 1u);
+                start = NONE;
+            }
+            head[id * 2u + kind] = 1u << 31 | start;
+        }
+    }
+    barrier();
+    if (start == NONE) return;
+    for (uint j = 0u; j < 4u; j++) {
+        uint shift = j * 8u;
+        packed_[start + w * 4u + j] = spread(b[0] >> shift & 255u) | spread(b[1] >> shift & 255u) << 1
+            | spread(b[2] >> shift & 255u) << 2 | spread(b[3] >> shift & 255u) << 3;
+    }
+}

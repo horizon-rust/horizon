@@ -401,6 +401,22 @@ impl<'r, B: TerrainBlockStates> TerrainChunk<'r, B> {
             fluid_ticks: ProtoChunkTicks::default(),
         })
     }
+    /// Gives a new chunk its whole terrain, made elsewhere. One entry a section,
+    /// and the heightmaps by [`HeightmapType`].
+    pub(crate) fn fill_with(
+        &mut self,
+        sections: Vec<BlockSection<'r>>,
+        non_air: Vec<u16>,
+        heightmaps: [Option<Heightmap>; 6],
+        postprocessing: Vec<Vec<u16>>,
+    ) {
+        let count = self.blocks.sections.len();
+        assert!([sections.len(), non_air.len(), postprocessing.len()] == [count; 3]);
+        self.blocks.sections = sections;
+        self.blocks.non_air = non_air;
+        self.heightmaps = heightmaps;
+        self.postprocessing = postprocessing;
+    }
     pub(crate) fn registry(&self) -> &BlockRegistry {
         self.blocks.registry
     }

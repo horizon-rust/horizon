@@ -1,0 +1,81 @@
+// One workgroup per section: what the CPU needs of it, without the parts that are all the same.
+// `sections`, 3 words each: which blocks it holds (bits 0-39 of two words), 40-47 its biome, 48 biomes differ,
+// 49 has fluid updates; then where its data starts in `packed_`. The data: with 2 or more blocks an index into the
+// blocks held (lowest first) of 1, 2, 4 or 8 bits a block, X fastest, then Z, then Y; the fluid updates, a bit a
+// block, Y fastest, then Z, then X; the biomes, a byte a quart in the same order.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+shared uint cells_[1024];  // the blocks as `result` has them: a byte each, Y fastest
+shared uint held[2], start, any_update, biome_low, biome_high;
+
+uint rank(uint block) {
+    return block < 32u ? bitCount(held[0] & ((1u << block) - 1u)) : bitCount(held[0]) + bitCount(held[1] & ((1u << (block - 32u)) - 1u));
+}
+void main() {
+    uint section = gl_WorkGroupID.x, chunk = gl_WorkGroupID.y + first, id = gl_LocalInvocationIndex;
+    if (id == 0u) {
+        held[0] = held[1] = any_update = biome_high = 0u;
+        biome_low = 255u;
+    }
+    barrier();
+    uint base = chunk * 24576u + id * 96u + section * 4u, seen[2] = uint[](0u, 0u);
+    for (uint k = 0u; k < 4u; k++) {
+        uint word = result_blocks[base + k];
+        cells_[id * 4u + k] = word;
+        if (k == 0u || word != cells_[id * 4u + k - 1u])
+            for (uint j = 0u; j < 32u; j += 8u) seen[word >> (j + 5u) & 1u] |= 1u << (word >> j & 31u);
+    }
+    if (seen[0] != 0u) atomicOr(held[0], seen[0]);
+    if (seen[1] != 0u) atomicOr(held[1], seen[1]);
+    uint update_word = updates[chunk * 3072u + id * 12u + (section >> 1)];
+    if ((update_word >> ((section & 1u) * 16u) & 0xffffu) != 0u) atomicOr(any_update, 1u);
+    ivec2 place = ivec2(chunk / uint(chunks_nz), chunk % uint(chunks_nz)) * 4;
+    #define QUARTS(q) biomes[biome_column(place.x + int(q >> 2), place.y + int(q & 3u)) * 24u + section]
+    if (id < 16u) {
+        uint word = QUARTS(id);
+        for (uint j = 0u; j < 32u; j += 8u) {
+            atomicMin(biome_low, word >> j & 255u);
+            atomicMax(biome_high, word >> j & 255u);
+        }
+    }
+    barrier();
+    uint count = bitCount(held[0]) + bitCount(held[1]);
+    uint width = count < 2u ? 0u : count < 3u ? 1u : count < 5u ? 2u : count < 17u ? 4u : 8u;
+    bool mixed = biome_low != biome_high;
+    uint words = width * 128u + any_update * 128u + (mixed ? 16u : 0u);
+    if (id == 0u) {
+        start = words == 0u ? 0u : atomicAdd(packed_words, words);
+        if (start + words > MAX_PACKED) atomicOr(overflow, 16u);
+        uint at = (chunk * 24u + section) * 3u;
+        sections[at] = held[0];
+        sections[at + 1u] = held[1] | biome_low << 8 | uint(mixed) << 16 | any_update << 17;
+        sections[at + 2u] = start;
+    }
+    barrier();
+    if (start + words > MAX_PACKED) return;
+    uint at = start;
+    if (width != 0u) {
+        uint per = 32u / width;
+        for (uint w = id; w < width * 128u; w += 256u) {
+            uint word = 0u;
+            for (uint j = 0u; j < per; j++) {
+                uint i = w * per + j;  // Y, Z, X
+                uint column = (i & 15u) * 16u + (i >> 4 & 15u), y = i >> 8;
+                word |= rank(cells_[column * 4u + (y >> 2)] >> ((y & 3u) * 8u) & 255u) << (j * width);
+            }
+            packed_[at + w] = word;
+        }
+        at += width * 128u;
+    }
+    if (any_update != 0u) {
+        if ((id & 1u) == 0u) {
+            uint next = updates[chunk * 3072u + (id + 1u) * 12u + (section >> 1)];
+            uint shift = (section & 1u) * 16u;
+            packed_[at + id / 2u] = (update_word >> shift & 0xffffu) | (next >> shift & 0xffffu) << 16;
+        }
+        at += 128u;
+    }
+    if (mixed && id < 16u) packed_[at + id] = QUARTS(id);
+}

@@ -263,6 +263,9 @@ impl Game<'_> {
             );
             streaming.remote = true;
             streaming.radius = self.streaming.radius;
+            if let Some((folder, compare)) = self.settings.gpu_chunk_loading() {
+                streaming.use_gpu(&folder, compare);
+            }
             self.streaming = streaming;
             let (time, day) = (self.world.game_time, self.world.day_time);
             self.reset_client_world(biome_seed.unwrap_or(0));

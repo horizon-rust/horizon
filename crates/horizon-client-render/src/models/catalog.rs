@@ -842,6 +842,19 @@ impl StateModels {
         })?;
         Ok(())
     }
+    /// `CompiledChoices::draw_lists` of a state's models, by slot; a
+    /// state with one model draws nothing.
+    #[doc(hidden)]
+    pub fn draw_lists(&self, state: BlockStateId) -> Option<(bool, Vec<(i32, Vec<(i32, u32)>)>)> {
+        if let Some(Some(model)) = self.single_models.get(state.0 as usize) {
+            return Some((false, vec![(0, vec![(0, *model)])]));
+        }
+        let (choice, selected) = self.state(state)?;
+        let (multipart, lists) = self.choices[*choice].draw_lists(selected);
+        let slots = |list: Vec<(i32, &u32)>| list.into_iter().map(|(e, s)| (e, *s)).collect();
+        let lists = lists.into_iter().map(|(t, l)| (t, slots(l))).collect();
+        Some((multipart, lists))
+    }
     fn state(&self, state: BlockStateId) -> Option<&(usize, SelectedModels)> {
         self.states.get(state.0 as usize)?.0.as_ref()
     }

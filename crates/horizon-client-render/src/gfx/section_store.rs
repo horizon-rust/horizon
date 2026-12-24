@@ -96,7 +96,7 @@ impl Renderer {
         if drawn {
             self.upload_retries.uploaded(key);
         } else {
-            let quads = ((mesh.solid.len() + mesh.translucent.len()) / 4) as u32;
+            let quads = (mesh.solid_quads() + mesh.translucent.len() / 4) as u32;
             self.upload_retries.refused(key, Instant::now(), quads);
         }
         self.after_mesh(key, &facts, section, fading);
@@ -160,7 +160,7 @@ impl Renderer {
         }
     }
     pub(super) fn upload_mesh(&mut self, mesh: &SectionMesh, uv_steps: u16) -> Option<SectionGpu> {
-        let solid = (mesh.solid.len() / 4) as u32;
+        let solid = mesh.solid_quads() as u32;
         let translucent = (mesh.translucent.len() / 4) as u32;
         if solid + translucent == 0 {
             return None;
@@ -196,6 +196,11 @@ impl Renderer {
             && solid > 0
             && (!mesh.narrow || narrow_ok)
             && (!pack || mesh.narrow_sourced || mesh.packed_far);
+        // The GPU meshes without vertices (`streaming::gpu_mesh`): a mesh it made before the
+        // layout changed is refused, and meshed again.
+        if solid > 0 && !packed && mesh.solid.is_empty() {
+            return None;
+        }
         let solid_slots = if packed {
             mesh.packed.len() as u64
         } else {
@@ -433,6 +438,13 @@ impl Renderer {
             animated_layers,
             ray_looks: Default::default(),
         })
+    }
+    /// Submits the section copies recorded so far, as the end of a frame does, without drawing one.
+    #[doc(hidden)]
+    pub fn flush_section_copies(&mut self) {
+        if let Some(copies) = self.take_section_copies() {
+            self.queue.submit([copies]);
+        }
     }
     /// The section copies recorded since the last submission, closed.
     pub(super) fn take_section_copies(&mut self) -> Option<wgpu::CommandBuffer> {

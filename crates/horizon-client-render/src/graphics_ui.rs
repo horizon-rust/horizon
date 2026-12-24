@@ -123,6 +123,7 @@ pub enum H {
     LeafCulling,
     OpaqueIce,
     GreedyMeshing,
+    GpuChunkLoading,
     CacheShulkerBoxes,
     CacheSigns,
     CacheDecoratedPots,
@@ -578,6 +579,11 @@ pub fn rows() -> Vec<(Page, Vec<(&'static str, Vec<Setting>)>)> {
                             H::Workers,
                             None,
                             "Threads that generate, light and mesh chunks. Next start.",
+                        ),
+                        h(
+                            H::GpuChunkLoading,
+                            Saves,
+                            "Makes new terrain, light and meshes on the GPU. From the next world load.",
                         ),
                         h(
                             H::ParallelTick,
@@ -1107,6 +1113,7 @@ impl H {
             H::LeafCulling => labelled("Leaf Culling", g.leaf_culling.label()),
             H::OpaqueIce => labelled("Opaque Ice", on_off(g.opaque_ice)),
             H::GreedyMeshing => labelled("Greedy Meshing", on_off(g.greedy_meshing)),
+            H::GpuChunkLoading => labelled("GPU Chunk Loading", on_off(g.gpu_chunk_loading)),
             H::ParallelTick => labelled("Parallel Tick", g.parallel_tick.label()),
             H::CacheShulkerBoxes => labelled("Shulker Boxes", on_off(g.cache_shulker_boxes)),
             H::CacheSigns => labelled("Signs", on_off(g.cache_signs)),
@@ -1314,6 +1321,7 @@ impl H {
             }
             H::OpaqueIce => g.opaque_ice = !g.opaque_ice,
             H::GreedyMeshing => g.greedy_meshing = !g.greedy_meshing,
+            H::GpuChunkLoading => g.gpu_chunk_loading = !g.gpu_chunk_loading,
             H::ParallelTick => {
                 g.parallel_tick = step(&ParallelTickMode::ALL, g.parallel_tick, back)
             }
@@ -1462,6 +1470,7 @@ fn graphics_key_item(key: &str) -> Option<H> {
         "leafCulling" => H::LeafCulling,
         "opaqueIce" => H::OpaqueIce,
         "greedyMeshing" => H::GreedyMeshing,
+        "gpuChunkLoading" => H::GpuChunkLoading,
         "blockEntityCacheShulkerBoxes" => H::CacheShulkerBoxes,
         "blockEntityCacheSigns" => H::CacheSigns,
         "blockEntityCacheDecoratedPots" => H::CacheDecoratedPots,
@@ -1711,6 +1720,7 @@ impl Item {
             Item::Horizon(H::CaveCulling) => g.cave_culling,
             Item::Horizon(H::OpaqueIce) => g.opaque_ice,
             Item::Horizon(H::GreedyMeshing) => g.greedy_meshing,
+            Item::Horizon(H::GpuChunkLoading) => g.gpu_chunk_loading,
             Item::Horizon(H::CacheShulkerBoxes) => g.cache_shulker_boxes,
             Item::Horizon(H::CacheSigns) => g.cache_signs,
             Item::Horizon(H::CacheDecoratedPots) => g.cache_decorated_pots,
@@ -1809,6 +1819,7 @@ impl Item {
                         | H::PresentMode
                         | H::SimpleDistantChunks
                         | H::Workers
+                        | H::GpuChunkLoading
                         | H::ParallelTick
                         | H::FrameGeneration
                         | H::BatteryMode

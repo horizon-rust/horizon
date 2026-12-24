@@ -830,6 +830,30 @@ impl<'r> BlockSection<'r> {
             extra: None,
         })
     }
+    /// Two or more different blocks, already packed. `counts` are how many
+    /// of each there are, and every index is inside `palette`.
+    pub(crate) fn from_packed(
+        palette: Vec<BlockStateId>,
+        counts: Vec<u16>,
+        bits: u8,
+        words: Vec<u64>,
+        registry: &'r BlockRegistry,
+    ) -> io::Result<Self> {
+        if bits != bits_for_palette(palette.len(), 4) || palette.len() != counts.len() {
+            return Err(invalid("invalid palette"));
+        }
+        let storage =
+            PackedStorage::from_words(bits, 4096, words).map_err(|e| invalid(e.to_string()))?;
+        Ok(Self {
+            palette,
+            last: 0,
+            counts,
+            free: None,
+            storage: Some(Box::new(storage)),
+            registry,
+            extra: None,
+        })
+    }
     pub fn from_nbt(tag: &Tag, registry: &'r BlockRegistry) -> io::Result<Self> {
         let Tag::Compound(map) = tag else {
             return Err(invalid("palette container is not a compound"));

@@ -634,14 +634,27 @@ impl GeodeFeature {
             .default_state("minecraft:air")
             .ok_or(FeatureExecutionError::InvalidState)?;
         let (lo, hi) = (self.min_gen_offset, self.max_gen_offset);
+        // The noise a plane at a time: it is needed at every position.
+        let side = (hi - lo + 1).max(0) as usize;
+        let [mut xs, mut ys, mut zs] = [(); 3].map(|()| Vec::with_capacity(side * side));
+        let mut plane = vec![0.0f32; side * side];
         // BlockPos.betweenClosed iterates x fastest, then y, then z.
         for dz in lo..=hi {
+            for axis in [&mut xs, &mut ys, &mut zs] {
+                axis.clear();
+            }
+            for (dx, dy) in (lo..=hi).flat_map(|dy| (lo..=hi).map(move |dx| (dx, dy))) {
+                let p = tb::offset(origin, dx, dy, dz);
+                xs.push(f64::from(p[0]));
+                ys.push(f64::from(p[1]));
+                zs.push(f64::from(p[2]));
+            }
+            noise.sample_points(&xs, &ys, &zs, &mut plane);
             for dy in lo..=hi {
                 for dx in lo..=hi {
                     let p = tb::offset(origin, dx, dy, dz);
-                    let noise_offset =
-                        f64::from(noise.get3(f64::from(p[0]), f64::from(p[1]), f64::from(p[2])))
-                            * self.noise_multiplier;
+                    let sample = plane[(dy - lo) as usize * side + (dx - lo) as usize];
+                    let noise_offset = f64::from(sample) * self.noise_multiplier;
                     let mut shell = 0.0;
                     for (point, offset) in &points {
                         shell +=

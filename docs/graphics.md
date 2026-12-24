@@ -61,7 +61,7 @@ Every preset also turns on the optimizations that leave the picture as it is: as
 | | hide block-break particles, dynamic lights, fullbright, Better Grass ([extras.md](extras.md)) | `horizon-extras.txt` |
 | | sky, fog, weather, animated textures, distant plant dither (`ditherCutoutMips`, off by default: cutouts from 64 texels up) | `horizon-graphics.txt` |
 | Performance | chunk builder | `options.txt` |
-| | battery mode, far detail, LOD disk cache, simple distant chunks ([below](#simple-distant-chunks)), chunk updates and upload budget per frame, worker threads, parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
+| | battery mode, far detail, LOD disk cache, simple distant chunks ([below](#simple-distant-chunks)), chunk updates and upload budget per frame, worker threads, GPU chunk loading ([gpu-chunk-loading.md](gpu-chunk-loading.md)), parallel tick, cave culling, GPU culling, entity and particle culling modes, leaf culling, opaque ice, greedy meshing | `horizon-graphics.txt` |
 | Shaders | **Shader Packs...**: the list of shader packs, [Horizon's `.hshader` ones](shaders.md) and classic `shaders/` folder ones, and the picked pack's options; shadow cache; ray tracing (Auto, On, Off) | `horizon-graphics.txt`, the pack's own options file |
 | Advanced | graphics API, terrain pipeline, translucent batching, and the block-entity caches (shulker boxes, signs, decorated pots, bells, chests, banners, copper golem statues) | `horizon-graphics.txt` |
 | HDR | HDR, calibration, black level, peak brightness, paper white, UI brightness, look | `horizon-graphics.txt` |

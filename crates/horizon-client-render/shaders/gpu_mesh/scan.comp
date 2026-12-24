@@ -1,0 +1,24 @@
+// One slot: each row's solid and not-air cells, and its cells full of water.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 256) in;
+
+void main() {
+    uint slot = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (slot >= counts[N_USED]) return;
+    uint r = gl_LocalInvocationIndex, word = (slot * 4096u + r * 16u) >> 1;
+    uint solid = 0u, there = 0u, water = 0u;
+    for (uint i = 0u; i < 8u; i++) {
+        uint pair = blocks[word + i];
+        for (uint k = 0u; k < 2u; k++) {
+            uint id = pair >> (16u * k) & 0xFFFFu, bit = 1u << (2u * i + k);
+            if (id == 0u) continue;
+            there |= bit;
+            if (id == WATER_STATE) water |= bit;
+            if ((hot[id] & H_SOLID) != 0u) solid |= bit;
+        }
+    }
+    rows[(slot * 256u + r) * 2u] = solid | there << 16;
+    rows[(slot * 256u + r) * 2u + 1u] = water;
+}

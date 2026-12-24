@@ -1,0 +1,31 @@
+// The indirect arguments of what follows, from the counts so far. A pass's groups come as rows of 256.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 1) in;
+
+void set(uint slot, uint n, uint per_group) {
+    uint groups = (n + per_group - 1u) / per_group;
+    uint at = ARGS + slot * 3u;
+    // `cells` and the item passes find their group's number as y * 256 + x and stop past the end.
+    counts[at] = min(groups, 256u);
+    counts[at + 1u] = (groups + 255u) / 256u;
+    counts[at + 2u] = 1u;
+}
+void main() {
+    if (counts[N_ERRORS] != 0u) {
+        // A list is full: nothing more runs, and the batch must be split.
+        for (uint slot = 0u; slot < 6u; slot++) set(slot, 0u, 1u);
+        return;
+    }
+    if (phase == 0u) {
+        set(0u, min(counts[N_JOBS], cap_jobs), 1u);
+    } else if (phase == 1u) {
+        set(1u, min(counts[N_SLICES], cap_slices), 1u);
+    } else {
+        set(2u, min(counts[N_TINTWORK], cap_tintwork), 1u);
+        set(3u, min(counts[N_CUBES], cap_cubes), 64u);
+        set(4u, min(counts[N_OTHERS], cap_others), 64u);
+        set(5u, min(counts[N_CLEARS], cap_clears), 64u);
+    }
+}

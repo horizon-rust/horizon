@@ -1,0 +1,143 @@
+// One section with a block in it: the cells that may show something, which slices have any, the
+// biome all its tints read if there is just one, and which faces see each other through it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_KHR_shader_subgroup_arithmetic : require
+#include "common.glsl"
+layout(local_size_x = 256) in;
+shared uint mixed, changed, all_open;
+shared uint totals[64];
+/// Two floods a word (a face's cells and what is open next to them), kept twice: read one, write the other.
+shared uint flood[2][3][256];
+shared uint open_row[256];
+shared uint reach[6];
+shared uint shown_row[256];
+
+uvec2 row(uint section, uint y, uint z) {
+    uint at = (SLOT(section) * 256u + (y << 4 | z)) * 2u;
+    return uvec2(rows[at], rows[at + 1u]);
+}
+/// `fill_row` on two rows at once.
+uint fill(uint seeds, uint open) {
+    uint up = seeds, through_up = open, down = seeds, through_down = open;
+    up |= through_up & up << 1 & 0xFFFEFFFEu;
+    through_up &= through_up << 1 & 0xFFFEFFFEu;
+    down |= through_down & down >> 1 & 0x7FFF7FFFu;
+    through_down &= through_down >> 1 & 0x7FFF7FFFu;
+    up |= through_up & up << 2 & 0xFFFCFFFCu;
+    through_up &= through_up << 2 & 0xFFFCFFFCu;
+    down |= through_down & down >> 2 & 0x3FFF3FFFu;
+    through_down &= through_down >> 2 & 0x3FFF3FFFu;
+    up |= through_up & up << 4 & 0xFFF0FFF0u;
+    through_up &= through_up << 4 & 0xFFF0FFF0u;
+    down |= through_down & down >> 4 & 0x0FFF0FFFu;
+    through_down &= through_down >> 4 & 0x0FFF0FFFu;
+    up |= through_up & up << 8 & 0xFF00FF00u;
+    down |= through_down & down >> 8 & 0x00FF00FFu;
+    return up | down;
+}
+void main() {
+    uint job = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (job >= min(counts[N_JOBS], cap_jobs)) return;
+    uint r = gl_LocalInvocationIndex, y = r >> 4, z = r & 15u;
+    uint key = JOB(job, J_KEY);
+    uint section = key >> 16;
+    int column = int((key >> 8 & 255u) * uint(GRID) + (key & 255u));
+    uint at = uint(column) * 24u + section;
+    if (r == 0u) {
+        mixed = 0u;
+        all_open = 0xFFFFu;
+        for (uint i = 0u; i < 6u; i++) reach[i] = 0u;
+    }
+    barrier();
+    uvec2 own = row(at, y, z);
+    uint solid = own.x & 0xFFFFu;
+    // Solid and full of water, each 16 cells in the low and the high half.
+    uvec2 mine_ = uvec2(solid, own.y);
+    uvec2 down = y > 0u ? row(at, y - 1u, z) : section > 0u ? row(at - 1u, 15u, z) : uvec2(0u);
+    uvec2 up = y < 15u ? row(at, y + 1u, z) : section < 23u ? row(at + 1u, 0u, z) : uvec2(0u);
+    uvec2 north = z > 0u ? row(at, y, z - 1u) : row(at - uint(GRID) * 24u, y, 15u);
+    uvec2 south = z < 15u ? row(at, y, z + 1u) : row(at + uint(GRID) * 24u, y, 0u);
+    uvec2 west = mine_ << 1 | row(at - 24u, y, z) >> 15 & 1u;
+    uvec2 east = mine_ >> 1 | (row(at + 24u, y, z) & 1u) << 15;
+    // A cell surrounded by solid ones shows nothing, nor does water within water.
+    uvec2 within = mine_ & down & up & north & south & west & east;
+    uint shown = own.x >> 16 & ~(within.x | within.y);
+    // Rows are counted in the subgroups' order, so every one must be full (checked in `cells`).
+    uint mine = gl_SubgroupID * gl_SubgroupSize + gl_SubgroupInvocationID;
+    shown_row[r] = shown;
+    // `uniform_biome`: the nine sections a blend square may reach.
+    if (r < 9u) {
+        if (biomes[SLOT(at + (r % 3u) * 24u - 24u + (r / 3u) * uint(GRID) * 24u - uint(GRID) * 24u)] != biomes[SLOT(at)]
+            || (biomes[SLOT(at)] & 0x80000000u) == 0u) atomicOr(mixed, 1u);
+    }
+    uint open = ~solid & 0xFFFFu;
+    uint both = open * 0x10001u;
+    open_row[r] = both;
+    if (open != 0xFFFFu) atomicAnd(all_open, 0u);
+    uint edge[6] = uint[](y == 0u ? open : 0u, y == 15u ? open : 0u, z == 0u ? open : 0u, z == 15u ? open : 0u,
+                          open & 1u, open & 0x8000u);
+    for (uint p = 0u; p < 3u; p++) flood[0][p][r] = fill(edge[2u * p] | edge[2u * p + 1u] << 16, both);
+    if (r < 32u) layers[job * 32u + r] = 0u;
+    barrier();
+    uint row_ = shown_row[mine], before = subgroupExclusiveAdd(bitCount(row_)), sum = subgroupAdd(bitCount(row_));
+    if (subgroupElect()) totals[gl_SubgroupID] = sum;
+    barrier();
+    for (uint i = 0u; i < gl_SubgroupID; i++) before += totals[i];
+    active_[job * 256u + mine] = row_ | before << 16;
+    if (r == 0u) {
+        uint cells = 0u;
+        for (uint i = 0u; i < gl_NumSubgroups; i++) cells += totals[i];
+        uint n = (cells + 63u) / 64u, to = n != 0u ? atomicAdd(counts[N_SLICES], n) : 0u;
+        if (to + n > cap_slices) atomicOr(counts[N_ERRORS], ERR_FULL);
+        else for (uint i = 0u; i < n; i++) slices[to + i] = job << 6 | i;
+        JOB(job, J_SLICES) = to;
+        JOB(job, J_ACTIVE) = cells;
+    }
+    if (r == 0u) JOB(job, J_BIOME) = mixed != 0u ? NO_BIOME : biomes[SLOT(at)] & 0xFFFFu;
+    if (all_open != 0u) {
+        if (r == 0u) {
+            JOB(job, J_VISIBILITY) = 0xFFFFFFFFu;
+            JOB(job, J_VISIBILITY + 1) = 0xFu;
+        }
+        return;
+    }
+    // A step takes each flood one row further; the parity says which copy is the newest.
+    uint from = 0u;
+    for (uint turn = 0u; turn < 1024u; turn++) {
+        if (r == 0u) changed = 0u;
+        barrier();
+        bool grew = false;
+        for (uint step = 0u; step < 4u; step++) {
+            for (uint p = 0u; p < 3u; p++) {
+                uint had = flood[from][p][r], near = had;
+                if (y > 0u) near |= flood[from][p][r - 16u];
+                if (y < 15u) near |= flood[from][p][r + 16u];
+                if (z > 0u) near |= flood[from][p][r - 1u];
+                if (z < 15u) near |= flood[from][p][r + 1u];
+                uint now = near & both;
+                if (now != had) now = fill(now, both);
+                flood[1u - from][p][r] = now;
+                grew = grew || now != had;
+            }
+            from = 1u - from;
+            barrier();
+        }
+        if (grew) atomicOr(changed, 1u);
+        barrier();
+        if (changed == 0u) break;
+        barrier();
+    }
+    for (uint a = 0u; a < 6u; a++) {
+        uint cells = flood[from][a / 2u][r] >> (16u * (a & 1u)) & 0xFFFFu;
+        if (cells == 0u) continue;
+        uint sides = uint(y == 0u) | uint(y == 15u) << 1 | uint(z == 0u) << 2 | uint(z == 15u) << 3
+            | (cells & 1u) << 4 | (cells >> 15) << 5;
+        if (sides != 0u) atomicOr(reach[a], sides);
+    }
+    barrier();
+    if (r == 0u) {
+        JOB(job, J_VISIBILITY) = reach[0] | reach[1] << 6 | reach[2] << 12 | reach[3] << 18 | reach[4] << 24 | reach[5] << 30;
+        JOB(job, J_VISIBILITY + 1) = reach[5] >> 2;
+    }
+}

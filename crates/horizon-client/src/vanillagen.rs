@@ -11,6 +11,7 @@ use horizon_core::{
     position::ChunkPos,
     ticks::{ProtoChunkTicks, SavedTick, TickTypeId},
 };
+use horizon_gpu_terrain::GpuTerrain;
 use std::{path::Path, sync::Arc};
 use {
     horizon_core::nbt::Tag,
@@ -97,6 +98,8 @@ pub struct VanillaTerrain {
     /// The last generator built for another seed by [`generate_scratch`](Self::generate_scratch),
     /// so a command that asks chunk after chunk builds the pipeline once.
     scratch_generator: std::sync::Mutex<Option<(i64, OverworldGenerator)>>,
+    /// Its terrain on the GPU, if that is on ([`Self::use_gpu`]).
+    gpu: Option<GpuTerrain>,
 }
 
 /// One 16-high section of a chunk generated on the side by [`VanillaTerrain::generate_scratch`].
@@ -307,6 +310,18 @@ impl VanillaTerrain {
             )
         })?;
         Self::assemble(resources, generator, seed, preset, dimension)
+    }
+    /// Makes the terrain on the GPU from when it is ready (docs/gpu-chunk-loading.md), or says in the log
+    /// why not. `folder` is where compiled shaders are kept. With `compare`, the CPU makes every chunk too,
+    /// and its chunks are used.
+    pub fn use_gpu(&mut self, folder: &Path, compare: bool) {
+        match GpuTerrain::open(&self.generator, folder.into(), compare) {
+            Ok(gpu) => self.gpu = Some(gpu),
+            Err(why) => log::info!("Horizon: no terrain on the GPU: {why}"),
+        }
+    }
+    pub fn gpu(&self) -> Option<&GpuTerrain> {
+        self.gpu.as_ref()
     }
     /// A superflat overworld of dimension type `level_type` with the structures its settings allow
     /// (`FlatLevelSource`: its layers, `structure_overrides` and the fixed biome).
@@ -577,6 +592,7 @@ impl VanillaTerrain {
             mod_terrain: false,
             alias: Default::default(),
             scratch_generator: Default::default(),
+            gpu: None,
         })
     }
     /// The column the dimension's chunks hold (its build range's).
@@ -1265,6 +1281,9 @@ impl ChunkGenerator for VanillaTerrain {
     }
     fn all_idle(&self) {
         self.generator.release_caches();
+        if let Some(gpu) = &self.gpu {
+            gpu.forget();
+        }
     }
     fn forget_kept_starts(&self) {
         self.generator.forget_structure_starts();
@@ -1296,13 +1315,35 @@ impl ChunkGenerator for VanillaTerrain {
             worker.structure_starts(ChunkPos::new(x, z));
         }
     }
+    fn defer(
+        &self,
+        worker: &mut GeneratorWorker,
+        x: i32,
+        z: i32,
+        ready: &mut dyn FnMut() -> Box<dyn FnOnce() + Send>,
+    ) -> bool {
+        let Some(gpu) = &self.gpu else {
+            return false;
+        };
+        let alias = self.alias();
+        if alias.is_some() {
+            return false;
+        }
+        worker.set_alias(alias);
+        gpu.defer(worker, ChunkPos::new(x, z), ready)
+    }
+    fn deferred_jobs(&self) -> usize {
+        self.gpu.as_ref().map_or(0, GpuTerrain::deferred_jobs)
+    }
     fn proto(&self, worker: &mut GeneratorWorker, x: i32, z: i32) -> Proto {
         worker.set_alias(self.alias());
         self.last_proto.store(
             self.elapsed_ms().max(1),
             std::sync::atomic::Ordering::Relaxed,
         );
-        match worker.generate_proto(ChunkPos::new(x, z)) {
+        let pos = ChunkPos::new(x, z);
+        let made = self.gpu.as_ref().and_then(|gpu| gpu.proto(worker, pos));
+        match made.map_or_else(|| worker.generate_proto(pos), Ok) {
             Ok(mut chunk) => {
                 // A mod's shape goes on the terrain before anything reads it (far terrain samples
                 // proto chunks) or decorates it; `finish` lays it again over what features wrote.

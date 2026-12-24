@@ -66,6 +66,10 @@ pub fn group_parts(on: bool) {
     GROUPED.store(on, Ordering::Relaxed);
 }
 
+pub(crate) fn grouping() -> bool {
+    GROUPED.load(Ordering::Relaxed)
+}
+
 /// The bucket and whether it holds cutout quads of the `n`th part of a
 /// mesh, in mesh order.
 fn slot(grouped: bool, n: usize) -> (usize, bool) {
@@ -104,6 +108,16 @@ impl Sides {
             grouped: false,
             split: false,
             planes: [0.0; 7],
+        }
+    }
+
+    /// The sides of quads something else sorted, for one pass over all of them.
+    pub(super) fn sorted(ends: [u32; 14], planes: [f32; 7]) -> Self {
+        Self {
+            ends,
+            grouped: false,
+            split: true,
+            planes,
         }
     }
 
@@ -284,7 +298,7 @@ pub enum Part {
 /// The bucket of a quad: the axis plane it lies in and the side its
 /// triangles (corners 0, 1, 2 and 0, 2, 3, as the renderer draws them) face.
 #[inline]
-fn bucket(quad: &[TerrainVertex; 4]) -> usize {
+pub(super) fn bucket(quad: &[TerrainVertex; 4]) -> usize {
     const SIDE_BUCKET: [[usize; 2]; 3] = [[5, 0], [6, 3], [4, 1]];
     let p0 = quad[0].pos;
     let p1 = quad[1].pos;

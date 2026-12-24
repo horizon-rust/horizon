@@ -154,6 +154,18 @@ impl Heightmap {
         })
     }
 
+    /// A map of known heights above `min_y`, by Z, then X.
+    pub(crate) fn from_heights(
+        kind: HeightmapType,
+        min_y: i32,
+        height: i32,
+        heights: &[u32; 256],
+    ) -> Result<Self, HeightmapError> {
+        let mut map = Self::new(kind, min_y, height)?;
+        map.data = PackedStorage::pack_from(map.data.bits(), heights)?;
+        Ok(map)
+    }
+
     pub fn kind(&self) -> HeightmapType {
         self.kind
     }

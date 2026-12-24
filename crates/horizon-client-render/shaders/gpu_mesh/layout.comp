@@ -1,0 +1,98 @@
+// One section: its parts, its place in the arena and what the CPU keeps of it.
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#include "common.glsl"
+layout(local_size_x = 16) in;
+shared uint total[15];
+shared uint order_lo[3], order_hi[3], order_plane[6], seen, animated[4];
+
+uint unordered(uint bits) {
+    return (bits & 0x80000000u) != 0u ? bits & 0x7FFFFFFFu : ~bits;
+}
+uint four(uint n) {
+    return n + 3u & ~3u;
+}
+
+void main() {
+    uint job = gl_WorkGroupID.y * 256u + gl_WorkGroupID.x;
+    if (job >= min(counts[N_JOBS], cap_jobs)) return;
+    uint r = gl_LocalInvocationIndex, first_ = JOB(job, J_SLICES), n = (JOB(job, J_ACTIVE) + 63u) / 64u;
+    if (first_ + n > cap_slices) return;
+    if (r == 0u) {
+        for (uint i = 0u; i < 3u; i++) {
+            order_lo[i] = 0xFFFFFFFFu;
+            order_hi[i] = 0u;
+        }
+        for (uint i = 0u; i < 6u; i++) order_plane[i] = i < 3u ? 0xFFFFFFFFu : 0u;
+        for (uint i = 0u; i < 4u; i++) animated[i] = 0u;
+        seen = 0u;
+    }
+    barrier();
+    for (uint k = r; k < n; k += 16u) {
+        uint slice = first_ + k, mine = SLICE(slice, S_SEEN);
+        if (mine == 0u) continue;
+        atomicOr(seen, mine);
+        for (uint i = 0u; i < 3u; i++) {
+            atomicMin(order_lo[i], SLICE(slice, S_BOUNDS + i));
+            atomicMax(order_hi[i], SLICE(slice, S_BOUNDS + 3u + i));
+        }
+        for (uint i = 0u; i < 6u; i++) {
+            if (i < 3u) atomicMin(order_plane[i], SLICE(slice, S_PLANES + i));
+            else atomicMax(order_plane[i], SLICE(slice, S_PLANES + i));
+        }
+        for (uint i = 0u; i < 4u; i++) atomicOr(animated[i], SLICE(slice, S_ANIMATED + i));
+    }
+    // One part each: its quads, then where each slice's start.
+    if (r < 15u) {
+        uint sum = 0u;
+        for (uint k = 0u; k < n; k++) sum += SLICE(first_ + k, S_COUNTS + r / 2u) >> (16u * (r & 1u)) & 0xFFFFu;
+        total[r] = sum;
+    }
+    memoryBarrierBuffer();
+    barrier();
+    uint start = 0u;
+    if (r < 14u) {
+        for (uint p = 0u; p < r; p++) start += total[p];
+        JOB(job, J_ENDS + r) = start + total[r];
+    }
+    if (r < 15u) {
+        for (uint k = 0u; k < n; k++) {
+            SLICE(first_ + k, S_OFFSETS + r) = start;
+            start += SLICE(first_ + k, S_COUNTS + r / 2u) >> (16u * (r & 1u)) & 0xFFFFu;
+        }
+    }
+    if (r != 0u) return;
+    uint solid = 0u, clear = total[CLEAR];
+    for (uint p = 0u; p < 14u; p++) solid += total[p];
+    uint whole = JOB(job, J_FULL), boxes = JOB(job, J_BOX);
+    // A box's distance has 16 bits (`pack_records`).
+    bool boxed = 5u * solid < 65536u;
+    if (!boxed) {
+        whole += boxes;
+        boxes = 0u;
+    }
+    uint clear_at = four(solid) + 4u * whole + four(boxes), slots = clear_at + 4u * clear;
+    uint base = slots != 0u ? atomicAdd(counts[N_SLOTS], slots) : 0u;
+    uint centre = clear != 0u ? atomicAdd(counts[N_CENTRES], clear) : 0u;
+    if (base + slots > cap_arena || centre + clear > cap_centres) atomicOr(counts[N_ERRORS], ERR_FULL);
+    JOB(job, J_SOLID) = solid;
+    JOB(job, J_CLEAR) = clear;
+    JOB(job, J_BASE) = base;
+    JOB(job, J_CLEAR_AT) = clear_at;
+    JOB(job, J_FULL) = whole;
+    JOB(job, J_BOX) = boxes;
+    JOB(job, J_SLOTS) = slots;
+    JOB(job, J_CENTRES) = centre;
+    JOB(job, J_FULL_AT) = base + four(solid);
+    JOB(job, J_BOX_AT) = base + four(solid) + 4u * whole;
+    JOB(job, J_BOXED) = uint(boxed);
+    for (uint b = 0u; b < 7u; b++) {
+        uint at = (seen >> b & 1u) != 0u ? unordered(order_plane[b < 2u ? b : b - 1u]) : 0u;
+        JOB(job, J_PLANES + b) = b == 2u || at == 0x80000000u ? 0u : at;
+    }
+    for (uint i = 0u; i < 3u; i++) {
+        JOB(job, J_BOUNDS + i) = seen != 0u ? unordered(order_lo[i]) : 0u;
+        JOB(job, J_BOUNDS + 3u + i) = seen != 0u ? unordered(order_hi[i]) : 0u;
+    }
+    for (uint i = 0u; i < 4u; i++) JOB(job, J_ANIMATED + i) |= animated[i];
+}

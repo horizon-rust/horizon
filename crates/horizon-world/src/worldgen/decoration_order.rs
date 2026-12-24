@@ -92,14 +92,27 @@ impl DecorationOrder {
         stored: impl Fn(i32, i32) -> (i32, i32),
         pending: impl Fn(i32, i32) -> bool,
     ) -> bool {
-        let Some(own) = self.rank(x, z) else {
-            return false;
+        self.blocker(x, z, None, stored, pending).is_some()
+    }
+    /// The chunk (`x`, `z`) waits for, if there is one: `last`, the one it waited for when last asked,
+    /// while it still does, or else the first found.
+    pub fn blocker(
+        &self,
+        x: i32,
+        z: i32,
+        last: Option<(i32, i32)>,
+        stored: impl Fn(i32, i32) -> (i32, i32),
+        pending: impl Fn(i32, i32) -> bool,
+    ) -> Option<(i32, i32)> {
+        let own = self.rank(x, z)?;
+        let waits = |n: (i32, i32)| {
+            n != (x, z) && self.rank(n.0, n.1).is_some_and(|r| r < own) && pending(n.0, n.1)
         };
-        (-2..=2).any(|dz| {
-            (-2..=2).any(|dx| {
-                let n = stored(x + dx, z + dz);
-                n != (x, z) && self.rank(n.0, n.1).is_some_and(|r| r < own) && pending(n.0, n.1)
-            })
+        last.filter(|&n| waits(n)).or_else(|| {
+            (-2..=2)
+                .flat_map(|dz| (-2..=2).map(move |dx| (dx, dz)))
+                .map(|(dx, dz)| stored(x + dx, z + dz))
+                .find(|&n| waits(n))
         })
     }
 
