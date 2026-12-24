@@ -29,15 +29,18 @@ fn cut(text: &str, most: usize) -> String {
             || matches!(c, '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
     };
     let mut out = String::new();
-    for (at, c) in text.chars().enumerate() {
-        if at == most {
+    let mut left = most;
+    for c in text.chars() {
+        let shown = match hides(c) {
+            true => c.escape_default().to_string(),
+            false => c.to_string(),
+        };
+        let Some(rest) = left.checked_sub(shown.chars().count()) else {
             out.push('\u{2026}');
             break;
-        }
-        match hides(c) {
-            true => out.extend(c.escape_default()),
-            false => out.push(c),
-        }
+        };
+        left = rest;
+        out.push_str(&shown);
     }
     out
 }
@@ -74,13 +77,20 @@ impl Stopped {
         Self::about(mod_id, true, Some(why), text)
     }
 
+    /// [`Stopped::refused`], with what the player reads: `why`.
+    pub fn explained(mod_id: &str, text: String, why: Option<String>) -> Self {
+        Self::about(mod_id, true, why, text)
+    }
+
+    /// A refusal quotes what the mod wrote, so every one is made safe to show here, whoever
+    /// wrote its text.
     fn about(mod_id: &str, refused: bool, why: Option<String>, text: String) -> Self {
         Self {
-            text,
+            text: shown_error(&text),
             about: Some(About {
                 mod_id: mod_id.to_owned(),
                 refused,
-                why,
+                why: why.map(|why| shown_error(&why)),
             }),
             moved: BTreeSet::new(),
         }
@@ -163,5 +173,19 @@ mod tests {
         let long = shown(&"x".repeat(5000));
         assert_eq!(long.chars().count(), LONGEST + 1);
         assert!(long.ends_with('\u{2026}'));
+    }
+
+    #[test]
+    fn a_refusal_is_one_short_line_whatever_it_quotes() {
+        let quoted = format!("bad\nother: refused\u{1b}[2K{}", "x".repeat(5000));
+        let refused = Stopped::because("ore", quoted.clone());
+        for text in [
+            &*refused,
+            refused.why("ore").unwrap(),
+            &*Stopped::refused("ore", quoted),
+        ] {
+            assert!(!text.contains(char::is_control), "{text}");
+            assert!(text.chars().count() <= 8 * LONGEST + 1);
+        }
     }
 }

@@ -245,10 +245,10 @@ impl Plan {
     /// game-locked packages come only from its own lock, for packages it reaches.
     pub fn check(&self, resolved: &RegistryLock) -> Result<(), Stopped> {
         self.check_pins(resolved)
-            .map_err(|error| self.misfit(resolved).unwrap_or_else(|| error.into()))
+            .map_err(|error| self.misfit(resolved).unwrap_or(error))
     }
 
-    fn check_pins(&self, resolved: &RegistryLock) -> Result<(), String> {
+    fn check_pins(&self, resolved: &RegistryLock) -> Result<(), Stopped> {
         let mut extra = ModEdges::new();
         for Owned {
             id,
@@ -272,10 +272,13 @@ impl Plan {
             let mut owned_pins = self.game.clone();
             owned_pins.extend(pins)?;
             resolved.check_mod(id, root, &skip_local, &owned_pins)?;
-            resolved.mod_edges(id, root, &skip_local, pins, &self.game, taken, &mut extra)?;
+            // What this can't follow is the mod's own lock.
+            resolved
+                .mod_edges(id, root, &skip_local, pins, &self.game, taken, &mut extra)
+                .map_err(|why| Stopped::refused(id, why))?;
         }
-        self.allowed
-            .check_partial_resolution_with(resolved, &self.game, &extra)
+        let fits = &self.allowed;
+        Ok(fits.check_partial_resolution_with(resolved, &self.game, &extra)?)
     }
 
     /// Why a mod doesn't go together with the game's crates, when it is about their versions: it
@@ -1212,6 +1215,33 @@ mod tests {
         };
         plan.check(&resolved(("shared", "2.0.0", '8', ""))).unwrap();
         assert!(plan.check(&resolved(shared)).is_err());
+    }
+
+    /// A mod's own crate also lists what only its tests use. That crate leaves the lock when another
+    /// mod uses it at another version, and nothing may still point at it.
+    #[test]
+    fn a_crate_only_a_mods_tests_use_makes_way_for_another_mods_version() {
+        let tool = |version, digit| ("tool", version, digit, "");
+        let mut mod_a = LOCKED;
+        mod_a[1] = ("mod_a", "0.0.0", ' ', "'own', 'parent', 'tool'");
+        let mod_a = text(&[&mod_a[..], &[tool("1.0.1", '7')]].concat());
+        let mod_b = text(&[tool("1.0.2", '8'), ("mod_b", "0.0.0", ' ', "'tool'")]);
+        let asks = [("parent", "1"), ("own", "0.3")];
+        let mods = [
+            ("mod_a", &asks[..], mod_a),
+            ("mod_b", &[("tool", "1")][..], mod_b),
+        ];
+        let plan = read(&text(&GAME), &mods).unwrap();
+        assert_eq!(plan.moved, BTreeSet::from(["mod_a".to_owned()]));
+        let resolved = [
+            GAME[0],
+            LOCKED[1],
+            LOCKED[2],
+            LOCKED[3],
+            ("mod_b", "0.0.0", ' ', "'tool'"),
+            tool("1.0.2", '8'),
+        ];
+        plan.check(&lock(&resolved)).unwrap();
     }
 
     /// A mod that has no conflict of its own gets one when the crate it shares with another moves.

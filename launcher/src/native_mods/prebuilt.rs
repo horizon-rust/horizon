@@ -154,10 +154,8 @@ impl Refusal {
                     section,
                 };
                 let path = super::stopped::shown_path(path);
-                Err(super::Stopped::refused(
-                    mod_id,
-                    format!("{refusal}\n{path}"),
-                ))
+                let text = format!("{refusal} ({path})");
+                Err(super::Stopped::explained(mod_id, text, refusal.left_out()))
             }
             None => Ok(()),
         }
@@ -178,6 +176,12 @@ impl Refusal {
         ]
         .into_iter()
         .chain(sections)
+    }
+
+    /// What the player reads about the mod when the build goes on without it.
+    pub(super) fn left_out(&self) -> Option<String> {
+        let stays = tr("It stays switched off until its author changes that.");
+        self.why().map(|why| format!("{why} {stays}"))
     }
 
     /// What the player reads about it, in the words of a mod that doesn't compile: the code and

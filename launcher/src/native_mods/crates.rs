@@ -628,11 +628,8 @@ mod tests {
         );
         // The error names the mod, so the launcher can offer to switch it off.
         let error = wanted(stage.root()).unwrap_err();
-        let ids = ["other".to_owned(), "bake".to_owned()];
-        assert_eq!(error.mod_id(), Some("bake"));
-        let (id, refusal) = super::super::refused_mod(&error, &ids).unwrap();
-        assert_eq!(id, "bake");
-        assert!(refusal.plain().contains("[patch]"), "{}", refusal.plain());
+        let why = error.why("bake").unwrap();
+        assert!(why.contains("[patch]"), "{why}");
     }
 
     #[test]

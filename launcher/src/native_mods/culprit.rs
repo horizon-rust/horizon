@@ -328,11 +328,8 @@ pub(super) fn reason(error: &Stopped, mod_id: &str) -> String {
         return why.to_owned();
     }
     let ids = [mod_id.to_owned()];
-    if let Some(why) = refused_mod(error, &ids).and_then(|(_, refusal)| refusal.why()) {
-        return format!(
-            "{why} {}",
-            tr("It stays switched off until its author changes that.")
-        );
+    if let Some(why) = refused_mod(error, &ids).and_then(|(_, refusal)| refusal.left_out()) {
+        return why;
     }
     if code_only(error) {
         return super::fit::code_did_not_compile(mod_id);

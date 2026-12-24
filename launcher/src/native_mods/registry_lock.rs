@@ -248,12 +248,13 @@ impl RegistryLock {
                 }
                 edges.insert(matches[0].clone());
             }
-            parsed
-                .packages
-                .get_mut(&id)
-                .or_else(|| parsed.local.get_mut(&id))
-                .expect("parsed identity")
-                .edges = edges;
+            let records = match id.source.is_empty() {
+                true => &mut parsed.local,
+                false => &mut parsed.packages,
+            };
+            if let Some(record) = records.get_mut(&id) {
+                record.edges = edges;
+            }
         }
         Ok(parsed)
     }
@@ -325,10 +326,7 @@ impl RegistryLock {
             .chain(self.local.keys())
             .cloned()
             .collect();
-        for record in self.packages.values_mut() {
-            record.edges.retain(|edge| held.contains(edge));
-            record.qualify();
-        }
+        self.keep_edges(|edge| held.contains(edge));
         moved
     }
 
@@ -352,8 +350,13 @@ impl RegistryLock {
     /// Takes out the crates `unwanted` names, and what the others say of them.
     pub fn leave_out(&mut self, unwanted: impl Fn(&Identity) -> bool) {
         self.packages.retain(|id, _| !unwanted(id));
-        for record in self.packages.values_mut() {
-            record.edges.retain(|edge| !unwanted(edge));
+        self.keep_edges(|edge| edge.source.is_empty() || !unwanted(edge));
+    }
+
+    /// Drops the edges `held` doesn't name, those of the mod's own crate too.
+    fn keep_edges(&mut self, held: impl Fn(&Identity) -> bool) {
+        for record in self.packages.values_mut().chain(self.local.values_mut()) {
+            record.edges.retain(&held);
             record.qualify();
         }
     }
@@ -523,6 +526,11 @@ impl RegistryLock {
         Ok(())
     }
 
+    /// The mod's own crate, by its name.
+    fn root(&self, name: &str) -> Option<&Identity> {
+        self.local.keys().find(|id| id.name == name)
+    }
+
     /// Every identity reachable from a mod's root crate, other mods' roots and `skip_local`
     /// packages excluded.
     fn closure(
@@ -532,9 +540,7 @@ impl RegistryLock {
         skip_local: &std::collections::BTreeSet<String>,
     ) -> Result<std::collections::BTreeSet<Identity>, String> {
         let root = self
-            .local
-            .keys()
-            .find(|id| id.name == root)
+            .root(root)
             .ok_or_else(|| format!("{mod_id}: staged Cargo.lock has no mod root"))?;
         let mut pending = vec![root.clone()];
         let mut seen = std::collections::BTreeSet::new();
@@ -546,7 +552,12 @@ impl RegistryLock {
                 .packages
                 .get(&id)
                 .or_else(|| self.local.get(&id))
-                .expect("resolved edge identity");
+                .ok_or_else(|| {
+                    format!(
+                        "{mod_id}: Cargo.lock needs {} {}, but doesn't list it",
+                        id.name, id.version
+                    )
+                })?;
             pending.extend(
                 record
                     .edges
@@ -614,7 +625,10 @@ impl RegistryLock {
         into: &mut ModEdges,
     ) -> Result<(), String> {
         // A lock without the mod's root records no path to anything: it adds no edges.
-        let own = pins.closure(mod_id, root, skip_local).unwrap_or_default();
+        let own = match pins.root(root) {
+            Some(_) => pins.closure(mod_id, root, skip_local)?,
+            None => return Ok(()),
+        };
         for id in self.closure(mod_id, root, skip_local)? {
             if !own.contains(&id) {
                 continue;
@@ -622,10 +636,8 @@ impl RegistryLock {
             let (Some(owner), Some(pin)) = (game.packages.get(&id), pins.packages.get(&id)) else {
                 continue;
             };
-            let edges = match taken.contains(&id) {
-                true => &self.packages[&id].edges,
-                false => &pin.edges,
-            };
+            let resolved = self.packages.get(&id).filter(|_| taken.contains(&id));
+            let edges = &resolved.unwrap_or(pin).edges;
             let pinned =
                 |id: &Identity| game.packages.contains_key(id) || pins.packages.contains_key(id);
             let added = edges.iter().filter(|edge| {
@@ -671,6 +683,31 @@ mod tests {
             ""
         };
         format!("version=4\n[[package]]\nname='allocator'\nversion='1.0.0'\nsource='registry+https://github.com/rust-lang/crates.io-index'\nchecksum='bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'\ndependencies=['allocator-sys']\n[[package]]\nname='allocator-sys'\nversion='{version}'\n{source}\n")
+    }
+
+    #[test]
+    fn a_lock_that_needs_a_crate_it_does_not_list_is_an_error() {
+        let whole = RegistryLock::parse(&format!(
+            "{}\n[[package]]\nname='ore'\nversion='1.0.0'\ndependencies=['itoa']\n",
+            lock(CRATES_IO, &"a".repeat(64))
+        ))
+        .unwrap();
+        let mut broken = whole.clone();
+        broken.packages.clear();
+        let none = std::collections::BTreeSet::new();
+        let nothing = RegistryLock::default();
+        let error = broken.check_mod("ore", "ore", &none, &nothing).unwrap_err();
+        assert!(error.contains("itoa 1.0.15"), "{error}");
+        let edges = whole.mod_edges(
+            "ore",
+            "ore",
+            &none,
+            &broken,
+            &nothing,
+            &std::collections::BTreeSet::new(),
+            &mut ModEdges::new(),
+        );
+        assert_eq!(edges.unwrap_err(), error);
     }
 
     #[test]
