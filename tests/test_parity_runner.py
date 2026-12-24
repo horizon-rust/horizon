@@ -431,26 +431,34 @@ class ParityRunnerTests(unittest.TestCase):
             os.kill(pid, signal.SIGKILL)
         self.assertTrue(gone, "the child outlived the cleanup")
 
-    @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "signals blocked per thread")
+    @unittest.skipUnless(os.name == "posix", "process groups and signals")
     def test_a_cancelled_prebuild_ends_while_its_cargo_runs_are_quiet(self):
-        # Two lanes and an armed limit, so both kinds of helper thread run while the main thread reads the stderr of a
-        # Cargo that prints nothing. The runs take the signals themselves, whichever thread started them.
+        # Two lanes with a Cargo that prints nothing, a third that waits for its turn, and an armed limit.
         from tests.test_compile_lock import process_gone
         folder = Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, folder, True)
-        cargo = ("import os, pathlib, signal, sys, time; blocked = signal.pthread_sigmask(signal.SIG_BLOCK, []); "
-                 f"file = pathlib.Path({str(folder)!r}, sys.argv[1]); part = file.with_suffix('.part'); "
-                 "part.write_text(f'{os.getpid()} {len(blocked)}'); part.rename(file); time.sleep(120)")
+        cargo = (f"import os, pathlib, sys, time; file = pathlib.Path({str(folder)!r}, sys.argv[1]); "
+                 "part = file.with_suffix('.part'); part.write_text(str(os.getpid())); part.rename(file); "
+                 "time.sleep(120)")
         script = textwrap.dedent(f"""
             import sys
+            from pathlib import Path
             from unittest import mock
             sys.path.insert(0, {str(Path(__file__).resolve().parents[1])!r})
             from tools import parity
             parity.exit_on_termination()
             commands = [[sys.executable, "-c", {cargo!r}, name] for name in ("one", "two")]
+            commands += [[sys.executable, "-c", ""]] * 2
+            lanes = [[(1, commands[0])], [(2, commands[1])], [(3, commands[2]), (4, commands[3])]]
+
+            def wait_for_the_turn(turn):
+                Path({str(folder / "waits")!r}).touch()
+                while True:
+                    turn.sleep(1)
             with mock.patch.object(parity, "target_packages", return_value={{}}), \\
                     mock.patch.object(parity, "prebuild_commands", return_value=commands), \\
-                    mock.patch.object(parity, "prebuild_lanes", return_value=[[(1, commands[0])], [(2, commands[1])]]), \\
+                    mock.patch.object(parity, "prebuild_lanes", return_value=lanes), \\
+                    mock.patch.object(parity.compile_lock.Turn, "yield_if_ahead", wait_for_the_turn), \\
                     mock.patch.object(parity, "sccache_stats", return_value=None), \\
                     mock.patch.object(parity.compile_lock, "active", return_value=False):
                 parity.prebuild([], 2)
@@ -458,17 +466,16 @@ class ParityRunnerTests(unittest.TestCase):
         process = subprocess.Popen([sys.executable, "-c", script], env=dict(os.environ, HORIZON_COMPILE_LOCK_ROLE="main"),
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(lambda: (process.poll() is None and process.kill(), process.wait()))
-        runs = [folder / "one", folder / "two"]
+        runs, waits = [folder / "one", folder / "two"], folder / "waits"
         deadline = time.monotonic() + 60
-        while not all(run.exists() for run in runs) and time.monotonic() < deadline:
+        while not all(file.exists() for file in [*runs, waits]) and time.monotonic() < deadline:
             time.sleep(0.1)
-        started = [[int(value) for value in run.read_text().split()] for run in runs]
-        for pid, _ in started:
+        started = [int(run.read_text()) for run in runs]
+        for pid in started:
             self.addCleanup(lambda pid=pid: process_gone(pid, 0) or os.kill(pid, signal.SIGKILL))
         process.send_signal(signal.SIGTERM)
         self.assertEqual(process.wait(timeout=60), 128 + signal.SIGTERM)
-        for pid, blocked in started:
-            self.assertEqual(blocked, 0)
+        for pid in started:
             self.assertTrue(process_gone(pid), "a Cargo run outlived the cleanup")
 
     def test_the_prebuild_machine_and_cache_lines(self):
@@ -608,7 +615,7 @@ class ParityRunnerTests(unittest.TestCase):
         events = []
 
         class Turn:
-            def __init__(self, role):
+            def __init__(self, role, sleep):
                 pass
 
             def __enter__(self):

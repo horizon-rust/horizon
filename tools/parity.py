@@ -967,11 +967,17 @@ def prebuild(artifacts, jobs, tests=()):
     environment["CARGO_BUILD_JOBS"] = str(max(1, math.ceil(jobs / len(lanes))))
     role = os.environ.get("HORIZON_COMPILE_LOCK_ROLE") or "pr"
     timings = PrebuildTimings(environment) if os.environ.get(PREBUILD_TIMINGS) == "1" else None
+    expired, stopping = threading.Event(), threading.Event()
+
+    def pause(seconds):
+        """The turn's sleep, which the lanes wait with too: a stopped prebuild waits for no turn."""
+        if stopping.wait(seconds):
+            sys.exit(1)
+
     try:
-        with compile_lock.Turn(role) as turn:
+        with compile_lock.Turn(role, sleep=pause) as turn:
             limit = PREBUILD_LIMIT.get(role)
             deadline = time.monotonic() + limit if limit else None
-            expired, stopping = threading.Event(), threading.Event()
             # One lane's bookkeeping at a time; `running` holds the lanes' Cargo runs, for the main thread to stop.
             lock, running, errors, failures = threading.RLock(), set(), {}, []
             load, stats = machine_load(), sccache_stats(environment)
@@ -987,10 +993,10 @@ def prebuild(artifacts, jobs, tests=()):
                 with lock:
                     if stopping.is_set():
                         raise SystemExit(1)
-                    process = compile_lock.popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
-                                                 stderr=subprocess.PIPE, text=True,
-                                                 encoding=locale.getpreferredencoding(False), errors="replace",
-                                                 start_new_session=os.name != "nt")
+                    process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
+                                               stderr=subprocess.PIPE, text=True,
+                                               encoding=locale.getpreferredencoding(False), errors="replace",
+                                               start_new_session=os.name != "nt")
                     running.add(process)
                 with process:
                     # The line loop blocks while Cargo is quiet, so a timer ends a run past the limit.
@@ -998,10 +1004,10 @@ def prebuild(artifacts, jobs, tests=()):
                         expired.set()
                         compile_lock.stop_group(process)
                     watchdog = threading.Timer(max(0, deadline - time.monotonic()), stop) if deadline else None
+                    if watchdog:
+                        watchdog.daemon = True
+                        watchdog.start()
                     try:
-                        if watchdog:
-                            watchdog.daemon = True
-                            compile_lock.start_helper(watchdog)
                         lines = [(time.monotonic(), line) for line in process.stderr]
                         if watchdog:
                             # Stderr can close before Cargo exits, so the deadline stays armed until Cargo has
@@ -1017,7 +1023,7 @@ def prebuild(artifacts, jobs, tests=()):
                     except BaseException:
                         # A cancelled job's next signal must not cut this short: it only shortens the grace.
                         with compile_lock.Hurry():
-                            if watchdog and watchdog.ident:
+                            if watchdog:
                                 watchdog.cancel()
                                 watchdog.join()
                             compile_lock.stop_group(process)  # its whole group, as subprocess.run kills the process
@@ -1065,22 +1071,26 @@ def prebuild(artifacts, jobs, tests=()):
                             # A rerun's call keeps no report: one the failed attempt wrote isn't the call's.
                             timings.after_call(number, len(commands), summary, lines, dated, keep=not retried)
 
-            def run_beside(lane):
+            def run_beside(lane, delay):
                 try:
                     # Cargo names its timing report after the millisecond it starts in.
-                    if not stopping.wait(1):
+                    if not stopping.wait(delay):
                         run_lane(lane)
                 except BaseException as failure:  # raised again in the main thread
                     failures.append(failure)
 
-            # The first lane runs here, so a signal's exception reaches the runs it stops; it then stops the others.
-            threads = [threading.Thread(target=run_beside, args=(lane,), daemon=True) for lane in lanes[1:]]
+            # Python runs signal handlers in the main thread only, and neither a signal that another thread receives
+            # nor one that comes just before a wait ends that wait. So the main thread runs no lane, whose reads and
+            # waits have no limit; it waits in short steps, and a signal's exception then stops every run.
+            threads = [threading.Thread(target=run_beside, args=(lane, min(1, number)), daemon=True)
+                       for number, lane in enumerate(lanes)]
             try:
                 for thread in threads:
-                    compile_lock.start_helper(thread)
-                run_lane(lanes[0])
-                for thread in threads:
-                    thread.join()
+                    thread.start()
+                while any(thread.is_alive() for thread in threads):
+                    if failures:
+                        raise failures[0]
+                    time.sleep(0.05)
             except BaseException:
                 with compile_lock.Hurry():
                     with lock:
@@ -1089,8 +1099,8 @@ def prebuild(artifacts, jobs, tests=()):
                     for process in others:
                         compile_lock.stop_group(process)
                     for thread in threads:
-                        if thread.ident:
-                            thread.join()
+                        while thread.is_alive():
+                            thread.join(0.2)
                 raise
             if failures:
                 raise failures[0]
@@ -1717,7 +1727,7 @@ class RemoteExecutor:
         self.lock = threading.Lock()
         self.process = None
         self.mirror = f"{config['root']}/remote/{HOST}{str(ROOT).replace('/', '-')}"
-        compile_lock.start_helper(threading.Thread(target=self._connect, args=(artifacts, tests), daemon=True))
+        threading.Thread(target=self._connect, args=(artifacts, tests), daemon=True).start()
 
     def _log(self, text):
         print(f"[{self.name}] {text}", flush=True)
@@ -1728,29 +1738,26 @@ class RemoteExecutor:
         started = time.monotonic()
         shared = f"{self.config['root']}/shared-local"
         try:
-            mkdir = compile_lock.popen([*ssh, f"mkdir -p {shlex.quote(self.mirror)}"], stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, text=True)
-            _, problem = mkdir.communicate()
+            mkdir = subprocess.run([*ssh, f"mkdir -p {shlex.quote(self.mirror)}"], capture_output=True, text=True)
         except OSError as error:
             self._log(f"unreachable, running everything here: {error}")
             self.dead = True
             return
         if mkdir.returncode:
-            self._log(f"unreachable, running everything here: {problem.strip()[-300:]}")
+            self._log(f"unreachable, running everything here: {mkdir.stderr.strip()[-300:]}")
             self.dead = True
             return
         try:
-            sync = compile_lock.popen(
+            sync = subprocess.run(
                 ["rsync", "-a", "--delete", "--filter=:- .gitignore", "--exclude=/.git", "--exclude=/.local", "--exclude=/target",
                  "--exclude=__pycache__", "-e", " ".join(ssh[:-1]), f"--rsync-path={self.config.get('rsync', 'rsync')}",
-                 f"{ROOT}/", f"{self.config['ssh']}:{self.mirror}/"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
-            _, problem = sync.communicate()
+                 f"{ROOT}/", f"{self.config['ssh']}:{self.mirror}/"], capture_output=True, text=True)
         except OSError as error:
             self._log(f"sync failed, running everything here: {error}")
             self.dead = True
             return
         if sync.returncode:
-            self._log(f"sync failed, running everything here: {problem.strip()[-300:]}")
+            self._log(f"sync failed, running everything here: {sync.stderr.strip()[-300:]}")
             self.dead = True
             return
         environment = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in self.config.get("environment", {}).items())
@@ -1758,8 +1765,8 @@ class RemoteExecutor:
                    f"exec nice -n {int(self.config.get('nice', 0))} env PARITY_MACHINE_JOBS={self.config.get('jobs', 8)} "
                    f"{environment} {self.config.get('python', 'python3')} tools/parity.py --worker {shlex.quote(shared)}")
         try:
-            self.process = compile_lock.popen([*ssh, f"{self.config.get('shell', 'sh -c')} {shlex.quote(command)}"],
-                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+            self.process = subprocess.Popen([*ssh, f"{self.config.get('shell', 'sh -c')} {shlex.quote(command)}"],
+                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         except OSError as error:
             self._log(f"worker failed to start, running everything here: {error}")
             self.dead = True
@@ -2030,7 +2037,7 @@ def worker_main(shared_local):
             inbox.put(json.loads(line))
         inbox.put(None)
 
-    compile_lock.start_helper(threading.Thread(target=read, daemon=True))
+    threading.Thread(target=read, daemon=True).start()
     channel = sys.stdout
     sys.stdout = sys.stderr  # nothing else may write to the protocol channel
 

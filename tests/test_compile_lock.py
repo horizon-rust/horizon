@@ -10,7 +10,6 @@ import subprocess
 import sys
 import tempfile
 import textwrap
-import threading
 import time
 import types
 import unittest
@@ -838,27 +837,6 @@ class CompileLockTests(unittest.TestCase):
         self.assertLess(seconds, 4)
         self.assert_gone(pid)
         self.assertTrue(self.turn("pr").acquire())
-
-    @unittest.skipUnless(hasattr(signal, "pthread_sigmask"), "signals blocked per thread")
-    def test_only_the_main_thread_can_receive_a_stop_signal(self):
-        def blocked():
-            return signal.pthread_sigmask(signal.SIG_BLOCK, [])
-
-        stop, seen = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}, []
-        before = blocked()
-        show = "import signal; print(*map(int, signal.pthread_sigmask(signal.SIG_BLOCK, [])))"
-
-        def work():
-            seen.append(blocked())
-            with compile_lock.popen([sys.executable, "-c", show], stdout=subprocess.PIPE, text=True) as child:
-                seen.append(set(map(int, child.stdout.read().split())))
-            seen.append(blocked())
-
-        worker = threading.Thread(target=work)
-        compile_lock.start_helper(worker)
-        worker.join()
-        self.assertEqual(seen, [before | stop, before - stop, before | stop])
-        self.assertEqual(blocked(), before)
 
     @unittest.skipUnless(os.name == "posix", "process groups and signals")
     def test_a_signal_during_cleanup_hurries_a_group_stop_in_another_thread(self):
