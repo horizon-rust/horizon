@@ -1115,6 +1115,40 @@ impl RegionFile {
         )
     }
 
+    /// What the file has at the chunk's place, whether it reads or not: its
+    /// sectors as far as the file goes, or for an external chunk the stub's
+    /// five bytes and its `.mcc`. Empty when nothing is there, or only a stub
+    /// whose `.mcc` is gone.
+    pub fn stored_bytes(&mut self, chunk: ChunkPos) -> io::Result<Vec<u8>> {
+        let offset = self.offsets[slot(self.position, chunk)?];
+        if offset == 0 {
+            return Ok(Vec::new());
+        }
+        let sectors = u64::from(offset & 255).max(1);
+        self.file
+            .seek(SeekFrom::Start(u64::from(offset >> 8) * SECTOR as u64))?;
+        let mut bytes = Vec::new();
+        Read::by_ref(&mut self.file)
+            .take(sectors * SECTOR as u64)
+            .read_to_end(&mut bytes)?;
+        if self.stub_is_external(offset)? {
+            let directory = self.path.parent().unwrap_or(Path::new("."));
+            match File::open(external_path(directory, chunk)) {
+                Ok(mut external) => {
+                    bytes.truncate(5);
+                    external.read_to_end(&mut bytes)?;
+                }
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                    if bytes[5..].iter().all(|byte| *byte == 0) {
+                        bytes.clear();
+                    }
+                }
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(bytes)
+    }
+
     pub fn read_nbt(&mut self, chunk: ChunkPos) -> io::Result<Option<NamedTag>> {
         self.read(chunk)?
             .map(|record| record.nbt(Limits::saved()))
