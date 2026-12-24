@@ -236,6 +236,15 @@ pub fn merge_with_neighbours<I>(
         if j == i || removed[j] || !items[j].bounds().intersects(area) {
             continue;
         }
+        // ItemEntity.areMergable asks these last; asked first they spare a pile of other
+        // things the hash of their components.
+        let (this, other) = (&items[i].stack, &items[j].stack);
+        if this.item != other.item
+            || this.damage != other.damage
+            || items[i].target != items[j].target
+        {
+            continue;
+        }
         // Components that hash apart are not equal: nothing else need be asked.
         if let Some(own) = own
             && cells
@@ -254,10 +263,7 @@ pub fn merge_with_neighbours<I>(
         }
         // ItemEntity.areMergable: both fit one stack of the same item and components.
         let (this, other) = (&items[i].stack, &items[j].stack);
-        if items[i].target != items[j].target
-            || this.count + other.count > other_max
-            || !this.same_item_same_components(other)
-        {
+        if this.count + other.count > other_max || !this.same_item_same_components(other) {
             continue;
         }
         let (to, from) = if other.count < this.count {
