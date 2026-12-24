@@ -2998,6 +2998,8 @@ fn write_region_records(
 struct WriteFailures {
     records: HashMap<(i32, i32), String>,
     batch: Option<String>,
+    /// The records of one region file are written all or none: one may only lose what another gets.
+    whole_files: bool,
 }
 
 impl WriteFailures {
@@ -3092,11 +3094,14 @@ fn write_region_batch(
         .unwrap_or(timestamp);
     let compressed = compress_records(records, timestamp);
     let mut by_region: BTreeMap<(i32, i32), Vec<(ChunkPos, Option<ChunkRecord>)>> = BTreeMap::new();
+    // Files one of whose records does not encode.
+    let mut spoiled = HashSet::new();
     for (&((x, z), _), record) in records.iter().zip(compressed) {
         let record = match record {
             Ok(record) => record,
             Err(e) => {
                 failures.reject(folder, (x, z), e);
+                spoiled.insert((x >> 5, z >> 5));
                 continue;
             }
         };
@@ -3111,6 +3116,14 @@ fn write_region_batch(
             for (pos, _) in &list {
                 failures.reject(folder, (pos.x, pos.z), "refused by a test");
             }
+            continue;
+        }
+        if failures.whole_files && spoiled.contains(&(rx, rz)) {
+            let keys = list.iter().map(|(pos, _)| (pos.x, pos.z));
+            failures.fail(
+                keys,
+                format!("{folder} region {rx},{rz}: a record of it does not encode"),
+            );
             continue;
         }
         let path = region_path(root, folder, rx, rz);
@@ -3133,19 +3146,37 @@ fn write_region_batch(
             continue;
         };
         let _writing = far_regions::writing(cache, (rx, rz));
-        let mut changed = false;
+        let (mut changed, mut refused) = (false, false);
         for (pos, record) in &list {
             let result = match record {
                 Some(record) => locked.write(*pos, record).map(|()| true),
                 None => locked.clear(*pos, timestamp),
             };
+            #[cfg(any(test, feature = "test-failing-writes"))]
+            let result =
+                match together::faults::refused(root, together::faults::RECORD, (pos.x, pos.z)) {
+                    true => Err(std::io::Error::other("refused by a test")),
+                    false => result,
+                };
             match result {
                 Ok(written) => changed |= written,
-                Err(e) => failures.fail(
-                    std::iter::once((pos.x, pos.z)),
-                    format!("{folder} record {},{}: {e}", pos.x, pos.z),
-                ),
+                Err(e) => {
+                    refused = true;
+                    failures.fail(
+                        std::iter::once((pos.x, pos.z)),
+                        format!("{folder} record {},{}: {e}", pos.x, pos.z),
+                    );
+                }
             }
+        }
+        if refused && failures.whole_files {
+            locked.discard();
+            let keys = list.iter().map(|(pos, _)| (pos.x, pos.z));
+            failures.fail(
+                keys,
+                format!("{folder} region {rx},{rz}: not all of it could be written"),
+            );
+            continue;
         }
         // A clear retried after a failed sync changes nothing: the header in
         // memory has the chunk gone already, but only a sync puts it on the

@@ -579,12 +579,30 @@ fn write_entity_records(target: &Target<'_>, records: &[(Key, Record)]) -> HashM
     if records.is_empty() {
         return HashMap::new();
     }
-    let mut failures = WriteFailures::default();
+    let mut failures = WriteFailures {
+        whole_files: true,
+        ..Default::default()
+    };
     let mut batch: Vec<_> = records.iter().map(|(key, record)| (*key, record)).collect();
     batch.retain(|&(key, _)| {
         damaged_entities::keep_copy(target.root, target.cache, target.damaged, key)
             .map_err(|error| failures.reject("entities", key, error))
             .is_ok()
+    });
+    // A record that could not be copied holds back its file as well.
+    let spoiled: HashSet<Key> = (failures.records.keys())
+        .map(|&(x, z)| (x >> 5, z >> 5))
+        .collect();
+    batch.retain(|&((x, z), _)| {
+        let held = spoiled.contains(&(x >> 5, z >> 5));
+        if held {
+            failures.reject(
+                "entities",
+                (x, z),
+                "another record of its file cannot be written",
+            );
+        }
+        !held
     });
     write_region_batch(
         target.root,
@@ -754,6 +772,8 @@ pub mod faults {
 
     /// The kind of a read of stored entities.
     pub const READ: &str = "read entities";
+    /// The kind of a write of one record; the fault gets its chunk instead of its region.
+    pub const RECORD: &str = "write record";
     /// Asked before a region file is written, with the level's folder, the kind and the region: whether to refuse. It can
     /// wait.
     pub type Fault = Arc<dyn Fn(&Path, &str, Key) -> bool + Send + Sync>;

@@ -416,3 +416,33 @@ fn a_close_that_is_only_queued_does_not_wait_for_the_disk() {
     save.flush().unwrap();
     faults::set(&level, None);
 }
+
+/// A cart moves within one file and one of the two records cannot be written: neither changes.
+#[test]
+fn a_record_that_cannot_be_written_holds_back_the_others_of_its_file() {
+    for refused in [(0, 0), (1, 0)] {
+        let dir = tempfile::tempdir().unwrap();
+        let level = dir.path().join("level");
+        let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+        save.save_entities_later(vec![((0, 0), vec![cart(1, 5)])])
+            .unwrap();
+        save.flush().unwrap();
+        let fault: faults::Fault =
+            Arc::new(move |_, kind, chunk| kind == faults::RECORD && chunk == refused);
+        faults::set(&level, Some(fault));
+        let left = EntityEdit {
+            remove: HashSet::from([uuid(1)]),
+            add: Vec::new(),
+        };
+        let came = EntityEdit {
+            remove: HashSet::new(),
+            add: vec![cart(1, 5)],
+        };
+        queue_job(&save, HashMap::from([((0, 0), left), ((1, 0), came)]), true);
+        save.flush().unwrap();
+        faults::set(&level, None);
+        let disk = SaveDir::new(level, crate::save::LevelShape::OVERWORLD);
+        assert_eq!(disk.load_entities(0, 0), [cart(1, 5)], "{refused:?}");
+        assert!(disk.load_entities(1, 0).is_empty(), "{refused:?}");
+    }
+}
