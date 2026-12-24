@@ -1177,8 +1177,10 @@ class ParityRunnerTests(unittest.TestCase):
                          (["crafter", "mace"], ["datafix#1"]))
         self.assertEqual(parity.split_known_failing(results, {"datafix#2": "#2: paths"})[2], ["datafix#2"])
         # With no list of a caller's own, the differences registry's known-failing entries are the list.
-        self.assertEqual(set(parity.known_failing({})),
-                         {"dragon_render", "seed_sync"})
+        entry = {"id": "known-failing-sculk", "kind": "known-failing", "name": "sculk", "harness": "sculk",
+                 "reason": "#3: phase", "contributing": None}
+        with mock.patch.object(parity.parity_differences, "load", return_value=[entry]):
+            self.assertEqual(parity.known_failing({}), {"sculk": "#3: phase"})
 
     def test_named_only_harnesses_are_listed_from_the_host_config(self):
         self.assertEqual(parity.named_only({"named_only": {"lan_integration": "slow"}}), {"lan_integration": "slow"})
