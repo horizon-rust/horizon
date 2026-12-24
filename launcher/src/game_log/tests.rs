@@ -434,3 +434,23 @@ fn an_invalid_proxy_cannot_fall_back_to_direct_log_sharing() {
     crate::proxy::announce(Some("http://".into()), None);
     assert!(agent("https://paste.invalid/1/log").is_err());
 }
+
+#[test]
+fn a_shared_log_holds_no_sign_in_token() {
+    let jwt = "eyJraWQiOiI.eyJ4dWlkIjoi.c2lnbmF0dXJl";
+    let log = format!(
+        "(Session ID is token:{jwt}:069a79f4)\n\
+         Setting user: token:abc123:069a79f4 ok\n\
+         args: [--accessToken, --version] --accessToken abc123 --x\n\
+         bare {jwt}\nThe next line stays.\n"
+    );
+    let shared = private(&log, None, &[]);
+    assert!(
+        !shared.contains("abc123") && !shared.contains("eyJ"),
+        "{shared}"
+    );
+    assert!(
+        shared.ends_with("--x\nbare <token>\nThe next line stays.\n"),
+        "{shared}"
+    );
+}

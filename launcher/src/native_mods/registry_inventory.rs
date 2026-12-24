@@ -373,6 +373,30 @@ impl Metadata {
         Ok((shared.into_iter().map(|id| packages[id]).collect(), users))
     }
 
+    /// The proc macros among the crates the mods bring themselves, under `mods`: they run on
+    /// this computer while compiling, so the player is asked as for a registry crate's.
+    pub fn local_macros(&self, mods: &Path) -> Result<Vec<String>, String> {
+        let reachable = self.reachable(false)?;
+        let mods = mods.canonicalize().map_err(|e| e.to_string())?;
+        Ok(self
+            .packages
+            .iter()
+            .filter(|package| {
+                package.source.is_none()
+                    && reachable.contains(package.id.as_str())
+                    && package
+                        .targets
+                        .iter()
+                        .any(|target| target.kind.iter().any(|kind| kind == "proc-macro"))
+                    && package
+                        .manifest_path
+                        .canonicalize()
+                        .is_ok_and(|path| path.starts_with(&mods))
+            })
+            .map(|package| format!("{} {}", package.name, package.version))
+            .collect())
+    }
+
     pub fn inventory(
         &self,
         game: &super::registry_lock::RegistryLock,
@@ -401,7 +425,10 @@ impl Metadata {
                     // built ELF libraries must then prove that the mod and the game need the same
                     // shared library (`registry_runtime::Outputs::system_providers`).
                     let crates_io = horizon_addresses::CARGO_CRATES_IO_SOURCE;
-                    let refusal = format!("Native library {library}: mod package {} {} would compile a second provider of SDK package {} {}; the prebuilt game cannot be relinked with a different provider", package.name, package.version, existing.name, existing.version);
+                    let refusal = format!(
+                        "Native library {library}: mod package {} {} would compile a second provider of SDK package {} {}; the prebuilt game cannot be relinked with a different provider",
+                        package.name, package.version, existing.name, existing.version
+                    );
                     if !cfg!(target_os = "linux")
                         || existing.name != package.name
                         || existing.version != package.version

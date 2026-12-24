@@ -73,6 +73,53 @@ pub(crate) struct NativeProject {
     pub(crate) route: NativeRoute,
 }
 
+/// The first crate of the mod, reached by path from the one in `dir` with the manifest `cargo`,
+/// that would run a build script: it runs on the builder's computer like the root's.
+fn local_build_script(dir: &Path, cargo: &toml::Table) -> Option<PathBuf> {
+    let mut todo = vec![(dir.to_owned(), cargo.clone())];
+    let mut seen = std::collections::BTreeSet::new();
+    while let Some((from, manifest)) = todo.pop() {
+        let targets = manifest
+            .get("target")
+            .and_then(toml::Value::as_table)
+            .into_iter()
+            .flat_map(|targets| targets.values())
+            .filter_map(toml::Value::as_table);
+        for table in std::iter::once(&manifest).chain(targets) {
+            let deps = ["dependencies", "dev-dependencies", "build-dependencies"]
+                .iter()
+                .filter_map(|kind| table.get(*kind).and_then(toml::Value::as_table));
+            for dependency in deps.flat_map(|deps| deps.values()) {
+                let Some(path) = dependency.get("path").and_then(toml::Value::as_str) else {
+                    continue;
+                };
+                let local = from.join(path);
+                // The SDK's crates are under .horizon; a folder outside the mod is refused
+                // where the dependencies are staged.
+                if path.contains(".horizon") || !local.canonicalize().is_ok_and(|p| seen.insert(p))
+                {
+                    continue;
+                }
+                let Some(manifest) = fs::read_to_string(local.join("Cargo.toml"))
+                    .ok()
+                    .and_then(|text| text.parse::<toml::Table>().ok())
+                else {
+                    continue;
+                };
+                let build = manifest.get("package").and_then(|p| p.get("build"));
+                if build.is_some_and(|v| v.as_bool() != Some(false))
+                    || (build.and_then(toml::Value::as_bool) != Some(false)
+                        && local.join("build.rs").is_file())
+                {
+                    return Some(local);
+                }
+                todo.push((local, manifest));
+            }
+        }
+    }
+    None
+}
+
 impl NativeProject {
     pub(crate) fn read(dir: &Path) -> Result<Self, String> {
         let package = Package::read(dir)?;
@@ -117,6 +164,13 @@ impl NativeProject {
         if has_script {
             return Err(format!(
                 "E_NATIVE_BUILD_SCRIPT: {mod_id} has a build script; remove it and ship generated source in the mod"
+            ));
+        }
+
+        if let Some(local) = local_build_script(dir, &cargo) {
+            return Err(format!(
+                "E_NATIVE_BUILD_SCRIPT: {mod_id}'s crate {} has a build script; remove it and ship generated source in the mod",
+                local.display()
             ));
         }
 

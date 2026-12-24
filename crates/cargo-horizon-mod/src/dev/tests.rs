@@ -70,6 +70,19 @@ fn classifies_api_and_registry_routes_and_validates_constraints() {
     assert_eq!(reg.route, NativeRoute::Registry);
     assert_eq!(reg.route.inputs(), "engine");
 
+    // So is one of a local crate
+    let sub_dir = tmp.path().join("sub_mod");
+    write_native_project(&sub_dir, "helper = { path = \"src/helper\" }\n", "");
+    let helper = sub_dir.join("src/helper");
+    fs::create_dir_all(&helper).unwrap();
+    fs::write(helper.join("Cargo.toml"), "[package]\nname = \"helper\"\n").unwrap();
+    fs::write(helper.join("build.rs"), "fn main() {}").unwrap();
+    assert!(
+        NativeProject::read(&sub_dir)
+            .unwrap_err()
+            .contains("E_NATIVE_BUILD_SCRIPT")
+    );
+
     // Build script is refused
     let bs_dir = tmp.path().join("bs_mod");
     write_native_project(&bs_dir, "", "");
