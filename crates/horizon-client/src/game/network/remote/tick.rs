@@ -39,6 +39,10 @@ impl Game<'_> {
         // `LevelRenderer`'s `playerCompiledSectionCallback` / `isSectionCompiledAndVisible`:
         // wait until the section holding the camera has been compiled and faded in to >= 0.3.
         // Without a renderer (headless / tests / dedicated server), fall back to the lit-column check.
+        // The renderer only meshes a section once its column and the eight around it are lit, so
+        // this also waits for those neighbours; the tracker's timeout still lets the player in.
+        // Vanilla reads the interpolated render camera; this uses the player's eye, which is
+        // the same block unless a third-person camera crosses a section edge.
         let bx = player.position.x.floor() as i32;
         let bz = player.position.z.floor() as i32;
         let camera_y = (player.position.y + f64::from(self.eye)).floor() as i32;
