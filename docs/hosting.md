@@ -1409,16 +1409,18 @@ part of it. It is lost if the region it left writes its old chunk in that time a
 region has saved. That gap is accepted: closing it would mean writing every crossing entity out as data. All this is
 about a killed server (`kill -9`, a crash); a power cut with `sync-chunk-writes=false` can lose more.
 
-**Entities with items.** A chest minecart, a llama with a pack, a dropped stack or anything else that has items on it is
-followed from chunk to chunk. When it has moved since it was last written, the entity records of its old and its new
-chunk are changed by one job, before either chunk is written again or unloads. An entity that walked into another region
-is written by the region it is in now, a tick or two after it joined; if the region it left writes its old chunk before
-that, there is a gap as above. What this guarantees: when both records are in one region file, they reach the disk with
-one write of its header, and if one record cannot be written neither is. Records in two region files are written one
-after the other, so a server killed or a disk failing in between can leave the move half done, and what was moving can
-be lost. A record that cannot be read and must not be replaced (see below) stays as it is. The log says so when a write
-fails, and it is tried again; without automatic saves (`save-off`) the next `save-all` does it. A power cut with
-`sync-chunk-writes=false` can lose more. Entities that go through a portal are not part of this yet.
+**Entities with items.** A chest minecart, a llama with a pack, a dropped stack or anything else that has items on it
+is followed from chunk to chunk. When it has moved since it was last written, the entity records of its old and its new
+chunk are changed by one job, before either chunk is written again or unloads. An entity that walked into another
+region is written by the region it is in now, a tick or two after it joined; if the region it left writes its old chunk
+before that, there is a gap as above. What this guarantees: when both records are in one region file, they reach the
+disk with one write of its header, and if one record cannot be written neither is. Records in two region files are
+written one after the other, so a server killed or a disk failing in between can leave the move half done, and what was
+moving can be lost. A record that cannot be read and must not be replaced (see below) stays as it is. The log says so
+when a write fails, and it is tried again; without automatic saves (`save-off`) the next `save-all` does it. The
+guarantee is for that one job: while the disk refuses writes, a later save of either chunk is written on its own, as
+before. A power cut with `sync-chunk-writes=false` can lose more. Entities that go through a portal are not part of
+this yet.
 
 **Damaged entity records.** When a chunk's record in `entities/r.X.Z.mca` is damaged (cut off, does not unpack, or has no
 list of entities), the chunk loads without the entities it had, and the next save that has an entity there replaces the
