@@ -1,12 +1,11 @@
-//! Linux sampling-test calibration, independent of rings, unwinding and aggregation.
-//! The sampler itself is Linux-only. Dependent test crates opt in with the
-//! `sampling-test-support` feature and gate their sampling tests on Linux.
+//! Sampling-test calibration, independent of rings, unwinding and aggregation.
+//! The sampler runs on Linux and Windows x86-64. Dependent test crates opt in with the
+//! `sampling-test-support` feature and gate their sampling tests on those platforms.
 
 use std::sync::OnceLock;
 
-/// Effective CPU timer deliveries per second when requesting 1 kHz on this kernel.
-/// A dedicated unregistered thread counts raw signals using the sampler's existing
-/// once-installed handler. It never replaces handlers owned by concurrent tests.
+/// Effective CPU sampling deliveries per second when requesting 1 kHz. Linux counts raw timer signals; Windows schedules
+/// cycle-based visits directly.
 pub fn cpu_hz() -> f64 {
     static HZ: OnceLock<f64> = OnceLock::new();
     *HZ.get_or_init(|| {
@@ -47,10 +46,10 @@ pub fn spin_share_permille(cpu_ms: u64, spin: fn(u64)) -> u64 {
 }
 
 /// Runs a live sampling measurement up to five times and passes on the first run whose checks all
-/// hold, panicking with every run's failure otherwise. A thread's CPU timer fires on the
-/// scheduler's tick while it runs and its wall timer while the runner gets to deliver it, so on a
-/// loaded runner one run can see far fewer samples, or skewed shares, than its work is worth. A
-/// sampler fault fails the same check in every run and still fails the test.
+/// hold, panicking with every run's failure otherwise. Linux's CPU timer fires on the scheduler's tick, while Windows'
+/// cycle-based sampler schedules visits as the thread runs. A wall timer fires while the runner gets to deliver it, so
+/// on a loaded runner one run can see far fewer samples, or skewed shares, than its work is worth. A sampler fault
+/// fails the same check in every run and still fails the test.
 pub fn first_passing_run(mut run: impl FnMut() -> Result<(), String>) {
     let mut failures = Vec::new();
     for _ in 0..5 {

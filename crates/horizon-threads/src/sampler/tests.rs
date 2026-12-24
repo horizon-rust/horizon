@@ -551,8 +551,10 @@ fn a_spinning_thread_has_wall_samples_that_are_running() {
 }
 
 /// Set in the child process `a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing` starts.
+#[cfg(target_os = "linux")]
 const ZERO_RT_TIME_CHILD: &str = "HORIZON_TEST_ZERO_RT_TIME_CHILD";
 
+#[cfg(target_os = "linux")]
 #[test]
 #[ignore = "daily"]
 fn a_zero_rt_time_limit_refuses_cpu_timers_instead_of_killing() {

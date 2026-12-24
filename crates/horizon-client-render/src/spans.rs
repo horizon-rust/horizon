@@ -823,7 +823,7 @@ mod tests {
     }
 
     /// Samples taken inside a named span carry its id, with spans off, and the span is left after it.
-    #[cfg(target_os = "linux")]
+    #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
     #[test]
     fn samples_inside_a_span_carry_its_id() {
         use horizon_threads::sampler::test_support::{ensure, first_passing_run};

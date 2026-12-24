@@ -127,6 +127,6 @@ horizon-items = { path = "../horizon-items", features = ["test-support"] }
 naga = { version = "31.0.1", features = ["wgsl-in", "hlsl-out", "glsl-out", "msl-out", "spv-out"] }
 wgpu = { version = "31.0.1", default-features = false, features = ["counters"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))'.dev-dependencies]
 # Independently calibrate CPU timer delivery for live sampling assertions.
 horizon-threads = { path = "../horizon-threads", features = ["sampling-test-support"] }

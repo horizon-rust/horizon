@@ -16,16 +16,17 @@ pub mod file_publish;
 pub mod heap_census;
 /// Which heap, that is which thread, holds the memory: measuring only (#19332).
 pub mod heap_owner;
-#[cfg(target_os = "linux")]
+/// The allocator samples allocations on Linux and Windows x86-64 while a capture runs (`heap_sample`).
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod heap_sample;
 pub mod jobs;
 pub mod memory_budget;
 #[cfg(windows)]
 pub mod process_job;
 pub mod process_memory;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod profile;
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 pub mod sampler;
 pub mod server_core;
 pub mod sizing;
@@ -772,10 +773,16 @@ pub fn catch_stop_signals() {}
 /// World generation, meshing and the tick allocate and free small blocks on
 /// every worker at once; the system heaps serialise them (Windows' heap was
 /// 16% of a chunk's generation time), mimalloc keeps a heap per thread.
-/// On Linux it samples allocations while a capture runs (`heap_sample`).
-#[cfg(all(target_os = "linux", not(feature = "test-allocation-count")))]
+/// On Linux and Windows x86-64 it samples allocations while a capture runs (`heap_sample`).
+#[cfg(all(
+    any(target_os = "linux", all(windows, target_arch = "x86_64")),
+    not(feature = "test-allocation-count")
+))]
 pub type Allocator = heap_sample::SamplingAllocator;
-#[cfg(all(not(target_os = "linux"), not(feature = "test-allocation-count")))]
+#[cfg(all(
+    not(any(target_os = "linux", all(windows, target_arch = "x86_64"))),
+    not(feature = "test-allocation-count")
+))]
 pub type Allocator = mimalloc::MiMalloc;
 /// The game's mimalloc allocator.
 #[cfg(not(feature = "test-allocation-count"))]
