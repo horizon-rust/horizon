@@ -357,6 +357,11 @@ impl RegionCell {
         st.save_failed = None;
     }
 
+    /// Whether the region has been in one tick for so long that what waits for it waits for no fault of its own.
+    pub(super) fn hangs(&self) -> bool {
+        (self.lock().ticking).is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
+    }
+
     /// The watchdog's look at the region.
     pub(super) fn watch(&self) -> Watch {
         let mut st = self.lock();

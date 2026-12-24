@@ -13,9 +13,9 @@
 //! What crosses with its own kind of cargo has a queue of its own per region: entity parcels, players, portal
 //! arrivals (region_arrivals.rs). A region that merged into another, or is gone, is remembered for a while
 //! ([`Tasks::goes_to`]): what is sent to it goes to the one that took its place. The sender asks while it holds the
-//! queue's lock, and [`Tasks::merge_region`] notes the merge before it empties the queues, so nothing is left in the
-//! queue of a region that no longer takes from it. Lock order: a queue, then the note of merged regions; two queues
-//! are never locked at once.
+//! queue's lock, and [`Tasks::merge_region`] holds the locks of all of them while it moves what waits in them and notes
+//! the merge, so nothing is left in the queue of a region that no longer takes from it. Lock order: the queues as
+//! [`Tasks::merge_region`] takes them (everything else holds one at a time), then the note of merged regions.
 //!
 //! A task is a closure over the owner's [`Game`]. It may queue more tasks, send an answer back through a channel
 //! it captured, or hand a player to another region ([`HandOff`], delivered by `region_handoff.rs`).
@@ -36,7 +36,8 @@ use std::time::{Duration, Instant};
 pub(super) const SERVER: RegionId = 0;
 
 /// Server ticks an entity's task waits for its owner before it is retired: a player who left, an entity that
-/// died or sits in a level nobody holds. Five seconds.
+/// died or sits in a level nobody holds. Five seconds, in which every region goes on: a region that hangs, or the one
+/// that takes its place, may still have the entity ([`Tasks::waited`]).
 const ENTITY_TASK_TICKS: u64 = 100;
 
 /// Server ticks a question to another region may take before it is taken as unanswered.
@@ -63,7 +64,7 @@ pub(super) type Work = Box<dyn for<'a, 'b> FnOnce(&'a mut Game<'b>) + Send + 'st
 pub(super) struct Task {
     run: Work,
     retired: Option<Work>,
-    /// The server tick it was queued in.
+    /// [`Tasks::waited`] when it was queued.
     since: u64,
 }
 
@@ -218,8 +219,10 @@ pub(super) struct Tasks {
     gateways: Mutex<Vec<GatewayHandoff>>,
     /// Entity tasks queued: a tick with none does not look at who its game holds.
     queued: AtomicUsize,
-    /// Server ticks so far (for the age of a task).
+    /// Server ticks so far.
     clock: AtomicU64,
+    /// Server ticks so far without those in which a region hung (for the age of a task).
+    waited: AtomicU64,
     /// The regions that tick on a thread of their own this tick (the server thread's game, [`SERVER`], besides),
     /// as the server thread last counted them: where a command that reaches every region sends its tasks.
     live: Mutex<Vec<RegionId>>,
@@ -235,6 +238,9 @@ pub(super) struct Tasks {
     /// Each level's map of who owns which section, while its regions tick on their own threads: where a command
     /// on a place runs (`owner`).
     maps: Mutex<FxHashMap<Dim, std::sync::Arc<super::regions::SetShared>>>,
+    /// What a test does between a teleport's look at who owns the place and the player's hand-over to it, once.
+    #[cfg(test)]
+    pub(super) before_hand_over: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
@@ -286,7 +292,7 @@ impl Tasks {
         let task = Task {
             run: Box::new(run),
             retired: None,
-            since: self.now(),
+            since: self.waited.load(Ordering::Relaxed),
         };
         let mut regions = lock(&self.regions);
         if !let_go(abandoned) {
@@ -308,7 +314,7 @@ impl Tasks {
         let task = Task {
             run: Box::new(run),
             retired,
-            since: self.now(),
+            since: self.waited.load(Ordering::Relaxed),
         };
         let mut entities = lock(&self.entities);
         if !let_go(abandoned) {
@@ -458,29 +464,28 @@ impl Tasks {
     }
 
     /// The queues of `from` are `to`'s: the region merged into it, or is gone. What is sent to `from` after this
-    /// goes to `to` as well.
+    /// goes to `to` as well. All of it happens under the locks of the queues, so nothing gets in front of what waited
+    /// longer, and nothing is left in a queue nobody takes from.
     pub(super) fn merge_region(&self, from: RegionId, to: RegionId) {
-        self.note_merged(from, to, Instant::now());
-        self.arrivals.merge(from, to);
         let mut regions = lock(&self.regions);
+        let mut parcels = lock(&self.parcels);
+        let mut transfers = lock(&self.transfers);
         if let Some(mut queue) = regions.remove(&from) {
             regions.entry(to).or_default().append(&mut queue);
         }
-        drop(regions);
-        let mut parcels = lock(&self.parcels);
         if let Some(mut queue) = parcels.remove(&from) {
             parcels.entry(to).or_default().append(&mut queue);
         }
-        drop(parcels);
-        let mut transfers = lock(&self.transfers);
         if let Some(mut queue) = transfers.remove(&from) {
             transfers.entry(to).or_default().append(&mut queue);
         }
+        let note = || self.note_merged(from, to, Instant::now());
+        self.arrivals.merge(from, to, note);
     }
 
     /// The entity tasks nobody has run in [`ENTITY_TASK_TICKS`]: their owner is gone.
     pub(super) fn expired(&self) -> Vec<Task> {
-        let now = self.now();
+        let now = self.waited.load(Ordering::Relaxed);
         let mut out = Vec::new();
         let mut entities = lock(&self.entities);
         entities.retain(|_, queue| {
@@ -651,9 +656,12 @@ impl Tasks {
         done
     }
 
-    /// One more server tick has begun.
-    pub(super) fn tick(&self) {
+    /// One more server tick has begun. `hung`: a region has been in one tick for a while.
+    pub(super) fn tick(&self, hung: bool) {
         self.clock.fetch_add(1, Ordering::Relaxed);
+        if !hung {
+            self.waited.fetch_add(1, Ordering::Relaxed);
+        }
     }
 
     pub(super) fn now(&self) -> u64 {
@@ -809,7 +817,7 @@ impl Game<'_> {
 
     /// The server thread's tick: counts it, and retires the entity tasks whose entity nobody holds any more.
     pub(super) fn run_server_tasks(&mut self) {
-        self.regions.tasks.tick();
+        self.regions.tasks.tick(self.a_region_hangs());
         self.regions.tasks.set_live(self.live_region_ids());
         for task in self.regions.tasks.expired() {
             if let Some(retired) = task.retired {
@@ -1027,6 +1035,12 @@ impl Game<'_> {
         };
         self.bind_lan_residents();
         self.regions.conns_dirty = true;
+        #[cfg(test)]
+        {
+            let wait = lock(&self.regions.tasks.before_hand_over).take();
+            wait.into_iter().for_each(|wait| wait());
+        }
+        // The owner may be gone by now: `transfer_player` asks for the one in its place.
         let abandoned = self.regions.abandoned.as_deref();
         match owner {
             Some(o) if o.id != link.id => {
@@ -1394,10 +1408,10 @@ mod tests {
             None,
         );
         for _ in 0..GATHER_TICKS - 1 {
-            tasks.tick();
+            tasks.tick(false);
         }
         assert!(tasks.finished_gathers().is_empty());
-        tasks.tick();
+        tasks.tick(false);
         let done = tasks.finished_gathers();
         assert_eq!(done.len(), 1);
         assert!(done[0].2.is_empty());
@@ -1409,10 +1423,10 @@ mod tests {
         let (n, _read) = counter();
         tasks.entity(0xA, hit(&n), Some(Box::new(hit(&n))), None);
         for _ in 0..ENTITY_TASK_TICKS - 1 {
-            tasks.tick();
+            tasks.tick(false);
         }
         assert!(tasks.expired().is_empty(), "not yet");
-        tasks.tick();
+        tasks.tick(false);
         let gone = tasks.expired();
         assert_eq!(gone.len(), 1);
         assert!(gone[0].retired.is_some());

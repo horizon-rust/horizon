@@ -241,7 +241,7 @@ fn an_end_gateway_jump_out_of_a_regions_ground_hands_the_player_off_with_no_land
                 "the note does not hold in another dimension: an operator teleport there releases the player"
             );
             for _ in 0..1201 {
-                a.regions.tasks.tick();
+                a.regions.tasks.tick(false);
             }
             a.tick_server_travel();
             assert_eq!(
@@ -450,7 +450,7 @@ fn a_held_command_runs_with_no_more_than_the_players_level_now() {
         region_of_two_far_players(|a, spare, _shared, spares| {
             spares.give(spare);
             let before = level_of(a, 12);
-            a.regions.tasks.tick();
+            a.regions.tasks.tick(false);
             // Submitted while its player was an operator, who no longer is one.
             let command = super::lan_actions::GuestCommand {
                 conn: 12,
@@ -542,7 +542,7 @@ fn a_held_command_runs_after_its_region_merges_into_another() {
                 .update_guest(13, |g| g.permission = 4)
                 .unwrap();
             let before = level_of(&born.game, 13);
-            a.regions.tasks.tick();
+            a.regions.tasks.tick(false);
             // The moved player's command, held on the split region while it waits for another region.
             let command = super::lan_actions::GuestCommand {
                 conn: 13,

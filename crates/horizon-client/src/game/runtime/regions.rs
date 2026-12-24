@@ -2665,10 +2665,11 @@ impl Game<'_> {
         Arc::make_mut(&mut set.lent)
             .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
         self.streaming.lent = Some(Arc::clone(&set.lent));
-        set.shared.map.release_all(uid);
+        // First the queues, then the ground: whoever finds no owner there any more gets behind what waited for it.
         self.regions
             .tasks
             .merge_region(uid, super::region_tasks::SERVER);
+        set.shared.map.release_all(uid);
         // Nothing can be queued for it now: the portal arrivals its game still holds are this game's.
         self.take_over_arrivals(uid);
         // The raids and the End's fight it held go on in the server's game, and in the region that owns their
@@ -2706,10 +2707,11 @@ impl Game<'_> {
         Arc::make_mut(&mut set.lent)
             .retain(|&c| shared.map.owner_of_chunk(c).is_none_or(|o| o.id != uid));
         self.streaming.lent = Some(Arc::clone(&set.lent));
-        set.shared.map.release_all(uid);
+        // First the queues, as in `let_region_go`.
         self.regions
             .tasks
             .merge_region(uid, super::region_tasks::SERVER);
+        set.shared.map.release_all(uid);
         if let Some(host) = self.lan.as_mut() {
             host.hub.release_away_conns(&slot.conns);
             host.hub
@@ -3021,6 +3023,11 @@ impl Game<'_> {
             .collect()
     }
 
+    /// Whether a region has been in one tick for a while ([`RegionCell::hangs`](super::region_cell::RegionCell::hangs)).
+    pub(super) fn a_region_hangs(&self) -> bool {
+        (self.regions.resident.values()).any(|set| set.games.iter().any(|s| s.cell.hangs()))
+    }
+
     /// Whether resident regions hold part of a level now (on their threads or home between ticks).
     pub(super) fn regions_hold_levels(&self) -> bool {
         !self.regions.worker
@@ -3155,41 +3162,15 @@ impl Game<'_> {
         // Now that every worker thread is parked, drain any in-flight player transfers and
         // handoffs back into the server game so their sole live `PlayerKit` (inventory, stats,
         // advancements) is saved and disconnected by `remove_all_players` instead of stranded.
-        let transfers = self.regions.tasks.take_all_transfers();
-        let handoffs = self.regions.tasks.take_handoffs(|_| true);
-        if !transfers.is_empty() || !handoffs.is_empty() {
-            let mut restored_conns = Vec::new();
-            if self.lan.is_some() {
-                for (_, transfer) in transfers {
-                    let conn = transfer.kit.guest.conn;
-                    self.give_player_kit(transfer.kit, transfer.arrival.dim);
-                    restored_conns.push(conn);
-                }
-                for handoff in handoffs {
-                    let conn = handoff.kit.guest.conn;
-                    self.give_player_kit(handoff.kit, handoff.from);
-                    restored_conns.push(conn);
-                }
-                if let Some(host) = self.lan.as_mut() {
-                    host.hub.release_away_conns(&restored_conns);
-                }
-            }
-            for &conn in &restored_conns {
-                for (_, set) in &mut parked {
-                    for slot in &mut set.games {
-                        slot.conns.retain(|&c| c != conn);
-                    }
-                }
-                self.forget_away_conn(conn);
-            }
-            self.bind_lan_residents();
-        }
+        self.take_in_travellers(&mut parked);
         drop(transfers_step);
         // The server's tasks run in the level a tick would run them in, not in the last one parked.
         if self.dim != home {
             let _ = self.enter_level(home);
         }
         self.run_tasks_left_at_the_stop(&mut parked);
+        // One of them may have sent somebody on their way.
+        self.take_in_travellers(&mut parked);
         let _save = horizon_client::spans::startup::quiet_step("stop.regions.save");
         // Pass 2: stop and save every parked region, merge its shutdown player-save ledger back
         // into the server's `stop_players`, and pull back any raids/fight returned on the final tick.
@@ -3231,6 +3212,39 @@ impl Game<'_> {
         }
         if self.dim != home {
             let _ = self.enter_level(home);
+        }
+    }
+
+    /// The players still in the queues are the server's game's: no region takes them in at the stop.
+    fn take_in_travellers(&mut self, parked: &mut [(Dim, ResidentSet)]) {
+        let transfers = self.regions.tasks.take_all_transfers();
+        let handoffs = self.regions.tasks.take_handoffs(|_| true);
+        if !transfers.is_empty() || !handoffs.is_empty() {
+            let mut restored_conns = Vec::new();
+            if self.lan.is_some() {
+                for (_, transfer) in transfers {
+                    let conn = transfer.kit.guest.conn;
+                    self.give_player_kit(transfer.kit, transfer.arrival.dim);
+                    restored_conns.push(conn);
+                }
+                for handoff in handoffs {
+                    let conn = handoff.kit.guest.conn;
+                    self.give_player_kit(handoff.kit, handoff.from);
+                    restored_conns.push(conn);
+                }
+                if let Some(host) = self.lan.as_mut() {
+                    host.hub.release_away_conns(&restored_conns);
+                }
+            }
+            for &conn in &restored_conns {
+                for (_, set) in parked.iter_mut() {
+                    for slot in &mut set.games {
+                        slot.conns.retain(|&c| c != conn);
+                    }
+                }
+                self.forget_away_conn(conn);
+            }
+            self.bind_lan_residents();
         }
     }
 
@@ -4134,8 +4148,9 @@ impl Game<'_> {
             let mut laps = SplitLaps::new("merge");
             big.absorb_region(&mut small);
             laps.lap("absorb");
-            set.shared.map.reassign(gone_slot.uid, slot.uid);
+            // First the queues, as in `let_region_go`.
             self.regions.tasks.merge_region(gone_slot.uid, slot.uid);
+            set.shared.map.reassign(gone_slot.uid, slot.uid);
             slot.conns.append(&mut gone_slot.conns);
             slot.chat.append(&mut gone_slot.chat);
             slot.born.append(&mut gone_slot.born);

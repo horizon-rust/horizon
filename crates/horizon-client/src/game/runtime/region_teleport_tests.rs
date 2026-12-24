@@ -2917,6 +2917,116 @@ fn a_region_that_was_let_go_no_longer_writes() {
     });
 }
 
+/// The cow is of a region that hangs in the first of its three tasks, for longer than a task waits for an owner that
+/// is gone. Once the region is let go, the game that holds the cow then runs the other two.
+#[test]
+#[ignore = "daily"]
+fn tasks_of_an_entity_outlast_the_hang_of_its_region() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let (mut game, bots, y) =
+            regions_apart(&mut resources, "region-hang-tasks", &["Alpha", "Bravo"]);
+        let uid = region_of_player(&mut game, "Bravo").unwrap();
+        let tasks = Arc::clone(&game.regions.tasks);
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        super::region_cell::HANG_LIMIT.with(|l| l.set(Some(Duration::from_secs(12))));
+        let ran = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let cow = 0xC0B;
+        let put_cow = move |w: &mut Game<'_>, id: u32| {
+            let kind = w.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let at = horizon_core::geometry::Vec3::new(4805.5, y, 5.5);
+            w.mobs.push(crate::game::Mob::new(id, kind, at, 0.0));
+            w.persist.uuids.insert(id, [0, 0, 0, cow as i32]);
+        };
+        let (queues, log, wake) = (Arc::clone(&tasks), Arc::clone(&ran), Arc::clone(&release));
+        tasks.region(
+            uid,
+            move |w| {
+                put_cow(w, 77_004);
+                for n in 1..=3 {
+                    let (log, wake) = (Arc::clone(&log), Arc::clone(&wake));
+                    let run = move |w: &mut Game<'_>| {
+                        log.lock().unwrap().push((w.regions.link.is_some(), n));
+                        while n == 1 && !wake.load(std::sync::atomic::Ordering::Relaxed) {
+                            std::thread::sleep(Duration::from_millis(10));
+                        }
+                    };
+                    queues.entity(cow, run, None, None);
+                }
+            },
+            None,
+        );
+        until(&mut game, "the first task", 30, |_| {
+            ran.lock().unwrap().len() == 1
+        });
+        let since = tasks.now();
+        until(&mut game, "the hung region let go", 60, |g| {
+            regions_of(g, Dim::Overworld) == 1 && bots[1].seen.lock().unwrap().left.is_some()
+        });
+        let hung = tasks.now() - since;
+        assert!(hung > 150, "only {hung} server ticks");
+        // As when it is read from the disk again.
+        put_cow(&mut game, 77_005);
+        until(&mut game, "the tasks left", 10, |_| {
+            tasks.entity_len(cow) == 0
+        });
+        assert_eq!(*ran.lock().unwrap(), [(true, 1), (false, 2), (false, 3)]);
+    });
+}
+
+/// Alpha teleports to the ground of a region that ends after the look at who owns the place and before Alpha is handed
+/// over: they arrive all the same.
+#[test]
+#[ignore = "daily"]
+fn a_player_sent_to_a_region_that_ends_meanwhile_arrives() {
+    on_server_stack(|| {
+        let mut resources = None;
+        let names = ["Alpha", "Bravo", "Charlie"];
+        let (mut game, bots, y) = regions_apart(&mut resources, "region-ends", &names);
+        let there = [4808.5, y, 8.5];
+        let release = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let _guard = HangGuard(Arc::clone(&release));
+        let looked = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (wake, seen) = (Arc::clone(&release), Arc::clone(&looked));
+        *game.regions.tasks.before_hand_over.lock().unwrap() = Some(Box::new(move || {
+            seen.store(true, std::sync::atomic::Ordering::Relaxed);
+            while !wake.load(std::sync::atomic::Ordering::Relaxed) {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }));
+        let bravo = region_of_player(&mut game, "Bravo").unwrap();
+        let alpha = region_of_player(&mut game, "Alpha").unwrap();
+        let to = move |position| super::region_tasks::Arrival {
+            dim: Dim::Overworld,
+            position,
+            rotation: None,
+            keep_motion: false,
+        };
+        let goes = move |w: &mut Game<'_>| w.teleport_player_task(offline_uuid("Alpha"), to(there));
+        game.regions.tasks.region(alpha, goes, None);
+        until(&mut game, "Alpha about to be handed over", 30, |_| {
+            looked.load(std::sync::atomic::Ordering::Relaxed)
+        });
+        // Bravo goes to Charlie, and nobody is left in the region.
+        let leaves = move |w: &mut Game<'_>| {
+            w.teleport_player_task(offline_uuid("Bravo"), to([9604.5, y, 5.5]));
+        };
+        game.regions.tasks.region(bravo, leaves, None);
+        until(&mut game, "Bravo's region ended", 50, |g| {
+            !g.live_region_ids().contains(&bravo)
+        });
+        release.store(true, std::sync::atomic::Ordering::Relaxed);
+        until(&mut game, "Alpha there", 60, |g| {
+            let held = region_of_player(g, "Alpha").is_some_and(|r| r != alpha && r != bravo);
+            held && is(bots[0].position(), there)
+        });
+        for bot in &bots {
+            assert!(bot.seen.lock().unwrap().left.is_none(), "{}", bot.name);
+        }
+    });
+}
+
 /// [`regions_apart`] with a view distance of `view`: the players 4800 blocks apart along x, each in a region.
 fn regions_apart_seeing<'a>(
     resources: &'a mut Option<Arc<Resources>>,
