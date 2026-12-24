@@ -648,6 +648,10 @@ pub(super) struct Starting {
     /// `Minecraft.doWorldLoad`'s `newWorld`: the loading screen stays 500 ms
     /// once the level is ready.
     new_world: bool,
+    /// The load was in safe mode.
+    safe_mode: bool,
+    /// An existing world with data packs selected: a failed open offers safe mode.
+    offers_safe_mode: bool,
 }
 
 /// The world to open and the player who owns it.
@@ -665,6 +669,8 @@ struct Launch {
     player: String,
     /// The signed-in account's profile, fetched while the world loads.
     owner_profile: Option<Arc<OwnerProfile>>,
+    /// Set when the datapack failure screen asked for safe mode.
+    safe_mode: std::cell::Cell<Option<super::dedicated::safe_mode::SafeMode>>,
 }
 
 impl Game<'_> {
@@ -739,7 +745,30 @@ impl Game<'_> {
         let owner = auth
             .as_ref()
             .map_or_else(|| offline_uuid(&player), |a| a.uuid);
+        let world = std::env::current_dir()?.join("saves").join(folder);
+        // Before anything reads the world's selection, on either side.
+        let safe = self
+            .title
+            .as_mut()
+            .is_some_and(|title| title.take_safe_mode(folder));
+        let safe_mode = safe
+            .then(|| {
+                // The mods' own packs stay: only what the world's folder holds is suspect.
+                super::dedicated::safe_mode::SafeMode::begin(&world, &self.options.resources, &[])
+            })
+            .transpose()?;
+        let offers_safe_mode = !new_world && {
+            let packs = super::pack_finders::data_repository(&world, &self.options.resources, &[]);
+            let saved = horizon_client::save::data_pack_selection(&world);
+            let features = horizon_client::save::Level::read(&world)
+                .map(|l| l.enabled_features)
+                .unwrap_or_default();
+            !horizon_client::datapack::enabled_ids_with_below(saved.as_ref(), &packs, &features)
+                .0
+                .is_empty()
+        };
         let launch = Launch {
+            safe_mode: std::cell::Cell::new(safe_mode),
             rule_registry: rule_registry.clone(),
             folder: folder.to_owned(),
             name: name.map(str::to_owned),
@@ -780,7 +809,6 @@ impl Game<'_> {
         // The window plays against the world's own biome table (its chunks
         // carry the packs' ids past the built-in list, `set_registries`
         // names them through it), as the server thread's copy does.
-        let world = std::env::current_dir()?.join("saves").join(folder);
         let enabled_features = horizon_client::save::Level::read(&world)
             .map(|l| l.enabled_features)
             .unwrap_or_default();
@@ -866,6 +894,8 @@ impl Game<'_> {
             player,
             folder: folder.to_owned(),
             new_world,
+            safe_mode: safe,
+            offers_safe_mode,
         });
         // Harnesses, control scripts and runs without a window go on with the world open.
         if self.window.is_none() || super::synchronous_startup(&self.options) {
@@ -898,8 +928,10 @@ impl Game<'_> {
                 return Ok(());
             }
             Ok(Err(e)) => {
-                self.integrated_starting = None;
-                return Err(e.into());
+                let Some(failed) = self.integrated_starting.take() else {
+                    return Ok(());
+                };
+                return self.open_failed(failed, e);
             }
             Err(std::sync::mpsc::TryRecvError::Disconnected) => {
                 self.integrated_starting = None;
@@ -940,6 +972,31 @@ impl Game<'_> {
             last_attempt: None,
         });
         self.integrated = Some(handle);
+        Ok(())
+    }
+
+    /// `WorldOpenFlows.openWorldLoadLevelStem`'s failure: the datapack failure screen, or
+    /// its safe mode's own. A world without data packs, or a run without a title, fails with
+    /// `error`.
+    fn open_failed(&mut self, failed: Starting, error: String) -> Result<()> {
+        let offered = failed.safe_mode || failed.offers_safe_mode;
+        if !offered || (self.title.is_none() && self.window.is_none()) {
+            return Err(error.into());
+        }
+        log::warn!(
+            "Failed to load level data or datapacks, can't proceed with server load: {error}"
+        );
+        self.perf.cancel_world_opening();
+        if self.title.is_none() {
+            let saves = std::env::current_dir()?.join("saves");
+            let title = self
+                .new_title(saves)
+                .with_user(|| self.options.player_name());
+            self.show_title(title);
+        }
+        if let Some(title) = self.title.as_mut() {
+            title.show_datapack_failure(&failed.folder, failed.safe_mode);
+        }
         Ok(())
     }
 
@@ -1226,6 +1283,9 @@ impl Game<'_> {
         let open_step = startup::step("server.open_world");
         self.finish_open_world_with_sync(prepared, opening.sync)?;
         drop(open_step);
+        if let Some(safe_mode) = launch.safe_mode.take() {
+            safe_mode.keep(self);
+        }
         let saved = Box::new(self.level.clone());
         // IntegratedServer runs the server mods; the window the client mods.
         startup::time("server.start_mods", || self.start_mods());
