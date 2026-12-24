@@ -4452,13 +4452,19 @@ impl Game<'_> {
                         value,
                     },
                     (_, mod_api::SettingValue::Color(rgb)) => NativeSettingValue::Color(rgb),
-                    (mod_api::SettingKind::Text { max_len, .. }, _) => NativeSettingValue::Text {
-                        value: spec.read_text(kept.as_deref()).unwrap_or_default(),
-                        max_len: *max_len,
-                    },
+                    (mod_api::SettingKind::TextLine { max_len, .. }, _) => {
+                        NativeSettingValue::Text {
+                            value: spec
+                                .read_text(self.whole_setting(mod_id, &spec.key).as_deref())
+                                .unwrap_or_default(),
+                            max_len: *max_len,
+                        }
+                    }
                     (mod_api::SettingKind::TextList { max_len, .. }, _) => {
                         NativeSettingValue::TextList {
-                            values: spec.read_text_list(kept.as_deref()).unwrap_or_default(),
+                            values: spec
+                                .read_text_list(self.whole_setting(mod_id, &spec.key).as_deref())
+                                .unwrap_or_default(),
                             max_len: *max_len,
                             most: mod_api::SETTING_LIST_MAX,
                         }

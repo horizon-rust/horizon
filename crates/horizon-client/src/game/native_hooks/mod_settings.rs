@@ -77,6 +77,12 @@ pub(super) fn read_raw(dir: &Path, owner: &str, key: &str) -> Option<String> {
     mod_api::__private::setting(owner, key)?;
     horizon_world::native_load_context::read_setting(dir, key)
 }
+/// [`read_raw`] without the trim: a text's spaces and a list's empty last entries are the
+/// player's.
+pub(super) fn read_whole(dir: &Path, owner: &str, key: &str) -> Option<String> {
+    mod_api::__private::setting(owner, key)?;
+    fs::read_to_string(dir.join(key)).ok()
+}
 pub(super) fn store(dir: &Path, owner: &str, key: &str, value: &str) -> bool {
     if mod_api::__private::setting(owner, key).is_none() {
         return false;
@@ -101,7 +107,7 @@ fn read_texts(dir: &Path, owner: &str, key: &str, list: bool) -> Option<Vec<Stri
         return Some(texts.clone());
     }
     let spec = mod_api::__private::setting(owner, key)?;
-    let raw = read_raw(dir, owner, key);
+    let raw = read_whole(dir, owner, key);
     let texts = if list {
         spec.read_text_list(raw.as_deref())?
     } else {
@@ -173,6 +179,13 @@ mod tests {
                 Some(vec!["dirt".into(), "sand".into()])
             );
             assert_eq!(texts("skip", false), None, "a list is not a text");
+            assert!(store(&a, "a", "prefix", " b "));
+            assert_eq!(texts("prefix", false), Some(vec![" b ".into()]));
+            assert!(store(&a, "a", "skip", " dirt\n\n"));
+            assert_eq!(
+                texts("skip", true),
+                Some(vec![" dirt".into(), String::new()])
+            );
             assert_eq!(texts("prefix", true), None, "a text is not a list");
             fs::remove_dir_all(root).unwrap();
         });

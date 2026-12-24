@@ -2530,7 +2530,9 @@ impl OptionsUi {
         {
             let mut edit = ui::EditBox::new(0.0, 0.0, 150.0, 20.0);
             edit.max_length = max_len;
-            edit.insert_text(value);
+            // Set whole: typing's character filter would drop what the setting keeps.
+            edit.value.clone_from(value);
+            edit.move_cursor_to_end(false);
             edit.focused = true;
             self.native_box = Some((at, edit));
         }
@@ -5171,6 +5173,17 @@ mod tests {
         ui.focus = Some(FocusId::Act(Act::NativeRemove(0, 1, 0)));
         ui.key(&mut s, &atlas, K::Enter, None);
         assert_eq!(entries(&s), [""]);
+
+        // A character typing cannot enter stays through focus and a cursor key.
+        let V::Text { value: held, .. } =
+            &mut s.mods.installed[0].native.as_mut().unwrap().settings[0].value
+        else {
+            panic!("a text setting");
+        };
+        *held = "\u{a7}a".into();
+        ui.focus = Some(FocusId::Act(Act::NativeField(0, 0, 0)));
+        ui.key(&mut s, &atlas, K::ArrowLeft, None);
+        assert!(matches!(value(&s, 0), V::Text { value, .. } if value == "\u{a7}a"));
     }
 
     #[test]

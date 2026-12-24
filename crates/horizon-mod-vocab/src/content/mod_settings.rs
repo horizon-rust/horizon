@@ -46,7 +46,7 @@ pub enum SettingKind {
     },
     /// One line of text, typed into a field.
     #[wire(since = 5)]
-    Text {
+    TextLine {
         /// The text before the player changes it.
         default: String,
         /// The longest it may be, in UTF-16 units, 1 to [`SETTING_TEXT_MAX`].
@@ -78,7 +78,7 @@ pub enum SettingValue {
     /// A text or a list of texts. It holds nothing: read it with
     /// `ConfigClientHost::setting_text` or `setting_text_list`.
     #[wire(since = 5)]
-    Text,
+    TextLine,
 }
 
 /// A setting a mod registers with `Registrar::register_setting`: its key (unique within the
@@ -268,7 +268,7 @@ impl SettingSpec {
         max_len: usize,
     ) -> Self {
         let default = default.into();
-        Self::new(key, label, SettingKind::Text { default, max_len })
+        Self::new(key, label, SettingKind::TextLine { default, max_len })
     }
 
     /// A list of texts of at most `max_len` UTF-16 units each.
@@ -332,7 +332,7 @@ impl SettingSpec {
             }
             SettingKind::Color { default } if *default > 0xFF_FFFF => Err(SettingError::ColorAlpha),
             SettingKind::Color { .. } => Ok(()),
-            SettingKind::Text { default, max_len } => {
+            SettingKind::TextLine { default, max_len } => {
                 check_texts(std::slice::from_ref(default), *max_len)
             }
             SettingKind::TextList { default, max_len } => check_texts(default, *max_len),
@@ -346,7 +346,7 @@ impl SettingSpec {
             SettingKind::Choice { default, .. } => SettingValue::Choice(*default),
             SettingKind::Range { default, .. } => SettingValue::Range(*default),
             SettingKind::Color { default } => SettingValue::Color(*default),
-            SettingKind::Text { .. } | SettingKind::TextList { .. } => SettingValue::Text,
+            SettingKind::TextLine { .. } | SettingKind::TextList { .. } => SettingValue::TextLine,
         }
     }
 
@@ -381,7 +381,7 @@ impl SettingSpec {
     /// aside, or the default when nothing is kept or what is kept doesn't fit. None for
     /// another kind.
     pub fn read_text(&self, stored: Option<&str>) -> Option<String> {
-        let SettingKind::Text { default, max_len } = &self.kind else {
+        let SettingKind::TextLine { default, max_len } = &self.kind else {
             return None;
         };
         let stored = stored.map(|text| {
@@ -414,7 +414,7 @@ impl SettingSpec {
     /// another kind, or entries that don't fit.
     pub fn store_texts(&self, entries: &[String]) -> Option<String> {
         match &self.kind {
-            SettingKind::Text { max_len, .. } => match entries {
+            SettingKind::TextLine { max_len, .. } => match entries {
                 [text] if text_fits(text, *max_len) => Some(text.clone()),
                 _ => None,
             },
@@ -758,7 +758,7 @@ mod tests {
             SettingSpec::text("t", "l", "", SETTING_TEXT_MAX + 1).check(),
             Err(SettingError::DefaultOutOfRange)
         );
-        assert_eq!(text.read(Some("x")), SettingValue::Text);
+        assert_eq!(text.read(Some("x")), SettingValue::TextLine);
         assert_eq!(text.read_text(None).as_deref(), Some("[a]"));
         assert_eq!(text.read_text(Some(" b \r\n")).as_deref(), Some(" b "));
         assert_eq!(text.read_text(Some("")).as_deref(), Some(""));
@@ -782,7 +782,7 @@ mod tests {
             None
         );
         assert_eq!(text.store_texts(&[]), None);
-        assert_eq!(text.store(SettingValue::Text), None);
+        assert_eq!(text.store(SettingValue::TextLine), None);
     }
 
     #[test]
