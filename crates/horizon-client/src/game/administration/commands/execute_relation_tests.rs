@@ -127,6 +127,29 @@ fn origin_finds_the_mob_that_lit_shot_or_summoned_it() {
     });
 }
 
+/// `Projectile.owner` is an `EntityReference`: the rocket keeps the UUID of the
+/// guest who launched it, and finds that player on a new connection too.
+#[test]
+#[ignore = "daily"]
+fn a_rocket_finds_the_guest_who_launched_it_after_a_rejoin() {
+    game(|game| {
+        let acting = (game.lan_acting, game.lan_acting_uuid);
+        (game.lan_acting, game.lan_acting_uuid) = (Some(12), Some(12));
+        game.launch_angled_rocket(
+            Vec3::new(4.5, 200.0, 4.5),
+            &ItemStack::new("minecraft:firework_rocket", 1),
+            Some(Who::Player),
+            |_| Vec3::ZERO,
+        );
+        (game.lan_acting, game.lan_acting_uuid) = acting;
+        let rocket = "@e[type=firework_rocket]";
+        assert_eq!(reached(game, rocket, "origin"), ["guest12"]);
+        let hub = &mut game.lan.as_mut().unwrap().hub;
+        hub.update_guest(12, |g| g.conn = 14).unwrap();
+        assert_eq!(reached(game, rocket, "origin"), ["guest12"]);
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn an_interaction_finds_the_players_of_its_own_level() {
