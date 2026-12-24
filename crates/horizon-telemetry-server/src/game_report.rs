@@ -290,9 +290,14 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
         "Reported from the game{by}\n\n<sub>Opened by Horizon's Report Bugs screen. The player saw this text before \
          sending it; they have this issue's link and don't get GitHub notifications.</sub>"
     );
-    let head = parts.join("\n\n");
+    let mut head = parts.join("\n\n");
+    // Escaping lengthens text, so a report can pass GitHub's limit without any log, and would be
+    // refused at every try. It is cut at a whole line, with room left for the footer.
+    if let Some((end, _)) = head.char_indices().nth(MAX_ISSUE_CHARS - 1_000) {
+        head.truncate(head[..end].rfind('\n').unwrap_or(end));
+    }
     let log = get("log");
-    let mut body = if log.is_empty() {
+    let body = if log.is_empty() {
         format!("{head}\n\n{footer}")
     } else {
         // The log's end matters most: its start goes when the issue would be too long.
@@ -305,11 +310,6 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
             code(&kept)
         )
     };
-    // Escaping lengthens text, so a report full of it can pass GitHub's limit without any log:
-    // it would be refused at every try.
-    if let Some((end, _)) = body.char_indices().nth(MAX_ISSUE_CHARS) {
-        body.truncate(end);
-    }
     let mut labels = vec![LABEL.to_owned()];
     if bug {
         labels.push("bug".into());
@@ -347,5 +347,8 @@ mod tests {
         let fields = json!({ "category": "bug", "title": "x", "system": rows });
         let body = issue(fields.as_object().unwrap()).body;
         assert!(body.chars().count() <= 65_536, "{}", body.chars().count());
+        assert!(body.ends_with("don't get GitHub notifications.</sub>"));
+        // The last table row kept is a whole one.
+        assert!(body.contains("|\n\nReported from the game"));
     }
 }
