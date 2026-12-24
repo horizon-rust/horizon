@@ -5082,6 +5082,24 @@ impl Game<'_> {
     /// `hurtServer` on the player. `from` is the source's position (none: no
     /// direction), `known`: the causing mob when it is given (`/damage`),
     /// else the melee attacker is the mob nearest to `from`.
+    /// `DamageSource.getEntity` as `entity_hurt_player` sees it when the hit's captured
+    /// attacker is a player: a guest, the player in place, or one a guest's turn displaced.
+    fn attacking_player_view(&self, id: i32) -> Option<horizon_client::advancements::EntityView> {
+        let id = u32::try_from(id).ok().filter(|&id| id != 0)?;
+        self.guest_entity_view(id, "minecraft:entity_hurt_player")
+            .or_else(|| {
+                let player = self
+                    .lan_outer_players
+                    .iter()
+                    .filter_map(|outer| outer.player.as_ref())
+                    .find(|p| p.entity_id as u32 == id)?;
+                Some(horizon_client::advancements::EntityView {
+                    kind: "minecraft:player".into(),
+                    position: [player.position.x, player.position.y, player.position.z],
+                    ..Default::default()
+                })
+            })
+    }
     pub(super) fn hurt_player_from(
         &mut self,
         amount: f32,
@@ -5112,6 +5130,14 @@ impl Game<'_> {
         let attacker = match known {
             Some(known) => known,
             None if melee.is_some() => melee,
+            // A source that names its projectile is caused by that projectile's owner: llama
+            // spit is not `#is_projectile`, and the nearest mob need not be the llama.
+            None if !projectile
+                && horizon_client::health::names_its_projectile(damage_type)
+                && self.combat.attack().projectile_entity.is_some() =>
+            {
+                self.combat.projectile_owner
+            }
             None => from
                 .filter(|_| !projectile && damage_type != "minecraft:player_attack")
                 .and_then(|from| {
@@ -5253,7 +5279,8 @@ impl Game<'_> {
             let source = attacker
                 .or(owner)
                 .and_then(|id| self.mob_index.get(&self.mobs, id))
-                .map(|m| self.mob_entity(m));
+                .map(|m| self.mob_entity(m))
+                .or_else(|| self.attacking_player_view(causing));
             // `DamageSourcePredicate.matches` tests `getDirectEntity`: the
             // projectile itself, whoever shot it.
             let struck_by = attack.direct_projectile(damage_type);
