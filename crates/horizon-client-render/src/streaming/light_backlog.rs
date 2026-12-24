@@ -45,6 +45,20 @@ impl LightBacklog {
 }
 
 impl Streaming {
+    /// Lights the changes left over before the light of one of columns `keys` is
+    /// replaced or unloaded, if they reach it: a relight follows the old light, so
+    /// run after, it would leave that light behind in the columns around.
+    pub fn light_backlog_first(
+        &mut self,
+        world: &mut World,
+        keys: impl IntoIterator<Item = (i32, i32)>,
+    ) {
+        if keys.into_iter().any(|key| self.light_backlog.holds(key)) {
+            let positions = self.light_backlog.take();
+            self.relight_positions(world, &positions);
+        }
+    }
+
     /// [`Streaming::relight_edits`] for a client between frames.
     pub(super) fn relight_arrivals(&mut self, world: &mut World) {
         self.relight_within(world, BUDGET);
@@ -61,7 +75,9 @@ impl Streaming {
         {
             return self.relight_edits(world);
         }
-        let mut positions = self.take_positions(world);
+        let edited = self.take_edits(world);
+        let mut positions = self.light_backlog.take();
+        positions.extend(edited);
         let center = self.center;
         let rings = |&(x, _, z): &(i32, i32, i32)| {
             ((x >> 4) - center.0).abs().max(((z >> 4) - center.1).abs())
@@ -157,6 +173,26 @@ mod tests {
                 .relight_within(&mut level.world, Duration::ZERO);
         }
         assert!(!level.streaming.light_backlog.holds((1, 0)));
+        level.settle();
+        level.assert_light_follows_blocks();
+    }
+
+    #[test]
+    fn a_full_light_job_landing_first_leaves_no_removed_torch_light() {
+        // A torch on the west face of `(1, 0)`, lighting into `(0, 0)`.
+        let torch = (16, 0, 8);
+        let mut level = Level::new(&[(torch, TORCH)], None);
+        level.streaming.center = (-2, 0);
+        // A slice of changes nearer than the torch, so that its removal waits.
+        for x in 0..SLICE as i32 {
+            set(&mut level, (x % 16, 20, x / 16), STONE);
+        }
+        set(&mut level, torch, AIR);
+        level
+            .streaming
+            .relight_within(&mut level.world, Duration::ZERO);
+        assert!(!level.streaming.light_backlog.positions.is_empty());
+        level.world.dirty_light.insert((1, 0));
         level.settle();
         level.assert_light_follows_blocks();
     }

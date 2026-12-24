@@ -34,6 +34,7 @@ impl Streaming {
         mut sections: Vec<Light>,
         snapshot: u64,
     ) {
+        self.light_backlog_first(world, [(x, z)]);
         let raced = self
             .light_log
             .iter()

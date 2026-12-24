@@ -2517,6 +2517,10 @@ impl Streaming {
     /// relit, and it and its neighbours remesh (`enableChunkLight`).
     pub fn insert_remote(&mut self, world: &mut World, chunk: Chunk) {
         let key = (chunk.x, chunk.z);
+        // A column not here yet has no light to overwrite.
+        if world.chunks.contains_key(&key) {
+            self.light_backlog_first(world, [key]);
+        }
         self.lighting.remove(&key);
         self.light_snapshots.remove(&key);
         world.chunks.insert(key, Arc::new(chunk));
@@ -2550,6 +2554,7 @@ impl Streaming {
         if !self.lit.contains(&key) {
             return self.insert_remote(world, chunk);
         }
+        self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
     }
     /// A server's light update for a resident column: the sections whose
@@ -4027,19 +4032,18 @@ impl Streaming {
     /// engine) instead of recomputing the 3x3 chunks around each edit: all of
     /// them, and those a client had left over.
     fn relight_edits(&mut self, world: &mut World) {
-        let positions = self.take_positions(world);
+        let mut positions = self.light_backlog.take();
+        positions.extend(self.take_edits(world));
         self.relight_positions(world, &positions);
     }
-    /// The positions waiting to be relit, taken: a big batch hands most of its
-    /// own to the workers.
-    fn take_positions(&mut self, world: &mut World) -> Vec<(i32, i32, i32)> {
-        let mut positions = self.light_backlog.take();
-        positions.extend(
-            std::mem::take(&mut world.light_edits)
-                .iter()
-                .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
-                .map(|(p, _, _)| *p),
-        );
+    /// The positions edited since the last relight, taken: a big batch hands most
+    /// of them to the workers.
+    fn take_edits(&mut self, world: &mut World) -> Vec<(i32, i32, i32)> {
+        let positions: Vec<_> = std::mem::take(&mut world.light_edits)
+            .iter()
+            .filter(|(_, old, new)| self.light_tables.differs(*old, *new))
+            .map(|(p, _, _)| *p)
+            .collect();
         if positions.len() > INLINE_RELIGHT_MAX {
             self.relight_on_workers(world, positions)
         } else {
