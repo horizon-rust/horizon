@@ -1278,8 +1278,6 @@ impl Game<'_> {
             }
         };
         let (x, z) = (p.x, p.z);
-        // The column the server sends again replaces what a client mod changed in it.
-        self.restore_ghost_blocks(Some(&[(x, z)].into_iter().collect()));
         // The column takes its ring slot, new or sent again. A replay also plays columns the
         // recording client ignored as outside its view: those are tracked and evict nothing.
         let evicted = match self.remote.as_mut() {
@@ -1295,9 +1293,6 @@ impl Game<'_> {
         if !evicted.is_empty() {
             let mut gone = evicted.into_iter().collect();
             self.forget_remote_columns(&mut gone, true);
-            // An unload hook of an evicted column may have ghosted a block in this column, still
-            // resident: the server's new column replaces it, so no record of its old block stays.
-            self.restore_ghost_blocks(Some(&[(x, z)].into_iter().collect()));
         }
         // A column sent again while it is resident (a bulk edit): only what changed is lit and meshed again.
         let resident = self.world.chunks.contains_key(&(x, z));

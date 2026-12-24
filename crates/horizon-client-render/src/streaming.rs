@@ -2535,6 +2535,7 @@ impl Streaming {
     /// relit, and it and its neighbours remesh (`enableChunkLight`).
     pub fn insert_remote(&mut self, world: &mut World, chunk: Chunk) {
         let key = (chunk.x, chunk.z);
+        world.end_column_ghosts(key);
         // A column not here yet has no light to overwrite.
         if world.chunks.contains_key(&key) {
             self.light_backlog_first(world, [key]);
@@ -2572,6 +2573,7 @@ impl Streaming {
         if !self.lit.contains(&key) {
             return self.insert_remote(world, chunk);
         }
+        world.end_column_ghosts(key);
         self.light_backlog_first(world, [key]);
         take_resent_column(world, key, &old, chunk, self.relight_resent);
     }
@@ -2608,6 +2610,7 @@ impl Streaming {
     pub fn take_remote_columns(world: &mut World, gone: &FxHashSet<(i32, i32)>) -> Vec<Arc<Chunk>> {
         let mut chunks = Vec::with_capacity(gone.len());
         for key in gone {
+            world.end_column_ghosts(*key);
             chunks.extend(world.chunks.remove(key));
         }
         chunks
@@ -2989,7 +2992,8 @@ impl Streaming {
             z,
         )
     }
-    fn region(world: &World, x: i32, z: i32) -> Option<Arc<Region>> {
+    /// What the mesh jobs of column (`x`, `z`) draw: the world's blocks with the ghosts over them.
+    pub(crate) fn region(world: &World, x: i32, z: i32) -> Option<Arc<Region>> {
         let mut region: Region = Default::default();
         for dz in 0..3 {
             for dx in 0..3 {
@@ -3000,6 +3004,11 @@ impl Streaming {
                         .clone(),
                 );
             }
+        }
+        if !world.ghosts.is_empty() {
+            world
+                .ghosts
+                .draw_over(&mut region, x, z, world.chunks.alias());
         }
         Some(Arc::new(region))
     }
@@ -4137,6 +4146,7 @@ impl Streaming {
     /// reach a column with no resident data, and the save pass skips those.
     fn mark_light_changes(world: &mut World, changed: &LightChanges) {
         for (x, sy, z) in changed.sections() {
+            world.light_changed_near_ghosts((x, sy, z));
             world.modified.insert((x, z));
             if let Some(log) = &mut world.light_log {
                 log.entry((x, z)).or_default().insert(sy as usize);

@@ -719,10 +719,6 @@ pub(super) struct Remote {
     /// sequence its block updates only replace the remembered state; then the block
     /// takes it.
     predictions: HashMap<[i32; 3], Prediction>,
-    /// Blocks a client mod changed in this client's copy only (`client_set_block`), with the
-    /// state the server last gave each. Any other write at a position, or its column being
-    /// sent again or unloaded, ends it.
-    pub(in crate::game) ghost_blocks: blocks::GhostBlocks,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the
@@ -2901,6 +2897,8 @@ mod level_sound_tests;
 mod attachment_query_tests;
 #[cfg(test)]
 mod border_use_tests;
+#[cfg(test)]
+mod ghost_block_tests;
 #[cfg(test)]
 mod item_menu_screen_tests;
 #[cfg(test)]

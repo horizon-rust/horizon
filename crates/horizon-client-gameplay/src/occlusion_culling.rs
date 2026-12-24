@@ -3,6 +3,7 @@ use horizon_client::{
     blocks::{BlockFacts, RenderShape, StateFacts},
     chunk::Chunk,
     gfx::Renderer,
+    ghost_blocks::GhostBlocks,
     mesher::Vertex,
     spans,
     streaming::{PendingUploads, Streaming},
@@ -341,12 +342,15 @@ fn query_bounds_key(key: &CullKey) -> QueryBoundsKey {
 struct SnapshotKey {
     world_revision: u64,
     chunks_revision: u64,
+    ghosts_revision: u64,
     bottom_y: i32,
 }
 
 impl SnapshotKey {
     fn same_layout(self, other: Self) -> bool {
-        self.chunks_revision == other.chunks_revision && self.bottom_y == other.bottom_y
+        self.chunks_revision == other.chunks_revision
+            && self.ghosts_revision == other.ghosts_revision
+            && self.bottom_y == other.bottom_y
     }
 }
 
@@ -363,6 +367,7 @@ struct ChunkBounds {
 #[derive(Clone)]
 struct OcclusionSnapshot {
     chunks: Vec<(ChunkKey, Weak<Chunk>)>,
+    ghosts: Arc<GhostBlocks>,
     opaque_states: Arc<[bool]>,
 }
 
@@ -375,6 +380,7 @@ impl OcclusionSnapshot {
     }
 
     fn refresh_chunks(&mut self, world: &World, bounds: ChunkBounds) {
+        self.ghosts = Arc::clone(&world.ghosts);
         self.chunks.clear();
         for x in bounds.min_x..=bounds.max_x {
             for z in bounds.min_z..=bounds.max_z {
@@ -399,7 +405,10 @@ impl OcclusionSnapshot {
         let Some(chunk) = last_chunk.get(self, key) else {
             return false;
         };
-        let state = chunk.block(pos[0] & 15, pos[1], pos[2] & 15);
+        let state = self
+            .ghosts
+            .at(pos)
+            .unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
         self.opaque_states
             .get(state.0 as usize)
             .copied()
@@ -860,6 +869,7 @@ impl AsyncOcclusionCuller {
             stamp: SnapshotKey {
                 world_revision: 0,
                 chunks_revision: 0,
+                ghosts_revision: 0,
                 bottom_y: 0,
             },
             pending: false,
@@ -880,6 +890,7 @@ impl AsyncOcclusionCuller {
         self.stamp = SnapshotKey {
             world_revision: world.revision,
             chunks_revision: world.chunks.membership_revision(),
+            ghosts_revision: world.ghosts.revision(),
             bottom_y: world.bottom_y(),
         };
         self.proof_validation_cache.get_mut().begin_frame();
@@ -1444,6 +1455,7 @@ impl AsyncOcclusionCuller {
                 self.snapshot_epoch = self.snapshot_epoch.wrapping_add(1);
                 let mut snapshot = OcclusionSnapshot {
                     chunks: Vec::new(),
+                    ghosts: Arc::clone(&world.ghosts),
                     opaque_states,
                 };
                 snapshot.refresh_chunks(world, bounds);
@@ -2005,7 +2017,8 @@ impl<'a> SyncOccluder<'a> {
         let Some(chunk) = chunk else {
             return false;
         };
-        let state = chunk.block(pos[0] & 15, pos[1], pos[2] & 15);
+        let state = (self.world.ghosts.at(pos))
+            .unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
         if !opaque(self.facts.get(state)) {
             return false;
         }
@@ -2065,6 +2078,7 @@ mod tests {
         (
             Arc::new(OcclusionSnapshot {
                 chunks,
+                ghosts: Default::default(),
                 opaque_states: Arc::from([false, true]),
             }),
             live,
@@ -2083,6 +2097,7 @@ mod tests {
             stamp: SnapshotKey {
                 world_revision: 1,
                 chunks_revision: 1,
+                ghosts_revision: 0,
                 bottom_y: ColumnLayout::VANILLA.min_y(),
             },
             snapshot_epoch: 0,

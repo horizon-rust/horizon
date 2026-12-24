@@ -400,7 +400,9 @@ impl EntityOcclusion {
         self.section_camera = at[1]
             .checked_sub(scene.world.bottom_y())
             .map(|y| (at[0] >> 4, y >> 4, at[2] >> 4));
-        let camera_facts = scene.facts.get(scene.world.block(at[0], at[1], at[2]));
+        let camera_facts = scene
+            .facts
+            .get(scene.world.drawn_block(at[0], at[1], at[2]));
         if opaque(camera_facts) {
             self.sync = None;
             self.asynchronous = None;

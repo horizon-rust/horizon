@@ -19,7 +19,7 @@ pub struct SectionScene<'a> {
 impl SectionScene<'_> {
     /// An opaque block whose section has a settled mesh, so it can hide what is behind it.
     pub fn occluder_ready(&self, pos: [i32; 3]) -> bool {
-        let state = self.world.block(pos[0], pos[1], pos[2]);
+        let state = self.world.drawn_block(pos[0], pos[1], pos[2]);
         if !opaque(self.facts.get(state)) {
             return false;
         }

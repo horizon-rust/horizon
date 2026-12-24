@@ -1,36 +1,42 @@
-//! Client-only block changes ("ghost blocks"), reached by mods through [`ClientHost`].
+//! Blocks drawn for this client only ("ghost blocks"), reached by mods through [`ClientHost`].
 use crate::*;
 
-/// Changes to the client's own copy of the world that the server never hears of.
+/// Changes to what the client draws that nothing else in the game sees.
 #[horizon_mod_api_macros::host_area]
 pub trait ClientBlocksClientHost {
     /// Side: client.
-    /// For a client mod: changes the block at `pos` in this client's copy of the world only
-    /// (a ghost block), for what the player sees and collides with. Sends nothing, runs no
-    /// block, neighbour or `on_block_state_change` listener, plays no sound, and leaves the
-    /// position's block entity as it is.
+    /// For a client mod: draws `state` at `pos` in place of the server's block (a ghost block).
+    /// Only the picture changes. Collision, movement, the crosshair and block outline, block
+    /// reads by the game and by mods, predicted changes, block entities, light and the terrain
+    /// kept for later all go on with the server's block, and nothing is sent. The player walks
+    /// through a ghost where the server has air and is stopped by the block an air ghost hides.
     ///
-    /// The server's word wins. The next block update for `pos` (a `BlockUpdate`, a section
-    /// update, or the player's own predicted place or break there) replaces the ghost, and so
-    /// does the column being sent again; unloading the column, a change of level and
-    /// disconnecting forget it. A block the server never changes stays as the mod set it.
-    /// [`Self::client_reset_block`] puts back the server's state.
+    /// The ghost is lit by the light the world has at `pos`, and changes none of it (a shader pack
+    /// or ray tracing that finds its own light sources finds a ghost torch too). Where it lets
+    /// light through and the server's block does not, the light around the hole comes in, so the
+    /// faces an air ghost uncovers are lit. Particles, sounds, breaking cracks, entity shadows, the
+    /// view from inside a block, rain, maps and far terrain follow the server's block.
     ///
-    /// Because it changes what the player collides with, a client mod using it is a cheat on
-    /// servers that forbid it: the server still moves the player by its own world.
+    /// A block whose look is drawn from a block entity (a chest, sign, bed, banner, head) is drawn
+    /// as one without data: closed, blank, plain. Hiding one hides that model, but not the
+    /// extras the block entity draws itself, such as a campfire's food or a beacon's beam.
     ///
-    /// Returns true when the block was written. False, with nothing changed, when not
-    /// connected to a server (an integrated or dedicated server's own level is never
-    /// edited), when the position is outside the world's height or in a column the client
-    /// has not loaded, when the client has a predicted change of its own at `pos` that the
-    /// server has not acknowledged yet, and for a state this client does not know. Setting
-    /// the state the position already has returns true and records nothing new.
+    /// The ghost ends with the next change at `pos` by the server (a block or section update,
+    /// even to the same block) or by the player (a predicted place or break), when the column
+    /// is sent again or unloaded, and with a login, respawn or change of level.
+    /// [`Self::client_reset_block`] ends it sooner.
+    ///
+    /// Returns true when `state` is what is drawn at `pos` from now on; giving the server's own
+    /// block ends a ghost there. False, with nothing changed, when not connected to a server
+    /// (an integrated or dedicated server's own level has no ghosts), when `pos` is outside the
+    /// world's height or in a column the client has not loaded, and for a state this client
+    /// does not know.
     #[access(WorldOnly)]
     fn client_set_block(&mut self, _pos: [i32; 3], _state: BlockState) -> bool;
     /// Side: client.
-    /// For a client mod: puts back the state the server last gave `pos`, undoing
-    /// [`Self::client_set_block`] there. True when a ghost block was undone; false when
-    /// `pos` holds none (it was never set, or the server replaced it since).
+    /// For a client mod: draws the server's block at `pos` again, ending
+    /// [`Self::client_set_block`] there. True when a ghost block was ended; false when `pos`
+    /// has none (it was never set, or has ended since).
     #[access(WorldOnly)]
     fn client_reset_block(&mut self, _pos: [i32; 3]) -> bool;
 }

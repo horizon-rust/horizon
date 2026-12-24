@@ -138,6 +138,8 @@ pub struct World {
     /// rebuilt synchronously before the frame draws (`SectionRenderDispatcher.rebuildSectionSync`)
     /// so a placed or broken block appears on the same frame as its selection outline.
     pub immediate_sections: DirtySections,
+    /// The block states client mods have drawn in place of the stored ones, never part of `chunks`.
+    pub ghosts: Arc<crate::ghost_blocks::GhostBlocks>,
     /// Nesting depth of active local player block-edit scopes; only writes made while `> 0`
     /// are recorded in `immediate_sections`.
     player_edit_depth: u32,
@@ -421,6 +423,7 @@ impl World {
             fast_lava: false,
             dirty_sections: Default::default(),
             immediate_sections: Default::default(),
+            ghosts: Default::default(),
             player_edit_depth: 0,
             dirty_light: Default::default(),
             seam_light: Default::default(),
@@ -970,6 +973,13 @@ impl World {
             }
         }
     }
+    /// Queues the sections that draw the block at a stored position, or read it to draw theirs.
+    pub(crate) fn mark_drawn_dirty(&mut self, x: i32, y: i32, z: i32) {
+        if let Some(chunk) = self.chunks.get_chunk(x >> 4, z >> 4) {
+            let (min_y, sections) = (chunk.min_y(), chunk.sections.len() as i32);
+            self.mark_sections_dirty(x, y, z, min_y, sections);
+        }
+    }
     fn mark_sections_dirty(&mut self, x: i32, y: i32, z: i32, min_y: i32, sections: i32) {
         // The mesher reads a 3x3x3 neighbourhood for AO, so a write marks
         // the sections it can reach: this section, the one above/below
@@ -1048,28 +1058,6 @@ impl World {
         state: BlockStateId,
         notify: bool,
     ) -> crate::Result<()> {
-        self.write_block(x, y, z, state, notify, true)
-    }
-    /// A write a client mod makes in this client's copy only (a ghost block, or the server's
-    /// state put back under one): the block entity at `(x, y, z)` and its ticker see nothing of it.
-    pub fn set_without_block_entities(
-        &mut self,
-        x: i32,
-        y: i32,
-        z: i32,
-        state: BlockStateId,
-    ) -> crate::Result<()> {
-        self.write_block(x, y, z, state, false, false)
-    }
-    fn write_block(
-        &mut self,
-        x: i32,
-        y: i32,
-        z: i32,
-        state: BlockStateId,
-        notify: bool,
-        block_entities: bool,
-    ) -> crate::Result<()> {
         // An aliased position's write lands, and is logged, at the stored one.
         let (x, z) = self.stored_column(x, z);
         let Some(write) = self.chunks.mutate_chunk((x >> 4, z >> 4), |chunk| {
@@ -1088,10 +1076,8 @@ impl World {
         if previous != state.0 {
             // The composed walk type reads neighbours even for non-notifying writes.
             self.invalidate_static_path_types(horizon_core::position::BlockPos::new(x, y, z));
-            if block_entities {
-                self.block_entities
-                    .state_changed((x, y, z), previous, state.0);
-            }
+            self.block_entities
+                .state_changed((x, y, z), previous, state.0);
             let watches = |id: u32| self.watched.get(id as usize).copied().unwrap_or(false);
             if watches(previous) || watches(state.0) {
                 self.watched_writes.push(((x, y, z), previous, state.0));
@@ -2052,43 +2038,6 @@ mod tests {
         // An extreme height must not overflow the section arithmetic.
         assert!(!world.may_hold([0, i32::MAX, 0], [0, i32::MAX, 0], nine));
         assert!(world.may_hold([0, i32::MAX, 0], [0, i32::MAX, 0], |s| s.0 == 0));
-    }
-
-    /// A ghost block over a ticking block entity changes what is drawn, not the entity's ticker;
-    /// a write the server's state makes (`set`) still moves the ticker with the state.
-    #[test]
-    fn a_client_only_write_leaves_the_block_entity_ticker_alone() {
-        use crate::block_entities::Ticking;
-        use crate::chunk::block_entity::BlockEntity;
-        // States: 0 air, 1 ticks, 2 has a block entity but no ticker.
-        let mut world = World::new(BlockStateId(0), 0);
-        world.chunks.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
-        world
-            .block_entities
-            .set_states(vec![Ticking::No, Ticking::Yes, Ticking::Idle]);
-        let pos = (1, 64, 1);
-        world.set(1, 64, 1, BlockStateId(1)).unwrap();
-        world
-            .block_entities
-            .insert(pos, BlockEntity::Chest(vec![None; 5]));
-        let ticker = world.block_entities.tickers(|_| 1)[0];
-        assert!(world.block_entities.is_live(ticker));
-
-        world
-            .set_without_block_entities(1, 64, 1, BlockStateId(2))
-            .unwrap();
-        assert_eq!(world.block(1, 64, 1), BlockStateId(2));
-        let _ = world.block_entities.tickers(|_| 2);
-        assert!(
-            world.block_entities.is_live(ticker),
-            "the ghost kept the ticker"
-        );
-
-        // The server's write of that state frees it.
-        world.set(1, 64, 1, BlockStateId(1)).unwrap();
-        world.set(1, 64, 1, BlockStateId(2)).unwrap();
-        let _ = world.block_entities.tickers(|_| 2);
-        assert!(!world.block_entities.is_live(ticker));
     }
 }
 

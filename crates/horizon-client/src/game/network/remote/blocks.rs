@@ -4,85 +4,6 @@ use super::*;
 // The point generator reads a signature's types through named imports only, not the glob.
 use horizon_world::registry::BlockStateId;
 
-/// The blocks a client mod changed in this client's copy only (`client_set_block`), each with
-/// the state the server last gave it, kept by column so a column's ghosts are found without
-/// visiting the others.
-#[derive(Default)]
-pub(in crate::game) struct GhostBlocks {
-    columns: HashMap<(i32, i32), HashMap<[i32; 3], BlockStateId>>,
-}
-
-impl GhostBlocks {
-    #[cfg(test)]
-    pub(in crate::game) fn len(&self) -> usize {
-        self.columns.values().map(HashMap::len).sum()
-    }
-
-    pub(in crate::game) fn is_empty(&self) -> bool {
-        self.columns.is_empty()
-    }
-
-    pub(in crate::game) fn clear(&mut self) {
-        self.columns.clear();
-    }
-
-    fn column(pos: [i32; 3]) -> (i32, i32) {
-        (pos[0] >> 4, pos[2] >> 4)
-    }
-
-    fn get(&self, pos: &[i32; 3]) -> Option<BlockStateId> {
-        self.columns.get(&Self::column(*pos))?.get(pos).copied()
-    }
-
-    /// Remembers `server` for `pos` unless a ghost there already does.
-    fn keep(&mut self, pos: [i32; 3], server: BlockStateId) {
-        self.columns
-            .entry(Self::column(pos))
-            .or_default()
-            .entry(pos)
-            .or_insert(server);
-    }
-
-    fn remove(&mut self, pos: &[i32; 3]) -> Option<BlockStateId> {
-        let column = Self::column(*pos);
-        let ghosts = self.columns.get_mut(&column)?;
-        let server = ghosts.remove(pos);
-        if ghosts.is_empty() {
-            self.columns.remove(&column);
-        }
-        server
-    }
-
-    /// Takes the ghosts in `columns`, or all of them.
-    fn take(
-        &mut self,
-        columns: Option<&horizon_client::fast_hash::FxHashSet<(i32, i32)>>,
-    ) -> Vec<([i32; 3], BlockStateId)> {
-        let mut taken = Vec::new();
-        match columns {
-            None => taken.extend(self.columns.drain().flat_map(|(_, ghosts)| ghosts)),
-            // Walk the smaller side: a batch of many columns names few that hold a ghost.
-            Some(columns) if columns.len() <= self.columns.len() => {
-                for column in columns {
-                    if let Some(ghosts) = self.columns.remove(column) {
-                        taken.extend(ghosts);
-                    }
-                }
-            }
-            Some(columns) => {
-                self.columns.retain(|column, ghosts| {
-                    let leaves = columns.contains(column);
-                    if leaves {
-                        taken.extend(ghosts.drain());
-                    }
-                    !leaves
-                });
-            }
-        }
-        taken
-    }
-}
-
 impl Game<'_> {
     /// Keep the renderable block entities (chests, furnaces) in step with blocks.
     /// `previous`: the block's state before, when it changed. A column sent again has
@@ -151,6 +72,7 @@ impl Game<'_> {
     /// predicted state until the server acknowledges the action; the server's state is
     /// remembered for then.
     pub(super) fn server_block_body(&mut self, pos: [i32; 3], state: i32) {
+        self.world.end_ghost(pos);
         if let Some(p) = self
             .remote
             .as_mut()
@@ -245,84 +167,23 @@ impl Game<'_> {
         let z = at[2].clamp(-3.0e7, 3.0e7);
         player.position = Vec3::new(x, at[1], z);
     }
-    /// `ClientHost::client_set_block`: writes `state` into this client's world only, for
-    /// rendering and collision. No block entity, neighbour, sound or mod listener work, and
-    /// nothing sent. The first ghost at a position remembers the server's state for
-    /// `client_reset_block`.
+    /// `ClientHost::client_set_block`: has `state` drawn at `pos` in place of the server's block.
+    /// Nothing but the drawing changes, and nothing is sent.
     pub(in crate::game) fn client_set_block(&mut self, pos: [i32; 3], state: BlockStateId) -> bool {
-        if self.is_logical_server() {
+        if self.is_logical_server()
+            || self.remote.is_none()
+            || !horizon_client::chunk::known_block_state(state.0)
+        {
             return false;
         }
-        let known = horizon_client::chunk::known_block_state(state.0);
-        let Some(r) = self.remote.as_ref() else {
-            return false;
-        };
-        // A predicted change waits for the server's ack, which would take the ghost back anyway.
-        if !known || r.predictions.contains_key(&pos) {
-            return false;
-        }
-        let [x, y, z] = pos;
-        if !self.world.is_loaded_at(x, y, z) {
-            return false;
-        }
-        let previous = self.world.block(x, y, z);
-        if previous == state {
-            return true;
-        }
-        if self.world.set_without_block_entities(x, y, z, state).is_err() {
-            return false;
-        }
-        if let Some(r) = self.remote.as_mut() {
-            r.ghost_blocks.keep(pos, previous);
-        }
-        true
+        let light = &self.pack.context.light;
+        self.world
+            .set_ghost(pos, state, |state| light.dampening(state.0))
     }
 
-    /// The state the server last gave `pos`: what a client mod's ghost block stands over, else
-    /// what the client's world holds.
-    pub(in crate::game) fn server_block_state(&self, pos: [i32; 3]) -> BlockStateId {
-        self.remote
-            .as_ref()
-            .and_then(|r| r.ghost_blocks.get(&pos))
-            .unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]))
-    }
-
-    /// Puts the server's states back at every ghost block, in `columns` or everywhere, and
-    /// forgets them. For the moments the world's blocks are read as the server's or move on
-    /// (a level change, a column leaving or being sent again).
-    pub(in crate::game) fn restore_ghost_blocks(
-        &mut self,
-        columns: Option<&horizon_client::fast_hash::FxHashSet<(i32, i32)>>,
-    ) {
-        let Some(r) = self.remote.as_mut() else {
-            return;
-        };
-        if r.ghost_blocks.is_empty() {
-            return;
-        }
-        let restore = r.ghost_blocks.take(columns);
-        for ([x, y, z], original) in restore {
-            if self.world.is_loaded_at(x, y, z) {
-                let _ = self.world.set_without_block_entities(x, y, z, original);
-            }
-        }
-    }
-
-    /// `ClientHost::client_reset_block`: the server's state back at a ghost block.
+    /// `ClientHost::client_reset_block`: the server's block drawn again at a ghost block.
     pub(in crate::game) fn client_reset_block(&mut self, pos: [i32; 3]) -> bool {
-        let Some(original) = self
-            .remote
-            .as_mut()
-            .and_then(|r| r.ghost_blocks.remove(&pos))
-        else {
-            return false;
-        };
-        let [x, y, z] = pos;
-        self.world.is_loaded_at(x, y, z)
-            && self
-                .world
-                .set_without_block_entities(x, y, z, original)
-                .is_ok()
+        self.world.end_ghost(pos)
     }
 
     pub(super) fn set_block_body(&mut self, pos: [i32; 3], state: i32, predicted: bool) {
@@ -341,25 +202,13 @@ impl Game<'_> {
         pos: [i32; 3],
         state: i32,
     ) -> Option<(BlockStateId, BlockStateId)> {
-        // Whoever writes here, the server or the player's prediction, ends a client mod's ghost
-        // block; what changes is the server's state it stood over.
-        let ghost = self
-            .remote
-            .as_mut()
-            .and_then(|r| r.ghost_blocks.remove(&pos));
-        // The block entity never saw the ghost: the write goes from the server's state.
-        if let Some(server) = ghost
-            && self.world.loaded(pos[0], pos[2])
-        {
-            let _ = self
-                .world
-                .set_without_block_entities(pos[0], pos[1], pos[2], server);
-        }
+        // Whoever writes here, the server or the player's prediction, ends a client mod's ghost.
+        self.world.end_ghost(pos);
         // A state we don't have (a server with mods we lack) reads as air, as in its chunks.
         let state = state.max(0) as u32;
         let known = horizon_client::chunk::known_block_state(state);
         let state = BlockStateId(if known { state } else { 0 });
-        let previous = ghost.unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]));
+        let previous = self.world.block(pos[0], pos[1], pos[2]);
         let wrote = self.world.loaded(pos[0], pos[2])
             && self.world.set(pos[0], pos[1], pos[2], state).is_ok();
         if wrote {

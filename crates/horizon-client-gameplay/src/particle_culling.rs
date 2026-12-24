@@ -4,6 +4,7 @@ use horizon_client::{
     blocks::{BlockFacts, RenderShape, StateFacts},
     chunk::Chunk,
     entity_culling::Culler,
+    ghost_blocks::GhostBlocks,
     graphics::ParticleCullingMode,
     world::World,
 };
@@ -33,6 +34,7 @@ struct CullKey {
 struct SnapshotKey {
     world_revision: u64,
     chunks_revision: u64,
+    ghosts_revision: u64,
     bottom_y: i32,
 }
 
@@ -47,6 +49,7 @@ struct ChunkBounds {
 #[derive(Clone)]
 struct OcclusionSnapshot {
     chunks: Vec<(ChunkKey, Weak<Chunk>)>,
+    ghosts: Arc<GhostBlocks>,
     opaque_states: Arc<[bool]>,
 }
 
@@ -59,6 +62,7 @@ impl OcclusionSnapshot {
     }
 
     fn refresh_chunks(&mut self, world: &World, bounds: ChunkBounds) {
+        self.ghosts = Arc::clone(&world.ghosts);
         self.chunks.clear();
         for x in bounds.min_x..=bounds.max_x {
             for z in bounds.min_z..=bounds.max_z {
@@ -83,7 +87,10 @@ impl OcclusionSnapshot {
         let Some(chunk) = last_chunk.get(self, key) else {
             return false;
         };
-        let state = chunk.block(pos[0] & 15, pos[1], pos[2] & 15);
+        let state = self
+            .ghosts
+            .at(pos)
+            .unwrap_or_else(|| chunk.block(pos[0] & 15, pos[1], pos[2] & 15));
         self.opaque_states
             .get(state.0 as usize)
             .copied()
@@ -198,6 +205,7 @@ impl ParticleAsyncCuller {
             stamp: SnapshotKey {
                 world_revision: 0,
                 chunks_revision: 0,
+                ghosts_revision: 0,
                 bottom_y: 0,
             },
             pending: false,
@@ -209,6 +217,7 @@ impl ParticleAsyncCuller {
         self.stamp = SnapshotKey {
             world_revision: world.revision,
             chunks_revision: world.chunks.membership_revision(),
+            ghosts_revision: world.ghosts.revision(),
             bottom_y: world.bottom_y(),
         };
         let camera_bits = self.camera.map(f64::to_bits);
@@ -321,6 +330,7 @@ impl ParticleAsyncCuller {
             None => {
                 let mut snapshot = OcclusionSnapshot {
                     chunks: Vec::new(),
+                    ghosts: Arc::clone(&world.ghosts),
                     opaque_states,
                 };
                 snapshot.refresh_chunks(world, bounds);
@@ -666,6 +676,7 @@ mod tests {
         (
             Arc::new(OcclusionSnapshot {
                 chunks,
+                ghosts: Default::default(),
                 opaque_states: Arc::from([false, true]),
             }),
             live,
@@ -677,6 +688,7 @@ mod tests {
             stamp: SnapshotKey {
                 world_revision: 1,
                 chunks_revision: 1,
+                ghosts_revision: 0,
                 bottom_y: ColumnLayout::VANILLA.min_y(),
             },
             snapshot,

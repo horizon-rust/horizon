@@ -1,7 +1,6 @@
-horizon-client game::remote::tests::client_only_blocks_yield_to_the_server_and_leave_with_their_column lib daily resources
-horizon-client game::remote::tests::ghost_blocks_keep_the_servers_state_for_predictions_resends_and_level_changes lib daily resources
-horizon-client game::remote::tests::a_ghost_block_put_in_a_column_by_its_unload_hook_does_not_outlive_the_column lib daily resources
-horizon-client game::native_hooks::client_chunk_hooks_tests::a_resent_column_and_a_level_change_end_a_ghost_block lib daily resources
-horizon-client game::native_hooks::client_chunk_hooks_tests::a_ghost_an_eviction_hook_puts_in_the_replaced_column_is_forgotten lib daily resources
-horizon-client game::native_hooks::client_chunk_hooks_tests::an_unload_hook_reads_the_servers_blocks_whatever_an_earlier_hook_ghosted lib daily resources
-horizon-client game::viewed_worlds::switch::tests::a_travel_keeps_the_servers_blocks_in_the_viewed_world_not_a_ghost lib daily resources
+horizon-client game::native_hooks::client_chunk_hooks_tests::a_resent_column_and_a_kept_level_end_a_ghost_block lib daily resources
+horizon-client game::remote::ghost_block_tests::a_ghost_needs_a_loaded_position_a_known_state_and_a_server lib daily resources
+horizon-client game::remote::ghost_block_tests::a_server_write_or_the_players_own_change_ends_a_ghost lib daily resources
+horizon-client game::remote::ghost_block_tests::collision_raycasts_and_reads_see_the_servers_block_under_a_ghost lib daily resources
+horizon-client game::viewed_worlds::switch::tests::a_travel_ends_the_ghost_blocks_of_the_level_left lib daily resources
+horizon-client-render streaming::mesh_job::tests::ghost_blocks_are_meshed_with_light_in_the_holes_they_open lib daily resources

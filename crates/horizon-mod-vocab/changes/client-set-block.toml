@@ -3,4 +3,4 @@ ids = [
     "method:prelude::ClientBlocksClientHost::client_set_block",
     "method:prelude::ClientBlocksClientHost::client_reset_block",
 ]
-why = "Additive client host methods client_set_block(pos, state) -> bool (a ghost block: the client's own copy of the world only, for rendering and collision, sent to no one, replaced by the server's next write, column resend, unload or level change) and client_reset_block(pos) -> bool (puts back the server's state) (#27477)."
+why = "Additive client host methods client_set_block(pos, state) -> bool (a ghost block: drawn in place of the server's block on this client only, while collision, raycasts, block reads, block entities and light keep the server's; ended by the next change at the position, the column being sent again or unloaded, or a level change) and client_reset_block(pos) -> bool (draws the server's block again) (#27477)."

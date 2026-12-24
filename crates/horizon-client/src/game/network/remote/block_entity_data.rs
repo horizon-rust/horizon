@@ -37,8 +37,7 @@ impl Game<'_> {
             }
             return;
         }
-        // The server's block, not a client mod's ghost over it.
-        let block = self.server_block_state(pos);
+        let block = self.world.block(pos[0], pos[1], pos[2]);
         let block_name = &self.res.facts().get(block).name;
         use horizon_client::block_entity_types::{WATER_CAULDRON, type_for};
         if block_name.as_ref() == WATER_CAULDRON

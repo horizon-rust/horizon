@@ -157,8 +157,7 @@ impl Game<'_> {
         keep_world: bool,
         reason: horizon_client::level_loading::Reason,
     ) {
-        // Ghost blocks are not carried into a new level, nor into the chunks this one keeps.
-        self.restore_ghost_blocks(None);
+        self.world.end_all_ghosts();
         // Every level has the sea level its server says (`CommonPlayerSpawnInfo.seaLevel`): the
         // table may still hold a local world's (a superflat Overworld's).
         if let Ok(key) = horizon_core::LevelKey::parse(&spawn.dimension) {
@@ -239,7 +238,6 @@ impl Game<'_> {
         self.ambience.moodiness = 0.0;
         r.position_sender = Default::default();
         r.predictions.clear();
-        r.ghost_blocks.clear();
         self.set_mode_id(spawn.game_type);
         // handleLogin / handleRespawn: `MultiPlayerGameMode.setLocalMode(gameType,
         // previousGameType.orElse(null))` takes the server's previous mode as it is,
@@ -420,9 +418,6 @@ impl Game<'_> {
         if gone.is_empty() {
             return Vec::new();
         }
-        // A client mod's ghost blocks go back to the server's states before the columns are
-        // handed to the unload hooks and the far-terrain snapshot.
-        self.restore_ghost_blocks(Some(&*gone));
         // The client chunk seam: one unload per column still resident, with
         // its data still there, before `take_remote_columns` frees it.
         let freed_at: Vec<(i32, i32)> = gone
@@ -432,9 +427,6 @@ impl Game<'_> {
             .collect();
         for &(x, z) in &freed_at {
             self.client_chunk_unload(x, z, keep_terrain);
-            // An unload hook may have put a ghost block in a departing column: the next hook,
-            // and the far-terrain snapshot, see the server's blocks.
-            self.restore_ghost_blocks(Some(&*gone));
         }
         // A window's columns leave only when the server says so (`SetChunkCacheRadius`,
         // `ForgetLevelChunk`): a render distance shrink's release waits for these unloads and a
