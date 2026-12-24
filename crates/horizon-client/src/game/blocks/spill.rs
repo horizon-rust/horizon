@@ -11,7 +11,7 @@ use horizon_client::{
     furnace::FurnaceCooking,
     item_data,
     items::{BlockLootRoll, ItemStack, Items},
-    save,
+    save::{self, PendingContainerLoot},
 };
 use horizon_core::position::BlockPos;
 use horizon_core::random::RandomSource;
@@ -53,7 +53,8 @@ impl Pending {
     ) {
         let key = (pos[0], pos[1], pos[2]);
         let name = world.block_name(key).cloned();
-        self.record(pos, entity, block, name, world.block_lock(key));
+        let loot = world.pending_loot(key);
+        self.record(pos, entity, block, name, world.block_lock(key), loot);
         if horizon_client::containers::is_shulker_box_block(block) {
             let id = world.block_stack_id(key);
             if id.is_tracked() {
@@ -73,6 +74,7 @@ impl Pending {
         block: &str,
         name: Option<Tag>,
         lock: Option<&Tag>,
+        loot: Option<&PendingContainerLoot>,
     ) {
         if let BlockEntity::Banner(banner) = entity {
             self.banner.insert(pos, banner.clone());
@@ -86,11 +88,11 @@ impl Pending {
         }
         // `copy_components` from the block entity: the head tables copy the
         // profile (player heads), note block sound and name, the hive tables
-        // the bees, and shulker tables the actual external lock. This is the
+        // the bees, and shulker tables the external lock and pending loot. This is the
         // supported vanilla class policy, not a selected-table include filter.
         let include: &[&str] = match entity {
             BlockEntity::Chest(_) if horizon_client::containers::is_shulker_box_block(block) => {
-                &["minecraft:lock"]
+                &["minecraft:lock", "minecraft:container_loot"]
             }
             BlockEntity::Skull(_) if block.starts_with("minecraft:player_") => &[
                 "minecraft:profile",
@@ -106,9 +108,12 @@ impl Pending {
             let mut saved =
                 save::block_entity_encode::encode((pos[0], pos[1], pos[2]), entity, block);
             if horizon_client::containers::is_shulker_box_block(block)
-                && let (Some(lock), Tag::Compound(tag)) = (lock, &mut saved)
+                && let Tag::Compound(tag) = &mut saved
             {
-                tag.insert("lock".into(), lock.clone());
+                tag.extend(lock.map(|lock| ("lock".into(), lock.clone())));
+                if let Some(loot) = loot {
+                    loot.write_beside_items(tag);
+                }
             }
             let mut patch = block_entity_nbt::canonical(&saved)
                 .map(|saved| block_entity_item::pick(&saved))
@@ -630,6 +635,35 @@ pub(super) fn put_saved_entity(
         });
 }
 
+/// Puts a saved block entity back as a transaction abort kept it, or removes
+/// one a tentative write created where none stood before.
+pub(super) fn restore_saved_entity(
+    world: &mut horizon_client::world::World,
+    pos: [i32; 3],
+    tag: Option<horizon_core::nbt::Tag>,
+) {
+    use horizon_core::nbt::Tag;
+    match tag {
+        Some(tag) => put_saved_entity(world, pos, tag),
+        None => {
+            world
+                .chunks
+                .mutate_chunk((pos[0] >> 4, pos[2] >> 4), |chunk| {
+                    let chunk = std::sync::Arc::make_mut(chunk);
+                    let Some(saved) = chunk.saved.as_mut() else {
+                        return;
+                    };
+                    let saved = std::sync::Arc::make_mut(saved);
+                    saved.block_entities.retain(|t| {
+                        t.get("x") != Some(&Tag::Int(pos[0]))
+                            || t.get("y") != Some(&Tag::Int(pos[1]))
+                            || t.get("z") != Some(&Tag::Int(pos[2]))
+                    });
+                });
+        }
+    }
+}
+
 /// Java's `Block.byItem(item) instanceof ShulkerBoxBlock`.
 pub(super) fn places_shulker_box(items: &Items, item: &str) -> bool {
     items.get(item).map_or_else(
@@ -673,7 +707,7 @@ impl GameLevel<'_> {
     /// An item `atLowerCornerWithOffset(pos, 0.5, 1.01, 0.5).offsetRandomXZ(random,
     /// 0.7)` with the default pickup delay (`ComposterBlock.extractProduce`).
     pub(super) fn pop_above(&mut self, pos: BlockPos, item: std::sync::Arc<str>) {
-        let at = removal::jukebox_pop_position(&mut self.world.random, pos);
+        let at = removal::pop_above_position(&mut self.world.random, pos);
         self.spill.spawns.push(Spawn {
             mint_at: None,
             random: None,
@@ -802,6 +836,7 @@ impl GameLevel<'_> {
                 &self.facts.get(state).name,
                 name,
                 self.world.block_lock(key),
+                self.world.pending_loot(key),
             );
         } else if let Some(tag) = saved_entity(self.world, at) {
             copied.record_saved(at, &tag);
@@ -1088,7 +1123,9 @@ impl GameLevel<'_> {
                             self.jukebox_stopped(pos, old);
                             neighbour_updates += 1;
                         }
-                        let at = removal::jukebox_pop_position(&mut self.world.random, pos);
+                        let playlist = self.behaviours.jukebox_is_in_playlist_mode(&*self, pos);
+                        let at =
+                            removal::jukebox_pop_position(&mut self.world.random, pos, playlist);
                         self.spill.spawns.push(Spawn {
                             mint_at: None,
                             random: None,
@@ -1598,6 +1635,7 @@ mod tests {
                 "items",
                 Tag::String("minecraft:tripwire_hook".into()),
             )])),
+            None,
         );
         assert!(pending.copied.contains_key(&pos));
         let mut shell = ItemStack::new("minecraft:shulker_box", 1);
@@ -2058,7 +2096,7 @@ mod tests {
             };
             assert_eq!(banner.layers.len(), item_data::OMINOUS_LAYERS.len());
             let mut pending = Pending::default();
-            pending.record([pos.0, pos.1, pos.2], &loaded, block, None, None);
+            pending.record([pos.0, pos.1, pos.2], &loaded, block, None, None, None);
             let mut dropped = ItemStack::new("minecraft:white_banner", 1);
             pending.attach(&Items::empty(), [pos.0, pos.1, pos.2], &mut dropped);
             assert!(dropped.data().unwrap().ominous_banner);

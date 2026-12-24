@@ -51,6 +51,9 @@ pub struct Release {
     /// When it was published, `HH:MM` UTC (empty if GitHub didn't say).
     pub time: String,
     pub asset: Option<(String, u64)>,
+    /// The signed list still names this build but offers its game for no platform: its files were
+    /// taken down, and only its SDK index is left for mods built against it.
+    pub withdrawn: bool,
     /// Listed and installed by hand, never as an update: a GitHub pre-release of the old Alpha
     /// channel (v0.2.1 on), or a Nightly older than the current one.
     pub prerelease: bool,
@@ -775,6 +778,9 @@ pub(crate) fn parse_releases(
                     f.size,
                 ))
             }),
+            withdrawn: !PLATFORMS
+                .iter()
+                .any(|(_, _, game, launcher)| t.file(game).or(t.file(launcher)).is_some()),
             prerelease: false,
             nightly: None,
             minecraft: t.minecraft.clone(),
@@ -1404,7 +1410,7 @@ fn listed_asset<'a>(
 }
 
 mod developer_play;
-pub use developer_play::{client_as, client_as_with_recheck};
+pub use developer_play::{client_as, client_as_with_recheck, client_leaving_unsaved};
 
 /// Downloads `release`'s archive for this platform, checks it against `sha256` (its signed
 /// checksum), and unpacks it as the installed version `tag`.
@@ -4453,6 +4459,9 @@ fn install_tag_with(
             .ok_or_else(|| format!("No Horizon release is tagged {tag}."))?
     };
     if release.asset.is_none() {
+        if release.withdrawn {
+            return Err(crate::refusals::withdrawn());
+        }
         return Err(crate::refusals::no_build(Some(&release.tag)));
     }
     let before = installed();
@@ -4514,8 +4523,44 @@ pub fn nightly_downgrade(
 
 /// The launcher's own path, read once at start: after a self-update the running file is gone.
 pub fn exe_path() -> &'static Path {
-    static EXE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
-    EXE.get_or_init(|| std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY)))
+    &started_from().0
+}
+
+/// [`exe_path`] and the file that was there at start ([`file_id`]).
+fn started_from() -> &'static (PathBuf, Option<(u64, u64)>) {
+    static EXE: std::sync::OnceLock<(PathBuf, Option<(u64, u64)>)> = std::sync::OnceLock::new();
+    EXE.get_or_init(|| {
+        let exe = std::env::current_exe().unwrap_or_else(|_| PathBuf::from(LAUNCHER_BINARY));
+        let id = file_id(&exe);
+        (exe, id)
+    })
+}
+
+/// A file's device and inode; None when it can't be read, and on Windows.
+fn file_id(path: &Path) -> Option<(u64, u64)> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        None
+    }
+}
+
+/// Whether another launcher was put in this one's place on macOS while it runs (an update from
+/// another window or the terminal, or Horizon.app replaced by hand). Keychain then refuses this
+/// process a new sign-in, because its code isn't what is on disk (#27130).
+pub fn replaced_while_running() -> bool {
+    let (exe, started) = started_from();
+    cfg!(target_os = "macos") && replaced(exe, *started)
+}
+
+/// A file that is gone doesn't count: a restart couldn't start it.
+fn replaced(exe: &Path, started: Option<(u64, u64)>) -> bool {
+    matches!((started, file_id(exe)), (Some(then), Some(now)) if then != now)
 }
 
 /// The AppImage this launcher runs from, when it does: the runtime sets `$APPIMAGE` to the file it
@@ -5389,8 +5434,10 @@ fn find_file(dir: &Path, name: &str) -> Option<PathBuf> {
 }
 
 /// Starts the launcher again (the updated binary, or the replaced AppImage) with the same
-/// arguments in place of this one: on Unix the process becomes the new binary (exec), on Windows
-/// the new one starts and this one exits. Returns only when the new one could not start.
+/// arguments in place of this one: on Linux the process becomes the new binary (exec), on Windows
+/// and macOS the new one starts and this one exits. On macOS because Keychain's server keeps what
+/// it knows of a process, and exec keeps the process. Returns only when the new one could not
+/// start.
 pub fn restart() -> String {
     restart_with(false)
 }
@@ -5401,12 +5448,12 @@ pub fn restart_with(for_minimum: bool) -> String {
     prepare_job::stop_on_quit();
     let target = update_target();
     let mut cmd = restart_command(&target, std::env::args_os().skip(1), for_minimum);
-    #[cfg(unix)]
+    #[cfg(all(unix, not(target_os = "macos")))]
     let error = {
         use std::os::unix::process::CommandExt;
         cmd.exec()
     };
-    #[cfg(not(unix))]
+    #[cfg(any(not(unix), target_os = "macos"))]
     let error = match cmd.spawn() {
         Ok(_) => std::process::exit(0),
         Err(e) => e,
@@ -5819,6 +5866,40 @@ mod tests {
         assert_eq!(unavailable.len(), 3);
         assert!(unavailable.iter().all(|release| release.asset.is_none()));
         assert!(installable_updates(&unavailable).is_empty());
+        // Another platform still has each of them.
+        assert!(unavailable.iter().all(|release| !release.withdrawn));
+    }
+
+    /// An old Nightly whose game files were taken down keeps its SDK index in the list: it is gone
+    /// for every platform, not missing for this one.
+    #[test]
+    fn a_nightly_with_only_its_sdk_index_left_is_withdrawn() {
+        let entry = |tag: &str, assets: &[&str]| {
+            serde_json::json!({
+                "tag_name": tag,
+                "name": tag,
+                "assets": assets.iter().map(|name| serde_json::json!({
+                    "name": name, "size": 1,
+                })).collect::<Vec<_>>(),
+            })
+        };
+        let list = listed(&serde_json::json!([
+            entry(
+                "nightly-2026-12-24-ee172b7",
+                &["horizon-windows-x64.zip", "sdk.json"]
+            ),
+            entry(
+                "nightly-2026-12-23-4d72ee1",
+                &["horizon-macos-arm64.zip", "sdk.json"]
+            ),
+            entry("nightly-2026-12-20-c666da0", &["sdk.json"]),
+        ]));
+        let releases = game_releases_with(&list, Some("horizon-windows-x64.zip"), None);
+        let state: Vec<_> = releases
+            .iter()
+            .map(|r| (r.asset.is_some(), r.withdrawn))
+            .collect();
+        assert_eq!(state, [(true, false), (false, false), (false, true)]);
     }
 
     /// The `nightly` alias tag keeps its catalog place among Nightlies of its day: installed
@@ -7545,6 +7626,7 @@ pub fn {f}("
             date: String::new(),
             time: String::new(),
             asset: Some(("u".into(), 1)),
+            withdrawn: false,
             prerelease: false,
             nightly: None,
             minecraft: None,
@@ -7566,6 +7648,7 @@ pub fn {f}("
             date: String::new(),
             time: String::new(),
             asset: Some(("u".into(), 1)),
+            withdrawn: false,
             prerelease: false,
             nightly: Some("nightly".into()),
             minecraft: None,
@@ -7627,6 +7710,7 @@ pub fn {f}("
             date: String::new(),
             time: String::new(),
             asset: Some(("u".into(), 1)),
+            withdrawn: false,
             prerelease: false,
             nightly: None,
             minecraft: None,
@@ -7986,6 +8070,7 @@ pub fn {f}("
             date: String::new(),
             time: String::new(),
             asset: Some(("u".into(), 1)),
+            withdrawn: false,
             prerelease: false,
             nightly: None,
             minecraft: None,
@@ -8422,6 +8507,7 @@ pub fn {f}("
             date: String::new(),
             time: String::new(),
             asset: Some(("u".into(), 1)),
+            withdrawn: false,
             prerelease: false,
             nightly: None,
             minecraft: None,
@@ -8444,6 +8530,21 @@ pub fn {f}("
             |for_minimum| restart_command(Path::new("l"), ["play"].map(Into::into), for_minimum);
         assert!(marked(&command(true)));
         assert!(!marked(&command(false)));
+    }
+
+    /// What an update does: the running file moves aside and a new one takes its path.
+    #[cfg(unix)]
+    #[test]
+    fn a_launcher_replaced_while_it_runs_is_noticed() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = dir.path().join("horizon-launcher");
+        fs::write(&exe, "old").unwrap();
+        let started = file_id(&exe);
+        assert!(!replaced(&exe, started), "the same file");
+        fs::rename(&exe, dir.path().join("old")).unwrap();
+        assert!(!replaced(&exe, started), "nothing there to restart into");
+        fs::write(&exe, "new").unwrap();
+        assert!(replaced(&exe, started));
     }
 
     /// The restart after an update never passes on the handoff's variables this launcher was given.
@@ -9789,6 +9890,7 @@ pub fn {f}("
                 date: String::new(),
                 time: String::new(),
                 asset: Some(("fixture".into(), 1)),
+                withdrawn: false,
                 prerelease: false,
                 nightly: None,
                 minecraft: None,

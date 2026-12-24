@@ -4,7 +4,8 @@
 //! the game out of the cell when its next tick is due, ticks it, and puts it back with what the tick found for the
 //! server's thread (a [`Report`]). The next tick is due one tick length (50 ms at 20 a second) after the start of
 //! the last: a region that takes longer starts its next one at once and falls behind alone, as vanilla's server
-//! does; more than two seconds behind, it skips ahead (vanilla's `Can't keep up!`). Nothing waits for a region: the
+//! does; more than two seconds behind, it skips ahead (vanilla's `Can't keep up!`), spreading recovery across
+//! one tick interval rather than restarting all regions together. Nothing waits for a region: the
 //! server's thread never starts one, and a region never waits for another.
 //!
 //! The server's thread reaches a region in two ways:
@@ -27,6 +28,9 @@ use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+
+#[path = "region_cell/deadline.rs"]
+mod deadline;
 
 /// How far behind its schedule a region may fall before it skips ahead instead of catching up (vanilla's
 /// `MinecraftServer.OVERLOADED_THRESHOLD_NANOS`).
@@ -357,6 +361,11 @@ impl RegionCell {
         st.save_failed = None;
     }
 
+    /// Whether the region has been in one tick for so long that what waits for it waits for no fault of its own.
+    pub(super) fn hangs(&self) -> bool {
+        (self.lock().ticking).is_some_and(|since| since.elapsed() >= Duration::from_secs(1))
+    }
+
     /// The watchdog's look at the region.
     pub(super) fn watch(&self) -> Watch {
         let mut st = self.lock();
@@ -512,6 +521,12 @@ impl RegionCell {
             };
             block_states.sync(w.pack.assets.registry);
             Game::sync_block_change_causes();
+            // A host shell it was given after its slot was made.
+            if let Some(host) = w.lan.as_mut()
+                && host.hub.abandoned.is_none()
+            {
+                host.hub.abandoned = Some(Arc::clone(&self.abandoned));
+            }
             #[cfg(test)]
             // A one-shot fault is taken when the tick starts: one set while a tick runs hits the next, not none.
             let fault = {
@@ -598,13 +613,8 @@ impl RegionCell {
             {
                 st.ends.pop_front();
             }
-            let due = st.next.unwrap_or(now) + interval;
-            // Behind by more than vanilla's threshold: the ticks it missed are skipped, not caught up.
-            st.next = Some(if now.saturating_duration_since(due) > OVERLOADED {
-                now
-            } else {
-                due
-            });
+            let region_id = w.regions.link.as_ref().map_or(0, |link| link.id);
+            st.next = Some(deadline::next(st.next, now, interval, region_id));
             let parks = report.wants.is_some();
             st.report.absorb(report);
             if self.abandoned.load(Ordering::Acquire) {

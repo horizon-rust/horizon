@@ -560,7 +560,10 @@ fn painting_center(p: &horizon_client::entities::Painting) -> Vec3 {
         (lo[2] + hi[2]) / 2.0,
     )
 }
-fn collect_tag_uuids(tag: &Tag, out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>) {
+pub(super) fn collect_tag_uuids(
+    tag: &Tag,
+    out: &mut horizon_client::fast_hash::FxHashSet<[i32; 4]>,
+) {
     if let Some(u) = entity_nbt::uuid(tag) {
         out.insert(u);
     }
@@ -1415,6 +1418,36 @@ impl Game<'_> {
         }
     }
 
+    /// `Entity.saveWithoutId`: a passenger stores its vehicle's X/Z and its own Y.
+    pub(in crate::game) fn put_saved_passenger_position(
+        &self,
+        tag: &mut Tag,
+        target: super::commands::Target,
+    ) {
+        if let Some([x, z]) = self.saved_passenger_horizontal_position(target)
+            && let Tag::Compound(compound) = tag
+            && let Some(Tag::List(position)) = compound.get_mut(&"Pos".into())
+            && let [pos_x, _, pos_z] = position.as_mut_slice()
+        {
+            *pos_x = Tag::Double(x.to_bits());
+            *pos_z = Tag::Double(z.to_bits());
+        }
+    }
+
+    fn saved_passenger_horizontal_position(
+        &self,
+        target: super::commands::Target,
+    ) -> Option<[f64; 2]> {
+        // Live queries skip a killed rider that is still on its mount, but the mount saves it.
+        let vehicle = self.passenger_vehicle_target(target).or_else(|| {
+            let rider = super::native_entities::target_id(target)?;
+            let parent = self.passenger_object_vehicle(rider)?;
+            self.level_entity(parent as i32)
+        })?;
+        let [x, _, z] = self.target_position(vehicle)?;
+        Some([x, z])
+    }
+
     /// `Entity.shouldBeSaved`: serialize the ordered object graph once per rider.
     /// Slots retain mixed-kind load order; mob mounts also retain off-level objects.
     pub(in crate::game) fn put_mob_passengers(&mut self, tag: &mut Tag, id: u32) {
@@ -1511,6 +1544,10 @@ impl Game<'_> {
         strip_finalize(&mut tag);
         let id = self.next_entity + 1;
         let other = Self::other_from_nbt(&mut tag, id, kind)?;
+        if other.eye.is_some() {
+            // `EyeOfEnder.readAdditionalSaveData` reads `Item` through `ItemStack.CODEC`.
+            self.clean_saved_stack(&mut tag, "Item");
+        }
         self.next_entity = id;
         let uuid = with_constructor_uuid(entity_nbt::uuid(&tag));
         if let Some(state) = transferred {
@@ -2955,10 +2992,11 @@ impl Game<'_> {
             .iter()
             .map(|(key, entities)| (*key, entities.len()))
             .collect();
+        let fence = self.regions.abandoned.as_deref();
         let saved = if census.is_some() {
-            self.save.save_entities_for_census(chunks, &keys, None)
+            self.save.save_entities_for_census(chunks, &keys, fence)
         } else {
-            self.save.save_entities_later(chunks)
+            self.save.save_entities_fenced(chunks, false, fence)
         };
         if let Err(e) = &saved
             && !e.is::<horizon_client::save::StorageFailed>()

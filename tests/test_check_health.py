@@ -4,10 +4,12 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
 
+from tests.environment import patched_environment
 from tools import check_health, merge_base
 
 
@@ -607,12 +609,12 @@ class PrDeltaTests(unittest.TestCase):
                              {"crates": {}, "max_file_lines": 3})
             write(tmp, "crates/demo/src/lib.rs", "a\nb\nc\nd\n")
             write(tmp, "crates/demo/src/new.rs", "a\nb\nc\nd\ne\n")  # untracked brand-new file
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": ""}):
+            with patched_environment(GITHUB_ACTIONS=""):
                 code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 0, out)
             self.assertIn("warning: crates/demo/src/lib.rs now has 4 lines (it had 2;", out)
             self.assertIn("warning: crates/demo/src/new.rs now has 5 lines (it had 0;", out)
-            with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+            with patched_environment(GITHUB_ACTIONS="true"):
                 code, out = run_main(*args, "--base", "HEAD")
             self.assertEqual(code, 0, out)
             self.assertIn("\n::warning file=crates/demo/src/new.rs::", "\n" + out)
@@ -643,7 +645,7 @@ class PrDeltaTests(unittest.TestCase):
             with self.subTest(name=name), tempfile.TemporaryDirectory() as tmp:
                 args = self.repo(tmp, {"crates/demo/src/lib.rs": "a\n"}, {"crates": {}, "max_file_lines": 3})
                 write(tmp, "crates/demo/src/" + name, "#[allow(dead_code)]\nb\nc\nd\n")
-                with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):
+                with patched_environment(GITHUB_ACTIONS="true"):
                     code, out = run_main(*args, "--base", "HEAD")
                 self.assertEqual(code, 1, out)
                 self.assertEqual(len(out.splitlines()), 1, out)
@@ -692,6 +694,32 @@ class PrDeltaTests(unittest.TestCase):
             code, out = run_main(*args, "--base", base_sha)
             self.assertEqual(code, 1, out)
             self.assertIn("new allows[dead_code]", out)
+
+    def test_staged_deletion_counts_the_nonignored_working_file_once(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = "crates/demo/src/lib.rs"
+            original = "#[allow(dead_code)]\nfn old_helper() {}\n"
+            args = self.repo(tmp, {path: original}, {"crates": {}, "max_file_lines": 1})
+            git_run(tmp, "rm", "--cached", "--", path)
+            self.assertEqual(git_run(tmp, "diff", "--name-status", "HEAD").strip(), f"D\t{path}")
+            self.assertEqual(git_run(tmp, "ls-files", "--others", "--exclude-standard").strip(), path)
+            argv = [sys.executable, check_health.__file__, *map(str, args), "--base", "HEAD"]
+            for state, status, message in (
+                ("unchanged", 0, "Code-health ratchet passed"),
+                ("increased", 1, "allows[dead_code] increased 1 -> 2"),
+                ("ignored", 0, "Code-health ratchet passed"),
+            ):
+                with self.subTest(state=state):
+                    if state == "increased":
+                        write(tmp, path, original + "#[allow(dead_code)]\nfn new_helper() {}\n")
+                    elif state == "ignored":
+                        write(tmp, ".gitignore", f"/{path}\n")
+                        self.assertEqual(git_run(tmp, "ls-files", "--others", "--exclude-standard").strip(),
+                                         ".gitignore")
+                    result = subprocess.run(argv, cwd=tmp, capture_output=True, encoding="utf-8", timeout=30)
+                    self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+                    self.assertIn(message, result.stdout)
+                    self.assertNotIn(f"{path} now has", result.stdout)
 
     def test_pull_request_merge_is_checked_against_its_first_parent(self):
         with tempfile.TemporaryDirectory() as tmp:

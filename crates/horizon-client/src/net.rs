@@ -9,7 +9,8 @@
 use crate::auth::AuthSession;
 pub mod ingress;
 mod known_packs;
-use known_packs::{fill_known_entries, select_known_packs};
+pub use known_packs::with_own_entry;
+use known_packs::{fill_known_entries, select_known_packs, type_attribute_values};
 #[cfg(test)]
 #[path = "net/mod_packet_tests.rs"]
 mod mod_packet_tests;
@@ -1728,7 +1729,7 @@ fn login_once(
                 let keys = SessionKeys::derive(
                     &shared,
                     SessionInfo {
-                        protocol: PROTOCOL_VERSION,
+                        protocol: c.session_protocol(),
                         salt: hello.salt,
                         authentication_requested: hello.should_authenticate,
                     },
@@ -2831,10 +2832,11 @@ fn configure(
                 .map_err(|error| Reason::plain(error.to_string()))?,
         }))
     };
-    // A failed negotiation names both builds when they differ.
+    // A failed negotiation names the missing mod, or both builds when they differ.
     let refused = |error: horizon_protocol::payload_negotiation::Error,
+                   negotiation: &horizon_protocol::payload_negotiation::Negotiation,
                    server_build: &Option<String>| {
-        negotiation_refused(initial, server_build.as_deref(), &error.to_string())
+        negotiation_refused(initial, server_build.as_deref(), negotiation, &error)
     };
     // Wait for the server to initiate negotiation (either via a Query on horizon:payloads
     // or by identifying itself as Horizon via minecraft:brand) so vanilla servers receive
@@ -2852,10 +2854,10 @@ fn configure(
                 if p.channel == horizon_protocol::payload_negotiation::CHANNEL =>
             {
                 let control = horizon_protocol::payload_negotiation::Control::decode(&p.data)
-                    .map_err(|error| refused(error, &server_build))?;
+                    .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if let Some(control) = negotiation
                     .receive(control)
-                    .map_err(|error| refused(error, &server_build))?
+                    .map_err(|error| refused(error, &negotiation, &server_build))?
                 {
                     send_control(control, &mut build_sent)?;
                 }
@@ -2964,6 +2966,7 @@ fn configure(
             }
             cfg::Clientbound::RegistryData(mut r) => {
                 fill_known_entries(&mut r, resources.root());
+                type_attribute_values(&mut r);
                 registries
                     .try_add(r)
                     .map_err(|detail| Reason::peer_limit(lang, detail))?;
@@ -3020,7 +3023,7 @@ fn configure(
                 } else {
                     negotiation.finish_without_offer().map(|()| false)
                 }
-                .map_err(|error| refused(error, &server_build))?;
+                .map_err(|error| refused(error, &negotiation, &server_build))?;
                 if silent {
                     log::info!(
                         "The server did not answer horizon:payloads: Horizon's negotiated extensions are off"
@@ -3081,25 +3084,36 @@ fn configure(
 /// appends ` (Velocity)` to the brand the server sent, so we accept both
 /// `"horizon"` and `"horizon (Velocity)"` explicitly without matching
 /// arbitrary `"horizon (...)"` prefixes.
-fn horizon_server_brand(brand: &str) -> bool {
+pub fn horizon_server_brand(brand: &str) -> bool {
     matches!(brand, "horizon" | "horizon (Velocity)")
 }
 
-/// A failed `horizon:payloads` negotiation. In the first configuration it names the server's
-/// build (`None`: one from before builds were named, so older) and this one, unless they are the
-/// same; a reconfiguration keeps the negotiation's own error.
-fn negotiation_refused(initial: bool, server_build: Option<&str>, error: &str) -> Reason {
-    let this = crate::build_mismatch::this_build();
-    match initial
-        .then(|| crate::build_mismatch::refusal(server_build, Some(&this), error))
-        .flatten()
-    {
+/// A failed `horizon:payloads` negotiation. A mod one end lacks is named. Else, in the first
+/// configuration it names the server's build (`None`: one from before builds were named, so
+/// older) and this one, unless they are the same; a reconfiguration keeps the negotiation's own
+/// error.
+fn negotiation_refused(
+    initial: bool,
+    server_build: Option<&str>,
+    negotiation: &horizon_protocol::payload_negotiation::Negotiation,
+    error: &horizon_protocol::payload_negotiation::Error,
+) -> Reason {
+    let detail = error.to_string();
+    let mods = mod_api::__private::loaded_mods();
+    let text =
+        crate::build_mismatch::missing_mod(negotiation, error, false, mods.iter()).or_else(|| {
+            let this = crate::build_mismatch::this_build();
+            initial
+                .then(|| crate::build_mismatch::refusal(server_build, Some(&this), &detail))
+                .flatten()
+        });
+    match text {
         Some(text) => Reason {
             text: text.plain(),
             key: Some(crate::build_mismatch::KEY.to_owned()),
             exception: None,
         },
-        None => Reason::plain(error),
+        None => Reason::plain(detail),
     }
 }
 
@@ -3803,17 +3817,18 @@ mod tests {
         crate::raw_payloads::Endpoint,
         ingress::Producer<Event>,
     ) {
-        configure_announced(name, payloads, initial, None, negotiation)
+        configure_announced(name, payloads, initial, None, negotiation, &[])
     }
 
     /// [`configure_on`] with a server that names its `build` before negotiating, as one
-    /// does since crate::build_mismatch.
+    /// does since crate::build_mismatch, and sends `registries`.
     fn configure_announced(
         name: &str,
         payloads: &Arc<crate::raw_payloads::Transport>,
         initial: bool,
         build: Option<&str>,
         negotiation: &[Vec<u8>],
+        registries: &[cfg::RegistryData],
     ) -> (
         Result<Dynamic, Reason>,
         crate::raw_payloads::Endpoint,
@@ -3875,6 +3890,9 @@ mod tests {
                 horizon_protocol::payload_negotiation::CHANNEL,
                 control.clone(),
             ));
+        }
+        for registry in registries {
+            let _ = server.send(&cfg::Clientbound::RegistryData(registry.clone()).encode());
         }
         let _ = server.send(&cfg::Clientbound::FinishConfiguration(Empty).encode());
         let result = thread.join().unwrap();
@@ -3946,6 +3964,130 @@ mod tests {
         assert!(result.err().unwrap().text.contains("missing response"));
     }
 
+    /// #27794: a limbo behind a proxy sends whole numbers in the smallest tag that holds them,
+    /// which vanilla reads as numbers; then the lobby configures the connection again, with
+    /// vanilla's own tags. Each configuration is read as its own server sent it.
+    #[test]
+    fn two_configurations_in_a_row_read_numbers_of_any_tag() {
+        use crate::lan::data::world::Definitions;
+        use horizon_core::nbt::Tag;
+        use horizon_protocol::payload_negotiation::{Control, Manifest};
+        let _looks = crate::mobs::pack_variants::looks_test_guard();
+        let double = |v: f64| Tag::Double(v.to_bits());
+        let one = |registry: &str, id: &str, data: Tag| cfg::RegistryData {
+            registry: format!("minecraft:{registry}"),
+            entries: vec![cfg::RegistryEntry {
+                id: id.into(),
+                data: Some(data),
+            }],
+        };
+        // The last keyframe's ticks, and the tags for a small, a middling and a zero number.
+        let server = |timeline: &str, small: Tag, middling: Tag, zero: Tag| {
+            let key = |ticks: &Tag, value: f64| {
+                Tag::compound([("ticks", ticks.clone()), ("value", double(value))])
+            };
+            let track = Tag::compound([(
+                "keyframes",
+                Tag::List(vec![key(&zero, 0.25), key(&small, 0.5)]),
+            )]);
+            // Attributes that hold a number and a boolean, both sent as 0 and 1.
+            let either = Tag::compound([(
+                "keyframes",
+                Tag::List(vec![Tag::compound([
+                    ("ticks", zero.clone()),
+                    ("value", zero.clone()),
+                ])]),
+            )]);
+            vec![
+                one(
+                    "world_clock",
+                    "minecraft:overworld",
+                    Tag::Compound(Default::default()),
+                ),
+                one(
+                    "timeline",
+                    timeline,
+                    Tag::compound([
+                        ("clock", Tag::String("minecraft:overworld".into())),
+                        ("period_ticks", middling.clone()),
+                        (
+                            "time_markers",
+                            Tag::compound([("minecraft:wake_up_from_sleep", zero.clone())]),
+                        ),
+                        (
+                            "tracks",
+                            Tag::compound([
+                                ("minecraft:visual/star_brightness", track),
+                                ("minecraft:gameplay/sky_light_level", either.clone()),
+                                ("minecraft:gameplay/creaking_active", either),
+                            ]),
+                        ),
+                    ]),
+                ),
+                one(
+                    "dimension_type",
+                    "minecraft:overworld",
+                    Tag::compound([
+                        ("min_y", zero.clone()),
+                        ("height", middling.clone()),
+                        ("logical_height", middling),
+                        ("ambient_light", zero.clone()),
+                        ("monster_spawn_block_light_limit", zero),
+                        ("has_skylight", Tag::Byte(0)),
+                        ("has_ceiling", Tag::Byte(1)),
+                    ]),
+                ),
+            ]
+        };
+        let payloads =
+            crate::raw_payloads::Transport::capture(crate::raw_payloads::Side::Client).unwrap();
+        let offer = [Control::Offer(Manifest::default()).encode().unwrap()];
+        for (initial, timeline, small, sent) in [
+            (
+                true,
+                "limbo:day",
+                92,
+                server("limbo:day", Tag::Byte(92), Tag::Short(256), Tag::Byte(0)),
+            ),
+            (
+                false,
+                "minecraft:day",
+                93,
+                server("minecraft:day", Tag::Int(93), Tag::Int(256), Tag::Int(0)),
+            ),
+        ] {
+            let (result, ..) = configure_announced(
+                "two-configurations",
+                &payloads,
+                initial,
+                None,
+                &offer,
+                &sent,
+            );
+            let registries = result.unwrap_or_else(|error| panic!("{timeline}: {}", error.text));
+            let definitions = Definitions::received(&registries).unwrap();
+            assert_eq!(
+                definitions.timelines.keys().collect::<Vec<_>>(),
+                [timeline],
+                "only this configuration's entries"
+            );
+            let day = &definitions.timelines[timeline];
+            assert_eq!(day.tracks.len(), 3);
+            let stars = |t: &&horizon_world::environment_timeline::Track| {
+                t.attribute.id == "visual/star_brightness"
+            };
+            let track = day.tracks.iter().find(stars).unwrap();
+            let ticks: Vec<i32> = track.keyframe_ticks().collect();
+            assert_eq!(ticks, [0, small]);
+            let dimension = registries.dimension(0);
+            assert_eq!((dimension.min_y, dimension.height), (0, 256));
+            assert!(!dimension.has_skylight && dimension.has_ceiling);
+            let (_, json) = registries.dimension_json(0).unwrap();
+            assert_eq!(json["monster_spawn_block_light_limit"], 0);
+            assert_eq!(json["has_skylight"], false);
+        }
+    }
+
     /// A Horizon server of another build that can't negotiate: the refusal names both builds, and
     /// one that never named its build is older. Never retried.
     #[test]
@@ -3967,6 +4109,7 @@ mod tests {
                 true,
                 server,
                 &[vec![0, RAW_PROTOCOL + 1]],
+                &[],
             );
             let error = result.err().unwrap();
             assert!(
@@ -3990,6 +4133,43 @@ mod tests {
                 false
             ));
         }
+    }
+
+    /// #27627: a server without a mod's payload says nothing about its build.
+    #[test]
+    fn a_server_without_a_mod_is_refused_by_naming_the_mod() {
+        use horizon_protocol::payload_negotiation::{Flow, Manifest, RegistrationPhase};
+        let mut builder = Manifest::builder();
+        builder
+            .register(
+                RegistrationPhase::Play,
+                "smart_inventory:action",
+                Flow::ToServer,
+                "1",
+                false,
+            )
+            .unwrap();
+        let local = crate::raw_payloads::Local::for_manifest(builder.finish().unwrap());
+        let payloads =
+            crate::raw_payloads::Transport::new(local, crate::raw_payloads::Side::Client);
+        let (result, ..) = configure_announced("missing-mod", &payloads, true, None, &[], &[]);
+        let error = result.err().unwrap();
+        assert_eq!(
+            error.text.lines().next(),
+            Some(
+                "This server doesn't have the mod smart_inventory, and the mod only works if the server has it too. Turn the mod off to join."
+            )
+        );
+        assert!(
+            error
+                .text
+                .contains("incompatible payload smart_inventory:action")
+        );
+        assert!(!crate::reconnect::allowed(
+            &error.text,
+            error.key.as_deref(),
+            false
+        ));
     }
 
     #[test]
@@ -4407,6 +4587,83 @@ mod tests {
             vec![]
         );
         assert_eq!(select_known_packs(vec![]), vec![]);
+    }
+
+    /// #27794: an older server's entry the client can't read gives way to the client's own copy,
+    /// in its place, unless there is no better copy or the registry must be the server's.
+    #[test]
+    fn an_unreadable_entry_gives_way_to_the_clients_own_copy() {
+        use crate::lan::data::world::{Definitions, Refused};
+        let root = tempfile::tempdir().unwrap();
+        for (kind, json) in [
+            (
+                "timeline",
+                r#"{"clock": "overworld", "period_ticks": 24000}"#,
+            ),
+            ("dimension_type", r#"{"min_y": 0}"#),
+        ] {
+            let dir = root.path().join("data/minecraft").join(kind);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("day.json"), json).unwrap();
+        }
+        let entry = |id: &str, data: Tag| cfg::RegistryEntry {
+            id: id.into(),
+            data: Some(data),
+        };
+        let clock = |clock: Tag| Tag::compound([("clock", clock)]);
+        let overworld = || clock(Tag::String("minecraft:overworld".into()));
+        // The unreadable timeline stands between two others.
+        let sent = |broken: &str| {
+            let mut registries = Dynamic::default();
+            for (registry, entries) in [
+                (
+                    "world_clock",
+                    vec![entry(
+                        "minecraft:overworld",
+                        Tag::Compound(Default::default()),
+                    )],
+                ),
+                (
+                    "timeline",
+                    vec![
+                        entry("limbo:first", overworld()),
+                        entry(broken, clock(Tag::Int(7))),
+                        entry("limbo:last", overworld()),
+                    ],
+                ),
+                (
+                    "dimension_type",
+                    vec![entry("minecraft:day", Tag::Compound(Default::default()))],
+                ),
+            ] {
+                registries.add(cfg::RegistryData {
+                    registry: format!("minecraft:{registry}"),
+                    entries,
+                });
+            }
+            registries
+        };
+        let registries = sent("minecraft:day");
+        let error = Definitions::received(&registries).err().unwrap();
+        let (kind, fixed) = with_own_entry(&registries, &*error, root.path()).unwrap();
+        assert_eq!(kind, "timeline");
+        for (id, name) in ["limbo:first", "minecraft:day", "limbo:last"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(fixed.name("minecraft:timeline", id as i32), Some(name));
+        }
+        let timelines = Definitions::received(&fixed).unwrap().timelines;
+        assert_eq!(timelines["minecraft:day"].period, Some(24000));
+        assert_eq!(timelines["limbo:last"].period, None);
+
+        // The client's own copy failing too, no copy at all, and a dimension type.
+        assert!(with_own_entry(&fixed, &*error, root.path()).is_none());
+        let registries = sent("limbo:day");
+        let error = Definitions::received(&registries).err().unwrap();
+        assert!(with_own_entry(&registries, &*error, root.path()).is_none());
+        let refused = Refused::new("dimension_type", "minecraft:day", "unreadable");
+        assert!(with_own_entry(&registries, &refused, root.path()).is_none());
     }
 
     #[test]
@@ -5804,6 +6061,7 @@ mod tests {
         let transfer = play::Clientbound::Transfer(cfg::Transfer {
             host: "example.net".into(),
             port: 25566,
+            properties: Vec::new(),
         });
         server.send(&transfer.encode()).unwrap();
         assert!(thread.join().unwrap().is_ok());
@@ -6433,6 +6691,7 @@ mod tests {
         let transfer = play::Clientbound::Transfer(cfg::Transfer {
             host: "example.net".into(),
             port: 25566,
+            properties: Vec::new(),
         })
         .encode();
         server.send(&delimiter).unwrap();
@@ -6651,6 +6910,7 @@ mod tests {
                 &play::Clientbound::Transfer(cfg::Transfer {
                     host: "example.net".into(),
                     port: 25566,
+                    properties: Vec::new(),
                 })
                 .encode(),
             )

@@ -86,13 +86,14 @@ per part, side by side, each on a size that fits it:
 | `verify (mod API)` (`verify-mod-api`), when `verify-scope` says the change can reach the mod API: the comparison and the surface report run on pull requests only; elsewhere it builds the generator to warm its disk | 4 vCPU: the generator and the comparison use one core; only its compiles use more (8 vCPU ran at ~13%) | yes |
 | `verify (Windows Wasm cache)` (`verify-windows-wasm-cache`), also runs chunk-store tests; on pull requests changing `crates/horizon-mod-wasm/`, `crates/horizon-chunk-store/`, workspace Cargo configuration, the Rust toolchain pin, the workflow, or the selector | Blacksmith's `blacksmith-8vcpu-windows-2025`, x64 MSVC | no |
 | `verify (Linux ARM64 check)` (`verify-linux-arm64`), when `verify-scope` finds a Rust change: a cross `cargo check` for `aarch64-unknown-linux-gnu` of the engine crates (SIMD, core, threads, world, chunk store), with the C cross compiler mimalloc needs | 4 vCPU, x64 cross-checking | no |
+| `verify (Android ARM64 check)` (`verify-android`): a cross `cargo check` for `aarch64-linux-android` of `horizon-threads`, `horizon-system`, `horizon-client-input`, `horizon-client-render` and `horizon-client`, with the Android NDK and default features disabled. Runs on try runs and pull requests touching those crates, the shared client library, workspace build configuration or vendored dependencies. Main runs the same check in the separate `Android ARM64` workflow, outside the desktop release gate | GitHub's `ubuntu-24.04`, x64 cross-checking | no |
 
 Only `verify` is required, and it waits for all the parts. `SELF_HOSTED_CI=all` sends the Linux parts to our checks
 runners. The Windows part runs the `horizon-mod-wasm` `module_cache` tests and the `horizon-chunk-store` tests on a
 fresh Blacksmith runner; main's pushes save the Rust cache pull requests read. The chunk-store step runs its non-ignored tests, the `power_cut_windows` checker
 tests included, with `CARGO_PROFILE_TEST_OPT_LEVEL=2` so the crash and fault campaigns fit the job's budget. `verify`
 accepts a skipped part when `verify-scope` answers exactly `false`
-or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The Linux build parts end with a
+or the event excludes that part. A failed or cancelled `verify-scope` fails `verify`. The pooled Linux build parts end with a
 `load probe:` line (`tools/ci/load_probe.sh`: cores, load, CPU and memory use, seconds) for choosing runner sizes; its
 `peak` is the job's cgroup peak, file cache included, so it reads higher than the memory the processes held.
 
@@ -405,6 +406,27 @@ shrunk). It takes the data by the rules above and adds none:
   writes, and against the digest the slices step gives as its output once it has staged (also when it then fails for a lost slice); the upload runs only when that check passed and found results, so never a folder the slices step did not finish. The summary job uploads its merged
   table. All are kept 3 days.
 - **Cost.** One 16-vCPU runner per 8 slices, plus one for the build.
+
+### The daily tests
+
+`.github/workflows/daily-tests.yml` runs horizon-client's tests marked `daily` (tools/ci/ignored-tests/README.md) every
+night when `main` moved, on eight of GitHub's own runners, which are free for a public repository. It is no check of a
+pull request, the merge queue or a Nightly. It takes the data by the fuzzer's rules above, with these differences:
+
+- **Main only.** It starts on its schedule or by hand (`gh workflow run daily-tests.yml`), and the plan job fails unless
+  the run is on `refs/heads/main` of this repository. The jobs with the data and with the issue check that again. As
+  above, write access is the guard against a branch that edits the workflow file itself.
+- **One process per test.** `tools/ci/daily_each.py` runs the program the build job made: a test that crashes, hangs or
+  fills the memory costs its own result only. One that fails runs once more, alone, before it counts.
+- **Skipped tests.** Rows with the reason `wasm-fixture` need a compiled guest that no workflow builds. The log, the run's
+  summary and the issue name them with that reason. One whose test is gone makes the run red, like any other row.
+- **What leaves the runner.** One JSON file per job with test names, panic locations in tracked sources and counts. What
+  a test prints is never logged or uploaded.
+- **The issue.** `tools/ci/daily_summary.py` keeps one issue, "Daily tests": the failing tests and since when, a comment
+  when a new one fails, closed when all are green. A result that is missing, compared with the rows by name, is red too:
+  the issue says "Results incomplete" and the summary job fails. Known failures are the rows of `tools/ci/ignored-tests/`.
+
+`tests/test_ci_daily_tests.py` pins this, and compares the step that holds the secrets with hosted parity's.
 
 ## Which jobs, and when
 
