@@ -2765,6 +2765,8 @@ impl Game<'_> {
         if let Some(mut w) = game {
             // The raids and the End's fight it still holds (its players left, and its ground unloaded) are the
             // server's game's again: a spare keeps nothing of the level.
+            // What its commands still owe an answer for: a player asked, then left.
+            self.take_pending_answers(&mut w);
             self.take_raids_back(&mut w);
             self.take_level_owned_back(&mut w);
             self.take_maps_back(&mut w);
