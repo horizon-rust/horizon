@@ -21,6 +21,7 @@ pub mod block_entity_encode;
 mod block_entity_order;
 mod conversion;
 mod damaged_entities;
+pub mod together;
 pub use conversion::{decode_rest_strict, decode_saved_full_strict};
 pub mod far_changes;
 mod far_lod;
@@ -3097,6 +3098,13 @@ fn write_region_batch(
             .push((ChunkPos::new(x, z), record));
     }
     for ((rx, rz), list) in by_region {
+        #[cfg(any(test, feature = "test-failing-writes"))]
+        if together::faults::refused(root, folder, (rx, rz)) {
+            for (pos, _) in &list {
+                failures.reject(folder, (pos.x, pos.z), "refused by a test");
+            }
+            continue;
+        }
         let path = region_path(root, folder, rx, rz);
         // Clearing chunks of a region that doesn't exist changes nothing.
         let create = list.iter().any(|(_, r)| r.is_some());
@@ -3767,6 +3775,17 @@ impl Folder {
     }
 }
 
+fn entity_record((x, z): (i32, i32), entities: Vec<Tag>) -> NamedTag {
+    NamedTag {
+        name: "".into(),
+        tag: Tag::compound([
+            ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
+            ("Position", Tag::IntArray(vec![x, z])),
+            ("Entities", Tag::List(entities)),
+        ]),
+    }
+}
+
 /// One dimension folder (`dimensions/minecraft/<name>`). Region files are
 /// read lazily by worker threads.
 pub struct SaveDir {
@@ -3828,6 +3847,10 @@ pub struct SaveDir {
     /// chunk in this set. A successful entity read refreshes what a chunk
     /// holds, and a save of entities adds its chunk.
     entity_records: Arc<Mutex<HashSet<(i32, i32)>>>,
+    /// The edits of entity records on their way, and what failed ones left behind.
+    entity_edits: Arc<Mutex<together::Edits>>,
+    /// Held while a [`together::Together`] is queued.
+    together: Mutex<()>,
     /// Gone once this folder is closed ([`Self::closed`]). Last: fields drop in order, after `Drop` has
     /// waited for the writer.
     open: Arc<()>,
@@ -4083,6 +4106,8 @@ impl SaveDir {
             failed_entity_reads: Default::default(),
             damaged_entities: Default::default(),
             entity_records: Default::default(),
+            entity_edits: Default::default(),
+            together: Default::default(),
             open: Default::default(),
         }
     }
@@ -4924,7 +4949,14 @@ impl SaveDir {
     /// protect the stored record; a later successful read clears the mark. A record that
     /// is damaged in itself reads as empty ([`damaged_entities`]).
     pub fn try_load_entities(&self, x: i32, z: i32) -> Result<Vec<Tag>> {
-        let read = self.try_read_record("entities", x, z);
+        let (read, edits) = loop {
+            // Edits are over only once the record has them: if none ended while it was read, it and they fit.
+            let edits = self.edits_of(x, z);
+            let read = self.try_read_record("entities", x, z);
+            if read.is_err() || self.edits_are((x, z), &edits) {
+                break (read, edits);
+            }
+        };
         let stored = (read.as_ref().ok()).and_then(|root| root.as_ref()?.tag.get("Entities"));
         let entities = if let Some(Tag::List(list)) = stored {
             self.note_entity_record(x, z, !list.is_empty());
@@ -4948,7 +4980,7 @@ impl SaveDir {
             Vec::new()
         };
         self.forget_entity_read_failure(x, z);
-        Ok(entities)
+        Ok(together::with_edits(entities, edits))
     }
     /// What the chunk's entity record holds, as [`Self::load_entities`] read it: an empty
     /// record is no record for saving.
@@ -5318,7 +5350,8 @@ impl SaveDir {
         // record that could not be read. Healthy chunks in the same batch
         // still save. A chunk with no entities and no record writes nothing:
         // most resident chunks carry no entities, and a delete of a record
-        // that was never written changes nothing.
+        // that was never written changes nothing. One an edit on its way can
+        // still give a record to is erased after that.
         let records = {
             enum Queued {
                 Write((i32, i32), Vec<Tag>),
@@ -5328,6 +5361,10 @@ impl SaveDir {
             {
                 let failed = self
                     .failed_entity_reads
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                let edits = self
+                    .entity_edits
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner);
                 let present = self
@@ -5342,7 +5379,7 @@ impl SaveDir {
                         queued.push(Queued::Write((x, z), entities));
                         continue;
                     }
-                    if present.contains(&(x, z)) {
+                    if present.contains(&(x, z)) || edits.on_their_way(&(x, z)) {
                         queued.push(Queued::Erase((x, z)));
                     }
                 }
@@ -5352,17 +5389,9 @@ impl SaveDir {
             queued
                 .into_iter()
                 .map(|queued| match queued {
-                    Queued::Write((x, z), entities) => (
-                        (x, z),
-                        Some(NamedTag {
-                            name: "".into(),
-                            tag: Tag::compound([
-                                ("DataVersion", Tag::Int(WORLD_DATA_VERSION)),
-                                ("Position", Tag::IntArray(vec![x, z])),
-                                ("Entities", Tag::List(entities)),
-                            ]),
-                        }),
-                    ),
+                    Queued::Write((x, z), entities) => {
+                        ((x, z), Some(entity_record((x, z), entities)))
+                    }
                     Queued::Erase(key) => (key, None),
                 })
                 .collect()

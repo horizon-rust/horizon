@@ -1409,6 +1409,16 @@ part of it. It is lost if the region it left writes its old chunk in that time a
 region has saved. That gap is accepted: closing it would mean writing every crossing entity out as data. All this is
 about a killed server (`kill -9`, a crash); a power cut with `sync-chunk-writes=false` can lose more.
 
+**Entities with items.** A chest minecart, a llama with a pack, a dropped stack or anything else that has items on it is
+followed from chunk to chunk. When it has moved since it was last written, its old chunk's entities and its new chunk's
+entities are written as one job, one right after the other, and at one moment when both are in the same region file. A
+server killed between the two writes to two region files can lose what was moving. An entity that walked into another
+region stays in the record of the chunk it left until the region it is in now writes both, a tick or two after it
+joined; only when the region it left writes its old chunk before that is there a gap, as above, and it ends with that
+write instead of the next save. If one of the two records cannot be written, or is one that must not be replaced (see
+below), the other one waits, the save says so, and it is tried again. Without automatic saves (`save-off`) the next
+`save-all` does it. Entities that go through a portal are not part of this yet.
+
 **Damaged entity records.** When a chunk's record in `entities/r.X.Z.mca` is damaged (cut off, does not unpack, or has no
 list of entities), the chunk loads without the entities it had, and the next save that has an entity there replaces the
 record. (Vanilla does so for a record that is cut off, and never saves the chunk's entities again when the data does not
