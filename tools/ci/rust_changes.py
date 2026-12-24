@@ -95,11 +95,12 @@ def needs_windows_wasm_cache(paths):
 
 
 # The native and wasm mod pair (tools/ci/extension_pair.sh): the mod API with its macros and generator, both mod runtimes,
-# the package format, `cargo horizon-mod`, and what the core hash of a wasm mod reads. Every push to main runs it, for
-# the crates below these.
+# the package format, `cargo horizon-mod`, what the core hash of a wasm mod reads, and the block entity types the test
+# makes. Every push to main runs it, for the crates below these.
 EXTENSION_PAIR_PREFIXES = ("crates/horizon-mod-", "crates/cargo-horizon-mod/", "crates/horizon-guest-stack/", ".cargo/")
 EXTENSION_PAIR_FILES = {".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/extension_pair.sh",
-                        "tools/ci/rust-version", "crates/horizon-core/src/nbt.rs", *ROOT_RUST}
+                        "tools/ci/rust-version", "crates/horizon-core/src/nbt.rs",
+                        "crates/horizon-client-core/src/block_entity_types.rs", *ROOT_RUST}
 
 
 def needs_extension_pair(paths):

@@ -91,6 +91,8 @@ class RustChangesTests(unittest.TestCase):
             "crates/horizon-mod-package/src/lib.rs", "crates/cargo-horizon-mod/src/wasm.rs", "Cargo.lock",
             ".github/workflows/ci.yml", "tools/ci/rust_changes.py", "tools/ci/extension_pair.sh",
             "tools/ci/rust-version", "crates/horizon-core/src/nbt.rs",
+            # extension_pair.rs makes its block entity types itself.
+            "crates/horizon-client-core/src/block_entity_types.rs",
         ]:
             with self.subTest(path=path):
                 self.assertTrue(needs_extension_pair(["docs/setup.md", path]))
