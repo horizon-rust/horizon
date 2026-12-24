@@ -238,7 +238,11 @@ fn entity_pipeline_factory<'a>(
                 module: entity_shader,
                 entry_point: Some(if clouds { "vs_cloud" } else { vertex }),
                 compilation_options: Default::default(),
-                buffers: entity_vertex,
+                buffers: if clouds {
+                    &crate::clouds::INSTANCES
+                } else {
+                    entity_vertex
+                },
             },
             primitive: wgpu::PrimitiveState {
                 cull_mode,
@@ -2280,10 +2284,9 @@ pub struct Renderer {
     water_mask_pipeline: wgpu::RenderPipeline,
     cloud_pipeline: wgpu::RenderPipeline,
     cloud_mesh: crate::clouds::Mesh,
-    cloud_buffer: wgpu::Buffer,
-    cloud_capacity: u64,
-    cloud_index_buffer: wgpu::Buffer,
-    cloud_index_capacity: u64,
+    cloud_instances: wgpu::Buffer,
+    /// The clouds' entity vertices, while a shader pack draws them.
+    cloud_vertices: Option<wgpu::Buffer>,
     cloud_rebuild: crate::clouds::Rebuild,
     cloud_uniform: wgpu::Buffer,
     cloud_group: wgpu::BindGroup,
@@ -4760,14 +4763,7 @@ impl Renderer {
             bind_group_layouts: &[Some(&entity_bindings), Some(&cloud_bindings)],
             ..Default::default()
         });
-        let cloud_buffer =
-            vertex_buffer("Cloud vertices", 4 * std::mem::size_of::<Vertex>() as u64);
-        let cloud_index_buffer = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("Cloud tile indices"),
-            size: 6 * std::mem::size_of::<u32>() as u64,
-            usage: wgpu::BufferUsages::INDEX | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let cloud_instances = vertex_buffer("Cloud quads", 4);
         let entity_vertex = [Some(wgpu::VertexBufferLayout {
             array_stride: std::mem::size_of::<Vertex>() as u64,
             step_mode: wgpu::VertexStepMode::Vertex,
@@ -5925,10 +5921,8 @@ impl Renderer {
             water_mask_pipeline,
             cloud_pipeline,
             cloud_mesh: Default::default(),
-            cloud_buffer,
-            cloud_capacity: 4,
-            cloud_index_buffer,
-            cloud_index_capacity: 6,
+            cloud_instances,
+            cloud_vertices: None,
             cloud_rebuild: Default::default(),
             cloud_uniform,
             cloud_group,
@@ -10363,13 +10357,16 @@ impl Renderer {
                 let prepared = crate::spans::time("clouds", || {
                     let target = crate::clouds::Target {
                         mesh: &mut self.cloud_mesh,
-                        vertices: &mut self.cloud_buffer,
-                        capacity: &mut self.cloud_capacity,
-                        indices: &mut self.cloud_index_buffer,
-                        index_capacity: &mut self.cloud_index_capacity,
+                        instances: &mut self.cloud_instances,
+                        vertices: &mut self.cloud_vertices,
                     };
-                    self.cloud_rebuild
-                        .prepare(target, &self.device, &self.queue, input)
+                    self.cloud_rebuild.prepare(
+                        target,
+                        &self.device,
+                        &self.queue,
+                        input,
+                        pack_draws_clouds,
+                    )
                 });
                 let Some((quads, uniform)) = prepared else {
                     // The mesh is built again once there is room.
@@ -10433,8 +10430,8 @@ impl Renderer {
                     let i = m.trailing_zeros() as usize;
                     m &= m - 1;
                     let tile = &tiles[i];
-                    let start = tile.first_index;
-                    let end = start + tile.index_count;
+                    let start = tile.first_quad;
+                    let end = start + tile.quad_count;
                     if cloud_range_count > 0 && cloud_range_buf[cloud_range_count - 1].end == start
                     {
                         cloud_range_buf[cloud_range_count - 1].end = end;
@@ -10449,8 +10446,8 @@ impl Renderer {
                     let min = Vec3::new(ox + tile.min_x, oy, oz + tile.min_z) - pad;
                     let max = Vec3::new(ox + tile.max_x, oy + top_y, oz + tile.max_z) + pad;
                     if view.intersects(min, max) {
-                        let start = tile.first_index;
-                        let end = start + tile.index_count;
+                        let start = tile.first_quad;
+                        let end = start + tile.quad_count;
                         if cloud_range_count > 0
                             && cloud_range_buf[cloud_range_count - 1].end == start
                         {
@@ -13272,12 +13269,15 @@ impl Renderer {
                                 pass.set_bind_group(0, &self.entity_group, &[]);
                                 pass.set_bind_group(1, &self.cloud_group, &[]);
                                 pass.set_index_buffer(
-                                    self.cloud_index_buffer.slice(..),
+                                    self.indices.slice(..),
                                     wgpu::IndexFormat::Uint32,
                                 );
-                                pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
+                                // The sector-ordered quads follow the drawing order's. Each
+                                // range is bound at its start: no base instance on OpenGL.
                                 for range in cloud_ranges {
-                                    pass.draw_indexed(range.clone(), 0, 0..1);
+                                    let at = u64::from(cloud_quads + range.start) * 4;
+                                    pass.set_vertex_buffer(0, self.cloud_instances.slice(at..));
+                                    pass.draw_indexed(0..6, 0, 0..range.end - range.start);
                                 }
                             };
                         // Both draw closures borrow all of `self`.
@@ -13672,8 +13672,8 @@ impl Renderer {
                 // stage blends commutatively; here off-screen sectors are
                 // clipped by the rasterizer instead.
                 pass.set_index_buffer(self.indices.slice(..), wgpu::IndexFormat::Uint32);
-                pass.set_vertex_buffer(0, self.cloud_buffer.slice(..));
-                pass.draw_indexed(0..cloud_quads * 6, 0, 0..1);
+                pass.set_vertex_buffer(0, self.cloud_instances.slice(..));
+                pass.draw_indexed(0..6, 0, 0..cloud_quads);
             }
             // LevelRenderer.executeClassicTransparency: weather after translucent
             // terrain and clouds, so the water behind the rain is drawn first.
@@ -14058,8 +14058,9 @@ impl Renderer {
                 edges: self.outline.clone(),
                 count: outline_edges as u32 * if frame.outline_high_contrast { 2 } else { 1 },
             }));
-            post.set_clouds(pack_draws_clouds.then(|| pack_post::Clouds {
-                vertices: self.cloud_buffer.clone(),
+            let pack_clouds = self.cloud_vertices.clone().filter(|_| pack_draws_clouds);
+            post.set_clouds(pack_clouds.map(|vertices| pack_post::Clouds {
+                vertices,
                 group: self.cloud_group.clone(),
                 indices: self.indices.clone(),
                 quads: cloud_quads,

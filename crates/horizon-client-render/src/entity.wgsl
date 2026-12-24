@@ -215,11 +215,29 @@ fn world_vertex(bent: bool, position: vec3<f32>, uv: vec2<f32>,
 struct CloudInfo {
     offset: vec4<f32>,
     colors: array<vec4<f32>, 4>,
+    uv: vec4<f32>,
+    faces: array<vec4<u32>, 4>,
 }
 @group(1) @binding(0) var<uniform> cloud: CloudInfo;
-@vertex fn vs_cloud(@location(0) position: vec3<f32>, @location(1) uv: vec2<f32>,
-    @location(2) overlay: u32, @location(3) color: vec4<f32>, @location(4) light: vec4<u32>, @location(5) normal: vec4<f32>) -> Out {
-    return entity_vertex(position + cloud.offset.xyz, uv, overlay, cloud.colors[light.x], light, normal);
+struct CloudCorner {
+    position: vec3<f32>,
+    light: u32,
+}
+// One corner of the quad an instance holds (`clouds::Quad::packed`): the cell's X and Z from
+// the snapped origin, and the face, whose corners and colour `clouds::FACE_BITS` gives.
+fn cloud_quad(quad: u32, corner: u32) -> CloudCorner {
+    let face = quad & 15u;
+    let bits = cloud.faces[face >> 2u][face & 3u];
+    let at = bits >> (3u * corner);
+    let cell = vec2(f32(bitcast<i32>(quad) >> 18u), f32(bitcast<i32>(quad << 14u) >> 18u));
+    let far = vec3(f32(at & 1u), f32((at >> 1u) & 1u), f32((at >> 2u) & 1u));
+    let position = vec3(cell.x * 12.0, 0.0, cell.y * 12.0) + far * vec3(12.0, 4.0, 12.0);
+    return CloudCorner(position + cloud.offset.xyz, (bits >> 12u) & 3u);
+}
+// Overlay 4: unlit, so the light and normal are not read.
+@vertex fn vs_cloud(@location(0) quad: u32, @builtin(vertex_index) corner: u32) -> Out {
+    let at = cloud_quad(quad, corner);
+    return entity_vertex(at.position, cloud.uv.xy, 4u, cloud.colors[at.light], vec4(0u), vec4(0.0));
 }
 // rendertype_end_portal.fsh: the layer colours.
 // Switch instead of a dynamically indexed constant array: older OpenGL drivers
