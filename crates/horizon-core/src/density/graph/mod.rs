@@ -437,6 +437,7 @@ struct Entry {
 }
 #[derive(Clone, Debug, Default)]
 pub struct DensityGraph {
+    observes_zero_sign: bool,
     entries: Vec<Entry>,
     interned: HashMap<(Vec<u64>, bool), FunctionId>,
     equal: HashMap<Vec<u64>, FunctionId>,
@@ -448,6 +449,12 @@ pub struct DensityGraph {
 impl DensityGraph {
     pub fn new() -> Self {
         Self::default()
+    }
+    /// A bulk multiply can cache -0 where a scalar read short-circuits to +0.
+    /// These operations can turn that difference into opposite infinities.
+    /// Check the entire graph since separate roots can share a cache.
+    pub fn observes_zero_sign(&self) -> bool {
+        self.observes_zero_sign
     }
     pub fn insert(&mut self, node: GraphNode) -> Result<FunctionId, CompileError> {
         if let GraphNode::Reference {
@@ -531,6 +538,16 @@ impl DensityGraph {
             return Err(CompileError::NestingTooDeep);
         }
         let id = FunctionId(self.entries.len());
+        self.observes_zero_sign |= matches!(
+            node,
+            GraphNode::Unary {
+                kind: GraphUnary::Reciprocal,
+                ..
+            } | GraphNode::Binary {
+                kind: GraphBinary::Divide,
+                ..
+            } | GraphNode::Power { .. }
+        );
         let equality_id = *self.equal.entry(key.clone()).or_insert(id);
         self.entries.push(Entry {
             definition: Definition::Node(node),
