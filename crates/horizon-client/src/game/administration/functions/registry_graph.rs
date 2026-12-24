@@ -776,8 +776,9 @@ impl Graph {
                     faulty.insert(key.clone(), problems.join("; "));
                     errors.extend(problems.into_iter().map(|problem| {
                         let (ns, name) = key.id.split_once(':').expect("canonical resource id");
+                        let pack = self.from.get(key).map_or("vanilla", String::as_str);
                         format!(
-                            "Couldn't parse data file data/{ns}/{}/{name}.json {}{problem}",
+                            "Couldn't parse data file data/{ns}/{}/{name}.json from pack {pack} {}{problem}",
                             key.registry.directory(),
                             key.path()
                         )

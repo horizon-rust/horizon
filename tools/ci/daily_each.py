@@ -139,7 +139,10 @@ def run_one(program, test, folder, timeout):
             try:
                 os.killpg(process.pid, signal.SIGKILL)
             except ProcessLookupError:
-                pass
+                pass  # the group is gone
+            except PermissionError:  # macOS answers so for a group with only ended processes left in it
+                if process.poll() is None:
+                    raise
             process.wait()
         # A child fixture can print its own summary, so only the complete final line of
         # the successful process counts, not a matching substring earlier in its output.

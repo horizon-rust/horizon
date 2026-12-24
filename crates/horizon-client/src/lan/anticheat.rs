@@ -18,7 +18,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -51,7 +51,7 @@ const RECENT_CAP: usize = 4096;
 /// What `/anticheat` reads and sets, shared with the anticheats of the resident regions.
 #[derive(Default)]
 struct FlagBook {
-    /// Moderators who turned their chat alerts off (`/anticheat alerts off`) until the server stops.
+    /// Moderators who turned their chat alerts off (`/anticheat alerts off`) until they leave.
     muted: HashSet<u128>,
     /// Every logged flag, oldest first: when, the player, the check and its level.
     recent: VecDeque<(Instant, String, &'static str, f32)>,
@@ -103,8 +103,8 @@ pub struct Anticheat {
     export_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<ExportEvent>>>,
     /// Background thread draining `ExportEvent`s into `exporter` so disk I/O never stalls ticks.
     export_writer: Arc<Mutex<Option<ExportWriter>>>,
-    /// Moderators who muted chat alerts for their session.
-    pub muted_mods: Arc<Mutex<HashSet<u128>>>,
+    /// The last record could not be written to the export.
+    export_failing: Arc<AtomicBool>,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
@@ -137,6 +137,20 @@ fn client_context(guest: &Guest) -> String {
         version.name(),
         label(guest.sender.client_build().unwrap_or_default())
     )
+}
+
+/// Writes `event` to the export, and tells the console once when that starts to fail and when it
+/// works again.
+fn export(exporter: &mut Exporter, event: ExportEvent, failing: &AtomicBool) {
+    exporter.emit(event);
+    let failure = exporter.failure();
+    if failing.swap(failure.is_some(), Ordering::Relaxed) == failure.is_some() {
+        return;
+    }
+    match failure {
+        Some(why) => log::warn!("[Anticheat] events are not exported: {why}"),
+        None => log::info!("[Anticheat] events are exported again"),
+    }
 }
 
 impl Anticheat {
@@ -178,7 +192,7 @@ impl Anticheat {
             exporter,
             export_tx: Arc::default(),
             export_writer: Arc::default(),
-            muted_mods: Arc::default(),
+            export_failing: Arc::default(),
         }
     }
 
@@ -211,7 +225,7 @@ impl Anticheat {
             exporter: Arc::clone(&self.exporter),
             export_tx: Arc::clone(&self.export_tx),
             export_writer: Arc::clone(&self.export_writer),
-            muted_mods: Arc::clone(&self.muted_mods),
+            export_failing: Arc::clone(&self.export_failing),
             recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
     }
@@ -368,14 +382,15 @@ impl Anticheat {
         if guard.is_none() {
             let (send, rx) = std::sync::mpsc::sync_channel::<ExportEvent>(LOG_CHANNEL_CAP);
             let exporter = Arc::clone(&self.exporter);
+            let failing = Arc::clone(&self.export_failing);
             let thread = std::thread::Builder::new()
                 .name("horizon-anticheat-export".into())
                 .spawn(move || {
                     while let Ok(ev) = rx.recv() {
                         if let Ok(mut exp) = exporter.lock() {
-                            exp.emit(ev);
+                            export(&mut exp, ev, &failing);
                             for more in rx.try_iter() {
-                                exp.emit(more);
+                                export(&mut exp, more, &failing);
                             }
                         }
                     }
@@ -390,6 +405,11 @@ impl Anticheat {
         if let Some(tx) = self.export_tx.get() {
             let _ = tx.try_send(event);
         }
+    }
+
+    /// Whether the export lost its last record (the console says why); the next one tries again.
+    pub fn export_failing(&self) -> bool {
+        self.export_failing.load(Ordering::Relaxed)
     }
 
     /// Total log entries dropped due to bounded channel saturation.

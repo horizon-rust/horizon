@@ -1,4 +1,7 @@
 {
+  "Compiling the mod's own proc macros was not approved": "Compiling the mod's own proc macros was not approved",
+  "Native mod runs its own code while compiling": "Native mod runs its own code while compiling",
+  "The mod brings its own proc macros: native code that runs on this computer during compilation, before the game starts. Declining stops the compilation.": "The mod brings its own proc macros: native code that runs on this computer during compilation, before the game starts. Declining stops the compilation.",
   "\n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download {version} from Mojang.": "\n  • Sign in with a Microsoft account that owns Minecraft: Java Edition to download {version} from Mojang.",
   "\"I'm playing\" ping": "\"I'm playing\" ping",
   ", {count} listed by their Modrinth download": ", {count} listed by their Modrinth download",
@@ -891,6 +894,7 @@
   "Name it, pick what it plays, then an icon.": "Name it, pick what it plays, then an icon.",
   "Name tag": "Name tag",
   "Native": "Native",
+  "Native build {version} contains a missing or disabled mod. Rebuild it before playing.": "Native build {version} contains a missing or disabled mod. Rebuild it before playing.",
   "Native build {version} has a missing or invalid native-mods.json record. Rebuild it from an installed Horizon version.": "Native build {version} has a missing or invalid native-mods.json record. Rebuild it from an installed Horizon version.",
   "Native build {version} has an invalid base version {base} in native-mods.json.": "Native build {version} has an invalid base version {base} in native-mods.json.",
   "Native build {version} points to a base folder outside versions/ ({base}).": "Native build {version} points to a base folder outside versions/ ({base}).",

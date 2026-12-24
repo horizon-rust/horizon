@@ -10,8 +10,8 @@
 use crate::{BreakerTrip, FlagContext};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, OpenOptions};
-use std::io::{BufWriter, Write};
-use std::path::PathBuf;
+use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const EXPORT_SCHEMA_VERSION: u32 = 1;
@@ -133,61 +133,126 @@ pub struct Exporter {
     config: ExportConfig,
     seq: u64,
     prev_hash: String,
-    writer: Option<BufWriter<File>>,
+    writer: Option<File>,
     written_bytes: u64,
+    /// The file there can't be continued: move it to a backup before the next record.
+    must_rotate: bool,
+    /// Why the last record was not written, until one is again.
+    failure: Option<String>,
     hooks: Vec<Arc<dyn AnticheatHook>>,
 }
 
 const MAX_ROTATED_BACKUPS: u32 = 5;
 
-fn rotated_backup_path(base: &std::path::Path, idx: u32) -> PathBuf {
+fn rotated_backup_path(base: &Path, idx: u32) -> PathBuf {
     let mut name = base.as_os_str().to_os_string();
     name.push(format!(".{idx}"));
     PathBuf::from(name)
 }
 
-fn rotate_export_files(base: &std::path::Path, retention_days: u32) {
+fn rotate_export_files(base: &Path) -> io::Result<()> {
     for idx in (1..MAX_ROTATED_BACKUPS).rev() {
         let src = rotated_backup_path(base, idx);
-        let dst = rotated_backup_path(base, idx + 1);
         if src.exists() {
-            let _ = std::fs::rename(&src, &dst);
+            std::fs::rename(&src, rotated_backup_path(base, idx + 1))?;
         }
     }
     if base.exists() {
-        let _ = std::fs::rename(base, rotated_backup_path(base, 1));
+        std::fs::rename(base, rotated_backup_path(base, 1))?;
     }
-    if retention_days > 0 {
-        let max_age = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
-        let now = std::time::SystemTime::now();
-        for idx in 1..=MAX_ROTATED_BACKUPS {
-            let p = rotated_backup_path(base, idx);
-            if let Ok(meta) = std::fs::metadata(&p)
-                && let Ok(modified) = meta.modified()
-                && now.duration_since(modified).is_ok_and(|age| age > max_age)
-            {
-                let _ = std::fs::remove_file(&p);
-            }
+    Ok(())
+}
+
+/// Deletes the backups last written more than `retention_days` ago; 0 keeps them.
+fn delete_old_backups(base: &Path, retention_days: u32) {
+    if retention_days == 0 {
+        return;
+    }
+    let max_age = std::time::Duration::from_secs(u64::from(retention_days) * 86_400);
+    let now = std::time::SystemTime::now();
+    for idx in 1..=MAX_ROTATED_BACKUPS {
+        let p = rotated_backup_path(base, idx);
+        if let Ok(modified) = std::fs::metadata(&p).and_then(|meta| meta.modified())
+            && now.duration_since(modified).is_ok_and(|age| age > max_age)
+        {
+            let _ = std::fs::remove_file(&p);
         }
     }
 }
 
+/// The hash fields of a written record.
+#[derive(Deserialize)]
+struct ChainLink {
+    seq: u64,
+    prev_hash: String,
+    integrity_hash: String,
+}
+
+/// The record in `line`, when its hash is the one of its content. The payload is hashed as it
+/// stands in the line: parsed and written again, a number may come out different.
+fn read_link(line: &str) -> Option<ChainLink> {
+    let link: ChainLink = serde_json::from_str(line).ok()?;
+    // The payload is the envelope's last field, and none before it can hold this text.
+    let (_, payload) = line.split_once("\"payload\":")?;
+    let payload = payload.trim_end().strip_suffix('}')?;
+    let chained = format!("{}:{}:{payload}", link.seq, link.prev_hash);
+    (sha256_hex(chained.as_bytes()) == link.integrity_hash).then_some(link)
+}
+
+/// The last record of the export at `path`, or `None` when it can't be continued: cut off in the
+/// middle of a record (the server was killed), or no export.
+fn last_link(path: &Path) -> io::Result<Option<ChainLink>> {
+    /// Far more than one record takes.
+    const TAIL: u64 = 1 << 20;
+    let mut file = File::open(path)?;
+    let len = file.metadata()?.len();
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL)))?;
+    let mut tail = Vec::new();
+    file.read_to_end(&mut tail)?;
+    let Some(lines) = tail.strip_suffix(b"\n") else {
+        return Ok(None);
+    };
+    let last = lines.rsplit(|b| *b == b'\n').next().unwrap_or_default();
+    Ok(std::str::from_utf8(last).ok().and_then(read_link))
+}
+
 impl Exporter {
+    /// Continues the chain of the export already at the config's path, so that a restart does not
+    /// use up a backup.
     pub fn new(config: ExportConfig) -> Self {
-        if config.enabled && !config.path.is_empty() {
-            let base = PathBuf::from(&config.path);
-            if base.metadata().is_ok_and(|m| m.len() > 0) {
-                rotate_export_files(&base, config.retention_days);
-            }
-        }
-        Self {
+        let mut exporter = Self {
             config,
             seq: 0,
             prev_hash: "0".repeat(64),
             writer: None,
             written_bytes: 0,
+            must_rotate: false,
+            failure: None,
             hooks: Vec::new(),
+        };
+        if exporter.config.enabled {
+            let base = PathBuf::from(&exporter.config.path);
+            delete_old_backups(&base, exporter.config.retention_days);
+            if let Ok(len) = base.metadata().map(|m| m.len())
+                && len > 0
+            {
+                match last_link(&base) {
+                    Ok(Some(link)) => {
+                        exporter.seq = link.seq.saturating_add(1);
+                        exporter.prev_hash = link.integrity_hash;
+                        exporter.written_bytes = len;
+                    }
+                    Ok(None) | Err(_) => exporter.must_rotate = true,
+                }
+            }
         }
+        exporter
+    }
+
+    /// Why the export is not writing: the file and the error of the last record. The next record
+    /// tries again.
+    pub fn failure(&self) -> Option<&str> {
+        self.failure.as_deref()
     }
 
     pub fn add_hook(&mut self, hook: Arc<dyn AnticheatHook>) {
@@ -199,12 +264,17 @@ impl Exporter {
             return None;
         }
         let max_bytes = self.config.max_mb.saturating_mul(1024 * 1024);
-        if self.config.enabled && max_bytes > 0 && self.written_bytes >= max_bytes {
+        if self.config.enabled
+            && (self.must_rotate || (max_bytes > 0 && self.written_bytes >= max_bytes))
+        {
             self.writer = None;
-            rotate_export_files(
-                &PathBuf::from(&self.config.path),
-                self.config.retention_days,
-            );
+            let base = PathBuf::from(&self.config.path);
+            if let Err(e) = rotate_export_files(&base) {
+                self.failure = Some(format!("{}: moving it to a backup: {e}", base.display()));
+                return None;
+            }
+            delete_old_backups(&base, self.config.retention_days);
+            self.must_rotate = false;
             self.written_bytes = 0;
             self.seq = 0;
             self.prev_hash = "0".repeat(64);
@@ -222,9 +292,11 @@ impl Exporter {
         };
         if self.config.enabled {
             let line = serde_json::to_string(&env).ok()?;
-            if !self.write_line(&line) {
+            if let Err(e) = self.write_line(&line) {
+                self.failure = Some(format!("{}: {e}", self.config.path));
                 return None;
             }
+            self.failure = None;
         }
         self.seq = self.seq.saturating_add(1);
         self.prev_hash = integrity_hash;
@@ -234,50 +306,52 @@ impl Exporter {
         Some(env)
     }
 
-    fn write_line(&mut self, line: &str) -> bool {
-        if self.writer.is_none() {
-            let path = PathBuf::from(&self.config.path);
-            if let Some(dir) = path.parent() {
-                let _ = std::fs::create_dir_all(dir);
-            }
-            match OpenOptions::new().create(true).append(true).open(&path) {
-                Ok(file) => {
-                    self.written_bytes = file.metadata().map_or(0, |m| m.len());
-                    self.writer = Some(BufWriter::new(file));
+    fn write_line(&mut self, line: &str) -> io::Result<()> {
+        let file = match &mut self.writer {
+            Some(file) => file,
+            closed => {
+                let path = Path::new(&self.config.path);
+                if let Some(dir) = path.parent() {
+                    std::fs::create_dir_all(dir)?;
                 }
-                Err(_) => return false,
+                let mut options = OpenOptions::new();
+                let mut file = options
+                    .create(true)
+                    .truncate(false)
+                    .write(true)
+                    .open(path)?;
+                self.written_bytes = file.seek(SeekFrom::End(0))?;
+                closed.insert(file)
             }
-        }
-        let Some(w) = self.writer.as_mut() else {
-            return false;
         };
-        let bytes = line.as_bytes();
-        if w.write_all(bytes).is_ok() && w.write_all(b"\n").is_ok() && w.flush().is_ok() {
-            self.written_bytes = self.written_bytes.saturating_add(bytes.len() as u64 + 1);
-            true
-        } else {
-            self.writer = None;
-            false
+        let written = file.write_all(format!("{line}\n").as_bytes());
+        if written.is_err() {
+            // A full disk can leave part of the record: take it back, so that the file can go on.
+            let taken_back = (file.set_len(self.written_bytes))
+                .and_then(|()| file.seek(SeekFrom::Start(self.written_bytes)));
+            if taken_back.is_err() {
+                self.writer = None;
+                self.must_rotate = true;
+            }
+            return written;
         }
+        self.written_bytes = self.written_bytes.saturating_add(line.len() as u64 + 1);
+        Ok(())
     }
 }
 
-/// Whether a file's records, from its first, are consistent with their hash chain. It does not
-/// authenticate the writer, and can't tell a file cut short (see the module's docs).
-pub fn verify_chain(envelopes: &[ExportEnvelope]) -> bool {
-    let mut expected_prev = "0".repeat(64);
-    for (idx, env) in envelopes.iter().enumerate() {
-        if env.seq != idx as u64 || env.prev_hash != expected_prev {
-            return false;
-        }
-        let Ok(payload_json) = serde_json::to_string(&env.payload) else {
+/// Whether the lines of an export, from its first, are consistent with their hash chain. It does
+/// not authenticate the writer, and can't tell a file cut short (see the module's docs).
+pub fn verify_chain(jsonl: &str) -> bool {
+    let mut expected = (0, "0".repeat(64));
+    for line in jsonl.lines() {
+        let Some(link) = read_link(line) else {
             return false;
         };
-        let chained = format!("{}:{}:{payload_json}", env.seq, env.prev_hash);
-        if sha256_hex(chained.as_bytes()) != env.integrity_hash {
+        if (link.seq, link.prev_hash) != expected {
             return false;
         }
-        expected_prev = env.integrity_hash.clone();
+        expected = (link.seq + 1, link.integrity_hash);
     }
     true
 }
@@ -416,13 +490,118 @@ mod tests {
             })
             .unwrap();
 
-        assert!(verify_chain(&[e1.clone(), e2.clone()]));
-        let mut tampered = e2;
-        if let ExportEvent::ModeratorLabel { ref mut note, .. } = tampered.payload {
-            *note = "forged".into();
-        }
-        assert!(!verify_chain(&[e1.clone(), tampered]));
+        let line = |envelope: &ExportEnvelope| serde_json::to_string(envelope).unwrap() + "\n";
+        let written = line(&e1) + &line(&e2);
+        assert!(verify_chain(&written));
+        assert!(!verify_chain(&written.replace("confirmed", "forged")));
+        // Its middle or start gone, or its records in another order.
+        assert!(!verify_chain(&line(&e2)));
+        assert!(!verify_chain(&(line(&e2) + &line(&e1))));
         // What the chain can't show: records cut from the end.
-        assert!(verify_chain(&[e1]));
+        assert!(verify_chain(&line(&e1)));
+    }
+
+    /// An export in a folder of its own, deleted at the end.
+    struct Folder(PathBuf);
+    impl Folder {
+        fn new(name: &str) -> Self {
+            let dir = std::env::temp_dir().join(format!(
+                "horizon-anticheat-export-{name}-{}",
+                std::process::id()
+            ));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Self(dir)
+        }
+        fn path(&self) -> PathBuf {
+            self.0.join("events.jsonl")
+        }
+        fn start(&self) -> Exporter {
+            Exporter::new(ExportConfig {
+                enabled: true,
+                path: self.path().to_str().unwrap().into(),
+                ..ExportConfig::default()
+            })
+        }
+        fn text(&self) -> String {
+            std::fs::read_to_string(self.path()).unwrap()
+        }
+        fn backups(&self) -> usize {
+            std::fs::read_dir(&self.0).unwrap().count() - 1
+        }
+    }
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn label(at_ms: f64) -> ExportEvent {
+        ExportEvent::ModeratorLabel {
+            case_id: 1,
+            decision: "cheat".into(),
+            moderator: "Mod".into(),
+            note: "said \"payload\":{} — twice".into(),
+            at_ms,
+        }
+    }
+
+    #[test]
+    fn a_restart_continues_the_file_and_its_chain() {
+        let folder = Folder::new("restart");
+        for start in 0..8 {
+            let mut exporter = folder.start();
+            for n in 0..3 {
+                exporter.emit(label(f64::from(start * 3 + n))).unwrap();
+            }
+        }
+        assert_eq!(folder.text().lines().count(), 24);
+        assert!(verify_chain(&folder.text()));
+        assert_eq!(folder.backups(), 0);
+    }
+
+    #[test]
+    fn a_file_cut_off_in_a_record_becomes_a_backup() {
+        let folder = Folder::new("cut");
+        folder.start().emit(label(1.0)).unwrap();
+        let whole = folder.text();
+        for broken in [
+            &whole[..whole.len() - 1],
+            &whole[..whole.len() / 2],
+            "no export\n",
+        ] {
+            std::fs::write(folder.path(), broken).unwrap();
+            assert_eq!(folder.start().emit(label(2.0)).unwrap().seq, 0);
+            assert!(verify_chain(&folder.text()));
+        }
+        assert_eq!(folder.backups(), 3);
+    }
+
+    /// Times as the server's clock has them: `serde_json` reads some back one bit off.
+    #[test]
+    fn an_untouched_file_verifies_whatever_its_numbers() {
+        let folder = Folder::new("numbers");
+        let mut exporter = folder.start();
+        let mut at = 1.0;
+        for _ in 0..500 {
+            at = (at * 1.37 + 0.1) % 9.0e7;
+            exporter.emit(label(at)).unwrap();
+        }
+        assert!(verify_chain(&folder.text()));
+    }
+
+    #[test]
+    fn a_failed_write_is_told_and_the_next_record_tries_again() {
+        let folder = Folder::new("failure");
+        // A folder where the file goes: it can't be opened.
+        std::fs::create_dir(folder.path()).unwrap();
+        let mut exporter = folder.start();
+        exporter.must_rotate = false;
+        assert!(exporter.emit(label(1.0)).is_none());
+        assert!(exporter.failure().unwrap().contains("events.jsonl"));
+        std::fs::remove_dir(folder.path()).unwrap();
+        assert_eq!(exporter.emit(label(2.0)).unwrap().seq, 0);
+        assert_eq!(exporter.failure(), None);
+        assert!(verify_chain(&folder.text()));
     }
 }
