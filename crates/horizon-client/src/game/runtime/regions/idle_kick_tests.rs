@@ -42,7 +42,8 @@ fn a_region_kicks_its_own_idle_players() {
         assert_eq!(gone(game), [false, false], "no timeout is set");
 
         game.lan.as_mut().unwrap().hub.ticks = 10_000;
-        lists.lock().unwrap().player_idle_timeout = 2;
+        // As `/setidletimeout` does it.
+        game.set_player_idle_timeout(&lists, 2);
         game.tick_region_phases().unwrap();
         assert_eq!(gone(game), [true, false]);
         game.tick_region_phases().unwrap();

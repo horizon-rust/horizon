@@ -2751,6 +2751,10 @@ impl Game<'_> {
         lists.enforce_whitelist = props.enforce_whitelist;
         lists.op_level = props.op_permission_level;
         lists.player_idle_timeout = props.player_idle_timeout;
+        self.regions.global.idle_minutes.store(
+            props.player_idle_timeout,
+            std::sync::atomic::Ordering::Relaxed,
+        );
         let lists = Arc::new(Mutex::new(lists));
         self.server_lists = Some(lists.clone());
         // Load `[entities]` before mod startup hooks and level opens so mods reading or
@@ -3648,10 +3652,8 @@ impl Game<'_> {
     /// server's own game and of every region. `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout` every
     /// tick, so `/setidletimeout` changes it while the server runs.
     pub(in crate::game) fn kick_idle_players(&mut self) {
-        let Some(lists) = self.server_lists.as_ref() else {
-            return;
-        };
-        let minutes = lists.lock().unwrap().player_idle_timeout;
+        // Every region asks every tick: no lock for it.
+        let minutes = (self.regions.global.idle_minutes).load(std::sync::atomic::Ordering::Relaxed);
         if minutes > 0 {
             self.kick_idle(minutes);
         }
@@ -4227,6 +4229,10 @@ impl Game<'_> {
     /// `DedicatedServer.setPlayerIdleTimeout`: update the live idle sweep and persist its minutes.
     pub(super) fn set_player_idle_timeout(&mut self, lists: &Arc<Mutex<Lists>>, minutes: i32) {
         lists.lock().unwrap().player_idle_timeout = minutes;
+        self.regions
+            .global
+            .idle_minutes
+            .store(minutes, std::sync::atomic::Ordering::Relaxed);
         self.store_property("player-idle-timeout", minutes.to_string());
     }
 

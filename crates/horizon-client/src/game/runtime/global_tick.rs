@@ -199,6 +199,8 @@ pub(super) struct GlobalTick {
     pub(super) scores: super::global_scores::GlobalScores,
     /// Counts the changes to the ops, bans and whitelist (region_players.rs).
     pub(super) lists: AtomicU64,
+    /// `player-idle-timeout` in minutes, which every region reads at each tick without a lock.
+    pub(super) idle_minutes: std::sync::atomic::AtomicI32,
     /// The raids, the dragon fight and the raid ids the level's games hand each other
     /// (game/runtime/region_level_data.rs).
     pub(super) data: super::region_level_data::SharedLevelData,
