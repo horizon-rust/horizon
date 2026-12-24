@@ -63,6 +63,7 @@ class HiddenTest(unittest.TestCase):
             "test_regular.py": PASSING_TEST,
             "plain_package/__init__.py": PASSING_TEST,
             "plain_package/test_nested.py": PASSING_TEST,
+            "plain_package/inner/__init__.py": PASSING_TEST,
             "hook_package/__init__.py": load_tests,
             "hook_package/test_unselected.py": hidden_test,
             "hook_package/inner/__init__.py": "",
@@ -70,14 +71,14 @@ class HiddenTest(unittest.TestCase):
         }
         expected, result = self.run_cli(inputs)
         self.assertEqual(expected.returncode, 0, expected.stderr)
-        self.assertIn("Ran 4 tests", expected.stderr)
+        self.assertIn("Ran 5 tests", expected.stderr)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-        # Plain discovery runs only what the hook returns; the two modules it leaves out run too.
-        self.assertIn("Ran 6 tests in 5", result.stdout)
-        self.assertRegex(result.stdout, r"plain_package \(2 tests,")
+        # A plain tree stays one group. The hook's skipped child module and package run separately.
+        self.assertIn("Ran 7 tests in 5", result.stdout)
+        self.assertRegex(result.stdout, r"plain_package \(3 tests,")
         self.assertRegex(result.stdout, r"hook_package \(1 tests,")
         self.assertRegex(result.stdout, r"hook_package\.test_unselected \(1 tests,")
-        self.assertRegex(result.stdout, r"hook_package\.inner\.test_deeper \(1 tests,")
+        self.assertRegex(result.stdout, r"hook_package\.inner \(1 tests,")
         self.assertRegex(result.stdout, r"test_regular \(1 tests,")
 
     def test_cli_runs_module_tests_hidden_by_an_indirect_package_hook(self):
@@ -94,6 +95,30 @@ class HiddenTest(unittest.TestCase):
         self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
         self.assertIn("FAILED: package.test_hidden", result.stdout)
         self.assertIn("AssertionError: hidden failure", result.stdout)
+
+    def test_cli_runs_initializers_hidden_by_nested_package_hooks(self):
+        initializer = PASSING_TEST + """
+def load_tests(loader, tests, pattern):
+    if pattern != "test*.py":
+        raise AssertionError(f"unexpected discovery pattern: {pattern}")
+    tests.addTest(unittest.FunctionTestCase(lambda: None))
+    return tests
+"""
+        inputs = {
+            "package/__init__.py": initializer,
+            "package/inner/__init__.py": initializer,
+            "package/inner/test_plain.py": PASSING_TEST,
+            "package/inner/deeper/__init__.py": PASSING_TEST.replace(
+                "self.assertTrue(True)", 'self.fail("nested initializer failed")',
+            ),
+        }
+
+        expected, result = self.run_cli(inputs)
+        self.assertEqual(expected.returncode, 0, expected.stderr)
+        self.assertEqual(result.returncode, 1, result.stdout + result.stderr)
+        self.assertRegex(result.stdout, r"package\.inner \(2 tests,")
+        self.assertIn("FAILED: package.inner.deeper", result.stdout)
+        self.assertIn("AssertionError: nested initializer failed", result.stdout)
 
     def test_cli_accepts_a_latin1_package_initializer(self):
         initializer = "# coding: latin-1\n# caf\xe9\n" + PASSING_TEST

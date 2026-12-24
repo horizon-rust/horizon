@@ -746,7 +746,9 @@ def seconds(value):
 
 def table(header, rows):
     out = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
-    out += ["| " + " | ".join(str(c) for c in row) + " |" for row in rows]
+    for row in rows:
+        cells = [str(cell).replace("|", r"\|") for cell in row]
+        out.append("| " + " | ".join(cells) + " |")
     return out
 
 
