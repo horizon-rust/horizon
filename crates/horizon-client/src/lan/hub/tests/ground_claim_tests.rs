@@ -779,5 +779,10 @@ fn a_ground_claim_of_a_guest_a_mod_holds_up_stands() {
         let level = claim_the_ground(&mut hub, vec![to(63.0, 1)]);
         assert_eq!(hub.guests[0].on_ground, held);
         assert_eq!(level == 0.0, held, "{level}");
+        // The mod let go: the ground it vouched for doesn't excuse a later claim at that height.
+        next_tick(&mut hub, 2);
+        let before = claim_the_ground(&mut hub, Vec::new());
+        let after = claim_the_ground(&mut hub, vec![moved_to(0.1, 63.0, 1)]);
+        assert!(after > before, "held {held}: {before} {after}");
     }
 }

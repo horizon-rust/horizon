@@ -1060,10 +1060,14 @@ impl Hub {
         let allows_restrict = ac
             .effective_mode(Check::Ground, now_ms)
             .allows_restrictions();
-        // What a mod holds the player up on is ground too, though nothing here can see it.
-        if stands || self.held_up(&self.guests[i]) {
+        if stands {
             self.guests
                 .update(i, |g| g.anticheat.ground = Some((self.ticks, to[1])));
+            return None;
+        }
+        // What a mod holds the player up on is ground too, though nothing here can see it. Not
+        // kept as ground seen: that would excuse claims after the mod lets go.
+        if self.held_up(&self.guests[i]) {
             return None;
         }
         let g = &self.guests[i];

@@ -10,10 +10,22 @@ impl Game<'_> {
         let Some(player) = self.local_player() else {
             return;
         };
+        let before = self.player.as_ref().map(|p| p.position);
         self.native_local_player_moved(mod_api::__private::LocalPlayerMovedCall { player });
-        if let Some(player) = &mut self.player {
-            let events = std::mem::take(&mut player.events);
-            self.play_remote_motion_events(events);
+        let riding = self.riding.is_some();
+        let Some(player) = &mut self.player else {
+            return;
+        };
+        let events = std::mem::take(&mut player.events);
+        // Player.tick's bound, which the tick applied before the mod's move.
+        if !riding {
+            player.position.x = player.position.x.clamp(-2.9999999E7, 2.9999999E7);
+            player.position.z = player.position.z.clamp(-2.9999999E7, 2.9999999E7);
+        }
+        let moved = before != Some(player.position);
+        self.play_remote_motion_events(events);
+        if moved {
+            self.seat_own_passengers();
         }
     }
 

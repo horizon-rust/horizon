@@ -175,6 +175,9 @@ impl Game<'_> {
         let mut body = body;
         body.events.clear();
         let host = self.lan.as_mut()?;
+        if host.hub.held_up(&host.hub.guests[index]) {
+            body.fall_distance = 0.0;
+        }
         host.hub.guests.update(index, |g| {
             g.previous_position = g.position;
             g.position = result.position;
@@ -631,6 +634,26 @@ mod tests {
                 game.player_apply_move(player, turned).is_none(),
                 "a real player's client owns its movement"
             );
+            // It falls, unless a mod holds it up (`PlayerRef::hold_up`).
+            edit_guest(game, conn, |guest| {
+                guest.abilities.flying = false;
+                guest.position = [8.5, 100.0, 8.5];
+            });
+            let chunk = horizon_client::chunk::Chunk::empty(0, 0);
+            game.streaming.insert_remote(&mut game.world, chunk);
+            let mut fallen = |held: bool| {
+                if held {
+                    assert!(game.player_hold_up(fake));
+                }
+                for _ in 0..2 {
+                    game.player_apply_move(fake, input(0.0, 0.0)).unwrap();
+                }
+                let guest = game.lan.as_ref().unwrap().hub.guest(conn).unwrap();
+                guest.motion.as_ref().unwrap().fall_distance
+            };
+            let fell = fallen(false);
+            assert!(fell > 0.0, "{fell}");
+            assert_eq!(fallen(true), 0.0);
             assert!(game.player_remove_fake(fake));
             assert!(game.player_apply_move(fake, turned).is_none());
             assert!(game.player_simulate_move(fake, turned).is_none());

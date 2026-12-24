@@ -596,9 +596,22 @@ fn what_a_mod_does_in_local_player_moved_is_in_the_ticks_position_report() {
             game.player = Some(player);
             game.streaming
                 .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(0, 0));
+            // A cow on the player's head.
+            let cow = game.res.mob_types().get("minecraft:cow").unwrap().clone();
+            let at = horizon_core::geometry::Vec3::new(8.5, 65.8, 8.5);
+            let mut cow = horizon_client::mobs::Mob::new(66, cow, at, 0.0);
+            cow.extra.mount = Some(42);
+            game.mobs.push(cow);
+            let seat = super::PassengerSeat {
+                vehicle: 42,
+                index: 0,
+            };
+            let remote = game.remote.as_mut().unwrap();
+            remote.passenger_vehicles.insert(66, seat);
 
             game.tick_remote().unwrap();
             assert_eq!(*heard.lock().unwrap(), ["moved", "post"]);
+            assert_eq!(game.mobs[0].position.x, 9.5, "the rider follows at once");
 
             game.send(S::Punch(Empty));
             let mut reports = Vec::new();
@@ -612,6 +625,15 @@ fn what_a_mod_does_in_local_player_moved_is_in_the_ticks_position_report() {
                 }
             }
             assert_eq!(reports, [(9.5, 1)], "one report, of where the mod left it");
+
+            // At the edge, a spectator, whom no block stops: still within Player.tick's bound.
+            let player = game.player.as_mut().unwrap();
+            player.spectator = true;
+            player.ground.on_ground = false;
+            player.fall_distance = 3.0;
+            player.position.x = 2.9999999E7;
+            game.observe_local_player_moved();
+            assert_eq!(game.player.as_ref().unwrap().position.x, 2.9999999E7);
         })
     });
 }

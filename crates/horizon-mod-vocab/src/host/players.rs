@@ -2570,8 +2570,9 @@ pub trait PlayersBackendMut {
     /// It moves nobody and doesn't change `entity_on_ground`, which stays what the player's
     /// client says (`set_local_player_on_ground` in the `local_player_moved` hook). The
     /// anticheat's `prediction` check still compares the player's moves with their keys, and a
-    /// vehicle they drive is judged on its own. Takes fake players too. False for a stale
-    /// handle, a client, or a player the server does not hold in place.
+    /// vehicle they drive is judged on its own. Takes fake players too. For a player the server
+    /// moves itself, without a client's reports, each call only forgets the fall so far. False
+    /// for a stale handle, a client, or a player the server does not hold in place.
     #[access(WorldOnly)]
     fn player_hold_up(&mut self, player: PlayerRef) -> bool;
     /// Side: server.
