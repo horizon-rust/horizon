@@ -304,27 +304,40 @@ pub fn main_with(
                             .map(|source| &source.package.manifest),
                     )
                     .collect();
-                let order = horizon_mod_package::dependencies::Overrides::read(
+                let stop = |error: String| -> ! {
+                    wasm.report(&running);
+                    eprintln!("Horizon: mod load refused: {error}");
+                    horizon_client::logging::flush();
+                    std::process::exit(1);
+                };
+                let overrides = horizon_mod_package::dependencies::Overrides::read(
                     &launch
                         .context
                         .game_dir
                         .join(horizon_mod_package::mod_list::DIR),
                 )
-                .and_then(|overrides| {
-                    let resolution = horizon_mod_package::dependencies::resolve_manifests(
-                        &manifests, side, &overrides,
-                    )
-                    .map_err(|error| error.to_string())?;
+                .unwrap_or_else(|error| stop(error));
+                let resolved = horizon_mod_package::dependencies::resolve_manifests(
+                    &manifests, side, &overrides,
+                )
+                .map_err(|error| (error.to_string(), error))
+                .and_then(|order| {
                     horizon_mod_package::dependencies::resolve_links(&inputs)
-                        .map_err(|error| format!("code link requirements refused: {error}"))?;
-                    Ok(resolution)
-                })
-                .unwrap_or_else(|error| {
-                    wasm.report(&running);
-                    eprintln!("Horizon: mod load refused: {error}");
-                    horizon_client::logging::flush();
-                    std::process::exit(1);
+                        .map_err(|e| (format!("code link requirements refused: {e}"), e))?;
+                    Ok(order)
                 });
+                let order = match resolved {
+                    Ok(order) => order,
+                    Err((message, error)) => {
+                        // One without a library it needs stays out; anything else stops the start.
+                        let code: Vec<_> =
+                            (running.iter().copied()).chain(&wasm.manifests).collect();
+                        match horizon_mod_wasm::without_library(&error, &code, side) {
+                            Some(out) => return Err(vec![out]),
+                            None => stop(message),
+                        }
+                    }
+                };
                 let refused_native: Vec<String> = (running.iter())
                     .filter(|m| wasm.refused_across.contains(&m.id))
                     .map(|m| m.id.clone())
