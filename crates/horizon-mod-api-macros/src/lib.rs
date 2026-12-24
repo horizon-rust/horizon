@@ -150,6 +150,42 @@ fn take_listener(method: &mut ImplItemFn) -> syn::Result<Option<ListenerOptions>
     Ok(Some(options))
 }
 
+/// A `screen` or `menu_screen` hook that answers `Option<ScreenWithSlots>`, the form an earlier SDK's `Screen` had
+/// (the launcher writes that name into the mods made with it), answers today's `Screen` instead:
+/// the body stays as it is, and what it gives is converted.
+fn answer_screen_of_today(method: &mut ImplItemFn) {
+    let syn::ReturnType::Type(_, answer) = &method.sig.output else {
+        return;
+    };
+    let syn::Type::Path(option) = &**answer else {
+        return;
+    };
+    let Some(syn::PathSegment {
+        ident,
+        arguments: syn::PathArguments::AngleBracketed(inner),
+    }) = option.path.segments.last()
+    else {
+        return;
+    };
+    let old_form = |argument: &syn::GenericArgument| {
+        matches!(argument, syn::GenericArgument::Type(syn::Type::Path(path))
+            if path.path.segments.last().is_some_and(|last| last.ident == "ScreenWithSlots"))
+    };
+    if (method.sig.ident != "screen" && method.sig.ident != "menu_screen")
+        || ident != "Option"
+        || !inner.args.iter().all(old_form)
+    {
+        return;
+    }
+    let answer = answer.clone();
+    let body = &method.block;
+    method.block = syn::parse_quote!({
+        let answer: #answer = (|| #body)();
+        answer.map(::core::convert::Into::into)
+    });
+    method.sig.output = syn::parse_quote!(-> ::core::option::Option<mod_api::Screen>);
+}
+
 fn uninspectable(item: &ImplItem) -> bool {
     matches!(item, ImplItem::Macro(_) | ImplItem::Verbatim(_))
 }
@@ -185,6 +221,11 @@ fn expand(mut implementation: ItemImpl, export: bool) -> proc_macro2::TokenStrea
             format!("uninspectable items in impl {trait_path} for {ty} are not supported by horizon_part; write hook methods explicitly", trait_path = quote!(#trait_path), ty = quote!(#ty)),
         )
         .into_compile_error();
+    }
+    for item in &mut implementation.items {
+        if let ImplItem::Fn(method) = item {
+            answer_screen_of_today(method);
+        }
     }
     let mut methods = Vec::new();
     let mut cfgs = Vec::new();
