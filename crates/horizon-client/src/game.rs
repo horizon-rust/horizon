@@ -1447,6 +1447,9 @@ struct Game<'a> {
     /// and this frame's draws.
     skin_models: std::cell::RefCell<horizon_client::mobs::skin::SkinModels>,
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
+    /// Item frames drawn without their items (Simple Distant Decorations).
+    distant_entities:
+        std::cell::RefCell<horizon_client::distant_decorations::DistantDecorations<u32>>,
     /// Armor stands' posed draws by entity id, kept while nothing they are
     /// drawn from changes.
     stand_draws:
@@ -6110,6 +6113,7 @@ impl Game<'_> {
                 ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
+                simple_from: self.settings.horizon.simple_distant_decorations,
             };
             let block_entity_cache = CacheOptions {
                 shulker_boxes: self.settings.horizon.cache_shulker_boxes,
@@ -6963,6 +6967,7 @@ impl Game<'_> {
     pub(super) fn clear_entities(&mut self) {
         self.clear_pending_mob_actions();
         self.stand_draws.get_mut().clear();
+        *self.distant_entities.get_mut() = Default::default();
         self.mobs.clear();
         self.last_hurt_by_player.clear();
         self.dropped.clear();
@@ -7145,17 +7150,25 @@ impl Game<'_> {
             simulated,
         } = context;
         let Hit { pos, face, .. } = *hit;
-        struct Column<'w> {
-            world: &'w World,
-            registry: &'w horizon_world::registry::BlockRegistry,
+        struct Column<'g, 'a> {
+            game: &'g Game<'a>,
+            world: &'g World,
+            registry: &'g horizon_world::registry::BlockRegistry,
             pos: [i32; 3],
         }
-        impl Around for Column<'_> {
+        impl Column<'_, '_> {
+            fn at(&self, o: [i32; 3]) -> [i32; 3] {
+                std::array::from_fn(|i| self.pos[i] + o[i])
+            }
+
+            fn id(&self, o: [i32; 3]) -> BlockStateId {
+                let [x, y, z] = self.at(o);
+                self.world.block(x, y, z)
+            }
+        }
+        impl Around for Column<'_, '_> {
             fn state(&self, o: [i32; 3]) -> horizon_world::chunk::BlockState {
-                let id =
-                    self.world
-                        .block(self.pos[0] + o[0], self.pos[1] + o[1], self.pos[2] + o[2]);
-                self.registry.state(id).cloned().unwrap_or_else(|| {
+                self.registry.state(self.id(o)).cloned().unwrap_or_else(|| {
                     horizon_world::chunk::BlockState {
                         name: "minecraft:air".into(),
                         properties: Default::default(),
@@ -7169,6 +7182,77 @@ impl Game<'_> {
 
             fn height_bounds(&self) -> (i32, i32) {
                 (self.world.shape.min_y, self.world.shape.height)
+            }
+
+            fn biome(&self, o: [i32; 3]) -> Option<String> {
+                self.game.biome_name_at_block(self.at(o))
+            }
+
+            fn biome_in_tag(&self, o: [i32; 3], tag: &str) -> bool {
+                self.biome(o)
+                    .is_some_and(|biome| self.game.biome_matches(&format!("#{tag}"), &biome))
+            }
+
+            fn solid(&self, o: [i32; 3]) -> bool {
+                self.game.res.behaviours().is_solid(self.id(o))
+            }
+
+            fn replaceable(&self, o: [i32; 3]) -> bool {
+                self.game.res.behaviours().is_replaceable(self.id(o))
+            }
+
+            fn has_sturdy_face(&self, o: [i32; 3], direction: &str) -> bool {
+                use mod_api::BlockFace;
+                let face = match direction {
+                    "down" => BlockFace::Down,
+                    "up" => BlockFace::Up,
+                    "north" => BlockFace::North,
+                    "south" => BlockFace::South,
+                    "west" => BlockFace::West,
+                    _ => BlockFace::East,
+                };
+                native_entity_refs::face_sturdy_in(
+                    self.world,
+                    self.game.res.behaviours(),
+                    self.game.res.collision(),
+                    self.id(o),
+                    self.at(o),
+                    face,
+                    mod_api::SupportType::Full,
+                )
+                .unwrap_or(false)
+            }
+
+            fn would_survive(&self, state: &horizon_world::chunk::BlockState, o: [i32; 3]) -> bool {
+                let Ok(state) = self.registry.resolve(state) else {
+                    return false;
+                };
+                let game = self.game;
+                let view = native_level_world::RainView {
+                    world: self.world,
+                    facts: game.res.facts(),
+                    biomes: world_biomes!(game),
+                    dimension: game.dim.level(),
+                    raining: false,
+                    random: horizon_core::random::LegacyRandom::new(0),
+                };
+                let ticks = horizon_world::level::Ticks::default();
+                let [x, y, z] = self.at(o);
+                let pos = horizon_core::position::BlockPos::new(x, y, z);
+                game.res
+                    .behaviours()
+                    .can_survive_read(&view, &ticks, pos, state)
+            }
+
+            fn unobstructed(&self, o: [i32; 3]) -> bool {
+                let [x, y, z] = self.at(o).map(f64::from);
+                let shape = horizon_core::geometry::VoxelShape::block().moved(Vec3::new(x, y, z));
+                horizon_world::entity_obstruction::is_unobstructed(
+                    &mut BuildingObstruction(self.game.building_blocker_boxes()),
+                    None,
+                    &shape,
+                )
+                .unwrap_or(false)
             }
         }
         let id = self
@@ -7192,6 +7276,7 @@ impl Game<'_> {
         let registry = self.pack.assets.registry;
         let block = world.block(pos[0], pos[1], pos[2]);
         let around = Column {
+            game: self,
             world,
             registry,
             pos,
@@ -7199,7 +7284,13 @@ impl Game<'_> {
         let vanilla = self
             .transformers()
             .apply(self.items(), registry, id, face_name, &around)
-            .and_then(|(_, t, state)| Some((registry.resolve(&state).ok()?, t)));
+            .map(|(_, t, state)| (t, state))
+            .or_else(|| {
+                // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
+                self.transformables()?
+                    .apply(self.items(), registry, id, face_name, &around)
+            })
+            .and_then(|(t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &horizon_client::block_transform::Transform| {
             (
                 new,
@@ -12032,6 +12123,7 @@ impl<'a> Game<'a> {
             entity_motion_posed: Default::default(),
             skin_models: Default::default(),
             skin_frame: Default::default(),
+            distant_entities: Default::default(),
             stand_draws: Default::default(),
             glowing_vertices: Default::default(),
             mod_sounds: Default::default(),
@@ -12807,6 +12899,7 @@ pub(crate) fn run_with(
     native_feature_types::install();
     native_placement_modifier_types::install();
     native_holder_set_kinds::install();
+    native_serverbound_packets::warn_unknown_packet_ids();
     horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);

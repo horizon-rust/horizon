@@ -13,6 +13,9 @@ pub mod query;
 #[path = "loot_query.rs"]
 mod query_context;
 pub use fill::ContainerLootContext;
+#[path = "loot/modifiers.rs"]
+pub mod modifiers;
+pub use modifiers::{GlobalLootModifiers, load as load_global_loot_modifiers};
 #[path = "loot/tags.rs"]
 mod loot_tags;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
@@ -160,7 +163,7 @@ pub struct LootTool {
 /// loot engine; each is None in the other. A table without a mod's kinds
 /// draws nothing and stays bit-for-bit the same.
 pub struct LootContext<'a> {
-    /// First id wins; written after the root and all nested rolls, before arismoko/horizon#1270's modifier pass.
+    /// First id wins; written after the root and all nested rolls, before the global modifier pass.
     /// Unset reads as `UNKNOWN_LOOT_TABLE`; nested rolls never write it.
     pub queried_table_id: Option<String>,
     /// Stack whose data is queried; unchanged through nested rolls, absent in existing callers.
@@ -462,6 +465,8 @@ pub struct LootData {
     damage_types: Option<crate::damage_source::Catalog>,
     /// Smelting recipes in recipe id order: (ingredient, result, result count).
     smelting: Vec<(Value, String, i32)>,
+    /// NeoForge global loot modifiers, in the order they apply.
+    global_loot_modifiers: GlobalLootModifiers,
 }
 
 /// An entity a loot context names (`this`, `attacker`, `direct_attacker`,
@@ -1801,6 +1806,7 @@ impl LootData {
     ) -> io::Result<Self> {
         let all = root.join("data");
         let tables = shared_tables(root, overlay)?;
+        let global_loot_modifiers = modifiers::load(root, overlay, &tables);
         let mut modifiers = HashMap::new();
         load_kind(&all, "item_modifier", &mut modifiers, overlay)?;
         overlay_map(overlay, "item_modifier", &mut modifiers);
@@ -1918,6 +1924,7 @@ impl LootData {
             frozen_tag_registries,
             damage_types,
             smelting,
+            global_loot_modifiers,
         };
         binding.snapshot(&mut loaded)?;
         loaded.qualify_enchantments();
@@ -1927,6 +1934,10 @@ impl LootData {
     /// The table snapshot used by this loot data.
     pub fn tables(&self) -> &Arc<LootTables> {
         &self.tables
+    }
+    /// The loaded global loot modifiers of this snapshot.
+    pub fn global_loot_modifiers(&self) -> &GlobalLootModifiers {
+        &self.global_loot_modifiers
     }
 
     /// Apply native load hooks to a private server snapshot, leaving shared raw tables unchanged.
@@ -2147,7 +2158,7 @@ impl LootData {
         };
         let mut items = Vec::new();
         c.table_raw(table, json, &mut |c, stack| c.data.split(stack, &mut items));
-        c.query.finish(Some(table));
+        c.finish_root(Some(table), &mut items);
         *random = c.random;
         items
     }
@@ -7904,6 +7915,10 @@ mod custom_data_predicate_tests {
 #[cfg(test)]
 #[path = "loot_fill_tests.rs"]
 mod fill_tests;
+
+#[cfg(test)]
+#[path = "loot/modifiers_tests.rs"]
+mod modifiers_tests;
 
 #[cfg(test)]
 mod slots_predicate_tests {

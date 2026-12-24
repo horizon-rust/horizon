@@ -24,6 +24,26 @@ pub(super) fn play_packet_id(filter: &str) -> Option<i32> {
         .and_then(|id| i32::try_from(id).ok())
 }
 
+/// The selections, as (mod id, packet type id), that name no serverbound play packet.
+fn unknown_selections<'a>(selections: &[(&'a str, &'a str)]) -> Vec<(&'a str, &'a str)> {
+    selections
+        .iter()
+        .filter(|(_, filter)| play_packet_id(filter).is_none())
+        .copied()
+        .collect()
+}
+
+/// Warns at start of each `#[listener(packets = ...)]` id that names no serverbound play packet,
+/// so its listener is not silently never called.
+pub(in crate::game) fn warn_unknown_packet_ids() {
+    let selections = mod_api::__private::serverbound_packet_body_selections();
+    for (module, filter) in unknown_selections(&selections) {
+        log::warn!(
+            "Horizon: mod {module} listens for serverbound packet {filter}, which does not exist"
+        );
+    }
+}
+
 /// What a mod's edit of `body` makes of `packet`: None when it left the bytes alone, the packet
 /// decoded from the new bytes otherwise, or an error when they are no packet of that type.
 fn rewritten(packet: &S, original: &[u8], body: &[u8]) -> Option<horizon_protocol::Result<S>> {
@@ -101,6 +121,22 @@ mod tests {
         assert_eq!(play_packet_id(":sign_update"), Some(SIGN_UPDATE));
         assert_eq!(play_packet_id("example:sign_update"), None);
         assert_eq!(play_packet_id("minecraft:not_a_packet"), None);
+    }
+
+    #[test]
+    fn only_ids_of_no_play_packet_are_warned_about() {
+        let selections = [
+            ("a", "minecraft:sign_update"),
+            ("a", "minecraft:sign_updat"),
+            ("b", "example:sign_update"),
+        ];
+        assert_eq!(
+            unknown_selections(&selections),
+            [
+                ("a", "minecraft:sign_updat"),
+                ("b", "example:sign_update")
+            ]
+        );
     }
 
     #[test]

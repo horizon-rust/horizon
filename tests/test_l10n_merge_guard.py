@@ -192,7 +192,9 @@ class GuardTests(unittest.TestCase):
         self.write(f"{LANG}/xx.json", '{"a": "Manzana", "b": "Nobody proofread this"}\n')
         self.commit("unproofread")
         blob = self.git("rev-parse", f"HEAD:{LANG}/xx.json").strip()
-        (self.root / ".git" / "objects" / blob[:2] / blob[2:]).unlink()
+        blob_path = self.root / ".git" / "objects" / blob[:2] / blob[2:]
+        blob_path.chmod(0o600)  # Git objects are read-only, which prevents unlinking on Windows.
+        blob_path.unlink()
         code, out, err = self.guard()
         self.assertEqual(code, 2, out + err)
         self.assertIn("git cannot read HEAD:", err)

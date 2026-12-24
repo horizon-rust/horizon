@@ -457,7 +457,7 @@ def packages():
     """Workspace directories, libraries and path dependencies, including optional/build/dev dependencies."""
     try:
         output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=ROOT,
-                                capture_output=True, text=True, check=True).stdout
+                                capture_output=True, encoding="utf-8", check=True).stdout
     except (OSError, subprocess.CalledProcessError) as error:
         sys.exit(f"pr_ready: cargo metadata failed: {getattr(error, 'stderr', error)}")
     metadata = json.loads(output)
@@ -637,7 +637,7 @@ def timings_target_dir(step, environment=None):
     workspace = ROOT / timings_workspace(step) if timings_workspace(step) else ROOT
     try:
         output = subprocess.run(["cargo", "metadata", "--no-deps", "--format-version", "1"], cwd=workspace,
-                                capture_output=True, text=True, env=env, timeout=60).stdout
+                                capture_output=True, encoding="utf-8", env=env, timeout=60).stdout
         target = json.loads(output)["target_directory"]
         if target:
             return Path(target)
