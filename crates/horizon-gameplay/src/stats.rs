@@ -40,6 +40,7 @@ pub struct Stats {
     tick_present: u8,
     tick_dirty: u8,
     pub loaded: bool,
+    read_failed: bool,
     /// Ticks until the phantom spawner runs again.
     phantom_tick: i32,
     /// Statistic changes (type, key, amount; `None` = reset) for the
@@ -191,6 +192,7 @@ impl Stats {
     }
     /// Replace stored counters from a parsed `Stats` file while preserving load state.
     pub fn load_from(&mut self, other: Self) {
+        self.read_failed |= other.read_failed;
         self.values = other.values;
         self.tick_counters = other.tick_counters;
         self.tick_present = other.tick_present;
@@ -293,7 +295,23 @@ impl Stats {
     /// `ServerStatsCounter.parseLocal`: the counters of a stats file, upgraded as it is read
     /// ([`read_stats_json`]).
     pub fn read(path: &Path) -> Self {
-        Self::from_json(&read_stats_json(path).unwrap_or_default())
+        match read_player_json(path, horizon_world::datafix::files::upgrade_stats_json) {
+            Ok(json) => Self::from_json(&json),
+            Err(e) => {
+                let read_failed = e.kind() != std::io::ErrorKind::NotFound;
+                if read_failed {
+                    log::warn!(
+                        "Cannot read statistics {}: {e}. Statistics will not be saved this session.",
+                        path.display()
+                    );
+                }
+                Self {
+                    loaded: true,
+                    read_failed,
+                    ..Self::default()
+                }
+            }
+        }
     }
     /// The counters of a stats file's JSON, or of a hand-over's record (`player-import`).
     pub fn from_json(json: &serde_json::Value) -> Self {
@@ -364,18 +382,23 @@ impl Stats {
     /// `ServerStatsCounter.save`: written whole (`save::write_durable`), so a crash or a full disk
     /// leaves the old file; a failure is logged.
     pub fn write(&self, path: &Path) {
-        if let Err(e) = self.try_write(path) {
-            log::warn!("could not save the statistics file {}: {e}", path.display());
-        }
+        self.write_fenced(path, None);
     }
     /// [`Self::write`], unless the game that writes is `abandoned` by the time the file would be replaced.
     pub fn write_fenced(&self, path: &Path, abandoned: Option<&AtomicBool>) {
-        if let Err(e) = write_player_json_fenced(path, &self.to_json(), abandoned) {
+        if !self.read_failed
+            && let Err(e) = write_player_json_fenced(path, &self.to_json(), abandoned)
+        {
             log::warn!("{e}");
         }
     }
     /// [`Self::write`], reporting why it failed. The old file is left as it was then.
     pub fn try_write(&self, path: &Path) -> std::io::Result<()> {
+        if self.read_failed {
+            return Err(std::io::Error::other(
+                "statistics could not be loaded this session",
+            ));
+        }
         write_player_json_io(path, &self.to_json(), None)
     }
     /// The counters of a snapshot a mod hands over (`player_set_statistics`), read strictly: a JSON
@@ -439,7 +462,7 @@ fn write_player_json_io(
 /// was saved by an older version (#20903). None for a missing file or one that isn't JSON; a file
 /// whose upgrade fails is read as saved (the failure is logged).
 pub fn read_stats_json(path: &Path) -> Option<serde_json::Value> {
-    read_player_json(path, horizon_world::datafix::files::upgrade_stats_json)
+    read_player_json(path, horizon_world::datafix::files::upgrade_stats_json).ok()
 }
 /// `PlayerAdvancements.load`: an advancements file's JSON with `DataFixTypes.ADVANCEMENTS` run on
 /// it when it was saved by an older version (#20903). None for a missing file or one that isn't
@@ -449,11 +472,15 @@ pub fn read_advancements_json(path: &Path) -> Option<serde_json::Value> {
         path,
         horizon_world::datafix::files::upgrade_advancements_json,
     )
+    .ok()
 }
-fn read_player_json(path: &Path, upgrade: fn(&str) -> Option<String>) -> Option<serde_json::Value> {
-    let text = std::fs::read_to_string(path).ok()?;
+fn read_player_json(
+    path: &Path,
+    upgrade: fn(&str) -> Option<String>,
+) -> std::io::Result<serde_json::Value> {
+    let text = std::fs::read_to_string(path)?;
     let text = upgrade(&text).unwrap_or(text);
-    serde_json::from_str(&text).ok()
+    serde_json::from_str(&text).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
 }
 /// `players/<dir>/<uuid>.json` of a world (advancements, stats).
 pub fn player_json(world: &Path, dir: &str, uuid: [i32; 4]) -> PathBuf {
@@ -599,6 +626,25 @@ mod tests {
             );
         }
         let _ = std::fs::remove_dir_all(&world);
+    }
+
+    #[test]
+    fn statistics_stay_unsaved_after_a_transient_read_failure() {
+        let world = std::env::temp_dir().join(format!("horizon-stats-io-{}", std::process::id()));
+        let path = player_json(&world, "stats", [1, 2, 3, 4]);
+        std::fs::create_dir_all(&path).unwrap();
+        let guest = Stats::read(&path);
+        std::fs::remove_dir(&path).unwrap();
+        let original = br#"{"stats":{"minecraft:custom":{"minecraft:jump":42}}}"#;
+        std::fs::write(&path, original).unwrap();
+        guest.write_fenced(&path, None);
+        let mut local = Stats::default();
+        local.load_from(guest);
+        local.write(&path);
+        assert!(local.try_write(&path).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        Stats::read(&path).try_write(&path).unwrap();
+        std::fs::remove_dir_all(world).unwrap();
     }
 
     #[test]

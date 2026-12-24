@@ -1049,6 +1049,39 @@ fn opening_under_the_account_moves_an_offline_owners_files() {
 }
 
 #[test]
+fn migration_compares_the_recovered_inventory_timestamp() {
+    use std::time::{Duration, SystemTime};
+    let dir = tempfile::tempdir().unwrap();
+    let world = dir.path();
+    let (old, new) = (48, 49);
+    let mut level = Level {
+        player_uuid: Some(uuid_ints(old)),
+        ..Level::default()
+    };
+    store(&holding(old, "minecraft:diamond", 5), &mut level, None);
+    level.write(world).unwrap();
+    let offline = path(world, old);
+    let fallback = offline.with_extension("dat_old");
+    std::fs::rename(&offline, &fallback).unwrap();
+    std::fs::write(&offline, b"cut short").unwrap();
+    assert!(save(&holding(new, "minecraft:emerald", 9), world));
+    for (file, seconds) in [(fallback, 100), (path(world, new), 200), (offline, 300)] {
+        std::fs::File::options()
+            .write(true)
+            .open(file)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH + Duration::from_secs(seconds))
+            .unwrap();
+    }
+    let mut read = Level::read_with_registry(world, Default::default()).unwrap();
+    assert!(try_migrate_owner(world, &mut read, old, new).unwrap());
+    let mut g = guest();
+    g.uuid = new;
+    assert!(load_owner(&mut g, world, Some(&read), &Default::default()));
+    assert_eq!(first_item(&g), Some(("minecraft:emerald", 9)));
+}
+
+#[test]
 fn a_migration_keeps_the_newer_of_the_two_player_files() {
     // The account already played this world (its own file is newer than the
     // offline one level.dat still names): the newer file is the player's data.

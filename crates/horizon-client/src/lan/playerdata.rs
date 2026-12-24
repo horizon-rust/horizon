@@ -5,7 +5,9 @@ use super::provenance::maybe_disk_codec;
 use super::waypoints::Icon;
 use crate::{
     items::ItemStack,
-    save::{Level, load_player_file, put, uuid_from_tag, uuid_tag, write_dat},
+    save::{
+        Level, load_player_file, load_player_with_source, put, uuid_from_tag, uuid_tag, write_dat,
+    },
 };
 use horizon_protocol::crypto::uuid_string;
 use std::{
@@ -223,35 +225,29 @@ pub fn try_migrate_owner(
         return Ok(false);
     }
     let new_file = path(world, new);
-    let new_data = load_player_file(&new_file)?;
+    let new_data = load_player_with_source(&new_file)?;
     if old == new || level.player_uuid.is_some_and(|id| id != old_ints) {
         return Ok(false);
     }
     let old_file = path(world, old);
     let old_old = old_file.with_extension("dat_old");
-    let old_data = if level.singleplayer_file {
-        level.player_extra.clone()
-    } else {
-        load_player_file(&old_file)?
-    };
+    let old_data = load_player_with_source(&old_file)?;
     if level.player_uuid.is_none() && old_data.is_none() {
         return Ok(false);
     }
-    // Both files: the one written more recently is the player's data. When their
-    // times cannot be compared, the file level.dat names (the old one) wins.
-    let prefer_new = match (&old_data, &new_data) {
-        (Some(_), Some(_)) => {
+    // Compare the files that supplied the inventories. A damaged primary can
+    // be newer than both. If the times are unknown, prefer the offline owner.
+    let source = match (old_data, new_data) {
+        (Some((old, old_path)), Some((new, new_path))) => {
             let modified = |path: &Path| std::fs::metadata(path).and_then(|m| m.modified()).ok();
-            matches!(
-                (modified(&old_file), modified(&new_file)),
-                (Some(old), Some(new)) if new > old
-            )
+            match (modified(&old_path), modified(&new_path)) {
+                (Some(a), Some(b)) if b > a => Some(new),
+                _ => Some(old),
+            }
         }
-        (Some(_), None) => false,
-        (None, Some(_)) => true,
-        (None, None) => false,
+        (Some((tag, _)), None) | (None, Some((tag, _))) => Some(tag),
+        (None, None) => None,
     };
-    let source = if prefer_new { new_data } else { old_data };
     // No player data anywhere: nothing to move, and the owner's first save names the new
     // file. (`level.dat`'s old `singleplayer_uuid` then names no data, as before.)
     if source.is_none() && level.player_extra.is_none() {

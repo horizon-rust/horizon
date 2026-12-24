@@ -5958,15 +5958,23 @@ fn restore_level_dat(dir: &Path) {
 /// PlayerDataStorage.load: only a missing or safely preserved primary may
 /// fall back. An I/O error never means a new player.
 pub(crate) fn load_player_file(path: &Path) -> std::io::Result<Option<Tag>> {
+    Ok(load_player_with_source(path)?.map(|(tag, _)| tag))
+}
+
+pub(crate) fn load_player_with_source(path: &Path) -> std::io::Result<Option<(Tag, PathBuf)>> {
+    let mut source = path.to_owned();
     let mut tag = match read_or_preserve_player(path)? {
         Some(tag) => tag,
-        None => match read_or_preserve_player(&path.with_extension("dat_old"))? {
-            Some(tag) => tag,
-            None => return Ok(None),
-        },
+        None => {
+            source = path.with_extension("dat_old");
+            let Some(tag) = read_or_preserve_player(&source)? else {
+                return Ok(None);
+            };
+            tag
+        }
     };
     upgrade_player_tag(&mut tag);
-    Ok(Some(tag))
+    Ok(Some((tag, source)))
 }
 
 fn read_or_preserve_player(path: &Path) -> std::io::Result<Option<Tag>> {
