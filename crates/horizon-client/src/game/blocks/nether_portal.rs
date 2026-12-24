@@ -2684,9 +2684,7 @@ impl Game<'_> {
         let Some((save, round)) = self.portals.saving else {
             return false;
         };
-        if !self.regions_have_saved(round)
-            || !self.level_saves().all(|save| save.settled())
-        {
+        if !self.regions_have_saved(round) || !self.level_saves().all(|save| save.settled()) {
             return false;
         }
         self.portals.saving = None;
@@ -3711,7 +3709,7 @@ mod tests {
             game.dropped.clear();
             game.falling.clear();
             let at = Vec3::new(0.5, 61.6, 0.5);
-            game.falling.push(crate::game::FallingBlock {
+            game.falling.push(Box::new(crate::game::FallingBlock {
                 on_ground: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
@@ -3733,7 +3731,7 @@ mod tests {
                 saved: None,
                 support: Default::default(),
                 size_answer: None,
-            });
+            }));
             game.tick_one_falling(0, &[]).unwrap();
             assert!(game.falling.is_empty());
             assert_eq!(game.portals.arrivals.len(), 1);
@@ -3761,7 +3759,7 @@ mod tests {
             game.dropped.clear();
             game.falling.clear();
             let at = Vec3::new(0.5, 62.6, 0.5);
-            game.falling.push(crate::game::FallingBlock {
+            game.falling.push(Box::new(crate::game::FallingBlock {
                 on_ground: false,
                 attachment_lifetime: Default::default(),
                 rotation: [0.0; 2],
@@ -3783,7 +3781,7 @@ mod tests {
                 saved: None,
                 support: Default::default(),
                 size_answer: None,
-            });
+            }));
             game.tick_one_falling(0, &[]).unwrap();
             assert!(game.falling.is_empty());
             assert_eq!(game.portals.arrivals.len(), 1);

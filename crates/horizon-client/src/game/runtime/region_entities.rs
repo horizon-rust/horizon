@@ -107,7 +107,11 @@ pub(super) struct Parcel {
     dropped: Vec<super::ItemEntity>,
     orbs: Vec<super::ExperienceOrb>,
     projectiles: Vec<horizon_client::projectiles::Projectile>,
-    falling: Vec<super::FallingBlock>,
+    #[expect(
+        clippy::vec_box,
+        reason = "parcels move already-boxed rows between regions without reallocation"
+    )]
+    falling: Vec<Box<super::FallingBlock>>,
     armor_stands: Vec<horizon_client::entities::ArmorStand>,
     cushions: Vec<horizon_client::entities::Cushion>,
     others: Vec<super::commands::OtherEntity>,
