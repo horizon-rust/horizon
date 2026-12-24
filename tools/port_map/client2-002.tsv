@@ -121,7 +121,7 @@ SubmitNodeStorage.submitBlockModel	skip:other		submit wrapper; see SubmitNodeCol
 SubmitNodeStorage.submitShapeOutline	skip:other		submit wrapper; see SubmitNodeCollection.submitShapeOutline
 SubmitNodeStorage.submitItem	skip:other		submit wrapper; see SubmitNodeCollection.submitItem
 SubmitNodeStorage.drainPhases	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_frame	the pass order that draws each phase
-ViewArea.releaseAllBuffers	port	crates/horizon-client-render/src/gfx.rs::Renderer::clear_sections	drops every section's buffers
+ViewArea.releaseAllBuffers	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::clear_sections	drops every section's buffers
 ViewArea.repositionCamera	inline	crates/horizon-client-render/src/gfx/occlusion.rs::Occlusion::update	gap: minor: the occlusion graph restarts on a camera section change; sections are keyed by absolute position, nothing is re-centred
 WeatherEffectRenderer.renderWeather	inline	crates/horizon-client-render/src/gfx/weather.rs::Weather::draw	draws the rain and snow column ranges
 WeatherEffectRenderer.uploadVertexBuffer	port	crates/horizon-client-render/src/gfx/weather.rs::Weather::prepare	gap: minor: the buffer grows to the next power of two
@@ -134,11 +134,11 @@ WorldBorderRenderer.prepareRenderPass	inline	crates/horizon-client-render/src/bo
 WorldBorderRenderer.shouldRebuildWorldBorderBuffer	port	crates/horizon-client-render/src/border_render.rs::BorderRenderer::prepare	rebuilds when the border moved or was invalidated
 FluidRenderer.getHeight	inline	crates/horizon-client-render/src/mesher/fluid.rs::tesselate	corner heights from own_height and the neighbour average
 ChunkSectionLayer.byTransparency	inline	crates/horizon-client-render/src/mesher.rs::Mesher::face	a face goes to the translucent list when it is translucent
-ChunkSectionsToRender.renderGroup	port	crates/horizon-client-render/src/gfx.rs::Renderer::draw_sections_from	gap: minor: draws the given page runs; the terrain uniforms are bound by the caller
-ChunkSectionsToRender.renderOit	port	crates/horizon-client-render/src/gfx.rs::Renderer::draw_sections_from	gap: minor: the OIT pass set-up is not in this fn
-ChunkSectionsToRender.renderLayers	inline	crates/horizon-client-render/src/gfx.rs::Renderer::draw_sections_from	per-layer loop over the page runs
-ChunkSectionsToRender.DrawIndirect.render	port	crates/horizon-client-render/src/gfx.rs::Renderer::draw_sections_from	multi-draw indirect branch
-ChunkSectionsToRender.DrawSeparate.render	port	crates/horizon-client-render/src/gfx.rs::Renderer::draw_sections_from	per-draw branch without multi-draw
+ChunkSectionsToRender.renderGroup	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	gap: minor: draws the given page runs; the terrain uniforms are bound by the caller
+ChunkSectionsToRender.renderOit	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	gap: minor: the OIT pass set-up is not in this fn
+ChunkSectionsToRender.renderLayers	inline	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	per-layer loop over the page runs
+ChunkSectionsToRender.DrawIndirect.render	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	multi-draw indirect branch
+ChunkSectionsToRender.DrawSeparate.render	port	crates/horizon-client-render/src/gfx/section_store.rs::Renderer::draw_sections_from	per-draw branch without multi-draw
 RenderRegionCache.createRegion	inline	crates/horizon-client-render/src/mesher.rs::borrow	gap: minor: borrows the 3x3 chunk columns around the section; nothing is copied
 RenderRegionCache.getSectionDataCopy	skip:java		per-thread copy cache; Horizon borrows the chunks
 RenderSectionRegion.getBlockState	inline	crates/horizon-client-render/src/mesher.rs::Mesher::mesh	block reads of the mesh loop
