@@ -224,7 +224,13 @@ impl DensityCompiler {
             let sampler = Arc::new(CachingDensitySampler::new(cache_id, sampler)?);
             let range = self.graph.range(optimized)?;
             let axes = self.domain_axes(optimized)?;
+            // A compiler-owned cache preserves its input's proof. Arbitrary
+            // external bindings have no such guarantee.
+            let proven = self.graph.can_skip_cache_fills();
             let prepared = self.graph.bind(sampler, range, axes)?;
+            if proven {
+                self.graph.skippable.push(self.graph.skippable[optimized.0]);
+            }
             self.prepared.insert(input, prepared);
             return Ok(prepared);
         }
@@ -506,7 +512,7 @@ impl DensityCompiler {
                         when_in_range: self.compile_raw(inside)?,
                         when_out_of_range: self.compile_raw(outside)?,
                     };
-                    if self.graph.observes_zero_sign() {
+                    if !self.graph.can_skip_cache_fills() {
                         Arc::new(FullVolumeChoice(choice))
                     } else {
                         Arc::new(choice)
@@ -851,7 +857,7 @@ impl DensityCompiler {
 
 /// A branch outside a parent's mask can still fill a cache used by another
 /// root. Use the default full-volume `sample_needed` and disallow slab splits
-/// when scalar reads can observe the sign of a zero from that cache.
+/// when a scalar read could differ from the cached bulk value.
 #[derive(Debug)]
 struct FullVolumeChoice(RangeChoiceSampler);
 

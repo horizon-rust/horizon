@@ -437,7 +437,9 @@ struct Entry {
 }
 #[derive(Clone, Debug, Default)]
 pub struct DensityGraph {
-    observes_zero_sign: bool,
+    // One bound per proven node in insertion order. Stop at the first
+    // unknown (including an external binding) and never resume.
+    skippable: Vec<Interval>,
     entries: Vec<Entry>,
     interned: HashMap<(Vec<u64>, bool), FunctionId>,
     equal: HashMap<Vec<u64>, FunctionId>,
@@ -450,11 +452,113 @@ impl DensityGraph {
     pub fn new() -> Self {
         Self::default()
     }
-    /// A bulk multiply can cache -0 where a scalar read short-circuits to +0.
-    /// These operations can turn that difference into opposite infinities.
-    /// Check the entire graph since separate roots can share a cache.
-    pub fn observes_zero_sign(&self) -> bool {
-        self.observes_zero_sign
+    /// Scalar multiplication short-circuits zero. A bulk cache fill can
+    /// instead produce -0 or NaN. Only skip fills if every node is bounded
+    /// and no operation can distinguish the signs of zero numerically.
+    pub fn can_skip_cache_fills(&self) -> bool {
+        self.skippable.len() == self.entries.len()
+    }
+
+    fn skip_range(&self, node: &GraphNode) -> Option<Interval> {
+        use GraphNode::*;
+        let child = |id: FunctionId| self.skippable[id.0];
+        // Spline locations and derivatives are raw pack floats. Reject
+        // degenerate segments and leave room for their intermediate products.
+        fn bounded_spline(spline: &CubicSpline<FunctionId>) -> bool {
+            match spline {
+                CubicSpline::Constant(value) => value.abs() <= 1e12,
+                CubicSpline::Multipoint(curve) => {
+                    curve
+                        .points
+                        .windows(2)
+                        .all(|p| p[0].location < p[1].location)
+                        && curve.points.iter().all(|p| {
+                            p.location.abs() <= 1e12
+                                && p.derivative.abs() <= 1e12
+                                && bounded_spline(&p.value)
+                        })
+                }
+            }
+        }
+        let bounds = match *node {
+            // Game coordinates and structure contributions are finite, even
+            // where the public interval API reports an unbounded range.
+            WorldField(super::WorldField::Beardifier | super::WorldField::BlendOffset) => {
+                Interval::symmetric(i32::MAX as f32).ok()?
+            }
+            DistanceToPoint { .. } => Interval::new(0.0, 3.0 * (u32::MAX as f32).powi(2)).ok()?,
+            Noise {
+                xz_scale, y_scale, ..
+            } if !xz_scale.is_finite()
+                || !y_scale.is_finite()
+                || xz_scale.abs() > 1e30
+                || y_scale.abs() > 1e30 =>
+            {
+                return None;
+            }
+            // Vanilla divides by the positive overworld factor. A divisor
+            // reaching either zero (or overflowing its reciprocal) is unsafe.
+            Binary {
+                kind: GraphBinary::Divide,
+                right,
+                ..
+            } if child(right).contains(0.0)
+                || child(right).min().abs().min(child(right).max().abs()) < f32::MIN_POSITIVE =>
+            {
+                return None;
+            }
+            Spline(ref spline) if !bounded_spline(spline) => return None,
+            // Min/max may propagate a zero's sign, but neither they nor the
+            // numeric comparisons in either choice distinguish it downstream.
+            Constant(_)
+            | Gradient { .. }
+            | Noise { .. }
+            | OffsetNoise { .. }
+            | BlendedNoise(_)
+            | EndIslands
+            | WorldField(super::WorldField::BlendAlpha)
+            | BlendDensity(_)
+            | Reference { .. }
+            | Clamp { .. }
+            | Choice { .. }
+            | Lerp { .. }
+            | Slice { .. }
+            | Cache(_)
+            | Interpolated { .. }
+            | Upscale { .. }
+            | Surface { .. }
+            | IntervalSelect { .. }
+            | Spline(_)
+            | Unary {
+                kind:
+                    GraphUnary::Abs
+                    | GraphUnary::Negate
+                    | GraphUnary::Square
+                    | GraphUnary::Cube
+                    | GraphUnary::HalfNegative
+                    | GraphUnary::QuarterNegative
+                    | GraphUnary::Squeeze,
+                ..
+            }
+            | Binary {
+                kind:
+                    GraphBinary::Add
+                    | GraphBinary::Subtract
+                    | GraphBinary::Multiply
+                    | GraphBinary::Minimum
+                    | GraphBinary::Maximum
+                    | GraphBinary::Divide,
+                ..
+            } => self.node_range(node, |id| Ok(child(id))).ok()?,
+            Unary {
+                kind: GraphUnary::Reciprocal | GraphUnary::Log | GraphUnary::Sqrt | GraphUnary::Sign,
+                ..
+            }
+            | Round { .. }
+            | Power { .. } => return None,
+        };
+        // Leave headroom for intermediate differences in interpolation.
+        (bounds.min() >= -1e30 && bounds.max() <= 1e30).then_some(bounds)
     }
     pub fn insert(&mut self, node: GraphNode) -> Result<FunctionId, CompileError> {
         if let GraphNode::Reference {
@@ -538,16 +642,11 @@ impl DensityGraph {
             return Err(CompileError::NestingTooDeep);
         }
         let id = FunctionId(self.entries.len());
-        self.observes_zero_sign |= matches!(
-            node,
-            GraphNode::Unary {
-                kind: GraphUnary::Reciprocal,
-                ..
-            } | GraphNode::Binary {
-                kind: GraphBinary::Divide,
-                ..
-            } | GraphNode::Power { .. }
-        );
+        if self.can_skip_cache_fills()
+            && let Some(bounds) = self.skip_range(&node)
+        {
+            self.skippable.push(bounds);
+        }
         let equality_id = *self.equal.entry(key.clone()).or_insert(id);
         self.entries.push(Entry {
             definition: Definition::Node(node),
@@ -721,6 +820,13 @@ impl DensityGraph {
             }
             Definition::Node(node) => node,
         };
+        self.node_range(node, |id| self.range(id))
+    }
+    fn node_range(
+        &self,
+        node: &GraphNode,
+        mut range: impl Fn(FunctionId) -> Result<Interval, CompileError>,
+    ) -> Result<Interval, CompileError> {
         Ok(match *node {
             GraphNode::EndIslands => Interval::new(-0.84375, 0.5625)?,
             GraphNode::WorldField(field) => field.range(),
@@ -733,19 +839,19 @@ impl DensityGraph {
                 Interval::new(min, max)?.multiply_range(Interval::exact(4.0)?)
             }
             GraphNode::BlendedNoise(definition) => definition.range()?,
-            GraphNode::Spline(ref spline) => spline.try_range(&mut |id| self.range(id))?,
+            GraphNode::Spline(ref spline) => spline.try_range(&mut range)?,
             GraphNode::Constant(v) => Interval::exact(v)?,
             GraphNode::Gradient { low, high, .. } => Interval::encapsulating_values(low, high),
             GraphNode::DistanceToPoint { .. } => Interval::new(0.0, f32::INFINITY)?,
             GraphNode::IntervalSelect { ref branches, .. } => {
                 let ranges = branches
                     .iter()
-                    .map(|id| self.range(*id))
+                    .map(|id| range(*id))
                     .collect::<Result<Vec<_>, _>>()?;
                 Interval::encapsulating(&ranges)?
             }
             GraphNode::Unary { kind, input } => {
-                let range = self.range(input)?;
+                let range = range(input)?;
                 match kind {
                     GraphUnary::Abs => range.abs(),
                     GraphUnary::Square => range.square(),
@@ -758,8 +864,8 @@ impl DensityGraph {
                 }
             }
             GraphNode::Binary { kind, left, right } => {
-                let left = self.range(left)?;
-                let right = self.range(right)?;
+                let left = range(left)?;
+                let right = range(right)?;
                 match kind {
                     GraphBinary::Add => left.add_range(right),
                     GraphBinary::Subtract => left.subtract_range(right),
@@ -774,29 +880,27 @@ impl DensityGraph {
                 input,
                 multiple,
             } => {
-                let multiple = self.range(multiple)?;
-                self.range(input)?
+                let multiple = range(multiple)?;
+                range(input)?
                     .divide_range(multiple)
                     .map_monotonic(|v| mode.integer(v))?
                     .multiply_range(multiple)
             }
-            GraphNode::Power { base, exponent } => self.range(base)?.power(self.range(exponent)?),
-            GraphNode::Clamp { input, min, max } => self.range(input)?.clamp(min, max)?,
+            GraphNode::Power { base, exponent } => range(base)?.power(range(exponent)?),
+            GraphNode::Clamp { input, min, max } => range(input)?.clamp(min, max)?,
             GraphNode::Choice {
                 inside, outside, ..
-            } => Interval::encapsulating(&[self.range(inside)?, self.range(outside)?])?,
+            } => Interval::encapsulating(&[range(inside)?, range(outside)?])?,
             GraphNode::Lerp {
                 alpha,
                 first,
                 second,
-            } => self
-                .range(alpha)?
-                .lerp_ranges(self.range(first)?, self.range(second)?),
-            GraphNode::Upscale { input, axes } => super::upscale_range(self.range(input)?, axes)?,
+            } => range(alpha)?.lerp_ranges(range(first)?, range(second)?),
+            GraphNode::Upscale { input, axes } => super::upscale_range(range(input)?, axes)?,
             // Vanilla compiles interpolation to an UpscaleFunction with
             // linear axes, whose range applies the coefficient hulls.
             GraphNode::Interpolated { input, xz, y } => super::upscale_range(
-                self.range(input)?,
+                range(input)?,
                 [
                     UpscaleAxis {
                         mode: UpscaleMode::InterpolateLinear,
@@ -815,10 +919,10 @@ impl DensityGraph {
             GraphNode::Slice { input, .. }
             | GraphNode::Cache(input)
             | GraphNode::BlendDensity(input)
-            | GraphNode::Reference { input, .. } => self.range(input)?,
+            | GraphNode::Reference { input, .. } => range(input)?,
             GraphNode::Surface { upper, lower, .. } => Interval::new(
                 lower as f32,
-                super::arithmetic::java_max(lower as f32, self.range(upper)?.max()),
+                super::arithmetic::java_max(lower as f32, range(upper)?.max()),
             )?,
         })
     }
