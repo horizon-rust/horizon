@@ -2441,7 +2441,7 @@ mod tests {
                 center: [1.0, 2.0, 3.0],
                 radius: 4.0,
                 block_count: 5,
-                particle: Some(Particle {
+                particle: Some(crate::entity_data::Particle {
                     id: crate::adapter::pinned_ids::particle_type::EXPLOSION,
                     data: None,
                 }),
@@ -2462,7 +2462,12 @@ mod tests {
                     .then(|| [(); 3].map(|()| r.f64().unwrap()))
             };
             let sent = s.clientbound(&blast.encode()).unwrap().unwrap();
-            assert_eq!(knockback(sent), Some(push), "{version:?}");
+            // `add_entity_motion` carries its vector as an LpVec3, which rounds it.
+            let got = knockback(sent).expect("no knockback");
+            assert!(
+                got.iter().zip(push).all(|(a, b)| (a - b).abs() < 1e-3),
+                "{version:?}: {got:?}"
+            );
             // The next blast doesn't push again.
             let sent = s.clientbound(&blast.encode()).unwrap().unwrap();
             assert_eq!(knockback(sent), None, "{version:?}");
@@ -5753,7 +5758,7 @@ mod tests {
             radius: 3.0,
             block_count: 0,
             // 26.4's falling_dust (37) and entity.generic.explode (501).
-            particle: Some(Particle {
+            particle: Some(crate::entity_data::Particle {
                 id: 37,
                 data: Some(D::State(1000)),
             }),
