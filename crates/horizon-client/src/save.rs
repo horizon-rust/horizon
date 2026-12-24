@@ -8357,6 +8357,8 @@ fn decode_lod_surfaces_with(
             spans: crate::lod::Spans::new(),
         }));
     let mut water = [None; 256];
+    // The height of each column's snow layer, if it has one over its top block.
+    let mut snow = [None; 256];
     let light = lod_light_layers(&sections, layout, sky_light);
     let mut states = BTreeMap::new();
     let mut indices = [0u16; 4096];
@@ -8365,11 +8367,13 @@ fn decode_lod_surfaces_with(
             let Tag::List(palette) = blocks.get("palette")? else {
                 return None;
             };
+            let mut layers = Vec::with_capacity(palette.len());
             // Resolve each state once per palette, rather than parsing NBT for every block.
             let palette: Vec<_> = palette
                 .iter()
                 .map(|entry| {
                     let descriptor = BlockState::from_nbt(entry).ok()?;
+                    layers.push(descriptor.name == "minecraft:snow");
                     let state = *states.entry(descriptor.clone()).or_insert_with(|| {
                         registry
                             .id(&descriptor)
@@ -8383,6 +8387,13 @@ fn decode_lod_surfaces_with(
             let length = lod_palette_indices(blocks, &mut indices, 4)?;
             if indices.iter().any(|&index| usize::from(index) >= length) {
                 return None;
+            }
+            if layers.contains(&true) {
+                for (index, &block) in indices.iter().enumerate().rev() {
+                    if layers[usize::from(block)] {
+                        snow[index % 256].get_or_insert(section_y * 16 + (index / 256) as i32);
+                    }
+                }
             }
             // The air above the ground, mostly: nothing here is far terrain.
             if !palette.iter().flatten().any(|&(_, _, kept)| kept) {
@@ -8468,8 +8479,9 @@ fn decode_lod_surfaces_with(
     // Spans are pushed top down, so the reverse puts the topmost last, as
     // `Column::from_chunk` leaves them. Water keeps the chunk's own light,
     // a level less per block, as the generator's far columns shade it.
-    for column in &mut *columns {
+    for (column, snow) in columns.iter_mut().zip(snow) {
         column.spans.reverse();
+        column.mark_snow(|y| snow == Some(y));
     }
     Some(Arc::from(columns))
 }

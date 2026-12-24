@@ -18,7 +18,7 @@ use super::{
     biome_chunk::{BiomeChunk, BiomeRegionError, BlockBiomeChunk, bake_block_biomes},
     biome_chunks::BiomeChunks,
     biome_source::{BiomeSourceCatalog, ResolvedBiomeSource, regions::RegionLayout},
-    biome_temperature::{BiomeTemperature, BiomeTemperatureSettings},
+    biome_temperature::{BiomeTemperature, BiomeTemperatureSettings, Precipitation},
     carver::{CarverCatalog, WorldCarver, generate_carving_mask_seeded},
     carving::{CarvingBlocks, apply_carving_mask_shared},
     climate::{ClimateSampler, decode_parameter, quantize},
@@ -1787,6 +1787,13 @@ impl<R: RandomSource> Pipeline<R>
 where
     R::Positional: Clone + Send + Sync,
 {
+    /// `Biome.shouldSnow` on top of a far sample, but for what the block there is.
+    fn snows_on(&self, worker: &mut WorkerState, sample: &SurfaceSample, x: i32, z: i32) -> bool {
+        sample.water.is_none()
+            && worker.temperatures[sample.biome.0 as usize]
+                .precipitation_at(BlockPos::new(x, sample.height, z), self.settings.sea_level)
+                == Precipitation::Snow
+    }
     /// WorldGenRegion's level random, positioned at the center chunk.
     fn region_random_at(&self, center: ChunkPos) -> R {
         self.root
@@ -3146,6 +3153,7 @@ where
                 state,
                 water,
                 biome,
+                snows: false,
             });
         }
         let y = height - 1;
@@ -3195,12 +3203,16 @@ where
                 spans.insert(index, (y, max, state));
             }
         }
-        Some(SurfaceSample {
+        drop(material);
+        let mut sample = SurfaceSample {
             height,
             state,
             water,
             biome,
-        })
+            snows: false,
+        };
+        sample.snows = self.snows_on(worker, &sample, x, z);
+        Some(sample)
     }
     fn lod_grid(
         &self,
@@ -3561,9 +3573,18 @@ where
                     state,
                     water,
                     biome,
+                    snows: false,
                 }),
                 spans,
             ));
+        }
+        drop(material);
+        for (index, (sample, _)) in result.iter_mut().enumerate() {
+            if let Some(sample) = sample {
+                let wx = x + (index % side) as i32 * width;
+                let wz = z + (index / side) as i32 * width;
+                sample.snows = self.snows_on(worker, sample, wx, wz);
+            }
         }
         Ok(result)
     }
@@ -3719,6 +3740,7 @@ impl OverworldGenerator {
                     state,
                     water,
                     biome: sample.biome,
+                    snows: sample.snows,
                 });
             }
         }
@@ -4104,6 +4126,8 @@ pub struct SurfaceSample {
     pub state: BlockStateId,
     pub water: Option<(i32, BlockStateId)>,
     pub biome: BiomeId,
+    /// Snow falls on it: it stands in the open, where its biome is cold enough.
+    pub snows: bool,
 }
 
 pub type LodColumn = (Option<SurfaceSample>, Vec<(i32, i32, BlockStateId)>);
