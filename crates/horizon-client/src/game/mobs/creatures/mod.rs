@@ -6439,16 +6439,14 @@ impl Game<'_> {
                     .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
                     && predicate_allows(self)
             }
-            None => match (p.owner_uuid)
-                .and_then(|u| self.far_player(horizon_client::lan::playerdata::ints_uuid(u)))
-            {
-                // Another region holds the player who shot it.
-                Some(far) => {
+            None => match p.owner_uuid.and_then(|u| {
+                self.online_player_mode(horizon_client::lan::playerdata::ints_uuid(u))
+            }) {
+                // Another level or region holds the player who shot it.
+                Some(mode) => {
                     let at = BlockPos::new(pos[0], pos[1], pos[2]);
-                    let adventure = (far.place).is_some_and(|p| {
-                        super::game_mode::mode_from_id(p.game_mode) == GameMode::Adventure
-                    });
-                    self.far_player_may_interact_at(far.uuid, at)
+                    let adventure = super::game_mode::mode_from_id(mode) == GameMode::Adventure;
+                    p.owner_uuid.is_some_and(|u| self.owner_may_interact(u, at))
                         && (!adventure || predicate_allows(self))
                 }
                 None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
@@ -9819,7 +9817,8 @@ impl Game<'_> {
             if !culling.rays_only() {
                 self.rendered_mobs.set(self.rendered_mobs.get() + 1);
             }
-            let packed = posed.map_or_else(|| self.mob_packed_light(mob, alpha), |(_, light)| light);
+            let packed =
+                posed.map_or_else(|| self.mob_packed_light(mob, alpha), |(_, light)| light);
             // The mods' pre hooks (a player's `render_player_pre`, then `render_living_pre`),
             // before any of the vanilla model's parts (a sulfur cube's swallowed block) are
             // drawn. A cancel skips the rest of the entity's drawing and its post hooks; the
@@ -12194,6 +12193,10 @@ impl horizon_client::arrows::OwnerLookup for Game<'_> {
             found,
             None | Some(super::commands::Target::Player | super::commands::Target::Guest(_))
         )
+    }
+    fn owner_may_interact(&self, uuid: [i32; 4], pos: BlockPos) -> bool {
+        let uuid = horizon_client::lan::playerdata::ints_uuid(uuid);
+        self.online_player_mode(uuid).is_none() || self.online_player_may_interact_at(uuid, pos)
     }
 }
 

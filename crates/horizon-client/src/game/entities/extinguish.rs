@@ -25,26 +25,33 @@ impl Game<'_> {
         let Some(conn) = guest else {
             return self.may_interact_at(pos);
         };
-        let protected = self
-            .lan
-            .as_ref()
-            .and_then(|host| host.hub.guests.connection_index(conn))
-            .is_some_and(|gi| self.under_spawn_protection(gi, [pos.x, pos.y, pos.z]));
-        !protected
-            && self
-                .border
-                .geometry()
-                .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
+        let uuid = (self.lan.as_ref()).and_then(|host| Some(host.hub.guest(conn)?.uuid));
+        uuid.map_or_else(
+            || self.pos_inside_border(pos),
+            |uuid| self.online_player_may_interact_at(uuid, pos),
+        )
     }
-    /// [`Self::shooter_may_interact_at`] for the player `uuid`, whom another region holds.
-    pub(super) fn far_player_may_interact_at(&self, uuid: u128, pos: BlockPos) -> bool {
+    /// [`Self::shooter_may_interact_at`] for the player `uuid`, who may be in another level or region:
+    /// `isUnderSpawnProtection` asks about the projectile's level, not theirs.
+    pub(super) fn online_player_may_interact_at(&self, uuid: u128, pos: BlockPos) -> bool {
         let radius = (self.lan.as_ref()).and_then(|host| self.spawn_protection_for(host, uuid));
         let at = [pos.x, pos.y, pos.z];
         !radius.is_some_and(|radius| self.spawn_protects(radius, self.dim.id(), at))
-            && self
-                .border
-                .geometry()
-                .is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
+            && self.pos_inside_border(pos)
+    }
+    /// The game mode of the player `uuid` while they are on the server: `Projectile.getOwner` finds them in any level
+    /// (`EntityReference.getEntity` asks `getEntityInAnyDimension`).
+    pub(super) fn online_player_mode(&self, uuid: u128) -> Option<i32> {
+        let hub = &self.lan.as_ref()?.hub;
+        let here = hub.guests.iter().find(|g| g.uuid == uuid);
+        here.map(|g| g.game_mode).or_else(|| {
+            let far = hub.far_player(uuid)?;
+            Some(far.place.map_or(0, |place| place.game_mode))
+        })
+    }
+    fn pos_inside_border(&self, pos: BlockPos) -> bool {
+        let border = self.border.geometry();
+        border.is_within_bounds(f64::from(pos.x), f64::from(pos.z), 0.0)
     }
     /// `Entity.applyEffectsFromBlocks` along a server player's moves: the
     /// blocks that put the fire out (`PowderSnowBlock.entityInside`'s

@@ -224,7 +224,7 @@ impl Game<'_> {
     }
     /// A guest in this level whose UUID is `uuid`: the connection a mob's
     /// `Who::Player` then names.
-    pub(in crate::game) fn guest_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
+    fn guest_by_uuid(&self, uuid: [i32; 4]) -> Option<u32> {
         let dimension = self.dim.id();
         self.lan
             .as_ref()?

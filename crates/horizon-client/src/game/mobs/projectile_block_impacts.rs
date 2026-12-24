@@ -3,7 +3,6 @@ use super::{Game, creatures::ProjectileHitter};
 use horizon_client::{
     Result,
     arrows::{ArrowEvent, BlockReaction, OwnerLookup, burning_reaction},
-    lan::playerdata::ints_uuid,
     mobs::Who,
     projectiles::Projectile,
 };
@@ -42,27 +41,19 @@ impl Game<'_> {
             return;
         };
         let pos = BlockPos::new(pos[0], pos[1], pos[2]);
-        // A projectile that only knows its owner's UUID (a loaded one) may have a guest here.
-        let guest = p.guest.or_else(|| match (p.owner, p.owner_uuid) {
-            (None, Some(uuid)) => self.guest_by_uuid(uuid),
-            _ => None,
-        });
         // `Projectile.mayInteract`; a player here is asked as the event lands.
         let may_interact = match (p.owner, p.owner_uuid) {
             (Some(Who::Player), _) | (None, None) => true,
-            (None, _) if guest.is_some() => true,
             (Some(Who::Mob(owner)), _) => self.can_entity_grief(Some(owner)),
-            (None, Some(uuid)) => match self.far_player(ints_uuid(uuid)) {
-                Some(far) => self.far_player_may_interact_at(far.uuid, pos),
-                None => !self.non_player_entity(uuid) || self.can_entity_grief(None),
-            },
+            (None, Some(uuid)) if self.non_player_entity(uuid) => self.can_entity_grief(None),
+            (None, Some(uuid)) => self.owner_may_interact(uuid, pos),
         };
         if may_interact || matches!(reaction, BlockReaction::LightCandle(_)) {
             let event = ArrowEvent::Block {
                 pos,
                 reaction,
                 owner: p.owner,
-                guest,
+                guest: p.guest,
             };
             self.arrow_event(p.position, event);
         }
