@@ -23,6 +23,15 @@ fn dropped_item_stack(kind: &str, data: Option<&[(u8, i32, Value)]>) -> Option<O
         })
 }
 
+/// The drawn stack, unless the last one sent is empty or unreadable: the item keeps being drawn
+/// as it was then, but that is no longer its stack. `sent` is `None` when nothing was sent.
+fn read_stack(sent: Option<Option<ItemStack>>, drawn: Option<ItemStack>) -> Option<ItemStack> {
+    match sent {
+        Some(None) => None,
+        sent => drawn.or_else(|| sent.flatten()),
+    }
+}
+
 /// The stack of the dropped item `id` as it is drawn and shrunk by pickups.
 fn drawn_stack<'a>(
     mut dropped: impl Iterator<Item = &'a ItemEntity>,
@@ -33,21 +42,19 @@ fn drawn_stack<'a>(
 
 impl Game<'_> {
     /// `ItemEntity.getItem` as this client holds it. A player's partial pickup sends no take
-    /// packet, so the count stays until the server sends the stack again. `None` for a stale handle, an entity this
-    /// client is not shown, another kind of entity, an empty stack, or one it cannot read.
+    /// packet, so the count stays until the server sends the stack again. `None` for a stale
+    /// handle, an entity this client is not shown, another kind of entity, an empty stack, or one
+    /// it cannot read.
     pub(super) fn client_item_entity_stack(&self, entity: EntityRef) -> Option<ItemStack> {
         let (kind, _) = self.native_client_tracked(entity)?;
-        let id = super::entity_id_to_wire(entity.id());
-        // The drawn item is kept current with the entity data and shrunk by a pickup, as
-        // vanilla's one `ItemEntity.getItem` stack is.
-        if kind == "minecraft:item"
-            && let Some(stack) = drawn_stack(self.dropped.iter(), id as u32)
-        {
-            return Some(stack);
+        if kind != "minecraft:item" {
+            return None;
         }
-        let data = self.remote.as_ref()?.entity_mirror.data(id);
-        let stack = dropped_item_stack(kind, data)?;
-        self.to_stack(&stack)
+        let id = super::entity_id_to_wire(entity.id());
+        let data = self.remote.as_ref().and_then(|r| r.entity_mirror.data(id));
+        let sent = dropped_item_stack(kind, data).map(|stack| self.to_stack(&stack));
+        // The drawn item is shrunk by a pickup, as vanilla's one `ItemEntity.getItem` stack is.
+        read_stack(sent, drawn_stack(self.dropped.iter(), id as u32))
     }
 }
 
@@ -79,6 +86,16 @@ mod tests {
         let dropped = [drop];
         assert_eq!(drawn_stack(dropped.iter(), 9).map(|s| s.count), Some(3));
         assert!(drawn_stack(dropped.iter(), 10).is_none());
+    }
+
+    #[test]
+    fn an_empty_replacement_hides_the_item_still_drawn() {
+        let drawn = || Some(ItemStack::new("minecraft:stone", 3));
+        assert!(read_stack(Some(None), drawn()).is_none());
+        // A valid stack sent before a pickup: the drawn, shrunk count wins.
+        let sent = Some(Some(ItemStack::new("minecraft:stone", 5)));
+        assert_eq!(read_stack(sent, drawn()).map(|s| s.count), Some(3));
+        assert_eq!(read_stack(None, drawn()).map(|s| s.count), Some(3));
     }
 
     #[test]
