@@ -989,99 +989,18 @@ fn with_subgroups(source: &str, subgroups: bool) -> String {
     if !subgroups {
         return source.to_owned();
     }
-    const SUBGROUP_SCAN: &str = r#"fn wg_reduce_sum(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> vec4<u32> {
-    let sg_id = lane / sg_size;
-    let num_sg = (256u + sg_size - 1u) / sg_size;
-    let sg_sum = subgroupAdd(vals);
-    if sg_lane == 0u {
-        partial[sg_id] = sg_sum;
-    }
-    workgroupBarrier();
-    if sg_id == 0u {
-        var acc = vec4<u32>(0u);
-        for (var base = 0u; base < num_sg; base += sg_size) {
-            let idx = base + sg_lane;
-            var v = vec4<u32>(0u);
-            if idx < num_sg {
-                v = partial[idx];
-            }
-            acc += subgroupAdd(v);
-        }
-        if sg_lane == 0u {
-            partial[0] = acc;
-        }
-    }
-    workgroupBarrier();
-    let res = partial[0];
-    workgroupBarrier();
-    return res;
-}
-
-fn wg_exclusive_scan(vals: vec4<u32>, lane: u32, sg_lane: u32, sg_size: u32) -> ScanOut {
-    let sg_id = lane / sg_size;
-    let num_sg = (256u + sg_size - 1u) / sg_size;
-    let excl_sub = subgroupExclusiveAdd(vals);
-    let sg_sum = subgroupAdd(vals);
-    if sg_lane == 0u {
-        partial[sg_id] = sg_sum;
-    }
-    workgroupBarrier();
-    if sg_id == 0u {
-        var acc = vec4<u32>(0u);
-        for (var base = 0u; base < num_sg; base += sg_size) {
-            let idx = base + sg_lane;
-            var v = vec4<u32>(0u);
-            if idx < num_sg {
-                v = partial[idx];
-            }
-            let excl_v = subgroupExclusiveAdd(v);
-            if idx < num_sg {
-                partial[idx] = acc + excl_v;
-            }
-            acc += subgroupAdd(v);
-        }
-        if sg_lane == 0u {
-            partial[255] = acc;
-        }
-    }
-    workgroupBarrier();
-    let excl = partial[sg_id] + excl_sub;
-    let total = partial[255];
-    workgroupBarrier();
-    return ScanOut(excl, total);
-}"#;
-    let start = source
-        .find("// SUBGROUP_SCAN_START")
-        .expect("SUBGROUP_SCAN_START marker");
-    let end = source
-        .find("// SUBGROUP_SCAN_END")
-        .expect("SUBGROUP_SCAN_END marker")
-        + "// SUBGROUP_SCAN_END".len();
-    let mut out = String::with_capacity(source.len() + 256);
-    out.push_str(&source[..start]);
-    out.push_str(SUBGROUP_SCAN);
-    out.push_str(&source[end..]);
-    out
-        .replace(
-            "fn scan(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {\n    scan_page(group.x, lane, 0u, 0u, 1u);\n}",
-            "fn scan(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32, @builtin(subgroup_size) sg_size: u32) {\n    scan_page(group.x, lane, 0u, sg_lane, sg_size);\n}",
-        )
-        .replace(
-            "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {\n    scan_page(group.x, lane, 1u, 0u, 1u);\n}",
-            "fn scan2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32, @builtin(subgroup_size) sg_size: u32) {\n    scan_page(group.x, lane, 1u, sg_lane, sg_size);\n}",
-        )
-        .replace(
-            "fn tally_add(quads: u32, hidden_one: u32, hidden_quads: u32, sg_lane: u32) {\n    if quads > 0u {\n        atomicAdd(&tally[0], quads);\n    }\n    if hidden_one > 0u {\n        atomicAdd(&tally[1], hidden_one);\n    }\n    if hidden_quads > 0u {\n        atomicAdd(&tally[2], hidden_quads);\n    }\n}",
-            "fn tally_add(quads: u32, hidden_one: u32, hidden_quads: u32, sg_lane: u32) {\n    let sq = subgroupAdd(quads);\n    let sh = subgroupAdd(hidden_one);\n    let shq = subgroupAdd(hidden_quads);\n    if sg_lane == 0u {\n        if sq > 0u { atomicAdd(&tally[0], sq); }\n        if sh > 0u { atomicAdd(&tally[1], sh); }\n        if shq > 0u { atomicAdd(&tally[2], shq); }\n    }\n}",
-        )
-        .replace(
-            "fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32) {",
-            "fn count2(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_index) lane: u32, @builtin(subgroup_invocation_id) sg_lane: u32) {",
-        )
-        .replace(
-            "tally_add(quads, hidden_one, hidden_quads, 0u);",
-            "tally_add(quads, hidden_one, hidden_quads, sg_lane);",
-        )
+    // The scan needs prefixes in local invocation order. WGSL does not require
+    // subgroup lanes to be contiguous or in that order. Only reduce the unordered
+    // statistics here, with the first active lane contributing each subgroup.
+    source.replace(
+        "add_counts(quads, hidden_one, hidden_quads);",
+        r#"let sq = subgroupAdd(quads);
+    let sh = subgroupAdd(hidden_one);
+    let shq = subgroupAdd(hidden_quads);
+    if subgroupExclusiveAdd(1u) == 0u {
+        add_counts(sq, sh, shq);
+    }"#,
+    )
 }
 
 impl BoxTest {
@@ -1366,6 +1285,14 @@ impl GpuCulling {
     }
 
     fn create(device: &wgpu::Device, test: Option<OcclusionTest<'_>>) -> Option<Self> {
+        Self::create_with_shader(device, test, include_str!("gpu_culling.wgsl"))
+    }
+
+    fn create_with_shader(
+        device: &wgpu::Device,
+        test: Option<OcclusionTest<'_>>,
+        source: &str,
+    ) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
         let memory = device.push_error_scope(wgpu::ErrorFilter::OutOfMemory);
@@ -1395,10 +1322,6 @@ impl GpuCulling {
                 storage(8, true),
             ],
         });
-        let source = with_subgroups(
-            include_str!("gpu_culling.wgsl"),
-            device.features().contains(wgpu::Features::SUBGROUP),
-        );
         let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("GPU culling"),
             source: wgpu::ShaderSource::Wgsl(source.into()),
@@ -3417,8 +3340,9 @@ mod tests {
     fn device(adapter: &wgpu::Adapter, name: &str) -> Option<(wgpu::Device, wgpu::Queue)> {
         let needed =
             wgpu::Features::MULTI_DRAW_INDIRECT_COUNT | wgpu::Features::INDIRECT_FIRST_INSTANCE;
-        let timing = adapter.features()
-            & (wgpu::Features::TIMESTAMP_QUERY
+        let optional = adapter.features()
+            & (wgpu::Features::SUBGROUP
+                | wgpu::Features::TIMESTAMP_QUERY
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_PASSES
                 | wgpu::Features::TIMESTAMP_QUERY_INSIDE_ENCODERS
                 | wgpu::Features::SHADER_EARLY_DEPTH_TEST);
@@ -3429,7 +3353,7 @@ mod tests {
         }
         eprintln!("GPU culling on {} ({name})", adapter.get_info().name);
         pollster::block_on(adapter.request_device(&wgpu::DeviceDescriptor {
-            required_features: needed | timing,
+            required_features: needed | optional,
             ..Default::default()
         }))
         .ok()
@@ -3505,7 +3429,12 @@ mod tests {
         // So have the sections' buckets and whether a frame has an eye.
         let mut shapes = Rng(0x3C6E_F372_FE94_F82B);
         let (min_y, height) = (-64, 24);
-        let mut gpu = GpuCulling::new(device, None).expect("the pass");
+        // Model a GPU with adjacent local invocation IDs exchanged within
+        // each subgroup. All 256 blocks still participate, in a different
+        // order from the hardware lanes. The draw order must stay the same.
+        let source = include_str!("gpu_culling.wgsl")
+            .replace("scan_page(group.x, lane,", "scan_page(group.x, lane ^ 1u,");
+        let mut gpu = GpuCulling::create_with_shader(device, None, &source).expect("the pass");
         let mut uploads = Uploads::new(device);
         let mut held: BTreeMap<u32, (Placed, Sides)> = BTreeMap::new();
         // Fading sections the frustum and the graph keep, left to the CPU.
