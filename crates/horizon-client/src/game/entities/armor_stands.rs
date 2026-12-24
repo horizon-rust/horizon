@@ -1990,8 +1990,8 @@ impl Game<'_> {
     ///   stand reaching into snow with its head freezes and is put out,
     ///   measured against the server);
     /// - a burning stand melts that snow (`runBefore(EXTINGUISH)`:
-    ///   `destroyBlock` under `mobGriefing`, a stand being no player), and
-    ///   EXTINGUISH's `clearFire` puts it out;
+    ///   `destroyBlock` under `mobGriefing`, a stand being no player) or takes
+    ///   a level out of a cauldron, and EXTINGUISH's `clearFire` puts it out;
     /// - FREEZE adds a tick (up to `getTicksRequiredToFreeze`) while the stand
     ///   can freeze; otherwise it thaws by two. A fire block (`CLEAR_FREEZE`)
     ///   or lava (`igniteForTicks`) clears the freeze first, so it ends at 0.
@@ -2011,19 +2011,26 @@ impl Game<'_> {
                 &*facts.get(self.world.block(p.x, p.y, p.z)).name == "minecraft:powder_snow"
             })
         };
-        if !snow.is_empty() {
-            if a.fire_ticks > 0
-                && self
-                    .ui
-                    .rules
-                    .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
-            {
-                for &pos in &snow {
-                    self.powder_snow_melt_nonplayer(pos);
-                }
+        let put_out_by = if a.fire_ticks > 0 && !Entity::no_physics(a, a.no_physics) {
+            let registry = self.pack.assets.registry;
+            let fall = a.enchantment_fall_distance;
+            horizon_client::block_contact::put_out_by(
+                a.previous,
+                a.position,
+                a.bounds(),
+                fall,
+                |p| registry.state(self.world.block(p.x, p.y, p.z)),
+            )
+        } else {
+            Vec::new()
+        };
+        if !put_out_by.is_empty() {
+            let at = [a.position.x, a.position.y, a.position.z];
+            self.armor_stands[i].fire_ticks = 0;
+            for pos in put_out_by {
+                self.put_out_by_block(pos);
             }
-            let a = &mut self.armor_stands[i];
-            a.fire_ticks = a.fire_ticks.min(0);
+            self.extinguish_sound(at);
         }
         let a = &self.armor_stands[i];
         let id = a.id;
