@@ -477,7 +477,8 @@ unsafe fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: u64
     if let Some(slot) = ring.reserve(if copy == 0 { MAX_FRAMES * 8 } else { copied }) {
         if copy == 0 {
             // SAFETY: the slot's payload holds MAX_FRAMES words, 8-aligned.
-            let frames = unsafe { std::slice::from_raw_parts_mut(slot.payload().cast(), MAX_FRAMES) };
+            let frames =
+                unsafe { std::slice::from_raw_parts_mut(slot.payload().cast(), MAX_FRAMES) };
             // SAFETY: bounds are this thread's stack and the registers are its stopped ones (the caller's contract).
             let depth = unsafe { unwind::walk(regs.pc, regs.fp, regs.sp, bounds, frames) };
             slot.write(TAG_FRAMES, depth * 8, tag, regs, state.context());
