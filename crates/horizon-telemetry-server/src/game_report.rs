@@ -291,7 +291,7 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
     );
     let head = parts.join("\n\n");
     let log = get("log");
-    let body = if log.is_empty() {
+    let mut body = if log.is_empty() {
         format!("{head}\n\n{footer}")
     } else {
         // The log's end matters most: its start goes when the issue would be too long.
@@ -304,6 +304,11 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
             code(&kept)
         )
     };
+    // Escaping lengthens text, so a report full of it can pass GitHub's limit without any log:
+    // it would be refused at every try.
+    if let Some((end, _)) = body.char_indices().nth(MAX_ISSUE_CHARS) {
+        body.truncate(end);
+    }
     let mut labels = vec![LABEL.to_owned()];
     if bug {
         labels.push("bug".into());
@@ -317,5 +322,19 @@ pub fn issue(fields: &Map<String, Value>) -> Issue {
         title: neutralise(get("title")),
         body,
         labels,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn a_report_that_escaping_lengthens_still_fits_an_issue() {
+        let rows = vec![json!(["<".repeat(200), "<".repeat(200)]); 60];
+        let fields = json!({ "category": "bug", "title": "x", "system": rows });
+        let body = issue(fields.as_object().unwrap()).body;
+        assert!(body.chars().count() <= 65_536, "{}", body.chars().count());
     }
 }
