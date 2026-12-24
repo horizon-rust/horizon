@@ -943,7 +943,8 @@ fn a_derailed_cart_on_the_ground_drops_a_step_under_the_move_threshold() {
 }
 
 /// #28183: `AbstractMinecart.createMinecart` makes the cart the used item's entity data
-/// names, and none for a type that is no minecart or a removed component.
+/// names. A type that is no minecart or a removed component makes none, and
+/// `MinecartItem.useOn`'s FAIL ends the click.
 #[test]
 #[ignore = "daily"]
 fn a_used_minecart_item_places_the_type_its_entity_data_names() {
@@ -988,7 +989,10 @@ fn a_used_minecart_item_places_the_type_its_entity_data_names() {
         ] {
             let mut stack = ItemStack::new(&format!("minecraft:{item}"), 1);
             stack.data_mut().set_other(key, Some(data));
-            assert_eq!(game.place_minecart(&hit, &stack), expected.is_some());
+            game.use_failed = false;
+            let ended = game.place_minecart(&hit, &stack);
+            assert_eq!(ended, item == "minecart", "{item} {key}");
+            assert_eq!(game.use_failed, ended && expected.is_none(), "{item} {key}");
             let kinds: Vec<CartKind> = game.carts.iter().map(|c| c.kind).collect();
             assert_eq!(kinds, Vec::from_iter(expected), "{item} {key}");
             game.carts.clear();
