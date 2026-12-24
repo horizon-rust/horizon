@@ -1004,10 +1004,6 @@ fn group_uses<'a>(uses: &UsesById, ids: impl Iterator<Item = &'a str>) -> Option
     Some(all)
 }
 
-#[expect(
-    clippy::too_many_arguments,
-    reason = "the start's inputs, each from another source"
-)]
 /// A member that didn't link for want of a function no member has (`LinkError::Unresolved`),
 /// when it depends on a native mod: it was built calling that library's code, which a wasm mod
 /// can't, since the two never link (horizon-rust/horizon#27537). Says so, naming the library, and
@@ -1060,6 +1056,10 @@ fn unresolved_across_targets(
     ))
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the start's inputs, each from another source"
+)]
 fn load_with_cache(
     std_member: &[u8],
     packages: Vec<WasmPackage>,
