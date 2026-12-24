@@ -2422,8 +2422,14 @@ impl Game<'_> {
                         )
                     })
                 });
-                self.spawn = (p.pos.dimension == "minecraft:overworld")
-                    .then(|| Vec3::new(f64::from(x) + 0.5, f64::from(y), f64::from(z) + 0.5));
+                self.spawn = Some(Vec3::new(
+                    f64::from(x) + 0.5,
+                    f64::from(y),
+                    f64::from(z) + 0.5,
+                ));
+                if let Some(r) = self.remote.as_mut() {
+                    r.spawn_dimension = Some(p.pos.dimension);
+                }
                 // 1.20.2 handleSetSpawn notified ReceivingLevelScreen here; the later
                 // LEVEL_CHUNKS_LOAD_START game event did not exist yet.
                 if let Some(r) = self.remote.as_mut()
