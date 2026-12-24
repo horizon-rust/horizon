@@ -20,14 +20,23 @@
 //! Where the buffer has no room for a chunk's choice, the chunk is drawn whole.
 
 use super::{arena::Arena, flat::Flat, pack_timing::PassTiming, upload::Uploads};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU8, Ordering},
+};
 
 /// Quads in a chunk at most: its draw's indices are within 16 bits.
 const CHUNK: u32 = 256;
 /// The words of the unculled quads' indices, at the start of the index buffer
 /// (quad_cull.wgsl's `PATTERN_WORDS`): 6 u16 a quad.
 const PATTERN_WORDS: u32 = CHUNK * 3;
-/// The words for the chosen quads' indices: 3 a quad, so 700,000 quads in 8 MiB.
+/// The words for the chosen quads' indices to start with: 3 a quad, so 700,000 quads in
+/// 8 MiB. A view that keeps more gets a bigger buffer (`grown`).
 const INDEX_WORDS: u32 = 2 << 20;
+/// The most they grow to: 128 MiB of buffer, what every device binds.
+const MAX_INDEX_WORDS: u32 = (1 << 25) - PATTERN_WORDS;
+/// Frames whose word count can be on its way back at once.
+const READBACKS: usize = 3;
 /// Frames that list fewer solid quads than this draw them without it: the passes cost more
 /// than they save (on an RTX 4060 at 1080p, a village at render distance 16, 300,000 quads,
 /// lost 0.06 ms a frame, and at 32, 800,000, gained 0.1 ms).
@@ -86,6 +95,31 @@ struct Shared {
     origins: wgpu::Buffer,
     globals: wgpu::Buffer,
 }
+
+/// The words to make room for after a frame that asked for `asked` of them with room for
+/// `words`: more once seven eighths are used, before a turn of the camera fills the rest.
+fn grown(words: u32, asked: u32) -> u32 {
+    if asked <= words / 8 * 7 {
+        return words;
+    }
+    (asked / 4)
+        .saturating_mul(5)
+        .checked_next_multiple_of(1 << 20)
+        .map_or(MAX_INDEX_WORDS, |n| n.min(MAX_INDEX_WORDS))
+        .max(words)
+}
+
+/// A frame's word count on its way back from the GPU.
+struct Readback {
+    buffer: wgpu::Buffer,
+    state: Arc<AtomicU8>,
+}
+
+/// `Readback::state`: free, copied to by a frame, waiting for the map, mapped.
+const FREE: u8 = 0;
+const COPIED: u8 = 1;
+const MAPPING: u8 = 2;
+const MAPPED: u8 = 3;
 
 /// Which frames the passes are for.
 #[derive(Default)]
@@ -211,6 +245,10 @@ pub struct QuadCull {
     vertices_layout: wgpu::BindGroupLayout,
     lists_layout: wgpu::BindGroupLayout,
     indices: wgpu::Buffer,
+    /// The words `indices` has for chosen quads, 0 until it is made, and those it should.
+    index_words: u32,
+    wanted_words: u32,
+    readbacks: [Readback; READBACKS],
     cursor: wgpu::Buffer,
     frame: wgpu::Buffer,
     chunks: wgpu::Buffer,
@@ -240,6 +278,16 @@ fn buffer(
         usage: usage | wgpu::BufferUsages::COPY_DST,
         mapped_at_creation: false,
     })
+}
+
+/// The indices: the pattern of the quads drawn whole, then `words` for the chosen ones.
+fn index_buffer(device: &wgpu::Device, words: u32) -> wgpu::Buffer {
+    buffer(
+        device,
+        "Quad culling indices",
+        u64::from(PATTERN_WORDS + words) * 4,
+        wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::INDEX,
+    )
 }
 
 fn entry(binding: u32, ty: wgpu::BufferBindingType) -> wgpu::BindGroupLayoutEntry {
@@ -353,12 +401,6 @@ impl QuadCull {
             })
         };
         let storage = wgpu::BufferUsages::STORAGE;
-        let indices = buffer(
-            device,
-            "Quad culling indices",
-            u64::from(PATTERN_WORDS + INDEX_WORDS) * 4,
-            storage | wgpu::BufferUsages::INDEX,
-        );
         Self {
             gate: Gate::default(),
             first: pipeline("cull_first"),
@@ -366,8 +408,25 @@ impl QuadCull {
             globals_layout,
             vertices_layout,
             lists_layout,
-            indices,
-            cursor: buffer(device, "Quad culling cursor", 4, storage),
+            // Made by the first frame that culls.
+            indices: index_buffer(device, 0),
+            index_words: 0,
+            wanted_words: INDEX_WORDS,
+            readbacks: std::array::from_fn(|_| Readback {
+                buffer: device.create_buffer(&wgpu::BufferDescriptor {
+                    label: Some("Quad culling count"),
+                    size: 4,
+                    usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST,
+                    mapped_at_creation: false,
+                }),
+                state: Default::default(),
+            }),
+            cursor: buffer(
+                device,
+                "Quad culling cursor",
+                4,
+                storage | wgpu::BufferUsages::COPY_SRC,
+            ),
             frame: buffer(
                 device,
                 "Quad culling frame",
@@ -397,6 +456,8 @@ impl QuadCull {
     pub(super) fn release(&mut self) {
         self.pages = Vec::new();
         self.shared = None;
+        // What this view grew the indices to goes too.
+        self.wanted_words = INDEX_WORDS;
     }
 
     /// For a dropped encoder, or a buffer the device would not make: nothing of what was
@@ -405,6 +466,44 @@ impl QuadCull {
         self.release();
         self.capacity = 0;
         self.run_capacity = 0;
+        self.index_words = 0;
+        // Counts copied by the dropped encoder never arrive: what they map is stale.
+        for r in &self.readbacks {
+            let _ = r
+                .state
+                .compare_exchange(COPIED, FREE, Ordering::AcqRel, Ordering::Acquire);
+        }
+    }
+
+    /// Takes in the word counts that came back, and asks for those of submitted frames.
+    fn read_counts(&mut self) {
+        for r in &self.readbacks {
+            match r.state.load(Ordering::Acquire) {
+                COPIED => {
+                    r.state.store(MAPPING, Ordering::Release);
+                    let state = r.state.clone();
+                    r.buffer
+                        .slice(..)
+                        .map_async(wgpu::MapMode::Read, move |result| {
+                            let next = if result.is_ok() { MAPPED } else { FREE };
+                            state.store(next, Ordering::Release);
+                        });
+                }
+                MAPPED => {
+                    let asked = r
+                        .buffer
+                        .slice(..)
+                        .get_mapped_range()
+                        .ok()
+                        .and_then(|m| m.first_chunk::<4>().copied())
+                        .map_or(0, u32::from_le_bytes);
+                    r.buffer.unmap();
+                    r.state.store(FREE, Ordering::Release);
+                    self.wanted_words = grown(self.wanted_words, asked);
+                }
+                _ => {}
+            }
+        }
     }
 
     /// After each world frame: a while without culling lets go of the pages, so a page the
@@ -438,6 +537,14 @@ impl QuadCull {
             hiz,
         } = lists;
         self.forget(encoder, arena);
+        self.read_counts();
+        if self.index_words != self.wanted_words {
+            self.index_words = self.wanted_words;
+            self.indices = index_buffer(device, self.index_words);
+            for page in self.pages.iter_mut().flatten() {
+                page.lists = None;
+            }
+        }
         (self.first_runs, self.first_chunks) = split_into(
             &mut self.list,
             &mut self.run_list,
@@ -491,7 +598,7 @@ impl QuadCull {
         uploads.buffer(encoder, &self.cursor, 0, bytemuck::bytes_of(&0u32));
         let frame = Frame {
             size: size.map(|s| s as f32),
-            capacity: INDEX_WORDS,
+            capacity: self.index_words,
             phase1: self.first_chunks,
         };
         uploads.buffer(encoder, &self.frame, 0, bytemuck::bytes_of(&frame));
@@ -656,6 +763,13 @@ impl QuadCull {
         });
         pass.set_pipeline(&self.second);
         self.dispatch(&mut pass, hiz, &self.run_list);
+        drop(pass);
+        // The words both passes asked for, for `grown`: read some frames on.
+        let free = |r: &&Readback| r.state.load(Ordering::Acquire) == FREE;
+        if let Some(r) = self.readbacks.iter().find(free) {
+            encoder.copy_buffer_to_buffer(&self.cursor, 0, &r.buffer, 0, 4);
+            r.state.store(COPIED, Ordering::Release);
+        }
     }
 
     /// Draws phase 1's chunks, or with `second` phase 2's, under the pipeline bound, with
@@ -700,6 +814,17 @@ impl QuadCull {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_indices_grow_before_they_are_full_and_stay_in_bounds() {
+        let start = super::INDEX_WORDS;
+        assert_eq!(super::grown(start, start / 2), start);
+        let more = super::grown(start, start);
+        assert!(more > start && more / 8 * 7 >= start);
+        // Never shrunk, and no bigger than a binding can be.
+        assert_eq!(super::grown(more, 1), more);
+        assert_eq!(super::grown(more, u32::MAX), super::MAX_INDEX_WORDS);
+    }
+
     #[test]
     fn the_gate_stays_on_through_a_count_that_crosses_its_start() {
         let mut gate = super::Gate::default();
