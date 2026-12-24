@@ -175,6 +175,22 @@ fn a_projectile_keeps_the_limits_of_a_thrower_in_another_dimension_or_region() {
                 fireball.fire_ticks = 20;
                 land(game, fireball);
             });
+            hits("a flaming arrow", "minecraft:water_cauldron", &mut |game| {
+                let mut arrow = shot(ProjectileKind::Arrow {
+                    base_damage: 2.0,
+                    critical: false,
+                    effect: None,
+                });
+                arrow.arrow.as_mut().unwrap().fire_ticks = 100;
+                game.add_projectile(arrow);
+                game.tick_projectiles().unwrap();
+            });
+            hits("a fireball", "minecraft:powder_snow", &mut |game| {
+                let mut fireball = shot(ProjectileKind::SmallFireball);
+                fireball.fire_ticks = 20;
+                game.add_projectile(fireball);
+                game.tick_projectiles().unwrap();
+            });
             hits("a snowball", "minecraft:decorated_pot", &mut |game| {
                 land(game, shot(ProjectileKind::Snowball));
             });
@@ -1335,8 +1351,8 @@ fn fresh_xp_orb_persists_uuid_without_duplicating_across_terminal_limbo_saves() 
     });
 }
 
-/// Regression for #24805 follow-up (2C): a terminal limbo merge that hits a corrupt on-disk entity
-/// record must return an error, preserve the corrupt file on disk, still save healthy held chunks,
+/// Regression for #24805 follow-up (2C): a terminal limbo merge that hits an on-disk entity record of
+/// an unknown compression type must return an error, preserve the file on disk, still save healthy held chunks,
 /// and succeed once the chunk becomes readable again.
 #[test]
 #[ignore = "daily"]
@@ -1372,7 +1388,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             ));
             b.persist.uuids.insert(962, uuid_limbo);
 
-            // Corrupt the entity region file for `(limbo_chunk, 0)` on disk.
+            // The record of `(limbo_chunk, 0)` on disk has a compression type nobody knows.
             let rx = limbo_chunk.div_euclid(32);
             let lx = limbo_chunk.rem_euclid(32) as usize;
             let entities_dir = b.save.root.join("entities");
@@ -1382,7 +1398,7 @@ fn terminal_limbo_merge_surfaces_read_failure_without_clobbering_disk() {
             corrupt[lx * 4..lx * 4 + 4].copy_from_slice(&((2u32 << 8) | 1u32).to_be_bytes());
             let s2 = 2 * 4096;
             corrupt[s2..s2 + 4].copy_from_slice(&16u32.to_be_bytes());
-            corrupt[s2 + 4] = 2;
+            corrupt[s2 + 4] = 127;
             corrupt[s2 + 5..s2 + 20].fill(0xFF);
             std::fs::write(&region_path, &corrupt).unwrap();
 

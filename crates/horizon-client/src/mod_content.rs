@@ -1759,6 +1759,16 @@ impl<'a> Plan<'a> {
                         context_shapes.insert(format!("{channel}_{}", kind.name()), resolve(spec)?);
                     }
                 }
+                // A shulker box's outline follows its lid, but one the mod gives stays as given.
+                if let (Some(_), Some(shapes)) = (&decl.shapes, &shapes)
+                    && decl.template.ends_with("shulker_box")
+                {
+                    for kind in ["item", "player", "living", "other"] {
+                        context_shapes
+                            .entry(format!("outline_{kind}"))
+                            .or_insert_with(|| shapes.clone());
+                    }
+                }
                 if let Some(spec) = &decl.interaction_shapes {
                     context_shapes.insert("interaction".into(), resolve(spec)?);
                 }
