@@ -4451,6 +4451,17 @@ impl Game<'_> {
                         value,
                     },
                     (_, mod_api::SettingValue::Color(rgb)) => NativeSettingValue::Color(rgb),
+                    (mod_api::SettingKind::Text { max_len, .. }, _) => NativeSettingValue::Text {
+                        value: spec.read_text(kept.as_deref()).unwrap_or_default(),
+                        max_len: *max_len,
+                    },
+                    (mod_api::SettingKind::TextList { max_len, .. }, _) => {
+                        NativeSettingValue::TextList {
+                            values: spec.read_text_list(kept.as_deref()).unwrap_or_default(),
+                            max_len: *max_len,
+                            most: mod_api::SETTING_LIST_MAX,
+                        }
+                    }
                     _ => NativeSettingValue::Toggle(false),
                 };
                 NativeSetting {
@@ -4480,13 +4491,21 @@ impl Game<'_> {
             return;
         };
         let (id, key) = (row.id.clone(), setting.key.clone());
-        let value = match &setting.value {
-            NativeSettingValue::Toggle(on) => mod_api::SettingValue::Toggle(*on),
-            NativeSettingValue::Choice { index, .. } => mod_api::SettingValue::Choice(*index),
-            NativeSettingValue::Range { value, .. } => mod_api::SettingValue::Range(*value),
-            NativeSettingValue::Color(rgb) => mod_api::SettingValue::Color(*rgb),
-        };
-        let kept = mod_api::__private::setting(&id, &key).and_then(|spec| spec.store(value));
+        let spec = mod_api::__private::setting(&id, &key);
+        let kept = spec.and_then(|spec| match &setting.value {
+            NativeSettingValue::Toggle(on) => spec.store(mod_api::SettingValue::Toggle(*on)),
+            NativeSettingValue::Choice { index, .. } => {
+                spec.store(mod_api::SettingValue::Choice(*index))
+            }
+            NativeSettingValue::Range { value, .. } => {
+                spec.store(mod_api::SettingValue::Range(*value))
+            }
+            NativeSettingValue::Color(rgb) => spec.store(mod_api::SettingValue::Color(*rgb)),
+            NativeSettingValue::Text { value, .. } => {
+                spec.store_texts(std::slice::from_ref(value))
+            }
+            NativeSettingValue::TextList { values, .. } => spec.store_texts(values),
+        });
         let Some(kept) = kept else {
             return;
         };

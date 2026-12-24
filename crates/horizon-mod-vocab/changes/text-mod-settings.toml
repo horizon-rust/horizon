@@ -1,0 +1,6 @@
+ids = [
+    "call:ConfigClientHost::setting_text",
+    "call:ConfigClientHost::setting_text_list",
+]
+why = "A mod's settings page takes text and lists of text (SettingSpec::text and text_list), such as a chat prefix or block names to skip, so a mod no longer keeps these in a file and screen of its own."
+migrate = "Nothing for existing settings. A match on SettingKind or SettingValue already needs a wildcard arm, both being non-exhaustive."
