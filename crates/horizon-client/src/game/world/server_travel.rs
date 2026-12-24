@@ -898,7 +898,7 @@ impl Game<'_> {
                 }
                 // The first exit from the End keeps only `PlayerPersisted` of a mod's saved
                 // compound, as a death respawn does; later exits keep all of it.
-                self.reset_respawn_data(conn);
+                self.keep_only_player_persisted(conn);
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
