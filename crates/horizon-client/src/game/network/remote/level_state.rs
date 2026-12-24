@@ -19,9 +19,7 @@ impl Game<'_> {
             else {
                 return Err(error);
             };
-            own.entry(kind)
-                .or_insert_with(|| (0, error.to_string()))
-                .0 += 1;
+            own.entry(kind).or_insert_with(|| (0, error.to_string())).0 += 1;
             registries = Arc::new(replaced);
         }
         for (kind, (count, first)) in own {

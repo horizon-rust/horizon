@@ -4000,10 +4000,10 @@ mod tests {
             )]);
             vec![
                 one(
-"world_clock",
-"minecraft:overworld",
-Tag::Compound(Default::default()),
-),
+                    "world_clock",
+                    "minecraft:overworld",
+                    Tag::Compound(Default::default()),
+                ),
                 one(
                     "timeline",
                     timeline,
@@ -4152,8 +4152,7 @@ Tag::Compound(Default::default()),
         let local = crate::raw_payloads::Local::for_manifest(builder.finish().unwrap());
         let payloads =
             crate::raw_payloads::Transport::new(local, crate::raw_payloads::Side::Client);
-        let (result, ..) =
-            configure_announced("missing-mod", &payloads, true, None, &[], &[]);
+        let (result, ..) = configure_announced("missing-mod", &payloads, true, None, &[], &[]);
         let error = result.err().unwrap();
         assert_eq!(
             error.text.lines().next(),
@@ -4597,7 +4596,10 @@ Tag::Compound(Default::default()),
         use crate::lan::data::world::{Definitions, Refused};
         let root = tempfile::tempdir().unwrap();
         for (kind, json) in [
-            ("timeline", r#"{"clock": "overworld", "period_ticks": 24000}"#),
+            (
+                "timeline",
+                r#"{"clock": "overworld", "period_ticks": 24000}"#,
+            ),
             ("dimension_type", r#"{"min_y": 0}"#),
         ] {
             let dir = root.path().join("data/minecraft").join(kind);
@@ -4616,7 +4618,10 @@ Tag::Compound(Default::default()),
             for (registry, entries) in [
                 (
                     "world_clock",
-                    vec![entry("minecraft:overworld", Tag::Compound(Default::default()))],
+                    vec![entry(
+                        "minecraft:overworld",
+                        Tag::Compound(Default::default()),
+                    )],
                 ),
                 (
                     "timeline",
