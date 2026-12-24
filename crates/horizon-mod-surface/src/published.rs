@@ -1,7 +1,56 @@
 //! The types a published SDK lets mods write out in full keep their field and variant sets
 //! (`docs/design/mod-api/struct-kinds.md`).
+use crate::diff::{ChangeKind, Class, Diff, diff};
 use crate::{Surface, Type, TypeKind, leaf};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+
+/// What the head `new` breaks of the SDK `published` that its base `old` still kept, by id, with
+/// what happened to it. The mods made with that SDK compiled on the base and don't any more. What
+/// the base had broken already is no fault of the head.
+pub fn newly_broken(published: &Surface, old: &Surface, new: &Surface) -> BTreeMap<String, String> {
+    let before = breaks(published, old);
+    let mut now = breaks(published, new);
+    now.retain(|id, _| !before.contains_key(id));
+    now
+}
+
+/// What of `published` a mod can use that `now` lacks or has in another form, by id.
+fn breaks(published: &Surface, now: &Surface) -> BTreeMap<String, String> {
+    let had: BTreeSet<&str> = published.entries().map(|(id, _)| id).collect();
+    let mut broken = BTreeMap::new();
+    let changes = diff(published, now).changes.into_iter();
+    for change in changes.filter(|change| change.class == Class::Breaking) {
+        let what = match change.kind {
+            ChangeKind::Removed => "is gone".to_owned(),
+            _ => change.what.join("; "),
+        };
+        // A container's change has its members' in it: each is a break of its own.
+        let members = change.members.into_iter().filter(|id| had.contains(&**id));
+        broken.extend(members.map(|id| (id, what.clone())));
+        broken.insert(change.id, what);
+    }
+    let shapes = broken_shapes(published, now).into_iter();
+    broken.extend(shapes.map(|(id, what)| (id, what.to_owned())));
+    broken
+}
+
+/// Whether a note of `diff` says why the mods of the published SDKs lose `id`
+/// ([`crate::diff::Note::breaks_published`]), for the item itself or what it belongs to.
+pub fn explained(diff: &Diff, id: &str) -> bool {
+    let is = |other: &str| {
+        id == other
+            || (id.strip_prefix(other))
+                .is_some_and(|rest| rest.starts_with("::") || rest.starts_with('.'))
+    };
+    let mut changes = (diff.changes.iter())
+        .filter(|change| is(&change.id) || change.members.iter().any(|member| member == id));
+    changes.any(|change| {
+        (change.notes.iter()).any(|note| {
+            let why = note.breaks_published.as_deref();
+            why.is_some_and(|why| !why.trim().is_empty())
+        })
+    })
+}
 
 /// What in `new` breaks a literal or a `match` written for the SDK `published`: (the id of the
 /// field, variant or type, what happened to it), by id. An event type, which mods only receive,

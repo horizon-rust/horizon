@@ -312,6 +312,37 @@ fn a_field_added_to_a_published_literal_fails_the_gate_unless_allowed() {
 }
 
 #[test]
+fn what_a_published_sdk_has_stays_unless_a_note_says_why_not() {
+    let dir = tempfile::tempdir().unwrap();
+    // `spawn` left the API before this change, and `summon` is in no SDK yet.
+    for (file, functions) in [
+        ("first.json", &["give", "spawn"][..]),
+        ("last.json", &["give", "heal"]),
+        ("old.json", &["give", "heal", "summon"]),
+        ("new.json", &["heal"]),
+    ] {
+        std::fs::write(dir.path().join(file), surface(functions).to_json()).unwrap();
+    }
+    let gate = [
+        &["--gate", "--notes", "changes", "--base-notes", "base"][..],
+        &["--published", "aaaa", "first.json"],
+        &["--published", "bbbb", "last.json"],
+    ]
+    .concat();
+    let text = "ids = [\"fn:give\", \"fn:summon\"]\nwhy = \"Gone.\"\n";
+    note(dir.path(), "changes", "gone.toml", text);
+    let (code, _, err) = run(dir.path(), &gate);
+    assert_eq!(code, 1);
+    assert!(err.contains("fn:give: is gone. "), "{err}");
+    assert!(err.contains("the published SDK aaaa, bbbb use it"), "{err}");
+    assert_eq!(err.lines().count(), 1, "{err}");
+    let text = format!("{text}breaks_published = \"The game has no items now.\"\n");
+    note(dir.path(), "changes", "gone.toml", &text);
+    let (code, _, err) = run(dir.path(), &gate);
+    assert_eq!(code, 0, "{err}");
+}
+
+#[test]
 #[ignore = "daily"]
 fn historical_notes_cover_changes_since_the_previous_sdk_but_real_orphans_fail() {
     let dir = tempfile::tempdir().unwrap();
