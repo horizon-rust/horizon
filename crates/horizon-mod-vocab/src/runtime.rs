@@ -604,6 +604,22 @@ pub(crate) fn serverbound_packet_body_filters() -> (bool, Vec<&'static str>) {
     (all, paths)
 }
 
+/// Every packet type id the installed `serverbound_packet_body` listeners select, each with its
+/// mod's id.
+pub(crate) fn serverbound_packet_body_selections() -> Vec<(&'static str, &'static str)> {
+    let hook = generated::HookId::ServerboundPacketBody;
+    let mut selections = Vec::new();
+    if let Some(installed) = installed() {
+        for index in installed.subscribers.indices(hook as usize) {
+            let module = &installed.mods[index];
+            if let Some(packets) = module.hooks.serverbound_packet_body_packets() {
+                selections.extend(packets.iter().map(|packet| (module.id, *packet)));
+            }
+        }
+    }
+    selections
+}
+
 /// A cancel hook's enabled subscribers in dispatch order, each with whether it is still told
 /// once the event is cancelled. Unlike [`entered`], nothing is marked: the dispatch enters only
 /// the mods it calls, through [`ListenerScope::enter`].

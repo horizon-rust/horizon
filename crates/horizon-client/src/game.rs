@@ -1447,6 +1447,9 @@ struct Game<'a> {
     /// and this frame's draws.
     skin_models: std::cell::RefCell<horizon_client::mobs::skin::SkinModels>,
     skin_frame: std::cell::RefCell<horizon_client::gfx::entity_skin::SkinFrame>,
+    /// Item frames drawn without their items (Simple Distant Decorations).
+    distant_entities:
+        std::cell::RefCell<horizon_client::distant_decorations::DistantDecorations<u32>>,
     /// Armor stands' posed draws by entity id, kept while nothing they are
     /// drawn from changes.
     stand_draws:
@@ -6110,6 +6113,7 @@ impl Game<'_> {
                 ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
+                simple_from: self.settings.horizon.simple_distant_decorations,
             };
             let block_entity_cache = CacheOptions {
                 shulker_boxes: self.settings.horizon.cache_shulker_boxes,
@@ -6963,6 +6967,7 @@ impl Game<'_> {
     pub(super) fn clear_entities(&mut self) {
         self.clear_pending_mob_actions();
         self.stand_draws.get_mut().clear();
+        *self.distant_entities.get_mut() = Default::default();
         self.mobs.clear();
         self.last_hurt_by_player.clear();
         self.dropped.clear();
@@ -7199,7 +7204,13 @@ impl Game<'_> {
         let vanilla = self
             .transformers()
             .apply(self.items(), registry, id, face_name, &around)
-            .and_then(|(_, t, state)| Some((registry.resolve(&state).ok()?, t)));
+            .map(|(_, t, state)| (t, state))
+            .or_else(|| {
+                // `DataMapHooks.getAllTransformers`: the data map's after vanilla's.
+                self.transformables()?
+                    .apply(self.items(), registry, id, face_name, &around)
+            })
+            .and_then(|(t, state)| Some((registry.resolve(&state).ok()?, t)));
         let result = |new, t: &horizon_client::block_transform::Transform| {
             (
                 new,
@@ -12032,6 +12043,7 @@ impl<'a> Game<'a> {
             entity_motion_posed: Default::default(),
             skin_models: Default::default(),
             skin_frame: Default::default(),
+            distant_entities: Default::default(),
             stand_draws: Default::default(),
             glowing_vertices: Default::default(),
             mod_sounds: Default::default(),
@@ -12807,6 +12819,7 @@ pub(crate) fn run_with(
     native_feature_types::install();
     native_placement_modifier_types::install();
     native_holder_set_kinds::install();
+    native_serverbound_packets::warn_unknown_packet_ids();
     horizon_client::spans::startup::tick("mods.components");
     mods::register_components(&vanilla_root)?;
     mods::register_standalone_models(options.execution_role);
