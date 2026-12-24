@@ -162,6 +162,8 @@ fn a_damaged_record_reads_as_empty_and_is_kept_when_a_save_replaces_it() {
     }
 }
 
+const PAST_THE_LIMIT: &str = "past the limit in its own file";
+
 #[test]
 fn a_record_that_may_be_fine_stays_and_is_not_copied() {
     let newer = zlib(Tag::compound([(
@@ -173,7 +175,7 @@ fn a_record_that_may_be_fine_stays_and_is_not_copied() {
     let cases = [
         ("a codec from elsewhere", record(17, 127, &[1; 16]), false),
         (
-            "a newer version",
+            "a newer version without a list",
             record(newer.len() as u32 + 1, 2, &newer),
             false,
         ),
@@ -184,11 +186,16 @@ fn a_record_that_may_be_fine_stays_and_is_not_copied() {
         ),
         // A folder at the name of its `.mcc`: it opens or reads with an error of the system.
         ("the system's error", record(1, 2 | 128, &[]), true),
+        // No length, but a stub's flag and a `.mcc` larger than any that is read.
+        (PAST_THE_LIMIT, record(0, 2 | 128, &[]), false),
     ];
     for (case, sector, folder) in cases {
         let (dir, path) = world("entities", &sector, false);
         if folder {
             fs::create_dir(path.with_file_name("c.0.0.mcc")).unwrap();
+        } else if case == PAST_THE_LIMIT {
+            let external = fs::File::create(path.with_file_name("c.0.0.mcc")).unwrap();
+            external.set_len((64 << 20) + 1).unwrap();
         }
         let before = fs::read(&path).unwrap();
         let save = open(&dir);
@@ -223,27 +230,60 @@ fn an_earlier_copy_is_not_overwritten_and_the_same_record_is_not_copied_twice() 
     }
 }
 
-/// The folder takes no new file, though the region file in it can be written.
+/// The copy that is there is synced, and never written again: a crash meanwhile would lose it.
+#[cfg(unix)]
+#[test]
+fn the_copy_of_the_same_record_stays_the_same_file() {
+    use std::os::unix::fs::MetadataExt;
+    let garbage = record(17, 2, &[0xff; 16]);
+    let (dir, path) = world("entities", &garbage, false);
+    let copy = path.with_file_name("c.0.0.corrupt");
+    fs::write(&copy, padded(garbage)).unwrap();
+    // Another name for the same file: its inode cannot be used again.
+    fs::hard_link(&copy, dir.path().join("held")).unwrap();
+    let save = open(&dir);
+    save.try_load_entities(0, 0).unwrap();
+    save.save_entities(vec![((0, 0), vec![cow()])]).unwrap();
+    let inode = |path: &Path| fs::metadata(path).unwrap().ino();
+    assert_eq!(inode(&copy), inode(&dir.path().join("held")));
+    assert_eq!(copies(&path).len(), 1);
+}
+
+/// A chunk's `.mcc` comes back while the server runs: its record is a good one again when the save replaces it.
+#[test]
+fn a_record_put_right_after_it_was_read_is_kept_too() {
+    let stub = record(1, 2 | 128, &[]);
+    let (dir, path) = world("entities", &stub, false);
+    let save = open(&dir);
+    assert!(save.try_load_entities(0, 0).unwrap().is_empty());
+    let good = zlib(Tag::compound([("Entities", Tag::List(vec![cow(), cow()]))]));
+    fs::write(path.with_file_name("c.0.0.mcc"), &good).unwrap();
+    save.save_entities(vec![((0, 0), vec![cow()])]).unwrap();
+    save.flush_durable().unwrap();
+    assert_eq!(
+        copies(&path),
+        [("c.0.0.corrupt".into(), [stub, good].concat())]
+    );
+    assert_eq!(open(&dir).load_entities(0, 0), [cow()]);
+}
+
+/// The folder is gone from its name, which takes no file then, root's neither. The open region file still writes.
 #[cfg(unix)]
 #[test]
 fn a_record_that_cannot_be_copied_stays_and_the_save_fails() {
-    use std::os::unix::fs::PermissionsExt;
     let (dir, path) = world("entities", &record(17, 2, &[0xff; 16]), false);
     let before = fs::read(&path).unwrap();
-    let folder = path.parent().unwrap();
-    let mode = |mode| fs::set_permissions(folder, fs::Permissions::from_mode(mode)).unwrap();
+    let (folder, away) = (path.parent().unwrap(), dir.path().join("away"));
     let save = open(&dir);
     save.try_load_entities(0, 0).unwrap();
-    mode(0o555);
+    fs::rename(folder, &away).unwrap();
     let waited = save.save_entities(vec![((0, 0), vec![cow()])]);
     save.save_entities_later(vec![((0, 0), vec![cow()]), ((1, 0), vec![cow(), cow()])])
         .unwrap();
     let durable = save.flush_durable();
+    fs::rename(&away, folder).unwrap();
     let after = fs::read(&path).unwrap();
-    mode(0o755);
-    let error = waited
-        .expect_err("as root every folder takes a file")
-        .to_string();
+    let error = waited.unwrap_err().to_string();
     assert!(error.contains("could not be copied"), "{error}");
     assert!(durable.unwrap_err().to_string().contains("0,0"));
     assert!(after[..4] == before[..4] && after[3 * SECTOR..4 * SECTOR] == before[3 * SECTOR..]);

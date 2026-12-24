@@ -3821,7 +3821,7 @@ pub struct SaveDir {
     /// ([`Self::clear_failed_entity_reads`]).
     failed_entity_reads: Mutex<HashSet<(i32, i32)>>,
     /// Chunks whose entity record is damaged and not copied yet ([`damaged_entities`]).
-    damaged_entities: Arc<Mutex<HashSet<(i32, i32)>>>,
+    damaged_entities: Arc<damaged_entities::Marks>,
     /// Chunks whose entity record this folder knows holds entities. An empty
     /// save writes no record, and a delete of a record that was never written
     /// changes nothing, so [`Self::write_entities`] queues a delete only for a

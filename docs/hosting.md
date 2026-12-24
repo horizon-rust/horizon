@@ -1416,8 +1416,9 @@ unpack.) Before that, what is left of it is copied to `entities/c.<chunk x>.<chu
 and so on when there is one already), and the log names the chunk and that file. The copy is the record as the region
 file has it: four bytes of length, one for the compression type, then the data. A record with no bytes left is replaced
 without a copy. If the copy cannot be written, the damaged record stays and the save fails with the reason. A record the
-disk could not read, or one of a compression type or a newer version Horizon does not know, may be fine: it is never
-replaced, and entities in that chunk are not saved while the server runs. This is about entities in Anvil worlds only.
+disk could not read, one of an unknown compression type, or one of a newer version without a list of entities may be
+fine: it is not replaced, and entities in that chunk are not saved while the server runs. This is about entities in Anvil
+worlds only.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,
 commands, menus, Input and Sneak events and payloads, their region's block and entity hooks, and `level_tick_pre`

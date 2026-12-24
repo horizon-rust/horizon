@@ -4,34 +4,36 @@
 //! failed, or another program wrote it) is never one of these: `failed_entity_reads` keeps it.
 
 use super::*;
+use horizon_world::region::RegionFile;
+use std::io::Write;
+
+/// The marked chunks, each with what was wrong with its record when it was read.
+pub(super) type Marks = Mutex<HashMap<(i32, i32), String>>;
 
 impl SaveDir {
     /// Whether the chunk's entity record is damaged; the writer then keeps a copy before it writes over it
     /// ([`keep_copy`]). `Err` when that can't be told, or the record may be fine.
     pub(super) fn entity_record_is_damaged(&self, x: i32, z: i32) -> Result<bool> {
-        let damaged =
-            self.backend.is_none() && damage(&self.root, &self.entity_regions, (x, z))?.is_some();
-        if damaged {
-            let mut marks = self.damaged_entities.lock().map_err(|_| "poisoned")?;
-            marks.insert((x, z));
+        let path = region_path(&self.root, "entities", x >> 5, z >> 5);
+        if self.backend.is_some() {
+            return Ok(false);
         }
-        Ok(damaged)
+        let Some(region) = cached_region(&self.entity_regions, (x >> 5, z >> 5), &path, false)?
+        else {
+            return Ok(false);
+        };
+        let mut region = region.lock().map_err(|_| "region file poisoned")?;
+        let Some(why) = damage(&mut region, ChunkPos::new(x, z))? else {
+            return Ok(false);
+        };
+        let mut marks = self.damaged_entities.lock().map_err(|_| "poisoned")?;
+        marks.insert((x, z), why);
+        Ok(true)
     }
 }
 
-/// What is wrong with the chunk's entity record and what is left of it, `None` for one that reads and for a chunk
-/// without one.
-fn damage(
-    root: &Path,
-    cache: &RegionCache,
-    (x, z): (i32, i32),
-) -> Result<Option<(String, Vec<u8>)>> {
-    let (key, chunk) = ((x >> 5, z >> 5), ChunkPos::new(x, z));
-    let path = region_path(root, "entities", key.0, key.1);
-    let Some(region) = cached_region(cache, key, &path, false)? else {
-        return Ok(None);
-    };
-    let mut region = region.lock().map_err(|_| "region file poisoned")?;
+/// What is wrong with the chunk's entity record, `None` for one that reads and for a chunk without one.
+fn damage(region: &mut RegionFile, chunk: ChunkPos) -> Result<Option<String>> {
     if region.timestamp(chunk).is_none() {
         return Ok(None);
     }
@@ -49,48 +51,73 @@ fn damage(
             _ => "the record has no list of entities".into(),
         },
     };
-    Ok(Some((why, region.stored_bytes(chunk)?)))
+    // What the system cannot read is not cut off.
+    region.stored_bytes(chunk)?;
+    Ok(Some(why))
 }
 
-/// Before the writer writes over the chunk's record: one that is marked and still damaged is copied to
-/// `c.<x>.<z>.corrupt` beside its region file, and the copy is on the disk when this returns.
+/// Before the writer writes over a marked chunk's record: whatever the file has there now, damaged still or put right
+/// meanwhile, is copied to `c.<x>.<z>.corrupt` beside it, and the copy is on the disk when this returns.
 pub(super) fn keep_copy(
     root: &Path,
     cache: &RegionCache,
-    marks: &Mutex<HashSet<(i32, i32)>>,
+    marks: &Marks,
     (x, z): (i32, i32),
 ) -> Result<()> {
-    if !marks.lock().map_err(|_| "poisoned")?.contains(&(x, z)) {
+    let Some(why) = marks.lock().map_err(|_| "poisoned")?.get(&(x, z)).cloned() else {
         return Ok(());
-    }
-    if let Some((why, bytes)) = damage(root, cache, (x, z))? {
-        let path = region_path(root, "entities", x >> 5, z >> 5);
-        let at = format!("{}: the entities of chunk {x},{z}", path.display());
-        if bytes.iter().all(|byte| *byte == 0) {
-            log::warn!("{at}: {why}; nothing is left of it, and a new record replaces it");
-        } else {
-            let copy = write_copy(&path.with_file_name(format!("c.{x}.{z}.corrupt")), &bytes)
-                .map_err(|e| format!("{why}, and it could not be copied: {e}"))?;
-            log::warn!("{at}: {why}; the record is kept as {}", copy.display());
-        }
+    };
+    let path = region_path(root, "entities", x >> 5, z >> 5);
+    let bytes = match cached_region(cache, (x >> 5, z >> 5), &path, false)? {
+        Some(region) => (region.lock().map_err(|_| "region file poisoned")?)
+            .stored_bytes(ChunkPos::new(x, z))?,
+        None => Vec::new(),
+    };
+    let at = format!(
+        "{}: the entities of chunk {x},{z} did not read ({why})",
+        path.display()
+    );
+    if bytes.iter().all(|byte| *byte == 0) {
+        log::warn!("{at}; nothing is left of the record, and a new one replaces it");
+    } else {
+        let copy = write_copy(&path.with_file_name(format!("c.{x}.{z}.corrupt")), &bytes)
+            .map_err(|e| format!("{why}, and the record could not be copied: {e}"))?;
+        log::warn!(
+            "{at}; a new record replaces what the file has there now, kept as {}",
+            copy.display()
+        );
     }
     marks.lock().map_err(|_| "poisoned")?.remove(&(x, z));
     Ok(())
 }
 
-/// `bytes` durably in `path`, or in `path.1` and so on when an earlier copy has that name; one with these bytes is
-/// this record's own, from a save that did not get further.
+/// `bytes` durably in `path`, or in `path.1` and so on when something has that name. One with these bytes is this
+/// record's own, from a save that did not get further; nothing that is there is written again or removed.
 fn write_copy(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
-    let mut copy = path.to_owned();
-    for n in 1u32.. {
-        match fs::symlink_metadata(&copy) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => break,
-            Err(e) => return Err(e.into()),
-            Ok(meta) if meta.is_file() && fs::read(&copy)? == bytes => break,
-            Ok(_) => copy = path.with_extension(format!("corrupt.{n}")),
+    let (mut copy, mut n) = (path.to_owned(), 0);
+    loop {
+        match fs::File::create_new(&copy) {
+            Ok(mut file) => {
+                if let Err(e) = file.write_all(bytes).and_then(|()| file.sync_all()) {
+                    // Every try would leave another one.
+                    let _ = fs::remove_file(&copy);
+                    return Err(e.into());
+                }
+                break;
+            }
+            Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e.into()),
+            Err(_) => {}
         }
+        if fs::symlink_metadata(&copy)
+            .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
+            && fs::read(&copy).is_ok_and(|earlier| earlier == bytes)
+        {
+            horizon_core::no_follow::open(fs::OpenOptions::new().write(true), &copy)?.sync_all()?;
+            break;
+        }
+        n += 1;
+        copy = path.with_extension(format!("corrupt.{n}"));
     }
-    horizon_core::no_follow::write(&copy, bytes, true)?;
     sync_folder(&copy)?;
     Ok(copy)
 }
