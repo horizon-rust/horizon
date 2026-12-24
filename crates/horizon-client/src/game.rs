@@ -8878,7 +8878,9 @@ impl Game<'_> {
             frame.draw(&mut hud, &self.gui.atlas, style, logo);
             pr.lap("pr_loading");
             drop(prepare);
-            return consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            let result = consume(self.renderer.as_mut().unwrap(), &loading_frame(&hud));
+            self.hud_throttle.frame_ended(matches!(result, Ok(true)));
+            return result;
         }
         if let Some((progress, next)) = self.loading_overlay_preview_frame() {
             let mut hud = HudBatch::new(size, self.settings.gui_scale_inputs());
