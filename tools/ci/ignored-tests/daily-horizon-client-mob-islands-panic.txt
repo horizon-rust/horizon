@@ -1,0 +1,2 @@
+# Verifies island turn panic restores borrowed mob list, level random, and pending outputs.
+horizon-client game::creatures::mob_islands::tests::island_turn_panic_restores_borrowed_pass_before_unwind lib daily resources

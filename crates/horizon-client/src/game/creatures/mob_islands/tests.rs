@@ -1249,7 +1249,7 @@ fn islands_are_packed_into_the_lightest_group() {
 /// An island turn panic must restore the owning mob list, level random, and
 /// pending outputs via `dispatch_panic` before unwinding.
 #[test]
-#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+#[ignore = "daily"]
 fn island_turn_panic_restores_borrowed_pass_before_unwind() {
     struct Reset;
     impl Drop for Reset {
