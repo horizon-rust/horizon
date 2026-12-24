@@ -191,7 +191,7 @@ a plain read-only value with no conversion into `LivingRef`;
 that handle carries writes.
 
 `ClientHost::client_item_entity_stack(entity)` reads the stack of a dropped item entity the server
-shows this client (`ItemEntity.getItem`), from the entity data the server sent. It is `None` for a
+shows this client (`ItemEntity.getItem`), as the server sent it and a partial pickup left it. It is `None` for a
 stale handle, an entity this client is not shown, another kind of entity, or an empty or unreadable
 stack.
 
