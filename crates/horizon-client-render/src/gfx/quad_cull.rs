@@ -31,7 +31,14 @@ const INDEX_WORDS: u32 = 2 << 20;
 /// Frames that list fewer solid quads than this draw them without it: the passes cost more
 /// than they save (on an RTX 4060 at 1080p, a village at render distance 16, 300,000 quads,
 /// lost 0.06 ms a frame, and at 32, 800,000, gained 0.1 ms).
-pub(super) const MIN_QUADS: u64 = 500_000;
+const MIN_QUADS: u64 = 500_000;
+/// Once on, it stays on down to this: a camera that turns lists more and fewer quads around
+/// one number, and going on and off with it would test every section each time.
+const OFF_QUADS: u64 = 400_000;
+/// Frames under `OFF_QUADS` before it goes off.
+const SETTLE: u32 = 120;
+/// Frames drawn without it before its hold on the arena's pages, and their bits, go.
+const IDLE: u32 = 600;
 const UNTESTED: u32 = 1 << 31;
 /// Workgroups along one dimension of a dispatch.
 const ROW: u32 = 65535;
@@ -78,6 +85,59 @@ struct Shared {
     section_draws: wgpu::Buffer,
     origins: wgpu::Buffer,
     globals: wgpu::Buffer,
+}
+
+/// Which frames the passes are for.
+#[derive(Default)]
+pub(super) struct Gate {
+    on: bool,
+    below: u32,
+    idle: u32,
+}
+
+impl Gate {
+    pub(super) fn on(&self) -> bool {
+        self.on
+    }
+
+    /// Takes the solid quads a frame listed: whether it is one to cull.
+    pub(super) fn listed(&mut self, quads: u64) -> bool {
+        if quads >= OFF_QUADS {
+            self.below = 0;
+            self.on |= quads >= MIN_QUADS;
+        } else if self.on {
+            self.below += 1;
+            self.on = self.below < SETTLE;
+        }
+        self.on
+    }
+
+    /// Takes whether a frame was culled: true once when too many in a row were not.
+    fn idle(&mut self, culled: bool) -> bool {
+        self.idle = if culled {
+            0
+        } else {
+            self.idle.saturating_add(1)
+        };
+        self.idle == IDLE
+    }
+}
+
+/// The frame's draws and what they are read with.
+pub(super) struct Lists<'a> {
+    /// The solid draws, `phase1` of them phase 1's, and their arena pages.
+    pub draws: &'a [[u32; 5]],
+    pub pages: &'a [(u32, Option<u32>)],
+    pub phase1: usize,
+    /// Instances from this on are far tiles'.
+    pub sections: usize,
+    /// `cull`'s phase 2 draws.
+    pub section_draws: &'a wgpu::Buffer,
+    pub origins: &'a wgpu::Buffer,
+    pub globals: &'a wgpu::Buffer,
+    /// The world depth's size.
+    pub size: [u32; 2],
+    pub hiz: &'a wgpu::BindGroup,
 }
 
 /// Splits `draws` (the frame's solid draws, `phase1` of them phase 1's) into chunks in
@@ -144,6 +204,7 @@ fn split(
 }
 
 pub struct QuadCull {
+    pub(super) gate: Gate,
     first: wgpu::ComputePipeline,
     second: wgpu::ComputePipeline,
     globals_layout: wgpu::BindGroupLayout,
@@ -299,6 +360,7 @@ impl QuadCull {
             storage | wgpu::BufferUsages::INDEX,
         );
         Self {
+            gate: Gate::default(),
             first: pipeline("cull_first"),
             second: pipeline("cull_second"),
             globals_layout,
@@ -337,27 +399,44 @@ impl QuadCull {
         self.shared = None;
     }
 
+    /// For a dropped encoder, or a buffer the device would not make: nothing of what was
+    /// recorded or made is taken as done, and the next frame makes it again.
+    pub(super) fn reset(&mut self) {
+        self.release();
+        self.capacity = 0;
+        self.run_capacity = 0;
+    }
+
+    /// After each world frame: a while without culling lets go of the pages, so a page the
+    /// arena retired is not kept alive by a binding.
+    pub(super) fn end_frame(&mut self, culled: bool) {
+        if self.gate.idle(culled) {
+            self.release();
+        }
+    }
+
     /// The frame's chunks and buffers, and phase 1's pass, recorded before the world pass.
-    /// `section_draws` are `cull`'s phase 2 draws, `size` the world depth's. `false` where
-    /// this frame draws without it.
-    #[allow(clippy::too_many_arguments)]
+    /// `false` where this frame draws without it.
     pub(super) fn prepare(
         &mut self,
         device: &wgpu::Device,
         uploads: &mut Uploads,
         encoder: &mut wgpu::CommandEncoder,
         arena: &mut Arena,
-        draws: &[[u32; 5]],
-        pages: &[(u32, Option<u32>)],
-        phase1: usize,
-        sections: usize,
-        section_draws: &wgpu::Buffer,
-        origins: &wgpu::Buffer,
-        globals: &wgpu::Buffer,
-        size: [u32; 2],
-        hiz: &wgpu::BindGroup,
+        lists: Lists<'_>,
         timing: Option<&mut PassTiming>,
     ) -> bool {
+        let Lists {
+            draws,
+            pages,
+            phase1,
+            sections,
+            section_draws,
+            origins,
+            globals,
+            size,
+            hiz,
+        } = lists;
         self.forget(encoder, arena);
         (self.first_runs, self.first_chunks) = split_into(
             &mut self.list,
@@ -621,6 +700,26 @@ impl QuadCull {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn the_gate_stays_on_through_a_count_that_crosses_its_start() {
+        let mut gate = super::Gate::default();
+        assert!(!gate.listed(super::MIN_QUADS - 1));
+        assert!(gate.listed(super::MIN_QUADS));
+        for _ in 0..1000 {
+            assert!(gate.listed(super::MIN_QUADS - 1));
+        }
+        // A short dip well under it does not turn it off either.
+        for _ in 0..super::SETTLE - 1 {
+            assert!(gate.listed(0));
+        }
+        assert!(gate.listed(super::MIN_QUADS - 1));
+        for _ in 0..super::SETTLE - 1 {
+            assert!(gate.listed(0));
+        }
+        assert!(!gate.listed(0));
+        assert!(!gate.listed(super::MIN_QUADS - 1));
+    }
+
     #[test]
     fn draws_split_into_chunks_whose_runs_stop_at_pages_and_phases() {
         // Three draws of 600, 10 and 300 quads; the last one is phase 2's.

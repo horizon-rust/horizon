@@ -2130,12 +2130,9 @@ pub struct Renderer {
     cull_non_hiz_override: bool,
     /// Solid quads facing away from the eye are left out (`mesher::Sides`).
     sides_on: bool,
-    /// Per-quad culling of the solid draws (`quad_cull`), where `quads_culled`: made by the
-    /// first frame that culls, `Some(None)` where the device would not.
-    quad_cull: Option<Option<quad_cull::QuadCull>>,
-    quad_cull_wanted: bool,
-    /// The solid quads the last world frame listed.
-    quads_listed: u64,
+    /// Per-quad culling of the solid draws (`quad_cull`), where it is wanted and the device
+    /// makes it.
+    quad_cull: Option<quad_cull::QuadCull>,
     /// The near solid sections culled and drawn on the GPU (`gpu_culling`): its pass,
     /// records and fades while it is on, where it is offered (`gpu_culling_offer`, mirrored
     /// for the settings in `graphics::gpu_culling_offer`), and whether the last frame drew
@@ -5507,7 +5504,6 @@ impl Renderer {
             .contains(wgpu::Features::INDIRECT_FIRST_INSTANCE)
             && indirect_execution;
         let multi_draw_limit = native_multi_draw_limit(&adapter, multi_draw);
-        let quad_cull_wanted = quad_cull::wanted(&adapter.get_info(), &device);
         let translucent = match &flat {
             Some(f) if translucent_pulled(&adapter.get_info(), multi_draw, true) => {
                 let layout = kept.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
@@ -5596,6 +5592,12 @@ impl Renderer {
                 }
                 Some(cull)
             });
+        // Made now, not by the first frame that culls: compiling it then would be a hitch.
+        let quad_cull = cull
+            .as_ref()
+            .filter(|_| flat.is_some() && quad_cull::wanted(&adapter.get_info(), &device))
+            .and_then(cull::Cull::hiz_read_layout)
+            .and_then(|hiz| quad_cull::QuadCull::new(&device, &terrain_shader(), hiz));
         let mesh_mode = surface_setup::mesh_shader::switch_with(settings.terrain_pipeline);
         let (mesh_terrain, auto_backend) = match flat.as_ref() {
             Some(f) => surface_setup::mesh_shader::MeshTerrain::new_autotuned(
@@ -5751,9 +5753,7 @@ impl Renderer {
             cull_on: cull.is_some(),
             sides_on: true,
             gpu_culling: None,
-            quad_cull: None,
-            quad_cull_wanted,
-            quads_listed: 0,
+            quad_cull,
             gpu_culling_offer,
             gpu_frame: false,
             #[cfg(debug_assertions)]
@@ -7793,7 +7793,7 @@ impl Renderer {
             cull.release(&self.device);
         }
         // Quad culling binds the world's arena pages: they go with it.
-        if let Some(Some(quads)) = &mut self.quad_cull {
+        if let Some(quads) = &mut self.quad_cull {
             quads.release();
         }
         // The visibility buffer's IDs and block tables were sized by a world's pages.
@@ -10579,12 +10579,14 @@ impl Renderer {
         );
         // Where quads are culled one by one, every frame culls: they hide far more than
         // whole sections do.
-        let quads_wanted = self.quad_cull_wanted
-            && self.flat.is_some()
+        let quads_wanted = self.quad_cull.as_ref().is_some_and(|q| q.gate.on())
+            && self.flat_on
             && self.visbuf.is_none()
             && mirror_plane.is_none()
-            && self.quads_listed >= quad_cull::MIN_QUADS
-            && !matches!(self.quad_cull, Some(None));
+            && (self.external.as_deref())
+                .filter(|_| !frame.title)
+                .and_then(|n| n.terrain_layers())
+                .is_none();
         let mut cull = self
             .cull
             .as_mut()
@@ -13220,20 +13222,13 @@ impl Renderer {
             })];
             // Per-quad culling of the solid draws, where the frame's test reads a depth pyramid
             // and the solid pass is the usual one.
-            self.quads_listed = self.draws[..solid_draws as usize]
+            let listed: u64 = self.draws[..solid_draws as usize]
                 .iter()
                 .map(|d| u64::from(d[0] / 6))
                 .sum();
-            // Too little listed: drawn without it, and its hold on the arena's pages let go.
-            if self.quads_listed < quad_cull::MIN_QUADS
-                && let Some(Some(quads)) = &mut self.quad_cull
-            {
-                quads.release();
-            }
             let mut quads_culled = false;
-            if self.quad_cull_wanted
-                && self.flat.is_some()
-                && self.quads_listed >= quad_cull::MIN_QUADS
+            if let Some(quads) = &mut self.quad_cull
+                && quads.gate.listed(listed)
                 && culling
                 && !flat_frame
                 && !mesh_frame
@@ -13244,32 +13239,30 @@ impl Renderer {
                 && self.visbuf.is_none()
                 && solid_draws > 0
                 && let Some(cull) = &self.cull
-                && let Some(layout) = cull.hiz_read_layout()
                 && let Some(hiz) = cull.hiz_read_group()
             {
-                let device = &self.device;
-                let quads = self.quad_cull.get_or_insert_with(|| {
-                    quad_cull::QuadCull::new(device, &terrain_shader(), layout)
-                });
-                if let Some(quads) = quads {
-                    let depth = world_depth.texture();
-                    quads_culled = quads.prepare(
-                        device,
-                        &mut self.uploads,
-                        &mut encoder,
-                        &mut self.arena,
-                        &self.draws[..solid_draws as usize],
-                        &self.draw_pages[..solid_draws as usize],
-                        phase1_draws as usize,
-                        visible.len(),
-                        &cull.phase2,
-                        &self.instances,
-                        &self.globals,
-                        [depth.width(), depth.height()],
+                let depth = world_depth.texture();
+                quads_culled = quads.prepare(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &mut self.arena,
+                    quad_cull::Lists {
+                        draws: &self.draws[..solid_draws as usize],
+                        pages: &self.draw_pages[..solid_draws as usize],
+                        phase1: phase1_draws as usize,
+                        sections: visible.len(),
+                        section_draws: &cull.phase2,
+                        origins: &self.instances,
+                        globals: &self.globals,
+                        size: [depth.width(), depth.height()],
                         hiz,
-                        self.own_timing.as_mut(),
-                    );
-                }
+                    },
+                    self.own_timing.as_mut(),
+                );
+            }
+            if let Some(quads) = &mut self.quad_cull {
+                quads.end_frame(quads_culled);
             }
             let world_pixels = pixel_count(world_depth);
             let first_pass = encoder.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -13813,7 +13806,6 @@ impl Renderer {
                             let quads = self
                                 .quad_cull
                                 .as_ref()
-                                .and_then(Option::as_ref)
                                 .filter(|_| quads_culled)
                                 .zip(self.flat.as_ref());
                             for (pipeline, draws, _) in passes {
