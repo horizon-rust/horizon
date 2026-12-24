@@ -8468,5 +8468,32 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         .unwrap();
         let after = game.player.as_ref().unwrap().position;
         assert_eq!(after.x, at.x + 2.0 + 10.0);
+
+        // A move of the mod's, then the player boards, rides off and gets down before the
+        // report: a relative teleport counts from where the player is, not from before the ride.
+        game.spawn_entity(40, 40, "minecraft:player", [2.0, 70.0, 3.0], [0.0; 3]);
+        assert!(<dyn mod_api::ClientHost>::set_local_player_position(
+            game,
+            [after.x + 4.0, after.y, after.z]
+        ));
+        for passengers in [vec![7], vec![]] {
+            game.handle_packet(C::SetPassengers(play::SetPassengers {
+                vehicle: 40,
+                passengers,
+            }))
+            .unwrap();
+        }
+        assert!(game.riding.is_none());
+        game.player.as_mut().unwrap().position.x = 40.5;
+        game.handle_packet(C::PlayerPosition(play::PlayerPosition {
+            teleport: 4,
+            position: [1.0, 0.0, 0.0],
+            delta: [0.0; 3],
+            yaw: 0.0,
+            pitch: 0.0,
+            relatives: rel::X | rel::Y | rel::Z,
+        }))
+        .unwrap();
+        assert_eq!(game.player.as_ref().unwrap().position.x, 41.5);
     });
 }

@@ -695,7 +695,8 @@ pub(super) struct Remote {
     /// Where the server still has the local player after a client mod moved it
     /// (`set_local_player_position`), until the next position report goes out: the base a
     /// relative teleport of the server's applies to, since the server's own position is
-    /// the one it moves.
+    /// the one it moves. Dropped when the server places the player another way (a teleport,
+    /// a seat, a bed, a new level).
     pub(in crate::game) local_position_base: Option<Vec3>,
     last_input: u8,
     was_sprinting: bool,

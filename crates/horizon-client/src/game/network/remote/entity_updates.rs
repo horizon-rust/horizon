@@ -296,6 +296,15 @@ impl Game<'_> {
             m.head_pitch = pitch;
         }
     }
+
+    /// Forgets the server's position of before a client mod's unsent move: the server has
+    /// placed the player another way since.
+    pub(in crate::game) fn drop_local_position_base(&mut self) {
+        if let Some(r) = self.remote.as_mut() {
+            r.local_position_base = None;
+        }
+    }
+
     /// ClientPacketListener.handleMovePlayer.
     pub(super) fn remote_teleport_body(&mut self, p: &play::PlayerPosition) -> Result<()> {
         use play::relative as rel;
