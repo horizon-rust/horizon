@@ -835,6 +835,24 @@ impl RayScene {
                 return;
             }
         }
+        // Room for all this frame builds in one growth: a store grown in steps keeps each one
+        // before it until the frame is submitted.
+        let mut counted = FxHashSet::default();
+        let added = (self.dirty.iter())
+            .filter(|part| counted.insert(**part))
+            .filter_map(|&(key, layer)| {
+                let s = sections.find(key).filter(|_| near(&(key, layer)))?;
+                let vertices = u64::from(layer.quads(s)) * 4;
+                let old = self.slots.slot((key, layer)).map_or(0, |slot| slot.1);
+                (vertices > 0).then(|| vertices.saturating_sub(old))
+            })
+            .take(BUILDS_PER_FRAME)
+            .sum();
+        self.slots.reserve(added, |vertices| {
+            let grown = (self.unpacker).fit(device, encoder, vertices, look_buffer);
+            self.generation += u64::from(grown);
+            grown
+        });
         let mut builds: Vec<Build<'_>> = Vec::new();
         let mut deferred = Vec::new();
         // A part with nothing to build (most sections have no translucent quads) costs a
@@ -1588,11 +1606,32 @@ impl<K: Copy + Eq + std::hash::Hash> Slots<K> {
         }
     }
 
+    /// A store larger by at least `vertices`, made by `grow`: twice as large, past `STORE_STEP`
+    /// that much more. False where it is at its largest or `grow` found no video memory.
+    fn grow_by(&mut self, vertices: u64, grow: impl FnOnce(u64) -> bool) -> bool {
+        let capacity = (self.capacity + self.capacity.min(STORE_STEP))
+            .max(self.capacity + vertices)
+            .min(self.most);
+        if capacity <= self.capacity || !grow(capacity) {
+            return false;
+        }
+        self.release((self.capacity, capacity - self.capacity));
+        self.capacity = capacity;
+        true
+    }
+
+    /// Grows the store once where its free ranges together hold fewer than `vertices`. Without
+    /// the video memory for that it stays, and `alloc` asks for what one part needs.
+    fn reserve(&mut self, vertices: u64, grow: impl FnOnce(u64) -> bool) {
+        let free: u64 = self.free.iter().map(|r| r.1).sum();
+        if vertices > free {
+            self.grow_by(vertices - free, grow);
+        }
+    }
+
     /// A slot of `vertices` for part `key` in place of its old one, the first that fits, in
-    /// a larger store when none does (twice as large, past `STORE_STEP` that much more, and at
-    /// least large enough): `grow` makes that store,
-    /// and false from it (no video memory) makes the current size the largest. None at the
-    /// largest: `key` then keeps its old slot.
+    /// a larger store when none does (`grow_by`): false from `grow` (no video memory) makes the
+    /// current size the largest. None at the largest: `key` then keeps its old slot.
     fn alloc(&mut self, key: K, vertices: u64, grow: impl FnOnce(u64) -> bool) -> Option<u64> {
         let old = self.taken.remove(&key);
         if let Some(old) = old {
@@ -1601,15 +1640,10 @@ impl<K: Copy + Eq + std::hash::Hash> Slots<K> {
         let fits = |free: &[(u64, u64)]| free.iter().find(|r| r.1 >= vertices).map(|r| r.0);
         let mut at = fits(&self.free);
         if at.is_none() {
-            let capacity = (self.capacity + self.capacity.min(STORE_STEP))
-                .max(self.capacity + vertices)
-                .min(self.most);
-            if capacity > self.capacity && !grow(capacity) {
-                self.most = self.capacity;
-            } else if capacity > self.capacity {
-                self.release((self.capacity, capacity - self.capacity));
-                self.capacity = capacity;
+            if self.grow_by(vertices, grow) {
                 at = fits(&self.free);
+            } else {
+                self.most = self.capacity;
             }
         }
         let slot = match at {
@@ -1896,6 +1930,20 @@ mod tests {
         slots.alloc(A, first, grows);
         assert_eq!(slots.alloc(B, 8, grows), Some(first));
         assert_eq!(slots.capacity, first + STORE_STEP);
+    }
+
+    #[test]
+    fn a_store_reserved_for_a_frame_grows_once() {
+        let mut slots = Slots::new(2 * STORE_STEP, MOST_STORE);
+        slots.reserve(5 * STORE_STEP, grows);
+        for part in [A, B, C, A_CLEAR] {
+            let at = slots.alloc(part, STORE_STEP, |_| panic!("grown again"));
+            assert!(at.is_some());
+        }
+        // Refused, it may still grow for a single part.
+        slots.reserve(9 * STORE_STEP, |_| false);
+        let more = slots.alloc(((3, 0, 0), Layer::Solid), 2 * STORE_STEP, grows);
+        assert_eq!(more, Some(4 * STORE_STEP));
     }
 
     #[test]
