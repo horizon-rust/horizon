@@ -251,14 +251,17 @@ fn a_record_that_grew_past_the_limit_after_it_was_read_stays() {
 }
 
 /// A pipe at the name of the `.mcc` would hold up whoever opens it, and with them everyone waiting for the region file.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 #[test]
 fn a_pipe_in_place_of_the_mcc_is_not_opened() {
+    use rustix::fs::{CWD, Mode, mkfifoat};
     let (dir, path) = world("entities", &record(1, 2 | 128, &[]), false);
-    let made = std::process::Command::new("mkfifo")
-        .arg(path.with_file_name("c.0.0.mcc"))
-        .status();
-    assert!(made.unwrap().success());
+    mkfifoat(
+        CWD,
+        path.with_file_name("c.0.0.mcc"),
+        Mode::RUSR | Mode::WUSR,
+    )
+    .unwrap();
     let (done, read) = std::sync::mpsc::channel();
     let save = open(&dir);
     std::thread::spawn(move || done.send(save.try_load_entities(0, 0).is_err()));
