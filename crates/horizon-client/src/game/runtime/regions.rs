@@ -3577,6 +3577,7 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
+        self.kick_idle_players();
         // Where its players stand now, for the other games: a command's target, a native mod's far players (the
         // server's hub does this at its own tick's end, which a region's pass never is).
         if let Some(h) = self.lan.as_ref() {
@@ -5065,6 +5066,9 @@ mod ownership_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "regions/idle_kick_tests.rs"]
+mod idle_kick_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -6804,7 +6808,7 @@ pub(super) mod tests {
 
     /// Sets up a single worker region over a 3x3 lit chunk grid around `(0, 0)` with guests resident,
     /// pausing chunk streaming so synthetic test chunks stay loaded while `tick_region_phases()` runs.
-    fn with_worker_region(
+    pub(super) fn with_worker_region(
         dim: Dim,
         test: impl FnOnce(&mut Game<'_>, Arc<Spares>) + Send + 'static,
     ) {

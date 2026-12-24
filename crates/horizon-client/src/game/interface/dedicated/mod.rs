@@ -3384,12 +3384,7 @@ impl Game<'_> {
             {
                 host.hub.send_low_disk_space_warning();
             }
-            // `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout`
-            // every tick, so `/setidletimeout` changes it while the server runs.
-            let idle_timeout = state.lists.lock().unwrap().player_idle_timeout;
-            if idle_timeout > 0 {
-                self.kick_idle(idle_timeout);
-            }
+            self.kick_idle_players();
             // MinecraftServer.tickServer records each tick's time, for /tick query (and the status).
             let took = tick_start.elapsed();
             self.clock.record(took);
@@ -3647,6 +3642,19 @@ impl Game<'_> {
             .into_iter()
             .map(|(uuid, _)| uuid)
             .collect()
+    }
+
+    /// The players this game holds, idle longer than the timeout, are kicked: at the end of each tick of the
+    /// server's own game and of every region. `PlayerList.tick` reads `MinecraftServer.playerIdleTimeout` every
+    /// tick, so `/setidletimeout` changes it while the server runs.
+    pub(in crate::game) fn kick_idle_players(&mut self) {
+        let Some(lists) = self.server_lists.as_ref() else {
+            return;
+        };
+        let minutes = lists.lock().unwrap().player_idle_timeout;
+        if minutes > 0 {
+            self.kick_idle(minutes);
+        }
     }
 
     /// ServerGamePacketListenerImpl.tick: players idle longer than the
