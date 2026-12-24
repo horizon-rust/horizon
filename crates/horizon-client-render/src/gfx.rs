@@ -14708,6 +14708,7 @@ impl Renderer {
             }
             if first_frame {
                 startup_step(format_args!("presenting the first frame"));
+                device::log_presenting(&self.info, self.config.present_mode);
             }
             self.queue.present(surface_frame);
             if self.hdr.is_some()

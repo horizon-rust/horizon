@@ -435,6 +435,8 @@ impl Enchantment {
     }
 }
 
+#[path = "loot/context_validation.rs"]
+mod context_validation;
 #[path = "loot/holder_sets.rs"]
 mod holder_sets;
 
@@ -1877,7 +1879,12 @@ impl LootData {
                 }
             })
             .collect();
-        let binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
+        let mut binding = holder_sets::Binding::load(root, overlay, &items, &enchantments)?;
+        for (registry, entries) in [("predicate", &predicates), ("item_modifier", &modifiers)] {
+            let mut ids: Vec<_> = entries.keys().cloned().collect();
+            ids.sort_unstable();
+            binding.universes.insert(registry, ids);
+        }
         let (tags, frozen_tag_registries) = loot_tags::bind(root, overlay, &binding)?;
         let mut recipes = HashMap::new();
         load_kind(&all, "recipe", &mut recipes, overlay)?;
