@@ -556,6 +556,8 @@ pub struct Hub {
     pub solids: super::solids::Solids,
     /// Where the shulker boxes' lids have been lately.
     pub lids: super::lids::Lids,
+    /// Where geysers have been blowing lately.
+    pub geysers: super::geysers::Geysers,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The item ledger's host, one for the whole server: the server's hub and every resident
@@ -1410,6 +1412,7 @@ impl Hub {
             entity_colliders: Vec::new(),
             solids: Default::default(),
             lids: Default::default(),
+            geysers: Default::default(),
             anticheat: None,
             provenance: None,
             abandoned: None,
@@ -5450,6 +5453,7 @@ impl Hub {
         self.entities.clear();
         self.solids.clear();
         self.lids.clear();
+        self.geysers.clear();
     }
 
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {

@@ -204,6 +204,12 @@ sends the stack again. It is `None` for a
 stale handle, an entity this client is not shown, another kind of entity, or an empty or unreadable
 stack.
 
+`ClientHost::client_entity_flags(entity)` reads whether an entity the server shows this client is
+`invisible` and `glowing`, as the server synced them (`Entity.DATA_SHARED_FLAGS_ID`): use it to tell
+an invisible armor stand that carries a label from a visible entity. An invisibility effect the
+server does not send to this client reads as visible. `None` for a stale handle, an entity this
+client is not shown (the local player included) or no client world.
+
 A client `EntityRef` supports `bounding_box(host)`, `eye_height(host)` and
 `eye_position(host)`. For the local player these use the current predicted body and pose;
 for a tracked target they use the client's displayed body. Stale handles and entities the
