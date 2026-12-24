@@ -1332,6 +1332,16 @@ fn a_signed_sdk_the_list_does_not_name_yet_is_refused_without_a_tampering_alarm(
     assert!(error.contains("may have been tampered with"), "{error}");
     assert!(!dir.exists());
 
+    // Horizon's own signed sums, served with another `sdk.json` than the one they list.
+    let index = host.path().join(&tag).join(sdk::INDEX);
+    let genuine = fs::read_to_string(&index).unwrap();
+    fs::write(&index, genuine.replacen("\"ab\"", "\"cd\"", 1)).unwrap();
+    let error = attempt(vec![signer]).unwrap_err();
+    assert!(error.contains("may have been tampered with"), "{error}");
+    assert!(!error.contains("is signed by Horizon"), "{error}");
+    assert!(!dir.exists());
+    fs::write(&index, genuine).unwrap();
+
     publish_list(2, &[&tag], &forger);
     let error = attempt(vec![signer]).unwrap_err();
     assert!(

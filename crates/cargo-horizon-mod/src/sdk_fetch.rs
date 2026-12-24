@@ -1327,20 +1327,24 @@ fn signed_index(
         ));
     }
     let signature = String::from_utf8_lossy(signature);
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let names_index = |listed: &[(String, String)]| {
+        (listed.iter()).any(|(name, sha)| name == sdk::INDEX && *sha == digest)
+    };
     let listed = horizon_release_sign::verify(tag, sums, &signature, keys).map_err(|why| {
-        // Still refused, but an SDK Horizon did sign was not tampered with: the list is behind.
+        // Still refused, but an SDK Horizon did sign, with the `sdk.json` it signed, was not
+        // tampered with: the list is behind.
         let message = horizon_release_sign::message(tag, sums);
-        if horizon_release_sign::signs(&message, &signature, &trust.signers) {
+        if horizon_release_sign::signs(&message, &signature, &trust.signers)
+            && horizon_release_sign::parse_sums(&String::from_utf8_lossy(sums))
+                .is_ok_and(|listed| names_index(&listed))
+        {
             not_listed(trust, tag)
         } else {
             why
         }
     })?;
-    let digest = format!("{:x}", Sha256::digest(bytes));
-    if !listed
-        .iter()
-        .any(|(name, sha)| name == sdk::INDEX && *sha == digest)
-    {
+    if !names_index(&listed) {
         return Err(format!(
             "{tag}: its {} is not the one its signed {} list",
             sdk::INDEX,
