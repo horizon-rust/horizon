@@ -45,3 +45,27 @@ fn atlas_bytes_stop_at_one_gib() {
     assert_eq!(atlas_bytes(16384, 16385), None);
     assert_eq!(atlas_bytes(32768, 32768), None);
 }
+
+/// A server pack's own 1024 px model textures (#28004): world item models draw from this atlas,
+/// and vanilla's blocks and items atlases stitch a texture whatever its size.
+#[test]
+fn a_packs_own_model_textures_are_packed_whatever_their_size() {
+    let root = tempfile::tempdir().unwrap();
+    for (name, w, h) in [("item/lobby/sign", 1024, 1024), ("block/banner", 2048, 16)] {
+        let file = root
+            .path()
+            .join(format!("assets/minecraft/textures/{name}.png"));
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let mut encoder = png::Encoder::new(std::fs::File::create(file).unwrap(), w, h);
+        encoder.set_color(png::ColorType::Rgba);
+        let pixels = vec![255; (w * h * 4) as usize];
+        let mut writer = encoder.write_header().unwrap();
+        writer.write_image_data(&pixels).unwrap();
+    }
+    let source = ResourceSource::directory(root.path().to_path_buf());
+    let atlas = HudAtlas::build_over(&source, &ResourceSource::default()).unwrap();
+    for (name, w, h) in [("item/lobby/sign", 1024, 1024), ("block/banner", 2048, 16)] {
+        let size = atlas.sprites.get(name).map(|rect| (rect.w, rect.h));
+        assert_eq!(size, Some((w, h)), "{name}");
+    }
+}

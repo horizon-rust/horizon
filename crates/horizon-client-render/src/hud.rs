@@ -491,6 +491,12 @@ const MAX_PACKED_HEIGHT: u32 = 512;
 fn fits_packed(w: u32, h: u32) -> bool {
     w <= MAX_PACKED_WIDTH && h <= MAX_PACKED_HEIGHT
 }
+/// Whether a block or item model can draw the sprite `name`: vanilla's blocks and items atlases
+/// stitch such a texture at any size, and world item models draw from this atlas.
+fn model_texture(name: &str) -> bool {
+    let path = name.split_once(':').map_or(name, |(_, path)| path);
+    path.starts_with("item/") || path.starts_with("block/")
+}
 /// The size `pack` gives a texture, from its header and `.mcmeta` alone: an animated strip's
 /// first frame (as `first_frame` cuts it), a still image whole; and whether it is animated.
 /// `None` when it can't be read.
@@ -1849,7 +1855,7 @@ impl HudAtlas {
                 })
                 .flatten();
             let font = name.starts_with("font/") && gw <= MAX_PACKED_WIDTH;
-            (gui || font || fits_packed(gw, gh)).then_some((
+            (gui || font || model_texture(&name) || fits_packed(gw, gh)).then_some((
                 (name, w, h, pixels),
                 flags,
                 gui_size,
