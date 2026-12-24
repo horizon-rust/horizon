@@ -499,13 +499,18 @@ impl DensityCompiler {
                         },
                     })
                 } else {
-                    Arc::new(RangeChoiceSampler {
+                    let choice = RangeChoiceSampler {
                         input,
                         min_inclusive: min,
                         max_exclusive: max,
                         when_in_range: self.compile_raw(inside)?,
                         when_out_of_range: self.compile_raw(outside)?,
-                    })
+                    };
+                    if self.graph.observes_zero_sign() {
+                        Arc::new(FullVolumeChoice(choice))
+                    } else {
+                        Arc::new(choice)
+                    }
                 }
             }
             GraphNode::Lerp {
@@ -841,5 +846,30 @@ impl DensityCompiler {
             right,
             operation,
         }))
+    }
+}
+
+/// A branch outside a parent's mask can still fill a cache used by another
+/// root. Use the default full-volume `sample_needed` and disallow slab splits
+/// when scalar reads can observe the sign of a zero from that cache.
+#[derive(Debug)]
+struct FullVolumeChoice(RangeChoiceSampler);
+
+impl DensitySampler for FullVolumeChoice {
+    fn sample_value(
+        &self,
+        context: &mut SamplerContext,
+        position: [i32; 3],
+    ) -> Result<f32, SampleError> {
+        self.0.sample_value(context, position)
+    }
+
+    fn sample_volume(
+        &self,
+        context: &mut SamplerContext,
+        buffer: &mut [f32],
+        volume: DensityVolume,
+    ) -> Result<(), SampleError> {
+        self.0.sample_volume(context, buffer, volume)
     }
 }

@@ -583,6 +583,40 @@ mod tests {
     use super::*;
     use horizon_core::density::{SamplerContext, graph::DensityCompiler};
     #[test]
+    fn masked_choice_preserves_the_cached_zero_seen_by_a_reciprocal() {
+        use horizon_core::noise::DensityVolume;
+        let definitions = BTreeMap::from([
+            ("test:y".into(), r#"{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":0,"to_value":1}"#.into()),
+            ("test:zero".into(), r#"{"type":"cache","input":{"type":"mul","left":"test:y",
+                "right":{"type":"gradient","axis":"y","from_coordinate":0,"to_coordinate":1,"from_value":-1,"to_value":-2}}}"#.into()),
+        ]);
+        let mut registry = DensityRegistry::from_json(&BTreeMap::new(), &definitions).unwrap();
+        // Only Y=1 needs the inner choice, but its Y=0 branch populates a shared cache.
+        let roots = registry.decode_functions(&[
+            r#"{"type":"range_choice","input":"test:y","min_inclusive":0,"max_exclusive":1,
+                "when_in_range":2,"when_out_of_range":{"type":"range_choice","input":"test:y",
+                "min_inclusive":0,"max_exclusive":1,"when_in_range":"test:zero","when_out_of_range":3}}"#,
+            r#"{"type":"reciprocal","input":"test:zero"}"#,
+        ]).unwrap();
+        let mut compiler = DensityCompiler::new(registry.into_graph());
+        let mut context = SamplerContext::cached();
+        let volume = DensityVolume::new([1, 2, 1], [0; 3], [1; 3]).unwrap();
+        let mut values = [0.0; 2];
+        compiler
+            .get_sampler(roots[0])
+            .unwrap()
+            .sample_volume(&mut context, &mut values, volume)
+            .unwrap();
+        assert_eq!(values, [2.0, 3.0]);
+        let gap = compiler
+            .get_sampler(roots[1])
+            .unwrap()
+            .sample_value(&mut context, [0; 3])
+            .unwrap();
+        assert_eq!(gap.to_bits(), f32::NEG_INFINITY.to_bits());
+    }
+
+    #[test]
     fn numeric_tokens_keep_negative_zero_and_avoid_double_rounding() {
         let densities = BTreeMap::from([
             ("minecraft:negative_zero".into(), "-0".into()),
