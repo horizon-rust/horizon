@@ -242,9 +242,7 @@ impl SaveDir {
                 .map_err(|_| "finished columns poisoned")?;
             if folder == Folder::Entities {
                 let mut edits = (self.entity_edits.lock()).unwrap_or_else(|e| e.into_inner());
-                for (key, record, _) in &records {
-                    edits.replaced(key, || super::together::record_uuids(record));
-                }
+                records.iter().for_each(|(key, ..)| edits.replaced(key));
             }
             let mut entity_records = (folder == Folder::Entities).then(|| {
                 self.entity_records
@@ -437,23 +435,9 @@ impl SaveDir {
                     let mut claims = Vec::with_capacity(poi.len());
                     let mut current_seqs = std::collections::HashSet::with_capacity(batch.len());
                     {
-                        let mut pending = pending
+                        let pending = pending
                             .lock()
                             .map_err(|_| "pending writes poisoned".to_owned())?;
-                        if kind == Folder::Entities {
-                            let mut edits =
-                                (around.edits.lock()).unwrap_or_else(|e| e.into_inner());
-                            for (key, record, seq, _) in &mut batch {
-                                let at = (kind, key.0, key.1);
-                                if pending.get(&at).is_some_and(|p| p.0 == *seq)
-                                    && let Some(tag) = record.tag()
-                                    && let Some(less) = edits.held_back(*key, *seq, &tag)
-                                {
-                                    *record = Record::Tag(Arc::new(less));
-                                    pending.insert(at, (*seq, record.clone()));
-                                }
-                            }
-                        }
                         for (index, &(key, ref record, seq, _)) in batch.iter().enumerate() {
                             // Producers can submit out of registration order. A missing entry
                             // means a newer write already finished, including a deletion.
