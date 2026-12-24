@@ -605,3 +605,51 @@ fn answers_that_come_later_reach_the_player_who_asked() {
 fn answers_that_come_later_reach_the_player_who_asked_from_a_region() {
     crate::game::region_teleport_tests::on_server_stack(|| late_answers_arrive(true));
 }
+
+/// What a region's commands still owe an answer for moves with it when its game is merged into another.
+#[test]
+#[ignore = "daily"]
+fn late_answers_survive_a_regions_merge() {
+    crate::game::region_teleport_tests::on_server_stack(|| {
+        crate::game::regions::tests::region_of_two_far_players(|a, spare, _shared, spares| {
+            spares.give(spare);
+            let mut born = a.region_topology().born.into_iter().next().unwrap();
+            let dedicated = Arc::new(horizon_client::command::vanilla::build_for(false, true));
+            born.game.ui.dispatcher = crate::game::chat::SessionDispatcher(Arc::clone(&dedicated));
+            a.ui.dispatcher = crate::game::chat::SessionDispatcher(dedicated);
+            // A region sends both on to the server's game, so only a command forwarded as often as it may be is
+            // left waiting in one: run them as if there were no game to send them to.
+            let link = born.game.regions.link.take();
+            let tasks = std::mem::take(&mut born.game.regions.tasks);
+            // Marked as the console's lines are, so the answers go to the log.
+            born.game.console_broadcast = Some(true);
+            born.game
+                .console_run_line("fetchprofile name a_name_no_account_has");
+            born.game.console_run_line("perf start");
+            born.game.console_broadcast = None;
+            born.game.regions.link = link;
+            born.game.regions.tasks = tasks;
+            a.absorb_region(&mut born.game);
+            // The lookup's thread answers in its own time.
+            let mut answered = String::new();
+            for _ in 0..600 {
+                let lines = crate::game::dedicated::capture_log(|| a.tick_command_extras());
+                answered += &lines.join("\n");
+                if answered.contains("a_name_no_account_has") {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            assert!(answered.contains("a_name_no_account_has"), "{answered}");
+            // The recording went along: it is this game's to stop.
+            a.regions.link = None;
+            a.regions.tasks = Default::default();
+            a.console_broadcast = Some(true);
+            let stopped =
+                crate::game::dedicated::capture_log(|| a.console_run_line("perf stop")).join("\n");
+            let later = crate::game::dedicated::capture_log(|| a.tick_command_extras()).join("\n");
+            let lines = format!("{stopped}\n{later}");
+            assert!(lines.contains("debug report"), "{lines}");
+        });
+    });
+}

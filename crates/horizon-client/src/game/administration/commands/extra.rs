@@ -1291,6 +1291,19 @@ impl Game<'_> {
         });
     }
 
+    /// Takes over what `from`, a region's game about to be recycled, still owes an answer for: its profile
+    /// lookups and its performance recording.
+    pub(in crate::game) fn take_pending_answers(&mut self, from: &mut Game<'_>) {
+        (self.cmds.profile_fetches).append(&mut from.cmds.profile_fetches);
+        if self.cmds.perf.is_none() && self.cmds.perf_delay.is_none() {
+            self.cmds.perf = from.cmds.perf.take();
+            self.cmds.perf_delay = from.cmds.perf_delay.take();
+        } else {
+            // One recording a game: the other one ends here, and its asker hears of it.
+            from.finish_perf_recording();
+        }
+    }
+
     /// Who runs the command in place, from `source`, for an answer in a later tick ([`Self::answer_later`]).
     fn asker(&self, source: Option<super::execute::Source>) -> Asker {
         let conn = match source.and_then(|s| s.entity) {
