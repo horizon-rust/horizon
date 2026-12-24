@@ -95,9 +95,10 @@ impl Game<'_> {
         columns.sort_unstable();
         for (x, z) in columns {
             self.client_chunk_unload(x, z, false);
+            // An unload hook may have put a ghost block in a column leaving later or in the
+            // world about to be cached: the next hook and the cache see the server's blocks.
+            self.restore_ghost_blocks(None);
         }
-        // An unload hook may have put a ghost block in the world about to be cached.
-        self.restore_ghost_blocks(None);
         let air = self.res.facts().air;
         let world = std::mem::replace(&mut self.world, Self::world_for_mods(air, seed));
         let Some(r) = self.remote.as_mut() else {
@@ -129,6 +130,11 @@ impl Game<'_> {
                     .insert_remote(&mut self.world, Arc::unwrap_or_clone(chunk));
             }
         }
+        // The light work the world left pending when it was kept (a ghost block taken back as it
+        // left): its columns' light is as the world last had it.
+        self.world
+            .light_edits
+            .extend(std::mem::take(&mut world.light_edits));
         let mut kept: Vec<(i32, i32, i32)> = world.block_entities.keys().copied().collect();
         kept.sort_unstable();
         for pos in kept {
@@ -399,6 +405,39 @@ mod tests {
         assert_eq!(viewed(&game, 1).unwrap().block(3, 70, 5), AIR);
         assert_eq!(game.world.block(84, 70, 85), AIR);
         assert_eq!(viewed(&game, 1).unwrap().block(3, 71, 5), STONE);
+    }
+
+    /// A ghost block a client mod put in the player's world does not go into the viewed world the
+    /// travel keeps: it holds the server's block, and the light pending for it comes back with
+    /// the world.
+    #[test]
+    #[ignore = "daily"]
+    fn a_travel_keeps_the_servers_blocks_in_the_viewed_world_not_a_ghost() {
+        let mut resources = None;
+        let mut game = client(&mut resources);
+        game.handle_packet(column(0, 0)).unwrap();
+        game.handle_packet(open(1, NETHER)).unwrap();
+        game.handle_packet(run(1, &[column(5, 5)])).unwrap();
+        game.world
+            .chunks
+            .mutate_chunk((0, 0), |chunk| std::sync::Arc::make_mut(chunk).lit = true);
+        assert!(game.client_set_block([3, 70, 5], AIR));
+        assert_eq!(game.world.block(3, 70, 5), AIR);
+
+        game.handle_packet(respawn(NETHER, 3)).unwrap();
+        game.handle_packet(swap(1)).unwrap();
+        assert_eq!(viewed(&game, 1).unwrap().block(3, 70, 5), STONE);
+        assert!(game.remote.as_ref().unwrap().ghost_blocks.is_empty());
+
+        // On the way back the world's pending light work is the player's again.
+        game.world.light_edits.clear();
+        game.handle_packet(respawn(OVERWORLD, 3)).unwrap();
+        game.handle_packet(swap(1)).unwrap();
+        assert_eq!(game.world.block(3, 70, 5), STONE);
+        assert!(
+            game.world.light_edits.iter().any(|(at, ..)| *at == (3, 70, 5)),
+            "the light the ghost changed is worked out again"
+        );
     }
 
     /// Block entities go with their level both ways: a Nether chest its chunk packet listed is the

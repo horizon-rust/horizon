@@ -430,3 +430,132 @@ fn every_route_that_frees_a_column_tells_its_unload() {
         );
     });
 }
+
+/// Where `Ghoster` puts a dirt ghost block when a column unloads, and what it read at the
+/// unloading column's corner first.
+static GHOST_AT: Mutex<Vec<[i32; 3]>> = Mutex::new(Vec::new());
+static GHOSTER_SAW: Mutex<Vec<Option<String>>> = Mutex::new(Vec::new());
+
+struct Ghoster;
+#[mod_api::__subscriptions]
+impl Hooks for Ghoster {
+    fn client_chunk_unload(
+        &self,
+        host: &mut dyn ClientHost,
+        event: &mut ClientChunkUnloadEvent<'_>,
+    ) {
+        let seen = corner(&*host, event.dimension, event.chunk);
+        GHOSTER_SAW.lock().unwrap().push(seen);
+        let dirt = host.block_state_id("minecraft:dirt").unwrap();
+        for at in GHOST_AT.lock().unwrap().clone() {
+            host.client_set_block(at, dirt);
+        }
+    }
+}
+
+fn with_ghoster(f: impl FnOnce(&mut Game<'_>)) {
+    let mods: mod_api::Mods = vec![mod_api::ModEntry::new("ghoster", Box::new(Ghoster))].into();
+    GHOST_AT.lock().unwrap().clear();
+    GHOSTER_SAW.lock().unwrap().clear();
+    mod_platform::testing::with_mods(mods, || with_loopback(f));
+}
+
+fn block_id(game: &Game<'_>, pos: [i32; 3]) -> String {
+    let state = game.world.block(pos[0], pos[1], pos[2]);
+    game.res.facts().get(state).name.to_string()
+}
+
+/// A column the server sends again, a level change that keeps the chunks, drops a client mod's
+/// ghost block: the server's state is what stays, and nothing is left for `client_reset_block`.
+#[test]
+#[ignore = "daily"]
+fn a_resent_column_and_a_level_change_end_a_ghost_block() {
+    const NAME: &str = "game::native_hooks::client_chunk_hooks_tests::a_resent_column_and_a_level_change_end_a_ghost_block";
+    if run_fresh_cases(NAME, "HORIZON_CLIENT_GHOST_RESEND", &["game"]) {
+        return;
+    }
+    with_client(|game| {
+        let packet = stone_column(game, 3, 4);
+        let pos = [48, 64, 64];
+        let dirt = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:dirt")
+            .unwrap();
+        let ghosts = |game: &Game<'_>| game.remote.as_ref().unwrap().ghost_blocks.len();
+        game.remote_chunk(&packet, None);
+
+        assert!(game.client_set_block(pos, dirt));
+        assert_eq!(block_id(game, pos), "minecraft:dirt");
+        game.remote_chunk(&packet, None);
+        assert_eq!(block_id(game, pos), "minecraft:stone");
+        assert_eq!(ghosts(game), 0);
+        assert!(!game.client_reset_block(pos), "nothing of the old ghost is left");
+
+        // A level change that keeps the world's chunks gives them back as the server had them.
+        assert!(game.client_set_block(pos, dirt));
+        game.enter_remote_dimension(&overworld(), true, horizon_client::level_loading::Reason::Other);
+        assert_eq!(block_id(game, pos), "minecraft:stone");
+        assert_eq!(ghosts(game), 0);
+    });
+}
+
+/// An unload hook that ghosts a block in the column its packet is about to replace leaves no
+/// record of the block the packet then replaces.
+#[test]
+#[ignore = "daily"]
+fn a_ghost_an_eviction_hook_puts_in_the_replaced_column_is_forgotten() {
+    const NAME: &str = "game::native_hooks::client_chunk_hooks_tests::a_ghost_an_eviction_hook_puts_in_the_replaced_column_is_forgotten";
+    if run_fresh_cases(NAME, "HORIZON_CLIENT_GHOST_EVICTION", &["game"]) {
+        return;
+    }
+    with_ghoster(|game| {
+        let (distance, center) = {
+            let r = game.remote.as_ref().unwrap();
+            (r.view_distance, r.chunk_center)
+        };
+        let view_range = (distance.max(2) + 3) * 2 + 1;
+        // Both columns are resident and share a ring slot, so the packet's claims evicts (0, 0).
+        for x in [0, view_range] {
+            game.streaming
+                .insert_remote(&mut game.world, horizon_client::chunk::Chunk::empty(x, 0));
+        }
+        let r = game.remote.as_mut().unwrap();
+        r.chunk_center = (view_range, center.1);
+        r.chunk_slots.record(distance, (0, 0));
+        r.chunk_slots.record(distance, (view_range, 0));
+        // The corner the packet fills with stone, over what was air.
+        let pos = [view_range * 16, 64, 0];
+        GHOST_AT.lock().unwrap().push(pos);
+
+        game.remote_chunk(&stone_column(game, view_range, 0), None);
+        assert_eq!(GHOSTER_SAW.lock().unwrap().len(), 1, "(0, 0) was evicted");
+        assert_eq!(block_id(game, pos), "minecraft:stone");
+        assert!(game.remote.as_ref().unwrap().ghost_blocks.is_empty());
+        assert!(!game.client_reset_block(pos));
+        assert_eq!(block_id(game, pos), "minecraft:stone");
+    });
+}
+
+/// Of the columns leaving together, a ghost block an earlier unload hook puts in a later one is
+/// not what that one's hook reads.
+#[test]
+#[ignore = "daily"]
+fn an_unload_hook_reads_the_servers_blocks_whatever_an_earlier_hook_ghosted() {
+    const NAME: &str = "game::native_hooks::client_chunk_hooks_tests::an_unload_hook_reads_the_servers_blocks_whatever_an_earlier_hook_ghosted";
+    if run_fresh_cases(NAME, "HORIZON_CLIENT_GHOST_BATCH", &["game"]) {
+        return;
+    }
+    with_ghoster(|game| {
+        game.remote_chunk(&stone_column(game, 0, 0), None);
+        game.remote_chunk(&stone_column(game, 1, 0), None);
+        // Each hook ghosts the corners of both columns.
+        GHOST_AT.lock().unwrap().extend([[0, 64, 0], [16, 64, 0]]);
+
+        game.forget_remote_columns(&mut [(0, 0), (1, 0)].into_iter().collect(), true);
+        let stone = Some("minecraft:stone".to_owned());
+        assert_eq!(*GHOSTER_SAW.lock().unwrap(), [stone.clone(), stone]);
+        assert!(game.remote.as_ref().unwrap().ghost_blocks.is_empty());
+    });
+}

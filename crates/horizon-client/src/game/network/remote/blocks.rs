@@ -4,6 +4,84 @@ use super::*;
 // The point generator reads a signature's types through named imports only, not the glob.
 use horizon_world::registry::BlockStateId;
 
+/// The blocks a client mod changed in this client's copy only (`client_set_block`), each with
+/// the state the server last gave it, kept by column so a column's ghosts are found without
+/// visiting the others.
+#[derive(Default)]
+pub(in crate::game) struct GhostBlocks {
+    columns: HashMap<(i32, i32), HashMap<[i32; 3], BlockStateId>>,
+}
+
+impl GhostBlocks {
+    pub(in crate::game) fn len(&self) -> usize {
+        self.columns.values().map(HashMap::len).sum()
+    }
+
+    pub(in crate::game) fn is_empty(&self) -> bool {
+        self.columns.is_empty()
+    }
+
+    pub(in crate::game) fn clear(&mut self) {
+        self.columns.clear();
+    }
+
+    fn column(pos: [i32; 3]) -> (i32, i32) {
+        (pos[0] >> 4, pos[2] >> 4)
+    }
+
+    fn get(&self, pos: &[i32; 3]) -> Option<BlockStateId> {
+        self.columns.get(&Self::column(*pos))?.get(pos).copied()
+    }
+
+    /// Remembers `server` for `pos` unless a ghost there already does.
+    fn keep(&mut self, pos: [i32; 3], server: BlockStateId) {
+        self.columns
+            .entry(Self::column(pos))
+            .or_default()
+            .entry(pos)
+            .or_insert(server);
+    }
+
+    fn remove(&mut self, pos: &[i32; 3]) -> Option<BlockStateId> {
+        let column = Self::column(*pos);
+        let ghosts = self.columns.get_mut(&column)?;
+        let server = ghosts.remove(pos);
+        if ghosts.is_empty() {
+            self.columns.remove(&column);
+        }
+        server
+    }
+
+    /// Takes the ghosts in `columns`, or all of them.
+    fn take(
+        &mut self,
+        columns: Option<&horizon_client::fast_hash::FxHashSet<(i32, i32)>>,
+    ) -> Vec<([i32; 3], BlockStateId)> {
+        let mut taken = Vec::new();
+        match columns {
+            None => taken.extend(self.columns.drain().flat_map(|(_, ghosts)| ghosts)),
+            // Walk the smaller side: a batch of many columns names few that hold a ghost.
+            Some(columns) if columns.len() <= self.columns.len() => {
+                for column in columns {
+                    if let Some(ghosts) = self.columns.remove(column) {
+                        taken.extend(ghosts);
+                    }
+                }
+            }
+            Some(columns) => {
+                self.columns.retain(|column, ghosts| {
+                    let leaves = columns.contains(column);
+                    if leaves {
+                        taken.extend(ghosts.drain());
+                    }
+                    !leaves
+                });
+            }
+        }
+        taken
+    }
+}
+
 impl Game<'_> {
     /// Keep the renderable block entities (chests, furnaces) in step with blocks.
     /// `previous`: the block's state before, when it changed. A column sent again has
@@ -190,11 +268,11 @@ impl Game<'_> {
         if previous == state {
             return true;
         }
-        if self.world.set_with_notification(x, y, z, state, false).is_err() {
+        if self.world.set_without_block_entities(x, y, z, state).is_err() {
             return false;
         }
         if let Some(r) = self.remote.as_mut() {
-            r.ghost_blocks.entry(pos).or_insert(previous);
+            r.ghost_blocks.keep(pos, previous);
         }
         true
     }
@@ -204,7 +282,7 @@ impl Game<'_> {
     pub(in crate::game) fn server_block_state(&self, pos: [i32; 3]) -> BlockStateId {
         self.remote
             .as_ref()
-            .and_then(|r| r.ghost_blocks.get(&pos).copied())
+            .and_then(|r| r.ghost_blocks.get(&pos))
             .unwrap_or_else(|| self.world.block(pos[0], pos[1], pos[2]))
     }
 
@@ -221,17 +299,10 @@ impl Game<'_> {
         if r.ghost_blocks.is_empty() {
             return;
         }
-        let mut restore = Vec::new();
-        r.ghost_blocks.retain(|&pos, &mut original| {
-            let leaves = columns.is_none_or(|c| c.contains(&(pos[0] >> 4, pos[2] >> 4)));
-            if leaves {
-                restore.push((pos, original));
-            }
-            !leaves
-        });
+        let restore = r.ghost_blocks.take(columns);
         for ([x, y, z], original) in restore {
             if self.world.is_loaded_at(x, y, z) {
-                let _ = self.world.set_with_notification(x, y, z, original, false);
+                let _ = self.world.set_without_block_entities(x, y, z, original);
             }
         }
     }
@@ -249,7 +320,7 @@ impl Game<'_> {
         self.world.is_loaded_at(x, y, z)
             && self
                 .world
-                .set_with_notification(x, y, z, original, false)
+                .set_without_block_entities(x, y, z, original)
                 .is_ok()
     }
 
@@ -275,6 +346,14 @@ impl Game<'_> {
             .remote
             .as_mut()
             .and_then(|r| r.ghost_blocks.remove(&pos));
+        // The block entity never saw the ghost: the write goes from the server's state.
+        if let Some(server) = ghost
+            && self.world.loaded(pos[0], pos[2])
+        {
+            let _ = self
+                .world
+                .set_without_block_entities(pos[0], pos[1], pos[2], server);
+        }
         // A state we don't have (a server with mods we lack) reads as air, as in its chunks.
         let state = state.max(0) as u32;
         let known = horizon_client::chunk::known_block_state(state);

@@ -722,7 +722,7 @@ pub(super) struct Remote {
     /// Blocks a client mod changed in this client's copy only (`client_set_block`), with the
     /// state the server last gave each. Any other write at a position, or its column being
     /// sent again or unloaded, ends it.
-    pub(in crate::game) ghost_blocks: HashMap<[i32; 3], BlockStateId>,
+    pub(in crate::game) ghost_blocks: blocks::GhostBlocks,
     /// The entities the level held when its `LocalPlayer` was added
     /// (`ClientLevel.addEntity` on login or respawn): `ClientLevel.tickEntities`
     /// ticks in the order entities were added, so these tick before the

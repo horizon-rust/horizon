@@ -1295,6 +1295,9 @@ impl Game<'_> {
         if !evicted.is_empty() {
             let mut gone = evicted.into_iter().collect();
             self.forget_remote_columns(&mut gone, true);
+            // An unload hook of an evicted column may have ghosted a block in this column, still
+            // resident: the server's new column replaces it, so no record of its old block stays.
+            self.restore_ghost_blocks(Some(&[(x, z)].into_iter().collect()));
         }
         // A column sent again while it is resident (a bulk edit): only what changed is lit and meshed again.
         let resident = self.world.chunks.contains_key(&(x, z));
