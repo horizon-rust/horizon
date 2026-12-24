@@ -4159,7 +4159,7 @@ impl Renderer {
             (frame_format, linear_light),
             &sprite_constants,
         );
-        let buffered = (!flat_wanted).then(&buffered_solids);
+        let buffered = (!flat_wanted).then(buffered_solids);
         let translucent_flipped = front("Terrain translucent (flipped)", "fs_translucent", alpha);
         let translucent = pipeline(
             "Terrain translucent",
