@@ -713,4 +713,19 @@ mod tests {
         // No steps left: the yaw is left alone.
         assert_eq!(lerp_yaw_step(5.0, 90.0, 0), 5.0);
     }
+
+    #[test]
+    #[ignore = "daily"]
+    fn a_new_level_reusing_an_id_does_not_start_it_out_far() {
+        crate::game::native_entity_refs::tests::with_client_game(|game| {
+            let far = |game: &mut Game<'_>, blocks: f64| {
+                let far = game.distant_entities.get_mut();
+                far.is_far(7, blocks * blocks, 16)
+            };
+            assert!(far(game, 19.0));
+            assert!(far(game, 17.0), "stays far inside the margin");
+            game.clear_remote_objects();
+            assert!(!far(game, 17.0), "another entity's answer is gone");
+        });
+    }
 }
