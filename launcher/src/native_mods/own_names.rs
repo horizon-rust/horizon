@@ -10,6 +10,28 @@ use syn::visit::{self, Visit};
 const DECLARING: [&str; 9] = [
     "struct", "enum", "union", "trait", "type", "const", "static", "fn", "mod",
 ];
+/// The macros that never turn the code they are given into text: the standard ones and the
+/// SDK's. Any other one might, so a name in its arguments stays as it was written.
+const KEEPING_CODE: [&str; 18] = [
+    "assert",
+    "assert_eq",
+    "assert_ne",
+    "debug_assert",
+    "debug_assert_eq",
+    "debug_assert_ne",
+    "eprint",
+    "eprintln",
+    "format",
+    "if_installed",
+    "matches",
+    "panic",
+    "print",
+    "println",
+    "unreachable",
+    "vec",
+    "write",
+    "writeln",
+];
 
 /// What one file declares.
 #[derive(Default)]
@@ -19,6 +41,8 @@ struct Declared {
     /// Other files can name these too, or they are a part of a type.
     shared: HashSet<String>,
     has_modules: bool,
+    /// What a `use` brings in or a `macro_rules!` defines: such a macro isn't the standard one.
+    macros: HashSet<String>,
 }
 
 impl Declared {
@@ -86,11 +110,16 @@ impl<'a> Visit<'a> for Declared {
     fn visit_item_macro(&mut self, item: &'a syn::ItemMacro) {
         if let Some(name) = &item.ident {
             self.part(name);
+            self.macros.insert(name.to_string());
         }
         visit::visit_item_macro(self, item);
     }
+    fn visit_use_name(&mut self, used: &'a syn::UseName) {
+        self.macros.insert(used.ident.to_string());
+    }
     fn visit_use_rename(&mut self, renamed: &'a syn::UseRename) {
         self.part(&renamed.rename);
+        self.macros.insert(renamed.rename.to_string());
     }
     fn visit_variant(&mut self, variant: &'a syn::Variant) {
         self.part(&variant.ident);
@@ -121,12 +150,11 @@ impl<'a> Visit<'a> for Declared {
     }
 }
 
-/// The tokens of each group that follows `name !`, for the `name`s given.
-fn invocations<'a>(tokens: &'a [String], names: &HashSet<&str>) -> Vec<&'a [String]> {
+/// Each macro call: the macro's name and where its arguments' tokens are.
+fn calls(tokens: &[String]) -> Vec<(&str, std::ops::RangeInclusive<usize>)> {
     let mut out = Vec::new();
     for at in 0..tokens.len() {
-        let called = names.contains(&*tokens[at]) && tokens.get(at + 1).is_some_and(|t| t == "!");
-        if !called {
+        if tokens.get(at + 1).is_none_or(|t| t != "!") {
             continue;
         }
         let start = at + 2;
@@ -138,33 +166,10 @@ fn invocations<'a>(tokens: &'a [String], names: &HashSet<&str>) -> Vec<&'a [Stri
                 _ => {}
             }
             if depth == 0 {
-                out.push(&tokens[start..=end]);
-                break;
-            }
-        }
-    }
-    out
-}
-
-/// The mod's macros that turn what they are given into text or into declarations.
-fn telling_macros(tokens: &[String]) -> HashSet<&str> {
-    let mut out = HashSet::new();
-    for at in 0..tokens.len().saturating_sub(2) {
-        if tokens[at] != "macro_rules" || tokens[at + 1] != "!" {
-            continue;
-        }
-        let name = &tokens[at + 2];
-        let mut depth = 0usize;
-        for token in &tokens[at + 3..] {
-            match &**token {
-                "(" | "[" | "{" => depth += 1,
-                ")" | "]" | "}" => depth = depth.saturating_sub(1),
-                word if word == "stringify" || DECLARING.contains(&word) => {
-                    out.insert(&**name);
+                // `a != b` is no call.
+                if matches!(&*tokens[start], "(" | "[" | "{") {
+                    out.push((&*tokens[at], start..=end));
                 }
-                _ => {}
-            }
-            if depth == 0 {
                 break;
             }
         }
@@ -172,32 +177,30 @@ fn telling_macros(tokens: &[String]) -> HashSet<&str> {
     out
 }
 
-/// Of `names`, those each file declares for itself alone (a rename there may only touch the ones
-/// written as the SDK's path), or the first name that can't be told apart from the SDK's.
+/// What a file's names are to a rename.
+#[derive(Default)]
+pub(super) struct File {
+    /// Declared for this file alone: a rename may only touch these written as the SDK's path.
+    pub own: HashSet<String>,
+    /// The tokens a rename leaves, each with the macro whose arguments hold it.
+    pub held: HashMap<usize, String>,
+}
+
+/// What of `names` each file has to itself, or the first name that can't be told apart from the
+/// SDK's.
 ///
 /// `files` are each file's path, text and tokens.
 pub(super) fn in_files(
     files: &[(PathBuf, String, Vec<String>)],
     names: &HashSet<&str>,
-) -> Result<HashMap<PathBuf, HashSet<String>>, String> {
-    let macros: HashSet<&str> = (files.iter())
-        .flat_map(|(_, _, tokens)| telling_macros(tokens))
-        .chain(["stringify"])
-        .collect();
-    let mut local = HashMap::new();
+) -> Result<HashMap<PathBuf, File>, String> {
+    let mut found = HashMap::new();
+    let mut not_standard = HashSet::new();
     for (path, source, tokens) in files {
-        for group in invocations(tokens, &macros) {
-            if let Some(name) = group.iter().find(|token| names.contains(&***token)) {
-                return Err(name.clone());
-            }
-        }
         // The syntax tree doesn't show what is declared inside a macro's arguments.
-        let called: HashSet<&str> = (tokens.windows(2))
-            .filter(|pair| pair[1] == "!")
-            .map(|pair| pair[0].as_str())
-            .collect();
-        for group in invocations(tokens, &called) {
-            let declared = (group.windows(2))
+        let calls = calls(tokens);
+        for (_, arguments) in &calls {
+            let declared = (tokens[arguments.clone()].windows(2))
                 .find(|pair| DECLARING.contains(&&*pair[0]) && names.contains(&*pair[1]));
             if let Some(pair) = declared {
                 return Err(pair[1].clone());
@@ -212,20 +215,37 @@ pub(super) fn in_files(
         };
         let mut declared = Declared::default();
         declared.visit_file(&file);
-        let own = |name: &&&str| declared.private.contains(**name);
+        not_standard.extend(declared.macros.drain());
         if let Some(name) = names.iter().find(|name| declared.shared.contains(**name)) {
             return Err((*name).to_owned());
         }
-        let private: HashSet<String> = (names.iter().filter(own))
+        let own: HashSet<String> = (names.iter())
+            .filter(|name| declared.private.contains(**name))
             .map(|name| (*name).to_owned())
             .collect();
-        if private.is_empty() {
-            continue;
+        if let Some(name) = own.iter().next().filter(|_| declared.has_modules) {
+            return Err(name.clone());
         }
-        if declared.has_modules {
-            return Err(private.into_iter().next().unwrap_or_default());
-        }
-        local.insert(path.clone(), private);
+        found.insert(
+            path.clone(),
+            File {
+                own,
+                ..File::default()
+            },
+        );
     }
-    Ok(local)
+    for (path, _, tokens) in files {
+        let file = found.entry(path.clone()).or_default();
+        for (called, arguments) in calls(tokens) {
+            if KEEPING_CODE.contains(&called) && !not_standard.contains(called) {
+                continue;
+            }
+            for at in arguments {
+                if names.contains(&*tokens[at]) {
+                    file.held.insert(at, called.to_owned());
+                }
+            }
+        }
+    }
+    Ok(found)
 }

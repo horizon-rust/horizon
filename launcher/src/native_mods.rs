@@ -3271,7 +3271,17 @@ fn pipeline(
             bundles: mods,
             renamed,
             as_written,
+            held,
         } = renames::sources(&projects, &game.api, &root().join("renamed-mods"))?;
+        for (id, name, called) in &held {
+            append_log(&format!(
+                "{id}: {}",
+                trf(
+                    "The name {name} inside the macro {macro} stays as written.",
+                    &[("name", name), ("macro", called)]
+                )
+            ))?;
+        }
         for (id, name) in &as_written {
             append_log(&format!(
                 "{id}: {}",

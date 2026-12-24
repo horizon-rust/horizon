@@ -54,7 +54,7 @@ fn whole_tokens_get_their_new_name_on_their_own_line_and_the_package_stays() {
     assert_eq!(
         compiled,
         "// Machine é\nuse mod_api::{MachineWithFacing, Machines};\nconst A: &str = \"Machine\";\n\
-         impl Part for B {\n    fn changed_v2(\n        &self,\n    ) { level.changed(); m!(MachineWithFacing { x }) }\n}\n"
+         impl Part for B {\n    fn changed_v2(\n        &self,\n    ) { level.changed(); m!(Machine { x }) }\n}\n"
     );
     assert_eq!(kept, source);
     assert_eq!(ids, ["greeter"]);
@@ -104,6 +104,19 @@ fn a_name_the_mod_means_itself_is_never_renamed() {
             "{case}"
         );
     }
+    // Only a macro known to keep code as code has a name inside it renamed, and only while the
+    // mod hasn't given that macro name to something else.
+    for (case, kept, own) in [
+        ("renamed-import", true, "use std::stringify as key;\nfn f() { key!(Machine); }\n"),
+        ("forwarding", true, "macro_rules! key { ($($t:tt)*) => { stringify!($($t)*) } }\nfn f() { key!(Machine); }\n"),
+        ("taken-over", true, "use std::stringify as vec;\nfn f() { vec!(Machine); }\n"),
+        ("nested", true, "fn f() { vec![stringify!(Machine)]; }\n"),
+        ("standard", false, "fn f() { vec![Machine]; assert!(1 != 2); }\n"),
+    ] {
+        let source = format!("use mod_api::Level;\n{own}");
+        let (compiled, _, _) = built(&format!("renames-macro-{case}"), Some(&list(1, A)), &source);
+        assert_eq!(compiled == source, kept, "{case}: {compiled}");
+    }
     // A private one stays; the SDK's, written as its path, still gets the new name.
     let source = "struct Machine;\nfn f(_: Machine) -> mod_api::Machine { loop {} }\n";
     let (compiled, _, _) = built("renames-private", Some(&list(1, A)), source);
@@ -116,11 +129,13 @@ fn a_name_the_mod_means_itself_is_never_renamed() {
 #[test]
 fn a_row_may_change_names_only() {
     let root = dir("renames-punctuation");
-    let row = "[[made_for.rename]]\nfrom = \"a . b\"\nto = \"a :: b\"\n";
-    let text = format!("format = 1\n[[made_for]]\nhorizon = \"{A}\"\n{row}");
     fs::create_dir_all(&root).unwrap();
-    fs::write(root.join(FILE), text).unwrap();
-    assert!(read(&root, A).is_err());
+    for (from, to) in [("a . b", "a :: b"), ("Machine", "Other//")] {
+        let row = format!("[[made_for.rename]]\nfrom = \"{from}\"\nto = \"{to}\"\n");
+        let text = format!("format = 1\n[[made_for]]\nhorizon = \"{A}\"\n{row}");
+        fs::write(root.join(FILE), text).unwrap();
+        assert!(read(&root, A).is_err(), "{to}");
+    }
 }
 
 /// The list this SDK ships: every row can be read, and says why it is safe.
