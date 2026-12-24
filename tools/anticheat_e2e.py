@@ -806,6 +806,11 @@ def check_prediction_vanilla(bins, scratch, out, seconds):
 
 
 
+def attacks_were_blocked(health, respawns, targets):
+    """None of `targets` lost most of its health or died: a respawn comes with full health."""
+    return all(health[name] > 10 and respawns[name] == 0 for name in targets)
+
+
 def check_combat(bins, scratch, out, seconds):
     folder = scratch / 'combat'
     server, port = start(bins, folder, None, out, 'combat', gamemode='survival', difficulty='peaceful')
@@ -841,7 +846,7 @@ def check_combat(bins, scratch, out, seconds):
     health = {bot['name']: bot['health'] for bot in runs['Target']['per_bot']}
     respawns = {bot['name']: bot['respawns'] for bot in runs['Target']['per_bot']}
     fair_landed = health['Target0'] < 10 or respawns['Target0'] > 0
-    cheaters_blocked = min(health['Target1'], health['Target2']) > 10
+    cheaters_blocked = attacks_were_blocked(health, respawns, ('Target1', 'Target2'))
     if not (fair_landed and cheaters_blocked):
         raise Failed(f'combat: the targets ended with {health} health (respawns={respawns})')
     for name, what in (('NoSwing', 'attacked without swinging'), ('Aura', 'in one tick')):

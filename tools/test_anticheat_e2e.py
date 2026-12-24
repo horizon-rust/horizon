@@ -1,4 +1,4 @@
-"""What `anticheat_e2e.py`'s moderator-flow check accepts as an export."""
+"""What `anticheat_e2e.py` accepts: moderator-flow's export, and combat's protected targets."""
 import hashlib
 import json
 from pathlib import Path
@@ -44,6 +44,19 @@ class ModeratorFlowExport(unittest.TestCase):
         for broken in (rows[1:], rows[:1] + rows[2:], [rows[0].replace('combat', 'timer'), *rows[1:]]):
             with self.assertRaises(e2e.Failed):
                 self.check(broken)
+
+
+class BlockedAttacks(unittest.TestCase):
+    def blocked(self, health, respawns):
+        return e2e.attacks_were_blocked({'Target1': health, 'Target2': 20.0}, {'Target1': respawns, 'Target2': 0},
+                                        ('Target1', 'Target2'))
+
+    def test_a_healthy_target_that_never_died_passes(self):
+        self.assertTrue(self.blocked(20.0, 0))
+
+    def test_a_hurt_or_respawned_target_does_not(self):
+        self.assertFalse(self.blocked(9.0, 0))
+        self.assertFalse(self.blocked(20.0, 1))
 
 
 if __name__ == '__main__':
