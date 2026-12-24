@@ -2489,7 +2489,7 @@ fn open_device(device: &cpal::Device, mixer: Arc<Mutex<Mixer>>) -> Result<Opened
         Err(e) => return Err(e),
     };
     stream.play()?;
-    Ok(OpenedOutput {
+    let stream = OpenedOutput {
         stream,
         output: AudioOutput {
             device_name: device.name().unwrap_or_default(),
@@ -2498,33 +2498,40 @@ fn open_device(device: &cpal::Device, mixer: Arc<Mutex<Mixer>>) -> Result<Opened
             sample_format: config.sample_format().to_string(),
         },
         token,
-    })
+    };
+    let output = &stream.output;
+    log::info!(
+        "Horizon: audio output {} ({} Hz, {} channels, {})",
+        output.device_name,
+        output.sample_rate,
+        output.channels,
+        output.sample_format
+    );
+    Ok(stream)
 }
-/// Try one output device for `open`: skip it when it was already tried, log it
-/// when it opens, and keep its error when it does not.
 #[cfg(feature = "audio")]
-fn try_open_device(
-    device: &cpal::Device,
-    mixer: Arc<Mutex<Mixer>>,
+enum OutputAttempt {
+    Preferred,
+    SystemDefault,
+    Alternative,
+}
+
+#[cfg(feature = "audio")]
+fn try_open_device<T>(
+    source: OutputAttempt,
+    name: String,
     tried: &mut Vec<String>,
     errors: &mut Vec<String>,
-) -> Option<OpenedOutput> {
-    let name = device.name().unwrap_or_else(|_| "unnamed device".into());
-    if tried.contains(&name) {
+    open: impl FnOnce() -> Result<T>,
+) -> Option<T> {
+    // WASAPI endpoints can share a friendly name. Always give the system
+    // default its own attempt, then skip repeated names in the fallback scan.
+    if matches!(source, OutputAttempt::Alternative) && tried.contains(&name) {
         return None;
     }
     tried.push(name.clone());
-    match open_device(device, mixer) {
-        Ok(stream) => {
-            let output = &stream.output;
-            log::info!(
-                "Horizon: audio output {name} ({} Hz, {} channels, {})",
-                output.sample_rate,
-                output.channels,
-                output.sample_format
-            );
-            Some(stream)
-        }
+    match open() {
+        Ok(stream) => Some(stream),
         Err(e) => {
             errors.push(format!("{name}: {e}"));
             None
@@ -2945,11 +2952,16 @@ impl Audio {
         let host = cpal::default_host();
         let mut errors = Vec::new();
         let mut tried = Vec::new();
+        let mut attempt = |source, device: &cpal::Device, errors: &mut Vec<String>| {
+            let name = device.name().unwrap_or_else(|_| "unnamed device".into());
+            try_open_device(source, name, &mut tried, errors, || {
+                open_device(device, mixer.clone())
+            })
+        };
         if !target.is_empty() {
             if let Some(device) = host.output_devices().ok().and_then(|mut devices| {
                 devices.find(|device| device.name().is_ok_and(|name| name == target))
-            }) && let Some(stream) =
-                try_open_device(&device, mixer.clone(), &mut tried, &mut errors)
+            }) && let Some(stream) = attempt(OutputAttempt::Preferred, &device, &mut errors)
             {
                 return Ok(stream);
             }
@@ -2960,7 +2972,7 @@ impl Audio {
         }
         // Try the default before enumerating alternatives: ALSA probes every PCM.
         if let Some(device) = host.default_output_device() {
-            if let Some(stream) = try_open_device(&device, mixer.clone(), &mut tried, &mut errors) {
+            if let Some(stream) = attempt(OutputAttempt::SystemDefault, &device, &mut errors) {
                 return Ok(stream);
             }
             log::warn!(
@@ -2971,7 +2983,7 @@ impl Audio {
             log::warn!("Horizon: no default audio output; trying other devices");
         }
         for device in host.output_devices().into_iter().flatten() {
-            if let Some(stream) = try_open_device(&device, mixer.clone(), &mut tried, &mut errors) {
+            if let Some(stream) = attempt(OutputAttempt::Alternative, &device, &mut errors) {
                 return Ok(stream);
             }
         }
