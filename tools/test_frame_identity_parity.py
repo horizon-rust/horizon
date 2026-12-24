@@ -70,8 +70,8 @@ either.
 In each build the fixture's entity stage must draw the entities and items as the pack without it does, within the
 rounding of the decode and encode around the stage (entity_gates).
 And in each build Horizon's HDR look drawn by its pack must be the look the game draws without a pack, within the
-rounding of the pack's route, where the pack reaches (look_gates). --sessions doesn't draw the pack's sessions
-without the ones they are held to.
+rounding of the pack's route, where the pack reaches (look_gates). --sessions doesn't draw the pack's sessions, or
+those with Improved Transparency, without the ones they are held to.
 --build-base builds it anyway. The base builds in a worktree and target folder of its own under .local/frame-identity/,
 kept between runs so that a later base rebuilds only what changed.
 
@@ -636,8 +636,9 @@ SESSIONS = {
 }
 # 🤖 Agent: The sessions whose entities stand over water, translucent terrain drawn after them.
 OVER_WATER = ('entity_traced',)
-# 🤖 Agent: The sessions drawn with Improved Transparency.
-OIT = ('oit', 'float_oit', 'features_oit')
+# 🤖 Agent: The sessions drawn with Improved Transparency, each with the one that draws the same without it: the two
+# must differ (session_checks), since a device that can't run it draws without it.
+OIT = {'oit': 'vanilla', 'float_oit': 'float_hdr', 'features_oit': 'features'}
 # 🤖 Agent: The sessions drawn with GPU pass timing on, which draws the sky in a timed pass of its own.
 TIMED = ('world_pack_timed',)
 # 🤖 Agent: The session a pack's pictures are held against in scenes the usual one (session_checks) doesn't shoot.
@@ -805,7 +806,7 @@ def session_checks(shots, sessions, label='change'):
                     problems.append(f'{prefix}.{scene}: HDR output was {"off" if on else "on"}')
         # 🤖 Agent: the pack's pictures against the same scenes without it: vanilla's, or with HDR on hdr_toggle's
         # first shots (the same settings), sidecars included; PLAIN's where that session doesn't shoot the scene.
-        without = {'float_oit': 'float_hdr', 'features_oit': 'features'}.get(name, 'hdr_toggle' if hdr else 'vanilla')
+        without = OIT.get(name, 'hdr_toggle' if hdr else 'vanilla')
         # 🤖 Agent: Not the look's pack, whose pictures are meant to be the ones without it (look_gates); the load
         # line below says it ran.
         if 'HORIZON_SHADER_PACK' in extra and name not in LOOK_PAIRS:
@@ -1201,8 +1202,10 @@ def main():
     unknown = [s for s in sessions if s not in SESSIONS]
     if unknown:
         sys.exit(f'unknown sessions: {unknown}')
-    # 🤖 Agent: Without the session it is held to, look_gates would skip the pack's.
-    alone = [f'{p} needs {LOOK_PAIRS[p]}' for p in sessions if p in LOOK_PAIRS and LOOK_PAIRS[p] not in sessions]
+    # 🤖 Agent: Without the session it is held to, look_gates would skip the pack's, and session_checks whether
+    # Improved Transparency ran.
+    needs = LOOK_PAIRS | OIT
+    alone = [f'{s} needs {needs[s]}' for s in sessions if s in needs and needs[s] not in sessions]
     if alone:
         sys.exit(f'--sessions leaves out a session another is held to: {", ".join(alone)}')
     base = base_revision(args.base)
