@@ -685,7 +685,13 @@ mod tests {
     #[test]
     fn a_later_weaker_flag_does_not_replace_the_strongest_flags_evidence() {
         let mut store = CaseStore::default();
-        let mut flag = |now_ms: f64, check: Check, severity, confidence, why: &str, x: f64| {
+        let flag = |store: &mut CaseStore,
+                    now_ms: f64,
+                    check: Check,
+                    severity,
+                    confidence,
+                    why: &str,
+                    x: f64| {
             store
                 .record_flag(FlagReport {
                     player_id: 42,
@@ -715,9 +721,33 @@ mod tests {
                 })
                 .0
         };
-        let id = flag(1_000.0, Check::Reach, Severity::High, 0.9, "strong", 1.0);
-        flag(2_000.0, Check::Combat, Severity::Medium, 0.95, "weak", 2.0);
-        flag(3_000.0, Check::Combat, Severity::High, 0.6, "unsure", 3.0);
+        let id = flag(
+            &mut store,
+            1_000.0,
+            Check::Reach,
+            Severity::High,
+            0.9,
+            "strong",
+            1.0,
+        );
+        flag(
+            &mut store,
+            2_000.0,
+            Check::Combat,
+            Severity::Medium,
+            0.95,
+            "weak",
+            2.0,
+        );
+        flag(
+            &mut store,
+            3_000.0,
+            Check::Combat,
+            Severity::High,
+            0.6,
+            "unsure",
+            3.0,
+        );
         let c = store.get_case(id).unwrap();
         assert_eq!((c.flag_count, c.severity), (3, Severity::High));
         assert_eq!(c.why, "strong");
@@ -739,6 +769,7 @@ mod tests {
 
         // A stronger one takes its place.
         flag(
+            &mut store,
             4_000.0,
             Check::Combat,
             Severity::Critical,
