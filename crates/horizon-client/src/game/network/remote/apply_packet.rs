@@ -1897,6 +1897,7 @@ impl Game<'_> {
                     self.carried = self.to_stack(&p.carried);
                 }
                 self.remote_synced();
+                self.observe_menu_contents_synced(p.container, p.state);
             }
             C::ContainerSetSlot(p) => {
                 self.remote_menu_state(p.container, p.state);
@@ -1919,6 +1920,7 @@ impl Game<'_> {
                 let before = self.creative_stacks();
                 self.set_menu_slot(p.container, i32::from(p.slot), stack);
                 self.remote_synced_since(&before);
+                self.observe_menu_contents_synced(p.container, p.state);
             }
             C::SetCursorItem(p) => {
                 let stack = self.to_stack(&p.item);

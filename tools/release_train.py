@@ -178,7 +178,7 @@ def exporters():
     """The exporter and oracle sources horizon-prepare compiles: those its sources name."""
     names = set()
     for source in (ROOT / "crates" / "horizon-prepare" / "src").glob("*.rs"):
-        names.update(re.findall(r'"([A-Z]\w+\.java)"', source.read_text()))
+        names.update(re.findall(r'"([A-Z]\w+\.java)"', source.read_text(encoding="utf-8")))
     return {EXPORTERS + name for name in names}
 
 
