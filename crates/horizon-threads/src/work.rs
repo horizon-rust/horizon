@@ -7,7 +7,8 @@ use std::sync::atomic::{AtomicPtr, AtomicU32, Ordering::*};
 #[cfg(any(target_os = "linux", all(windows, target_arch = "x86_64")))]
 mod cx {
     pub use crate::sampler::{
-        sampling, set_block, set_chunk, set_dim, set_entity_type, set_span, set_tick, span, tick_end,
+        sampling, set_block, set_chunk, set_dim, set_entity_type, set_span, set_tick, span,
+        tick_end,
     };
 }
 
@@ -182,8 +183,5 @@ pub fn tick_end(duration_ns: u64) {
     cx::tick_end(duration_ns);
 }
 
-#[cfg(all(
-    test,
-    any(target_os = "linux", all(windows, target_arch = "x86_64"))
-))]
+#[cfg(all(test, any(target_os = "linux", all(windows, target_arch = "x86_64"))))]
 mod tests;

@@ -17,10 +17,10 @@ use crate::unwind::{self, MAX_FRAMES, StackBounds};
 mod eh;
 #[cfg(target_os = "linux")]
 mod linux;
-#[cfg(windows)]
-mod windows;
 #[cfg(any(test, feature = "sampling-test-support"))]
 pub mod test_support;
+#[cfg(windows)]
+mod windows;
 
 pub(crate) use eh::{Loaded, StackUnwinder, loaded_modules};
 #[cfg(target_os = "linux")]
@@ -429,7 +429,15 @@ fn on_sample(regs: Regs, wall: bool) {
         state.cpu_signals.fetch_add(1, Release);
     }
     // SAFETY: the signal interrupted this thread, so its registers and stack are valid until the handler returns.
-    if unsafe { record_sample(state, regs, wall, if wall { os::thread_cpu_ns() } else { 0 }) } && timed {
+    if unsafe {
+        record_sample(
+            state,
+            regs,
+            wall,
+            if wall { os::thread_cpu_ns() } else { 0 },
+        )
+    } && timed
+    {
         state.add_timed(os::thread_cpu_ns().saturating_sub(started));
     }
 }
@@ -447,7 +455,6 @@ unsafe fn record_sample(state: &ThreadState, regs: Regs, wall: bool, cpu_ns: u64
     if !state.armed.load(Acquire) {
         return false;
     }
-    state.seen.fetch_add(1, Relaxed);
     state.seen.fetch_add(1, Relaxed);
     if state.busy.load(Relaxed) {
         ring.dropped.fetch_add(1, Relaxed);
@@ -703,10 +710,10 @@ impl Session {
         Stats {
             samples: sum(|s| s.samples.load(Relaxed)),
             dropped: sum(|s| s.ring().map_or(0, |r| r.dropped.load(Relaxed))),
-            cpu_hz: (cpu_ns > 0).then(|| intervals as f64 * 1e9 / cpu_ns as f64),
+            cpu_hz: (cpu_ns > 0).then_some(intervals as f64 * 1e9 / cpu_ns as f64),
             handler_ns: (timed > 0)
                 .then(|| sum(|s| s.timed_ns.load(Relaxed)) as f64 / timed as f64),
-            unwind_ns: (self.unwound > 0).then(|| self.unwind_ns as f64 / self.unwound as f64),
+            unwind_ns: (self.unwound > 0).then_some(self.unwind_ns as f64 / self.unwound as f64),
         }
     }
 

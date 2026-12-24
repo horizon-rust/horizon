@@ -284,7 +284,9 @@ fn visit(armed: &mut Armed) {
             state.cpu_first_ns.store(cpu_ns, Relaxed);
         }
         state.cpu_last_ns.store(cpu_ns, Relaxed);
-        state.cpu_signals.fetch_add(count, std::sync::atomic::Ordering::Release);
+        state
+            .cpu_signals
+            .fetch_add(count, std::sync::atomic::Ordering::Release);
     }
     let timed = state.seen.load(Relaxed).is_multiple_of(TIME_EVERY);
     let started = if timed { thread_cpu_ns() } else { 0 };
@@ -310,7 +312,8 @@ fn visit(armed: &mut Armed) {
         };
         for _ in 0..count {
             // SAFETY: the thread is suspended and these are its registers, so its stack above sp stays put.
-            recorded |= unsafe { super::record_sample(state, regs, armed.wall, cycles_to_ns(cycles)) };
+            recorded |=
+                unsafe { super::record_sample(state, regs, armed.wall, cycles_to_ns(cycles)) };
         }
     }
     // SAFETY: suspended above.
