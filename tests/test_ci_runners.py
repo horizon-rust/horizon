@@ -31,7 +31,7 @@ CHECKS = ("horizon-checks",)
 FORK_GUARD = "github.event.pull_request.head.repo.full_name == github.repository"
 # verify-scope decides on a small runner which of the launcher and Rust parts start; it goes where they go.
 VERIFY_PARTS = ("verify-scope", "verify-tree", "verify-lint", "verify-server", "verify-launcher", "verify-test",
-                "verify-mod-api")
+                "verify-mod-api", "verify-extension-pair")
 WINDOWS_WASM_JOB = "verify-windows-wasm-cache"
 # The Linux ARM64 cross-check runs on GitHub's hosted Ubuntu, as the Windows part does.
 LINUX_ARM64_JOB = "verify-linux-arm64"
@@ -995,6 +995,7 @@ class VerifyGateTests(unittest.TestCase):
     PASSED = {"SCOPE": "success", "TREE": "success", "LINT": "success", "NATIVE": "success", "SERVER": "success",
               "LAUNCHER": "success", "TEST": "success", "MODAPI": "success", "EVENT": "pull_request",
               "RUST_ANSWER": "true", "LAUNCHER_ANSWER": "true", "MODAPI_ANSWER": "true",
+              "EXTENSION_PAIR": "success", "EXTENSION_PAIR_ANSWER": "true",
               "WINDOWS_WASM_CACHE": "success", "WINDOWS_WASM_CACHE_ANSWER": "true", "ARM64": "success",
               "ANDROID": "success", "ANDROID_ANSWER": "true"}
     # Each part verify-scope can leave out: its result's variable, its job, the answer that decides it, that answer's
@@ -1004,6 +1005,7 @@ class VerifyGateTests(unittest.TestCase):
              ("LAUNCHER", "verify-launcher", "LAUNCHER_ANSWER", "launcher", True),
              ("TEST", "verify-test", "RUST_ANSWER", "rust", False),
              ("MODAPI", "verify-mod-api", "MODAPI_ANSWER", "mod_api", False),
+             ("EXTENSION_PAIR", "verify-extension-pair", "EXTENSION_PAIR_ANSWER", "extension_pair", True),
              ("ARM64", LINUX_ARM64_JOB, "RUST_ANSWER", "rust", True)]
 
     @classmethod
@@ -1060,11 +1062,13 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(self.jobs["verify-scope"]["outputs"], {
             "rust": "${{ steps.answers.outputs.rust }}", "launcher": "${{ steps.answers.outputs.launcher }}",
             "mod_api": "${{ steps.answers.outputs.mod_api }}",
+            "extension_pair": "${{ steps.answers.outputs.extension_pair }}",
             "windows_wasm_cache": "${{ steps.answers.outputs.windows_wasm_cache }}",
             "android": "${{ steps.answers.outputs.android }}"})
         self.assertEqual(self.answers["env"], {"RUST": "${{ steps.rust.outputs.required }}",
                                                "LAUNCHER": "${{ steps.launcher.outputs.required }}",
                                                "MOD_API": "${{ steps.rust.outputs.mod_api }}",
+                                               "EXTENSION_PAIR": "${{ steps.rust.outputs.extension_pair }}",
                                                "WINDOWS_WASM_CACHE": "${{ steps.rust.outputs.windows_wasm_cache }}",
                                                "ANDROID": "${{ steps.rust.outputs.android }}"})
 
@@ -1142,30 +1146,34 @@ class VerifyGateTests(unittest.TestCase):
         self.assertEqual(rust["env"], {"BASE_SHA": "${{ github.event.pull_request.base.sha }}",
                                        "HEAD_SHA": "${{ github.event.pull_request.head.sha }}"})
 
-    def answer(self, rust, launcher, mod_api, windows_wasm_cache="true", android="true"):
+    def answer(self, rust, launcher, mod_api, windows_wasm_cache="true", android="true", extension_pair="true"):
         """(exit code, GITHUB_OUTPUT) of verify-scope's answers step."""
         with tempfile.TemporaryDirectory() as scratch:
             output = Path(scratch) / "output"
             output.write_text("")
             result = self.bash(self.answers["run"], {"RUST": rust, "LAUNCHER": launcher, "MOD_API": mod_api,
                                                      "WINDOWS_WASM_CACHE": windows_wasm_cache,
-                                                     "ANDROID": android,
+                                                     "ANDROID": android, "EXTENSION_PAIR": extension_pair,
                                                      "GITHUB_OUTPUT": str(output)})
             return result.returncode, output.read_text()
 
     def test_the_answers_are_exactly_true_or_false(self):
-        self.assertEqual(self.answer("true", "false", "false", "false", "false"),
-                         (0, "rust=true\nlauncher=false\nmod_api=false\nwindows_wasm_cache=false\nandroid=false\n"))
+        self.assertEqual(self.answer("true", "false", "false", "false", "false", "false"),
+                         (0, "rust=true\nlauncher=false\nmod_api=false\nextension_pair=false\nwindows_wasm_cache=false\n"
+                             "android=false\n"))
         self.assertEqual(self.answer("false", "true", "true", "true"),
-                         (0, "rust=false\nlauncher=true\nmod_api=true\nwindows_wasm_cache=true\nandroid=true\n"))
+                         (0, "rust=false\nlauncher=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
+                             "android=true\n"))
         # A step that didn't run (a push, a manual run, no earlier commit): the part runs.
-        self.assertEqual(self.answer("", "", "", "", ""),
-                         (0, "rust=true\nlauncher=true\nmod_api=true\nwindows_wasm_cache=true\nandroid=true\n"))
+        self.assertEqual(self.answer("", "", "", "", "", ""),
+                         (0, "rust=true\nlauncher=true\nmod_api=true\nextension_pair=true\nwindows_wasm_cache=true\n"
+                             "android=true\n"))
         # `if` compares without case: FALSE would skip a part as false does. Refused, as anything else.
         for answers in [("FALSE", "false", "false"), ("false", "False", "false"), ("true", "yes", "true"),
                         ("0", "true", "true"), ("true", "false\nrust=false", "true"), ("true", "true", "FALSE"),
                         ("true", "true", "false\nrust=false"), ("true", "true", "no"),
-                        ("true", "true", "true", "FALSE"), ("true", "true", "true", "true", "FALSE")]:
+                        ("true", "true", "true", "FALSE"), ("true", "true", "true", "true", "FALSE"),
+                        ("true", "true", "true", "true", "true", "FALSE")]:
             with self.subTest(answers=answers):
                 self.assertNotEqual(self.answer(*answers)[0], 0)
 
@@ -1176,7 +1184,8 @@ class VerifyGateTests(unittest.TestCase):
         # All of them at once: a pull request that changes only documentation.
         self.assertTrue(self.passes(LINT="skipped", NATIVE="skipped", SERVER="skipped", LAUNCHER="skipped",
                                     TEST="skipped", MODAPI="skipped", RUST_ANSWER="false", LAUNCHER_ANSWER="false",
-                                    MODAPI_ANSWER="false", WINDOWS_WASM_CACHE="skipped",
+                                    MODAPI_ANSWER="false", EXTENSION_PAIR="skipped",
+                                    EXTENSION_PAIR_ANSWER="false", WINDOWS_WASM_CACHE="skipped",
                                     WINDOWS_WASM_CACHE_ANSWER="false", ANDROID="skipped", ANDROID_ANSWER="false"))
 
     def test_a_skip_passes_only_on_exactly_false(self):
@@ -1245,7 +1254,7 @@ class VerifyGateTests(unittest.TestCase):
 
     def test_every_part_ends_with_a_bounded_load_probe_that_cannot_fail_it(self):
         for part in ("verify-tree", "verify-lint", "verify-server", "verify-launcher", "verify-test",
-                     "verify-mod-api", LINUX_ARM64_JOB):
+                     "verify-mod-api", "verify-extension-pair", LINUX_ARM64_JOB):
             with self.subTest(part=part):
                 probe = self.jobs[part]["steps"][-1]
                 self.assertEqual(probe["name"], "Load probe")
@@ -1501,7 +1510,8 @@ class NativeClippyTests(unittest.TestCase):
         base = {"SCOPE": "success", "TREE": "success", "LINT": "success", "NATIVE": "success",
                 "SERVER": "success", "LAUNCHER": "success", "TEST": "success", "MODAPI": "success",
                 "EVENT": "pull_request", "RUST_ANSWER": "true", "LAUNCHER_ANSWER": "true",
-                "MODAPI_ANSWER": "true", "WINDOWS_WASM_CACHE": "success", "WINDOWS_WASM_CACHE_ANSWER": "true",
+                "MODAPI_ANSWER": "true", "EXTENSION_PAIR": "success", "EXTENSION_PAIR_ANSWER": "true",
+                "WINDOWS_WASM_CACHE": "success", "WINDOWS_WASM_CACHE_ANSWER": "true",
                 "ARM64": "success", "ANDROID": "success", "ANDROID_ANSWER": "true"}
         if not BASH:
             self.skipTest("no bash")

@@ -92,6 +92,7 @@ jobs:
       rust: ${{ steps.answers.outputs.rust }}
       launcher: ${{ steps.answers.outputs.launcher }}
       mod_api: ${{ steps.answers.outputs.mod_api }}
+      extension_pair: ${{ steps.answers.outputs.extension_pair }}
       windows_wasm_cache: ${{ steps.answers.outputs.windows_wasm_cache }}
       android: ${{ steps.answers.outputs.android }}
     steps:
@@ -132,11 +133,12 @@ jobs:
           RUST: ${{ steps.rust.outputs.required }}
           LAUNCHER: ${{ steps.launcher.outputs.required }}
           MOD_API: ${{ steps.rust.outputs.mod_api }}
+          EXTENSION_PAIR: ${{ steps.rust.outputs.extension_pair }}
           WINDOWS_WASM_CACHE: ${{ steps.rust.outputs.windows_wasm_cache }}
           ANDROID: ${{ steps.rust.outputs.android }}
         run: |
           for answer in "rust=$RUST" "launcher=$LAUNCHER" "mod_api=$MOD_API" \
-            "windows_wasm_cache=$WINDOWS_WASM_CACHE" "android=$ANDROID"; do
+            "extension_pair=$EXTENSION_PAIR" "windows_wasm_cache=$WINDOWS_WASM_CACHE" "android=$ANDROID"; do
             name=${answer%%=*} value=${answer#*=}
             case "$value" in
               true | false) ;;
@@ -579,12 +581,8 @@ jobs:
           content=$!
           cargo +stable test --locked --workspace --doc > "$logs/doc.log" 2>&1 &
           doc=$!
-          # A native and a real wasm mod sharing capabilities (extension_pair.rs): it passes without running unless
-          # the wasm mod and the shared std are built, which only this phase does.
-          tools/ci/extension_pair.sh > "$logs/extension-pair.log" 2>&1 &
-          pair=$!
           status=0
-          for phase in unit:$unit content-root:$content doc:$doc extension-pair:$pair; do
+          for phase in unit:$unit content-root:$content doc:$doc; do
             name=${phase%%:*}
             if wait "${phase#*:}"; then
               echo "::group::$name tests passed"
@@ -742,6 +740,49 @@ jobs:
         if: always()
         continue-on-error: true
         run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
+  # A native and a real wasm mod sharing capabilities (crates/horizon-mod-wasm/tests/extension_pair.rs): it needs
+  # `cargo horizon-mod` and a wasm mod with its own std, built one after the other. As a phase of verify-test those
+  # builds went on for four minutes after every other test had finished, in the merge queue too (2026-12-24). The queue
+  # skips this part, as it skips verify-lint; a pull request that changes the mod API, the wasm runtime or the tool runs
+  # it (rust_changes.py's `extension_pair`), and so does every push to main.
+  verify-extension-pair:
+    name: verify (native and wasm mods)
+    needs: verify-scope
+    if: github.event_name != 'merge_group' && needs.verify-scope.outputs.extension_pair != 'false'
+    runs-on: ${{ vars.SELF_HOSTED_CI == 'all' && fromJSON('["self-hosted", "linux", "horizon-checks"]') || 'blacksmith-8vcpu-ubuntu-2404' }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - name: Install Rust toolchain, the ALSA and udev headers the client links against, and the mold linker
+        env:
+          HOSTED: ${{ startsWith(runner.name, 'blacksmith-') }}
+        run: tools/ci/install_rust.sh libasound2-dev libudev-dev mold
+      - name: Our runners as GitHub's (a default Rust toolchain)
+        run: rustup default stable
+      - name: Mount the build folder
+        if: startsWith(runner.name, 'blacksmith-')
+        uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
+        with:
+          key: ${{ github.repository }}-verify-extension-pair-own
+          path: ~/horizon-target
+          commit: ${{ env.SAVE_BUILD_DISK }}
+      - name: Build in it, rebuilding only what changed
+        if: startsWith(runner.name, 'blacksmith-')
+        run: tools/ci/build_folder.sh ~/horizon-target
+      # The same mold flags as verify-test's.
+      - name: Link with mold
+        if: startsWith(runner.name, 'blacksmith-')
+        run: echo "CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_RUSTFLAGS=-C linker-features=-lld -C link-arg=-fuse-ld=mold -Zthreads=8" >> "$GITHUB_ENV"
+      - name: Test a native and a wasm mod together
+        run: tools/ci/extension_pair.sh
+      - name: Load probe
+        if: always()
+        continue-on-error: true
+        run: timeout -k 5 10 tools/ci/load_probe.sh || echo "The load probe did not run"
   # Exercise Windows file handles and ACLs in the cache and directory flushes in the chunk store. The two
   # packages ran as serial cargo tests on one windows-latest runner (10.33 min in the 2026-12 sample); as
   # parallel matrix legs each runs its own test on its own runner, and verify reads the job's one result, which
@@ -838,7 +879,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/android-arm64.yml
   verify:
-    needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-mod-api, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
+    needs: [verify-scope, verify-tree, verify-lint, verify-server, verify-launcher, verify-test, verify-mod-api, verify-extension-pair, verify-windows-wasm-cache, verify-linux-arm64, verify-android, native-clippy]
     if: always()
     runs-on: blacksmith-2vcpu-ubuntu-2404
     timeout-minutes: 5
@@ -858,6 +899,7 @@ jobs:
           LAUNCHER: ${{ needs.verify-launcher.result }}
           TEST: ${{ needs.verify-test.result }}
           MODAPI: ${{ needs.verify-mod-api.result }}
+          EXTENSION_PAIR: ${{ needs.verify-extension-pair.result }}
           WINDOWS_WASM_CACHE: ${{ needs.verify-windows-wasm-cache.result }}
           ARM64: ${{ needs.verify-linux-arm64.result }}
           ANDROID: ${{ needs.verify-android.result }}
@@ -865,14 +907,15 @@ jobs:
           RUST_ANSWER: ${{ needs.verify-scope.outputs.rust }}
           LAUNCHER_ANSWER: ${{ needs.verify-scope.outputs.launcher }}
           MODAPI_ANSWER: ${{ needs.verify-scope.outputs.mod_api }}
+          EXTENSION_PAIR_ANSWER: ${{ needs.verify-scope.outputs.extension_pair }}
           WINDOWS_WASM_CACHE_ANSWER: ${{ needs.verify-scope.outputs.windows_wasm_cache }}
           ANDROID_ANSWER: ${{ needs.verify-scope.outputs.android }}
         # A skipped part passes only where its own `if` left it out: verify-scope's answer for it exactly `false`
         # (compared with case, as `if` doesn't), or, for the parts the merge queue leaves out (lint, server build,
-        # launcher and Linux ARM64), the merge queue. The Windows cache and Android parts have their own event
+        # launcher, native and wasm mods, and Linux ARM64), the merge queue. The Windows cache and Android parts have their own event
         # checks. If verify-scope failed or the run was cancelled first, the gate fails.
         run: |
-          echo "which parts run: $SCOPE, tree and Python tests: $TREE, format and lint: $LINT, native clippy: $NATIVE, server build: $SERVER, launcher: $LAUNCHER, Rust tests: $TEST, mod API: $MODAPI, Windows Wasm cache and chunk store: $WINDOWS_WASM_CACHE, Linux ARM64 check: $ARM64, Android ARM64 check: $ANDROID"
+          echo "which parts run: $SCOPE, tree and Python tests: $TREE, format and lint: $LINT, native clippy: $NATIVE, server build: $SERVER, launcher: $LAUNCHER, Rust tests: $TEST, mod API: $MODAPI, native and wasm mods: $EXTENSION_PAIR, Windows Wasm cache and chunk store: $WINDOWS_WASM_CACHE, Linux ARM64 check: $ARM64, Android ARM64 check: $ANDROID"
           [ "$SCOPE" = success ] || exit 1
           [ "$TREE" = success ] || [ "$TREE" = skipped ] || exit 1
           left_out() { [ "$EVENT" = merge_group ] || [ "$1" = false ]; }
@@ -882,6 +925,7 @@ jobs:
           [ "$LAUNCHER" = success ] || { [ "$LAUNCHER" = skipped ] && left_out "$LAUNCHER_ANSWER"; } || exit 1
           [ "$TEST" = success ] || { [ "$TEST" = skipped ] && [ "$RUST_ANSWER" = false ]; } || exit 1
           [ "$MODAPI" = success ] || { [ "$MODAPI" = skipped ] && [ "$MODAPI_ANSWER" = false ]; } || exit 1
+          [ "$EXTENSION_PAIR" = success ] || { [ "$EXTENSION_PAIR" = skipped ] && left_out "$EXTENSION_PAIR_ANSWER"; } || exit 1
           [ "$WINDOWS_WASM_CACHE" = success ] ||
             { [ "$WINDOWS_WASM_CACHE" = skipped ] &&
               { [ "$EVENT" != pull_request ] || [ "$WINDOWS_WASM_CACHE_ANSWER" = false ]; }; } || exit 1
