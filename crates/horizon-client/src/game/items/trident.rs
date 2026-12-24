@@ -797,7 +797,7 @@ impl Game<'_> {
             far.conn,
             far.entity_id as i32,
             place.position,
-            f64::from(1.62f32),
+            place.eye_height,
             place.health > 0.0 && place.game_mode != horizon_client::lan::guest::SPECTATOR,
             place.game_mode == 1,
         ))
