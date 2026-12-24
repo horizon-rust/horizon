@@ -1,2 +1,2 @@
 horizon-client game::projectile_block_impacts::tests::burning_tridents_and_fireballs_light_tnt_campfires_and_candles lib daily resources
-horizon-client game::melee::spawn_protection_tests::a_projectile_keeps_the_limits_of_a_thrower_in_another_dimension lib daily resources
+horizon-client game::region_entities_tests::a_projectile_keeps_the_limits_of_a_thrower_in_another_dimension_or_region lib daily resources

@@ -135,6 +135,8 @@ pub enum ArrowEvent {
         /// On a server, the guest (by connection) a `Who::Player` owner means:
         /// the side that applies the reaction asks their `mayInteract`.
         guest: Option<u32>,
+        /// The arrow's owner reference, which finds a player anywhere on the server.
+        owner_uuid: Option<[i32; 4]>,
     },
     /// `AbstractArrow.hitBlockEnchantmentEffects`: the block the arrow stuck
     /// in, where it struck that block (clamped into it by the consumer, as
@@ -506,10 +508,6 @@ pub struct ArrowScene<'a, 'r> {
 pub trait OwnerLookup {
     /// A loaded entity other than a player has this UUID.
     fn non_player_entity(&self, uuid: [i32; 4]) -> bool;
-    /// `ServerPlayer.mayInteract` at `pos` if `uuid` is a player on the server, in this level or not; else true.
-    fn owner_may_interact(&self, _uuid: [i32; 4], _pos: BlockPos) -> bool {
-        true
-    }
 }
 impl OwnerLookup for () {
     fn non_player_entity(&self, _: [i32; 4]) -> bool {
@@ -1412,13 +1410,14 @@ impl Ticker<'_, '_, '_, '_> {
         }
         if !self.client
             && self.st.on_fire()
-            && let Some(reaction) = self.block_reaction(pos, state)
+            && let Some(reaction) = self.block_reaction(state)
         {
             self.st.events.push(ArrowEvent::Block {
                 pos,
                 reaction,
                 owner: self.p.owner,
                 guest: self.p.guest,
+                owner_uuid: self.p.owner_uuid,
             });
         }
         // `AbstractArrow.onHitBlock` runs the weapon's hit-block enchantment
@@ -1463,27 +1462,27 @@ impl Ticker<'_, '_, '_, '_> {
     /// mod's yes for the owner (NeoForge's `canEntityGrief(level, owner)`).
     /// A player's (`ServerPlayer.mayInteract`: spawn protection and the world
     /// border) is asked where the event lands, which knows the player.
-    fn may_interact(&self, pos: BlockPos) -> bool {
+    fn may_interact(&self) -> bool {
         match self.p.owner {
             Some(Who::Mob(owner)) => match self.scene.mob_hooks {
                 Some(hooks) => hooks.can_grief(owner, self.scene.mob_griefing),
                 None => self.scene.mob_griefing,
             },
-            None => self.p.owner_uuid.is_none_or(|u| {
-                if self.scene.owners.non_player_entity(u) {
-                    self.scene.mob_griefing
-                } else {
-                    self.scene.owners.owner_may_interact(u, pos)
-                }
-            }),
+            None => {
+                !self
+                    .p
+                    .owner_uuid
+                    .is_some_and(|u| self.scene.owners.non_player_entity(u))
+                    || self.scene.mob_griefing
+            }
             Some(Who::Player) => true,
         }
     }
     /// `onProjectileHit` of the blocks a burning projectile lights.
-    fn block_reaction(&self, pos: BlockPos, state: BlockStateId) -> Option<BlockReaction> {
+    fn block_reaction(&self, state: BlockStateId) -> Option<BlockReaction> {
         burning_reaction(self.scene.registry, state).filter(|reaction| match reaction {
-            BlockReaction::PrimeTnt => self.may_interact(pos) && self.scene.tnt_explodes,
-            BlockReaction::Light(_) => self.may_interact(pos),
+            BlockReaction::PrimeTnt => self.may_interact() && self.scene.tnt_explodes,
+            BlockReaction::Light(_) => self.may_interact(),
             BlockReaction::LightCandle(_) => true,
         })
     }

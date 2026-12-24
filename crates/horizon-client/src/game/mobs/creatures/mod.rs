@@ -6426,31 +6426,30 @@ impl Game<'_> {
             }
         };
         let shooter_may_break = match p.owner {
-            // ServerPlayer.mayInteract (this runs as the shooter), then
-            // Player.mayBreak's adventure-mode refusal, which the
-            // projectile's own predicate can still answer.
-            Some(Who::Player) => {
-                self.may_interact_at(BlockPos::new(pos[0], pos[1], pos[2]))
-                    && (self.mode != GameMode::Adventure || predicate_allows(self))
-            }
             Some(Who::Mob(_)) => {
                 self.ui
                     .rules
                     .bool_at(horizon_client::gamerules::vanilla::MOB_GRIEFING)
                     && predicate_allows(self)
             }
-            None => match p.owner_uuid.and_then(|u| {
-                self.online_player_mode(horizon_client::lan::playerdata::ints_uuid(u))
-            }) {
-                // Another level or region holds the player who shot it.
-                Some(mode) => {
-                    let at = BlockPos::new(pos[0], pos[1], pos[2]);
-                    let adventure = super::game_mode::mode_from_id(mode) == GameMode::Adventure;
-                    p.owner_uuid.is_some_and(|u| self.owner_may_interact(u, at))
-                        && (!adventure || predicate_allows(self))
+            owner => {
+                let at = BlockPos::new(pos[0], pos[1], pos[2]);
+                match self.player_shot_may_interact(owner, p.guest, p.owner_uuid, at) {
+                    // ServerPlayer.mayInteract, then Player.mayBreak's adventure-mode refusal,
+                    // which the projectile's own predicate can still answer.
+                    Some(may_interact) => {
+                        let uuid = p.owner_uuid.map(horizon_client::lan::playerdata::ints_uuid);
+                        // A present shooter's hit runs as them; another level or region holds the rest.
+                        let mode = match owner {
+                            Some(_) => self.mode,
+                            None => (uuid.and_then(|u| self.online_player_mode(u)))
+                                .map_or(GameMode::Survival, super::game_mode::mode_from_id),
+                        };
+                        may_interact && (mode != GameMode::Adventure || predicate_allows(self))
+                    }
+                    None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
                 }
-                None => !p.owner_uuid.is_some_and(|u| self.non_player_entity(u)),
-            },
+            }
         };
         if !impact
             || !shooter_may_break
@@ -6549,23 +6548,21 @@ impl Game<'_> {
                     .play_on(6, name, Some([at.x, at.y, at.z]), volume, pitch);
             }
             ArrowEvent::BubbleColumnParticles { pos } => self.bubble_column_particles(pos),
-            // `Projectile.mayInteract` of a player's arrow: the shooter's
-            // spawn protection and the world border (a mob's was asked in the tick).
-            // A guest's arrow carries the guest's entity as its owner during the
-            // tick (`tick_projectiles_now`), so its `guest` names it too.
+            // `Projectile.mayInteract` of a player's shot (a mob's was asked in the tick).
             ArrowEvent::Block {
                 pos,
                 reaction,
                 owner,
                 guest,
-            } if (owner == Some(Who::Player) || guest.is_some())
-                && !matches!(reaction, BlockReaction::LightCandle(_))
-                && !self.shooter_may_interact_at(guest, pos) => {}
+                owner_uuid,
+            } if !matches!(reaction, BlockReaction::LightCandle(_))
+                && self.player_shot_may_interact(owner, guest, owner_uuid, pos) == Some(false) => {}
             ArrowEvent::Block {
                 pos,
                 reaction,
                 owner,
                 guest,
+                ..
             } => match reaction {
                 BlockReaction::PrimeTnt => {
                     // `TntBlock.onProjectileHit`: the arrow's owner lights it.
@@ -12193,10 +12190,6 @@ impl horizon_client::arrows::OwnerLookup for Game<'_> {
             found,
             None | Some(super::commands::Target::Player | super::commands::Target::Guest(_))
         )
-    }
-    fn owner_may_interact(&self, uuid: [i32; 4], pos: BlockPos) -> bool {
-        let uuid = horizon_client::lan::playerdata::ints_uuid(uuid);
-        self.online_player_mode(uuid).is_none() || self.far_player_may_interact_at(uuid, pos)
     }
 }
 

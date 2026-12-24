@@ -36,6 +36,7 @@ fn arrow_hits_tnt(game: &mut Game<'_>, owner: Option<Who>, guest: Option<u32>) {
             reaction: BlockReaction::PrimeTnt,
             owner,
             guest,
+            owner_uuid: None,
         },
     );
 }

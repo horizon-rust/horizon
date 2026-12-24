@@ -41,12 +41,11 @@ impl Game<'_> {
             return;
         };
         let pos = BlockPos::new(pos[0], pos[1], pos[2]);
-        // `Projectile.mayInteract`; a player here is asked as the event lands.
+        // `Projectile.mayInteract`; a player is asked as the event lands.
         let may_interact = match (p.owner, p.owner_uuid) {
-            (Some(Who::Player), _) | (None, None) => true,
             (Some(Who::Mob(owner)), _) => self.can_entity_grief(Some(owner)),
             (None, Some(uuid)) if self.non_player_entity(uuid) => self.can_entity_grief(None),
-            (None, Some(uuid)) => self.owner_may_interact(uuid, pos),
+            _ => true,
         };
         if may_interact || matches!(reaction, BlockReaction::LightCandle(_)) {
             let event = ArrowEvent::Block {
@@ -54,6 +53,7 @@ impl Game<'_> {
                 reaction,
                 owner: p.owner,
                 guest: p.guest,
+                owner_uuid: p.owner_uuid,
             };
             self.arrow_event(p.position, event);
         }

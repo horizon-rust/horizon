@@ -2,7 +2,7 @@
 //! change they make is gated on `mayInteract`, and the move that put the fire
 //! out plays the extinguish hiss (`Entity.playEntityOnFireExtinguishedSound`).
 use super::Game;
-use horizon_client::motion::MotionEvent;
+use horizon_client::{lan::playerdata::ints_uuid, mobs::Who, motion::MotionEvent};
 use horizon_core::position::BlockPos;
 
 impl Game<'_> {
@@ -30,6 +30,28 @@ impl Game<'_> {
             || self.pos_inside_border(pos),
             |uuid| self.far_player_may_interact_at(uuid, pos),
         )
+    }
+    /// `Projectile.mayInteract` of a player's shot: the one place that asks it, for every projectile. None: no player
+    /// shot it. `Projectile.getOwner` goes by the owner's UUID, which finds them in any level or region; a player who
+    /// has left the server is a null owner, whom nothing holds back.
+    pub(super) fn player_shot_may_interact(
+        &self,
+        owner: Option<Who>,
+        guest: Option<u32>,
+        owner_uuid: Option<[i32; 4]>,
+        pos: BlockPos,
+    ) -> Option<bool> {
+        let uuid = owner_uuid.map(ints_uuid);
+        if let Some(uuid) = uuid.filter(|&uuid| self.online_player_mode(uuid).is_some()) {
+            return Some(self.far_player_may_interact_at(uuid, pos));
+        }
+        match (owner, guest) {
+            (_, Some(_)) if uuid.is_some() => Some(true),
+            (_, Some(_)) | (Some(Who::Player), None) => {
+                Some(self.shooter_may_interact_at(guest, pos))
+            }
+            _ => None,
+        }
     }
     /// [`Self::shooter_may_interact_at`] for the player `uuid`, who may be in another level or region:
     /// `isUnderSpawnProtection` asks about the projectile's level, not theirs.
