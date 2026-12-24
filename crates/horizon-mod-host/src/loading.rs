@@ -208,17 +208,21 @@ pub fn main_with(
                 .filter(|m| mods.iter().any(|entry| entry.fields().id == m.id))
                 .filter(|m| !off.contains(&m.id))
                 .collect();
-            let mut mods = mods;
+            let bundled: Vec<_> = mods.iter().map(|entry| entry.fields().id).collect();
             // The wasm mods get their inventory before the dispatch list is installed. One that fails there
             // is refused with all that needs it, on either target, and the rest is loaded anew.
-            let mut failed = Vec::new();
-            let (packages, wasm, mods, refused_native) = loop {
-                let (mut wasm, packages) = horizon_mod_wasm::load_installed(
+            let load = |failed: &[_]| {
+                let (wasm, packages) = horizon_mod_wasm::load_installed(
                     launch,
                     &horizon_client::logging::player_dir(),
                     &running,
-                    &failed,
+                    failed,
                 );
+                let refused = wasm.refused_across.clone();
+                ((wasm, packages), refused)
+            };
+            let start = |(mut wasm, packages): (horizon_mod_wasm::Loaded, _),
+                         kept: &[&'static str]| {
                 // A native mod whose wasm dependency didn't load is refused with it, by name. Its
                 // game patches were installed with the executable and can't be taken back, so one
                 // that patches the game stops the start instead of running half there.
@@ -238,21 +242,21 @@ pub fn main_with(
                         std::process::exit(1);
                     }
                 }
-                mods.retain(|entry| !wasm.refused_across.iter().any(|id| id == entry.fields().id));
                 let wasm_mods = std::mem::take(&mut wasm.mods);
+                let code_ids: std::collections::HashSet<_> = (kept.iter().copied())
+                    .chain(wasm_mods.iter().map(|entry| entry.fields().id))
+                    .collect();
                 // One installed dispatch order for both targets; ties retain bundle order.
                 let code_manifests: Vec<_> = native
                     .packages()
                     .iter()
                     .map(|p| &p.manifest)
                     .chain(wasm.manifests.iter())
-                    .filter(|m| {
-                        (mods.iter().chain(&wasm_mods)).any(|entry| entry.fields().id == m.id)
-                    })
+                    .filter(|m| code_ids.contains(m.id.as_str()))
                     .collect();
                 assert_eq!(
                     code_manifests.len(),
-                    mods.len() + wasm_mods.len(),
+                    kept.len() + wasm_mods.len(),
                     "loaded code has checked manifests"
                 );
                 let side = launch.installation_side();
@@ -272,9 +276,6 @@ pub fn main_with(
                         code: true,
                         dependencies,
                     })
-                    .collect();
-                let code_ids: std::collections::HashSet<_> = (mods.iter().chain(&wasm_mods))
-                    .map(|entry| entry.fields().id)
                     .collect();
                 let settings =
                     horizon_mod_package::mod_list::ModList::load(&launch.context.game_dir);
@@ -346,10 +347,7 @@ pub fn main_with(
                 let inventory: Vec<_> = (inventory.into_iter())
                     .filter(|p| !refused_native.iter().any(|id| id == p.id()))
                     .collect();
-                if let Err(more) = wasm.initialize(&inventory) {
-                    failed.extend(more);
-                    continue;
-                }
+                wasm.initialize(&inventory)?;
                 wasm.report(&running);
                 wasm.publish();
                 for warning in &order.warnings {
@@ -375,19 +373,24 @@ pub fn main_with(
                         })
                         .collect(),
                 ));
-                let mut entries: std::collections::BTreeMap<_, _> = mods
-                    .into_iter()
-                    .chain(wasm_mods)
-                    .map(|entry| (entry.fields().id, entry))
-                    .collect();
-                let mods: Vec<_> = order
-                    .order
-                    .into_iter()
-                    .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
-                    .map(|i| entries.remove(manifests[i].id.as_str()).unwrap())
-                    .collect();
-                break (packages, wasm, mods, refused_native);
+                let dispatched: Vec<String> = dispatched.into_iter().map(str::to_owned).collect();
+                Ok((packages, wasm, wasm_mods, dispatched, refused_native))
             };
+            let (packages, wasm, wasm_mods, dispatched, refused_native) =
+                settle(&bundled, load, start);
+            let mut entries: std::collections::BTreeMap<_, _> = mods
+                .into_iter()
+                .chain(wasm_mods)
+                .map(|entry| (entry.fields().id, entry))
+                .collect();
+            let mods: Vec<_> = dispatched
+                .iter()
+                .map(|id| {
+                    entries
+                        .remove(id.as_str())
+                        .expect("dispatched code is loaded")
+                })
+                .collect();
             native.refuse(&refused_native);
             mod_api::__private::install(mods.into());
             (packages, wasm)
@@ -445,6 +448,27 @@ pub fn main_with(
     );
 }
 
+/// Loads and starts the mods until one attempt goes through, telling each `load` what failed in the attempts
+/// before it. `load` also returns the ids it refused. Every attempt begins with all `native` mods and leaves
+/// out only its own refusals, so inventory, content and code all come from the attempt that goes through.
+fn settle<L, F, T>(
+    native: &[&'static str],
+    mut load: impl FnMut(&[F]) -> (L, Vec<String>),
+    mut start: impl FnMut(L, &[&'static str]) -> Result<T, Vec<F>>,
+) -> T {
+    let mut failed = Vec::new();
+    loop {
+        let (loaded, refused) = load(&failed);
+        let kept: Vec<_> = (native.iter().copied())
+            .filter(|id| !refused.iter().any(|refused| refused == id))
+            .collect();
+        match start(loaded, &kept) {
+            Ok(started) => return started,
+            Err(more) => failed.extend(more),
+        }
+    }
+}
+
 /// The loaded code mod ids a saved world's `fml.LoadingModList` leaves out: built-in client
 /// mods. Those ship with a client executable and are not world content; a dedicated build
 /// such as `horizon-engine` does not carry them, so recording one would make a world saved by a
@@ -468,6 +492,38 @@ fn install_native_profile_spans() {
 
 #[cfg(test)]
 mod tests {
+    /// `library` runs out of compile time once, which takes the native `addon` out; `other` traps, so all
+    /// is loaded anew, and now `library` compiles.
+    #[test]
+    fn a_native_mod_is_back_when_its_library_loads_in_a_later_attempt() {
+        let mut attempts = Vec::new();
+        let mut started = Vec::new();
+        let dispatched = super::settle(
+            &["addon", "alone"],
+            |failed: &[&str]| {
+                attempts.push(failed.to_vec());
+                if attempts.len() == 1 {
+                    (
+                        vec!["other"],
+                        vec!["library".to_owned(), "addon".to_owned()],
+                    )
+                } else {
+                    (vec!["library"], vec!["other".to_owned()])
+                }
+            },
+            |wasm, native| {
+                started.push((wasm.clone(), native.to_vec()));
+                if wasm.contains(&"other") {
+                    return Err(vec!["other"]);
+                }
+                Ok([native, &wasm].concat())
+            },
+        );
+        assert_eq!(attempts, [vec![], vec!["other"]]);
+        assert_eq!(started[0], (vec!["other"], vec!["alone"]));
+        assert_eq!(dispatched, ["addon", "alone", "library"]);
+    }
+
     #[test]
     fn only_a_native_mod_patching_the_game_counts_as_patching() {
         let manifest = |extra: &str| {
