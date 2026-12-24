@@ -879,6 +879,7 @@ const CONTENT_KINDS: &[&str] = &[
     "instrument",
     "item_modifier",
     "jukebox_song",
+    "loot_modifiers",
     "loot_table",
     "painting_variant",
     "predicate",

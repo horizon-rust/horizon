@@ -1357,6 +1357,11 @@ impl LevelTicks {
         self.chunks.insert(key, ticks);
         Ok(())
     }
+    /// Gives back the room the chunk tables kept from a larger view.
+    pub fn shrink_to_fit(&mut self) {
+        self.chunks.shrink_to_fit();
+        self.dirty_chunks.shrink_to_fit();
+    }
     /// LevelTicks.removeContainer: ticks of the chunk already collected for this pass still run.
     pub fn remove_chunk(&mut self, pos: ChunkPos) -> Option<ChunkTicks> {
         let key = pos.pack();
