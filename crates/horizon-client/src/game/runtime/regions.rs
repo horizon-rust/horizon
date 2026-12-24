@@ -30,6 +30,9 @@
 #[cfg(test)]
 #[path = "regions/portal_ticket_tests.rs"]
 mod portal_ticket_tests;
+#[cfg(test)]
+#[path = "regions/legacy_combat_tests.rs"]
+mod legacy_combat_tests;
 #[path = "regions/transfer.rs"]
 mod transfer;
 

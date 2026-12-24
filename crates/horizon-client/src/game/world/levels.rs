@@ -1672,10 +1672,7 @@ impl Game<'_> {
     }
 
     fn tick_server_body(&mut self, paused: bool) -> Result<()> {
-        // The server's legacy combat rule is latched once per tick: a window toggling the
-        // option mid-tick applies from the next one, so one hit keeps one rule.
-        self.legacy_combat
-            .set(horizon_hooks::server_rules::legacy_combat());
+        self.begin_game_tick();
         // `tickRateManager.tick()` once per server tick, before any level
         // (each `ServerLevel.tick` only reads `runsNormally`), and the native
         // `ServerTickStart` before that level work (NeoForge's
