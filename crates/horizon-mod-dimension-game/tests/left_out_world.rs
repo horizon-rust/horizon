@@ -1,0 +1,392 @@
+//! A world saved with a native mod's block, opened by a game that leaves the mod out because its
+//! library isn't installed (#27742): the client asks before it opens the world, a dedicated server
+//! refuses, and neither writes anything to it. Needs the prepared resources; skipped without them.
+#![cfg(unix)]
+use serde_json::Value;
+use std::{
+    collections::BTreeMap,
+    fs,
+    io::{BufRead, BufReader, Write},
+    os::unix::net::UnixStream,
+    path::{Path, PathBuf},
+    process::{Child, Command, ExitStatus, Stdio},
+    sync::mpsc,
+    thread,
+    time::{Duration, Instant},
+};
+
+const LONG: Duration = Duration::from_secs(300);
+const LEFT_OUT: &str = "needs left_out_lib ^1, which isn't installed";
+const IS_BLOCK: &str = "execute if block 0 100 0 left_out_addon:machine";
+
+fn resources() -> Option<PathBuf> {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../.local/horizon-client")
+        .join(horizon_core::VANILLA_VERSION);
+    root.join("items.json").exists().then_some(root)
+}
+
+/// Every file and folder under `dir`, with the files' bytes.
+fn contents(dir: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    let mut found = BTreeMap::new();
+    let mut folders = vec![dir.to_owned()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(folder).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(dir).unwrap().to_owned();
+            if path.is_dir() {
+                found.insert(name, None);
+                folders.push(path);
+            } else {
+                found.insert(name, Some(fs::read(path).unwrap()));
+            }
+        }
+    }
+    found
+}
+
+fn assert_unchanged(before: &BTreeMap<PathBuf, Option<Vec<u8>>>, world: &Path, log: &[String]) {
+    let after = contents(world);
+    let changed: Vec<_> = before
+        .keys()
+        .chain(after.keys())
+        .filter(|name| before.get(*name) != after.get(*name))
+        .collect();
+    assert!(
+        changed.is_empty(),
+        "the world changed: {changed:?}\n{}",
+        log.join("\n")
+    );
+}
+
+/// The game with its mod packages beside it, and the folders of its runs.
+struct Install {
+    root: tempfile::TempDir,
+    resources: PathBuf,
+}
+
+impl Install {
+    fn new(resources: PathBuf) -> Self {
+        let install = Self {
+            root: tempfile::tempdir().unwrap(),
+            resources,
+        };
+        let game = Path::new(env!("CARGO_BIN_EXE_horizon-mod-dimension-game"));
+        fs::create_dir(install.path("bin")).unwrap();
+        if fs::hard_link(game, install.path("bin/game")).is_err() {
+            fs::copy(game, install.path("bin/game")).unwrap();
+        }
+        install.package("left_out_lib", "[native]");
+        let addon = install.package(
+            "left_out_addon",
+            "capabilities = ['registries']\n[dependencies]\nleft_out_lib = '^1'\n[native]",
+        );
+        let blocks = addon.join("data/left_out_addon/horizon/block");
+        fs::create_dir_all(&blocks).unwrap();
+        fs::write(
+            blocks.join("machine.json"),
+            r#"{ "template": "minecraft:iron_block" }"#,
+        )
+        .unwrap();
+        install
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.root.path().join(name)
+    }
+
+    fn package(&self, id: &str, manifest: &str) -> PathBuf {
+        let dir = self.path("bin/horizon-native-mods").join(id);
+        fs::create_dir_all(dir.join("src")).unwrap();
+        fs::write(
+            dir.join("horizon-mod.toml"),
+            format!(
+                "id = '{id}'\nname = '{id}'\nversion = '1.0.0'\napi = '0.2'\nside = 'both'\n{manifest}\n\
+                 game = '{}'\nhorizon = '{}'\nmixins = '{}'\n",
+                horizon_core::VANILLA_VERSION,
+                "a".repeat(40),
+                "b".repeat(40)
+            ),
+        )
+        .unwrap();
+        fs::write(
+            dir.join("Cargo.toml"),
+            format!("[package]\nname = '{id}'\nversion = '1.0.0'\n"),
+        )
+        .unwrap();
+        fs::write(dir.join("src/lib.rs"), "// Built into the executable.\n").unwrap();
+        dir
+    }
+
+    /// Take the library out of the installation, or put it back.
+    fn set_library(&self, installed: bool) {
+        let (here, away) = (
+            self.path("bin/horizon-native-mods/left_out_lib"),
+            self.path("left_out_lib"),
+        );
+        let (from, to) = if installed {
+            (away, here)
+        } else {
+            (here, away)
+        };
+        fs::rename(from, to).unwrap();
+    }
+
+    fn start(&self, folder: &str, args: &[&str]) -> Game {
+        let library = self.path("bin/horizon-native-mods/left_out_lib").exists();
+        let mut command = Command::new(self.path("bin/game"));
+        command
+            .arg("--resources")
+            .arg(&self.resources)
+            .args(args)
+            .current_dir(self.path(folder))
+            .env(
+                "HORIZON_TEST_LIBRARY_MODS",
+                if library { "with" } else { "without" },
+            )
+            .env("HORIZON_NO_AUDIO", "1")
+            .env("HORIZON_LAUNCHER_NO_SELF_UPDATE", "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        for (key, folder) in [
+            ("HORIZON_HOME", "home"),
+            ("HORIZON_LAUNCHER_HOME", "launcher"),
+            ("XDG_DATA_HOME", "data"),
+            ("XDG_CONFIG_HOME", "config"),
+        ] {
+            command.env(key, self.path(folder));
+        }
+        let mut child = command.spawn().unwrap();
+        let (sender, lines) = mpsc::channel();
+        for stream in [
+            Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
+            Box::new(child.stderr.take().unwrap()),
+        ] {
+            let sender = sender.clone();
+            thread::spawn(move || {
+                for line in BufReader::new(stream).lines().map_while(Result::ok) {
+                    let _ = sender.send(line);
+                }
+            });
+        }
+        Game {
+            child,
+            lines,
+            log: Vec::new(),
+        }
+    }
+
+    fn server(&self) -> Game {
+        self.start("server", &["--dedicated", "--nogui"])
+    }
+
+    /// A client without a window, and its control connection.
+    fn client(&self, args: &[&str]) -> (Game, Control) {
+        let socket = self.path("ctl.sock");
+        let _ = fs::remove_file(&socket);
+        let mut all = vec!["--headless", "--control-socket", socket.to_str().unwrap()];
+        all.extend(args);
+        let mut game = self.start("client", &all);
+        let started = Instant::now();
+        let stream = loop {
+            if let Ok(stream) = UnixStream::connect(&socket) {
+                break stream;
+            }
+            assert!(
+                game.child.try_wait().unwrap().is_none() && started.elapsed() < LONG,
+                "the client never answered:\n{}",
+                game.read_log()
+            );
+            thread::sleep(Duration::from_millis(100));
+        };
+        stream.set_read_timeout(Some(LONG)).unwrap();
+        (game, Control(BufReader::new(stream)))
+    }
+}
+
+/// A running game, reaped on assertion failures too.
+struct Game {
+    child: Child,
+    lines: mpsc::Receiver<String>,
+    log: Vec<String>,
+}
+
+impl Drop for Game {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+impl Game {
+    fn read_log(&mut self) -> String {
+        self.log.extend(self.lines.try_iter());
+        self.log.join("\n")
+    }
+
+    /// Reads the log until a new line holds `text`.
+    fn wait_for(&mut self, text: &str) {
+        let started = Instant::now();
+        loop {
+            let line = self
+                .lines
+                .recv_timeout(LONG.saturating_sub(started.elapsed()))
+                .unwrap_or_else(|_| panic!("no {text:?}:\n{}", self.log.join("\n")));
+            let found = line.contains(text);
+            self.log.push(line);
+            if found {
+                return;
+            }
+        }
+    }
+
+    fn console(&mut self, line: &str) {
+        writeln!(self.child.stdin.as_mut().unwrap(), "{line}").unwrap();
+    }
+
+    /// Waits until the game has ended by itself, with its whole log read.
+    fn ended(&mut self) -> ExitStatus {
+        let started = Instant::now();
+        while let Ok(line) = self
+            .lines
+            .recv_timeout(LONG.saturating_sub(started.elapsed()))
+        {
+            self.log.push(line);
+        }
+        assert!(
+            started.elapsed() < LONG,
+            "the game never ended:\n{}",
+            self.log.join("\n")
+        );
+        self.child.wait().unwrap()
+    }
+}
+
+struct Control(BufReader<UnixStream>);
+
+impl Control {
+    fn send(&mut self, line: &str) -> Value {
+        writeln!(self.0.get_mut(), "{line}").unwrap();
+        let mut reply = String::new();
+        self.0.read_line(&mut reply).unwrap();
+        serde_json::from_str(&reply).unwrap_or_else(|_| panic!("{line}: {reply:?}"))
+    }
+
+    /// Waits for a title menu whose mode `fits`, and returns that menu.
+    fn wait_for_menu(&mut self, game: &mut Game, fits: impl Fn(&str) -> bool) -> Value {
+        let started = Instant::now();
+        loop {
+            let state = self.send("state");
+            if let Some(mode) = state["menu"]["mode"].as_str()
+                && fits(mode)
+            {
+                return state["menu"].clone();
+            }
+            assert!(
+                started.elapsed() < LONG && state["player"].is_null(),
+                "{state}\n{}",
+                game.read_log()
+            );
+            thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
+
+#[test]
+#[ignore = "daily"]
+fn a_world_of_a_mod_left_out_without_its_library_stays_closed_and_unchanged() {
+    let Some(resources) = resources() else {
+        return;
+    };
+    let install = Install::new(resources);
+    let port = std::net::TcpListener::bind("127.0.0.1:0")
+        .unwrap()
+        .local_addr()
+        .unwrap()
+        .port();
+    fs::create_dir(install.path("server")).unwrap();
+    fs::write(
+        install.path("server/server.properties"),
+        format!(
+            "server-ip=127.0.0.1\nserver-port={port}\nonline-mode=false\nlevel-name=world\nlevel-seed=12345\n\
+             view-distance=3\nsimulation-distance=3\npause-when-empty-seconds=-1\n"
+        ),
+    )
+    .unwrap();
+    fs::write(install.path("server/eula.txt"), "eula=true\n").unwrap();
+    let world = install.path("server/world");
+
+    // The world is saved with the mod's block in it.
+    let mut server = install.server();
+    server.wait_for("Done (");
+    server.console("forceload add 0 0");
+    server.wait_for("force load");
+    server.console("setblock 0 100 0 left_out_addon:machine");
+    server.wait_for("Changed the block");
+    server.console(IS_BLOCK);
+    server.wait_for("Test passed");
+    server.console("stop");
+    assert!(server.ended().success(), "{}", server.log.join("\n"));
+    let saved = contents(&world);
+
+    // The library is gone: the server names what is missing and doesn't open the world.
+    install.set_library(false);
+    let mut server = install.server();
+    assert!(!server.ended().success(), "{}", server.log.join("\n"));
+    let log = server.log.join("\n");
+    for text in [LEFT_OUT, "Mods are missing", "--allowMissingMods"] {
+        assert!(log.contains(text), "no {text:?}:\n{log}");
+    }
+    assert!(!log.contains("Done ("), "{log}");
+    assert_unchanged(&saved, &world, &server.log);
+
+    // The client asks, for a world opened from the title and for one named at launch, and
+    // Don't Open (Escape) leaves it closed.
+    let save = install.path("client/saves/World");
+    fs::create_dir_all(&save).unwrap();
+    for (name, bytes) in &saved {
+        match bytes {
+            None => fs::create_dir_all(save.join(name)).unwrap(),
+            Some(bytes) => {
+                fs::create_dir_all(save.join(name).parent().unwrap()).unwrap();
+                fs::write(save.join(name), bytes).unwrap();
+            }
+        }
+    }
+    fs::write(
+        install.path("client/options.txt"),
+        "onboardAccessibility:false\n",
+    )
+    .unwrap();
+    for args in [&[][..], &["--world", "World"]] {
+        let (mut client, mut control) = install.client(args);
+        if args.is_empty() {
+            control.wait_for_menu(&mut client, |_| true);
+            let opened = control.send("open World");
+            assert!(opened["error"].is_null(), "{opened}");
+        }
+        let question = control.wait_for_menu(&mut client, |mode| mode == "missing-mods");
+        let missing = question["missing"].as_array().unwrap();
+        assert!(
+            missing
+                .iter()
+                .any(|m| m["mod"] == "left_out_addon" && m["blocks"] == true),
+            "{question}"
+        );
+        control.send("key esc tap");
+        control.wait_for_menu(&mut client, |mode| mode != "missing-mods");
+        control.send("quit");
+        client.ended();
+        let log = client.log.join("\n");
+        assert!(log.contains(LEFT_OUT), "{log}");
+        assert_unchanged(&saved, &save, &client.log);
+    }
+
+    // With the library back, the world opens with its block.
+    install.set_library(true);
+    let mut server = install.server();
+    server.wait_for("Done (");
+    server.console(IS_BLOCK);
+    server.wait_for("Test passed");
+}
