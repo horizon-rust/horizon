@@ -2185,7 +2185,7 @@ impl Game<'_> {
             .and_then(horizon_client::item_data::stack_from_hover)
             .filter(|s| self.items().get(&s.item).is_some())
         {
-            self.draw_stack_tooltip(batch, &stack, at.0, at.1);
+            self.draw_unsplit_stack_tooltip(batch, &stack, at.0, at.1);
         } else if let Some(entity) = style
             .hover_entity
             .as_deref()
