@@ -266,6 +266,41 @@ fn a_native_mod_calls_a_wasm_mods_extension_handler() {
     assert_eq!(*tank.0.lock().unwrap(), ChemicalStack::default());
 }
 
+/// Every published SDK is of revision 4 or before (ee172b7b26 and earlier) and has no `Extension`
+/// case: its mod gets such a provider as one of an unknown type, which its lookups pass over, so
+/// it keeps loading and nothing it asks for changes.
+#[test]
+fn a_mod_of_a_published_sdk_gets_an_extension_provider_as_an_unknown_one() {
+    mod_api::__private::initialize().unwrap();
+    let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::World);
+    let tank = Tank::default();
+    for revision in [3, 4] {
+        let mut out = Writer::for_revision(revision);
+        {
+            let _scope = guest::resource_scope();
+            out.put(&native_provider(&tank));
+        }
+        assert!(
+            out.error().is_none(),
+            "revision {revision}: {:?}",
+            out.error()
+        );
+        let mut cx = boundary::Cx::default();
+        let module = WasmMod::default();
+        cx.module = &module;
+        let received: BlockProviderOf = {
+            // SAFETY: cx and its module are live for this synchronous decode.
+            let _scope = unsafe { boundary::resource_scope(&mut cx, true) };
+            Reader::for_revision(out.bytes(), revision).take().unwrap()
+        };
+        assert!(
+            matches!(received, BlockProviderOf::Own(_)),
+            "revision {revision}"
+        );
+        assert!(received.lookup(&CHEMICAL).is_none(), "revision {revision}");
+    }
+}
+
 /// Item and entity capabilities cross the same way, the entity lookup's context encoded.
 #[test]
 fn item_and_entity_extension_providers_cross_both_ways() {

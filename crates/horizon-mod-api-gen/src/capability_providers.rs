@@ -103,9 +103,9 @@ impl KeyShape {
 /// lookups pass over. A new key with a handler type of its own needs a line here.
 const ADDED: &[(&str, u32)] = &[("KineticHandler", 3), ("LongEnergyHandler", 4)];
 
-/// The wire revision that added the `Extension` case: a mod of an SDK before it gets such a
-/// provider as an [`OwnProvider`] it passes over.
-const EXTENSION_SINCE: u32 = 4;
+/// The wire revision that added the `Extension` case: a mod of an SDK before it (every SDK up to
+/// revision 4's, ee172b7b26) gets such a provider as an [`OwnProvider`] it passes over.
+const EXTENSION_SINCE: u32 = 5;
 
 /// The provider enums (`BlockProviderOf` and the item and entity forms): one case per key shape,
 /// `Own` for a mod's own handler type, and `Extension` for one of a mod's own handler type that
