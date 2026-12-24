@@ -41,7 +41,7 @@ code with the last published SDK. A type that SDK lets mods write as a literal m
 must not gain a variant. Event types are not compared. An exception is listed with its reason under `[allowed_shapes]` in
 `tools/ci/surface.toml`.
 
-It also compares the pull request with every published SDK, signatures and field types included. What the base still has
+It also compares the pull request with every published SDK, signatures, field types and public paths included. What the base still has
 as such an SDK had it stays: the old form is kept beside the new one, or the change note says in `breaks_published` why
 it can't be.
 

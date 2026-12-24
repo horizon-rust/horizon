@@ -344,11 +344,16 @@ fn surface_diff(args: &[PathBuf]) -> ! {
         changes
     });
     let mut stale = Vec::new();
+    let mut explained = std::collections::BTreeSet::new();
     if let Some(dir) = notes_dir {
         // Without the base's notes every older note would read as new, and stale.
         let base = base_notes.unwrap_or_else(|| fail("--notes needs --base-notes"));
         let found = notes::read(dir, base).unwrap_or_else(|e| fail(e));
         for file in found {
+            let why = file.note.breaks_published.as_deref();
+            if why.is_some_and(|why| !why.trim().is_empty()) {
+                explained.extend(file.ids.iter().cloned());
+            }
             for id in diff.attach(&file.note, &file.ids) {
                 let changed_since_previous = historical_changes.as_ref().is_some_and(|changes| {
                     changes
@@ -394,17 +399,22 @@ fn surface_diff(args: &[PathBuf]) -> ! {
                 failed = true;
             }
         }
-        for (id, (what, sdks)) in newly_broken(&published, &old, &new) {
-            if !allowed.contains(&id.as_str()) && !mod_surface::published::explained(&diff, &id) {
-                eprintln!(
-                    "{id}: {what}. Mods made with the published SDK {} use it as it was and would \
-                     stop compiling: keep the old form beside the new one, or say in the change \
-                     note's `breaks_published` why it can't stay \
-                     (docs/design/mod-api/struct-kinds.md)",
-                    sdks.join(", ")
-                );
-                failed = true;
-            }
+        let mut broken = newly_broken(&published, &old, &new);
+        broken.retain(|broken, _| {
+            !mod_surface::published::explained(&explained, &broken.id, &old, &new)
+        });
+        for (broken, (what, sdks)) in &broken {
+            eprintln!("{}: {what} (published SDK {})", broken.id, sdks.join(", "));
+        }
+        if !broken.is_empty() {
+            eprintln!(
+                "Published mods use the items above as those SDKs had them, and would stop \
+                 compiling. Keep the old form and add the new one beside it. If that can't be \
+                 done, list the items under `ids` in a change note in \
+                 crates/horizon-mod-vocab/changes/ and say why there: \
+                 `breaks_published = \"...\"`."
+            );
+            failed = true;
         }
         for change in diff.undeclared() {
             match change.refuses_wasm {
@@ -423,13 +433,13 @@ fn surface_diff(args: &[PathBuf]) -> ! {
     std::process::exit(i32::from(failed))
 }
 
-/// What the head breaks of each of the `published` SDKs (name, surface file) that the base kept, by
-/// id: what happened to it, and the SDKs.
+/// What the head breaks of each of the `published` SDKs (name, surface file) that the base kept:
+/// what happened to it, and the SDKs.
 fn newly_broken(
     published: &[(String, &PathBuf)],
     old: &Surface,
     new: &Surface,
-) -> std::collections::BTreeMap<String, (String, Vec<String>)> {
+) -> std::collections::BTreeMap<mod_surface::published::Break, (String, Vec<String>)> {
     let found: Vec<_> = std::thread::scope(|scope| {
         let one = |path| mod_surface::published::newly_broken(&read_surface(path), old, new);
         let runs = published

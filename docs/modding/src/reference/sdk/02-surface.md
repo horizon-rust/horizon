@@ -97,8 +97,9 @@ shape and not the layout, and needs a note. It reports, and fails the check only
   what is new its own call or a new type ([struct kinds](https://github.com/horizon-rust/horizon/blob/main/docs/design/mod-api/struct-kinds.md)).
   Event types, which mods only receive, may gain fields. `[allowed_shapes]` in `tools/ci/surface.toml` lists the
   exceptions with their reasons;
-- an item that any published SDK has, and the base still has in that form, is gone or has another signature, type or
-  set of members, and the note that names it has no `breaks_published`. The mods made with that SDK compile until this
+- an item that any published SDK has, and the base still has in that form, is gone, has another signature, type or
+  set of members, or lost a public path, and no note with `breaks_published` names it. The note has to name the item
+  itself; one for a whole type or trait covers its members only when it is gone. `[allowed_shapes]` doesn't count here. The mods made with that SDK compile until this
   change and not after it. Keep the old form beside the new one; `breaks_published` says why that can't be done. The
   surfaces come from the `sdk-*` releases (`surface.json`), all of them, so a mod made for an earlier Nightly counts
   as much as one made for the last. With the gate on, a surface that can't be fetched or read fails the check;

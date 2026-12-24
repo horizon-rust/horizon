@@ -333,9 +333,16 @@ fn what_a_published_sdk_has_stays_unless_a_note_says_why_not() {
     note(dir.path(), "changes", "gone.toml", text);
     let (code, _, err) = run(dir.path(), &gate);
     assert_eq!(code, 1);
-    assert!(err.contains("fn:give: is gone. "), "{err}");
-    assert!(err.contains("the published SDK aaaa, bbbb use it"), "{err}");
-    assert_eq!(err.lines().count(), 1, "{err}");
+    let mut lines = err.lines();
+    assert_eq!(
+        lines.next(),
+        Some("fn:give: is gone (published SDK aaaa, bbbb)")
+    );
+    assert!(lines.next().unwrap().contains("Keep the old form"), "{err}");
+    assert_eq!(lines.next(), None);
+    // The list for types mods write out doesn't excuse anything here.
+    let allowed = [&gate[..], &["--allow-shape", "fn:give"]].concat();
+    assert_eq!(run(dir.path(), &allowed).0, 1);
     let text = format!("{text}breaks_published = \"The game has no items now.\"\n");
     note(dir.path(), "changes", "gone.toml", &text);
     let (code, _, err) = run(dir.path(), &gate);
