@@ -1149,6 +1149,9 @@ impl Title {
         self.requested = None;
         self.pending_realms_create = None;
         if mode.id() != self.mode.id() {
+            if matches!(self.mode, Mode::DatapackFailure { .. }) {
+                self.safe_mode_world = None;
+            }
             if let Mode::Optimize { world } = &self.mode {
                 // OptimizeWorldScreen.removed: dropping the upgrader joins its workers
                 // before the session lock is released. A veto never reaches this point.

@@ -582,8 +582,44 @@ pub(in crate::game) fn upgrade_world(
     }
 }
 
+/// Keep the failure category across the preparation and server threads.
+/// Only pack and level-stem errors can be retried with a different selection.
+#[derive(Debug)]
+pub(super) enum OpenFailure {
+    DataPacks(String),
+    Other(String),
+}
+
+impl OpenFailure {
+    pub(super) fn classify(error: Box<dyn std::error::Error>) -> Self {
+        use mod_api::__private::reload::ReloadStageError;
+        let error = match error.downcast::<Self>() {
+            Ok(failure) => return *failure,
+            Err(error) => error,
+        };
+        if matches!(
+            error.downcast_ref::<ReloadStageError>(),
+            Some(ReloadStageError::DataSource(_))
+        ) || error.is::<horizon_world::worldgen::DecodeError>()
+        {
+            Self::DataPacks(error.to_string())
+        } else {
+            Self::Other(error.to_string())
+        }
+    }
+}
+
+impl std::fmt::Display for OpenFailure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::DataPacks(message) | Self::Other(message) => f.write_str(message),
+        }
+    }
+}
+impl std::error::Error for OpenFailure {}
+
 pub(super) struct WorldLoader {
-    handle: JoinHandle<std::result::Result<PreparedWorld, String>>,
+    handle: JoinHandle<std::result::Result<PreparedWorld, OpenFailure>>,
 }
 
 impl WorldLoader {
@@ -603,7 +639,7 @@ impl WorldLoader {
             .spawn(move || {
                 request
                     .prepare(&res, &pack, &options, &settings, &upgrade)
-                    .map_err(|e| e.to_string())
+                    .map_err(OpenFailure::classify)
             })?;
         Ok(Self { handle })
     }
@@ -1493,7 +1529,7 @@ pub(super) fn make_streaming(
         horizon_client::save::merge_saved_world_gen_dimensions_from(gen_settings, &mut resolved);
         let level_type = resolved
             .checked_level_type(dim.id())
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| OpenFailure::DataPacks(e.to_string()))?;
         Some((overrides, level_type))
     } else {
         None
@@ -1728,7 +1764,7 @@ pub(super) fn make_streaming(
             .and_then(horizon_world::worldgen::generator::added_namespace);
         let mut inner = VanillaTerrain::for_world_with_settings(terrain_resources, &overrides, seed, preset, dim.id(), structures, saved_stem.as_ref(), regions).map_err(|e| {
                 // Preparing again can't bring back what a mod or a pack adds.
-                if e.downcast_ref::<horizon_world::worldgen::generator::GeneratorError>()
+                let message = if e.downcast_ref::<horizon_world::worldgen::generator::GeneratorError>()
                     .is_some_and(|e| e.is_added_resource())
                 {
                     e.to_string()
@@ -1738,6 +1774,13 @@ pub(super) fn make_streaming(
                     format!("{e}\nPrepare the worldgen bundle with the launcher, or: horizon-prepare --prepare")
                 } else {
                     format!("{e}\nThe world's data packs change its world generation: one of them may not be made for this version")
+                };
+                use horizon_world::worldgen::generator::GeneratorError;
+                match e.downcast_ref::<GeneratorError>() {
+                    Some(GeneratorError::Decode(_) | GeneratorError::Resource(_)
+                        | GeneratorError::Missing(..) | GeneratorError::BuildRange(_))
+                        if !overrides.is_empty() => OpenFailure::DataPacks(message),
+                    _ => OpenFailure::Other(message),
                 }
             })?;
         let generator_type = if inner.is_flat() {

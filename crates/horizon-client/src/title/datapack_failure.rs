@@ -42,6 +42,7 @@ impl Title {
             self.safe_mode_world = Some(folder.clone());
             Action::Play { folder }
         } else {
+            self.safe_mode_world = None;
             self.back_from_world(&folder);
             Action::None
         }

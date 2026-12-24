@@ -40,7 +40,7 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
     if run_fresh_cases(
         NAME,
         "HORIZON_DATAPACK_FAILURE_CHILD",
-        &["open", "locked", "late"],
+        &["open", "locked", "late", "missing"],
     ) {
         return;
     }
@@ -74,6 +74,14 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         std::fs::write(predicates.join("broken.json"), r#"{"type":"inverted"}"#).unwrap();
 
         game.title = Some(game.new_title("saves".into()));
+        let world = std::path::Path::new("saves/broken");
+        let case = std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").unwrap();
+        if case == "locked" {
+            // An enabled pack alone must not turn a lock refusal into a pack failure.
+            let _other = horizon_client::save::SessionLock::acquire(world).unwrap();
+            let error = game.open_existing_world("broken").unwrap_err();
+            assert!(error.to_string().contains("already open"), "{error}");
+        }
         game.open_existing_world("broken").unwrap();
         assert!(game.integrated.is_none());
         let title = game.title.as_mut().unwrap();
@@ -87,8 +95,21 @@ fn a_world_with_a_broken_pack_opens_in_safe_mode_and_recovers() {
         );
         let answer = title.answer_datapack_failure("broken".into(), true);
         assert!(matches!(answer, horizon_client::title::Action::Play { .. }));
-        let case = std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").unwrap();
-        let world = std::path::Path::new("saves/broken");
+        if case == "missing" {
+            // A rejected retry must not turn the next ordinary Play into Safe Mode.
+            std::fs::rename(world, "saves/away").unwrap();
+            game.open_existing_world("broken").unwrap();
+            std::fs::rename("saves/away", world).unwrap();
+            std::fs::write(
+                predicates.join("broken.json"),
+                r#"{"type":"killed_by_player"}"#,
+            )
+            .unwrap();
+            game.open_existing_world("broken").unwrap();
+            assert_eq!(state(game), ("minecraft:diamond_block".into(), true));
+            close(game);
+            return;
+        }
         let file = world.join("datapacks.json");
         let original = b"{ \"enabled\": [\"file/faulty\"], \"disabled\": [] }\n";
         std::fs::write(&file, original).unwrap();

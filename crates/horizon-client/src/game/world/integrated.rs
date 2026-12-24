@@ -15,7 +15,7 @@ use super::{
         LanSettings, Owner,
         sync::{SyncPreload, preload_sync_data},
     },
-    world_loading::{WorldLoader, WorldRequest},
+    world_loading::{OpenFailure, WorldLoader, WorldRequest},
 };
 use horizon_client::level_loading::{STATUS_RADIUS, Stage};
 use horizon_client::spans::startup;
@@ -633,7 +633,7 @@ enum Publish {
 
 /// What the server thread hands the window once the world is open: its end
 /// of the connection and the world's name, or why it failed.
-type Ready = std::result::Result<(Pipe, String), String>;
+type Ready = std::result::Result<(Pipe, String), OpenFailure>;
 
 /// An integrated server loading its world: the window keeps drawing its
 /// loading screen and joins once the server is ready, as vanilla's client
@@ -888,7 +888,7 @@ impl Game<'_> {
             if let Err(e) = result {
                 log::error!("Horizon: integrated server: {e}");
                 *server_flags.failure.lock().unwrap() = Some(e.to_string());
-                let _ = ready_tx.send(Err(e.to_string()));
+                let _ = ready_tx.send(Err(OpenFailure::classify(e)));
             }
         };
         // Production installations are process-wide. A test installation is scoped
@@ -1003,8 +1003,9 @@ impl Game<'_> {
     /// `WorldOpenFlows.openWorldLoadLevelStem`'s failure: the datapack failure screen, or
     /// its safe mode's own. A world without data packs, or a run without a title, fails with
     /// `error`.
-    fn open_failed(&mut self, failed: Starting, error: String) -> Result<()> {
-        let offered = failed.safe_mode || failed.offers_safe_mode;
+    fn open_failed(&mut self, failed: Starting, error: OpenFailure) -> Result<()> {
+        let offered = failed.safe_mode
+            || (failed.offers_safe_mode && matches!(error, OpenFailure::DataPacks(_)));
         if !offered || (self.title.is_none() && self.window.is_none()) {
             return Err(error.into());
         }
