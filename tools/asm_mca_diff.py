@@ -33,7 +33,8 @@ RUST_HASH = re.compile(r"::h[0-9a-f]{16}$")
 LABEL = re.compile(r"^([.$A-Za-z_][\w.$@]*):\s*$")
 LOCAL_LABEL = re.compile(r"[.$A-Za-z_][\w.$@]*")
 ARM_BRANCH = re.compile(r"^(?:b(?:\.[a-z]+)?|cb?n?[zb]|tbz|tbnz)$")
-FMA = ("vfmadd", "vfmsub", "vfnmadd", "vfnmsub", "fmadd", "fmsub", "fnmadd", "fnmsub")
+FMA = ("vfmadd", "vfmsub", "vfnmadd", "vfnmsub", "fmadd", "fmsub", "fnmadd", "fnmsub",
+       "fmla", "fmls")
 CALLS = ("call", "callq", "bl", "blr", "blx")
 VECTOR_WIDTHS = ("zmm", "ymm", "xmm", "neon")
 
@@ -61,15 +62,22 @@ class Loop:
     instructions: list[Instruction] = field(default_factory=list)
 
 
+def _add_note(notes: list[str] | None, message: str) -> None:
+    if notes is not None and message not in notes:
+        notes.append(message)
+
+
 def _strip_comment(line: str) -> str:
     line = line.split("//", 1)[0].rstrip()
     return "" if line.lstrip().startswith("#") else line
 
 
-def parse_asm(text: str) -> dict[str, SymbolAsm]:
-    """Split GNU assembly into its top-level labels and their instructions."""
+def parse_asm(text: str, target: str | None = None) -> dict[str, SymbolAsm]:
+    """Split assembly into its top-level labels and their instructions."""
     symbols: dict[str, SymbolAsm] = {}
     current: SymbolAsm | None = None
+    lowered = (target or "").lower()
+    macho = "apple" in lowered or "darwin" in lowered or "macho" in lowered
     for raw in text.splitlines():
         line = _strip_comment(raw).strip()
         if not line:
@@ -77,9 +85,10 @@ def parse_asm(text: str) -> dict[str, SymbolAsm]:
         label = LABEL.match(line)
         if label:
             name = label[1]
-            if not name.startswith("."):
+            local = name.startswith(".L") or (macho and name[0] in "Ll")
+            if not name.startswith(".") and not local:
                 current = symbols.setdefault(name, SymbolAsm(name))
-            elif current is not None and name.startswith(".L"):
+            elif current is not None and local:
                 current.items.append(("label", name))
             continue
         if line.startswith(".") or current is None:
@@ -101,8 +110,11 @@ def canonical_name(raw: str, demangled: str | None = None) -> str:
 class Demangler:
     """Resolve raw symbol names through llvm-cxxfilt when it is installed."""
 
-    def __init__(self, tool: str | None = None):
+    def __init__(self, tool: str | None = None, notes: list[str] | None = None):
         self.tool = shutil.which("llvm-cxxfilt") if tool is None else tool
+        self.notes = notes
+        if notes is not None and not self.tool:
+            _add_note(notes, "llvm-cxxfilt not found; symbol names stay raw")
 
     def map(self, names: list[str]) -> dict[str, str]:
         unique = list(dict.fromkeys(name for name in names if name))
@@ -112,10 +124,17 @@ class Demangler:
         try:
             result = subprocess.run([self.tool], input="\n".join(unique) + "\n",
                                     capture_output=True, text=True, timeout=60)
-        except (OSError, subprocess.TimeoutExpired):
+        except subprocess.TimeoutExpired:
+            _add_note(self.notes, "llvm-cxxfilt timed out; symbol names stay raw")
+            return identity
+        except OSError as error:
+            _add_note(self.notes, f"cannot run llvm-cxxfilt: {error}")
             return identity
         lines = result.stdout.splitlines()
-        return dict(zip(unique, lines)) if not result.returncode and len(lines) == len(unique) else identity
+        if result.returncode or len(lines) != len(unique):
+            _add_note(self.notes, "llvm-cxxfilt failed; symbol names stay raw")
+            return identity
+        return dict(zip(unique, lines))
 
 
 def _is_branch(mnemonic: str) -> bool:
@@ -124,8 +143,7 @@ def _is_branch(mnemonic: str) -> bool:
     return bool(ARM_BRANCH.match(mnemonic)) and mnemonic not in ("bl", "blr", "blx")
 
 
-def extract_loops(items: list[tuple[str, object]]) -> list[Loop]:
-    """Innermost back-edge loops with at least four instructions."""
+def _loop_candidates(items: list[tuple[str, object]]) -> list[tuple[str, int, int, list[Instruction]]]:
     labels: dict[str, int] = {}
     instruction_at: list[Instruction | None] = []
     for kind, value in items:
@@ -142,29 +160,98 @@ def extract_loops(items: list[tuple[str, object]]) -> list[Loop]:
         if target is None or labels[target] >= end:
             continue
         body = [inst for inst in instruction_at[labels[target]:end + 1] if inst is not None]
-        if len(body) >= 4:
-            candidates.append((target, labels[target], end, body))
-    inner = [candidate for candidate in candidates
+        candidates.append((target, labels[target], end, body))
+    return candidates
+
+
+def extract_loops(items: list[tuple[str, object]]) -> list[Loop]:
+    """Innermost back-edge loops with at least four instructions."""
+    candidates = _loop_candidates(items)
+    latest: dict[int, tuple[str, int, int, list[Instruction]]] = {}
+    for candidate in candidates:
+        if candidate[1] not in latest or candidate[2] > latest[candidate[1]][2]:
+            latest[candidate[1]] = candidate
+    inner = [candidate for candidate in latest.values()
              if not any(other is not candidate and candidate[1] <= other[1] and other[2] <= candidate[2]
-                        for other in candidates)]
-    return [Loop(label, body) for label, _start, _end, body in sorted(inner, key=lambda c: (c[1], c[2]))]
+                        for other in latest.values())]
+    return [Loop(label, body) for label, _start, _end, body in sorted(inner, key=lambda c: (c[1], c[2]))
+            if len(body) >= 4]
+
+
+def extract_all_loops(items: list[tuple[str, object]]) -> list[Loop]:
+    """Every back-edge loop region, including short and outer loops."""
+    return [Loop(label, body) for label, _start, _end, body in _loop_candidates(items)]
 
 
 def _callee_name(operands: str) -> str | None:
     token = operands.strip().lstrip("*").split(",", 1)[0].strip().split()[0] if operands.strip() else ""
-    token = token.removesuffix("@PLT").strip("\"'")
-    if not token or token.startswith("%") or re.fullmatch(r"(?:[re]?[abcd]x|w\d+|x\d+|r\d+|sp)", token):
+    token = re.sub(r"@(?:PLT|GOTPCREL(?:\(%rip\))?)$", "", token).strip("\"'")
+    if not token or "(" in token or token.startswith("%") or re.fullmatch(r"(?:[re]?[abcd]x|w\d+|x\d+|r\d+|sp)", token):
         return None
     return token
 
 
+def _operand_parts(operands: str) -> list[str]:
+    return [part.strip() for part in operands.split(",") if part.strip()]
+
+
+def _immediate(part: str) -> int | None:
+    match = re.fullmatch(r"[$#]?\s*(-?(?:0x[0-9a-fA-F]+|\d+))", part.strip())
+    if not match:
+        return None
+    value = match[1]
+    return int(value, 16) if value.lower().lstrip("-").startswith("0x") else int(value, 10)
+
+
+def _stack_allocation(mnemonic: str, operands: str) -> int:
+    parts = _operand_parts(operands)
+    if not parts or not mnemonic.startswith(("sub", "add")):
+        return 0
+    att = any(part.startswith(("%", "$")) for part in parts)
+    dest = parts[-1] if att else parts[0]
+    if dest not in ("%rsp", "sp"):
+        return 0
+    immediate = None
+    shift = 0
+    for part in parts[:-1] if att else parts[1:]:
+        match = re.fullmatch(r"lsl\s+#?(\d+)", part)
+        if match:
+            shift = int(match[1])
+            continue
+        if immediate is None:
+            immediate = _immediate(part)
+    if immediate is None:
+        return 0
+    value = immediate << shift if immediate >= 0 else immediate
+    if mnemonic.startswith("sub"):
+        return value if value > 0 else 0
+    return -value if value < 0 else 0
+
+
+def _sub_bound(mnemonic: str, operands: str) -> int | None:
+    parts = _operand_parts(operands)
+    if not parts or not mnemonic.startswith("sub"):
+        return None
+    if not any(part.startswith(("%", "$")) for part in parts):
+        return None
+    dest = parts[-1]
+    if dest in ("%rsp", "sp") or not dest.startswith("%"):
+        return None
+    value = _immediate(parts[0])
+    return value if value and value > 0 else None
+
+
 def structural_metrics(instructions: list[Instruction], loops: list[Loop] | None = None,
-                       callee=canonical_name) -> dict:
+                       callee=canonical_name, labels: set[str] | None = None,
+                       vzeroupper_loops: list[Loop] | None = None) -> dict:
     vectors = {width: 0 for width in VECTOR_WIDTHS}
     traps = {"vzeroupper": 0, "vzeroupper_in_loop": 0, "vmaskmov": 0, "vgather": 0,
              "fma": 0, "popcnt_lzcnt": 0}
     callees: list[str] = []
     stack_frame = stack_slot_ops = calls = 0
+    regions = loops if vzeroupper_loops is None else vzeroupper_loops
+    loop_ids = {id(inst) for loop in regions or [] for inst in loop.instructions}
+    pending_probe = None
     for instruction in instructions:
         mnemonic, operands = instruction.mnemonic, instruction.operands
         low = operands.lower()
@@ -176,12 +263,19 @@ def structural_metrics(instructions: list[Instruction], loops: list[Loop] | None
             vectors["xmm"] += 1
         elif re.search(r"\b[qv]\d+\b", low):
             vectors["neon"] += 1
-        if mnemonic.startswith(("sub", "add")) and re.search(r"(?:%rsp| sp)\b", operands):
-            match = re.search(r"\$?(-?\d+)", operands)
-            if mnemonic.startswith("sub") and match and int(match[1]) > 0:
-                stack_frame += int(match[1])
-            elif mnemonic.startswith("sub"):
-                stack_frame = max(stack_frame, 0)
+        allocation = _stack_allocation(mnemonic, operands)
+        if allocation:
+            if (pending_probe is not None and id(instruction) in loop_ids
+                    and mnemonic.startswith("sub") and pending_probe > allocation):
+                stack_frame += pending_probe
+            else:
+                stack_frame += allocation
+            if id(instruction) in loop_ids:
+                pending_probe = None
+        else:
+            bound = _sub_bound(mnemonic, operands)
+            if bound is not None:
+                pending_probe = bound
         match = re.search(r"\[sp,\s*#-(\d+)\]", operands)
         if match:
             stack_frame += int(match[1])
@@ -195,18 +289,28 @@ def structural_metrics(instructions: list[Instruction], loops: list[Loop] | None
             name = _callee_name(operands)
             if name:
                 callees.append(callee(name))
+        elif mnemonic in ("jmp", "jmpq", "b"):
+            name = _callee_name(operands)
+            if name and not name.startswith(".") and name not in (labels or set()):
+                callees.append(callee(name))
         if mnemonic == "vzeroupper":
             traps["vzeroupper"] += 1
-        if mnemonic.startswith("vmaskmov"):
+        if mnemonic.startswith(("vmaskmov", "vpmaskmov")):
             traps["vmaskmov"] += 1
-        if mnemonic.startswith("vgather"):
+        if mnemonic.startswith(("vgather", "vpgather")):
             traps["vgather"] += 1
         if mnemonic.startswith(FMA):
             traps["fma"] += 1
         if mnemonic.startswith(("popcnt", "lzcnt")):
             traps["popcnt_lzcnt"] += 1
-    for loop in loops or []:
-        traps["vzeroupper_in_loop"] += sum(inst.mnemonic == "vzeroupper" for inst in loop.instructions)
+    seen = set()
+    for loop in regions or []:
+        for instruction in loop.instructions:
+            if id(instruction) in seen:
+                continue
+            seen.add(id(instruction))
+            if instruction.mnemonic == "vzeroupper":
+                traps["vzeroupper_in_loop"] += 1
     return {"instructions": len(instructions), "vectors": vectors, "stack_frame": stack_frame,
             "stack_slot_ops": stack_slot_ops, "calls": calls,
             "callees": sorted(set(callees)), "traps": traps}
@@ -217,7 +321,9 @@ def parse_mca_json(payload: str, instructions: int, iterations: int) -> dict | N
         data = json.loads(payload)
     except (TypeError, ValueError):
         return None
-    summary = data.get("SummaryView") if isinstance(data, dict) else None
+    regions = data.get("CodeRegions") if isinstance(data, dict) else None
+    region = regions[0] if isinstance(regions, list) and regions else None
+    summary = region.get("SummaryView") if isinstance(region, dict) else None
     if not isinstance(summary, dict):
         return None
 
@@ -238,34 +344,73 @@ def parse_mca_json(payload: str, instructions: int, iterations: int) -> dict | N
 
 
 def run_mca(instructions: list[Instruction], cpu: str, iterations: int = 100,
-            exe: str | None = None) -> dict | None:
+            exe: str | None = None, triple: str | None = None,
+            notes: list[str] | None = None) -> dict | None:
     executable = shutil.which("llvm-mca") if exe is None else exe
     if not executable:
+        _add_note(notes, "llvm-mca not found; skipped pipeline estimates")
         return None
     text = "\n".join(inst.line for inst in instructions) + "\n"
+    command = [executable]
+    if triple:
+        command.append(f"-mtriple={triple}")
+    command += [f"-mcpu={cpu}", f"-iterations={iterations}", "--json", "-"]
     try:
-        result = subprocess.run([executable, f"-mcpu={cpu}", f"-iterations={iterations}", "--json", "-"],
-                                input=text, capture_output=True, text=True, timeout=60)
-    except (OSError, subprocess.TimeoutExpired):
+        result = subprocess.run(command, input=text, capture_output=True, text=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        _add_note(notes, f"llvm-mca timed out for cpu={cpu}")
         return None
-    return parse_mca_json(result.stdout, len(instructions), iterations) if result.returncode == 0 else None
+    except OSError as error:
+        _add_note(notes, f"cannot run llvm-mca: {error}")
+        return None
+    if result.returncode != 0:
+        tail = (result.stderr.strip().splitlines() or ["llvm-mca failed"])[-1]
+        _add_note(notes, f"llvm-mca failed for cpu={cpu}: {tail}")
+        return None
+    measured = parse_mca_json(result.stdout, len(instructions), iterations)
+    if measured is None:
+        _add_note(notes, f"llvm-mca returned no summary for cpu={cpu}")
+    return measured
 
 
-def cpus_for_target(triple: str, cpus: list[str] | tuple[str, ...] = ALL_CPUS) -> list[str]:
+def cpus_for_target(triple: str, cpus: list[str] | tuple[str, ...] = ALL_CPUS,
+                    notes: list[str] | None = None) -> list[str]:
     lowered = triple.lower()
     default = list(cpus) == list(ALL_CPUS)
     if lowered.startswith(("x86_64", "i686", "i586")):
-        wanted = DEFAULT_CPUS_X86
+        own, other = DEFAULT_CPUS_X86, DEFAULT_CPUS_ARM
     elif lowered.startswith(("aarch64", "arm")):
-        wanted = DEFAULT_CPUS_ARM
+        own, other = DEFAULT_CPUS_ARM, DEFAULT_CPUS_X86
     else:
-        return list(ALL_CPUS) if default else [cpu for cpu in cpus if cpu in ALL_CPUS]
-    return list(wanted) if default else [cpu for cpu in cpus if cpu in wanted]
+        return list(ALL_CPUS) if default else list(cpus)
+    if default:
+        return list(own)
+    kept = []
+    for cpu in cpus:
+        if cpu in other:
+            _add_note(notes, f"skipped cpu {cpu} for {triple}: belongs to another architecture")
+        else:
+            kept.append(cpu)
+    return kept
+
+
+def _merge_metrics(first: dict, second: dict) -> dict:
+    return {
+        "instructions": first["instructions"] + second["instructions"],
+        "vectors": {key: first["vectors"][key] + second["vectors"][key] for key in VECTOR_WIDTHS},
+        "stack_frame": first["stack_frame"] + second["stack_frame"],
+        "stack_slot_ops": first["stack_slot_ops"] + second["stack_slot_ops"],
+        "calls": first["calls"] + second["calls"],
+        "callees": sorted(set(first["callees"]) | set(second["callees"])),
+        "traps": {key: first["traps"][key] + second["traps"][key] for key in first["traps"]},
+        "instances": first.get("instances", 1) + second.get("instances", 1),
+    }
 
 
 def analyze_assembly(text: str, demangler=None, cpus: list[str] | tuple[str, ...] = (),
-                     mca_iterations: int = 100, mca_exe: str | None = None) -> dict[str, dict]:
-    symbols = parse_asm(text)
+                     mca_iterations: int = 100, mca_exe: str | None = None,
+                     target: str | None = None, notes: list[str] | None = None) -> dict[str, dict]:
+    symbols = parse_asm(text, target)
     raw_names = list(symbols)
     for symbol in symbols.values():
         for instruction in symbol.instructions:
@@ -280,7 +425,11 @@ def analyze_assembly(text: str, demangler=None, cpus: list[str] | tuple[str, ...
     reports: dict[str, dict] = {}
     for raw, symbol in symbols.items():
         loops = extract_loops(symbol.items)
-        metrics = structural_metrics(symbol.instructions, loops, callee=resolve)
+        all_loops = extract_all_loops(symbol.items)
+        local_labels = {value for kind, value in symbol.items if kind == "label"}
+        metrics = structural_metrics(symbol.instructions, loops, callee=resolve,
+                                     labels=local_labels, vzeroupper_loops=all_loops)
+        metrics["instances"] = 1
         mca: dict[str, dict] = {}
         if cpus:
             samples = [(f"loop {loop.label}", loop.instructions) for loop in loops]
@@ -288,12 +437,23 @@ def analyze_assembly(text: str, demangler=None, cpus: list[str] | tuple[str, ...
                 samples = [("function", symbol.instructions)]
             for label, body in samples:
                 for cpu in cpus:
-                    measured = run_mca(body, cpu, mca_iterations, mca_exe)
+                    measured = run_mca(body, cpu, mca_iterations, mca_exe, triple=target, notes=notes)
                     if measured is not None:
                         measured.update({"loop": label, "cpu": cpu})
                         mca[f"{label}@{cpu}"] = measured
-        reports[resolve(raw)] = {"metrics": metrics, "loops": [
-            {"label": loop.label, "instructions": len(loop.instructions)} for loop in loops], "mca": mca}
+        name = resolve(raw)
+        loops_info = [{"label": loop.label, "instructions": len(loop.instructions)} for loop in loops]
+        if name not in reports:
+            reports[name] = {"metrics": metrics, "loops": loops_info, "mca": mca}
+        else:
+            reports[name]["metrics"] = _merge_metrics(reports[name]["metrics"], metrics)
+            reports[name]["loops"].extend(loops_info)
+            for key, value in mca.items():
+                report_key, index = key, 2
+                while report_key in reports[name]["mca"]:
+                    report_key = f"{key}#{index}"
+                    index += 1
+                reports[name]["mca"][report_key] = value
     return reports
 
 
@@ -304,16 +464,40 @@ def callee_flags(name: str) -> list[str]:
         flags.append("panic")
     if any(token in lowered for token in ("alloc", "rawvec", "do_reserve", "__rust_alloc")):
         flags.append("alloc")
-    if name.startswith("horizon_simd::") or "::horizon_simd::" in name:
+    if re.search(r"(?<![A-Za-z0-9_])horizon_simd::", name):
         flags.append("uninlined_horizon_simd")
     return flags
 
 
 def _metric_delta(before: dict, after: dict) -> dict:
-    delta = {key: after[key] - before[key] for key in ("instructions", "stack_frame", "stack_slot_ops", "calls")}
+    delta = {key: after.get(key, 0) - before.get(key, 0)
+             for key in ("instructions", "stack_frame", "stack_slot_ops", "calls")}
+    delta["instances"] = after.get("instances", 1) - before.get("instances", 1)
     delta["vectors"] = {key: after["vectors"][key] - before["vectors"][key] for key in VECTOR_WIDTHS}
     delta["traps"] = {key: after["traps"][key] - before["traps"][key] for key in before["traps"]}
     return delta
+
+
+def _mca_samples(mca: dict) -> dict:
+    labels = []
+    for value in mca.values():
+        label = value.get("loop")
+        if label not in labels:
+            labels.append(label)
+    samples = {}
+    for value in mca.values():
+        key = (labels.index(value.get("loop")), value.get("cpu"))
+        samples[key] = tuple(value.get(field) for field in (
+            "block_rthroughput", "ipc", "uops_per_iteration", "total_cycles",
+            "instructions", "iterations"))
+    return samples
+
+
+def _mca_changed(before: dict, after: dict) -> bool:
+    base_samples = _mca_samples(before)
+    head_samples = _mca_samples(after)
+    common = set(base_samples) & set(head_samples)
+    return any(base_samples[key] != head_samples[key] for key in common)
 
 
 def diff_reports(base: dict[str, dict], head: dict[str, dict]) -> list[dict]:
@@ -321,29 +505,35 @@ def diff_reports(base: dict[str, dict], head: dict[str, dict]) -> list[dict]:
     for name in sorted(set(base) | set(head)):
         before, after = base.get(name), head.get(name)
         if before is None:
-            rows.append({"symbol": name, "status": "added", "metrics": after["metrics"]})
+            rows.append({"symbol": name, "status": "added", "metrics": after["metrics"],
+                         "base_mca": {}, "mca": after.get("mca", {})})
         elif after is None:
-            rows.append({"symbol": name, "status": "removed", "metrics": before["metrics"]})
+            rows.append({"symbol": name, "status": "removed", "metrics": before["metrics"],
+                         "base_mca": before.get("mca", {}), "mca": {}})
         else:
             delta = _metric_delta(before["metrics"], after["metrics"])
             added = sorted(set(after["metrics"]["callees"]) - set(before["metrics"]["callees"]))
             removed = sorted(set(before["metrics"]["callees"]) - set(after["metrics"]["callees"]))
             flags = {callee: callee_flags(callee) for callee in added if callee_flags(callee)}
-            nonzero = any(delta[key] for key in ("instructions", "stack_frame", "stack_slot_ops", "calls"))
+            nonzero = any(delta[key] for key in ("instructions", "stack_frame", "stack_slot_ops",
+                                                 "calls", "instances"))
             nonzero |= any(delta["vectors"].values()) or any(delta["traps"].values())
-            mca_changed = before.get("mca", {}) != after.get("mca", {})
+            base_mca, head_mca = before.get("mca", {}), after.get("mca", {})
+            mca_changed = _mca_changed(base_mca, head_mca)
             if nonzero or added or removed or mca_changed:
                 rows.append({"symbol": name, "status": "changed", "delta": delta,
                              "added_callees": added, "removed_callees": removed, "flags": flags,
-                             "mca": after.get("mca", {})})
+                             "base_mca": base_mca, "mca": head_mca})
     return rows
 
 
 def _flatten_mca(rows: list[dict]) -> list[dict]:
     entries = []
     for row in rows:
-        for measured in (row.get("mca") or {}).values():
-            entries.append({"symbol": row["symbol"], **measured})
+        for side, field in (("base", "base_mca"), ("head", "mca")):
+            for measured in (row.get(field) or {}).values():
+                entries.append({"symbol": row["symbol"], "target": row.get("target"),
+                                "side": side, **measured})
     return entries
 
 
@@ -355,20 +545,22 @@ def render_text(report: dict) -> str:
     lines = [f"asm_mca_diff crate={report['crate']} base={report.get('base') or 'single'} heads={len(report.get('targets', {}))}"]
     lines += [f"note: {note}" for note in report.get("notes", [])]
     for row in report.get("symbols", []):
+        target = row.get("target") or "unknown"
         if row["status"] == "single":
             metrics = row["metrics"]
             vectors = ", ".join(f"{key}={value}" for key, value in metrics["vectors"].items() if value)
-            lines.append(f"single: {row['symbol']} insns={metrics['instructions']} frame={metrics['stack_frame']} "
-                         f"slots={metrics['stack_slot_ops']} calls={metrics['calls']}"
+            lines.append(f"single: {row['symbol']} target={target} insns={metrics['instructions']} "
+                         f"frame={metrics['stack_frame']} slots={metrics['stack_slot_ops']} "
+                         f"calls={metrics['calls']}"
                          + (f" vectors=({vectors})" if vectors else ""))
             continue
         if row["status"] != "changed":
-            lines.append(f"{row['status']}: {row['symbol']}")
+            lines.append(f"{row['status']}: {row['symbol']} target={target}")
             continue
         delta = row["delta"]
         vectors = ", ".join(f"{key}{value:+d}" for key, value in delta["vectors"].items() if value)
         traps = ", ".join(f"{key}{value:+d}" for key, value in delta["traps"].items() if value)
-        lines.append(f"changed: {row['symbol']} insns{delta['instructions']:+d} "
+        lines.append(f"changed: {row['symbol']} target={target} insns{delta['instructions']:+d} "
                      f"frame{delta['stack_frame']:+d} slots{delta['stack_slot_ops']:+d} calls{delta['calls']:+d}")
         if vectors:
             lines.append(f"  vectors: {vectors}")
@@ -384,9 +576,11 @@ def render_text(report: dict) -> str:
     if mca:
         lines.append("llvm-mca:")
         for entry in mca:
-            lines.append(f"  {entry['symbol']} {entry['loop']} {entry['cpu']}: "
+            lines.append(f"  {entry['symbol']} target={entry.get('target') or 'unknown'} "
+                         f"{entry['loop']} {entry['cpu']}: "
                          f"rthroughput={entry['block_rthroughput']} ipc={entry['ipc']} "
-                         f"uops/iter={entry['uops_per_iteration']} cycles={entry['total_cycles']}")
+                         f"uops/iter={entry['uops_per_iteration']} cycles={entry['total_cycles']} "
+                         f"side={entry['side']}")
     return "\n".join(lines) + "\n"
 
 
@@ -397,22 +591,44 @@ def render_md(report: dict) -> str:
     if report.get("notes"):
         lines.append("")
     rows = report.get("symbols", [])
-    lines += ["| Symbol | Status | Δ insns | Δ frame | Δ slots | Δ calls |", "|---|---|---:|---:|---:|---:|"]
+    single_mode = any(row["status"] == "single" for row in rows)
+    if single_mode:
+        lines += ["| Symbol | Status | insns | frame | slots | calls | Target | Vectors | Traps | "
+                  "Added callees | Removed callees | Flags |",
+                  "|---|---|---:|---:|---:|---:|---|---|---|---|---|---|"]
+    else:
+        lines += ["| Symbol | Status | Δ insns | Δ frame | Δ slots | Δ calls | Target | Vectors | Traps | "
+                  "Added callees | Removed callees | Flags |",
+                  "|---|---|---:|---:|---:|---:|---|---|---|---|---|---|"]
     for row in rows:
-        if row["status"] == "changed":
+        target = row.get("target") or ""
+        if row["status"] == "single":
+            metrics = row["metrics"]
+            lines.append(f"| `{row['symbol']}` | single | {metrics['instructions']} | "
+                         f"{metrics['stack_frame']} | {metrics['stack_slot_ops']} | "
+                         f"{metrics['calls']} | `{target}` | | | | | |")
+        elif row["status"] == "changed":
             delta = row["delta"]
-            lines.append(f"| `{row['symbol']}` | changed | {delta['instructions']:+d} | {delta['stack_frame']:+d} | "
-                         f"{delta['stack_slot_ops']:+d} | {delta['calls']:+d} |")
+            vectors = ", ".join(f"{key}{value:+d}" for key, value in delta["vectors"].items() if value)
+            traps = ", ".join(f"{key}{value:+d}" for key, value in delta["traps"].items() if value)
+            added = ", ".join(f"`{callee}`" for callee in row["added_callees"])
+            removed = ", ".join(f"`{callee}`" for callee in row["removed_callees"])
+            flags = "; ".join(f"`{callee}`: {', '.join(values)}" for callee, values in row["flags"].items())
+            lines.append(f"| `{row['symbol']}` | changed | {delta['instructions']:+d} | "
+                         f"{delta['stack_frame']:+d} | {delta['stack_slot_ops']:+d} | "
+                         f"{delta['calls']:+d} | `{target}` | {vectors} | {traps} | "
+                         f"{added} | {removed} | {flags} |")
         else:
-            lines.append(f"| `{row['symbol']}` | {row['status']} | | | | |")
+            lines.append(f"| `{row['symbol']}` | {row['status']} | | | | | `{target}` | | | | | |")
     mca = _flatten_mca(rows)
     if mca:
-        lines += ["", "| Symbol / Loop | Target CPU | BlockRThroughput | IPC | uOps/iter | TotalCycles |",
-                  "|---|---|---:|---:|---:|---:|"]
+        lines += ["", "| Symbol / Loop | Target CPU | BlockRThroughput | IPC | uOps/iter | TotalCycles | Side | Target |",
+                  "|---|---|---:|---:|---:|---:|---|---|"]
         for entry in mca:
             lines.append(f"| `{entry['symbol']}` ({entry['loop']}) | `{entry['cpu']}` | "
                          f"{entry['block_rthroughput']} | {entry['ipc']} | "
-                         f"{entry['uops_per_iteration']} | {entry['total_cycles']} |")
+                         f"{entry['uops_per_iteration']} | {entry['total_cycles']} | "
+                         f"{entry['side']} | `{entry.get('target') or ''}` |")
     return "\n".join(lines) + "\n"
 
 
@@ -449,6 +665,8 @@ def emit_asm(root: Path, crate: str, triple: str, target_dir: Path) -> tuple[str
                "--target", triple, "--", "--emit=asm", "-C", "codegen-units=1"]
     try:
         result = _run(command, root, env=env, check=False)
+    except subprocess.TimeoutExpired:
+        return None, "cargo timed out"
     except OSError as error:
         return None, f"cannot run cargo: {error}"
     if result.returncode != 0:
@@ -463,7 +681,7 @@ def emit_asm(root: Path, crate: str, triple: str, target_dir: Path) -> tuple[str
 def build_report(crate: str, root: Path, base_sha: str | None, targets: list[str], cpus: list[str],
                  single: bool, iterations: int) -> dict:
     notes: list[str] = []
-    demangler = Demangler()
+    demangler = Demangler(notes=notes)
     report = {"crate": crate, "base": None if single else base_sha, "targets": {}, "notes": notes,
               "symbols": []}
     worktree = None
@@ -476,32 +694,39 @@ def build_report(crate: str, root: Path, base_sha: str | None, targets: list[str
             heads: dict[str, dict] = {}
             bases: dict[str, dict] = {}
             for triple in targets:
-                target_cpus = cpus_for_target(triple, cpus)
+                target_cpus = cpus_for_target(triple, cpus, notes)
                 head_text, error = emit_asm(root, crate, triple, work / f"head-{triple}")
                 if head_text is None:
                     notes.append(f"skipped head {triple}: {error}")
                 else:
-                    heads[triple] = analyze_assembly(head_text, demangler, target_cpus, iterations)
+                    heads[triple] = analyze_assembly(head_text, demangler, target_cpus, iterations,
+                                                     target=triple, notes=notes)
                 if not single:
                     base_text, error = emit_asm(worktree, crate, triple, work / f"base-{triple}")
                     if base_text is None:
                         notes.append(f"skipped base {triple}: {error}")
                     else:
-                        bases[triple] = analyze_assembly(base_text, demangler, target_cpus, iterations)
-                if triple in heads or triple in bases:
-                    report["targets"][triple] = {
-                        "head_symbols": sorted(heads.get(triple, {})),
-                        "base_symbols": sorted(bases.get(triple, {})),
-                    }
-                    if single:
-                        for name, entry in heads.get(triple, {}).items():
+                        bases[triple] = analyze_assembly(base_text, demangler, target_cpus, iterations,
+                                                         target=triple, notes=notes)
+                if single:
+                    if triple in heads:
+                        report["targets"][triple] = {
+                            "head_symbols": sorted(heads[triple]),
+                            "base_symbols": [],
+                        }
+                        for name, entry in heads[triple].items():
                             report["symbols"].append({"symbol": name, "status": "single",
-                                                      "metrics": entry["metrics"], "mca": entry.get("mca", {})})
-                    else:
-                        rows = diff_reports(bases.get(triple, {}), heads.get(triple, {}))
-                        for row in rows:
-                            row["target"] = triple
-                        report["symbols"].extend(rows)
+                                                      "target": triple, "metrics": entry["metrics"],
+                                                      "mca": entry.get("mca", {})})
+                elif triple in heads and triple in bases:
+                    report["targets"][triple] = {
+                        "head_symbols": sorted(heads[triple]),
+                        "base_symbols": sorted(bases[triple]),
+                    }
+                    rows = diff_reports(bases[triple], heads[triple])
+                    for row in rows:
+                        row["target"] = triple
+                    report["symbols"].extend(rows)
             if not report["targets"]:
                 notes.append("no target produced assembly")
         finally:
@@ -510,6 +735,7 @@ def build_report(crate: str, root: Path, base_sha: str | None, targets: list[str
                     _run(["git", "worktree", "remove", "--force", str(worktree)], root, check=False)
                 except OSError:
                     pass
+    notes[:] = list(dict.fromkeys(notes))
     return report
 
 
@@ -536,7 +762,7 @@ def main(argv: list[str] | None = None) -> int:
         base_sha = None
         if not args.single:
             print(f"asm_mca_diff: cannot resolve base ref ({error})", file=sys.stderr)
-            return 0
+            return 2
     report = build_report(args.crate, root, base_sha, targets, cpus, args.single, args.mca_iterations)
     sys.stdout.write(render_report(report, args.format))
     return 0
