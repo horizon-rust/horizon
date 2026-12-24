@@ -234,8 +234,13 @@ impl Renderer {
             }
         }
         let visible = std::mem::take(&mut self.world_views.sections.visible);
-        for v in visible.iter().flatten() {
-            self.sort_unseen(encoder, v.slot, v.key, frame.camera, sort_budget);
+        for (k, view) in visible.iter().enumerate() {
+            // A panorama face is saved once. A later frame cannot repair its blend order.
+            let capture = self.world_views.sections.views.is_capture(k);
+            for v in view {
+                let budget = (!capture).then_some(&mut *sort_budget);
+                self.sort_unseen(encoder, v.slot, v.key, frame.camera, budget);
+            }
         }
         self.world_views.sections.visible = visible;
     }
@@ -249,14 +254,14 @@ impl Renderer {
         slot: u32,
         key: SectionKey,
         camera: DVec3,
-        sort_budget: &mut u32,
+        sort_budget: Option<&mut u32>,
     ) {
         let s = self.sections.get_mut(slot);
         let Some((index_page, index_start)) = s.sorted_indices.filter(|_| !s.sort.is_sorted())
         else {
             return;
         };
-        if !take_translucent_sort_budget(s.translucent, sort_budget) {
+        if sort_budget.is_some_and(|budget| !take_translucent_sort_budget(s.translucent, budget)) {
             return;
         }
         let origin = [key.0 * 16, self.layout.min_y() + key.1 * 16, key.2 * 16];

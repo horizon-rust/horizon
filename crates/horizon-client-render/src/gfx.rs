@@ -9136,7 +9136,7 @@ impl Renderer {
                     v.slot,
                     v.key,
                     camera,
-                    &mut translucent_sort_budget,
+                    Some(&mut translucent_sort_budget),
                 );
             }
             // Far tiles cast within the shadow camera's box (the pack's map distance).
