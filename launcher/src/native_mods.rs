@@ -919,6 +919,23 @@ fn newest(
         .unwrap_or_default())
 }
 
+/// The first mod of `bundles` that no newest revision of horizon-mixins can be found with: it pins
+/// one the releases list doesn't have (`listed`), and another mod a different one. Mods that all pin
+/// the same one build with that, as a mod alone does.
+fn unlisted_mixins(bundles: &[Bundle], listed: impl Fn(&str) -> bool) -> Option<&Bundle> {
+    let pin = |bundle: &Bundle| bundle.native().mixins.clone();
+    let others: std::collections::BTreeSet<String> = bundles.iter().map(pin).collect();
+    if others.len() < 2 {
+        return None;
+    }
+    // Without any listed one, the mods of one revision stay.
+    let known = others.iter().any(|pin| listed(pin));
+    let stays = others.first().filter(|_| !known);
+    bundles
+        .iter()
+        .find(|bundle| !listed(&pin(bundle)) && Some(&pin(bundle)) != stays)
+}
+
 /// The signed lists one native operation (a build, a route or update check, an internals sync)
 /// reads from start to end: taken once at its start through the refreshing path. A failed read
 /// is kept as it is: a build whose every piece is kept needs no list.
@@ -2802,11 +2819,45 @@ fn pipeline(
         .map_err(|error| error.to_string())?;
     let resolution = dependencies::resolve_links(&inputs)
         .map_err(|error| format!("code link requirements refused: {error}"))?;
-    let projects: Vec<_> = mods
-        .iter()
-        .map(api::Project::read)
-        .collect::<Result<_, _>>()
-        .map_err(|error| error.to_string())?;
+    // The build goes on without the mods `left`, which stopped it with `error`: nothing after this
+    // says so.
+    let leave_out = |left: Vec<LeftOut>, error: &str, compiling, build: &str| -> Failed {
+        let ids: Vec<&str> = left.iter().map(|l| l.id.as_str()).collect();
+        let _ = append_log(&format!("[{}] stopped the build: {error}", ids.join(", ")));
+        if let Some(home) = options.worlds {
+            let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
+                .iter()
+                .zip(&declared)
+                .map(|(b, d)| (b, d.as_slice()))
+                .collect();
+            let going = isolate::with_dependents(&left, &pairs);
+            let guarded = guard_worlds(home, &going, &[], build, &options.back_up, progress);
+            if let Err(stop) = guarded {
+                return stop;
+            }
+        }
+        let labels: Vec<String> = left.iter().map(LeftOut::label).collect();
+        Failed::Mods {
+            error: format!("{}\n\n{error}", labels.join("\n")),
+            compiling,
+            left,
+            grouped: false,
+        }
+    };
+    let mut projects = Vec::with_capacity(mods.len());
+    for bundle in &mods {
+        match api::Project::read(bundle) {
+            Ok(project) => projects.push(project),
+            Err(error) if target == Target::Server => return Err(error.to_string().into()),
+            Err(error) => {
+                let error = error.to_string();
+                let build = sdk_cache::shown(&build_revision(base, built_on.as_ref())?, None);
+                let why = isolate::Why::DidNotBuild(Some(error.clone()));
+                let left = vec![LeftOut::new(bundle, why)];
+                return Err(leave_out(left, &error, false, &build));
+            }
+        }
+    }
     for &index in &resolution.order {
         let bundle = &mods[index];
         if !bundle.manifest.internals.is_empty() {
@@ -2970,36 +3021,13 @@ fn pipeline(
         if left.is_empty() {
             return e.into();
         }
-        // The build goes on without them, so nothing after this says what stopped it.
-        let _ = append_log(&format!("[{}] stopped the build: {e}", failed.join(", ")));
-        if let Some(home) = worlds {
-            let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
+        // Every mod that is only tried may fail; one that fits failing is the exception,
+        // unless the launcher itself refused it or gave it other versions of its crates.
+        let compiling = !e.is_refusal()
+            && left
                 .iter()
-                .zip(&declared)
-                .map(|(b, d)| (b, d.as_slice()))
-                .collect();
-            let going = isolate::with_dependents(&left, &pairs);
-            if let Err(stop) = guard_worlds(home, &going, &[], &shown, back_up, progress) {
-                return stop;
-            }
-        }
-        Failed::Mods {
-            error: format!(
-                "{}\n\n{e}",
-                left.iter()
-                    .map(LeftOut::label)
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            ),
-            // Every mod that is only tried may fail; one that fits failing is the exception,
-            // unless the launcher itself refused it or gave it other versions of its crates.
-            compiling: !e.is_refusal()
-                && left
-                    .iter()
-                    .any(|l| fitted.contains(&l.id) && !e.moved.contains(&l.id)),
-            left,
-            grouped: false,
-        }
+                .any(|l| fitted.contains(&l.id) && !e.moved.contains(&l.id));
+        leave_out(left, &e, compiling, &shown)
     };
     // Mods in the order they compile, for telling which one stopped it.
     let suspects: Vec<culprit::Mod<'_>> = resolution
@@ -3025,6 +3053,27 @@ fn pipeline(
             }
         })
         .collect();
+    // A server export leaves nothing out.
+    if target == Target::Client {
+        // Without the list nothing is known about a revision, and the build says so below.
+        let known = |revision: &str| {
+            let key = format!("horizon-mixins@{revision}");
+            let has = listed(|lists| Ok(lists.releases()?.objects.contains_key(&key)));
+            revision == MIXINS_REV || has.unwrap_or(true)
+        };
+        if let Some(bundle) = unlisted_mixins(&mods, known) {
+            let id = &bundle.manifest.id;
+            let why = trf(
+                "{mod} is switched off here: it was made with mod tools that Horizon doesn't know, so it can't be built together with your other mods. Its author has to build it again with the current ones.",
+                &[("mod", id)],
+            );
+            let found = culprit::Found {
+                mods: vec![id.clone()],
+                error: None,
+            };
+            return Err(blame_on(Stopped::because(id, why), found));
+        }
+    }
     let mixins = newest(
         &mods,
         "horizon-mixins",
@@ -4828,6 +4877,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// It is left out like any other, so the build goes on without it, and a world saved with it is
+    /// asked about first.
+    #[test]
+    fn a_mod_whose_cargo_toml_is_refused_does_not_stop_the_others() {
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        let base = "developer-refused-project";
+        let failed = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::DidNotBuild(None),
+        };
+        let (folder, _) = kept_build(base, &failed);
+        fs::write(folder.join("earshot/Cargo.toml"), "[dependencies]\n").unwrap();
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+        let home = dir("refused-project-home");
+        let build = |target| {
+            let options = BuildOptions {
+                check_consent: false,
+                worlds: Some(&home),
+                ..BuildOptions::default()
+            };
+            let profile = Profile::Optimized;
+            pipeline(&lease, base, &folder, profile, target, options, &|_| {})
+        };
+        let Err(Failed::Mods {
+            left, compiling, ..
+        }) = build(Target::Client)
+        else {
+            panic!("the mod must be left out");
+        };
+        assert_eq!((left.len(), &*left[0].id, compiling), (1, "earshot", false));
+        assert!(left[0].label().contains("no package name"));
+        // A server export leaves nothing out.
+        assert!(matches!(build(Target::Server), Err(Failed::Other(_))));
+        save_world(&home, "Home", "earshot");
+        assert!(matches!(build(Target::Client), Err(Failed::Worlds(_))));
+        for used in [folder, home] {
+            fs::remove_dir_all(used).unwrap();
+        }
+    }
+
     /// #24310: when every native mod doesn't fit and the player builds
     /// without them, the retry builds the stock game with them left out
     /// instead of dead-ending: `pipeline` no longer answers
@@ -5663,6 +5754,36 @@ pub(crate) mod tests {
             project_manifest(id, "0.3.0", horizon, mixins),
         )
         .unwrap();
+    }
+
+    #[test]
+    fn a_mod_with_unknown_mixins_is_only_left_out_beside_others() {
+        let root = dir("unknown-mixins");
+        let unknown = "c".repeat(40);
+        for (id, mixins) in [
+            ("known", A),
+            ("newer", B),
+            ("odd", &*unknown),
+            ("odd_too", &*unknown),
+            ("other_odd", &*"d".repeat(40)),
+        ] {
+            write_native(&root.join(id), id, A, mixins);
+        }
+        let mods = bundles(&root).unwrap();
+        let of = |ids: &[&str]| -> Option<String> {
+            let some = mods
+                .iter()
+                .filter(|b| ids.contains(&b.manifest.id.as_str()));
+            let some: Vec<Bundle> = some.cloned().collect();
+            let found = unlisted_mixins(&some, |pin| pin == A || pin == B);
+            found.map(|b| b.manifest.id.clone())
+        };
+        assert_eq!(of(&["known", "newer"]), None);
+        assert_eq!(of(&["known", "newer", "odd"]).as_deref(), Some("odd"));
+        assert_eq!(of(&["odd"]), None);
+        assert_eq!(of(&["odd", "odd_too"]), None);
+        assert_eq!(of(&["odd", "other_odd"]).as_deref(), Some("other_odd"));
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
