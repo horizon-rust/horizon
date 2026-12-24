@@ -1417,7 +1417,9 @@ and so on when there is one already), and the log names the chunk and that file.
 file has it: four bytes of length, one for the compression type, then the data. A record with no bytes left is replaced
 without a copy. If the copy cannot be written, the damaged record stays and the save fails with the reason. A record the
 disk could not read, one of an unknown compression type, or one of a newer version without a list of entities may be
-fine: it is not replaced, and entities in that chunk are not saved while the server runs. This is about entities in Anvil
+fine: it is not replaced, and entities in that chunk are not saved while the server runs. The same goes for a damaged
+record of a chunk that also has a `c.<chunk x>.<chunk z>.mcc` file, when it is not clear which of the two has the data;
+if that file is only a leftover, moving it away while the server is stopped ends this. This is about entities in Anvil
 worlds only.
 
 **Native mods** are called on the region that owns the player or chunk a hook is about: a player's packets,

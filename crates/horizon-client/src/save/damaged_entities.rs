@@ -111,8 +111,9 @@ fn write_copy(path: &Path, bytes: &[u8]) -> Result<PathBuf> {
         if fs::symlink_metadata(&copy)
             .is_ok_and(|meta| meta.is_file() && meta.len() == bytes.len() as u64)
             && fs::read(&copy).is_ok_and(|earlier| earlier == bytes)
+            && horizon_core::no_follow::open(fs::OpenOptions::new().write(true), &copy)
+                .is_ok_and(|earlier| earlier.sync_all().is_ok())
         {
-            horizon_core::no_follow::open(fs::OpenOptions::new().write(true), &copy)?.sync_all()?;
             break;
         }
         n += 1;

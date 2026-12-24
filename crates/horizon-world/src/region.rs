@@ -1127,10 +1127,12 @@ impl RegionFile {
         )
     }
 
-    /// What the file has at the chunk's place, whether it reads or not: its
-    /// sectors as far as the file goes, or for an external chunk the stub's
-    /// five bytes and its `.mcc`. Empty when nothing is there, or only a stub
-    /// whose `.mcc` is gone. A `.mcc` past the reader's limit is an error.
+    /// What the file has of a chunk that does not read: its sectors as far as
+    /// the file goes, or for an external chunk the stub's five bytes and its
+    /// `.mcc`. Empty when nothing is there, or only a stub whose `.mcc` is
+    /// gone. An error for a `.mcc` past the reader's limit, and for one beside
+    /// anything but a whole stub: damage may have changed the flag, and a write
+    /// would remove a `.mcc` that has all of the chunk.
     pub fn stored_bytes(&mut self, chunk: ChunkPos) -> io::Result<Vec<u8>> {
         let offset = self.offsets[slot(self.position, chunk)?];
         if offset == 0 {
@@ -1143,22 +1145,32 @@ impl RegionFile {
         Read::by_ref(&mut self.file)
             .take(sectors * SECTOR as u64)
             .read_to_end(&mut bytes)?;
-        if bytes.get(4).is_some_and(|codec| codec & 128 != 0) {
-            let directory = self.path.parent().unwrap_or(Path::new("."));
-            match File::open(external_path(directory, chunk)) {
-                Ok(external) => {
-                    bytes.truncate(5);
-                    let limit = MAX_COMPRESSED + 1;
-                    if external.take(limit as u64).read_to_end(&mut bytes)? == limit {
-                        return Err(invalid("external chunk compressed limit exceeded"));
-                    }
+        let external = external_path(self.path.parent().unwrap_or(Path::new(".")), chunk);
+        let flagged = bytes.get(4).is_some_and(|codec| codec & 128 != 0);
+        match fs::metadata(&external) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => {
+                if flagged && bytes.iter().skip(5).all(|byte| *byte == 0) {
+                    bytes.clear();
                 }
-                Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                    if bytes.iter().skip(5).all(|byte| *byte == 0) {
-                        bytes.clear();
-                    }
+            }
+            Err(e) => return Err(e),
+            Ok(meta) if !meta.is_file() => {
+                return Err(invalid(format!("{} is not a file", external.display())));
+            }
+            // A stub is a length of 1 and the flag, here and in vanilla.
+            Ok(_) if !flagged || bytes[..4] != [0, 0, 0, 1] => {
+                return Err(invalid(format!(
+                    "either the record or {} has the chunk's data",
+                    external.display()
+                )));
+            }
+            Ok(_) => {
+                bytes.truncate(5);
+                let limit = MAX_COMPRESSED + 1;
+                let file = File::open(external)?;
+                if file.take(limit as u64).read_to_end(&mut bytes)? == limit {
+                    return Err(invalid("external chunk compressed limit exceeded"));
                 }
-                Err(e) => return Err(e),
             }
         }
         Ok(bytes)

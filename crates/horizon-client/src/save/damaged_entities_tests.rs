@@ -162,8 +162,6 @@ fn a_damaged_record_reads_as_empty_and_is_kept_when_a_save_replaces_it() {
     }
 }
 
-const PAST_THE_LIMIT: &str = "past the limit in its own file";
-
 #[test]
 fn a_record_that_may_be_fine_stays_and_is_not_copied() {
     let newer = zlib(Tag::compound([(
@@ -186,16 +184,11 @@ fn a_record_that_may_be_fine_stays_and_is_not_copied() {
         ),
         // A folder at the name of its `.mcc`: it opens or reads with an error of the system.
         ("the system's error", record(1, 2 | 128, &[]), true),
-        // No length, but a stub's flag and a `.mcc` larger than any that is read.
-        (PAST_THE_LIMIT, record(0, 2 | 128, &[]), false),
     ];
     for (case, sector, folder) in cases {
         let (dir, path) = world("entities", &sector, false);
         if folder {
             fs::create_dir(path.with_file_name("c.0.0.mcc")).unwrap();
-        } else if case == PAST_THE_LIMIT {
-            let external = fs::File::create(path.with_file_name("c.0.0.mcc")).unwrap();
-            external.set_len((64 << 20) + 1).unwrap();
         }
         let before = fs::read(&path).unwrap();
         let save = open(&dir);
@@ -205,6 +198,92 @@ fn a_record_that_may_be_fine_stays_and_is_not_copied() {
         assert!(fs::read(&path).unwrap() == before, "{case}");
         assert_eq!(copies(&path), [], "{case}");
     }
+}
+
+/// One changed bit makes a stub of an inline record, or the other way round. The next write would remove the `.mcc`.
+#[test]
+fn a_record_whose_data_may_be_in_the_other_place_stays() {
+    let data = zlib(Tag::compound([("Entities", Tag::List(vec![cow()]))]));
+    let inline = record(data.len() as u32 + 1, 2 | 128, &data);
+    let cases = [
+        (
+            "a stub without its flag",
+            record(1, 2, &[]),
+            false,
+            &data[..],
+        ),
+        ("a stub whose place is empty", Vec::new(), false, &data[..]),
+        ("a stub the file ends in", vec![0, 0, 0], true, &data[..]),
+        (
+            "an inline record with the flag",
+            inline,
+            false,
+            &[0xff; 30][..],
+        ),
+    ];
+    for (case, sector, ends, external) in cases {
+        let (dir, path) = world("entities", &sector, ends);
+        let outside = path.with_file_name("c.0.0.mcc");
+        fs::write(&outside, external).unwrap();
+        let before = fs::read(&path).unwrap();
+        let save = open(&dir);
+        assert!(save.try_load_entities(0, 0).is_err(), "{case}");
+        save.save_entities(vec![((0, 0), vec![cow()])]).unwrap();
+        assert!(fs::read(&path).unwrap() == before, "{case}");
+        assert!(fs::read(&outside).unwrap() == external, "{case}");
+        assert_eq!(copies(&path), [], "{case}");
+    }
+}
+
+/// The `.mcc` that comes back is larger than any that is read.
+#[test]
+fn a_record_that_grew_past_the_limit_after_it_was_read_stays() {
+    let (dir, path) = world("entities", &record(1, 2 | 128, &[]), false);
+    let before = fs::read(&path).unwrap();
+    let save = open(&dir);
+    assert!(save.try_load_entities(0, 0).unwrap().is_empty());
+    let external = fs::File::create(path.with_file_name("c.0.0.mcc")).unwrap();
+    external.set_len((64 << 20) + 1).unwrap();
+    let error = save.save_entities(vec![((0, 0), vec![cow()])]).unwrap_err();
+    assert!(error.to_string().contains("limit exceeded"), "{error}");
+    assert!(fs::read(&path).unwrap() == before);
+    assert_eq!(copies(&path), []);
+}
+
+/// A pipe at the name of the `.mcc` would hold up whoever opens it, and with them everyone waiting for the region file.
+#[cfg(unix)]
+#[test]
+fn a_pipe_in_place_of_the_mcc_is_not_opened() {
+    let (dir, path) = world("entities", &record(1, 2 | 128, &[]), false);
+    let made = std::process::Command::new("mkfifo")
+        .arg(path.with_file_name("c.0.0.mcc"))
+        .status();
+    assert!(made.unwrap().success());
+    let (done, read) = std::sync::mpsc::channel();
+    let save = open(&dir);
+    std::thread::spawn(move || done.send(save.try_load_entities(0, 0).is_err()));
+    assert!(
+        read.recv_timeout(std::time::Duration::from_secs(20))
+            .unwrap()
+    );
+}
+
+/// The copy that is there cannot be opened to sync it: the next name is taken.
+#[test]
+fn a_read_only_copy_does_not_stop_the_save() {
+    let garbage = record(17, 2, &[0xff; 16]);
+    let (dir, path) = world("entities", &garbage, false);
+    let copy = path.with_file_name("c.0.0.corrupt");
+    fs::write(&copy, padded(garbage)).unwrap();
+    let mut permissions = fs::metadata(&copy).unwrap().permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(&copy, permissions).unwrap();
+    let save = open(&dir);
+    save.try_load_entities(0, 0).unwrap();
+    save.save_entities(vec![((0, 0), vec![cow()])]).unwrap();
+    let copies = copies(&path);
+    assert!(copies.iter().all(|(_, bytes)| *bytes == copies[0].1));
+    assert_eq!(open(&dir).load_entities(0, 0), [cow()]);
 }
 
 #[test]
