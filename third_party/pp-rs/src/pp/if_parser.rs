@@ -171,7 +171,7 @@ impl<'macros> IfParser<'macros> {
             }
             TokenValue::Integer(int) => Ok(int.value as i64),
             TokenValue::Punct(Punct::LeftParen) => {
-                let val = self.parse_logical_or()?;
+                let val = self.nested(Self::parse_logical_or)?;
 
                 let close_brace = self.expect_next()?;
 
@@ -190,22 +190,23 @@ impl<'macros> IfParser<'macros> {
         }
     }
 
-    /// Every recursion of the parser comes through here.
-    fn parse_unary(&mut self) -> Step<i64> {
+    /// `parse`, inside one more bracket or unary operator. Every recursion of the parser comes
+    /// through here.
+    fn nested(&mut self, parse: fn(&mut Self) -> Step<i64>) -> Step<i64> {
         let outer = self.depth;
         self.depth = self.macro_processor.budget.descend(outer, self.location)?;
-        let value = self.parse_unary_operand();
+        let value = parse(self);
         self.depth = outer;
         value
     }
 
-    fn parse_unary_operand(&mut self) -> Step<i64> {
+    fn parse_unary(&mut self) -> Step<i64> {
         match self.expect_peek()?.value {
             TokenValue::Punct(punct) => match punct {
                 Punct::Plus | Punct::Minus | Punct::Bang | Punct::Tilde => {
                     self.next()?;
 
-                    let val = self.parse_unary()?;
+                    let val = self.nested(Self::parse_unary)?;
 
                     Ok(match punct {
                         Punct::Plus => val,

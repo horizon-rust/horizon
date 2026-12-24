@@ -65,6 +65,18 @@ fn what_shaders_write_still_parses() {
     }
 }
 
+/// 64 brackets, operators or macro calls in each other are the most that parse.
+#[test]
+fn the_nesting_limit_is_exact() {
+    let nested = |n| conditions(n).into_iter().chain([calls(n)]);
+    for head in nested(64) {
+        parse(&head).unwrap_or_else(|e| panic!("{head:.60}: {e:?}"));
+    }
+    for head in nested(65) {
+        assert!(over_a_limit(&head), "{head:.60}");
+    }
+}
+
 /// Each of these overflowed the parse's stack, which ends the game rather than the parse.
 #[test]
 fn a_condition_nested_past_the_limit_is_a_diagnostic() {
