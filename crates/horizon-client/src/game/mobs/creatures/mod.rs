@@ -12196,7 +12196,7 @@ impl horizon_client::arrows::OwnerLookup for Game<'_> {
     }
     fn owner_may_interact(&self, uuid: [i32; 4], pos: BlockPos) -> bool {
         let uuid = horizon_client::lan::playerdata::ints_uuid(uuid);
-        self.online_player_mode(uuid).is_none() || self.online_player_may_interact_at(uuid, pos)
+        self.online_player_mode(uuid).is_none() || self.far_player_may_interact_at(uuid, pos)
     }
 }
 

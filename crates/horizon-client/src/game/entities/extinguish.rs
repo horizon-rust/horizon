@@ -28,12 +28,12 @@ impl Game<'_> {
         let uuid = (self.lan.as_ref()).and_then(|host| Some(host.hub.guest(conn)?.uuid));
         uuid.map_or_else(
             || self.pos_inside_border(pos),
-            |uuid| self.online_player_may_interact_at(uuid, pos),
+            |uuid| self.far_player_may_interact_at(uuid, pos),
         )
     }
     /// [`Self::shooter_may_interact_at`] for the player `uuid`, who may be in another level or region:
     /// `isUnderSpawnProtection` asks about the projectile's level, not theirs.
-    pub(super) fn online_player_may_interact_at(&self, uuid: u128, pos: BlockPos) -> bool {
+    pub(super) fn far_player_may_interact_at(&self, uuid: u128, pos: BlockPos) -> bool {
         let radius = (self.lan.as_ref()).and_then(|host| self.spawn_protection_for(host, uuid));
         let at = [pos.x, pos.y, pos.z];
         !radius.is_some_and(|radius| self.spawn_protects(radius, self.dim.id(), at))
