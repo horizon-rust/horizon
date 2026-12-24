@@ -813,7 +813,9 @@ mod tests {
                 writer.flush();
             }
             // The channel is closed, so this only lets the pad go.
-            writer.run(mpsc::channel().1);
+            let (link, messages) = mpsc::channel();
+            drop(link);
+            writer.run(messages);
             let lit = |out: Output| Some((out.lightbar?, out.player_leds?));
             reports.iter().filter_map(lit).collect::<Vec<_>>()
         };
