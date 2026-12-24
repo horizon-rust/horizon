@@ -13,6 +13,7 @@ mod conversion_identity;
 mod death_tail;
 mod hoglin_target;
 mod invisible_pass;
+pub(in crate::game) mod distant_mobs;
 mod mob_bodies;
 #[path = "../../creatures/mob_conversion.rs"]
 mod mob_conversion;
@@ -9749,6 +9750,9 @@ impl Game<'_> {
         // Who watches (`Entity.isInvisibleTo`): the local player's team.
         let viewer = self.player_team();
         self.rendered_mobs.set(0);
+        self.distant_mobs
+            .borrow_mut()
+            .begin(self.skin_models.borrow().generation());
         let (skinning, hooks) = (self.skinning(), self.mob_render_listened());
         let mob_data = self.res.mob_data();
         // Mobs the cave-culling graph proves out of sight are left out before their model is
@@ -9805,6 +9809,7 @@ impl Game<'_> {
                 seen_invisible,
                 pass,
                 culling,
+                distant,
             } = visit;
             let layers_only = pass.layers_only;
             let illusioner_mirrors = pass.illusioner_mirrors;
@@ -9873,17 +9878,20 @@ impl Game<'_> {
                 && !modded
                 && horizon_client::mobs::render::layers_shown(mob);
             if worn_first {
-                self.mob_block_geometry(mob, camera, alpha, packed, None, out);
+                self.mob_block_geometry(mob, camera, alpha, packed, !distant, None, out);
             }
             // Other players and mannequins on a server: AvatarRenderer's HumanoidArmorLayer.
-            let armor = if horizon_client::mobs::render::avatar(mob) {
+            let armor = if horizon_client::mobs::render::avatar(mob) && !distant {
                 self.worn_armor_layers(mob)
             } else {
                 Vec::new()
             };
             // `HumanoidArmorLayer` for the mob's own equipment: each worn
             // stack's `equippable` asset in the equipment table.
-            let worn = self.mob_armor_layers(mob);
+            let mut worn = self.mob_armor_layers(mob);
+            if distant {
+                worn.armor = Default::default();
+            }
             let body = out.len();
             // The GPU path: an ordinary mob (or unarmored player when improved transparency is
             // off and `SkinModels::tagged` permits `OIT_ENTITY`), no layers the CPU path changes
@@ -9905,7 +9913,10 @@ impl Game<'_> {
             let (mut skinned, mut parts, added) = (None, None, layer_plan.layers);
             let want_parts = hooks.any_post_for(is_player) || added.is_some();
             let mut hands = horizon_client::mobs::render::HeldTransforms::default();
-            let mut held_drawn = false;
+            // A far mob's hands are left empty.
+            let mut held_drawn = distant && horizon_client::mobs::held::only_hands(mob);
+            // Between the frames a far mob is posed in, its last pose again.
+            let reuses = distant && mob_bodies::reuses_pose(mob) && !want_parts && !mob_packs.has_cem();
             let dynamic_skin = mob
                 .skin
                 .as_deref()
@@ -9915,13 +9926,32 @@ impl Game<'_> {
                     let mut models = self.skin_models.borrow_mut();
                     let mut frame = self.skin_frame.borrow_mut();
                     let mark = frame.mark();
+                    let mut distant_mobs = self.distant_mobs.borrow_mut();
+                    let base = reuses.then(|| {
+                        horizon_client::mobs::render::base_transform(mob, alpha as f32, camera)
+                    });
+                    if let Some((draws, base)) = distant_mobs.kept(mob.id).zip(base) {
+                        skinned = Some((mark, draws.push(&mut frame, base)));
+                        return;
+                    }
+                    let from = out.len();
+                    // Keeps a far mob's pose, when the GPU draws all of it.
+                    let mut keep = |frame: &horizon_client::gfx::entity_skin::SkinFrame,
+                                    out: &Vec<Vertex>,
+                                    bounds| match base {
+                        Some(base) if out.len() == from => {
+                            distant_mobs.keep(mob.id, frame, mark, bounds, base);
+                        }
+                        _ => distant_mobs.forget(mob.id),
+                    };
                     if let Some(body) = ahead
                         .as_mut()
                         .zip(posed)
                         .and_then(|(ahead, (i, _))| ahead.bodies.append(i, &mut frame, out))
                     {
                         hands = body.hands;
-                        held_drawn = body.held;
+                        held_drawn |= body.held;
+                        keep(&frame, out, body.bounds);
                         skinned = Some((mark, body.bounds));
                         return;
                     }
@@ -9941,7 +9971,9 @@ impl Game<'_> {
                         &mut skin,
                         Some(&mut hands),
                     );
-                    skinned = Some((mark, skin.bounds));
+                    let bounds = skin.bounds;
+                    keep(&frame, out, bounds);
+                    skinned = Some((mark, bounds));
                 } else if !modded {
                     if seen_invisible {
                         horizon_client::mobs::render::render_seen_invisible(
@@ -10026,13 +10058,18 @@ impl Game<'_> {
                 if !invisible && !horizon_client::mobs::render::hides_cape(mob, &hidden) {
                     self.player_cape_geometry(mob, chest, camera, alpha as f32, packed, out);
                 }
-                if !invisible && let Some(name) = self.remote_player_name(mob.id) {
+                if !invisible && !distant && let Some(name) = self.remote_player_name(mob.id) {
                     self.player_ears_geometry(mob, name, camera, alpha as f32, packed, out);
                 }
                 self.player_elytra_geometry(mob, chest, camera, alpha as f32, packed, out);
-                self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
+                if !distant {
+                    self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
+                }
                 self.spin_attack_geometry(mob, camera, alpha as f32, packed, out);
-                self.stuck_in_body_geometry(mob, mob.id as i32, camera, alpha as f32, packed, out);
+                if !distant {
+                    let seed = mob.id as i32;
+                    self.stuck_in_body_geometry(mob, seed, camera, alpha as f32, packed, out);
+                }
             } else if layers && !modded {
                 // HumanoidMobRenderer's WingsLayer: no `isInvisible` check either. A mod's
                 // renderer for the type replaces the vanilla layers, wings included.
@@ -10062,7 +10099,7 @@ impl Game<'_> {
                 if !modded && !worn_first && !held_drawn {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some((&mut skinned, &hands));
-                    self.mob_block_geometry(mob, camera, alpha, packed, skin, out);
+                    self.mob_block_geometry(mob, camera, alpha, packed, !distant, skin, out);
                 }
                 let stock_context = crate::game::native_entity_layers::StockLayerContext {
                     hidden: layer_plan.hidden,
