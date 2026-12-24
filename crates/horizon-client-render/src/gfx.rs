@@ -285,6 +285,7 @@ fn static_entity_shader() -> String {
 
 #[cfg(test)]
 mod crumbling_tests;
+mod block_instances;
 mod entity_batch;
 mod entity_outline;
 #[cfg(any(test, feature = "test-support"))]
@@ -292,6 +293,7 @@ mod entity_outline;
 pub mod entity_pixel_test;
 mod fluid;
 mod prepared_model;
+pub use block_instances::BlockInstances;
 #[cfg(feature = "test-support")]
 thread_local! {
     static FAIL_CLASSIC_PACK_THREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -2354,6 +2356,9 @@ pub struct Renderer {
     /// when the draw is not kept, spinning, or claimed by a shader pack.
     prepared_models: Option<PreparedModels>,
     prepared_draws: Vec<PreparedModelDraw>,
+    /// The blocks staged for this frame (`stage_block_instances`), and what draws them.
+    block_instances: BlockInstances,
+    block_draws: Option<block_instances::BlockDraws>,
     /// Ordinary-stream cuts for `prepared_draws`, filled once per frame.
     prepared_cuts: Vec<u32>,
     prepared_ranges: Vec<prepared_model::OrderedSpan>,
@@ -3538,6 +3543,19 @@ impl Renderer {
     pub fn stage_prepared_draws(&mut self, draws: &[PreparedModelDraw]) {
         self.prepared_draws.clear();
         self.prepared_draws.extend_from_slice(draws);
+    }
+
+    /// Whether blocks staged as instances are drawn like their vertices in the entity stream:
+    /// not while something reads that stream's vertices for motion (frame generation, the
+    /// motion guide) or a resource pack's own entity shaders draw it.
+    pub fn instances_blocks(&self) -> bool {
+        self.core_models.is_none() && !self.frame_gen.on && !self.draws_motion_guide()
+    }
+
+    /// This frame's blocks drawn as instances, their runs among the prepared draws. Leaves
+    /// `blocks` with an earlier frame's room.
+    pub fn stage_block_instances(&mut self, blocks: &mut BlockInstances) {
+        std::mem::swap(&mut self.block_instances, blocks);
     }
 
     /// How many of `incoming` copies still fit after `already` are staged.
@@ -6073,6 +6091,8 @@ impl Renderer {
             ),
             prepared_models: None,
             prepared_draws: Vec::new(),
+            block_instances: Default::default(),
+            block_draws: None,
             prepared_cuts: Vec::new(),
             prepared_ranges: Vec::new(),
             prepared_uploaded: Vec::new(),
@@ -10655,6 +10675,24 @@ impl Renderer {
                 &self.entity_batch.combined[..((entity_quads * 4 - posed) as usize)],
             );
         }
+        if self.block_draws.is_some() || !self.block_instances.is_empty() {
+            self.block_draws
+                .get_or_insert_with(|| {
+                    block_instances::BlockDraws::new(
+                        &self.device,
+                        &self.reuse,
+                        &self.entity_bindings,
+                        self.output.frame.format,
+                        self.output.frame.linear_light,
+                    )
+                })
+                .upload(
+                    &self.device,
+                    &mut self.uploads,
+                    &mut encoder,
+                    &mut self.block_instances,
+                );
+        }
         let prepared_count = self.prepared_draws.len() as u64;
         let stride = std::mem::size_of::<PreparedModelInstance>() as u64;
         let slots = prepared_model::instance_slot_capacity(
@@ -12637,6 +12675,8 @@ impl Renderer {
                             core_models,
                             vertices: &self.entity_buffer,
                             indices: &self.indices,
+                            blocks: self.block_draws.as_ref(),
+                            clipped: false,
                         },
                         self.prepared_models.as_ref(),
                         &self.prepared_instance_buffer,
