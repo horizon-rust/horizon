@@ -45,6 +45,7 @@ pub enum SettingKind {
         default: u32,
     },
     /// One line of text, typed into a field.
+    #[wire(since = 5)]
     Text {
         /// The text before the player changes it.
         default: String,
@@ -52,6 +53,7 @@ pub enum SettingKind {
         max_len: usize,
     },
     /// Up to [`SETTING_LIST_MAX`] lines of text, drawn as rows the player adds and removes.
+    #[wire(since = 5)]
     TextList {
         /// The entries before the player changes them.
         default: Vec<String>,
@@ -75,6 +77,7 @@ pub enum SettingValue {
     Color(u32),
     /// A text or a list of texts. It holds nothing: read it with
     /// `ConfigClientHost::setting_text` or `setting_text_list`.
+    #[wire(since = 5)]
     Text,
 }
 
@@ -761,14 +764,23 @@ mod tests {
         assert_eq!(text.read_text(Some("")).as_deref(), Some(""));
         assert_eq!(text.read_text(Some("abcde")).as_deref(), Some("[a]"));
         assert_eq!(list.read_text(Some("x")), None);
-        for entries in [vec![], vec![String::new()], vec!["dirt".into(), "sand".into()]] {
-            let kept = list.store_texts(&entries).expect("entries that fit are kept");
+        for entries in [
+            vec![],
+            vec![String::new()],
+            vec!["dirt".into(), "sand".into()],
+        ] {
+            let kept = list
+                .store_texts(&entries)
+                .expect("entries that fit are kept");
             assert_eq!(list.read_text_list(Some(&kept)), Some(entries));
         }
         let default = Some(vec!["stone".to_owned()]);
         assert_eq!(list.read_text_list(None), default);
         assert_eq!(list.read_text_list(Some("toolongentry")), default);
-        assert_eq!(list.store_texts(&vec![String::new(); SETTING_LIST_MAX + 1]), None);
+        assert_eq!(
+            list.store_texts(&vec![String::new(); SETTING_LIST_MAX + 1]),
+            None
+        );
         assert_eq!(text.store_texts(&[]), None);
         assert_eq!(text.store(SettingValue::Text), None);
     }

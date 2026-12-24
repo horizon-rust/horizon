@@ -4368,10 +4368,10 @@ impl Game<'_> {
             if !m.default_enabled {
                 self.settings.mods.default_off.insert(m.id.clone());
             }
-            self.settings
-                .mods
-                .info
-                .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
+            self.settings.mods.info.insert(
+                m.id.clone(),
+                horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
+            );
             Installed {
                 id: m.id.clone(),
                 title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4384,10 +4384,10 @@ impl Game<'_> {
         let refused: Vec<_> = (native.refused().iter())
             .map(|package| {
                 let m = &package.manifest;
-                self.settings
-                    .mods
-                    .info
-                    .insert(m.id.clone(), horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()));
+                self.settings.mods.info.insert(
+                    m.id.clone(),
+                    horizon_client::mod_list::ModInfo::of(m, package.icon.as_ref()),
+                );
                 Installed {
                     id: m.id.clone(),
                     title: [m.name.as_str(), " ", m.version.as_str()].concat(),
@@ -4399,9 +4399,10 @@ impl Game<'_> {
                 }
             })
             .collect();
-        self.settings.mods.installed.retain(|row| {
-            !(rows.iter().chain(&refused)).any(|code| code.id == row.id)
-        });
+        self.settings
+            .mods
+            .installed
+            .retain(|row| !(rows.iter().chain(&refused)).any(|code| code.id == row.id));
         self.settings.mods.installed.extend(refused);
         for mut row in rows {
             let settings = self.native_page_settings(&row.id);
@@ -4501,9 +4502,7 @@ impl Game<'_> {
                 spec.store(mod_api::SettingValue::Range(*value))
             }
             NativeSettingValue::Color(rgb) => spec.store(mod_api::SettingValue::Color(*rgb)),
-            NativeSettingValue::Text { value, .. } => {
-                spec.store_texts(std::slice::from_ref(value))
-            }
+            NativeSettingValue::Text { value, .. } => spec.store_texts(std::slice::from_ref(value)),
             NativeSettingValue::TextList { values, .. } => spec.store_texts(values),
         });
         let Some(kept) = kept else {

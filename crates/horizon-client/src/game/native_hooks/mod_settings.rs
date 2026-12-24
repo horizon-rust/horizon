@@ -168,7 +168,10 @@ mod tests {
             assert!(store(&a, "a", "prefix", "[b]"));
             assert_eq!(texts("prefix", false), Some(vec!["[b]".into()]));
             assert!(store(&a, "a", "skip", "dirt\nsand\n"));
-            assert_eq!(texts("skip", true), Some(vec!["dirt".into(), "sand".into()]));
+            assert_eq!(
+                texts("skip", true),
+                Some(vec!["dirt".into(), "sand".into()])
+            );
             assert_eq!(texts("skip", false), None, "a list is not a text");
             assert_eq!(texts("prefix", true), None, "a text is not a list");
             fs::remove_dir_all(root).unwrap();

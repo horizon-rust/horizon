@@ -3120,13 +3120,7 @@ impl OptionsUi {
                                 )),
                             });
                         }
-                        let add = button(
-                            0.0,
-                            0.0,
-                            310.0,
-                            Text::literal("+"),
-                            Act::NativeAdd(i, j),
-                        );
+                        let add = button(0.0, 0.0, 310.0, Text::literal("+"), Act::NativeAdd(i, j));
                         let add = if values.len() < *most {
                             add
                         } else {
@@ -4706,9 +4700,7 @@ impl OptionsUi {
         }
 
         // A focused mod text field takes every key but the ones that leave it.
-        if self.focused_field().is_some()
-            && !matches!(key, K::Tab | K::ArrowUp | K::ArrowDown)
-        {
+        if self.focused_field().is_some() && !matches!(key, K::Tab | K::ArrowUp | K::ArrowDown) {
             if matches!(key, K::Enter | K::NumpadEnter) {
                 self.focus = None;
                 return Vec::new();
