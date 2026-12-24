@@ -151,7 +151,6 @@ fn affect_mob(
 impl CloudDoses {
     /// Whether a dose is due before a mob's turn this tick, not only after
     /// them all: a cloud due joined before one of `mobs`.
-    #[cfg(feature = "upstream-parallel-mobs")]
     pub(in crate::game) fn between_turns(&self, mobs: &[Mob]) -> bool {
         self.due
             .first()

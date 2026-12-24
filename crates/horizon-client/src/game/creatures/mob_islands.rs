@@ -44,7 +44,7 @@ use std::{
 };
 
 /// Fewer ticking mobs than this tick serially: the plan would cost more than it saves.
-const MIN_TICKING: usize = 256;
+pub(super) const MIN_TICKING: usize = 64;
 /// The plan's cell size, in blocks.
 const CELL: f64 = 16.0;
 /// Cell visits one plan may spend before the tick runs serially instead.
@@ -114,24 +114,68 @@ fn capped_lanes(requested: usize, hardware: Option<usize>) -> usize {
 }
 
 /// The threads the loop may run on, capped at the machine's available parallelism.
-fn lanes() -> usize {
-    let hardware = std::thread::available_parallelism().ok().map(usize::from);
+pub(super) fn lanes() -> usize {
+    let requested = horizon_client::parallel::lanes();
     #[cfg(test)]
-    if let Some(lanes) = LANES.with(Cell::get) {
-        return capped_lanes(lanes, hardware);
+    let requested = LANES.with(Cell::get).unwrap_or(requested);
+    if requested < 2 {
+        return 1;
     }
-    capped_lanes(horizon_client::parallel::lanes(), hardware)
+    let hardware = std::thread::available_parallelism().ok().map(usize::from);
+    capped_lanes(requested, hardware)
 }
 
 /// Whether a native mod can run in a mob's turn: the typed hook modules currently have no
 /// deferred-hook replay route, so any loaded native mod keeps the mob loop serial.
-fn mods_hook_turns() -> bool {
+pub(super) fn mods_hook_turns() -> bool {
     option_env!("HORIZON_MOB_TURN") == Some("hooked") || !mod_api::__private::mods().is_empty()
+}
+
+/// A compact crowd commonly forms one island. Any two mobs in adjacent
+/// columns and within 32 blocks vertically are in each other's minimum
+/// sensing box. Prove connectivity before allocating reaches or grids.
+/// A gap or a larger footprint just leaves the decision to the full plan.
+fn connected_crowd(snapshot: &[Seen]) -> bool {
+    let Some(first) = snapshot.first() else {
+        return false;
+    };
+    let column = |v: f64| (v.floor() as i32) >> 4;
+    let (mut x, mut z) = (column(first.position.x), column(first.position.z));
+    let (mut right, mut back) = (x, z);
+    let (mut low, mut high) = (first.position.y, first.position.y);
+    for mob in snapshot {
+        let pos = mob.position;
+        let (cx, cz) = (column(pos.x), column(pos.z));
+        x = x.min(cx);
+        z = z.min(cz);
+        right = right.max(cx);
+        back = back.max(cz);
+        low = low.min(pos.y);
+        high = high.max(pos.y);
+        if right - x >= 10 || back - z >= 10 || high - low > MIN_SENSE {
+            return false;
+        }
+    }
+    // Ten columns per row plus one empty bit so east and west never wrap.
+    let mut cells = 0u128;
+    for mob in snapshot {
+        let pos = mob.position;
+        cells |= 1 << ((column(pos.z) - z) * 11 + column(pos.x) - x);
+    }
+    let mut reached = cells & cells.wrapping_neg();
+    loop {
+        let row = reached | (reached << 1) | (reached >> 1);
+        let next = cells & (row | (row << 11) | (row >> 11));
+        if reached == next {
+            return reached == cells;
+        }
+        reached = next;
+    }
 }
 
 /// The mobs of each group, by their place in the list, ascending.
 pub(super) struct Plan {
-    groups: Vec<Vec<usize>>,
+    pub(super) groups: Vec<Vec<usize>>,
 }
 
 /// What the islands need from the game besides the loop's own state.
@@ -149,7 +193,7 @@ impl Islands<'_> {
         mobs: &[Mob],
         snapshot: &[Seen],
         turns: &Turns,
-        start: &Start,
+        guests: &super::super::lan_mobs::GuestViews,
     ) -> Option<Plan> {
         let lanes = lanes();
         let early = if lanes < 2 {
@@ -184,11 +228,16 @@ impl Islands<'_> {
             Verdict::ModEffect.record(&Census::default());
             return None;
         }
+        if connected_crowd(snapshot) {
+            Verdict::OneIsland.record(&Census::default());
+            return None;
+        }
         // Where an owner stands: the players a pet can see this tick.
-        let players: Vec<([i32; 4], Vec3)> = start
+        let players: Vec<([i32; 4], Vec3)> = turns
+            .base
             .player
             .iter()
-            .chain(start.guests.iter().map(|g| &g.1))
+            .chain(guests.iter().map(|g| &g.1))
             .map(|p| (p.uuid, p.position))
             .collect();
         horizon_client::spans::time("islands_plan", || {
@@ -217,20 +266,51 @@ impl Islands<'_> {
 
     /// The loop's turns in the plan's groups, each on its own thread, put back together as the
     /// serial loop's one group would have left them.
+    #[cfg(test)]
     pub(super) fn run(
         &self,
         plan: Plan,
         mut mobs: Vec<Mob>,
         snapshot: Vec<Seen>,
+        start: Start,
+        turns: &mut Turns,
+        shared: &Shared,
+    ) -> Group<Mob> {
+        let phase = horizon_client::parallel::OrderedPhase::reserve(plan.groups.len()).unwrap();
+        let mut merged = self.run_borrowed(
+            (plan, phase),
+            mobs.iter_mut(),
+            snapshot,
+            start,
+            turns,
+            shared,
+        );
+        merged.mobs = mobs;
+        merged
+    }
+
+    /// Keep the lifted list and its residency lease on the server thread.
+    /// Each group gets exclusive references to just the rows in its plan.
+    pub(super) fn run_borrowed<'a>(
+        &self,
+        (plan, phase): (Plan, horizon_client::parallel::OrderedPhase),
+        mobs: impl ExactSizeIterator<Item = &'a mut Mob>,
+        snapshot: Vec<Seen>,
         mut start: Start,
         turns: &mut Turns,
         shared: &Shared,
     ) -> Group<Mob> {
+        let mut mobs: Vec<_> = mobs.collect();
         use horizon_client::random_source;
         // `verify`: allocate seeds only in the serial copy, replay them in the grouped copy.
         // Neither the global counter nor the client threads' clock/seed policy is changed.
         let serial = verifying().then(|| {
-            let mut serial = Group::new(mobs.clone(), snapshot.clone(), start.clone());
+            let mut serial = Group::new(
+                mobs.iter().map(|m| (**m).clone()).collect(),
+                snapshot.clone(),
+                start.clone(),
+            );
+            serial.selection = turns.base.player_selection.cloned();
             // The copy gives no cloud doses: they are the real mobs' (none is due between turns
             // while the islands run).
             let doses = turns.doses.take();
@@ -243,7 +323,7 @@ impl Islands<'_> {
         let draws = OrderedDraws::new(&start.random, lanes);
         // The whole list's grid, as each group's must answer.
         let whole = SeenGrid::bounds_of(snapshot.iter().map(|s| s.bounds));
-        let mut slots: Vec<Option<&mut Mob>> = mobs.iter_mut().map(Some).collect();
+        let mut slots: Vec<Option<&mut Mob>> = mobs.iter_mut().map(|m| Some(&mut **m)).collect();
         let mut groups: Vec<Group<&mut Mob>> = plan
             .groups
             .into_iter()
@@ -275,6 +355,7 @@ impl Islands<'_> {
                 };
                 let seen = members.iter().map(|&k| snapshot[k].clone()).collect();
                 let mut group = Group::new(group_mobs, seen, group_start).answering_as(whole);
+                group.selection = turns.base.player_selection.cloned();
                 group.global = members;
                 group
             })
@@ -283,6 +364,7 @@ impl Islands<'_> {
         RAN.with(|r| r.set(lanes));
         let mut board = Board::new(snapshot, &groups, Arc::clone(&draws));
         self.run_threads(
+            &phase,
             &mut groups,
             &board,
             turns,
@@ -338,7 +420,7 @@ impl Islands<'_> {
         drop(groups);
         let Board { frozen, .. } = board;
         let mut merged = Group::new(
-            mobs,
+            Vec::new(),
             Vec::new(),
             Start {
                 random: LevelRandom::for_level(draws.finish()),
@@ -350,6 +432,7 @@ impl Islands<'_> {
         (merged.dead, merged.corpses, merged.gone) = (dead, corpses, gone);
         merged.guest_events = guest_events;
         if let Some((serial, seeds)) = serial {
+            merged.mobs.extend(mobs.into_iter().map(|m| m.clone()));
             let diff = difference(&serial, &merged)
                 .or_else(|| (!seeds.complete()).then(|| "new RNG allocation counts differ".into()));
             report_check(diff, lanes);
@@ -364,6 +447,7 @@ impl Islands<'_> {
     /// answers). The helpers' sampled costs join this thread's sums.
     fn run_threads(
         &self,
+        phase: &horizon_client::parallel::OrderedPhase,
         groups: &mut [Group<&mut Mob>],
         board: &Board,
         turns: &Turns,
@@ -411,9 +495,10 @@ impl Islands<'_> {
         let (first, first_ticking) = parts.next().expect("a plan has groups");
         #[cfg(test)]
         let failure = FAIL_THREADS.with(|f| f.borrow().clone());
-        std::thread::scope(|s| {
-            // Guards for every not-yet-started lane live inside the scope's callback. If the
-            // OS refuses a spawn, they drop before scope joins any started, waiting threads.
+        let mut costs: Vec<_> = (0..parts.len()).map(|_| None).collect();
+        phase.pool().in_place_scope(|s| {
+            // Every not-yet-queued lane has a guard inside the scope. On
+            // unwind it releases waiting workers before the scope joins.
             let first_done = first.random.lane_done();
             let pending: Vec<_> = parts
                 .map(|(g, ticking)| {
@@ -421,8 +506,7 @@ impl Islands<'_> {
                     (g, ticking, done)
                 })
                 .collect();
-            let mut handles = Vec::with_capacity(pending.len());
-            for (g, ticking, done) in pending {
+            for ((g, ticking, done), result) in pending.into_iter().zip(&mut costs) {
                 let run = &run;
                 #[cfg(test)]
                 let failure = failure.clone();
@@ -436,48 +520,51 @@ impl Islands<'_> {
                     failure.started.wait();
                     panic!("injected spawn failure at the OS-spawn error boundary");
                 }
-                let handle = std::thread::Builder::new()
-                    .name("mob-island".into())
-                    .spawn_scoped(s, move || {
-                        let _done = done;
-                        #[cfg(test)]
-                        if let Some(failure) = &failure
-                            && g.global[0] == 1
-                        {
-                            match failure.at {
-                                FailAt::Setup => panic!("injected worker setup failure"),
-                                FailAt::Turn => FAIL_TURN.with(|f| f.set(Some(1))),
-                                FailAt::Spawn => {
-                                    use horizon_core::random::RandomSource;
-                                    g.random.begin_item(1);
-                                    failure.started.wait();
-                                    g.random.next_long();
-                                    g.random.end_item();
-                                }
+                s.spawn(move |_| {
+                    let _done = done;
+                    #[cfg(test)]
+                    if let Some(failure) = &failure
+                        && g.global[0] == 1
+                    {
+                        match failure.at {
+                            FailAt::Setup => panic!("injected worker setup failure"),
+                            FailAt::Turn => FAIL_TURN.with(|f| f.set(Some(1))),
+                            FailAt::Spawn => {
+                                use horizon_core::random::RandomSource;
+                                g.random.begin_item(1);
+                                failure.started.wait();
+                                g.random.next_long();
+                                g.random.end_item();
                             }
                         }
-                        horizon_client::mobs::sulfur_cube::set_tnt_explodes(tnt);
-                        super::super::tick_profile::begin_helper(sampling);
-                        horizon_client::block_contact::in_level(level, || run(g, ticking));
-                        super::super::tick_profile::end_helper()
-                    })
-                    .expect("a mob island's thread starts");
-                handles.push(handle);
+                    }
+                    // These workers also serve other phases. Restore their thread
+                    // state even if a turn panics. behind_server leaves the reserved core
+                    // in the pool's start handler.
+                    struct Restore(bool);
+                    impl Drop for Restore {
+                        fn drop(&mut self) {
+                            horizon_client::mobs::sulfur_cube::set_tnt_explodes(self.0);
+                            if std::thread::panicking() {
+                                let _ = super::super::tick_profile::end_helper();
+                            }
+                            #[cfg(test)]
+                            FAIL_TURN.with(|f| f.set(None));
+                        }
+                    }
+                    let _restore = Restore(horizon_client::mobs::sulfur_cube::tnt_explodes());
+                    horizon_client::mobs::sulfur_cube::set_tnt_explodes(tnt);
+                    super::super::tick_profile::begin_helper(sampling);
+                    horizon_client::block_contact::in_level(level, || run(g, ticking));
+                    *result = Some(super::super::tick_profile::end_helper());
+                });
             }
             run(first, first_ticking);
             drop(first_done);
-            let mut panic = None;
-            for handle in handles {
-                match handle.join() {
-                    Ok(costs) => super::super::tick_profile::merge(costs),
-                    Err(payload) if panic.is_none() => panic = Some(payload),
-                    Err(_) => {}
-                }
-            }
-            if let Some(payload) = panic {
-                std::panic::resume_unwind(payload);
-            }
         });
+        for cost in costs.into_iter().flatten() {
+            super::super::tick_profile::merge(cost);
+        }
     }
 }
 

@@ -2,9 +2,8 @@
 
 Design: [#14457](https://github.com/horizon-rust/horizon/issues/14457).
 Implementation: `crates/horizon-client/src/game/creatures/mob_islands.rs`.
-The parallel mob loop (`mob_group.rs`, `mob_islands.rs`, `prep.rs`) is currently compiled only with the nondefault
-`upstream-parallel-mobs` feature (`game/mobs/creatures/mod.rs`), so `parallel_tick` does not run mob islands in the
-default build; the other parallel phases follow the setting.
+The borrowed mob loop can share independent groups with the tick helpers when the parallel tick is on.
+The server retains the residency lease and lends disjoint mutable rows to the helpers for the duration of the phase.
 Design approval and normal implementation review are separate gates.
 
 ## Reach is a correctness contract
@@ -131,50 +130,21 @@ pending vibration as mob ids, read and angered at any distance: every id in its 
 The suspects it keeps by UUID resolve only to the host's player during the loop, serially as in
 groups (`LoopLookup`).
 
-## Villagers draw their own random
+## Ordered level draws
 
-The ordered level random (above) makes a mob's first draw wait for every mob before it in the
-list, on every group. A villager's brain draws on nearly every turn (behaviour durations in
-`Timed::begin`, one-in-N rolls such as `nextInt(20) != 0`), and the result of most rolls decides
-what the villager does in the same turn, so those draws cannot be put off. With
-`HORIZON_PARALLEL_TICK` on, the brain therefore draws from a `LegacyRandom` seeded from a hash of
-the mob's id and the game time (`parallel::villagers_own_random`, `villager::tick_brain`), not
-from the level random. The seed takes no draw, so the villager's own random (movement, looks,
-sounds) keeps vanilla's sequence. No villager waits for another mob's draws, and a measured world whose
-only level-random draws were villagers' had none left to wait for.
+The first draw of a turn waits for every preceding turn in the list. This includes villager brains,
+school leaders and parrots. All groups share one ordered level stream. A turn that needs no draws can
+finish without acquiring the stream. The independent-stream switches are for tests only.
 
-This is a deliberate departure from vanilla's draw order, accepted for the parallel tick: the
-odds of every roll are vanilla's, the values are not the ones a vanilla level would give, and the
-level random is no longer advanced by villagers. The serial loop draws the same way while the
-switch is on, so the grouped result still equals the serial result and `verify` compares like
-with like. With the parallel tick off nothing changes, and the villager parity harnesses (which
-pin vanilla's exact draws) run with it off. A test turns the switch on with
-`parallel::OWN_RANDOM_TEST`.
-
-## Every turn draws its own random
-
-The villagers were not the only mobs that draw every tick. A fish that leads a school rolls one
-in 200 on the level random on every tick (`aquatic::school_tick`), a parrot one in 400, and the
-brains of the other mobs draw their durations. Each of those draws is a barrier across the lanes:
-the mob waits until every lane has passed its place in the list. The official server's capture of
-2026-11-13 (50 players, 4 cores, about 2,500 mobs ticking) shows what that cost: 131 salmon took
-76 µs a turn and two parrots 540 µs, against 5 µs for a zombie, nearly all of it waiting, the
-process used 1.4 cores, and the loop took as long as the serial one.
-
-With `HORIZON_PARALLEL_TICK` on, a turn's level-random draws therefore come from a `LegacyRandom`
-seeded from the mob's id and the game time (`parallel::mobs_own_random`, `mob_turn_random`,
-`Group::tick`), as the villagers' brains already did, and the mob loop no longer advances the
-level random. The same reasoning holds: vanilla's odds, not its values, which no player can rely
-on since the level's stream is shared with every chunk's spawns and blocks; the mob's own entity
-random keeps vanilla's sequence; the serial loop draws the same way, so the grouped result equals
-the serial one; with the parallel tick off nothing changes. The ordered stream stays for the
-turns' new RNGs (`in_seed_order`) and the lookups by id.
+Each waiting group needs a runnable worker. The server runs one group and reserves the other slots on
+the persistent tick helper pool before lending any rows. An occupied pool or too few workers keeps
+the turn loop serial. Hooks, passengers, interleaved potion doses and resumed passes also stay serial.
 
 ## Why a tick ran serially
 
 A capture (`horizon-ctl profile`, `/profiler`) counts every tick of the loop under `mob_islands.ticks`, labelled
 `verdict`: `grouped`, or the rule that kept the tick serial: `one_lane`, `mods_hook_turns`, `few_mobs`
-(under 256 mobs in the loop), `repeating_seeds`, `mod_effect`, `few_ticking`, `over_budget`, `one_island` (one island holds more than
+(under 64 mobs in the loop), `repeating_seeds`, `mod_effect`, `few_ticking`, `over_budget`, `one_island` (one island holds more than
 three quarters of the ticking mobs) and `one_group`, or one of four that say a reach has no finite bound, which keeps every mob of the level
 serial: `unbounded_state` (a mob's position or velocity is not finite), `unbounded_locomotion`,
 `unbounded_meal` and `unbounded_lists`. The server log names the first such mob, once a minute. The gauges `mob_islands.ticking`, `.islands` and

@@ -178,6 +178,8 @@ pub(super) fn can_spawn_entities_in_chunk(
 #[derive(Default)]
 pub(super) struct SpawnScratch {
     pub(super) candidates: Vec<(i32, i32)>,
+    /// One reusable player list per shuffled candidate, only for multi-lane passes.
+    local_players: Vec<Vec<usize>>,
     /// `DistanceManager.naturalSpawnChunkCounter`: the chunks within 8 of a
     /// player's chunk, in the order `getSpawnCandidateChunks` hands them out.
     tracker: SpawnChunkTracker,
@@ -496,6 +498,62 @@ fn skip_spectators(players: &mut Vec<LevelPlayer>, spectators_generate_chunks: b
         players.retain(|p| !p.spectator);
     }
 }
+
+struct Candidate<'w, 's> {
+    key: (i32, i32),
+    column: Option<&'w Chunk>,
+    players: &'s mut Vec<usize>,
+}
+
+/// Prepare only checks that cannot depend on earlier attempts. A strike
+/// ends this borrow and the remaining candidates are checked afresh.
+fn prepare_candidates<'w, 's>(
+    level: &GameLevel<'w, '_>,
+    state: &SpawnState,
+    candidates: &[(i32, i32)],
+    lists: &'s mut Vec<Vec<usize>>,
+) -> Vec<Candidate<'w, 's>> {
+    if candidates.len() < 128 {
+        return Vec::new();
+    }
+    let lanes = horizon_client::parallel::lanes();
+    if lanes < 2 {
+        return Vec::new();
+    }
+    if lists.len() < candidates.len() {
+        lists.resize_with(candidates.len(), Vec::new);
+    }
+    let mut rows: Vec<_> = candidates
+        .iter()
+        .zip(lists)
+        .map(|(&key, players)| Candidate {
+            key,
+            column: None,
+            players,
+        })
+        .collect();
+    let (chunks, border) = (&level.w.world.chunks, level.host.border);
+    let part = rows.len().div_ceil(lanes * 4).max(32);
+    horizon_client::parallel::par_chunks_mut_on(&mut rows, part, lanes, |part| {
+        for row in part {
+            let (cx, cz) = row.key;
+            row.column = chunks.get_chunk(cx, cz).filter(|_| {
+                let (x, z) = (cx << 4, cz << 4);
+                border.is_within_bounds(f64::from(x), f64::from(z), 0.0)
+                    && border.is_within_bounds(
+                        f64::from(x.wrapping_add(15)),
+                        f64::from(z.wrapping_add(15)),
+                        0.0,
+                    )
+            });
+            if row.column.is_some() {
+                state.collect_local_players(row.key, row.players);
+            }
+        }
+    });
+    rows
+}
+
 /// Advance `ServerChunkCache.tickSpawningChunk` over `candidates[cursor..]`,
 /// interleaving each random-ticking chunk's 1-in-100,000 thunder roll with that
 /// chunk's spawn attempts on the same `random` stream. Returns `Some((cx, cz))`
@@ -2120,6 +2178,7 @@ impl<'a> Game<'a> {
         let (created, rides) = loop {
             let (created, rides) = {
                 let level = self.natural_level();
+                let mut prepared = Vec::new();
                 let state = match state.as_mut() {
                     Some(s) => s,
                     None => {
@@ -2168,6 +2227,14 @@ impl<'a> Game<'a> {
                                 parallel_pending_thunder = true;
                             }
                         }
+                        if lanes.is_none() && !categories.is_empty() {
+                            prepared = prepare_candidates(
+                                &level,
+                                &s,
+                                &scratch.candidates,
+                                &mut scratch.local_players,
+                            );
+                        }
                         state.insert(s)
                     }
                 };
@@ -2192,6 +2259,7 @@ impl<'a> Game<'a> {
                     // chunk's spawn attempts, sharing the level's random stream. On a
                     // 1-in-100,000 thunder hit, exit the borrow of `Game` to execute
                     // the strike and resume at the same chunk's spawn attempts (#11375).
+                    let mut rows = prepared.iter();
                     thunder_hit = advance_spawning_chunks(
                         &scratch.candidates,
                         &mut cursor,
@@ -2199,7 +2267,21 @@ impl<'a> Game<'a> {
                         &mut random,
                         |cx, cz| levels.as_ref().is_some_and(|l| l.random_ticking(cx, cz)),
                         |chunk, rng| {
-                            if !categories.is_empty() && level.can_spawn_in_chunk(chunk.0, chunk.1)
+                            if categories.is_empty() {
+                                return;
+                            }
+                            let players = match rows.next() {
+                                Some(row) => {
+                                    debug_assert_eq!(row.key, chunk);
+                                    if row.column.is_none() {
+                                        return;
+                                    }
+                                    level.last_chunk.set(Some((chunk, row.column)));
+                                    Some(row.players.as_slice())
+                                }
+                                None if !level.can_spawn_in_chunk(chunk.0, chunk.1) => return,
+                                None => None,
+                            };
                             {
                                 let mut spawn =
                                     |l: &GameLevel, r: &SpawnRequest, rng: &mut LevelRandom| {
@@ -2210,12 +2292,12 @@ impl<'a> Game<'a> {
                                         spawned
                                     };
                                 horizon_threads::work::set_chunk(chunk.0, chunk.1);
-                                spawn_selection::spawn_for_chunk(
+                                spawn_selection::spawn_for_chunk_with_players(
                                     &level,
                                     rng,
                                     state,
                                     &categories,
-                                    chunk,
+                                    (chunk, players),
                                     &mut spawn,
                                     &mut |_| {},
                                 );

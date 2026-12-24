@@ -11,7 +11,7 @@ fn requested_workers_never_exceed_available_hardware() {
 }
 
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
     let (sent, finished) = std::sync::mpsc::channel();
     std::thread::spawn(move || {
@@ -55,6 +55,7 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
                 targets: vec![None; 3],
             };
             let shared = Shared {
+                prepared: None,
                 uuid: None,
                 level_id: "minecraft:overworld",
                 path_changes: &[],
@@ -102,7 +103,7 @@ fn startup_and_turn_failures_release_lanes_and_preserve_payload() {
 }
 
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn verification_detects_snapshot_and_gaussian_only_differences() {
     use horizon_core::random::RandomSource;
     let mut resources = None;
@@ -260,7 +261,7 @@ fn village_readers_join_the_villagers_they_read() {
 
 /// Exercise the actual Mob/Seen-to-reach conversion, not just hand-built planner boxes.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn actual_reaches_cover_links_villages_and_bounded_moves() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -473,7 +474,7 @@ fn actual_reaches_cover_links_villages_and_bounded_moves() {
 /// A later id is visible frozen without waiting; an earlier id waits for its publication,
 /// and a lane that unwinds without publishing releases the lookup instead of hanging it.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn foreign_lookup_observes_serial_visibility_and_unwind() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -545,7 +546,7 @@ fn foreign_lookup_observes_serial_visibility_and_unwind() {
 }
 
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
     let mut resources = None;
     let mut game = super::super::super::native_machines::tests::server_game(&mut resources);
@@ -603,6 +604,7 @@ fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
         targets: vec![None; 4],
     };
     let shared = Shared {
+        prepared: None,
         uuid: None,
         level_id: "minecraft:overworld",
         path_changes: &[],
@@ -637,7 +639,7 @@ fn moved_riders_use_loaded_and_ticking_state_at_their_turn() {
 fn small_or_lopsided_loops_run_serially() {
     let mut list = herd(0, 100, 0.0, 0.0);
     list.extend(herd(1000, 100, 1000.0, 0.0));
-    assert!(islands(&list, 2).is_none(), "200 ticking mobs");
+    assert!(islands(&list, 2).is_some(), "200 ticking mobs");
     list.extend(herd(2000, 100, 2000.0, 0.0));
     assert!(islands(&list, 2).is_some());
     assert!(islands(&list, 1).is_none(), "one lane");
@@ -664,7 +666,8 @@ fn a_serial_tick_names_its_rule() {
     };
     let mut few = herd(0, 100, 0.0, 0.0);
     few.extend(herd(1000, 100, 1000.0, 0.0));
-    assert_eq!(why(&few, 2), (Some(Verdict::FewTicking), (200, 0, 0)));
+    assert_eq!(why(&few[..63], 2), (Some(Verdict::FewTicking), (63, 0, 0)));
+    assert_eq!(why(&few, 2), (None, (200, 2, 100)));
     let mut three = few.clone();
     three.extend(herd(2000, 100, 2000.0, 0.0));
     assert_eq!(why(&three, 1), (Some(Verdict::OneLane), (300, 0, 0)));
@@ -725,7 +728,7 @@ fn separated_herds_game<'a>(
 /// other, some with brains that draw from the level random (no villagers: their village reads
 /// reach the next herd).
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn islands_tick_their_mobs_as_one_thread_does() {
     struct Reset;
     impl Drop for Reset {
@@ -821,7 +824,7 @@ fn islands_tick_their_mobs_as_one_thread_does() {
 /// Expected: the 26.3 server's values (`potions/cloud_dose_order_tests.rs`). The first cloud's
 /// dose tick runs serially, so verify checks every other tick and not that one.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn cloud_doses_keep_the_join_order_on_islands() {
     struct Reset;
     impl Drop for Reset {
@@ -988,7 +991,7 @@ fn grouped_as_serial<'a>(
 /// it with the herd around its owner, and the herd far from both still ticks in a group of its
 /// own.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1029,7 +1032,7 @@ fn a_pet_teleports_to_its_owner_while_a_far_herd_ticks_apart() {
 /// herd tick in groups beside the other herds and leave the mobs and the level random as the
 /// serial loop does, since the serial loop draws the same way while the switch is on.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn villagers_on_their_own_random_tick_in_groups_as_serial() {
     struct Reset;
     impl Drop for Reset {
@@ -1058,10 +1061,12 @@ fn level_random_after_ticks(own: bool, followers: i32) -> String {
     struct Reset;
     impl Drop for Reset {
         fn drop(&mut self) {
+            LANES.with(|l| l.set(None));
             super::super::mob_group::OWN_RANDOM.with(|o| o.set(false));
         }
     }
     let _reset = Reset;
+    LANES.with(|l| l.set(Some(3)));
     super::super::mob_group::OWN_RANDOM.with(|o| o.set(own));
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1080,11 +1085,11 @@ fn level_random_after_ticks(own: bool, followers: i32) -> String {
     format!("{:?}", game.world.random)
 }
 
-/// With the mobs on their own random (`parallel::mobs_own_random`), a turn takes nothing from
+/// With the mobs on their own random (test override), a turn takes nothing from
 /// the level's stream, so no lane waits for it: the school leaders' rolls, which move the
 /// level random otherwise, leave it where a tick without them does.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn mobs_on_their_own_random_leave_the_level_stream_alone() {
     assert_ne!(
         level_random_after_ticks(false, 3),
@@ -1100,7 +1105,7 @@ fn mobs_on_their_own_random_leave_the_level_stream_alone() {
 /// The raiders of one raid order their hurts across it (`raids.rs`): one in each of two herds
 /// joins them, and the herd between ticks in a group of its own.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn a_raid_shares_one_group_beside_a_herd() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1120,7 +1125,7 @@ fn a_raid_shares_one_group_beside_a_herd() {
 /// item's diameter, a fall of any length: 85 blocks above one herd, it joins that herd's
 /// island, and the two others tick apart.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);
@@ -1166,7 +1171,7 @@ fn a_fox_eating_chorus_fruit_joins_the_herd_below() {
 /// 96 blocks on: its locomotion bound joins that herd, not the one past it, and the pushes
 /// at the destination come out as serially.
 #[test]
-#[ignore = "needs the upstream-parallel-mobs feature and prepared resources"]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
 fn a_fast_mob_joins_only_the_herds_its_bound_reaches() {
     let mut resources = None;
     let mut game = separated_herds_game(&mut resources);

@@ -26,7 +26,7 @@ pub struct TickPlayer {
 /// Event routing needs [`Self::has_switched`] even if selection later returns
 /// to its initial player: events emitted after the first switch must retain
 /// the identity selected at emission, not the identity at the end of the tick.
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct PlayerSelection {
     players: Vec<TickPlayer>,
     initial: Cell<Option<usize>>,

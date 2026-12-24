@@ -220,7 +220,7 @@ pub(super) fn skip(
     stat: &Stat,
     members: &[u32],
     probes: &[Probe],
-    flags: &mut [u8],
+    flags: &mut super::areas::Flags,
 ) -> Option<usize> {
     // An entity a mod hid from this client alone is no cell's property unless the cell was tracked whole (none of
     // its entities hidden then) and none of them was hidden since (`drop_hidden`).
@@ -237,11 +237,14 @@ pub(super) fn skip(
     }
     for &index in members {
         let index = index as usize;
-        flags[index] = if probes[index].id == v.entity_id {
-            0
-        } else {
-            SEES | TRACKS
-        };
+        flags.set(
+            index,
+            if probes[index].id == v.entity_id {
+                0
+            } else {
+                SEES | TRACKS
+            },
+        );
     }
     #[cfg(test)]
     {

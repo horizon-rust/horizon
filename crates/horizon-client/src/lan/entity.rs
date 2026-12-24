@@ -1397,7 +1397,8 @@ pub struct Entities {
     /// The entities in each of `chunks` (indices into `probes`): a client
     /// that moved checks only the chunks within its view distance.
     chunk_members: Vec<Vec<u32>>,
-    flags: Vec<Vec<u8>>,
+    flags: Vec<areas::Flags>,
+    areas: areas::Areas,
     /// Per-viewer entity indices newly paired this tick, kept between ticks.
     starts_scratch: Vec<Vec<usize>>,
     /// `send_two_phase`'s and its caller's working vectors, kept between ticks (cleared each use).
@@ -1999,14 +2000,26 @@ impl Entities {
         // players start tracking meets the pairs after, in their order; each
         // player's packets keep their order, as vanilla's do.
         let mut flags = std::mem::take(&mut self.flags);
-        flags.resize_with(viewers.len(), Vec::new);
+        flags.resize_with(viewers.len(), areas::Flags::default);
+        // ChunkMap.move and ChunkMap.tick's movedPlayers invalidate every
+        // pair. A stationary client only needs the incremental pass below.
+        self.areas
+            .update(viewers, &self.chunks, self.alias.is_some(), |v| {
+                v.moved
+                    || self
+                        .states
+                        .get(&v.entity_id)
+                        .is_none_or(|s| s.seen != now || self.is_moved[s.index])
+            });
+        let areas = &self.areas;
         let mut starts = std::mem::take(&mut self.starts_scratch);
         starts.resize_with(viewers.len(), Vec::new);
-        let mut players: Vec<(&mut Viewer, &mut Vec<u8>, &mut Vec<usize>)> = viewers
+        let mut players: Vec<_> = viewers
             .iter_mut()
             .zip(&mut flags)
             .zip(&mut starts)
-            .map(|((viewer, flags), starts)| (viewer, flags, starts))
+            .enumerate()
+            .map(|(slot, ((viewer, flags), starts))| (slot, viewer, flags, starts))
             .collect();
         {
             let (probes, chunks, members, states, is_moved, moved) = (
@@ -2024,8 +2037,8 @@ impl Entities {
                 let mut held: Vec<u8> = Vec::new();
                 let mut touched: Vec<usize> = Vec::new();
                 held.resize(chunks.len(), 0);
-                for (v, flags, starts) in players {
-                    flags.clear();
+                for (slot, v, flags, starts) in players {
+                    flags.begin(probes.len());
                     starts.clear();
                     // A cell that holds an entity hidden from it since its last
                     // sweep is no longer one this client tracks whole.
@@ -2035,24 +2048,19 @@ impl Entities {
                     let (chunks, held) = (&**chunks, &mut *held);
                     let mut kept = 0;
                     let room = MAX_ENTITIES;
-                    // A client that moved (ChunkMap.move), or whose own entity
-                    // appeared or changed section (ChunkMap.tick's movedPlayers), has
-                    // every pair checked again.
-                    let all = v.moved
-                        || states
-                            .get(&v.entity_id)
-                            .is_none_or(|s| s.seen != now || is_moved[s.index]);
-                    if all {
+                    if areas.full[*slot] {
                         // `sees` caps the range at its view distance, so only the
                         // entities in chunks that far from its own can be seen; the
                         // rest stay 0, as checking each of them gave.
-                        flags.resize(probes.len(), 0);
                         let reach = v.view_distance + 1;
                         let (vx, vz) = (
                             (v.position[0].floor() as i32) >> 4,
                             (v.position[2].floor() as i32) >> 4,
                         );
-                        for ((&(cx, cz), members), stat) in chunks.iter().zip(members).zip(stats) {
+                        for chunk in areas.sweep(*slot, v, chunks.len()) {
+                            let (cx, cz) = chunks[chunk];
+                            let members = &members[chunk];
+                            let stat = &stats[chunk];
                             // The chunk's alias nearest the client.
                             let (ax, az) = alias.nearest_block(
                                 cx * 16 + 8,
@@ -2083,12 +2091,12 @@ impl Entities {
                                     continue;
                                 }
                                 if v.tracker.seen.contains_key(&p.id) {
-                                    flags[index] = SEES | TRACKS;
+                                    flags.set(index, SEES | TRACKS);
                                     kept += 1;
                                 } else if v.sources.is_none() || starts.len() + kept < room {
                                     // A viewing client collects no more starts than its world
                                     // could take with what it keeps so far; the cut below is exact.
-                                    flags[index] = SEES;
+                                    flags.set(index, SEES);
                                     starts.push(index);
                                 }
                             }
@@ -2101,7 +2109,6 @@ impl Entities {
                         // Otherwise its pairs stay as they were, but for the
                         // entities that appeared or changed section; a client
                         // tracking much of the level goes through it in order.
-                        flags.reserve(probes.len());
                         for (index, (p, &entity_moved)) in probes.iter().zip(is_moved).enumerate() {
                             let tracks = v.tracker.seen.contains_key(&p.id);
                             let flag = if p.id == v.entity_id
@@ -2118,14 +2125,13 @@ impl Entities {
                             } else {
                                 0
                             };
-                            flags.push(flag);
+                            flags.set(index, flag);
                         }
                     } else {
                         // One tracking little of it, from what it tracks.
-                        flags.resize(probes.len(), 0);
                         for id in v.tracker.seen.keys() {
                             if let Some(s) = states.get(id).filter(|s| s.seen == now) {
-                                flags[s.index] = SEES | TRACKS;
+                                flags.set(s.index, SEES | TRACKS);
                                 kept += 1;
                             }
                         }
@@ -2136,11 +2142,11 @@ impl Entities {
                                 && sees(v, p, chunks, held, alias, Some(&mut touched))
                             {
                                 if !tracks {
-                                    flags[index] = SEES;
+                                    flags.set(index, SEES);
                                     starts.push(index);
                                 }
                             } else if tracks {
-                                flags[index] = 0;
+                                flags.set(index, 0);
                                 kept -= 1;
                             }
                         }
@@ -2201,7 +2207,7 @@ impl Entities {
                     if v.sources.is_some() {
                         let room = room.saturating_sub(v.tracker.seen.len());
                         for &index in starts.iter().skip(room) {
-                            flags[index] = 0;
+                            flags.set(index, 0);
                         }
                         starts.truncate(room);
                     }
@@ -2363,6 +2369,7 @@ impl Entities {
     }
 }
 
+mod areas;
 mod cells;
 #[cfg(test)]
 mod general_pair_tests;
@@ -3440,6 +3447,34 @@ mod tests {
 
     fn body(p: play::Clientbound) -> Vec<u8> {
         p.encode()
+    }
+
+    #[test]
+    fn moving_between_distant_views_drops_pairs_and_pairs_again_on_return() {
+        let mut level = Entities::default();
+        let mut clients = Clients::new();
+        clients.moved = [true, true];
+        clients.chunks.extend([(-64, 0), (64, 0)]);
+        let mut mobs: Vec<_> = (-64..=64)
+            .map(|x| {
+                let mut mob = state(f64::from(x * 16));
+                mob.id = x + 100;
+                mob.uuid = mob.id as u128;
+                mob
+            })
+            .collect();
+        for (left, right) in [(-64, 64), (-64, 64), (64, -64), (-64, 64)] {
+            clients.positions[0][0] = f64::from(left * 16);
+            clients.positions[1][0] = f64::from(right * 16);
+            clients.tick(&mut level, &mobs.iter().collect::<Vec<_>>());
+            for (tracker, x) in clients.trackers.iter().zip([left, right]) {
+                assert_eq!(tracker.seen.len(), 1);
+                assert!(tracker.is_tracking(x + 100));
+            }
+            mobs.reverse();
+        }
+        clients.tick(&mut level, &[]);
+        assert!(clients.trackers.iter().all(|t| t.seen.is_empty()));
     }
 
     /// ChunkMap checks a pair again only when one side moves: a zombie

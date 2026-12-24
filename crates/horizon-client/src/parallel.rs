@@ -273,37 +273,13 @@ impl Auto {
     }
 }
 
-/// Whether a villager's brain draws from the villager's own random instead of the level's.
-///
-/// The level random is one stream, so a draw has to wait for every mob before it (`OrderedDraws`),
-/// and a villager's brain draws on nearly every turn (behaviour durations, one-in-N rolls).
-/// With the parallel tick on, those draws come from a stream seeded from the villager's own, so
-/// no villager waits on another mob and the lanes run apart. That is the one place the parallel
-/// tick departs from vanilla's draw order: the villagers' rolls have the same odds but not the
-/// same values a vanilla level would give them. The seed is derived from the mob's id and the game
-/// time, so the villager's entity random keeps vanilla's sequence. The serial loop does the same while the parallel
-/// tick is on, so which path a tick takes never changes the result.
+/// Only the explicit test override uses independent streams. Live turns
+/// take level draws in list order, including villager behaviour durations.
 pub fn villagers_own_random() -> bool {
-    OWN_RANDOM_TEST.load(Ordering::Relaxed) || parallel_tick() > 0
+    OWN_RANDOM_TEST.load(Ordering::Relaxed)
 }
 
-/// Whether a mob's turn draws the level-random rolls from a stream of its own instead of the level's.
-///
-/// A draw from the level's one stream waits until every mob before it in the list has had its turn
-/// (`OrderedDraws`), in whatever lane those run. Some mobs draw on every tick (a fish that leads a
-/// school rolls one in 200, `AbstractSchoolingFish.tick`; a parrot one in 400; brains draw their
-/// durations), so on a busy level the lanes took turns instead of running side by side. With the
-/// parallel tick on, a turn's level-random draws come from [`mob_turn_random`]: the same odds, not
-/// the values a vanilla level would give, as for the villagers' brains above. No player can rely on
-/// those values: the level's stream is shared with the spawns and the blocks of every chunk. The
-/// mob's own entity random keeps vanilla's sequence, and the serial loop draws the same way while
-/// the parallel tick is on, so which path a tick takes never changes the result.
-pub fn mobs_own_random() -> bool {
-    parallel_tick() > 0
-}
-
-/// The stream a mob's turn draws its level-random rolls from under [`mobs_own_random`]: seeded
-/// from the mob's id and the game time (a splitmix64 mix), not from a draw.
+/// An independent stream for testing the alternative draw policy.
 pub fn mob_turn_random(id: u32, game_time: i64) -> horizon_core::random::LegacyRandom {
     let mut z = (u64::from(id) << 32) ^ (game_time as u64) ^ 0x6d6f_625f_7475_726e;
     z = z.wrapping_add(0x9e37_79b9_7f4a_7c15);
@@ -389,6 +365,39 @@ fn release_helpers() {
 /// helpers only while none has ([`run_parts_on`]), so its parts never queue behind a phase's;
 /// the lock orders a phase's start against a frame queueing its parts.
 static PHASES: Mutex<usize> = Mutex::new(0);
+
+/// A group whose lanes wait for one another's random draws must have a
+/// worker for every outstanding lane. Never queue two such groups together:
+/// the two sets of waiters could otherwise occupy the whole pool.
+pub struct OrderedPhase(&'static rayon::ThreadPool);
+
+impl OrderedPhase {
+    pub fn reserve(lanes: usize) -> Option<Self> {
+        if lanes < 2 {
+            return None;
+        }
+        let pool = try_pool()?;
+        if pool.current_thread_index().is_some() || lanes - 1 > pool.current_num_threads() {
+            return None;
+        }
+        let mut phases = PHASES.lock().unwrap_or_else(PoisonError::into_inner);
+        if *phases != 0 {
+            return None;
+        }
+        *phases = 1;
+        Some(Self(pool))
+    }
+
+    pub fn pool(&self) -> &rayon::ThreadPool {
+        self.0
+    }
+}
+
+impl Drop for OrderedPhase {
+    fn drop(&mut self) {
+        *PHASES.lock().unwrap_or_else(PoisonError::into_inner) -= 1;
+    }
+}
 
 /// A tick phase's `work` on this thread and `lanes - 1` helpers, each taking the phase's parts
 /// until none is left: counted in [`PHASES`] from before its parts are queued until all have run.

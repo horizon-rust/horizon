@@ -490,6 +490,7 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
     for phase in PHASES {
         per_phase.insert(phase, Vec::with_capacity(config.repeats));
     }
+    let mut ticks_ns = Vec::new();
     let mut repeat_rows = Vec::with_capacity(config.repeats);
     let mut expected: Option<(String, usize)> = None;
     let mut deterministic = true;
@@ -501,7 +502,9 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
         let mut phase_ns: BTreeMap<&'static str, f64> = BTreeMap::new();
         let started = Instant::now();
         for tick in 0..config.ticks {
+            let tick_start = Instant::now();
             bench_tick(&mut game)?;
+            ticks_ns.push(tick_start.elapsed().as_nanos() as u64);
             if trace && (tick + 1) % 10 == 0 {
                 let (hash, entities) = state_digest(&game);
                 eprintln!(
@@ -540,7 +543,10 @@ pub fn run(config: &BenchConfig) -> Result<BenchOutcome, String> {
     for (phase, samples) in &per_phase {
         phases.insert((*phase).to_owned(), phase_stats(samples));
     }
+    // The nearest-rank tail of individual ticks, before any repeat averaging.
+    ticks_ns.sort_unstable();
     let report = json!({
+        "p99_tick_ns": ticks_ns[ticks_ns.len() - 1 - ticks_ns.len() / 100],
         "benchmark": "mob_tick_bench",
         "seed": config.seed,
         "mobs": config.mobs,

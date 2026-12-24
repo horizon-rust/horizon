@@ -306,6 +306,8 @@ pub(super) struct Creatures {
     /// what the passes after the loop do for a mob's `aiStep`, goals or brain
     /// (pickups, item searches) is for these alone.
     pub ticked: horizon_client::fast_hash::FxHashSet<u32>,
+    /// Scratch shared by guest binding retention and death credit cleanup.
+    live_ids: horizon_client::fast_hash::FxHashSet<u32>,
     pub deferred_hits: bool,
     /// The wandering trader spawner's clock.
     pub trader: super::wandering_trader::Spawner,
@@ -1723,9 +1725,12 @@ impl Game<'_> {
         {
             // A set: a scan of every mob for each binding is quadratic, and a
             // server's loaded mobs run into the thousands.
-            let live: horizon_client::fast_hash::FxHashSet<u32> =
-                mobs.iter().map(|m| m.id).collect();
-            bindings.retain(|id, _| live.contains(id));
+            if !bindings.is_empty() {
+                let live = &mut self.creatures.live_ids;
+                live.clear();
+                live.extend(mobs.iter().map(|m| m.id));
+                bindings.retain(|id, _| live.contains(id));
+            }
             host.mob_players = bindings;
         }
         // The mobs added during the tick (into the emptied `self.mobs`) go after the ticked ones,
@@ -1798,17 +1803,22 @@ impl Game<'_> {
         // A set, as for the bindings above: a scan of every mob for each dead
         // one is quadratic on mass death. `mob_died` can add or remove mobs,
         // so rebuild when its callback changes the list.
-        let mut live: horizon_client::fast_hash::FxHashSet<u32> =
-            self.mobs.iter().map(|m| m.id).collect();
-        for m in dead {
-            let before = self.mobs.len();
-            self.mob_died(&m);
-            if self.mobs.len() != before {
-                live = self.mobs.iter().map(|m| m.id).collect();
+        if !dead.is_empty() {
+            let mut live = std::mem::take(&mut self.creatures.live_ids);
+            live.clear();
+            live.extend(self.mobs.iter().map(|m| m.id));
+            for m in dead {
+                let before = self.mobs.len();
+                self.mob_died(&m);
+                if self.mobs.len() != before {
+                    live.clear();
+                    live.extend(self.mobs.iter().map(|m| m.id));
+                }
+                if !live.contains(&m.id) {
+                    self.last_hurt_by_player.remove(&m.id);
+                }
             }
-            if !live.contains(&m.id) {
-                self.last_hurt_by_player.remove(&m.id);
-            }
+            self.creatures.live_ids = live;
         }
         let mut fuse_corpses = Vec::new();
         for mut m in corpses {
@@ -13368,15 +13378,12 @@ mod death_loot_context_tests;
 #[cfg(test)]
 mod breeding_heart_tests;
 
-#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/mob_group.rs"]
 mod mob_group;
 
-#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/mob_islands.rs"]
 mod mob_islands;
 
-#[cfg(feature = "upstream-parallel-mobs")]
 #[path = "../../creatures/prep.rs"]
 pub(in crate::game) mod prep;
 

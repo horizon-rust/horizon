@@ -103,6 +103,38 @@ pub(super) struct BorrowedMobTick<'a> {
     pub(super) round: &'a mut super::super::native_ticks::TickRound,
 }
 impl Game<'_> {
+    /// Difficulty is cached over consecutive turns in a chunk. Splitting
+    /// the list first could change which biome supplied its moon brightness.
+    fn island_inputs(
+        &self,
+        mobs: &[Mob],
+        listed: &impl Fn(i32, i32) -> bool,
+        ticking: &impl Fn(i32, i32) -> bool,
+    ) -> Vec<mob_group::Prepared> {
+        use mob_group::Prepared;
+        let mut cached = None;
+        mobs.iter()
+            .map(|m| {
+                let pos = m.position;
+                let (x, z) = (pos.x.floor() as i32, pos.z.floor() as i32);
+                if !self.world.loaded(x, z) || !listed(x, z) {
+                    return Prepared::Unlisted;
+                }
+                if !ticking(x, z) {
+                    cached = None;
+                    return Prepared::DespawnOnly;
+                }
+                let key = (x >> 4, z >> 4);
+                let difficulty = match cached {
+                    Some((chunk, d)) if key == chunk => d,
+                    _ => self.local_difficulty([pos.x, pos.y, pos.z]),
+                };
+                cached = Some((key, difficulty));
+                Prepared::Tick(difficulty)
+            })
+            .collect()
+    }
+
     pub(super) fn tick_borrowed_creatures(
         &mut self,
         state: BorrowedMobTick<'_>,
@@ -311,6 +343,94 @@ impl Game<'_> {
                     }
                 };
                 laps.lap("creature_prepare");
+                // A borrowed pass may pause at a hook, hand an entity back to
+                // its owner, or retry a passenger. Only a fresh, uninterrupted
+                // pass can give exclusive row borrows to the island workers.
+                if cursor == 0
+                    && !resuming
+                    && positions.is_none()
+                    && mobs.len() >= mob_islands::MIN_TICKING
+                    && mob_islands::lanes() > 1
+                    && !mob_islands::mods_hook_turns()
+                    && !round.sections()
+                    && !round.is_listening()
+                    && !round.has_each()
+                    && blocked.is_empty()
+                    && lazy_passengers.is_empty()
+                    && pushes.is_empty()
+                    && player_credit.is_empty()
+                    && !doses.between_turns(&mobs)
+                    && !mobs.iter().any(|m| {
+                        m.removed
+                            || m.last_hurt_mob.is_some()
+                            || m.extra.mount.is_some()
+                            || m.extra.rider.is_some()
+                            || m.species() == Species::Mannequin
+                    })
+                {
+                    let mut grouped_base = base.clone();
+                    grouped_base.player_selection = selection.as_ref();
+                    let lookup = prep::MobsNearest::new(&nearest, &mobs, false);
+                    let mut turns = mob_group::Turns {
+                        base: &grouped_base,
+                        ticking: &ticking,
+                        nearest: &lookup,
+                        single_player: None,
+                        canceled: &|_| false,
+                        difficulty: &|_| unreachable!("difficulty prepared in list order"),
+                        cached_difficulty: None,
+                        doses: None,
+                    };
+                    let islands = mob_islands::Islands {
+                        uuid,
+                        ticking: &|| Box::new(self.entity_ticking_area()),
+                    };
+                    if let Some(plan) = islands.plan(&mobs, &snapshot, &turns, &guests)
+                        && let Some(phase) =
+                            horizon_client::parallel::OrderedPhase::reserve(plan.groups.len())
+                    {
+                        let prepared = self.island_inputs(&mobs, &listed, &ticking);
+                        let shared = mob_group::Shared {
+                            uuid,
+                            level_id,
+                            path_changes: &path_changes,
+                            guest_ids: &guest_ids,
+                            prepared: Some(&prepared),
+                        };
+                        let start = mob_group::Start {
+                            events: std::mem::take(&mut events),
+                            random: level.random().clone(),
+                            guests: std::mem::take(&mut guests),
+                            player: base.player.clone(),
+                            bindings: std::mem::take(&mut bindings),
+                            died: std::mem::take(&mut died),
+                            ticked: std::mem::take(&mut ticked),
+                            targets: snapshot.iter().map(|m| m.target).collect(),
+                        };
+                        let result = islands.run_borrowed(
+                            (plan, phase),
+                            mobs.iter_mut(),
+                            snapshot,
+                            start,
+                            &mut turns,
+                            &shared,
+                        );
+                        *level.random() = result.random;
+                        snapshot = result.snapshot;
+                        events = result.events;
+                        guests = result.guests;
+                        bindings = result.bindings;
+                        died = result.died;
+                        ticked = result.ticked;
+                        keep = result.keep;
+                        pushes = result.pushes;
+                        dead.extend(result.dead);
+                        corpses.extend(result.corpses);
+                        gone.extend(result.gone);
+                        guest_events.extend(result.guest_events);
+                        break;
+                    }
+                }
                 let mut cached_difficulty: Option<((i32, i32), spawning::LocalDifficulty)> = None;
                 // The moon brightness of each biome sampled this tick: the
                 // environment sample depends only on the biome, the clocks and

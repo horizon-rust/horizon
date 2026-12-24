@@ -163,11 +163,9 @@ impl Entities {
         // One pass over each client's flags in index order (they are read in lanes), not a
         // lookup of every active entity in every client's flags.
         wanted.clear();
-        wanted.resize(states_len(flags), 0);
+        wanted.resize(entities.len(), 0);
         for viewer in flags.iter() {
-            for (all, flag) in wanted.iter_mut().zip(viewer) {
-                *all |= *flag;
-            }
+            viewer.merge(&mut wanted);
         }
         needs.clear();
         needs.extend(active.iter().map(|&index| {
@@ -272,8 +270,9 @@ impl Entities {
         }
         let buffers = (chunks.horizon.finish(), chunks.vanilla.finish());
         let made_ref = &made;
-        let mut clients: Vec<(&mut Viewer, &Vec<u8>)> = viewers.iter_mut().zip(&*flags).collect();
-        let phase_two = |part: &mut [(&mut Viewer, &Vec<u8>)]| {
+        let mut clients: Vec<(&mut Viewer, &areas::Flags)> =
+            viewers.iter_mut().zip(&*flags).collect();
+        let phase_two = |part: &mut [(&mut Viewer, &areas::Flags)]| {
             for (v, flags) in part {
                 let out_start = v.out.len();
                 // The exact head yaws this client is sent, collected into one message
@@ -386,9 +385,4 @@ impl Entities {
         self.needs_scratch = needs;
         self.made_scratch = recycle(made);
     }
-}
-
-/// The longest of the clients' flag rows.
-fn states_len(flags: &[Vec<u8>]) -> usize {
-    flags.iter().map(Vec::len).max().unwrap_or(0)
 }

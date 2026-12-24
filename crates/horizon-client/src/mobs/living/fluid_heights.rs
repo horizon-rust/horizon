@@ -74,10 +74,7 @@ impl MobWorld<'_> {
                 (hi.z.ceil_i32() - 1).max(ez),
             ],
         );
-        if !self
-            .world
-            .may_hold(cells.0, cells.1, |s| self.facts.get(s).fluid != Fluid::None)
-        {
+        if !crate::block_contact::may_hold_fluid(self.world, self.facts, cells.0, cells.1) {
             return (
                 out,
                 (CurrentAccumulator::default(), CurrentAccumulator::default()),

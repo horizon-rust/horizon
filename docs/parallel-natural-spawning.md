@@ -1,5 +1,18 @@
 # Natural spawning on the parallel tick
 
+With the parallel tick enabled, at least two lanes and at least 128 shuffled candidates, the server
+shares the per-chunk search for nearby players across the tick helpers. Each candidate keeps its own
+list in player order. Eligibility still checks the live local counts when the chunk gets its turn.
+Spawning a mob in an earlier chunk can fill a player's cap. A thunder strike can also interrupt the
+pass, which resumes at the same candidate with its thunder roll already consumed.
+
+The server draws from the level random in the same order for every worker count. No helper needs to
+predict how many draws a pack will take. Small passes and one-lane ticks skip the helper pool.
+
+## Historical proposal behind `upstream-parallel-mobs`
+
+The following notes describe the separate, nondefault experiment with per-chunk random streams.
+
 `HORIZON_PARALLEL_TICK` (`[engine] parallel_tick`, [hosting](hosting.md#parallel-tick-parallel_tick)) shares
 `ServerChunkCache.tickChunks`' spawning pass among the tick's helper threads: propose in parallel, commit serially.
 With it off the pass is vanilla's loop, draw for draw, and the parity harnesses pin it there.
