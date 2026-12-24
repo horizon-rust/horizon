@@ -11559,9 +11559,10 @@ impl Game<'_> {
                                 self.slowdown.leave_world();
                             }
                             // Idle or in the background the frame limit is lower, and a GPU that
-                            // rests lowers its clocks.
+                            // rests lowers its clocks. Frames that load terrain count: in flight
+                            // some always loads.
                             let counts = !exporting
-                                && settled
+                                && self.screen == Screen::Playing
                                 && self.focused
                                 && self.last_input.elapsed() < Duration::from_secs(60);
                             self.slowdown.frame(

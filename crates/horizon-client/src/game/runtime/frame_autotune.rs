@@ -140,7 +140,7 @@ impl SlowdownWatch {
     }
 
     /// One presented frame of `r`: its CPU and whole time in milliseconds, or `None` for one that
-    /// doesn't count (no loaded world, a window in the background, an idle player).
+    /// doesn't count (a screen open, a window in the background, an idle player).
     pub(super) fn frame(
         &mut self,
         (g, render_distance, dimension): (&Graphics, i32, &'static str),
