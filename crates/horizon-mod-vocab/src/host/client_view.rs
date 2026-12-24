@@ -404,6 +404,14 @@ pub trait ClientViewClientHost {
     #[access(ClientSetup)]
     fn mining_destroy_delay(&self) -> u32;
     /// Side: client.
+    /// The invisible and glowing flags of the entity `entity` as the server has synced them to
+    /// this client (`Entity.DATA_SHARED_FLAGS_ID`), for telling an invisible armor stand that
+    /// carries a label from a visible entity. Only what was sent counts: an invisibility effect
+    /// the server does not sync to this client reads as visible. `None` for a stale handle, an
+    /// entity this client is not shown (the local player included), or outside a client world.
+    #[access(ClientSetup)]
+    fn client_entity_flags(&self, entity: EntityRef) -> Option<ClientEntityFlags>;
+    /// Side: client.
     /// The jumpable vehicle the local player currently controls
     /// (`LocalPlayer.jumpableVehicle`): a saddled horse, donkey, mule,
     /// skeleton/zombie horse, nautilus, or a saddled camel that is neither
