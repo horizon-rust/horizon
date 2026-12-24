@@ -3763,7 +3763,8 @@ fn link_file(
     // The root's own bytes, not the base's: they too reach the disk before the root counts.
     // Flushed through the writing handle, before a read-only file's permissions are copied.
     let mut from = fs::File::open(target)?;
-    let mut copy = fs::File::create(at)?;
+    // Never through an existing name, which may be a link to the base's own file.
+    let mut copy = fs::File::create_new(at)?;
     std::io::copy(&mut from, &mut copy)?;
     copy.sync_all()?;
     copy.set_permissions(from.metadata()?.permissions())

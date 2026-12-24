@@ -731,7 +731,7 @@ pub fn resource_root_with_conditions(
     let mut _building = None;
     if found != Ok(true) {
         // Another game may be building it: look again once it is done.
-        _building = super::root_check::build_lock(cache);
+        _building = Some(super::root_check::build_lock(cache)?);
         found = reusable();
     }
     if let Err(why) = &found {

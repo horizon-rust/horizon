@@ -3,9 +3,13 @@
 //! The build syncs each file it wrote and only then publishes the stamp, by rename, with those
 //! files and their lengths. A crash or a power cut can otherwise leave a finished-looking root
 //! holding a file cut short or full of zeros, which every later start would reuse. A start checks
-//! the list by size and by the ends of each file: nothing is read whole or hashed.
+//! the list by size and by the ends of each file: no table is read whole, and nothing is hashed.
 use super::*;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Starts the stamp's last line, with the number of files listed: a list cut short lacks it.
+const END: &str = "end ";
 
 /// Marks `root`, just built for `stamp`, as finished.
 pub(super) fn publish(root: &Path, stamp: &str) -> Result<()> {
@@ -20,8 +24,16 @@ pub(super) fn publish(root: &Path, stamp: &str) -> Result<()> {
         file.sync_all()?;
         text.push_str(&format!("{} {name}\n", file.metadata()?.len()));
     }
-    let temporary = root.join(format!("{STAMP}.tmp"));
-    let mut file = fs::File::create(&temporary)?;
+    text.push_str(&format!("{END}{}\n", names.len()));
+    // A new name, never opened if it exists: the root holds links into the prepared game data,
+    // and writing through one would truncate the original.
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let temporary = root.join(format!(
+        "{STAMP}.{}-{}.tmp",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    let mut file = fs::File::create_new(&temporary)?;
     file.write_all(text.as_bytes())?;
     file.sync_all()?;
     drop(file);
@@ -41,7 +53,14 @@ pub(super) fn check(root: &Path, stamp: &str) -> std::result::Result<bool, Strin
     if lines.next() != Some(stamp) {
         return Err(format!("{STAMP} does not match"));
     }
-    for line in lines {
+    let mut files: Vec<&str> = lines.collect();
+    let count = files
+        .pop()
+        .and_then(|last| last.strip_prefix(END)?.parse::<usize>().ok());
+    if !text.ends_with('\n') || count != Some(files.len()) {
+        return Err(format!("{STAMP} is cut short"));
+    }
+    for line in files {
         let Some((len, name)) = line
             .split_once(' ')
             .and_then(|(len, name)| Some((len.parse::<u64>().ok()?, name)))
@@ -50,6 +69,11 @@ pub(super) fn check(root: &Path, stamp: &str) -> std::result::Result<bool, Strin
         };
         check_file(&root.join(name), len).map_err(|why| format!("{name}: {why}"))?;
     }
+    // The load reads this list first, so damage anywhere in it has to show here.
+    fs::read(root.join(GENERATED_FILES))
+        .map_err(|e| e.to_string())
+        .and_then(|bytes| serde_json::from_slice::<Vec<String>>(&bytes).map_err(|e| e.to_string()))
+        .map_err(|why| format!("{GENERATED_FILES}: {why}"))?;
     Ok(true)
 }
 
@@ -78,20 +102,23 @@ fn check_file(path: &Path, len: u64) -> std::result::Result<(), String> {
 }
 
 /// Held while one game builds under `cache`: another started at the same time waits, then
-/// reuses the root. `None` (a filesystem without locks) builds unguarded.
-pub(super) fn build_lock(cache: &Path) -> Option<fs::File> {
+/// reuses the root. Without it there is no build: two builders delete each other's folders.
+pub(super) fn build_lock(cache: &Path) -> Result<fs::File> {
+    let path = cache.join("mod-content.lock");
     let lock = || -> std::io::Result<fs::File> {
         let file = fs::OpenOptions::new()
             .write(true)
             .create(true)
             .truncate(false)
-            .open(cache.join("mod-content.lock"))?;
+            .open(&path)?;
         file.lock()?;
         Ok(file)
     };
-    lock()
-        .inspect_err(|e| log::warn!("Horizon: mod content is built unlocked: {e}"))
-        .ok()
+    lock().map_err(|error| {
+        let english = crate::lang::Language::load(&[], crate::lang::DEFAULT);
+        let message = english.get("horizon.mods.cache_unlockable").unwrap();
+        format!("{}\n{}: {error}", message, path.display()).into()
+    })
 }
 
 /// For damage only a parser sees, which the start's check lets through: when a load of the
@@ -158,6 +185,25 @@ mod tests {
     }
 
     #[test]
+    fn a_stamp_cut_short_or_a_broken_file_list_leaves_the_root_unfinished() {
+        let scratch = tempfile::tempdir().unwrap();
+        let root = published(scratch.path());
+        let stamp = fs::read_to_string(root.join(STAMP)).unwrap();
+        // Cut after a whole entry.
+        let (entries, _) = stamp.trim_end().rsplit_once('\n').unwrap();
+        let (fewer, _) = entries.rsplit_once('\n').unwrap();
+        for cut in [format!("{entries}\n"), format!("{fewer}\n")] {
+            fs::write(root.join(STAMP), cut).unwrap();
+            assert!(check(&root, "s").unwrap_err().starts_with(STAMP));
+        }
+        fs::write(root.join(STAMP), stamp).unwrap();
+        // The same length and ends, broken in the middle.
+        let list = format!(r#"[#{TABLE}"]"#);
+        fs::write(root.join(GENERATED_FILES), list).unwrap();
+        assert!(check(&root, "s").unwrap_err().starts_with(GENERATED_FILES));
+    }
+
+    #[test]
     fn a_load_error_naming_a_cached_table_throws_the_cache_away() {
         let scratch = tempfile::tempdir().unwrap();
         let root = published(scratch.path());
@@ -190,9 +236,27 @@ mod tests {
         let scratch = tempfile::tempdir().unwrap();
         let (base, cache) = base_and_cache(scratch.path());
         let root = code_only_root(&base, &cache);
-        fs::write(root.join(GENERATED_FILES), b"[").unwrap();
+        // The same length: only reading the list shows it.
+        fs::write(root.join(GENERATED_FILES), b"[x").unwrap();
         assert_eq!(code_only_root(&base, &cache), root);
         assert_eq!(fs::read(root.join(GENERATED_FILES)).unwrap(), b"[]");
+    }
+
+    #[test]
+    fn nothing_is_built_without_the_build_lock() {
+        let scratch = tempfile::tempdir().unwrap();
+        let (base, cache) = base_and_cache(scratch.path());
+        // A folder at the lock's name can't be opened as a lock file.
+        fs::create_dir_all(cache.join("mod-content.lock")).unwrap();
+        let inventory = horizon_mod_package::enabled::EnabledMods::new([(
+            "code_only".into(),
+            mod_api::Side::Both,
+        )]);
+        let error = resource_root(&base, Path::new(""), &[], &cache, &inventory).unwrap_err();
+        assert!(error.to_string().contains("mod-content.lock"), "{error}");
+        // The roots' folder holds lock files only, no root.
+        let mut entries = fs::read_dir(cache.join("mod-content")).unwrap().flatten();
+        assert!(entries.all(|entry| entry.path().is_file()));
     }
 
     #[test]
