@@ -1520,3 +1520,37 @@ fn publish_batch_lets_a_later_change_take_the_place_an_earlier_one_left() {
     assert_eq!(read("a-new.zip"), b"a-v2");
     assert_eq!(read("shared.zip"), b"b-v1");
 }
+
+/// The launcher opens a saved listing with the system, so only an https page of the mod's own
+/// source counts: not a file, another scheme or a look-alike host.
+#[test]
+fn a_listing_is_a_page_of_its_own_source() {
+    let listing = |source: &str, page: &str| {
+        let entry: Entry = serde_json::from_value(serde_json::json!({
+            "source": source, "project": "a", "slug": "a", "title": "A", "kind": "mod",
+            "version": "1", "number": "1", "file": "mods/a.jar", "checksum": "", "page": page,
+        }))
+        .unwrap();
+        entry.listing().map(str::to_owned)
+    };
+    for (source, page) in [
+        ("modrinth", "https://modrinth.com/mod/a"),
+        ("horizon", "https://playhorizon.dev/mods/a"),
+        (
+            "curse-forge",
+            "https://www.curseforge.com/minecraft/mc-mods/a",
+        ),
+    ] {
+        assert_eq!(listing(source, page).as_deref(), Some(page));
+    }
+    for page in [
+        "",
+        "https://modrinth.com/",
+        "http://modrinth.com/mod/a",
+        "https://modrinth.com.example/mod/a",
+        "https://playhorizon.dev/mods/a",
+        "file:///etc/passwd",
+    ] {
+        assert_eq!(listing("modrinth", page), None, "{page}");
+    }
+}

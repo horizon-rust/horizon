@@ -1301,11 +1301,6 @@ pub fn list_row(
     on_hover: impl Fn(&bool, &mut Window, &mut App) + 'static,
     t: &Theme,
 ) -> Stateful<Div> {
-/// An interactive list row (`ROW`): `rounded-[12px] px-3 py-2.5`, white at 6 % under the pointer.
-/// It runs an action on click, Enter or Space, so it is a Tab stop with a focus ring. `on_hover`
-/// hears the pointer come and go too, for rows that show their actions then. `held`: the row
-/// keeps its fill while the pointer is on one of its buttons or its menu is open, as CSS's
-/// `:hover` stays on a parent.
 pub fn list_row(
     id: impl Into<SharedString>,
     held: bool,

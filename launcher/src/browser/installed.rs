@@ -59,6 +59,22 @@ pub struct Entry {
     pub pinned_deps: std::collections::BTreeMap<String, String>,
 }
 
+impl Entry {
+    /// Its page on its source's own site. None where the saved address is anything else: the
+    /// system opens it, and this file can be edited.
+    pub fn listing(&self) -> Option<&str> {
+        let site = match self.source {
+            SourceId::Modrinth => super::modrinth::SITE,
+            SourceId::Horizon => super::horizon::SITE,
+            SourceId::CurseForge => super::curseforge::SITE,
+        };
+        (self.page.strip_prefix(site)?)
+            .strip_prefix('/')
+            .filter(|path| !path.is_empty())
+            .map(|_| self.page.as_str())
+    }
+}
+
 /// Whether `file` names something inside one of the folders the browser installs into, made of
 /// plain names only (no root, drive or `..`), so `home.join(file)` stays in the game folder. The
 /// list is a file in that folder, which a modpack could have put there: an entry naming any other

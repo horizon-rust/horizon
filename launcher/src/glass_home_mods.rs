@@ -360,7 +360,8 @@ impl Launcher {
         let project = row
             .entry
             .as_ref()
-            .and_then(|entry| (!entry.page.trim().is_empty()).then(|| installed_project(entry)));
+            .filter(|entry| entry.listing().is_some())
+            .map(installed_project);
         let destination = project
             .map(|project| ModDestination::Project(Box::new(project)))
             .or_else(|| {
@@ -500,7 +501,6 @@ impl Launcher {
                 .into_any_element()
         };
         ui::list_row_static(key, hovered, hover, &t)
-
             .a11y_name(row.name.clone())
             .child(select)
             .child(title)
@@ -744,28 +744,27 @@ impl Launcher {
                 this.mods.route_open = None;
                 cx.notify();
             }));
-        if let Some(entry) = row.entry.as_ref() {
+        if let Some((entry, page)) =
+            (row.entry.as_ref()).and_then(|e| Some((e, e.listing()?.to_owned())))
+        {
             let project = installed_project(entry);
-            let page = project.page.clone();
-            if !page.is_empty() {
-                let source = project.source.label().to_owned();
-                menu = menu.child(
+            menu = menu
+                .child(
                     item(
                         "page",
                         tr("Open mod page").into(),
-                        trf("{source} page", &[("source", &source)]),
+                        trf("{source} page", &[("source", project.source.label())]),
                         false,
                     )
                     .on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| {
-                            this.mods_open_from_home(project.clone());
                             this.mods.route_open = None;
+                            this.mods_open_from_home(project.clone());
                             cx.notify();
                         },
                     )),
-                );
-                let page = page.clone();
-                menu = menu.child(
+                )
+                .child(
                     item(
                         "external",
                         tr("Open link").into(),
@@ -780,7 +779,6 @@ impl Launcher {
                         },
                     )),
                 );
-            }
         }
         if let Some(origin) = row.native.as_ref().and_then(|n| n.origin.as_ref()) {
             let url = origin.source_url();
