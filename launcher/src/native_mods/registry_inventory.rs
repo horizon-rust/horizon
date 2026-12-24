@@ -38,6 +38,9 @@ impl Inventory {
     }
 
     pub fn label(&self) -> String {
+        if self.added_crates == 0 {
+            return crate::i18n::tr("Native mod runs its own code while compiling").to_owned();
+        }
         crate::i18n::trf(
             "Native mod adds {count} registry crates",
             &[("count", &self.added_crates.to_string())],
@@ -47,11 +50,38 @@ impl Inventory {
         let none = crate::i18n::tr("None");
         let scripts = self.build_scripts.join(", ");
         let macros = self.proc_macros.join(", ");
+        // With no registry crate, only the mod's own proc macros are being asked about.
+        let what = if self.added_crates == 0 {
+            crate::i18n::tr("The mod brings its own proc macros: native code that runs on this computer during compilation, before the game starts. Declining stops the compilation.")
+        } else {
+            crate::i18n::tr("Registry dependencies are native code. Their build scripts and proc macros run during compilation, before the game starts.")
+        };
         [
-            crate::i18n::tr("Registry dependencies are native code. Their build scripts and proc macros run during compilation, before the game starts.").to_owned(),
-            crate::i18n::trf("Build scripts: {crates}", &[("crates", if self.build_scripts.is_empty() { none } else { &scripts })]),
-            crate::i18n::trf("Proc macros: {crates}", &[("crates", if self.proc_macros.is_empty() { none } else { &macros })]),
-        ].join("\n\n")
+            what.to_owned(),
+            crate::i18n::trf(
+                "Build scripts: {crates}",
+                &[(
+                    "crates",
+                    if self.build_scripts.is_empty() {
+                        none
+                    } else {
+                        &scripts
+                    },
+                )],
+            ),
+            crate::i18n::trf(
+                "Proc macros: {crates}",
+                &[(
+                    "crates",
+                    if self.proc_macros.is_empty() {
+                        none
+                    } else {
+                        &macros
+                    },
+                )],
+            ),
+        ]
+        .join("\n\n")
     }
 }
 
@@ -764,5 +794,17 @@ checksum='{}'
                 "{error}"
             );
         }
+    }
+
+    #[test]
+    fn a_prompt_for_bundled_macros_alone_does_not_speak_of_registry_crates() {
+        let inventory = Inventory {
+            added_crates: 0,
+            build_scripts: Vec::new(),
+            proc_macros: vec!["bundled-derive 1.0.0".into()],
+        };
+        let shown = format!("{}\n{}", inventory.label(), inventory.detail());
+        assert!(!shown.to_lowercase().contains("registry"), "{shown}");
+        assert!(shown.contains("bundled-derive 1.0.0"), "{shown}");
     }
 }
