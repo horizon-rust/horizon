@@ -379,13 +379,8 @@ fn creative_players_keep_the_loot_of_an_unopened_container() {
         place(g, POS, TABLE, 37);
         let picked = g.picked_stack([8, 64, 8], true).unwrap();
         pending_seed(g, POS, &[37]);
-        assert!(g.run_command("setblock 8 64 8 minecraft:chest replace"));
-        g.world
-            .block_entities
-            .get_mut(&POS)
-            .unwrap()
-            .slots_mut()
-            .fill(None);
+        assert!(g.run_command("setblock 8 64 8 minecraft:air"));
+        assert!(g.run_command("setblock 8 64 8 minecraft:chest"));
         g.apply_placed_item([8, 64, 8], &picked, false);
         pending_seed(g, POS, &[37]);
         let plain = g.picked_stack([8, 64, 8], false).unwrap();
