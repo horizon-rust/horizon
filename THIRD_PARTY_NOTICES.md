@@ -115,7 +115,8 @@ nested mesh/task shader wrappers when the entry point already declares `@builtin
 It also reads a struct member outside a constant expression through a pointer to the member,
 not out of a loaded copy of the whole struct, so a member an atomic function uses can be read.
 It limits recursive parsing and lowering of GLSL after preprocessing and reports a source diagnostic
-when the nesting limit is exceeded.
+when the nesting limit is exceeded. It also limits the expressions that functions take for the
+global variables before them, which grow with the product of the two.
 The HLSL backend writes an ordinary level-zero texture sample as `SampleLevel(..., 0.0)`, while
 comparison textures keep `SampleCmpLevelZero`; HLSL has no ordinary `SampleLevelZero` method.
 The MSL backend leaves `@invariant` out before MSL 2.1, which has no such attribute, where it
@@ -131,6 +132,14 @@ bound it cannot wrap past.
 The SPIR-V backend preserves unordered float inequality and switch fall-through past shared case
 labels. GLSL image atomics carry the previous texel value through the IR so writers can use the
 atomic result.
+
+## pp-rs
+
+`third_party/pp-rs` is [pp-rs](https://github.com/Kangz/glslpp-rs) 0.2.1 by the pp-rs developers,
+the preprocessor of naga's GLSL frontend, without its tests. Horizon limits how deep conditions and
+macro arguments nest and how many steps a source's macros take to expand, and reports
+`RecursionLimitReached` past either, where the stack overflowed or the parse did not end. It is
+licensed under the BSD 3-Clause license, in that folder (`LICENSE`).
 
 ## DirectX Shader Compiler
 
