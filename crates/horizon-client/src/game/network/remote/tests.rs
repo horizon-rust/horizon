@@ -4049,7 +4049,7 @@ fn client_player_reads_answer_from_the_local_players_copy() {
         game.player.as_mut().unwrap().flying = true;
         assert_eq!(player.abilities(game).map(|a| a.flying), Some(true));
 
-        // Food from SetHealth; the client keeps no exhaustion.
+        // Food from SetHealth; exhaustion stays the documented 0 until the channel delivers it.
         game.handle_packet(C::SetHealth(play::SetHealth {
             health: 20.0,
             food: 5,
@@ -4061,6 +4061,20 @@ fn client_player_reads_answer_from_the_local_players_copy() {
             (food.level, food.saturation, food.exhaustion),
             (5, 1.5, 0.0)
         );
+        assert_eq!(game.remote.as_ref().unwrap().exhaustion, None);
+        game.handle_packet(C::CustomPayload(
+            horizon_protocol::packets::configuration::CustomPayload {
+                channel: horizon_protocol::exhaustion_sync::CHANNEL.into(),
+                data: horizon_protocol::exhaustion_sync::encode(1.25).unwrap(),
+            },
+        ))
+        .unwrap();
+        let food = player.food(game).unwrap();
+        assert_eq!(
+            (food.level, food.saturation, food.exhaustion),
+            (5, 1.5, 1.25)
+        );
+        assert_eq!(game.remote.as_ref().unwrap().exhaustion, Some(1.25));
         assert_eq!(player.needs_food(game), Some(true));
         assert_eq!(player.has_enough_food(game), Some(false));
 
@@ -7482,6 +7496,7 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
     with_game(|game| {
         game.options.execution_role = ExecutionRole::Client;
         let (mut reader, _writer) = connect_menu_test(game);
+        spawn_menu_test(game);
 
         let anvil = game
             .remote
@@ -7551,7 +7566,10 @@ fn open_screen_replacement_clears_station_and_separates_container_state_ids() {
         let r = game.remote.as_ref().unwrap();
         assert_eq!(r.inventory_state_id, 42);
         assert_eq!(r.menu_state_id, 7);
-        let open_menu = game.screen_menu().expect("open chest menu handle");
+        let open_menu = game
+            .local_player()
+            .and_then(|p| p.container_menu(game))
+            .expect("open chest menu handle");
         assert_eq!(open_menu.state_id(game), Some(7));
         game.handle_packet(C::ContainerSetSlot(play::ContainerSetSlot {
             container: 2,
