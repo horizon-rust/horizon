@@ -943,8 +943,16 @@ class ParityRunnerTests(unittest.TestCase):
     def test_the_collection_is_finished_after_the_limits_error_line(self):
         patches = [mock.patch.object(parity.compile_lock, "GRACE", 2),
                    mock.patch.object(parity, "PREBUILD_LIMIT", {"main": 1})]
-        stopped, runs, events, state, _ = self.prebuild_with_fake_cargo(["sleep", "one"], patches=patches, role="main")
+        # The watchdog can stop the child before it writes its argument log. Count the parent's launches.
+        with mock.patch.object(parity.subprocess, "Popen", wraps=subprocess.Popen) as launch:
+            stopped, _, events, state, _ = self.prebuild_with_fake_cargo(["sleep", "one"], patches=patches, role="main")
         self.assertIsInstance(stopped, SystemExit)
+        cargo = str(state.parent / "cargo.py")
+        runs = []
+        for call in launch.call_args_list:
+            command = call.args[0] if call.args else call.kwargs.get("args")
+            if isinstance(command, list) and command[1:2] == [cargo]:
+                runs.append(command[2:])
         self.assertEqual(runs, [["sleep", "--timings"]], "a stopped run is not run again")
         error = next(index for index, event in enumerate(events) if event[1:2] and event[1].startswith("::error::"))
         self.assertEqual(events[error + 1:], [("released",), ("finish",)])
