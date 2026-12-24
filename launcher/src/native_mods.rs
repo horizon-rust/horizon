@@ -2676,16 +2676,21 @@ fn pipeline(
         &[],
     )
     .collect();
-    // The wasm mods a native mod may depend on are the instance's: a build of installed mods
-    // stages them outside it, so its game folder is `worlds`, not the staging folder's parent.
-    let wasm_mods: Vec<_> = match options.worlds {
-        Some(home) if home != instance => {
-            let enabled = horizon_platform::mod_package::mod_list::ModList::load(home).enabled;
-            horizon_platform::mod_package::selection::content_packages(home, &enabled, &[])
-                .collect()
-        }
-        _ => content.clone(),
-    };
+    // The wasm mods a native mod may depend on are beside its folder or the instance's: a build of
+    // installed mods stages them outside it, so its game folder is `worlds`, not the staging
+    // folder's parent.
+    let mut wasm_mods = content.clone();
+    if let Some(home) = options.worlds.filter(|home| *home != instance) {
+        let enabled = horizon_platform::mod_package::mod_list::ModList::load(home).enabled;
+        wasm_mods.extend(
+            horizon_platform::mod_package::selection::content_packages(home, &enabled, &[]).filter(
+                |m| {
+                    let id = &m.package.manifest.id;
+                    !content.iter().any(|c| c.package.manifest.id == *id)
+                },
+            ),
+        );
+    }
     let declared: Vec<Vec<dependencies::Dependency>> = mods
         .iter()
         .map(|bundle| {
