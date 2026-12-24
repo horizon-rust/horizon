@@ -1580,6 +1580,21 @@ const COMPACT_BUDGET: u64 = 32 << 20;
 /// `Renderer::remove_columns` filters each store once rather than looking up every
 /// section key from this many keys, or from as many as there are resident sections.
 const BULK_REMOVAL_KEYS: usize = 256;
+/// A frame's CPU translucent sorting budget in quads. A section whose first sort would pass the
+/// remaining budget is deferred until a later frame; the first section is always allowed so a
+/// large section cannot starve the queue.
+const TRANSLUCENT_SORT_QUADS: u32 = 16 << 10;
+
+#[inline]
+fn take_translucent_sort_budget(quads: u32, remaining: &mut u32) -> bool {
+    // Always admit the first section, even if it is larger than the normal frame budget.
+    let admit = *remaining == TRANSLUCENT_SORT_QUADS || quads <= *remaining;
+    if admit {
+        *remaining = remaining.saturating_sub(quads);
+    }
+    admit
+}
+
 const SHRINK_SETTLE: std::time::Duration = std::time::Duration::from_secs(1);
 const SHRINK_RETRY: std::time::Duration = std::time::Duration::from_secs(5);
 /// Not before then may settled-view arena compaction or translucent shrinking start.
@@ -10452,6 +10467,7 @@ impl Renderer {
         shadow_visible.clear();
         let mut shadow_lods = std::mem::take(&mut self.shadow_lods);
         shadow_lods.clear();
+        let mut translucent_sort_budget = TRANSLUCENT_SORT_QUADS;
         if let Some(v) = &shadow_view {
             let radius = (frame.detail_distance / 16.0) as i32;
             // Shadow terrain is drawn bent as the view's is: its culls bend each box first too.
@@ -10501,7 +10517,13 @@ impl Renderer {
             // camera would be undone here.
             sort_shadow_sections(&mut shadow_visible, v.light);
             for v in &shadow_visible {
-                self.sort_unseen(&mut encoder, v.slot, v.key, camera);
+                self.sort_unseen(
+                    &mut encoder,
+                    v.slot,
+                    v.key,
+                    camera,
+                    &mut translucent_sort_budget,
+                );
             }
             // Far tiles cast within the shadow camera's box (the pack's map distance).
             shadow_lods.extend(self.lods.places().filter_map(|(at, &key, tile)| {
@@ -10511,7 +10533,7 @@ impl Renderer {
             shadow_lods.sort_unstable_by_key(|v| v.key);
         }
         crate::spans::time("world view visibility", || {
-            self.walk_world_views(&mut encoder, frame, radius)
+            self.walk_world_views(&mut encoder, frame, radius, &mut translucent_sort_budget)
         });
         // A `shaders/` pack that draws the terrain, or its shadow, sees it as Iris does.
         let shaders_pack = !frame.title
@@ -11132,7 +11154,7 @@ impl Renderer {
                 ));
                 continue;
             }
-            if let Some((index_page, index_start)) = s.sorted_indices {
+            if let Some((sorted_page, sorted_start)) = s.sorted_indices {
                 let nearby = (v.key.0 - camera_section.0).abs() <= 2
                     && (v.key.1 - camera_section.1).abs() <= 2
                     && (v.key.2 - camera_section.2).abs() <= 2;
@@ -11142,18 +11164,26 @@ impl Renderer {
                     self.layout.min_y() + v.key.1 * 16,
                     v.key.2 * 16,
                 ];
-                if (!s.sort.is_sorted() || nearby || scheduled)
+                let first_sort = !s.sort.is_sorted();
+                if (first_sort || nearby || scheduled)
+                    && (!first_sort
+                        || take_translucent_sort_budget(s.translucent, &mut translucent_sort_budget))
                     && let Some(indices) =
                         s.sort
                             .update(camera.to_array(), origin, &mut self.translucent_sorter)
                 {
                     self.uploads.buffer(
                         &mut encoder,
-                        self.sorted_indices.buffer(index_page),
-                        index_start * 4,
+                        self.sorted_indices.buffer(sorted_page),
+                        sorted_start * 4,
                         bytemuck::cast_slice(indices),
                     );
                 }
+                let (index_page, index_start) = if s.sort.is_sorted() {
+                    (sorted_page, sorted_start as u32)
+                } else {
+                    continue;
+                };
                 let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
@@ -11163,7 +11193,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     i,
-                    [s.translucent * 6, 1, index_start as u32, first, i as u32],
+                    [s.translucent * 6, 1, index_start, first, i as u32],
                     pages,
                 ));
             }
@@ -11201,9 +11231,12 @@ impl Renderer {
                 ));
                 continue;
             }
-            if let Some((index_page, index_start)) = s.sorted_indices {
+            if let Some((sorted_page, sorted_start)) = s.sorted_indices {
+                let first_sort = !s.sort.is_sorted();
                 let scheduled = (instance + count - self.translucency_cursor) % count < budget;
-                if (!s.sort.is_sorted() || scheduled)
+                if (first_sort || scheduled)
+                    && (!first_sort
+                        || take_translucent_sort_budget(s.translucent, &mut translucent_sort_budget))
                     && let Some(indices) = s.sort.update_lod(
                         camera.to_array(),
                         v.key.origin(),
@@ -11212,11 +11245,16 @@ impl Renderer {
                 {
                     self.uploads.buffer(
                         &mut encoder,
-                        self.sorted_indices.buffer(index_page),
-                        index_start * 4,
+                        self.sorted_indices.buffer(sorted_page),
+                        sorted_start * 4,
                         bytemuck::cast_slice(indices),
                     );
                 }
+                let (index_page, index_start) = if s.sort.is_sorted() {
+                    (sorted_page, sorted_start as u32)
+                } else {
+                    continue;
+                };
                 let pages = (page, Some(index_page));
                 if let Some(first_pages) = oit_first_page {
                     oit_multi_page |= pages != first_pages;
@@ -11226,13 +11264,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     instance,
-                    [
-                        s.translucent * 6,
-                        1,
-                        index_start as u32,
-                        first,
-                        instance as u32,
-                    ],
+                    [s.translucent * 6, 1, index_start, first, instance as u32],
                     pages,
                 ));
             }
@@ -11309,7 +11341,8 @@ impl Renderer {
                 if s.translucent > 0 {
                     let (page, start) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
-                        Some((p, off)) => (p, off as u32),
+                        Some((p, off)) if s.sort.is_sorted() => (p, off as u32),
+                        Some(_) => continue,
                         None if s.translucent <= self.index_quads => {
                             (UNSORTED_TRANSLUCENT_INDEX, 0)
                         }

@@ -8,7 +8,7 @@
 
 use super::{
     Frame, Frustum, JoinedFrusta, Quads, Renderer, SectionKey, frustum, native_render, resident,
-    world_views::ViewCamera,
+    take_translucent_sort_budget, world_views::ViewCamera,
 };
 use crate::render_views::{MAX_DRAWN_WORLD_VIEWS, WorldViewRefusalReason, WorldViews};
 use glam::DVec3;
@@ -119,7 +119,8 @@ impl Sections {
                 if s.translucent > 0 {
                     let (page, first) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
-                        Some((p, off)) => (p, off as u32),
+                        Some((p, off)) if s.sort.is_sorted() => (p, off as u32),
+                        Some(_) => continue,
                         None if s.translucent <= index_quads => {
                             (super::UNSORTED_TRANSLUCENT_INDEX, 0)
                         }
@@ -210,6 +211,7 @@ impl Renderer {
         encoder: &mut wgpu::CommandEncoder,
         frame: &Frame,
         radius: i32,
+        sort_budget: &mut u32,
     ) {
         let cube = (!frame.title)
             .then(|| self.cube_view(frame.camera))
@@ -235,7 +237,7 @@ impl Renderer {
         }
         let visible = std::mem::take(&mut self.world_views.sections.visible);
         for v in visible.iter().flatten() {
-            self.sort_unseen(encoder, v.slot, v.key, frame.camera);
+            self.sort_unseen(encoder, v.slot, v.key, frame.camera, sort_budget);
         }
         self.world_views.sections.visible = visible;
     }
@@ -249,12 +251,16 @@ impl Renderer {
         slot: u32,
         key: SectionKey,
         camera: DVec3,
+        sort_budget: &mut u32,
     ) {
         let s = self.sections.get_mut(slot);
         let Some((index_page, index_start)) = s.sorted_indices.filter(|_| !s.sort.is_sorted())
         else {
             return;
         };
+        if !take_translucent_sort_budget(s.translucent, sort_budget) {
+            return;
+        }
         let origin = [key.0 * 16, self.layout.min_y() + key.1 * 16, key.2 * 16];
         if let Some(indices) =
             s.sort

@@ -862,9 +862,18 @@ impl Game<'_> {
         if let Some(renderer) = self.renderer.as_mut() {
             let g = &self.settings.horizon;
             let budgeted = g.chunk_updates > 0 || g.upload_budget_kib > 0;
-            // The meshes, once copied, are freed by a worker (`Streaming::free`).
-            if !budgeted && self.pending_uploads.is_empty() && uploads.len() <= AUTO_UPLOADS_AT_ONCE
-            {
+            // The meshes, once copied, are freed by a worker (`Streaming::free`). Keep the
+            // small-batch path, but cap its total payload too: a few dense ocean sections can
+            // otherwise make one frame's upload much larger than the paced path allows.
+            let fast_path = !budgeted
+                && self.pending_uploads.is_empty()
+                && uploads.len() <= AUTO_UPLOADS_AT_ONCE
+                && uploads
+                    .iter()
+                    .map(|(_, mesh)| horizon_client::streaming::upload_mesh_bytes(mesh))
+                    .fold(0, |total, size| total.saturating_add(size))
+                    <= AUTO_UPLOAD_BYTES;
+            if fast_path {
                 horizon_client::spans::time("upload", || {
                     for (key, mesh) in &uploads {
                         renderer.upload(*key, mesh);
@@ -893,7 +902,7 @@ impl Game<'_> {
                         u64::from(g.upload_budget_kib) * 1024,
                     )
                 } else {
-                    (0, 0)
+                    (0, AUTO_UPLOAD_BYTES)
                 };
                 let (mut count, mut bytes) = (0, 0u64);
                 // Without the player's budgets, uploads stop once they took this
@@ -913,7 +922,10 @@ impl Game<'_> {
                         break;
                     };
                     let size = horizon_client::streaming::upload_mesh_bytes(mesh);
-                    if budget > 0 && bytes > 0 && bytes + size > budget {
+                    // Explicit budgets stop at their byte limit after one upload. Automatic
+                    // uploads also stop before another mesh would exceed their byte cap, while
+                    // always allowing the first mesh so a dense section cannot starve forever.
+                    if budget > 0 && bytes > 0 && bytes.saturating_add(size) > budget {
                         break;
                     }
                     let (key, mesh) = pending.pop_nearest().expect("checked above");
