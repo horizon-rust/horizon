@@ -3110,7 +3110,12 @@ fn write_region_batch(
             .or_default()
             .push((ChunkPos::new(x, z), record));
     }
-    for ((rx, rz), list) in by_region {
+    for ((rx, rz), mut list) in by_region {
+        // An oversized record replaces its `.mcc` as it is written, which a discard cannot take back: those go last,
+        // and nothing is written after a record that failed.
+        if failures.whole_files {
+            list.sort_by_key(|(_, record)| record.as_ref().map_or(0, |r| r.compressed.len()));
+        }
         #[cfg(any(test, feature = "test-failing-writes"))]
         if together::faults::refused(root, folder, (rx, rz)) {
             for (pos, _) in &list {
@@ -3166,6 +3171,9 @@ fn write_region_batch(
                         std::iter::once((pos.x, pos.z)),
                         format!("{folder} record {},{}: {e}", pos.x, pos.z),
                     );
+                    if failures.whole_files {
+                        break;
+                    }
                 }
             }
         }

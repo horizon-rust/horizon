@@ -450,3 +450,73 @@ fn a_record_that_cannot_be_written_holds_back_the_others_of_its_file() {
         assert!(disk.load_entities(1, 0).is_empty(), "{refused:?}");
     }
 }
+
+/// A record too large for the region file has a file of its own, which stays as it was when another record of the job
+/// cannot be written.
+#[test]
+fn a_record_that_cannot_be_written_leaves_an_oversized_one_of_its_file() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    let large = |mut seed| {
+        let data = (0..300_000).map(|_| random(&mut seed, 1 << 31) as i32);
+        let data = item("stone", 1, vec![("data", Tag::IntArray(data.collect()))]);
+        entity(2, "large", vec![data], vec![])
+    };
+    save.save_entities_later(vec![((0, 0), vec![large(1)]), ((1, 0), vec![cart(1, 5)])])
+        .unwrap();
+    save.flush().unwrap();
+    let external = level.join("entities/c.0.0.mcc");
+    let before = std::fs::read(&external).unwrap();
+    let fault: faults::Fault = Arc::new(|_, kind, chunk| kind == faults::RECORD && chunk == (1, 0));
+    faults::set(&level, Some(fault));
+    let changed = EntityEdit {
+        remove: HashSet::from([uuid(2)]),
+        add: vec![large(2)],
+    };
+    let left = EntityEdit {
+        remove: HashSet::from([uuid(1)]),
+        add: Vec::new(),
+    };
+    queue_job(
+        &save,
+        HashMap::from([((0, 0), changed), ((1, 0), left)]),
+        false,
+    );
+    let _ = save.flush();
+    assert_eq!(std::fs::read(&external).unwrap(), before);
+    faults::set(&level, None);
+}
+
+/// A cart was not written and its removal is still on its way: a level closing then does not write it after that.
+#[test]
+fn a_close_does_not_write_what_was_refused_past_an_edit_on_its_way() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    faults::set(&level, Some(Arc::new(|_, kind, _| kind == "entities")));
+    let came = EntityEdit {
+        remove: HashSet::new(),
+        add: vec![cart(1, 5)],
+    };
+    queue_job(&save, HashMap::from([((0, 0), came)]), false);
+    let _ = save.flush();
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let fault: faults::Fault = Arc::new(move |_, _, _| {
+        let _ = held.lock().unwrap().recv();
+        false
+    });
+    faults::set(&level, Some(fault));
+    let gone = EntityEdit {
+        remove: HashSet::from([uuid(1)]),
+        add: Vec::new(),
+    };
+    queue_job(&save, HashMap::from([((0, 0), gone)]), false);
+    save.write_refused(false).unwrap();
+    drop(release);
+    save.flush().unwrap();
+    faults::set(&level, None);
+    let disk = SaveDir::new(level, crate::save::LevelShape::OVERWORLD);
+    assert!(disk.load_entities(0, 0).is_empty());
+}

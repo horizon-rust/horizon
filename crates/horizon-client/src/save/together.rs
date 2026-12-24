@@ -694,14 +694,19 @@ impl SaveDir {
         !edits.removed().is_empty()
     }
 
-    /// As the server ends: what was refused and nobody loaded again since is written once more. With `wait`, what is
-    /// being written now counts too; without it, the caller learns of that from [`Self::ensure_durable`].
+    /// As a level closes: what was refused and nobody loaded again since is written once more. With `wait`, what is
+    /// being written now counts too. While an edit is still on its way nothing is written, as it may undo part of
+    /// what was refused; the caller learns of that from [`Self::ensure_durable`].
     pub fn write_refused(&self, wait: bool) -> Result<()> {
         if wait {
             self.wait_for_saves_together(Duration::from_secs(60));
         }
         let mut entities: HashMap<Key, EntityEdit> = HashMap::new();
-        for (key, edits) in &(self.entity_edits.lock().unwrap_or_else(|e| e.into_inner())).0 {
+        let edits = self.entity_edits.lock().unwrap_or_else(|e| e.into_inner());
+        if (edits.0.values().flat_map(BTreeMap::values)).any(|edit| edit.state != State::Failed) {
+            return Ok(());
+        }
+        for (key, edits) in &edits.0 {
             // No two of them have a say in the same entity.
             for failed in edits.values().filter(|edit| edit.state == State::Failed) {
                 let edit = entities.entry(*key).or_default();
@@ -709,6 +714,7 @@ impl SaveDir {
                 edit.add.extend(failed.edit.add.iter().cloned());
             }
         }
+        drop(edits);
         // Any job writes refused entity records again.
         let records = self.outstanding.refused_entities();
         if entities.is_empty() && records.is_empty() {
