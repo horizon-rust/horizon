@@ -58,7 +58,7 @@ impl Host for PregenHost<'_, '_> {
                     .is_some_and(|c| c.postprocess.is_empty())
         });
         // An aliased level's starts also reach the chunks across its edges. While regions hold part
-        // of the level, their chunks are not seen here: what this pass names stays.
+        // of the level, their chunks are not seen here: a later pass names these starts again.
         if moved
             && !chunks.alias().is_some()
             && let Some(swept) =

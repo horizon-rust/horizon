@@ -48,12 +48,6 @@ const STRIP_WIDTH: i32 = 256;
 const BAND_CHUNKS: i32 = 1024;
 /// How far a chunk reads structure starts (`ChunkGenerator.createReferences`).
 const START_REACH: i32 = 8;
-/// How far around the area chunks are decorated with it: its edge is lit beside finished chunks,
-/// and those need decorated neighbours.
-const DECORATED_HALO: i32 = 2;
-/// How far around a chunk starts are built at all: a worker that waits for another's start builds
-/// more of them meanwhile.
-const START_HALO: i32 = 24;
 /// Rows the sweep is past the last chunk a start reaches before it is forgotten: the start's own
 /// chunk has left the band by then and was saved.
 const FORGET_AFTER: i32 = 16;
@@ -119,13 +113,6 @@ impl Pregen {
             .is_some_and(|h| (x - self.center.0).abs() <= h)
     }
 
-    /// Whether the area holds a chunk within `reach` of a chunk.
-    fn within(&self, reach: i32, x: i32, z: i32) -> bool {
-        // Both shapes hold the square's chunk nearest the centre when they hold any of it.
-        let nearest = |at: i32, center: i32| at - (at - center).clamp(-reach, reach);
-        self.contains(nearest(x, self.center.0), nearest(z, self.center.1))
-    }
-
     /// The area's chunks in columns `x0..=x1` of row `z`.
     fn row_chunks(&self, x0: i32, x1: i32, z: i32) -> u64 {
         self.half_width(z - self.center.1).map_or(0, |h| {
@@ -177,15 +164,13 @@ impl Pregen {
         moved
     }
 
-    /// The chunks whose structure starts no chunk of the area needs any more, as a test for a
-    /// chunk: the area's chunks within [`START_REACH`] of them are done. A chunk outside the area
-    /// that reaches one decorated with it is not named, as part of its start may be placed and no
-    /// save holds it, nor is one that reaches another chunk `begun` outside the area: under
-    /// generation or loaded. None until the sweep has gone on far enough to name more.
+    /// The chunks whose structure starts no chunk needs any more, as a test for a chunk: every
+    /// chunk within [`START_REACH`] of them is in the area and done, and none of those is `begun`
+    /// (under generation or loaded). None until the sweep has gone on far enough to name more.
     ///
-    /// A chunk that reaches past the area is named once at most: a chunk out there may have placed
-    /// part of its start and be gone by the next call. Any other is named at every call at which
-    /// it reaches no `begun` chunk, as all that could place its start are done.
+    /// A chunk that reaches past the area is never named: a chunk out there, decorated with the
+    /// area or for a player, may have placed part of its start and be gone, and no save need hold
+    /// what it placed.
     pub fn take_swept(
         &mut self,
         begun: impl Iterator<Item = (i32, i32)>,
@@ -199,7 +184,7 @@ impl Pregen {
         if now.1 < next.max(first + START_REACH + FORGET_AFTER) {
             return None;
         }
-        let before = self.forgotten.replace(now);
+        self.forgotten = Some(now);
         let this = &*self;
         // By 16x16 cell, as many players can have tens of thousands loaded.
         let mut begun_in = HashMap::<_, Vec<_>>::new();
@@ -209,16 +194,11 @@ impl Pregen {
         let cells = |at: i32| (at - START_REACH) >> 4..=(at + START_REACH) >> 4;
         let near = |at: i32, to: i32| (at - to).abs() <= START_REACH;
         Some(move |x, z| {
-            if !this.swept(now, x, z) {
-                return false;
-            }
-            let inside = this.reaches_only_the_area(x, z);
-            (inside || before.is_none_or(|before| !this.swept(before, x, z)))
+            this.swept(now, x, z)
                 && !cells(x)
                     .flat_map(|cx| cells(z).map(move |cz| (cx, cz)))
                     .filter_map(|cell| begun_in.get(&cell))
                     .flatten()
-                    .filter(|&&at| inside || !this.contains(at.0, at.1))
                     .any(|&at| near(at.0, x) && near(at.1, z))
         })
     }
@@ -233,17 +213,15 @@ impl Pregen {
         })
     }
 
-    /// Whether the area's chunks within [`START_REACH`] of a chunk were done [`FORGET_AFTER`] rows
-    /// before the sweep came to row `row` of strip `strip`, and the chunk's start is in its save
-    /// or not placed at all.
+    /// Whether all chunks within [`START_REACH`] of a chunk are the area's and were done
+    /// [`FORGET_AFTER`] rows before the sweep came to row `row` of strip `strip`. The chunk's start
+    /// is in its save by then.
     fn swept(&self, (strip, row): (usize, i32), x: i32, z: i32) -> bool {
         let (x0, x1) = self.strips[strip];
         let last = strip + 1 == self.strips.len();
         (last || x + START_REACH <= x1)
             && (x + START_REACH < x0 || z + START_REACH + FORGET_AFTER < row)
-            && (self.contains(x, z)
-                || self.within(START_HALO, x, z)
-                    && !self.within(DECORATED_HALO + START_REACH, x, z))
+            && self.reaches_only_the_area(x, z)
     }
 
     /// The chunks of the band's first row, which it waits for.
@@ -302,9 +280,8 @@ mod tests {
         }
     }
 
-    /// A start is forgotten only when the area's chunks it reaches are done, once if it reaches
-    /// past the area, and only the last rows' are left at the end. One outside the area is
-    /// forgotten only when it reaches no chunk decorated with the area.
+    /// A start is forgotten only when the chunks it reaches are done, and only the last rows' are
+    /// left at the end. One that reaches past the area stays.
     #[test]
     fn starts_are_forgotten_behind_the_sweep() {
         for (shape, radius) in [
@@ -332,66 +309,52 @@ mod tests {
                 };
                 for x in center.0 - radius - 40..=center.0 + radius + 40 {
                     for z in center.1 - radius - 40..=center.1 + radius + 40 {
-                        if !swept(x, z) {
-                            continue;
-                        }
-                        if !forgotten.insert((x, z)) {
-                            assert!(area.reaches_only_the_area(x, z), "{x} {z} twice");
+                        if !swept(x, z) || !forgotten.insert((x, z)) {
                             continue;
                         }
                         assert!(
                             near(x, z, 8).all(|at| done.contains(&at)),
                             "{x} {z} still needed"
                         );
-                        assert!(
-                            area.contains(x, z) || near(x, z, 2 + 8).next().is_none(),
-                            "{x} {z} may be placed in part"
-                        );
+                        assert_eq!(near(x, z, 8).count(), 17 * 17, "{x} {z} reaches past it");
                     }
                 }
             }
             let last_rows = center.1 + radius - 8 - 16 - 8;
-            for &(x, z) in done.iter().filter(|at| at.1 < last_rows) {
+            let inside = |&&(x, z): &&(i32, i32)| near(x, z, 8).count() == 17 * 17;
+            for (x, z) in done.iter().filter(|at| at.1 < last_rows).filter(inside) {
                 assert!(
-                    forgotten.contains(&(x, z)),
+                    forgotten.contains(&(*x, *z)),
                     "{shape:?} {radius}: {x} {z} kept"
                 );
-            }
-            for beside in 11..=24 {
-                for x in [-radius - beside, radius + beside] {
-                    assert!(forgotten.contains(&(center.0 + x, center.1)), "{x} kept");
-                }
             }
         }
     }
 
-    /// The starts that reach a chunk begun beside the area stay.
+    /// A chunk beside the area may place part of a start and be gone before the first pass: no
+    /// start that reaches past the area is named, though nothing is begun at any pass.
     #[test]
-    fn starts_near_a_chunk_begun_outside_are_kept() {
+    fn starts_that_reach_past_the_area_are_kept() {
         let mut p = Pregen::new((0, 0), 60, Shape::Square);
-        let begun = [(65, 0), (-70, -20)];
         let mut forgotten = std::collections::HashSet::new();
         while !p.finished() {
             let z = p.row;
             p.advance(|_, at| at == z);
-            if let Some(swept) = p.take_swept(begun.into_iter()) {
+            if let Some(swept) = p.take_swept(std::iter::empty()) {
                 let near = (-90..=90).flat_map(|x| (-90..=90).map(move |z| (x, z)));
                 forgotten.extend(near.filter(|&(x, z)| swept(x, z)));
             }
         }
-        for at in [(0, 0), (56, 0), (57, -9), (71, -9), (74, 0)] {
+        for at in [(0, 0), (52, 0), (-52, -20), (52, -52)] {
             assert!(forgotten.contains(&at), "{at:?} kept");
         }
-        for at in [(-60, -20), (-79, -20), (-71, -29), (-71, -11)] {
-            assert!(forgotten.contains(&at), "{at:?} kept");
+        // (65, 0) reaches the starts of (57, 0) to (73, 0).
+        for at in [(53, 0), (57, 0), (71, 0), (73, 0), (-53, -20), (0, -53)] {
+            assert!(!forgotten.contains(&at), "{at:?} forgotten");
         }
-        let mut kept = ((57..=73).flat_map(|x| (-8..=8).map(move |z| (x, z))))
-            .chain((-78..=-62).flat_map(|x| (-28..=-12).map(move |z| (x, z))));
-        assert!(kept.all(|at| !forgotten.contains(&at)));
     }
 
     /// A start in the area that a loaded chunk still reads is forgotten once that chunk is gone.
-    /// One that a chunk beside the area may have placed in part stays after that chunk is gone.
     #[test]
     fn a_start_kept_for_a_loaded_chunk_is_forgotten_after_it() {
         const GONE: i32 = 40;
@@ -401,7 +364,7 @@ mod tests {
             let z = p.row;
             p.advance(|_, at| at == z);
             let row = p.row;
-            let begun = [(0, 0), (65, 0)].into_iter().filter(|_| row < GONE);
+            let begun = [(0, 0)].into_iter().filter(|_| row < GONE);
             if let Some(swept) = p.take_swept(begun) {
                 let near = (-80..=80).flat_map(|x| (-20..=20).map(move |z| (x, z)));
                 for at in near.filter(|&(x, z)| swept(x, z)) {
@@ -413,8 +376,6 @@ mod tests {
             assert!(forgotten[&at] >= GONE, "{at:?} forgotten too early");
         }
         assert!(forgotten[&(9, 0)] < GONE);
-        let mut beside = (57..=73).flat_map(|x| (-8..=8).map(move |z| (x, z)));
-        assert!(beside.all(|at| !forgotten.contains_key(&at)));
     }
 
     #[test]
