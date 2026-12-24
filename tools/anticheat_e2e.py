@@ -47,11 +47,13 @@ in a flat world (creative unless the check says otherwise: the bots fly). Build 
 """
 import argparse
 from concurrent.futures import ThreadPoolExecutor
+import hashlib
 import json
 import os
 from pathlib import Path
 import queue
 import random
+import re
 import shutil
 import socket
 import subprocess
@@ -855,6 +857,33 @@ def check_combat(bins, scratch, out, seconds):
           f'fair bot attacked {fair["attacks"]} times, never flagged; health left: {health}')
 
 
+def exported_events(text):
+    """The payloads of a JSONL export, in order, once every row is on the hash chain."""
+    events, expected = [], (0, '0' * 64)
+    for number, line in enumerate(text.splitlines(), 1):
+        row = json.loads(line)
+        # The hash covers the payload as written: `payload` is the envelope's last field.
+        payload = line.split('"payload":', 1)[1][:-1]
+        digest = hashlib.sha256(f'{row["seq"]}:{row["prev_hash"]}:{payload}'.encode()).hexdigest()
+        if row['integrity_hash'] != digest:
+            raise Failed(f'export row {number}: its hash does not match its content: {line}')
+        if (row['seq'], row['prev_hash']) != expected:
+            raise Failed(f'export row {number}: it does not follow the row before it: {line}')
+        events.append(row['payload'])
+        expected = (row['seq'] + 1, digest)
+    return events
+
+
+def check_exported_case(events, case, player, check, decision, note):
+    """The export holds a flag of `player` by `check` in `case`, and the console's label for that case."""
+    flag = {'event': 'flag', 'case_id': case, 'player_name': player, 'check': check}
+    label = {'event': 'moderator_label', 'case_id': case, 'decision': decision, 'moderator': 'Console', 'note': note}
+    for wanted in (flag, label):
+        if not any(wanted.items() <= event.items() for event in events):
+            raise Failed(f'moderator-flow: no exported row has {wanted}, among {len(events)} rows:\n'
+                         + '\n'.join(map(json.dumps, events[-10:])))
+
+
 def check_moderator_flow(bins, scratch, out, seconds):
     """End-to-end moderator flow: flag -> case -> /anticheat cases/case/label -> hash-chained JSONL export."""
     folder = scratch / 'moderator-flow'
@@ -867,22 +896,35 @@ def check_moderator_flow(bins, scratch, out, seconds):
             server.wait_for('MTarget0 joined the game', 120)
             bots(bins, port, out, 'MNoSwing', 1, 'stand', min(seconds, 15), '--attack', 'MTarget0', '--no-swing')
             target.result()
-        server.console('anticheat status')
-        server.console('anticheat cases')
-        server.console('anticheat top')
-        server.console('anticheat case 1')
-        server.console('anticheat label 1 cheat verified by e2e')
-        time.sleep(1)
+        def ask(command, answer):
+            """Run `command` and return the match of the console line that answers it."""
+            seen = len(server.since(0))
+            server.console(command)
+            deadline = time.time() + 30
+            while time.time() < deadline:
+                for line in server.since(0)[seen:]:
+                    if found := re.search(answer, line):
+                        return found
+                time.sleep(0.1)
+            raise Failed(f'moderator-flow: "{command}" was not answered with {answer!r}:\n'
+                         + '\n'.join(server.since(0)[seen:][-20:]))
+
+        player, note = 'MNoSwing0', 'verified by e2e'
+        ask('anticheat status', r'Anticheat: enabled=true, .*cases=[1-9]')
+        case, check = ask('anticheat cases', rf'#(\d+) {player} \| (combat) \| ').groups()
+        ask('anticheat top', player)
+        ask(f'anticheat case {case}', rf'Case #{case} .+ {player} \({check}, ')
+        ask(f'anticheat label {case} cheat {note}', rf"#{case}\b.*labeled as 'cheat'")
+        ask(f'anticheat case {case}', rf'Label: cheat by Console \({note}\)')
     finally:
         server.stop()
-    console = (out / 'moderator-flow-server.log').read_text()
-    for needle in ('Anticheat: enabled=true', 'Priority cases:', 'Case #1', 'labeled as \'cheat\''):
-        if needle not in console:
-            raise Failed(f'moderator-flow: missing "{needle}" in server output:\n{console[-1500:]}')
     jsonl = folder / 'logs/anticheat-events.jsonl'
-    if not jsonl.exists() or '"integrity_hash"' not in jsonl.read_text():
-        raise Failed('moderator-flow: hash-chained JSONL export was not written')
-    print('moderator-flow: case created, /anticheat commands and hash-chained JSONL export verified')
+    if not jsonl.exists():
+        raise Failed('moderator-flow: no JSONL export was written')
+    events = exported_events(jsonl.read_text(encoding='utf-8'))
+    check_exported_case(events, int(case), player, check, 'cheat', note)
+    print(f'moderator-flow: case #{case} ({player}, {check}) created, shown and labeled; its flag and label are in '
+          f'the JSONL export, whose {len(events)} rows are all on the hash chain')
 
 
 def check_prediction_water(bins, scratch, out, seconds):
