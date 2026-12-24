@@ -3084,7 +3084,7 @@ fn configure(
 /// appends ` (Velocity)` to the brand the server sent, so we accept both
 /// `"horizon"` and `"horizon (Velocity)"` explicitly without matching
 /// arbitrary `"horizon (...)"` prefixes.
-fn horizon_server_brand(brand: &str) -> bool {
+pub fn horizon_server_brand(brand: &str) -> bool {
     matches!(brand, "horizon" | "horizon (Velocity)")
 }
 

@@ -8630,3 +8630,74 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
         },
     );
 }
+
+/// `ClientHost::client_item_entity_stack` after the server replaces a drawn stack with an empty
+/// one: the item is still drawn, and the read says what was sent.
+#[test]
+#[ignore = "daily"]
+fn an_emptied_dropped_item_reads_no_stack() {
+    use super::super::{execution_role::ExecutionRole, native_entity_refs::tests::with_game};
+    use horizon_client::level_loading::Reason;
+    use horizon_protocol::{
+        connection::Pipe,
+        entity_data::{Value, serializer},
+        item::Stack,
+        packets::play::{self, Clientbound as C, SpawnInfo},
+    };
+
+    with_game(|game| {
+        game.options.execution_role = ExecutionRole::Client;
+        let (client, _server) = Pipe::pair();
+        game.connect_local(client, "EmptiedDropTest").unwrap();
+        let spawn = SpawnInfo {
+            dimension_type: 0,
+            dimension: "minecraft:overworld".into(),
+            game_type: 0,
+            previous_game_type: None,
+            flat: true,
+            last_death: None,
+            portal_cooldown: 0,
+            sea_level: 63,
+        };
+        game.enter_remote_dimension(&spawn, false, Reason::Other);
+        let remote = game.remote.as_mut().unwrap();
+        remote.logged_in = true;
+        remote.entity_id = 7;
+        let kind = remote
+            .builtin
+            .get("minecraft:entity_type")
+            .unwrap()
+            .id("minecraft:item")
+            .unwrap();
+        let stone = remote
+            .builtin
+            .get("minecraft:item")
+            .unwrap()
+            .id("minecraft:stone")
+            .unwrap();
+        game.handle_packet(C::AddEntity(play::AddEntity {
+            id: 31,
+            uuid: 9,
+            kind,
+            position: [10.0, 64.0, 12.0],
+            velocity: [0.0; 3],
+            pitch: 0,
+            yaw: 0,
+            head_yaw: 0,
+            data: 0,
+        }))
+        .unwrap();
+        let item = game.entity(31).unwrap();
+        let mut send = |stack: Option<Stack>| {
+            game.handle_packet(C::SetEntityData(play::SetEntityData {
+                id: 31,
+                values: vec![(8, serializer::ITEM_STACK, Value::Item(stack))],
+            }))
+            .unwrap();
+            let host: &dyn mod_api::ClientHost = game;
+            host.client_item_entity_stack(item).map(|s| s.count())
+        };
+        assert_eq!(send(Some(Stack::new(stone, 5))), Some(5));
+        assert_eq!(send(None), None);
+    });
+}

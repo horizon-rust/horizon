@@ -627,6 +627,8 @@ impl Game<'_> {
     /// border, the rules and the level data. What it changed itself and the global tick has not applied yet is
     /// applied again on top, so its own players never see the old value come back.
     pub(super) fn read_global(&mut self) {
+        // A region's tick begins here, so what a game latches per tick is latched before its players' packets.
+        self.begin_game_tick();
         let Some(id) = self.region_id() else {
             return;
         };

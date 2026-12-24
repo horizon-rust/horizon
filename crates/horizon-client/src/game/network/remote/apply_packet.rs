@@ -198,6 +198,8 @@ impl Game<'_> {
                 self.cooldowns = Default::default();
                 self.shield_cooldown = 0;
                 self.stats = Default::default();
+                // handleLogin's new ClientLevel owns the maps; a Respawn carries them over.
+                self.maps.forget_level();
                 self.mining = None;
                 self.potions.effects.clear();
                 self.riding = None;
@@ -1299,8 +1301,18 @@ impl Game<'_> {
                         collector,
                     );
                 }
+                // `handleTakeItemEntity` shrinks a dropped item by the packet's amount and
+                // removes it only when empty.
+                let rest = self
+                    .dropped
+                    .iter_mut()
+                    .find(|d| d.id == p.item as u32)
+                    .and_then(|d| {
+                        d.stack.count = d.stack.count.saturating_sub(p.amount.max(0) as u32);
+                        (d.stack.count > 0).then_some(())
+                    });
                 // An orb stays: the server may still hold merged ones in it.
-                if !orb {
+                if !orb && rest.is_none() {
                     self.remove_entity(p.item);
                 }
             }

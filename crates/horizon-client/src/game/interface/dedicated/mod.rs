@@ -449,7 +449,7 @@ impl ForceUpgrade {
 fn force_upgrade_existing_world(
     world_dir: &Path,
     upgrade: ForceUpgrade,
-    _lock: horizon_client::save::SessionLock,
+    _lock: &horizon_client::save::SessionLock,
 ) -> Result<()> {
     // A native world is refused before anything reads or writes it further: its
     // `level.dat` is a guard, not level data to upgrade. The caller holds the
@@ -2585,13 +2585,10 @@ impl Game<'_> {
         let world_dir = std::env::current_dir()?.join(&universe).join(&level_name);
         let level_data_step = startup::step("server.level_data");
         // Main.main's `validateAndCreateAccess`, before anything reads or writes the world: a
-        // world holding a symbolic link is refused, so no write goes through one.
+        // world holding a symbolic link is refused, so no write goes through one, and so is a
+        // world another server has open.
         horizon_client::title::world_management::validate_world_folder(&world_dir)?;
-        let upgrade = force_upgrade
-            .map(|upgrade| {
-                horizon_client::save::SessionLock::acquire(&world_dir).map(|lock| (upgrade, lock))
-            })
-            .transpose()?;
+        let lock = horizon_client::save::SessionLock::acquire(&world_dir)?;
         // A native world has no `level.dat_old` recovery to run: its guard and
         // stores are validated read-only first, and only a genuinely new world
         // gets fresh generator settings written. A new world's pack selection
@@ -2624,8 +2621,8 @@ impl Game<'_> {
         };
         let initial_packs = captured_packs.into_inner();
         drop(level_data_step);
-        if let Some((upgrade, lock)) = upgrade.filter(|_| !new_world) {
-            force_upgrade_existing_world(&world_dir, upgrade, lock)?;
+        if let Some(upgrade) = force_upgrade.filter(|_| !new_world) {
+            force_upgrade_existing_world(&world_dir, upgrade, &lock)?;
         }
         // Main.main: the warning, then the safe selection the world loads with (`safe_mode`).
         let safe_mode = safe_mode
@@ -2765,7 +2762,7 @@ impl Game<'_> {
         // The mods' common and server configs, read before the server starts.
         self.native_configs_server_start(&world_dir, true);
         if !new_world {
-            biome_regions::choose(&world_dir)?;
+            biome_regions::choose(&world_dir, &lock)?;
         }
         // Read before the levels are made: each one's block ticks take it (`Levels::new_ticks`).
         self.levels
@@ -2816,7 +2813,10 @@ impl Game<'_> {
             Arc::new(crate::game::api_values::game_rule_registry()),
         )?
         .with_feature_seed_salt(feature_seed_salt)
-        .with_structure_seed_salt(structure_seed_salt);
+        .with_structure_seed_salt(structure_seed_salt)
+        // Keep the original guard until safe mode has saved or rolled back, even
+        // if preparation drops the request or the prepared world on error.
+        .with_session_lock(lock.clone());
         request.initial_packs = initial_packs;
         drop(before_world_step);
         let prepared = self.prepare_world_and_rules(request)?;
@@ -2838,6 +2838,7 @@ impl Game<'_> {
         if let Some(safe_mode) = safe_mode {
             safe_mode.keep(self);
         }
+        drop(lock);
         // Two mods take over one vanilla root and no `command-override` line picks one.
         let conflicts = self.native_commands.conflicts();
         if !conflicts.is_empty() {
@@ -6255,7 +6256,7 @@ mod force_upgrade_tests {
 
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, lock).unwrap());
+        let lines = capture_log(|| force_upgrade_existing_world(&dir, upgrade, &lock).unwrap());
 
         let saved = RegionFile::open(&file)
             .unwrap()
@@ -6288,7 +6289,7 @@ mod force_upgrade_tests {
             .unwrap();
         let upgrade = ForceUpgrade::requested(true, false, false).unwrap();
         let lock = horizon_client::save::SessionLock::acquire(&dir).unwrap();
-        let error = force_upgrade_existing_world(&dir, upgrade, lock)
+        let error = force_upgrade_existing_world(&dir, upgrade, &lock)
             .expect_err("native world should refuse --forceUpgrade");
         let _ = std::fs::remove_dir_all(&dir);
         assert!(
