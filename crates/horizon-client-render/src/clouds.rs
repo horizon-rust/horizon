@@ -163,7 +163,7 @@ type Texture = (u32, u32, Vec<bool>);
 /// Per-frame cloud inputs. Resources are immutable for the renderer's lifetime:
 /// resource-pack reloads replace the renderer and its cache together.
 pub struct Input<'a> {
-    pub texture: &'a Texture,
+    pub texture: &'a (u32, u32, Vec<bool>),
     pub uv: [f32; 2],
     pub camera: glam::DVec3,
     /// Camera-sampled `visual/cloud_height` (`EnvironmentAttributes.CLOUD_HEIGHT`).
@@ -857,8 +857,9 @@ struct Drawn {
 
 impl Drawn {
     /// How many cells `key`'s mesh stands from this one, if this one may still be drawn in its
-    /// place: the same shape moved by at most one snap step, the far cells it leaves uncovered
-    /// past the fog (see [`SNAP_CELLS`]). `size`: the texture's, which the cells wrap around.
+    /// place: the same shape moved by at most one snap step, and not one with inward faces,
+    /// which surround the camera's own cell. `size`: the texture's, which the cells wrap
+    /// around.
     fn stands_for(&self, key: &MeshKey, size: (u32, u32)) -> Option<[i64; 2]> {
         let same = MeshKey {
             cell_x: self.key.cell_x,
@@ -870,7 +871,9 @@ impl Drawn {
             (key.cell_z - self.key.cell_z, i64::from(size.1)),
         ]
         .map(|(d, len)| (d + len / 2).rem_euclid(len.max(1)) - len / 2);
-        (same == self.key && moved.iter().all(|d| d.abs() <= SNAP_CELLS)).then_some(moved)
+        let inside = key.top && key.bottom && moved != [0, 0];
+        (same == self.key && !inside && moved.iter().all(|d| d.abs() <= SNAP_CELLS))
+            .then_some(moved)
     }
 }
 
@@ -956,44 +959,58 @@ impl Job {
     }
 }
 
-/// The renderer's clouds. A flight needs a new mesh every [`SNAP_CELLS`] cells, milliseconds
+/// Where the renderer keeps the mesh it draws: its builder and the GPU buffers, with their
+/// sizes in vertices and indices.
+pub(crate) struct Target<'a> {
+    pub mesh: &'a mut Mesh,
+    pub vertices: &'a mut wgpu::Buffer,
+    pub capacity: &'a mut u64,
+    pub indices: &'a mut wgpu::Buffer,
+    pub index_capacity: &'a mut u64,
+}
+
+impl Target<'_> {
+    fn take(&mut self, built: Built) -> Drawn {
+        *self.mesh = built.mesh;
+        *self.vertices = built.vertices;
+        *self.capacity = built.drawn.quads.max(1) as u64 * 4;
+        *self.indices = built.indices;
+        *self.index_capacity = built.drawn.quads.max(1) as u64 * 6;
+        built.drawn
+    }
+}
+
+/// When the clouds get a new mesh. A flight needs one every [`SNAP_CELLS`] cells, milliseconds
 /// of building and copying: that one is built on a thread of its own while the mesh before it,
 /// which covers the same clouds, stays drawn. Every other change (the first mesh, the camera
 /// entering or leaving the layer, a jump) is built by the frame that needs it.
-pub(crate) struct Layer {
-    pub vertices: wgpu::Buffer,
-    pub indices: wgpu::Buffer,
+#[derive(Default)]
+pub(crate) struct Rebuild {
     drawn: Option<Drawn>,
-    /// The builder, with the room its last mesh took; a pending build has it.
-    mesh: Option<Mesh>,
     pending: Option<std::thread::JoinHandle<Option<Built>>>,
     /// The texture's copy a build on another thread reads, and which texture it copied.
     texture: Option<(usize, Arc<Texture>)>,
 }
 
-impl Layer {
-    /// Clouds drawn from `vertices` and `indices` once a frame has some: each holds a quad.
-    pub fn new(vertices: wgpu::Buffer, indices: wgpu::Buffer) -> Self {
-        Self {
-            vertices,
-            indices,
-            drawn: None,
-            mesh: None,
-            pending: None,
-            texture: None,
-        }
-    }
-
+impl Rebuild {
     /// Builds the mesh again on the next `prepare`.
     pub fn forget(&mut self) {
         self.drawn = None;
         self.pending = None;
     }
 
+    /// [`Self::forget`], and drops the texture's copy, for a world that left.
+    pub fn release(&mut self) {
+        self.forget();
+        self.texture = None;
+    }
+
+    /// Of the mesh drawn.
     pub fn tiles(&self) -> &[CloudTile] {
         self.drawn.as_ref().map_or(&[], |d| &d.tiles)
     }
 
+    /// Of the mesh drawn.
     pub fn tile_top(&self) -> f32 {
         self.drawn.as_ref().map_or(0.0, |d| d.top)
     }
@@ -1001,6 +1018,7 @@ impl Layer {
     /// This frame's quads and uniform; `None` where there was no video memory for the mesh.
     pub fn prepare(
         &mut self,
+        mut target: Target<'_>,
         device: &wgpu::Device,
         queue: &submit::Queue,
         input: &Input<'_>,
@@ -1008,48 +1026,58 @@ impl Layer {
         if self.pending.as_ref().is_some_and(|p| p.is_finished()) {
             let built = self.pending.take().expect("checked above").join();
             match built.unwrap_or_else(|e| std::panic::resume_unwind(e)) {
-                Some(built) => self.take(built),
+                Some(built) => self.drawn = Some(target.take(built)),
                 // No room: build it here, which says so.
                 None => self.drawn = None,
             }
         }
-        let (key, mut uniform) = input.state();
+        let (key, uniform) = input.state();
         let size = (input.texture.0, input.texture.1);
         if let Some(drawn) = &self.drawn {
             if drawn.key == key {
                 return Some((drawn.quads, uniform));
             }
             if let Some([x, z]) = drawn.stands_for(&key, size) {
-                uniform.offset[0] -= (x * 12) as f32;
-                uniform.offset[2] -= (z * 12) as f32;
+                let mut stood = uniform;
+                stood.offset[0] -= (x * 12) as f32;
+                stood.offset[2] -= (z * 12) as f32;
                 let quads = drawn.quads;
-                if self.pending.is_none() {
-                    self.start(device, queue, input);
+                // The cells it lacks are past the fog only while the camera is at most a
+                // cell further from its origin than it gets before a snap.
+                let reach = -(SNAP_CELLS + 1) as f32 * 12.0..=12.0;
+                let near = [0, 2].iter().all(|&a| reach.contains(&stood.offset[a]));
+                if near && (self.pending.is_some() || self.start(target.mesh, device, queue, input))
+                {
+                    return Some((quads, stood));
                 }
-                return Some((quads, uniform));
             }
         }
         self.pending = None;
         let job = self.job(input);
-        let mesh = self.mesh.take().unwrap_or_default();
+        let mesh = std::mem::take(target.mesh);
         let built = job.build(mesh, device, &queue.unordered(), true)?;
-        let quads = built.drawn.quads;
-        self.take(built);
+        let drawn = target.take(built);
+        let quads = drawn.quads;
+        self.drawn = Some(drawn);
         Some((quads, uniform))
     }
 
-    fn start(&mut self, device: &wgpu::Device, queue: &submit::Queue, input: &Input<'_>) {
+    /// Starts the next mesh on a thread of its own; `false` where there was none to be had.
+    fn start(
+        &mut self,
+        mesh: &mut Mesh,
+        device: &wgpu::Device,
+        queue: &submit::Queue,
+        input: &Input<'_>,
+    ) -> bool {
         let job = self.job(input);
-        let mesh = self.mesh.take().unwrap_or_default();
+        let mesh = std::mem::take(mesh);
         let (device, queue) = (device.clone(), queue.unordered());
         let spawned = std::thread::Builder::new()
             .name("cloud mesh".to_owned())
             .spawn(move || job.build(mesh, &device, &queue, false));
-        match spawned {
-            Ok(thread) => self.pending = Some(thread),
-            // No thread to be had: the next frame builds it itself.
-            Err(_) => self.drawn = None,
-        }
+        self.pending = spawned.ok();
+        self.pending.is_some()
     }
 
     fn job(&mut self, input: &Input<'_>) -> Job {
@@ -1074,13 +1102,6 @@ impl Layer {
             color: input.color,
         }
     }
-
-    fn take(&mut self, built: Built) {
-        self.vertices = built.vertices;
-        self.indices = built.indices;
-        self.drawn = Some(built.drawn);
-        self.mesh = Some(built.mesh);
-    }
 }
 
 #[cfg(test)]
@@ -1102,7 +1123,9 @@ mod tests {
                 mapped_at_creation: false,
             })
         };
-        let mut layer = Layer::new(quad(), quad());
+        let (mut mesh, mut vertices, mut indices) = (Mesh::default(), quad(), quad());
+        let (mut capacity, mut index_capacity) = (4, 4);
+        let mut rebuild = Rebuild::default();
         // Every cell filled, on a texture 256 cells wide: the camera starts in cell 0.
         let texture = (256, 256, vec![true; 256 * 256]);
         let mut input = Input {
@@ -1116,17 +1139,29 @@ mod tests {
             fast: true,
             color: [1.0; 4],
         };
-        let (quads, first) = layer.prepare(&device, &queue, &input).expect("room");
+        let mut prepare = |rebuild: &mut Rebuild, input: &Input<'_>| {
+            let target = Target {
+                mesh: &mut mesh,
+                vertices: &mut vertices,
+                capacity: &mut capacity,
+                indices: &mut indices,
+                index_capacity: &mut index_capacity,
+            };
+            rebuild
+                .prepare(target, &device, &queue, input)
+                .expect("room")
+        };
+        let (quads, first) = prepare(&mut rebuild, &input);
         assert!(quads > 0);
         assert_eq!(first.offset()[0], -1.0);
         // One snap step (4 cells of 12 blocks): the mesh of cell 0 stays, 49 blocks behind.
         input.camera.x += 48.0;
-        let (_, stood) = layer.prepare(&device, &queue, &input).expect("room");
+        let (_, stood) = prepare(&mut rebuild, &input);
         assert_eq!(stood.offset()[0], -49.0);
         // The next mesh, of cell 4, takes over: 1 block behind.
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
         loop {
-            let (_, uniform) = layer.prepare(&device, &queue, &input).expect("room");
+            let (_, uniform) = prepare(&mut rebuild, &input);
             if uniform.offset()[0] == -1.0 {
                 break;
             }
@@ -1138,10 +1173,14 @@ mod tests {
         }
         // Across the texture's edge the mesh before it still stands one step back.
         input.camera.x = 1.0 - 48.0;
-        layer.prepare(&device, &queue, &input).expect("room");
+        prepare(&mut rebuild, &input);
         input.camera.x = 1.0;
-        let (_, wrapped) = layer.prepare(&device, &queue, &input).expect("room");
+        let (_, wrapped) = prepare(&mut rebuild, &input);
         assert_eq!(wrapped.offset()[0], -49.0);
+        // The last build is done with the device before the test lets go of it.
+        if let Some(pending) = rebuild.pending.take() {
+            pending.join().expect("the build");
+        }
     }
     #[test]
     fn cached_mesh_tracks_geometry_but_not_subcell_motion_or_color() {
