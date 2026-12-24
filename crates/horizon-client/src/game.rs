@@ -11629,6 +11629,7 @@ impl Game<'_> {
                         .profiler
                         .frame(self.debug, now.elapsed(), &frame_spans);
                     let mut perf_times = None;
+                    let overlay = self.screen_over_playing();
                     if let Some(r) = self.renderer.as_mut() {
                         let cpu = now.elapsed().saturating_sub(r.last_wait);
                         horizon_threads::work::tick_end(cpu.as_nanos() as u64);
@@ -11667,6 +11668,7 @@ impl Game<'_> {
                             // some always loads.
                             let counts = !exporting
                                 && self.title.is_none()
+                                && !overlay
                                 && self.screen == Screen::Playing
                                 && self.focused
                                 && self.last_input.elapsed() < Duration::from_secs(60);
@@ -11675,6 +11677,7 @@ impl Game<'_> {
                                     &self.settings.horizon,
                                     self.settings.render_distance,
                                     self.dim.id(),
+                                    self.settings.vsync,
                                 ),
                                 r,
                                 presented_elapsed

@@ -100,7 +100,7 @@ const TIMING_MS: f32 = 5_000.0;
 
 /// What must stay the same for two times to compare: the settings, the render distance, the
 /// dimension, the image's size and the shader pack's load (`Renderer::pack_loads`).
-type Setup = (Graphics, i32, &'static str, [u32; 2], u32);
+type Setup = (Graphics, i32, &'static str, [u32; 2], u32, bool);
 
 /// Notices, once per run, that the game got far slower than it was in the last ten minutes with
 /// nothing changed, and logs what a bug report needs: such a slowdown is gone after a restart, and
@@ -143,7 +143,7 @@ impl SlowdownWatch {
     /// doesn't count (a screen open, a window in the background, an idle player).
     pub(super) fn frame(
         &mut self,
-        (g, render_distance, dimension): (&Graphics, i32, &'static str),
+        (g, render_distance, dimension, vsync): (&Graphics, i32, &'static str, bool),
         r: &Renderer,
         times: Option<(f32, f32)>,
     ) {
@@ -157,11 +157,12 @@ impl SlowdownWatch {
         let size = [r.config.width, r.config.height];
         let pack = r.pack_loads();
         let same = self.setup.as_ref().is_some_and(|s| {
-            s.0 == *g && (s.1, s.2, s.3, s.4) == (render_distance, dimension, size, pack)
+            s.0 == *g
+                && (s.1, s.2, s.3, s.4, s.5) == (render_distance, dimension, size, pack, vsync)
         });
         if !same {
             *self = Self {
-                setup: Some((g.clone(), render_distance, dimension, size, pack)),
+                setup: Some((g.clone(), render_distance, dimension, size, pack, vsync)),
                 ..Self::default()
             };
         }
@@ -175,7 +176,9 @@ impl SlowdownWatch {
     /// The game is not being played now: passes being timed for the line stop costing time. The
     /// next verdict starts them again if it is still slow then.
     fn interrupt(&mut self) {
-        self.found = None;
+        if self.found.take().is_some() {
+            self.window.iter_mut().for_each(Vec::clear);
+        }
     }
 
     /// One frame's CPU, GPU (where it was read) and waiting time; a slowdown once its passes were
@@ -184,9 +187,21 @@ impl SlowdownWatch {
         if self.done {
             return None;
         }
+        for (window, time) in self.window.iter_mut().zip(times) {
+            window.extend(time);
+        }
         if let Some((slowdown, left_ms)) = &mut self.found {
             *left_ms -= frame_ms;
             if *left_ms > 0.0 {
+                return None;
+            }
+            // A burst can straddle the three windows and end before capture starts.
+            // Keep the one report for a capture that actually measured the slowdown.
+            let captured = self.window.each_mut().map(|w| median(w));
+            if !(0..3)
+                .any(|i| slowdown.is_slow(i, slowdown.now[i]) && slowdown.is_slow(i, captured[i]))
+            {
+                self.interrupt();
                 return None;
             }
             let slowdown = *slowdown;
@@ -195,9 +210,6 @@ impl SlowdownWatch {
                 ..Self::default()
             };
             return Some(slowdown);
-        }
-        for (window, time) in self.window.iter_mut().zip(times) {
-            window.extend(time);
         }
         self.window_ms += frame_ms;
         if self.window_ms < WINDOW_MS {
@@ -232,9 +244,16 @@ impl SlowdownWatch {
             recent.into_iter().fold(f32::INFINITY, f32::min)
         });
         // A usual time of 0 was never measured.
+        let slowdown = Slowdown { usual, now };
         (0..3)
-            .any(|i| usual[i] > 0.0 && now[i] >= SLOW_MS && now[i] >= usual[i] * TIMES_SLOWER)
-            .then_some(Slowdown { usual, now })
+            .any(|i| slowdown.is_slow(i, now[i]))
+            .then_some(slowdown)
+    }
+}
+
+impl Slowdown {
+    fn is_slow(&self, i: usize, ms: f32) -> bool {
+        self.usual[i] > 0.0 && ms >= SLOW_MS && ms >= self.usual[i] * TIMES_SLOWER
     }
 }
 
@@ -307,6 +326,19 @@ mod tests {
                     .is_some()
             })
             .count()
+    }
+
+    #[test]
+    fn recovery_before_capture_preserves_the_report_for_a_later_slowdown() {
+        let mut watch = SlowdownWatch::default();
+        assert_eq!(play(&mut watch, 60, 3.0), 0);
+        for (frames, gpu) in [(49, 3.0), (202, 60.0), (99, 3.0)] {
+            for _ in 0..frames {
+                assert_eq!(watch.observe([None, Some(gpu), None], 100.0), None);
+            }
+        }
+        assert!(!watch.times_passes());
+        assert_eq!(play(&mut watch, 60, 60.0), 1);
     }
 
     #[test]

@@ -932,6 +932,8 @@ impl Game<'_> {
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
+        // A server transfer can bypass the title screen.
+        self.slowdown.leave_world();
         // Minecraft.disconnect: the client level goes.
         if self.remote.is_some() {
             self.forget_all_remote_columns();
