@@ -11182,8 +11182,12 @@ impl Renderer {
                         bytemuck::cast_slice(indices),
                     );
                 }
+                // A sort the budget put off draws in mesh order: a remeshed section would
+                // blink out otherwise.
                 let (index_page, index_start) = if s.sort.is_sorted() {
                     (sorted_page, sorted_start as u32)
+                } else if s.translucent <= self.index_quads {
+                    unsorted_indices(s.translucent, shared_quads)
                 } else {
                     continue;
                 };
@@ -11256,8 +11260,12 @@ impl Renderer {
                         bytemuck::cast_slice(indices),
                     );
                 }
+                // A sort the budget put off draws in mesh order: a remeshed section would
+                // blink out otherwise.
                 let (index_page, index_start) = if s.sort.is_sorted() {
                     (sorted_page, sorted_start as u32)
+                } else if s.translucent <= self.index_quads {
+                    unsorted_indices(s.translucent, shared_quads)
                 } else {
                     continue;
                 };
@@ -11348,11 +11356,11 @@ impl Renderer {
                     let (page, start) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
                         Some((p, off)) if s.sort.is_sorted() => (p, off as u32),
-                        Some(_) => continue,
-                        None if s.translucent <= self.index_quads => {
+                        // Not sorted yet (or forgotten under OIT): mesh order.
+                        _ if s.translucent <= self.index_quads => {
                             (UNSORTED_TRANSLUCENT_INDEX, 0)
                         }
-                        None => continue,
+                        _ => continue,
                     };
                     shadow_translucent.push((
                         distance,

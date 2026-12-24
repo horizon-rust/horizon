@@ -120,11 +120,9 @@ impl Sections {
                     let (page, first) = (s.translucent_at.0, s.translucent_base());
                     let (index_page, index_start) = match s.sorted_indices {
                         Some((p, off)) if s.sort.is_sorted() => (p, off as u32),
-                        Some(_) => continue,
-                        None if s.translucent <= index_quads => {
-                            (super::UNSORTED_TRANSLUCENT_INDEX, 0)
-                        }
-                        None => continue,
+                        // Not sorted yet (or forgotten under OIT): mesh order.
+                        _ if s.translucent <= index_quads => (super::UNSORTED_TRANSLUCENT_INDEX, 0),
+                        _ => continue,
                     };
                     let i = instance + i as u32;
                     draws.push([s.translucent * 6, 1, index_start, first, i]);
