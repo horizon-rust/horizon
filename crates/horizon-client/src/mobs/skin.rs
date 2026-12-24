@@ -572,10 +572,20 @@ impl Retained {
             return self.bounds.map(|(lo, hi)| (lo + by, hi + by));
         }
         let moved = base * self.base.inverse();
+        // Normals only turn: a change of size (a slime's squish) keeps them unit.
+        let unit = |m: glam::Mat4| {
+            let m = glam::Mat3::from_mat4(m);
+            glam::Mat3::from_cols(
+                m.x_axis.normalize_or_zero(),
+                m.y_axis.normalize_or_zero(),
+                m.z_axis.normalize_or_zero(),
+            )
+        };
+        let turn = unit(base) * unit(self.base).transpose();
         let turned = glam::Mat3::from_mat4(moved);
         frame.parts.extend(self.parts.iter().map(|p| SkinPart {
             matrix: (moved * glam::Mat4::from_cols_array(&p.matrix)).to_cols_array(),
-            normal: (turned * glam::Mat3::from_cols_array(&p.normal)).to_cols_array(),
+            normal: (turn * glam::Mat3::from_cols_array(&p.normal)).to_cols_array(),
         }));
         self.bounds.map(|(lo, hi)| {
             let center = moved.transform_point3((lo + hi) * 0.5);
@@ -1103,6 +1113,15 @@ mod tests {
             let (lo, hi) = expected_bounds.unwrap();
             // A turned box's bounds only grow.
             assert!((got.0 - lo).max_element() < 1.0e-5 && (hi - got.1).max_element() < 1.0e-5);
+        }
+        // Squashed: the normals keep their length.
+        let squashed = stands(3.0, 0.4) * glam::Mat4::from_scale(glam::Vec3::new(1.3, 0.7, 1.3));
+        let mut frame = SkinFrame::default();
+        kept.push(&mut frame, squashed);
+        for part in &frame.parts {
+            for column in glam::Mat3::from_cols_array(&part.normal).to_cols_array_2d() {
+                assert!((glam::Vec3::from_array(column).length() - 1.0).abs() < 1.0e-5);
+            }
         }
     }
 

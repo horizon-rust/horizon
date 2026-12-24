@@ -16,6 +16,7 @@ use horizon_core::{
     position::BlockPos,
 };
 use std::collections::HashSet;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
 mod part_color;
@@ -47,6 +48,13 @@ pub(super) struct Decoration {
     pub rot: u8,
     pub name: Option<Tag>,
     pub key: Key,
+}
+
+/// A revision no map has had in this run of the game, so one that a mod saw before a map
+/// was remade (another world or server, the same id) never comes back for other pixels.
+fn next_revision() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
 }
 
 /// `MapBanner`: a banner a map marks, as `banners` saves it.
@@ -224,6 +232,8 @@ pub(super) struct MapData {
     pub tracking: bool,
     pub unlimited: bool,
     pub colors: Vec<u8>,
+    /// `next_revision` of when `colors` or `locked` last changed, or the map was made.
+    pub revision: u64,
     pub decorations: Vec<Decoration>,
     /// `bannerMarkers` and `frameMarkers` (`banners`, `frames` when saved).
     pub banners: Vec<MapBanner>,
@@ -252,6 +262,7 @@ impl MapData {
             tracking: true,
             unlimited: false,
             colors: vec![0; 128 * 128],
+            revision: next_revision(),
             decorations: Vec::new(),
             banners: Vec::new(),
             frames: Vec::new(),
@@ -266,6 +277,7 @@ impl MapData {
     pub(super) fn set_locked(&mut self, locked: bool) {
         if self.locked != locked {
             self.locked = locked;
+            self.revision = next_revision();
             self.dirty = true;
         }
     }
@@ -360,6 +372,7 @@ impl MapData {
             return false;
         }
         self.colors[i] = color;
+        self.revision = next_revision();
         self.dirty = true;
         self.texture_dirty = true;
         // setColorsDirty: every holder's next packet carries it.
@@ -743,6 +756,7 @@ impl MapData {
             tracking: int("trackingPosition").unwrap_or(1) != 0,
             unlimited: int("unlimitedTracking").unwrap_or(0) != 0,
             colors,
+            revision: next_revision(),
             decorations: Vec::new(),
             banners: list("banners")
                 .iter()
@@ -1086,7 +1100,7 @@ impl Game<'_> {
         let Some(mut map) = self.maps.data.get_mut(p.map_id) else {
             return;
         };
-        map.locked = p.locked;
+        map.set_locked(p.locked);
         if let Some(decorations) = decorations {
             map.decorations = decorations;
         }
@@ -2132,15 +2146,18 @@ impl Game<'_> {
     /// (`frame`: in an item frame or on a screen, which show only what
     /// `shown_on_frame` allows).
     pub(super) fn mod_map_decorations(&self, id: i32, frame: bool) -> Vec<mod_api::MapDecoration> {
-        let Some(map) = self.maps.data.get(id) else {
-            return Vec::new();
+        let (center, scale, dimension, locked) = {
+            let Some(map) = self.maps.data.get(id) else {
+                return Vec::new();
+            };
+            (map.center, map.scale, map.dimension.clone(), map.locked)
         };
         let info = mod_api::MapInfo {
             id,
-            center: map.center,
-            scale: map.scale,
-            dimension: &map.dimension,
-            locked: map.locked,
+            center,
+            scale,
+            dimension: &dimension,
+            locked,
             in_frame: frame,
         };
         let mut decorations = Vec::new();
@@ -2233,18 +2250,113 @@ mod tests {
         map.dirty = false;
         map.texture_dirty = false;
         let mut colors = vec![0; 128 * 128];
+        let initial = map.revision;
         assert_eq!(
             map.paint(&colors),
             Some(false),
             "an unchanged map stays clean"
         );
+        assert_eq!(map.revision, initial, "an unchanged map keeps its revision");
         assert!(!map.dirty && !map.texture_dirty);
         // x 5, z 2: index 5 + 2 * 128, as the map's rows run.
         colors[5 + 2 * 128] = 34;
         assert_eq!(map.paint(&colors), Some(true));
         assert_eq!(map.colors[5 + 2 * 128], 34);
+        assert!(map.revision > initial, "a changed map has a new revision");
         assert!(map.dirty && map.texture_dirty, "saved and redrawn");
         assert_eq!(map.paint(&colors[..100]), None);
+    }
+
+    #[test]
+    fn map_revision_changes_only_for_pixel_and_flag_changes() {
+        let mut map = MapData::fresh(0.0, 0.0, 0, "minecraft:overworld");
+        let made = map.revision;
+        map.set_locked(true);
+        let locked = map.revision;
+        assert!(locked > made, "a locked-flag change bumps the revision");
+        map.set_locked(true);
+        assert_eq!(map.revision, locked, "the same flag keeps the revision");
+        assert!(map.update_color(3, 4, 34));
+        let painted = map.revision;
+        assert!(painted > locked, "a pixel change bumps the revision");
+        assert!(!map.update_color(3, 4, 34));
+        assert_eq!(map.revision, painted, "the same pixel keeps the revision");
+        assert!(map.update_color(3, 4, 52));
+        let repainted = map.revision;
+        assert!(repainted > painted);
+        map.set_locked(false);
+        assert!(map.revision > repainted, "unlocking bumps the revision");
+        let reloaded = MapData::from_nbt(&map.to_nbt()).expect("round-trip nbt");
+        assert!(
+            reloaded.revision > map.revision,
+            "a map made again never repeats a revision"
+        );
+    }
+
+    #[test]
+    #[ignore = "daily"]
+    fn map_revision_tracks_created_and_patched_client_maps() {
+        use crate::game::native_entity_refs::tests::with_client_game;
+        use horizon_protocol::packets::play::{MapItemData, MapPatch};
+        use mod_api::prelude::ClientViewClientHost;
+        with_client_game(|game| {
+            let _phase = mod_api::__private::PhaseOwner::scope(mod_api::__private::ModPhase::Setup);
+            let id = 12;
+            assert_eq!(ClientViewClientHost::map_revision(game, id), None);
+
+            let mut map = MapData::fresh(0.0, 0.0, 0, "minecraft:overworld");
+            map.locked = true;
+            game.maps.data.insert(id, map);
+            let created = ClientViewClientHost::map_revision(game, id).expect("created map");
+            assert_eq!(ClientViewClientHost::map_revision(game, id + 1), None);
+
+            let patch = |color| MapItemData {
+                map_id: id,
+                scale: 0,
+                locked: true,
+                decorations: None,
+                patch: Some(MapPatch {
+                    start_x: 3,
+                    start_y: 4,
+                    width: 1,
+                    height: 1,
+                    colors: vec![color],
+                }),
+            };
+            game.remote_map_item_data(&patch(34));
+            let patched = ClientViewClientHost::map_revision(game, id).unwrap();
+            assert!(patched > created);
+            assert_eq!(
+                ClientViewClientHost::map_data(game, id).unwrap().colors[3 + 4 * 128],
+                34
+            );
+            game.remote_map_item_data(&patch(34));
+            assert_eq!(
+                ClientViewClientHost::map_revision(game, id),
+                Some(patched),
+                "the same pixel does not change the revision"
+            );
+            game.remote_map_item_data(&patch(52));
+            let repainted = ClientViewClientHost::map_revision(game, id).unwrap();
+            assert!(repainted > patched);
+
+            let locked = |locked| MapItemData {
+                map_id: id,
+                scale: 0,
+                locked,
+                decorations: None,
+                patch: None,
+            };
+            game.remote_map_item_data(&locked(false));
+            let unlocked = ClientViewClientHost::map_revision(game, id).unwrap();
+            assert!(unlocked > repainted, "a flag change changes the revision");
+            game.remote_map_item_data(&locked(false));
+            assert_eq!(
+                ClientViewClientHost::map_revision(game, id),
+                Some(unlocked),
+                "the same flag does not change the revision"
+            );
+        });
     }
 
     #[test]
