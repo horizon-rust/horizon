@@ -661,7 +661,11 @@ fails when:
 
 - `loops.json` removes, reorders or changes an entry, changes another top-level field, or adds an entry without `--allow-added`;
 - `internals.json` loses an entry `tools/mod_api_removed_internals.txt` does not list, or that file lists an entry the
-  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal;
+  tree still has. Becoming `shape_only`, or losing a `cfg` variant, counts as a removal. Methods
+  split into a file of their own below a lower crate's type stay listed under it when
+  `crates/horizon-mod-api-gen/internals.txt` names the type there (`horizon_client_render::gfx::part::Renderer`), if
+  their signatures take every name from `use super::*`; the failure suggests that line where it may help, instead of a
+  removal listing;
 - a path a native mod could declare without a kind gains a second kind (a method beside a field of the same name): its
   kind-less declarations stop resolving (`E_INTERNAL_AMBIGUOUS`), with or without `--allow-added`. Without
   `--allow-added`, any other difference fails too; with it, added and changed entries are listed and pass:

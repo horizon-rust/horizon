@@ -67,6 +67,8 @@ pub(in super::super) fn restart(
         if router_port::quitting() {
             return;
         }
+        // As at quitting: never halfway through creating a game's process.
+        play_step::stop_on_quit();
         let why = backend::restart_with(for_minimum);
         router_port::resume();
         failed(why);
