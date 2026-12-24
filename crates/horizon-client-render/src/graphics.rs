@@ -359,6 +359,8 @@ pub const SIMPLE_DISTANT_MOBS_STEPS: [u32; 6] = [0, 16, 24, 32, 48, 64];
 
 /// The choices of `simpleDistantChunks`.
 pub const SIMPLE_DISTANT_STEPS: [u32; 11] = [0, 8, 12, 16, 20, 24, 28, 32, 40, 48, 64];
+/// The choices of `simpleDistantDecorations`, in blocks.
+pub const SIMPLE_DECORATION_STEPS: [u32; 6] = [0, 8, 16, 24, 32, 48];
 /// Default distant terrain disk cache limit, in MiB (`lod::bake::DEFAULT_LIMIT`).
 pub const LOD_DISK_CACHE_DEFAULT_MIB: u32 = 512;
 /// Sentinel value for `lod_disk_cache_mib` meaning no eviction limit.
@@ -1071,6 +1073,9 @@ pub struct Graphics {
     pub dither_cutout_mips: bool,
     /// Sections past this many chunks mesh with less detail ([`SIMPLE_DISTANT_STEPS`]); 0 is off.
     pub simple_distant_chunks: u32,
+    /// Signs, banners and item frames past this many blocks draw with less detail
+    /// ([`SIMPLE_DECORATION_STEPS`]); 0 is off.
+    pub simple_distant_decorations: u32,
     /// Mobs past this many blocks are posed less often and drawn without armour and held items
     /// ([`SIMPLE_DISTANT_MOBS_STEPS`]); 0 is off.
     pub simple_distant_mobs: u32,
@@ -1201,6 +1206,7 @@ impl Default for Graphics {
             animated_textures: true,
             dither_cutout_mips: false,
             simple_distant_chunks: 0,
+            simple_distant_decorations: 0,
             simple_distant_mobs: 0,
             present_mode: PresentMode::Auto,
             pacing: Pacing::Efficient,
@@ -1365,6 +1371,12 @@ impl Graphics {
                         g.simple_distant_chunks = chunks;
                     }
                 }
+                "simpleDistantDecorations" => {
+                    let blocks = number(g.simple_distant_decorations);
+                    if SIMPLE_DECORATION_STEPS.contains(&blocks) {
+                        g.simple_distant_decorations = blocks;
+                    }
+                }
                 "simpleDistantMobs" => {
                     let blocks = number(g.simple_distant_mobs);
                     if SIMPLE_DISTANT_MOBS_STEPS.contains(&blocks) {
@@ -1458,7 +1470,7 @@ impl Graphics {
     }
     pub fn serialize(&self) -> String {
         let mut text = format!(
-            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
+            "preset:{}\nlodDistance:{}\nfarDetail:{}\ncaveCulling:{}\nentityCulling:{}\nentityCullingPrecheck:{}\nparticleCulling:{}\nleafCulling:{}\nopaqueIce:{}\ngreedyMeshing:{}\nblockEntityCacheShulkerBoxes:{}\nblockEntityCacheSigns:{}\nblockEntityCacheDecoratedPots:{}\nblockEntityCacheBells:{}\nblockEntityCacheChests:{}\nblockEntityCacheBanners:{}\nblockEntityCacheCopperGolemStatues:{}\nchunkUpdates:{}\nuploadBudgetKiB:{}\ntextureBudgetMiB:{}\npbrBudgetMiB:{}\nsky:{}\nfog:{}\nweather:{}\nanimatedTextures:{}\nditherCutoutMips:{}\nsimpleDistantChunks:{}\nsimpleDistantDecorations:{}\nsimpleDistantMobs:{}\npresentMode:{}\nframePacing:{}\nworkers:{}\noverlay:{}\nresolutionScale:{}\ndynamicResolution:{}\ntargetFps:{}\nfxaa:{}\ntaa:{}\nupscaling:{}\nupscalingSharpness:{}\nscreenshotQuality:{}\nframeGeneration:{}\nhdr:{}\nhdrPaperWhite:{}\nhdrPeak:{}\nhdrBlackLevel:{}\nhdrUiNits:{}\nhdrColorBoost:{}\nhdrLook:{}\nbatteryMode:{}\nshadowCache:{}\nrayTracing:{}\ngraphicsApi:{}\npickedShaderPack:{}\nbatchTranslucent:{}\ngpuCulling:{}\nparallelTick:{}\n",
             self.preset.name(),
             self.lod_distance,
             self.far_detail.name(),
@@ -1486,6 +1498,7 @@ impl Graphics {
             bool_text(self.animated_textures),
             bool_text(self.dither_cutout_mips),
             self.simple_distant_chunks,
+            self.simple_distant_decorations,
             self.simple_distant_mobs,
             self.present_mode.name(),
             match self.pacing {
@@ -1905,6 +1918,7 @@ mod tests {
             animated_textures: false,
             dither_cutout_mips: true,
             simple_distant_chunks: 48,
+            simple_distant_decorations: 16,
             simple_distant_mobs: 32,
             present_mode: PresentMode::Mailbox,
             pacing: Pacing::Precise,

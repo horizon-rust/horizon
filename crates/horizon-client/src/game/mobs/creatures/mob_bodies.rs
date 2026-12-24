@@ -33,7 +33,8 @@ pub(super) struct Visit {
 /// Whether a far mob's pose may be drawn again: one the GPU poses from the
 /// atlas, with no hurt or death tint that must show at once.
 pub(super) fn reuses_pose(mob: &Mob) -> bool {
-    mob.skin.is_none() && !horizon_client::mobs::render::red_overlay(mob)
+    // A creaking tearing down dies with no red tint and animates all the way.
+    mob.skin.is_none() && mob.death_time == 0 && !horizon_client::mobs::render::red_overlay(mob)
 }
 
 /// A mob looked at: its id, its visit, and its body's place among the posed
