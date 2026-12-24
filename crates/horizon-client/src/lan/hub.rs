@@ -4054,9 +4054,8 @@ impl Hub {
             } else {
                 ac.keep_lag_credit(&g, self.ticks);
             }
-            if let Ok(mut muted) = ac.muted_mods.lock() {
-                muted.remove(&g.uuid);
-            }
+            // `/anticheat alerts off` is for the session.
+            ac.set_alerts_for(g.uuid, true);
         }
         if !g.placed {
             return g;
