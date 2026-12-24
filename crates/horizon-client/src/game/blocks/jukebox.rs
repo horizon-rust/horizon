@@ -537,10 +537,12 @@ impl Game<'_> {
         }
         if let Some(record) = record {
             // `new ItemEntity` moves it with its own random.
-            let playlist = self.playlist_chest(pos).is_some();
+            let block = BlockPos::new(pos[0], pos[1], pos[2]);
+            let playlist =
+                self.with_level_alone(|b, level, _| b.jukebox_is_in_playlist_mode(level, block));
             let at = horizon_world::level::removal::jukebox_pop_position(
                 &mut self.world.random,
-                horizon_core::position::BlockPos::new(pos[0], pos[1], pos[2]),
+                block,
                 playlist,
             );
             self.spawn_item_own(record, at, 10);
@@ -592,6 +594,8 @@ impl Game<'_> {
             };
             j.playlist_slot = None;
             let Some(song) = song else {
+                // No replay will call jukebox_changed to save the cleared position.
+                self.world.mark_dirty((pos[0] >> 4, pos[2] >> 4));
                 return false;
             };
             j.ticks = 0;

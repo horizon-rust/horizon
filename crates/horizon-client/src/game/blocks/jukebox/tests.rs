@@ -679,6 +679,19 @@ fn a_silent_disc_joins_the_playlist_above_it() {
             "the playlist goes on after the disc taken out, not from its start"
         );
 
+        // The last cursor was saved, then the remaining discs were removed.
+        game.jukebox_set_item([0, 64, 0], None);
+        let Some(BlockEntity::Chest(slots)) = game.world.block_entities.get_mut(&(0, 65, 0)) else {
+            panic!("the chest is gone");
+        };
+        slots.fill(None);
+        game.world.modified.clear();
+        assert_eq!(tick(game), (None, false, None));
+        assert!(
+            game.world.modified.contains(&(0, 0)),
+            "save the cleared cursor"
+        );
+
         place_playlist(game, true, &[]);
         assert_eq!(tick(game), (cat(), true, None), "it plays again");
         place_playlist(game, false, &[]);
@@ -729,5 +742,15 @@ fn a_disc_pops_out_over_the_playlist_chest() {
         });
         assert_eq!(game.dropped.len(), 1);
         assert_eq!(game.dropped[0].position, over, "broken");
+        game.dropped.clear();
+
+        // A tagged block can have a container other than a chest. Its slots
+        // need not support playlist transfers to put the drop above it.
+        place_playlist(game, true, &[]);
+        game.world
+            .block_entities
+            .insert((0, 65, 0), BlockEntity::Jukebox(Jukebox::default()));
+        assert!(click(game, [0, 64, 0], None));
+        assert_eq!(game.dropped[0].position, over, "other container");
     });
 }

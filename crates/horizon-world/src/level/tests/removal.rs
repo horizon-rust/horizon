@@ -83,5 +83,7 @@ fn a_jukebox_in_playlist_mode_pops_its_disc_over_the_container() {
     let [x, y, z] = crate::level::removal::jukebox_pop_position(&mut random, pos, false);
     assert_eq!(y, 101.01);
     assert!((x - 8.5).abs() <= 0.35 && (z + 2.5).abs() <= 0.35);
-    assert_ne!(random.next_long(), untouched.next_long(), "two draws");
+    untouched.next_float();
+    untouched.next_float();
+    assert_eq!(random.next_long(), untouched.next_long(), "two draws");
 }
