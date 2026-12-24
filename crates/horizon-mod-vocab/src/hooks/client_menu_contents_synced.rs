@@ -2,9 +2,11 @@
 
 pub trait Hooks {
     /// The server's `ContainerSetContent` or `ContainerSetSlot` for the client's current menu
-    /// has been applied to it: its slots, carried stack and synchronized state id (`state_id`,
-    /// as `menu_state_id` now returns it) are the server's. Listen only: it has no output to
-    /// change what the client does, and a read of the menu in this hook sees the new contents.
+    /// has been applied to it, with its state id (`state_id`, as `menu_state_id` now returns
+    /// it). `ContainerSetContent` sets every slot and the carried stack; `ContainerSetSlot`
+    /// sets one slot, so the others and the carried stack can still hold what the client
+    /// predicted from its own clicks. Listen only: it has no output to change what the client
+    /// does, and a read of the menu in this hook sees the new contents.
     /// `screen_init_post_v2` fires when a screen opens, before the items are there; this is the
     /// moment to read them.
     ///
