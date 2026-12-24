@@ -3726,7 +3726,11 @@ impl Mesher<'_> {
                     if catalog
                         .model_slots_at_small(
                             BlockStateId(id),
-                            if one_variant { BlockPos::new(0, 0, 0) } else { world },
+                            if one_variant {
+                                BlockPos::new(0, 0, 0)
+                            } else {
+                                world
+                            },
                             &mut model_slots,
                         )
                         .is_err()
