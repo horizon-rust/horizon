@@ -195,13 +195,14 @@ The tick profiler samples on whichever thread runs a mob: each helper samples fo
 samples on the server thread, into its own sums, which join the server thread's when it ends.
 A sampled mob's time on a helper includes its waits for earlier mobs' level random.
 
-The default build does not include that static scanner, grouped-turn deferral API or helper-thread sampler:
+The default build does not include that static scanner or grouped-turn deferral API:
 none has a consumer in its retained implementation. The default borrowed loop dispatches typed
-callbacks directly, without deferral TLS checks. Report sampling keeps its single accumulator,
+callbacks directly, without deferral TLS checks. Helper-thread sampling compiles in the default
+build and merges each helper's sampled sums back into the server thread; report sampling keeps its
 CPU attribution, span-owner arbitration and calibration state restoration. This does not establish
 parallel safety for dynamically loaded mods; integration remains behind the gate described above.
 
-Acceptance command (not validation of the default build, which keeps the loop serial):
+Acceptance command (runs on the default build; serial behaviour depends on `HORIZON_PARALLEL_TICK`):
 
 ```sh
 cargo test -p horizon-client --lib game::creatures::mob_islands:: -- --include-ignored --test-threads=1

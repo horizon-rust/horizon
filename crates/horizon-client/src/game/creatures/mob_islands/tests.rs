@@ -1245,3 +1245,62 @@ fn islands_are_packed_into_the_lightest_group() {
     assert_ne!(of[0], of[200]);
     assert_eq!(of[200], of[300], "both small herds fill the lighter group");
 }
+
+/// An island turn panic must restore the owning mob list, level random, and
+/// pending outputs via `dispatch_panic` before unwinding.
+#[test]
+#[ignore = "needs prepared resources and multiple tick helpers in a single-test-thread run"]
+fn island_turn_panic_restores_borrowed_pass_before_unwind() {
+    struct Reset;
+    impl Drop for Reset {
+        fn drop(&mut self) {
+            LANES.with(|l| l.set(None));
+            FAIL_THREADS.with(|f| *f.borrow_mut() = None);
+        }
+    }
+    let _reset = Reset;
+    let mut resources = None;
+    let mut game = separated_herds_game(&mut resources);
+    for m in &mut game.mobs {
+        m.no_ai = true;
+    }
+    let mob_count = game.mobs.len();
+    // Seed a recognizable level random so restoration is distinguishable from
+    // `LentLevel::take`'s placeholder seed 0.
+    game.world.random =
+        horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(42));
+    LANES.with(|l| l.set(Some(3)));
+    FAIL_THREADS.with(|f| {
+        *f.borrow_mut() = Some(FailThreads {
+            at: FailAt::Turn,
+            started: Arc::new(std::sync::Barrier::new(2)),
+        });
+    });
+    let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let _ = game.tick_creature_entities();
+    }));
+    FAIL_THREADS.with(|f| *f.borrow_mut() = None);
+    let payload = caught.expect_err("island turn panic propagates");
+    let text = payload
+        .downcast_ref::<&str>()
+        .copied()
+        .or_else(|| payload.downcast_ref::<String>().map(String::as_str));
+    assert_eq!(text, Some("injected mob turn failure"));
+    assert_eq!(
+        game.mobs.len(),
+        mob_count,
+        "owning mob list is restored instead of dropped"
+    );
+    assert_ne!(
+        format!("{:?}", game.world.random),
+        format!(
+            "{:?}",
+            horizon_core::random::LevelRandom::for_level(horizon_core::random::LegacyRandom::new(
+                0
+            ))
+        ),
+        "lent level random is restored instead of leaving placeholder seed 0"
+    );
+    game.tick_creature_entities()
+        .expect("a subsequent tick runs cleanly after recovery");
+}

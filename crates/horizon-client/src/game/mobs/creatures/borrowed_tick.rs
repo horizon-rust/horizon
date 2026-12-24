@@ -407,7 +407,7 @@ impl Game<'_> {
                             ticked: std::mem::take(&mut ticked),
                             targets: snapshot.iter().map(|m| m.target).collect(),
                         };
-                        let result = islands.run_borrowed(
+                        let (result, island_panic) = islands.run_borrowed(
                             (plan, phase),
                             mobs.iter_mut(),
                             snapshot,
@@ -428,6 +428,7 @@ impl Game<'_> {
                         corpses.extend(result.corpses);
                         gone.extend(result.gone);
                         guest_events.extend(result.guest_events);
+                        dispatch_panic = island_panic;
                         break;
                     }
                 }

@@ -277,7 +277,7 @@ impl Islands<'_> {
         shared: &Shared,
     ) -> Group<Mob> {
         let phase = horizon_client::parallel::OrderedPhase::reserve(plan.groups.len()).unwrap();
-        let mut merged = self.run_borrowed(
+        let (mut merged, panic) = self.run_borrowed(
             (plan, phase),
             mobs.iter_mut(),
             snapshot,
@@ -285,12 +285,17 @@ impl Islands<'_> {
             turns,
             shared,
         );
+        if let Some(payload) = panic {
+            std::panic::resume_unwind(payload);
+        }
         merged.mobs = mobs;
         merged
     }
 
     /// Keep the lifted list and its residency lease on the server thread.
     /// Each group gets exclusive references to just the rows in its plan.
+    /// On a worker or turn panic, merges every completed turn and returns the
+    /// payload so the caller can restore loans and pending outputs before unwinding.
     pub(super) fn run_borrowed<'a>(
         &self,
         (plan, phase): (Plan, horizon_client::parallel::OrderedPhase),
@@ -299,7 +304,7 @@ impl Islands<'_> {
         mut start: Start,
         turns: &mut Turns,
         shared: &Shared,
-    ) -> Group<Mob> {
+    ) -> (Group<Mob>, Option<Box<dyn std::any::Any + Send>>) {
         let mut mobs: Vec<_> = mobs.collect();
         use horizon_client::random_source;
         // `verify`: allocate seeds only in the serial copy, replay them in the grouped copy.
@@ -363,7 +368,7 @@ impl Islands<'_> {
         #[cfg(test)]
         RAN.with(|r| r.set(lanes));
         let mut board = Board::new(snapshot, &groups, Arc::clone(&draws));
-        self.run_threads(
+        let panic = self.run_threads(
             &phase,
             &mut groups,
             &board,
@@ -385,6 +390,13 @@ impl Islands<'_> {
             (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         for &(gi, li) in &place {
             let (g, li) = (&mut groups[gi as usize], li as usize);
+            // If a group panicked before finishing, skip its unfinished turn and
+            // later turns while preserving everything completed before the panic.
+            if li >= g.ends.len() {
+                keep.push(g.keep.get(li).copied().unwrap_or(true));
+                targets.push(g.targets.get(li).copied().unwrap_or(None));
+                continue;
+            }
             keep.push(g.keep[li]);
             targets.push(g.targets[li]);
             let from = if li == 0 { [0; 5] } else { g.ends[li - 1] };
@@ -431,20 +443,23 @@ impl Islands<'_> {
         (merged.keep, merged.pushes, merged.snapshot) = (keep, pushes, frozen);
         (merged.dead, merged.corpses, merged.gone) = (dead, corpses, gone);
         merged.guest_events = guest_events;
-        if let Some((serial, seeds)) = serial {
+        if panic.is_none()
+            && let Some((serial, seeds)) = serial
+        {
             merged.mobs.extend(mobs.into_iter().map(|m| m.clone()));
             let diff = difference(&serial, &merged)
                 .or_else(|| (!seeds.complete()).then(|| "new RNG allocation counts differ".into()));
             report_check(diff, lanes);
         }
-        merged
+        (merged, panic)
     }
 
     /// Run `groups` at once, one thread each (the first on this one), each with this thread's
     /// level, `tnt_explodes` rule and tick profiler sampling. Their world is `turns.base` without
     /// its hooks into the game, which can't leave this thread: native mod effects (no mob carries
     /// a content mod's effect while mods are loaded) and the UUID lookup ([`LoopLookup`], the same
-    /// answers). The helpers' sampled costs join this thread's sums.
+    /// answers). The helpers' sampled costs join this thread's sums. Returns any panic payload
+    /// after every lane has unwound and exited the scope.
     fn run_threads(
         &self,
         phase: &horizon_client::parallel::OrderedPhase,
@@ -453,7 +468,7 @@ impl Islands<'_> {
         turns: &Turns,
         shared: &Shared,
         seeds: Option<&Arc<horizon_client::random_source::SeedReplay>>,
-    ) {
+    ) -> Option<Box<dyn std::any::Any + Send>> {
         let inherited = horizon_client::random_source::seed_replay();
         let seeds = seeds.or(inherited.as_ref());
         let level = horizon_client::block_contact::current_level();
@@ -496,75 +511,82 @@ impl Islands<'_> {
         #[cfg(test)]
         let failure = FAIL_THREADS.with(|f| f.borrow().clone());
         let mut costs: Vec<_> = (0..parts.len()).map(|_| None).collect();
-        phase.pool().in_place_scope(|s| {
-            // Every not-yet-queued lane has a guard inside the scope. On
-            // unwind it releases waiting workers before the scope joins.
-            let first_done = first.random.lane_done();
-            let pending: Vec<_> = parts
-                .map(|(g, ticking)| {
-                    let done = g.random.lane_done();
-                    (g, ticking, done)
-                })
-                .collect();
-            for ((g, ticking, done), result) in pending.into_iter().zip(&mut costs) {
-                let run = &run;
-                #[cfg(test)]
-                let failure = failure.clone();
-                #[cfg(test)]
-                if let Some(failure) = &failure
-                    && failure.at == FailAt::Spawn
-                    && g.global[0] == 2
+        let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            phase.pool().in_place_scope(|s| {
+                // Every not-yet-queued lane has a guard inside the scope. On
+                // unwind it releases waiting workers before the scope joins.
+                let first_done = first.random.lane_done();
+                let pending: Vec<_> = parts
+                    .map(|(g, ticking)| {
+                        let done = g.random.lane_done();
+                        (g, ticking, done)
+                    })
+                    .collect();
+                for (worker, ((g, ticking, done), result)) in
+                    pending.into_iter().zip(&mut costs).enumerate()
                 {
-                    // The first worker has reached its RNG request while the server lane and
-                    // this later lane have not started. Fail at the OS-spawn error boundary.
-                    failure.started.wait();
-                    panic!("injected spawn failure at the OS-spawn error boundary");
-                }
-                s.spawn(move |_| {
-                    let _done = done;
+                    let _ = worker;
+                    let run = &run;
+                    #[cfg(test)]
+                    let failure = failure.clone();
                     #[cfg(test)]
                     if let Some(failure) = &failure
-                        && g.global[0] == 1
+                        && failure.at == FailAt::Spawn
+                        && g.global[0] == 2
                     {
-                        match failure.at {
-                            FailAt::Setup => panic!("injected worker setup failure"),
-                            FailAt::Turn => FAIL_TURN.with(|f| f.set(Some(1))),
-                            FailAt::Spawn => {
-                                use horizon_core::random::RandomSource;
-                                g.random.begin_item(1);
-                                failure.started.wait();
-                                g.random.next_long();
-                                g.random.end_item();
+                        // The first worker has reached its RNG request while the server lane and
+                        // this later lane have not started. Fail at the OS-spawn error boundary.
+                        failure.started.wait();
+                        panic!("injected spawn failure at the OS-spawn error boundary");
+                    }
+                    s.spawn(move |_| {
+                        let _done = done;
+                        #[cfg(test)]
+                        if let Some(failure) = &failure
+                            && (g.global[0] == 1 || (failure.at == FailAt::Turn && worker == 0))
+                        {
+                            match failure.at {
+                                FailAt::Setup => panic!("injected worker setup failure"),
+                                FailAt::Turn => FAIL_TURN.with(|f| f.set(Some(g.global[0]))),
+                                FailAt::Spawn => {
+                                    use horizon_core::random::RandomSource;
+                                    g.random.begin_item(1);
+                                    failure.started.wait();
+                                    g.random.next_long();
+                                    g.random.end_item();
+                                }
                             }
                         }
-                    }
-                    // These workers also serve other phases. Restore their thread
-                    // state even if a turn panics. behind_server leaves the reserved core
-                    // in the pool's start handler.
-                    struct Restore(bool);
-                    impl Drop for Restore {
-                        fn drop(&mut self) {
-                            horizon_client::mobs::sulfur_cube::set_tnt_explodes(self.0);
-                            if std::thread::panicking() {
-                                let _ = super::super::tick_profile::end_helper();
+                        // These workers also serve other phases. Restore their thread
+                        // state even if a turn panics. behind_server leaves the reserved core
+                        // in the pool's start handler.
+                        struct Restore(bool);
+                        impl Drop for Restore {
+                            fn drop(&mut self) {
+                                horizon_client::mobs::sulfur_cube::set_tnt_explodes(self.0);
+                                if std::thread::panicking() {
+                                    let _ = super::super::tick_profile::end_helper();
+                                }
+                                #[cfg(test)]
+                                FAIL_TURN.with(|f| f.set(None));
                             }
-                            #[cfg(test)]
-                            FAIL_TURN.with(|f| f.set(None));
                         }
-                    }
-                    let _restore = Restore(horizon_client::mobs::sulfur_cube::tnt_explodes());
-                    horizon_client::mobs::sulfur_cube::set_tnt_explodes(tnt);
-                    super::super::tick_profile::begin_helper(sampling);
-                    horizon_client::block_contact::in_level(level, || run(g, ticking));
-                    *result = Some(super::super::tick_profile::end_helper());
-                });
-            }
-            run(first, first_ticking);
-            drop(first_done);
-        });
+                        let _restore = Restore(horizon_client::mobs::sulfur_cube::tnt_explodes());
+                        horizon_client::mobs::sulfur_cube::set_tnt_explodes(tnt);
+                        super::super::tick_profile::begin_helper(sampling);
+                        horizon_client::block_contact::in_level(level, || run(g, ticking));
+                        *result = Some(super::super::tick_profile::end_helper());
+                    });
+                }
+                run(first, first_ticking);
+                drop(first_done);
+            });
+        }))
+        .err();
         for cost in costs.into_iter().flatten() {
             super::super::tick_profile::merge(cost);
         }
+        panic
     }
 }
 
