@@ -1000,9 +1000,9 @@ class VerifyGateTests(unittest.TestCase):
               "ANDROID": "success", "ANDROID_ANSWER": "true"}
     # Each part verify-scope can leave out: its result's variable, its job, the answer that decides it, that answer's
     # output, and whether the merge queue leaves the part out too.
-    GATED = [("LINT", "verify-lint", "RUST_ANSWER", "rust", True),
+    GATED = [("LINT", "verify-lint", "RUST_ANSWER", "rust", False),
              ("SERVER", "verify-server", "RUST_ANSWER", "rust", True),
-             ("LAUNCHER", "verify-launcher", "LAUNCHER_ANSWER", "launcher", True),
+             ("LAUNCHER", "verify-launcher", "LAUNCHER_ANSWER", "launcher", False),
              ("TEST", "verify-test", "RUST_ANSWER", "rust", False),
              ("MODAPI", "verify-mod-api", "MODAPI_ANSWER", "mod_api", False),
              ("EXTENSION_PAIR", "verify-extension-pair", "EXTENSION_PAIR_ANSWER", "extension_pair", True),
@@ -1038,6 +1038,7 @@ class VerifyGateTests(unittest.TestCase):
                            ("ARM64", LINUX_ARM64_JOB), ("ANDROID", ANDROID_JOB)]:
             self.assertEqual(self.gate["env"][name], "${{ needs.%s.result }}" % part)
         self.assertEqual(self.gate["env"]["EVENT"], "${{ github.event_name }}")
+        self.assertEqual(self.gate["env"]["QUEUE_LINT"], "${{ vars.QUEUE_LINT }}")
         self.assertEqual(self.gate["env"]["RUST_ANSWER"], "${{ needs.verify-scope.outputs.rust }}")
         self.assertEqual(self.gate["env"]["LAUNCHER_ANSWER"], "${{ needs.verify-scope.outputs.launcher }}")
         self.assertEqual(self.gate["env"]["MODAPI_ANSWER"], "${{ needs.verify-scope.outputs.mod_api }}")
@@ -1053,6 +1054,8 @@ class VerifyGateTests(unittest.TestCase):
                 condition = "needs.verify-scope.outputs.%s != 'false'" % output
                 if queue_skips:
                     condition = "github.event_name != 'merge_group' && " + condition
+                if part == "verify-lint":
+                    condition += " && (github.event_name != 'merge_group' || vars.QUEUE_LINT != 'off')"
                 self.assertEqual(self.jobs[part]["if"], condition)
                 # Decided once, in verify-scope: no step of the part asks again.
                 self.assertNotIn("rust_changes.py", json.dumps(self.jobs[part]))
@@ -1236,16 +1239,59 @@ class VerifyGateTests(unittest.TestCase):
                     self.assertFalse(self.passes(SCOPE=scope, **{name: "skipped"}, RUST_ANSWER="", LAUNCHER_ANSWER="",
                                                  MODAPI_ANSWER=""))
 
-    def test_the_merge_queue_shape_passes(self):
-        self.assertTrue(self.passes(EVENT="merge_group", LINT="skipped", NATIVE="skipped", SERVER="skipped",
-                                    LAUNCHER="skipped", ANDROID="skipped"))
+    QUEUE = {"EVENT": "merge_group", "NATIVE": "skipped", "SERVER": "skipped", "EXTENSION_PAIR": "skipped",
+             "ARM64": "skipped", "WINDOWS_WASM_CACHE": "skipped", "ANDROID": "skipped"}
 
-    def test_the_merge_queue_still_runs_the_rust_tests_and_mod_api(self):
-        # Their `if`s don't leave the merge queue out and verify-scope answers true there, so a skip is no decision.
-        for name in ("TEST", "MODAPI"):
-            with self.subTest(part=name):
-                self.assertFalse(self.passes(EVENT="merge_group", LINT="skipped", SERVER="skipped",
-                                             LAUNCHER="skipped", **{name: "skipped"}))
+    def test_the_merge_queue_shape_passes(self):
+        self.assertTrue(self.passes(**self.QUEUE))
+        # An entry that doesn't reach the launcher.
+        self.assertTrue(self.passes(**self.QUEUE, LAUNCHER="skipped", LAUNCHER_ANSWER="false"))
+
+    def test_the_merge_queue_still_runs_lint_launcher_rust_tests_and_mod_api(self):
+        # Their `if`s don't leave the merge queue out, so a skip without verify-scope's `false` is no decision.
+        for name in ("LINT", "LAUNCHER", "TEST", "MODAPI"):
+            for result in ("skipped", "failure", "cancelled"):
+                with self.subTest(part=name, result=result):
+                    self.assertFalse(self.passes(**self.QUEUE, **{name: result}))
+
+    def test_queue_lint_off_leaves_only_the_lint_part_out_of_only_the_merge_queue(self):
+        # GitHub compares the job's `if` without case, so the gate does too.
+        for value in ("off", "OFF"):
+            with self.subTest(value=value):
+                self.assertTrue(self.passes(**self.QUEUE, LINT="skipped", QUEUE_LINT=value))
+        for value in ("", "on", "false"):
+            with self.subTest(value=value):
+                self.assertFalse(self.passes(**self.QUEUE, LINT="skipped", QUEUE_LINT=value))
+        self.assertFalse(self.passes(**self.QUEUE, LINT="failure", QUEUE_LINT="off"))
+        self.assertFalse(self.passes(**self.QUEUE, LAUNCHER="skipped", QUEUE_LINT="off"))
+        for event in ("pull_request", "push", "workflow_dispatch"):
+            with self.subTest(event=event):
+                self.assertFalse(self.passes(EVENT=event, LINT="skipped", QUEUE_LINT="off"))
+
+    def test_a_new_clippy_lint_fails_pull_requests_and_main_but_not_the_merge_queue(self):
+        # With stand-ins for cargo: the arguments each event's step gives Clippy.
+        def clippy(part, name, **env):
+            (step,) = [s for s in self.jobs[part]["steps"] if s.get("name") == name]
+            done = self.bash('cargo() { echo "cargo $*"; }\n' + step["run"], env)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return [line for line in done.stdout.splitlines() if " clippy " in line]
+
+        lint, launcher = "Check formatting and lint", "Check the launcher's formatting, lint and tests"
+        (step,) = [s for s in self.jobs["verify-lint"]["steps"] if s.get("name") == lint]
+        self.assertEqual(step["env"], {"ALLOWED": "${{ github.event_name == 'merge_group' && '-A clippy::all' || '' }}"})
+        (queue,) = clippy("verify-lint", lint, ALLOWED="-A clippy::all")
+        self.assertTrue(queue.endswith(" -- -D warnings -A clippy::all"), queue)
+        (other,) = clippy("verify-lint", lint, ALLOWED="")
+        self.assertTrue(other.endswith(" -- -D warnings"), other)
+        self.assertEqual(clippy("verify-launcher", launcher, EVENT="merge_group", TESTED=""), [])
+        self.assertEqual(len(clippy("verify-launcher", launcher, EVENT="push", TESTED="true")), 1)
+        # Other flags lint the whole workspace again, so the two never share a build folder.
+        disk = next(s for s in self.jobs["verify-lint"]["steps"] if s.get("uses", "").startswith("useblacksmith/stickydisk@"))
+        self.assertIn("github.event_name == 'merge_group' && '-queue' || ''", disk["with"]["key"])
+
+    def test_the_launcher_answer_reads_a_queue_entrys_own_range(self):
+        (step,) = [s for s in self.jobs["verify-scope"]["steps"] if s.get("id") == "launcher"]
+        self.assertIn("github.event.merge_group.base_sha", step["env"]["BASE_SHA"])
 
     def test_the_tree_part_is_judged_as_before(self):
         self.assertTrue(self.passes(TREE="skipped"))
@@ -1526,8 +1572,7 @@ class NativeClippyTests(unittest.TestCase):
                 self.assertFalse(passes(NATIVE=result))
                 self.assertFalse(passes(NATIVE=result, EVENT="merge_group"))
         self.assertTrue(passes(NATIVE="skipped", RUST_ANSWER="false"))
-        self.assertTrue(passes(NATIVE="skipped", EVENT="merge_group", LINT="skipped", SERVER="skipped",
-                               LAUNCHER="skipped"))
+        self.assertTrue(passes(NATIVE="skipped", EVENT="merge_group", SERVER="skipped"))
         self.assertFalse(passes(NATIVE="skipped"))
         self.assertFalse(passes(NATIVE="skipped", RUST_ANSWER="FALSE"))
 
