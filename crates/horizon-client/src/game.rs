@@ -2786,8 +2786,7 @@ impl Game<'_> {
     /// in block space: `LightBlock` and `ScaffoldingBlock.getShape` are a full
     /// block while the main hand holds the block's own item
     /// (`CollisionContext.isHoldingItem`), and `ShulkerBoxBlock.getShape`
-    /// grows with the lid (`ShulkerBoxBlockEntity.getBoundingBox`), unless a mod's box
-    /// has a shape of its own.
+    /// grows with the lid (`ShulkerBoxBlockEntity.getBoundingBox`).
     fn context_outline(
         &self,
         pos: [i32; 3],
@@ -2795,15 +2794,12 @@ impl Game<'_> {
         player_context: bool,
         anims: &horizon_client::block_entity_anim::BlockEntityAnims,
     ) -> Option<[f64; 6]> {
-        let facts = self.res.facts().get(state);
-        let name = &facts.name;
+        let name = &self.res.facts().get(state).name;
         if matches!(&**name, "minecraft:light" | "minecraft:scaffolding") {
             return (player_context && self.held().is_some_and(|s| *s.item == **name))
                 .then_some([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         }
-        if !self.res.behaviours().is_shulker_box(state)
-            || *facts.outline != [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
-        {
+        if !self.res.behaviours().is_shulker_box(state) {
             return None;
         }
         let progress = anims.shulkers.get(&pos).map_or(0.0, |s| s.progress);
