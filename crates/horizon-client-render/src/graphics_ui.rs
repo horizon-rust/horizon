@@ -10,7 +10,8 @@ use crate::{
         EntityCullingMode, FarDetail, FrameGeneration, GpuCullingMode, GraphicsApi, HdrLook,
         HdrMode, HdrSetup as Setup, LOD_DISK_CACHE_STEPS, LeafCullingMode, Overlay, Pacing,
         ParallelTickMode, ParticleCullingMode, PresentMode, Preset, RayTracingMode,
-        SIMPLE_DECORATION_STEPS, SIMPLE_DISTANT_STEPS, TerrainPipelineMode, Upscaling, lod_disk_cache_label,
+        SIMPLE_DECORATION_STEPS, SIMPLE_DISTANT_STEPS, TerrainPipelineMode, Upscaling,
+        lod_disk_cache_label,
     },
     graphics_style::Cost,
     lang,
@@ -995,7 +996,9 @@ impl H {
             }
             H::SimpleDistantDecorations => {
                 let steps = SIMPLE_DECORATION_STEPS.iter();
-                let i = steps.take_while(|&&d| d < g.simple_distant_decorations).count();
+                let i = steps
+                    .take_while(|&&d| d < g.simple_distant_decorations)
+                    .count();
                 Some(i as f32 / (SIMPLE_DECORATION_STEPS.len() - 1) as f32)
             }
             H::LodDistance => {

@@ -2195,7 +2195,7 @@ fn sign_text_revision_skips_recomparison_and_invalidates_on_edit_and_pack_reload
         glyphs: (0, 0),
         font: None,
         dynamic_visible: None,
-            simple_from: 0,
+        simple_from: 0,
     };
     let mut out_a = Vec::new();
     renderer.render(&direct_scene, [(pos, 0u32)].iter(), &mut out_a);

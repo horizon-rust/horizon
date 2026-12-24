@@ -1809,12 +1809,10 @@ impl StaticGeometry {
             bytes_built += (vertices.len() * std::mem::size_of::<Vertex>()) as u64;
             rebuilt += 1;
             geometry.vertices = vertices.into();
-            geometry.blended = entries
-                .iter()
-                .any(|(_, entry)| {
-                    let still_banner = entry.key.pose[1] != 0;
-                    (entry.sign.is_some() || still_banner) && !entry.vertices.is_empty()
-                });
+            geometry.blended = entries.iter().any(|(_, entry)| {
+                let still_banner = entry.key.pose[1] != 0;
+                (entry.sign.is_some() || still_banner) && !entry.vertices.is_empty()
+            });
             geometry.entities = entries
                 .iter()
                 .filter(|(_, entry)| !entry.vertices.is_empty())
@@ -4620,7 +4618,7 @@ mod tests {
                 glyphs: (0, 0),
                 font: None,
                 dynamic_visible: None,
-            simple_from: 0,
+                simple_from: 0,
             }
         };
     }
