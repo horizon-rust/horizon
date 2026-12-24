@@ -229,3 +229,16 @@ fn anticheat_alerts_route_across_regions_without_double_sending() {
     assert!(decode_system_chats(&server_non_op_rx).is_empty());
     assert!(decode_system_chats(&server_hidden_op_rx).is_empty());
 }
+
+/// `/anticheat alerts off` holds for the session: a moderator who comes back gets the alerts again.
+#[test]
+fn alerts_off_ends_when_the_moderator_leaves() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.set_anticheat(lag_test_config());
+    let uuid = hub.guests[0].uuid;
+    let alerts_on = |hub: &Hub| hub.anticheat.as_deref().unwrap().alerts_on_for(uuid);
+    (hub.anticheat.as_deref().unwrap()).set_alerts_for(uuid, false);
+    assert!(!alerts_on(&hub));
+    hub.remove_guest(0, "left");
+    assert!(alerts_on(&hub));
+}

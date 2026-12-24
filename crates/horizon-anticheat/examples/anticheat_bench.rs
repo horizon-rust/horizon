@@ -9,7 +9,7 @@
 //! `cargo run --profile fast -p horizon-anticheat --example anticheat_bench`
 
 use horizon_anticheat::cases::{CaseStore, CheckEvidence, FlagReport};
-use horizon_anticheat::combat::{self, ReachInput, ReachOutcome, TargetHistory, TargetPosSample};
+use horizon_anticheat::combat::{self, ReachInput, TargetHistory, TargetPosSample};
 use horizon_anticheat::export::{ExportConfig, ExportEvent, Exporter};
 use horizon_anticheat::{
     Check, CheckMode, Config, FlagContext, GraceReason, Player, RuledOutFactors, Severity,
@@ -124,11 +124,11 @@ fn bench_scenario(players: usize, active: bool, enabled: bool) {
                         true,
                         &cfg.rotation,
                     ));
-                    let _ = black_box(
-                        p.autoclicker
-                            .record_click(t as f64 * 50.0 + (idx % 17) as f64, &cfg.autoclicker),
-                    );
+                    p.autoclicker.click();
                     events_processed += 4;
+                }
+                if active {
+                    let _ = black_box(p.autoclicker.tick_end(&cfg.autoclicker));
                 }
             }
         } else {
@@ -334,15 +334,18 @@ fn reach_trace(rng: &mut Rng, distance: f64, cfg: &Config) -> bool {
     // A target walking or sprinting any way.
     let (speed, way) = (rng.range(0.0, 0.28), rng.range(0.0, std::f64::consts::TAU));
     let step = [speed * way.cos(), speed * way.sin()];
-    let mut history = TargetHistory::default();
-    for back in (0..20u64).rev() {
+    let pose = |back: u64| {
         let ticks = 20.0 - back as f64;
-        history.push(TargetPosSample {
+        TargetPosSample {
             tick: now - back,
             pos: [step[0] * ticks, 64.0, step[1] * ticks],
             half_width: 0.3,
             height: 1.8,
-        });
+        }
+    };
+    let mut history = TargetHistory::default();
+    for back in (0..20).rev() {
+        history.push(pose(back));
     }
     let seen = 20.0 - f64::from(ping_ms) / 50.0;
     // Straight off the face of the box (with vanilla's 0.1 pick margin) the attacker saw.
@@ -352,10 +355,9 @@ fn reach_trace(rng: &mut Rng, distance: f64, cfg: &Config) -> bool {
         64.0 + rng.range(0.2, 1.7),
         step[1] * seen + side,
     ];
-    matches!(
-        history.check_reach_lag_comp(eye, now, ping_ms, false, None, &cfg.reach),
-        ReachOutcome::Exceeded(_)
-    )
+    history
+        .check_reach_lag_comp(eye, pose(0), ping_ms, false, None, &cfg.reach)
+        .is_some()
 }
 
 fn rotation_trace(rng: &mut Rng, snapping: bool, cfg: &Config) -> bool {
@@ -379,13 +381,19 @@ fn rotation_trace(rng: &mut Rng, snapping: bool, cfg: &Config) -> bool {
     })
 }
 
-/// 80 clicks `mean` ms apart, each up to `spread` ms early or late.
+/// 15 s of clicks `mean` ms apart, the time between two of them spread by `spread` of it (one
+/// standard deviation), heard as the client sends them: how many each of its ticks had.
 fn click_trace(rng: &mut Rng, mean: f64, spread: f64, cfg: &Config) -> bool {
     let mut p = Player::default();
-    let mut now = 1000.0;
-    (0..80).any(|_| {
-        now += mean + rng.range(-spread, spread);
-        p.autoclicker.record_click(now, &cfg.autoclicker).is_some()
+    let mut next = rng.range(0.0, mean);
+    (1..=300).any(|tick| {
+        while next < f64::from(tick) * 50.0 {
+            p.autoclicker.click();
+            // The sum of twelve even draws is close to a normal one, of deviation 1 round 6.
+            let off = (0..12).map(|_| rng.range(0.0, 1.0)).sum::<f64>() - 6.0;
+            next += (mean * (1.0 + spread * off)).max(1.0);
+        }
+        p.autoclicker.tick_end(&cfg.autoclicker).is_some()
     })
 }
 
@@ -468,13 +476,13 @@ fn samples() {
     );
     rate(
         "autoclicker",
-        "50-200 ms apart, 10-40 ms spread",
-        "50-120 ms apart, 0-2 ms spread",
+        "50-200 ms apart, 8-20% spread",
+        "55-120 ms apart, 0-1% spread",
         &|rng, cheat| {
             let (mean, spread) = if cheat {
-                (rng.range(50.0, 120.0), rng.range(0.0, 2.0))
+                (rng.range(55.0, 120.0), rng.range(0.0, 0.01))
             } else {
-                (rng.range(50.0, 200.0), rng.range(10.0, 40.0))
+                (rng.range(50.0, 200.0), rng.range(0.08, 0.2))
             };
             click_trace(rng, mean, spread, &cfg)
         },

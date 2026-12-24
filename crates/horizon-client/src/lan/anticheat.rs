@@ -18,7 +18,7 @@ use std::{
     path::Path,
     sync::{
         Arc, Mutex, PoisonError,
-        atomic::{AtomicU64, Ordering},
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -51,7 +51,7 @@ const RECENT_CAP: usize = 4096;
 /// What `/anticheat` reads and sets, shared with the anticheats of the resident regions.
 #[derive(Default)]
 struct FlagBook {
-    /// Moderators who turned their chat alerts off (`/anticheat alerts off`) until the server stops.
+    /// Moderators who turned their chat alerts off (`/anticheat alerts off`) until they leave.
     muted: HashSet<u128>,
     /// Every logged flag, oldest first: when, the player, the check and its level.
     recent: VecDeque<(Instant, String, &'static str, f32)>,
@@ -67,8 +67,6 @@ pub struct Anticheat {
     dropped_logs: Arc<AtomicU64>,
     /// The backlog credit of players who left, with the hub tick they left on.
     lag_credits: Arc<Mutex<HashMap<u128, (LagCredit, u64)>>>,
-    /// `timer` / `autoclicker` wall-clock reference.
-    start: Instant,
     /// When the previous server tick started, for the timer's balance and wall-clock VL decay.
     pub(super) last_tick: Option<Instant>,
     #[cfg(any(test, feature = "test-anticheat-clock"))]
@@ -103,8 +101,8 @@ pub struct Anticheat {
     export_tx: Arc<std::sync::OnceLock<std::sync::mpsc::SyncSender<ExportEvent>>>,
     /// Background thread draining `ExportEvent`s into `exporter` so disk I/O never stalls ticks.
     export_writer: Arc<Mutex<Option<ExportWriter>>>,
-    /// Moderators who muted chat alerts for their session.
-    pub muted_mods: Arc<Mutex<HashSet<u128>>>,
+    /// The last record could not be written to the export.
+    export_failing: Arc<AtomicBool>,
     /// `[anticheat.recorder]`, when it is on.
     pub recorder: Option<Box<super::recorder::Recorder>>,
 }
@@ -139,6 +137,20 @@ fn client_context(guest: &Guest) -> String {
     )
 }
 
+/// Writes `event` to the export, and tells the console once when that starts to fail and when it
+/// works again.
+fn export(exporter: &mut Exporter, event: ExportEvent, failing: &AtomicBool) {
+    exporter.emit(event);
+    let failure = exporter.failure();
+    if failing.swap(failure.is_some(), Ordering::Relaxed) == failure.is_some() {
+        return;
+    }
+    match failure {
+        Some(why) => log::warn!("[Anticheat] events are not exported: {why}"),
+        None => log::info!("[Anticheat] events are exported again"),
+    }
+}
+
 impl Anticheat {
     pub fn new(config: Config) -> Self {
         let recorder = config.recorder.enabled.then(|| {
@@ -160,7 +172,6 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: None,
-            start: Instant::now(),
             clock_ms: 0.0,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -178,7 +189,7 @@ impl Anticheat {
             exporter,
             export_tx: Arc::default(),
             export_writer: Arc::default(),
-            muted_mods: Arc::default(),
+            export_failing: Arc::default(),
         }
     }
 
@@ -194,7 +205,6 @@ impl Anticheat {
             last_tick: None,
             #[cfg(any(test, feature = "test-anticheat-clock"))]
             test_now_ms: self.test_now_ms,
-            start: self.start,
             clock_ms: self.clock_ms,
             last_tick_ms: 0.0,
             ticks: 0,
@@ -211,7 +221,7 @@ impl Anticheat {
             exporter: Arc::clone(&self.exporter),
             export_tx: Arc::clone(&self.export_tx),
             export_writer: Arc::clone(&self.export_writer),
-            muted_mods: Arc::clone(&self.muted_mods),
+            export_failing: Arc::clone(&self.export_failing),
             recorder: self.recorder.as_deref().map(|r| Box::new(r.for_region())),
         }
     }
@@ -296,15 +306,6 @@ impl Anticheat {
         }
     }
 
-    /// Wall-clock time (ms) at which a packet being read arrives.
-    fn arrival_ms(&self) -> f64 {
-        #[cfg(any(test, feature = "test-anticheat-clock"))]
-        if let Some(now) = self.test_now_ms {
-            return now;
-        }
-        self.start.elapsed().as_secs_f64() * 1000.0
-    }
-
     /// Supply the elapsed time used by flags and violation-level reads in a test fixture.
     #[cfg(any(test, feature = "test-anticheat-clock"))]
     pub fn set_test_clock_ms(&mut self, now: f64) {
@@ -368,14 +369,15 @@ impl Anticheat {
         if guard.is_none() {
             let (send, rx) = std::sync::mpsc::sync_channel::<ExportEvent>(LOG_CHANNEL_CAP);
             let exporter = Arc::clone(&self.exporter);
+            let failing = Arc::clone(&self.export_failing);
             let Ok(thread) = std::thread::Builder::new()
                 .name("horizon-anticheat-export".into())
                 .spawn(move || {
                     while let Ok(ev) = rx.recv() {
                         if let Ok(mut exp) = exporter.lock() {
-                            exp.emit(ev);
+                            export(&mut exp, ev, &failing);
                             for more in rx.try_iter() {
-                                exp.emit(more);
+                                export(&mut exp, more, &failing);
                             }
                         }
                     }
@@ -392,6 +394,11 @@ impl Anticheat {
         self.export_tx
             .get()
             .is_some_and(|tx| tx.try_send(event).is_ok())
+    }
+
+    /// Whether the export lost its last record (the console says why); the next one tries again.
+    pub fn export_failing(&self) -> bool {
+        self.export_failing.load(Ordering::Relaxed)
     }
 
     /// Total log entries dropped due to bounded channel saturation.
@@ -674,6 +681,7 @@ impl Hub {
 
     /// ServerboundClientTickEndPacket: one client tick spent.
     pub(super) fn anticheat_tick_end(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        self.anticheat_clicks(i, events);
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
@@ -804,34 +812,20 @@ impl Hub {
                 .iter()
                 .find(|g| g.entity_id == target && g.placed && g.dimension == attacker.dimension)
             {
-                use horizon_anticheat::combat::ReachOutcome;
                 let dims = victim.dimensions();
-                let hw = f64::from(dims.width) * 0.5;
-                let h = f64::from(dims.height);
-                let victim_pos = victim.position;
-                let reach_foul = match victim.anticheat.target_history.check_reach_lag_comp(
+                let reach_foul = victim.anticheat.target_history.check_reach_lag_comp(
                     attacker_eye,
-                    now_ticks,
+                    horizon_anticheat::combat::TargetPosSample {
+                        tick: now_ticks,
+                        pos: victim.position,
+                        half_width: f64::from(dims.width) * 0.5,
+                        height: f64::from(dims.height),
+                    },
                     ping_ms,
                     attacker_creative,
                     Some(attacker_reach),
                     &ac.config.reach,
-                ) {
-                    ReachOutcome::Exceeded(foul) => Some(foul),
-                    ReachOutcome::InRange => None,
-                    ReachOutcome::NoHistory => horizon_anticheat::combat::check_reach_with_attr(
-                        horizon_anticheat::combat::ReachInput {
-                            attacker_eye,
-                            target_pos: victim_pos,
-                            target_half_width: hw,
-                            target_height: h,
-                            creative: attacker_creative,
-                            ping_ms,
-                        },
-                        Some(attacker_reach),
-                        &ac.config.reach,
-                    ),
-                };
+                );
                 if let Some(foul) = reach_foul {
                     let hitbox_miss =
                         foul.hitbox_ray(attacker_eye, attacker_yaw, attacker_pitch, 0.45);
@@ -982,40 +976,47 @@ impl Hub {
     }
 
     /// ServerboundPunchPacket: the arm swung, for `combat` and `autoclicker`.
-    pub(super) fn anticheat_swing(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+    pub(super) fn anticheat_swing(&mut self, i: usize) {
         let Some(ac) = self.anticheat.as_deref() else {
             return;
         };
-        let arrival_ms = ac.arrival_ms();
         let run_auto = ac.config.runs(Check::Autoclicker);
-        let auto_cfg = ac.config.autoclicker.clone();
-        let foul = self.guests.update(i, |g| {
+        self.guests.update(i, |g| {
             g.anticheat.attacks.swing();
-            // Attack held on a block swings every tick: no click to time.
+            // Attack held on a block swings every tick: no click to count.
             if run_auto && !g.anticheat.digs.mining() {
-                g.anticheat.autoclicker.record_click(arrival_ms, &auto_cfg)
-            } else {
-                None
+                g.anticheat.autoclicker.click();
             }
         });
+    }
+
+    /// ServerboundClientTickEndPacket for `autoclicker`: the client tick's clicks are all heard.
+    fn anticheat_clicks(&mut self, i: usize, events: &mut Vec<HostEvent>) {
+        let Some(ac) = self.anticheat.as_deref() else {
+            return;
+        };
+        if !ac.config.runs(Check::Autoclicker) {
+            return;
+        }
+        let config = &ac.config.autoclicker;
+        let max_drift = config.max_drift_clicks;
+        let foul = (self.guests).update(i, |g| g.anticheat.autoclicker.tick_end(config));
         if let Some(foul) = foul {
             let detail = format!(
-                "robotic click cadence (mean {:.1}ms, var {:.2}ms^2, entropy {:.2})",
-                foul.mean_ms, foul.variance_ms2, foul.entropy
+                "clicked {:.1} times a second for 10 s, never more than {:.2} clicks off that rate",
+                foul.clicks_per_second, foul.drift_clicks
             );
             self.flag_with_evidence(
                 i,
                 Check::Autoclicker,
                 2.0,
                 &detail,
-                foul.variance_ms2,
-                auto_cfg.max_variance_ms2,
+                foul.drift_clicks,
+                max_drift,
                 Some(horizon_anticheat::SignalKind::ClickCadence),
                 Some(CheckEvidence::Autoclicker {
-                    mean_ms: foul.mean_ms,
-                    variance_ms2: foul.variance_ms2,
-                    entropy: foul.entropy,
-                    consistency: foul.consistency,
+                    clicks_per_second: foul.clicks_per_second,
+                    drift_clicks: foul.drift_clicks,
                 }),
                 events,
                 Setback::Allow(None),
@@ -2045,10 +2046,8 @@ impl Hub {
                     gcd_anomaly: expected,
                 },
                 Check::Autoclicker => CheckEvidence::Autoclicker {
-                    mean_ms: observed,
-                    variance_ms2: observed,
-                    entropy: expected,
-                    consistency: 0.0,
+                    clicks_per_second: 0.0,
+                    drift_clicks: observed,
                 },
                 Check::WorldInteraction => CheckEvidence::WorldInteraction {
                     observed_ticks: observed,

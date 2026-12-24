@@ -171,14 +171,6 @@ impl Default for TargetHistory {
     }
 }
 
-/// Outcome of lag-compensated reach evaluation.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum ReachOutcome {
-    NoHistory,
-    InRange,
-    Exceeded(ReachFoul),
-}
-
 impl TargetHistory {
     pub fn push(&mut self, sample: TargetPosSample) {
         if self.len < TARGET_HISTORY_CAP {
@@ -191,61 +183,55 @@ impl TargetHistory {
         }
     }
 
-    /// Evaluates reach against the minimum-distance sample in `[now_tick - ping_ticks - 1 ..= now_tick - ping_ticks + 1]`,
-    /// of equally near ones the one closest to `now_tick - ping_ticks`.
+    /// Reach against where the attacker saw the target, one ping ago: the nearest of its poses in
+    /// the ticks `[now_tick - ping_ticks - 1 ..= now_tick - ping_ticks + 1]`, of equally near ones
+    /// the one closest to `now_tick - ping_ticks`.
+    ///
+    /// A target that stands still sends almost no moves, so that window can be empty: it was where
+    /// its newest pose before the window has it. Something else may have moved it since then (a
+    /// vehicle, the server), so its pose `now` counts too, and the nearer of the two is taken.
     pub fn check_reach_lag_comp(
         &self,
         attacker_eye: [f64; 3],
-        now_tick: u64,
+        now: TargetPosSample,
         ping_ms: u16,
         creative: bool,
         attribute_reach: Option<f64>,
         config: &crate::ReachConfig,
-    ) -> ReachOutcome {
-        if self.len == 0 {
-            return ReachOutcome::NoHistory;
-        }
-        let ping_ticks = u64::from(ping_ms) / 50;
-        let target_tick = now_tick.saturating_sub(ping_ticks);
-        let lo = target_tick.saturating_sub(1);
-        let hi = target_tick.saturating_add(1);
-
-        let mut best: Option<(ReachFoul, u64)> = None;
-        let mut any_in_window = false;
-        for k in 0..self.len {
-            let s = self.samples[(self.head + k) % TARGET_HISTORY_CAP];
-            if s.tick >= lo && s.tick <= hi {
-                any_in_window = true;
-                let res = check_reach_with_attr(
-                    ReachInput {
-                        attacker_eye,
-                        target_pos: s.pos,
-                        target_half_width: s.half_width,
-                        target_height: s.height,
-                        creative,
-                        ping_ms,
-                    },
-                    attribute_reach,
-                    config,
-                );
-                let Some(foul) = res else {
-                    return ReachOutcome::InRange;
-                };
-                let off = s.tick.abs_diff(target_tick);
-                if best.is_none_or(|(b, b_off)| {
-                    foul.observed < b.observed || (foul.observed == b.observed && off < b_off)
-                }) {
-                    best = Some((foul, off));
-                }
+    ) -> Option<ReachFoul> {
+        let seen_tick = now.tick.saturating_sub(u64::from(ping_ms) / 50);
+        let window = seen_tick.saturating_sub(1)..=seen_tick.saturating_add(1);
+        let samples = || (0..self.len).map(|k| self.samples[(self.head + k) % TARGET_HISTORY_CAP]);
+        let (before, now) = if samples().any(|s| window.contains(&s.tick)) {
+            (None, None)
+        } else {
+            let before = samples().rfind(|s| s.tick < *window.start());
+            (before, Some(now))
+        };
+        let seen = samples().filter(|s| window.contains(&s.tick));
+        let mut nearest: Option<(ReachFoul, u64)> = None;
+        for s in seen.chain(before).chain(now) {
+            // In reach of any of them: a fair hit.
+            let foul = check_reach_with_attr(
+                ReachInput {
+                    attacker_eye,
+                    target_pos: s.pos,
+                    target_half_width: s.half_width,
+                    target_height: s.height,
+                    creative,
+                    ping_ms,
+                },
+                attribute_reach,
+                config,
+            )?;
+            let off = s.tick.abs_diff(seen_tick);
+            if nearest.is_none_or(|(n, n_off)| {
+                foul.observed < n.observed || (foul.observed == n.observed && off < n_off)
+            }) {
+                nearest = Some((foul, off));
             }
         }
-        if !any_in_window {
-            return ReachOutcome::NoHistory;
-        }
-        match best {
-            Some((foul, _)) => ReachOutcome::Exceeded(foul),
-            None => ReachOutcome::InRange,
-        }
+        nearest.map(|(foul, _)| foul)
     }
 }
 
@@ -491,19 +477,58 @@ mod tests {
                 height,
             });
         }
-        let now = [4.0 * 0.28, 0.0, 6.0];
+        let now = TargetPosSample {
+            tick: 10,
+            pos: [4.0 * 0.28, 0.0, 6.0],
+            half_width,
+            height,
+        };
         let config = crate::ReachConfig::default();
         // 200 ms ago, tick 6, it stood straight ahead (yaw 0 looks along +Z).
-        let ReachOutcome::Exceeded(foul) =
-            history.check_reach_lag_comp(eye, 10, 200, false, None, &config)
-        else {
-            panic!("6 blocks away is out of reach");
-        };
+        let foul = history
+            .check_reach_lag_comp(eye, now, 200, false, None, &config)
+            .expect("6 blocks away is out of reach");
         assert_eq!(foul.target_pos, [0.0, 0.0, 6.0]);
         assert_eq!(foul.hitbox_ray(eye, 0.0, 0.0, 0.45), None);
-        assert!(check_hitbox_ray(eye, 0.0, 0.0, now, half_width, height, 0.45).is_some());
+        assert!(check_hitbox_ray(eye, 0.0, 0.0, now.pos, half_width, height, 0.45).is_some());
         // An aim off the pose it was measured to still counts as a miss.
         assert!(foul.hitbox_ray(eye, 45.0, 0.0, 0.45).is_some());
+    }
+
+    /// A target that stood still sent nothing for the ticks the attacker saw, then sprinted off.
+    #[test]
+    fn a_target_that_stood_still_is_judged_where_it_stood() {
+        let pose = |tick, z| TargetPosSample {
+            tick,
+            pos: [0.0, 0.0, z],
+            half_width: 0.3,
+            height: 1.8,
+        };
+        let (eye, config) = ([0.0, 1.62, 0.0], crate::ReachConfig::default());
+        // Still at full reach (3 blocks to its box) since tick 5; away from tick 92 on, 2.2 blocks
+        // by tick 100. With 500 ms of ping the attacker saw tick 90.
+        let run = |stood: f64| {
+            let mut history = TargetHistory::default();
+            history.push(pose(5, stood));
+            for tick in 92..=100 {
+                history.push(pose(tick, stood + (tick - 92) as f64 * 0.28));
+            }
+            let now = pose(100, stood + 8.0 * 0.28);
+            history.check_reach_lag_comp(eye, now, 500, false, None, &config)
+        };
+        assert_eq!(run(3.4), None);
+        // Out of reach where it stood too: the distance is the one to there.
+        let foul = run(6.0).expect("out of reach");
+        assert_eq!(foul.target_pos, [0.0, 0.0, 6.0]);
+        // Carried here by a boat since its last own move: where it is now counts.
+        let mut carried = TargetHistory::default();
+        carried.push(pose(5, 60.0));
+        let near = carried.check_reach_lag_comp(eye, pose(100, 3.0), 100, false, None, &config);
+        assert_eq!(near, None);
+        // Nothing known of the past.
+        let unknown = TargetHistory::default();
+        let far = unknown.check_reach_lag_comp(eye, pose(100, 6.0), 100, false, None, &config);
+        assert!(far.is_some());
     }
 
     #[test]

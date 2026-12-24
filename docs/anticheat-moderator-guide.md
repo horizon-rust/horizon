@@ -2,6 +2,9 @@
 
 This guide explains how to triage `/anticheat` alerts and cases quickly without punishing legitimate players.
 
+## What you see by default
+With the default settings only `combat` and `ground` alert you and open cases: `/anticheat cases` lists those two. Every other check logs only (`mode = "log_only"`): its flags are in `logs/anticheat.log` and count in `/anticheat top`, but they never alert and never open a case. For those checks, start with `/anticheat top` and look the player up in the log. An owner who wants cases for a check sets `mode = "flag_only"` in its table ([anticheat.md](anticheat.md#check-modes)).
+
 ## Golden Rules for Moderators
 1. **Never ban off a single low-confidence or single-signal flag.** Wait for corroborated cases (`high` / `critical` severity or multiple independent checks).
 2. **Check the hover / `/anticheat case <id>` context first:**
@@ -11,14 +14,14 @@ This guide explains how to triage `/anticheat` alerts and cases quickly without 
 4. **Always label reviewed cases** with `/anticheat label <id> <cheat|legit|unsure> [note]` so calibration metrics stay accurate.
 
 ## Command Reference
-- `/anticheat status` — Check enabled state, budget skips, jitter skips, and active case count.
+- `/anticheat status` — Check enabled state, budget skips, jitter skips, active case count, and the export (`off`, `on` or `failing`).
 - `/anticheat alerts on|off` — Toggle chat alerts for your own session.
-- `/anticheat top` — Top players by total flags and moderator labels.
+- `/anticheat top` — The players with the most flags in the last 15 minutes, each with their checks and highest level; `/anticheat top <minutes>` looks back up to 60. Labels are not here but in `/anticheat history`.
 - `/anticheat cases [check]` — Priority-sorted list of cases (highest severity & confidence first).
 - `/anticheat case <id>` — Full case breakdown (`Why`, `Ruled out`, `Data`, ping/jitter/MSPT, location, sample count).
 - `/anticheat history <player>` — Session/historical profile for a player (VL resets on disconnect, review history stays bounded).
 - `/anticheat spectate <id>` — Switches you to spectator mode and teleports to the flag location.
-- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and hash-chained JSONL export.
+- `/anticheat label <id> <cheat|legit|unsure> [note]` — Records your verdict into the case store and, when it is on, the hash-chained JSONL export. The answer warns you when the export is failing.
 
 ## Per-Check Triage Guide
 - **`timer`:**
@@ -31,7 +34,7 @@ This guide explains how to triage `/anticheat` alerts and cases quickly without 
   - *Legit causes:* Unmodeled piston contraptions, extreme elytra/riptide edge cases, high packet loss.
   - *Cheat indicators:* Consistent horizontal/vertical offset with `Ruled out: ... TPS normal` and low ping.
 - **`combat` / `reach` / `rotation` / `autoclicker` / `criticals`:**
-  - *Legit causes:* `reach` alone on a fast-retreating target with >200ms ping; high CPS jitter clicking (autoclicker ignores human variance).
+  - *Legit causes:* `reach` alone on a fast-retreating target with >200ms ping; `autoclicker` on a mouse or a finger rhythm steadier than about 8 % from click to click (rare, and never for one short burst: it judges ten seconds).
   - *Cheat indicators:* Multiple independent combat signals (`reach` + `rotation` snap + `combat` no-swing) in the same case.
 - **`world_interaction` / `inventory`:**
   - *Legit causes:* Haste II + Efficiency V instant mining; lag-coalesced block breaks.

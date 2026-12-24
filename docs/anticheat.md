@@ -6,7 +6,7 @@ Horizon's dedicated server checks player packets and movement beyond vanilla's b
 
 Each check runs in one of five modes (`mode`):
 - `disabled`: skipped completely on the hot path.
-- `log_only`: records structured `FlagContext` lines to `logs/anticheat.log` (default for `timer`, `prediction`, `blatant`, `reach`, `rotation`, `autoclicker`, `criticals`, `world_interaction`, `inventory`).
+- `log_only`: records structured `FlagContext` lines to `logs/anticheat.log` (default for `timer`, `prediction`, `blatant`, `reach`, `rotation`, `autoclicker`, `criticals`, `world_interaction`, `inventory`, `packets`).
 - `alert_only`: logs and notifies online moderators / console without escalating into tracked review cases or restrictions.
 - `flag_only`: logs, notifies moderators, and records review cases (`CaseStore`) without restricting actions.
 - `flag_and_temporary_restriction`: logs, notifies moderators, records review cases, and temporarily restricts only the targeted invalid action (e.g., drops invalid `combat` attacks or false `ground` claims; default for `combat` and `ground`).
@@ -47,7 +47,41 @@ enabled = false
 path = "logs/anticheat-events.jsonl"
 max_mb = 50
 retention_days = 14
+
+[anticheat.timer]          # each check has a table like this one; every key is optional
+enabled = true             # false turns this check off
+mode = "log_only"          # disabled | log_only | alert_only | flag_only | flag_and_temporary_restriction
+restrict = 2.0             # violation level from which the action is restricted
+alert = 2.0                # violation level from which moderators are told
+decay = 0.05               # level lost each second
+restrict_duration_ms = 0   # how long a restriction stays; 0: only the one action
+min_samples = 2            # flags within the observation window before it alerts or restricts
+auto_kick = false          # needs [anticheat.punishment] allow_auto_kick = true as well
+kick_vl = 0.0              # violation level of the kick; 0 never kicks
+kick_min_confidence = 0.9
+kick_min_signals = 2
+tolerance_ms = 300.0       # the check's own keys, listed below
+max_lag_ms = 1000.0
 ```
+
+### Each check's own keys
+
+The keys a check has besides the common ones above, with their defaults:
+
+| Check | Keys |
+|---|---|
+| `combat` | `swing_grace_ticks = 1`: ticks a swing may come late when packets arrive together |
+| `ground` | `grace_ticks = 10`: server ticks after leaving the ground in which a claim is excused; `ping_grace_scale = 1.0`: how much of the ping is added to them |
+| `timer` | `tolerance_ms = 300.0`: how far ahead of the clock a client may get; `max_lag_ms = 1000.0`: the most time a quiet connection banks; `jitter_factor = 1.5`: how much of the jitter is added to `tolerance_ms`; `tick_spike_tolerance_ms = 100.0`: extra for server ticks over 50 ms |
+| `prediction` | `tolerance = 0.03`: blocks a move may land from where the replay puts it; `jitter_tolerance_blocks = 0.0005`: extra blocks per 100 ms of jitter; `log_only_unanswered = false`: [below](#reviewing-prediction-corrections) |
+| `blatant` | `speed = 0.25`: blocks a tick above the replay that count as gross; the shadow score, which only logs: `shadow_kick = 28.0`, `shadow_decay = 0.3`, `shadow_ticks = 40`, `shadow_window_s = 600` |
+| `reach` | `survival_reach = 3.0`, `creative_reach = 5.0`: blocks; `base_margin = 0.35`: extra for every hit; `latency_margin_per_100ms = 0.25`, at most `max_latency_margin = 0.75` |
+| `rotation` | `snap_deg = 75.0`: degrees of turn that count as a snap |
+| `autoclicker` | `min_clicks_per_second = 8.0`: slower clicking is not judged; `max_drift_clicks = 1.1`: how far the count of ten seconds may stray from one steady rate and still be a machine's |
+| `criticals` | `min_fall_distance = 0.01`: blocks fallen that a critical hit needs |
+| `world_interaction` | `fast_break_factor = 0.55`: share of a dig's ticks that is enough; `max_breaks_per_tick = 2`; `max_places_per_second = 16` |
+| `inventory` | `max_clicks_per_second = 20` |
+| `packets` | none |
 
 ### Migration from Legacy `strikes` Configuration
 - Legacy `anticheat.strikes` and automatic bans have been removed.
@@ -64,10 +98,11 @@ retention_days = 14
 | `blatant` | `log_only` | `20.0`, `20.0`, `1.0`, `2` (500 ms) | Gross speed / air hover + shadow score |
 | `reach` | `log_only` | `5.0`, `8.0`, `0.5`, `3` | Lag-compensated PvP reach + hitbox ray deviation |
 | `rotation` | `log_only` | `8.0`, `10.0`, `0.4`, `2` | Snap-and-return spikes and constant-velocity aimbot sweeps |
-| `autoclicker` | `log_only` | `8.0`, `10.0`, `0.4`, `2` | Low-variance / low-entropy robotic click cadence (never flags human jitter) |
+| `autoclicker` | `log_only` | `8.0`, `10.0`, `0.4`, `2` | Ten seconds of clicks at one steady rate, counted in client ticks (a click in every tick is not judged: drag clicking looks the same) |
 | `criticals` | `log_only` | `6.0`, `8.0`, `0.5`, `3` | Attacks claiming on-ground state with active fall distance |
 | `world_interaction` | `log_only` | `8.0`, `10.0`, `0.5`, `2` | Fast-break, same-tick nuker, fast-place/scaffold bursts |
 | `inventory` | `log_only` | `6.0`, `8.0`, `0.5`, `2` | Clicking open containers while actively sprinting or at burst rates |
+| `packets` | `log_only` | `1.0`, `1.0`, `0.05`, `1` | Packets an unmodified client cannot send ([below](#packets-check-details)); flags only, whatever its mode |
 
 ### Intentionally Omitted Checks
 - **Duplication:** Handled by the dedicated `horizon-antidupe` system (WAL, provenance ledger, quarantine, `/antidupe`), not duplicated here.
@@ -78,7 +113,7 @@ retention_days = 14
 - **Independent-Signal Rule:** Single isolated signals are capped at `0.65` confidence and `medium` severity; `high`/`critical` requires multiple independent signals corroborating within the sliding observation window.
 - **FP Circuit Breaker:** If a check flags abnormally across multiple players in a short window, it automatically downgrades to `log_only` and alerts moderators of a calibration issue.
 - **Moderator Commands (`/anticheat`):** `status`, `alerts on|off`, `top`, `cases [check]`, `case <id>`, `history <player>`, `spectate <id>`, and `label <id> <cheat|legit|unsure> [note]`. See [docs/anticheat-moderator-guide.md](anticheat-moderator-guide.md).
-- **Hash-chained JSONL Export (`schema_version: 1`):** Each record carries `seq`, `prev_hash`, and chained SHA-256 `integrity_hash`. The hashes have no key, so this is not a signature: `verify_chain` finds an accidental or careless edit, but not a chain someone recomputed after editing it, nor records cut from the end. External wrappers (Discord, web panels) can implement `AnticheatHook` or tail the JSONL file; external routing is intentionally out of scope.
+- **Hash-chained JSONL Export (`schema_version: 1`):** Each record carries `seq`, `prev_hash`, and chained SHA-256 `integrity_hash`. The hashes have no key, so this is not a signature: `verify_chain` finds an accidental or careless edit, but not a chain someone recomputed after editing it, nor records cut from the end. A restart continues the file and its chain; it moves to a numbered backup (five are kept) only at `max_mb`, or when its last record was cut off. When a record can't be written the console says why once, `/anticheat status` shows `export=failing`, and the next record tries again. External wrappers (Discord, web panels) can implement `AnticheatHook` or tail the JSONL file; external routing is intentionally out of scope.
 
 ### `packets` check details
 - **Values, Repeats, Tick order, Answers** (31 rules read from the vanilla 26.3 client; see `crates/horizon-anticheat/src/packets.rs`). It only flags and never drops a packet or sends the player back, regardless of mode. After a Login or Respawn, rules comparing with earlier packets forget prior state and stay quiet for 10 client ticks.

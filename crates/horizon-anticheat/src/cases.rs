@@ -143,10 +143,8 @@ pub enum CheckEvidence {
         expected: f64,
     },
     Autoclicker {
-        mean_ms: f64,
-        variance_ms2: f64,
-        entropy: f64,
-        consistency: f64,
+        clicks_per_second: f64,
+        drift_clicks: f64,
     },
     Rotation {
         mean_dyaw: f64,
@@ -252,6 +250,8 @@ pub struct PlayerProfile {
     pub recent_case_ids: VecDeque<u64>,
     pub legit_labels: u32,
     pub cheat_labels: u32,
+    /// When the player was last flagged: the store lets the longest quiet profile go first.
+    pub last_flag_ms: f64,
 }
 
 /// Alert aggregation / dedup state per (player, check).
@@ -382,7 +382,7 @@ impl CaseStore {
         } else {
             created_new_case = true;
             if self.cases.len() >= MAX_CASES
-                && let Some(evicted) = self.cases.pop_front()
+                && let Some(evicted) = self.evict_case()
                 && let Some(owner) = self.profiles.get_mut(&evicted.player_id)
             {
                 // The history lists only cases that can still be opened; its totals stay.
@@ -425,7 +425,7 @@ impl CaseStore {
 
         if self.profiles.len() >= MAX_PROFILES
             && !self.profiles.contains_key(&report.player_id)
-            && let Some(&evict) = self.profiles.keys().next()
+            && let Some(evict) = self.longest_quiet_profile()
         {
             self.profiles.remove(&evict);
             self.alert_agg.retain(|&(pid, _), _| pid != evict);
@@ -444,6 +444,7 @@ impl CaseStore {
             });
         prof.player_name = report.player_name.to_owned();
         prof.total_flags = prof.total_flags.saturating_add(1);
+        prof.last_flag_ms = report.now_ms;
         let ci = report.check as usize;
         prof.peak_vl_by_check[ci] = prof.peak_vl_by_check[ci].max(report.vl);
         if created_new_case {
@@ -483,6 +484,23 @@ impl CaseStore {
         };
 
         (case_id, decision)
+    }
+
+    /// Removes the case that matters least: one a moderator has labelled, else the least severe,
+    /// and of those the one without a flag for longest.
+    fn evict_case(&mut self) -> Option<Case> {
+        let rank = |c: &Case| (c.label.is_none(), c.severity);
+        let least = (0..self.cases.len()).min_by(|&a, &b| {
+            let (a, b) = (&self.cases[a], &self.cases[b]);
+            (rank(a).cmp(&rank(b))).then_with(|| a.updated_ms.total_cmp(&b.updated_ms))
+        })?;
+        self.cases.remove(least)
+    }
+
+    fn longest_quiet_profile(&self) -> Option<u128> {
+        (self.profiles.iter())
+            .min_by(|a, b| a.1.last_flag_ms.total_cmp(&b.1.last_flag_ms))
+            .map(|(id, _)| *id)
     }
 
     pub fn get_case(&self, id: u64) -> Option<&Case> {
@@ -692,46 +710,81 @@ mod tests {
         assert_eq!(store.get_case(case).unwrap().flag_count, 5);
     }
 
+    /// One combat flag of player `P<player_id>`.
+    fn combat_flag(store: &mut CaseStore, player_id: u128, now_ms: f64, severity: Severity) -> u64 {
+        store
+            .record_flag(FlagReport {
+                player_id,
+                player_name: &format!("P{player_id}"),
+                check: Check::Combat,
+                now_ms,
+                vl: 3.0,
+                confidence: 0.9,
+                severity,
+                alert: true,
+                ping_ms: 40,
+                jitter_ms: 5,
+                server_tick_ms: 10.0,
+                why: "no swing",
+                ruled_out: RuledOutFactors::default(),
+                data_reliability: "ok",
+                flag_pos: [0.0; 3],
+                dimension: "minecraft:overworld",
+                evidence: CheckEvidence::Generic {
+                    observed: 1.0,
+                    expected: 0.0,
+                },
+                samples: Vec::new(),
+            })
+            .0
+    }
+
     #[test]
     fn an_evicted_case_leaves_its_players_history() {
         let mut store = CaseStore::default();
-        let mut flag = |player_id: u128, now_ms: f64| {
-            store
-                .record_flag(FlagReport {
-                    player_id,
-                    player_name: &format!("P{player_id}"),
-                    check: Check::Combat,
-                    now_ms,
-                    vl: 3.0,
-                    confidence: 0.9,
-                    severity: Severity::Medium,
-                    alert: true,
-                    ping_ms: 40,
-                    jitter_ms: 5,
-                    server_tick_ms: 10.0,
-                    why: "no swing",
-                    ruled_out: RuledOutFactors::default(),
-                    data_reliability: "ok",
-                    flag_pos: [0.0; 3],
-                    dimension: "minecraft:overworld",
-                    evidence: CheckEvidence::Generic {
-                        observed: 1.0,
-                        expected: 0.0,
-                    },
-                    samples: Vec::new(),
-                })
-                .0
-        };
         // Two cases of the first player, a case window apart, then others until one is evicted.
-        let evicted = flag(0, 0.0);
-        let kept = flag(0, 2.0 * DEFAULT_CASE_WINDOW_MS);
+        let later = 2.0 * DEFAULT_CASE_WINDOW_MS;
+        let evicted = combat_flag(&mut store, 0, 0.0, Severity::Medium);
+        let kept = combat_flag(&mut store, 0, later, Severity::Medium);
         for player in 1..MAX_CASES as u128 {
-            flag(player, 2.0 * DEFAULT_CASE_WINDOW_MS);
+            combat_flag(&mut store, player, later, Severity::Medium);
         }
         assert!(store.get_case(evicted).is_none() && store.get_case(kept).is_some());
         let first = store.profile_by_name("P0").unwrap();
         assert_eq!(first.recent_case_ids, [kept]);
         assert_eq!((first.total_cases, first.total_flags), (2, 2));
+    }
+
+    /// The case opened first stays while it is the worst one; a labelled one goes before any other.
+    #[test]
+    fn a_full_store_lets_the_least_important_case_go() {
+        let mut store = CaseStore::default();
+        let worst = combat_flag(&mut store, 0, 0.0, Severity::Critical);
+        let ids: Vec<u64> = (1..MAX_CASES as u128)
+            .map(|p| combat_flag(&mut store, p, p as f64, Severity::Medium))
+            .collect();
+        // The oldest medium case gets another flag: the one after it is quiet for longer.
+        combat_flag(&mut store, 1, 5_000.0, Severity::Medium);
+        combat_flag(&mut store, 1_000, 6_000.0, Severity::Low);
+        assert!(store.get_case(worst).is_some() && store.get_case(ids[0]).is_some());
+        assert!(store.get_case(ids[1]).is_none());
+        store.label_case(worst, LabelDecision::Cheat, "Mod", "", 6_500.0);
+        combat_flag(&mut store, 1_001, 7_000.0, Severity::Medium);
+        assert!(store.get_case(worst).is_none());
+    }
+
+    #[test]
+    fn a_full_store_lets_the_longest_quiet_profile_go() {
+        let mut store = CaseStore::default();
+        for player in 0..MAX_PROFILES as u128 {
+            combat_flag(&mut store, player, player as f64, Severity::Medium);
+        }
+        // The first player is flagged again, so the second has been quiet for longest.
+        combat_flag(&mut store, 0, 1_000.0, Severity::Medium);
+        combat_flag(&mut store, 9_999, 1_001.0, Severity::Medium);
+        assert!(store.profile_by_name("P0").is_some());
+        assert!(store.profile_by_name("P1").is_none());
+        assert_eq!(store.profiles.len(), MAX_PROFILES);
     }
 
     #[test]

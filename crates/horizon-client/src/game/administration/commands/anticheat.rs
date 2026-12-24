@@ -170,8 +170,13 @@ impl Game<'_> {
                     .unwrap_or_else(PoisonError::into_inner)
                     .list_cases(None, 256)
                     .len();
+                let export = match (ac.config.export.enabled, ac.export_failing()) {
+                    (false, _) => "off",
+                    (true, false) => "on",
+                    (true, true) => "failing",
+                };
                 let line = format!(
-                    "Anticheat: enabled={}, alerts={}, budget_skips={}, unstable_jitter_skips={}, cases={case_count}",
+                    "Anticheat: enabled={}, alerts={}, budget_skips={}, unstable_jitter_skips={}, cases={case_count}, export={export}",
                     ac.config.enabled, ac.config.alerts, ac.budget_skips, ac.skips.unstable_jitter,
                 );
                 self.feedback_unbroadcast(Text::literal(line));
@@ -392,7 +397,11 @@ impl Game<'_> {
                     label: decision.as_str(),
                     moderator: &mod_name,
                 });
-                if exported {
+                if exported && ac.export_failing() {
+                    self.feedback_unbroadcast(Text::literal(format!(
+                        "{msg} (Warning: the JSONL export is failing, the server log says why; this decision may be missing from it.)"
+                    )));
+                } else if exported {
                     self.feedback_unbroadcast(Text::literal(msg));
                 } else {
                     self.feedback_unbroadcast(Text::literal(format!(
