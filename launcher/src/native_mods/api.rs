@@ -143,7 +143,7 @@ impl std::fmt::Display for ProjectError {
             ),
             Self::GameDependency { mod_id, key } => trf(
                 "E_GAME_DEPENDENCY: {mod}: Cargo.toml depends on the game ({key}). Declare game internals through horizon-internals instead.",
-                &[("mod", mod_id), ("key", key)],
+                &[("mod", mod_id), ("key", &super::stopped::shown(key))],
             ),
         };
         f.write_str(&message)

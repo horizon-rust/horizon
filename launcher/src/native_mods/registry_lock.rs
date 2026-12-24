@@ -1,4 +1,5 @@
 //! The trust boundary for a mod-owned registry lock. Never resolve missing pins online.
+use super::stopped::{shown, shown_error};
 use std::collections::BTreeMap;
 
 const CRATES_IO: &str = horizon_addresses::CARGO_CRATES_IO_SOURCE;
@@ -56,22 +57,27 @@ pub(super) fn same_crate(a: &Identity, b: &Identity) -> bool {
     a.name == b.name && a.source == b.source && compatible(&a.version, &b.version)
 }
 
-/// Whether `mods`' locks can't be built beside the game's as they are: a crate one holds at the
-/// game's version was resolved with another version of a crate it needs, or two of them hold
-/// different versions of one of the game's crates, of which Cargo builds only one.
-pub(super) fn differ_from_game(game: &RegistryLock, mods: &[&RegistryLock]) -> bool {
+/// Whether the mod at `at`, which locked `pins`, can't be built beside the game's crates and the
+/// other mods' as it is: a crate it holds at the game's version was resolved with another version
+/// of one it needs, or it holds one of the game's crates at another version while another mod uses
+/// a third, or the game's, of which Cargo builds only one. `used` are the crates each mod uses.
+pub(super) fn conflicts(
+    game: &RegistryLock,
+    pins: &RegistryLock,
+    used: &[std::collections::BTreeSet<Identity>],
+    at: usize,
+) -> bool {
     let of_game = |id: &Identity| game.packages.keys().any(|own| same_crate(own, id));
-    mods.iter().any(|pins| {
-        pins.packages
-            .iter()
-            .any(|(id, pin)| match game.packages.get(id) {
-                Some(own) => pin.edges.iter().any(|edge| own.other_edge(edge)),
-                None if of_game(id) => {
-                    let mut others = mods.iter().flat_map(|pins| pins.packages.keys());
-                    others.any(|other| other != id && same_crate(other, id))
-                }
-                None => false,
-            })
+    used[at].iter().any(|id| match game.packages.get(id) {
+        Some(own) => {
+            let edges = pins.packages.get(id).map(|pin| &pin.edges);
+            edges.is_some_and(|edges| edges.iter().any(|edge| own.other_edge(edge)))
+        }
+        None if of_game(id) => {
+            let mut others = used.iter().flatten();
+            others.any(|other| other != id && same_crate(other, id))
+        }
+        None => false,
     })
 }
 
@@ -104,7 +110,9 @@ impl RegistryLock {
 
     /// Parse untrusted lock records once; consumers use typed identities and edges.
     pub fn parse(text: &str) -> Result<Self, String> {
-        let lock: toml::Table = text.parse().map_err(|e| format!("Cargo.lock: {e}"))?;
+        let lock: toml::Table = text
+            .parse()
+            .map_err(|e| format!("Cargo.lock: {}", shown_error(&e)))?;
         let records = lock
             .get("package")
             .and_then(toml::Value::as_array)
@@ -120,8 +128,16 @@ impl RegistryLock {
                     .ok_or_else(|| format!("Cargo.lock: package missing {key}"))
             };
             let name = field("name")?.to_owned();
+            // Names go into messages and into the launcher's own lock: only ones Cargo can write.
+            let written = |c: char| c.is_alphanumeric() || matches!(c, '-' | '_');
+            if name.is_empty() || name.len() > 256 || !name.chars().all(written) {
+                return Err(format!(
+                    "Cargo.lock: {} isn't the name of a crate",
+                    shown(&name)
+                ));
+            }
             let version = semver::Version::parse(field("version")?)
-                .map_err(|e| format!("Cargo.lock: {name}: {e}"))?;
+                .map_err(|e| format!("Cargo.lock: {name}: {}", shown_error(&e)))?;
             let source = match table.get("source") {
                 None => String::new(),
                 Some(value) if value.as_str() == Some(CRATES_IO) => CRATES_IO.to_owned(),
@@ -154,13 +170,15 @@ impl RegistryLock {
                         .ok_or("Cargo.lock: invalid dependency reference")?;
                     let parts: Vec<_> = dep.split_whitespace().collect();
                     if parts.is_empty() || parts.len() > 3 {
-                        return Err(format!("Cargo.lock: invalid dependency {dep}"));
+                        return Err(format!("Cargo.lock: invalid dependency {}", shown(dep)));
                     }
                     let version = parts
                         .get(1)
                         .map(|version| semver::Version::parse(version))
                         .transpose()
-                        .map_err(|e| format!("Cargo.lock: dependency {dep}: {e}"))?;
+                        .map_err(|e| {
+                            format!("Cargo.lock: dependency {}: {}", shown(dep), shown_error(&e))
+                        })?;
                     let source = parts
                         .get(2)
                         .map(|source| {
@@ -225,7 +243,7 @@ impl RegistryLock {
                 if matches.len() != 1 {
                     return Err(format!(
                         "Cargo.lock: ambiguous or missing dependency {}",
-                        dep.name
+                        shown(&dep.name)
                     ));
                 }
                 edges.insert(matches[0].clone());
@@ -314,6 +332,32 @@ impl RegistryLock {
         moved
     }
 
+    /// The crates this lock's own say a build of `asked` uses, those included.
+    pub fn used(
+        &self,
+        asked: impl IntoIterator<Item = Identity>,
+    ) -> std::collections::BTreeSet<Identity> {
+        let mut pending: Vec<Identity> = asked.into_iter().collect();
+        let mut used = std::collections::BTreeSet::new();
+        while let Some(id) = pending.pop() {
+            if let Some(record) = self.packages.get(&id) {
+                if used.insert(id) {
+                    pending.extend(record.edges.iter().cloned());
+                }
+            }
+        }
+        used
+    }
+
+    /// Takes out the crates `unwanted` names, and what the others say of them.
+    pub fn leave_out(&mut self, unwanted: impl Fn(&Identity) -> bool) {
+        self.packages.retain(|id, _| !unwanted(id));
+        for record in self.packages.values_mut() {
+            record.edges.retain(|edge| !unwanted(edge));
+            record.qualify();
+        }
+    }
+
     /// Authorize only same-version registry-to-SDK substitutions in mod-owned records.
     /// Game records keep their original edges, and the registry identity being replaced
     /// is removed so it cannot authorize a second, non-SDK copy of the patched crate.
@@ -383,7 +427,8 @@ impl RegistryLock {
         // Cargo compiles every package in this workspace from source: the prebuilt game's
         // copies are reached only through the SDK's externs and are never relinked. So a
         // game-locked package may drop edges or gain the ones `mod_edges` authorised, but
-        // never another edge, and no identity may change.
+        // never another edge, and no identity may change. A mod's own package may only drop
+        // edges: those of the features that only the SDK or the mod's tests turned on in its lock.
         for (id, record) in resolved.packages.iter().chain(resolved.local.iter()) {
             let owners: Vec<_> = self
                 .packages
@@ -402,7 +447,7 @@ impl RegistryLock {
                                 || extra.get(id).is_some_and(|edges| edges.contains(edge))
                         })
                     } else {
-                        pin.edges == record.edges
+                        record.edges.is_subset(&pin.edges)
                     }
             }) {
                 let labels = |edges: &std::collections::BTreeSet<Identity>| {

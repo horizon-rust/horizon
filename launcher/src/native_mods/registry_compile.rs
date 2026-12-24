@@ -1,5 +1,7 @@
 //! Cargo builds the mod dylibs and their shared dependencies without relinking the SDK.
-use super::{api, dependencies, internals, prebuilt, registry_plan, registry_rustc};
+use super::{
+    api, dependencies, internals, prebuilt, registry_plan, registry_rustc, stopped::Stopped,
+};
 use crate::{
     i18n::{tr, trf},
     rust_toolchain::Toolchain,
@@ -188,6 +190,8 @@ pub(super) struct Options<'a> {
     pub adapter: &'a Path,
     pub diagnostics: super::Diagnostics,
     pub on_timings: &'a dyn Fn(Option<PathBuf>),
+    /// Gets the mods that take the game's versions of crates they locked at others.
+    pub moved: &'a std::cell::RefCell<std::collections::BTreeSet<String>>,
 }
 
 fn configure_cargo_timings(command: &mut std::process::Command, timings: bool) {
@@ -251,7 +255,7 @@ pub(super) fn compile(
     declared: &[Vec<dependencies::Dependency>],
     resolution: &dependencies::Resolution,
     options: Options<'_>,
-) -> Result<(PathBuf, Vec<PathBuf>), String> {
+) -> Result<(PathBuf, Vec<PathBuf>), Stopped> {
     let sdk = prebuilt::identity(game)?;
     let lock = sdk.registry_lock.as_ref().ok_or_else(|| tr("The prebuilt SDK does not declare a locked registry graph; install an SDK that supports registry-bearing native mods").to_string())?;
     let mut patches = sdk.registry_patches.clone().ok_or_else(|| {
@@ -319,6 +323,7 @@ pub(super) fn compile(
         let project = &projects[index];
         let bundle = project.bundle;
         let id = &bundle.manifest.id;
+        let its_own = |error: String| Stopped::from(error).while_on(id);
         // Validate the whole local manifest closure without copying or executing its code.
         let inert = out.join("validation").join(id);
         super::registry_generate::stage(bundle, &inert, false)?;
@@ -374,7 +379,7 @@ pub(super) fn compile(
                     })
                     .collect();
                 let enabled = dependencies::rewrite(id, &mut manifest, &targets)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| its_own(e.to_string()))?;
                 let dependency = wrapper_edge(
                     &relative,
                     &project.package,
@@ -386,7 +391,7 @@ pub(super) fn compile(
                     .entry("lib")
                     .or_insert_with(|| toml::Table::new().into())
                     .as_table_mut()
-                    .ok_or(tr("Invalid lib table"))?;
+                    .ok_or_else(|| its_own(tr("Invalid lib table").into()))?;
                 lib.insert(
                     "crate-type".into(),
                     vec![toml::Value::String("dylib".into())].into(),
@@ -412,8 +417,8 @@ pub(super) fn compile(
                     ),
                 )
                 .map_err(|e| e.to_string())?;
-                let mut source = fs::read_to_string(&root).map_err(|e| e.to_string())?;
-                prebuilt::check_entry_root(&source, id)?;
+                let mut source = fs::read_to_string(&root).map_err(|e| its_own(e.to_string()))?;
+                prebuilt::check_entry_root(&source, id).map_err(its_own)?;
                 source.push_str("\n#[allow(unsafe_code)]\n#[path = \"__horizon_entry.rs\"] mod __horizon_entry;\n");
                 fs::write(root, source).map_err(|e| e.to_string())?;
             }
@@ -595,6 +600,7 @@ pub(super) fn compile(
         .collect();
     let wanted = super::crates::wanted(out, &declared_paths)?;
     let mut plan = registry_plan::Plan::read(lock, projects, &wanted)?;
+    options.moved.replace(plan.moved.clone());
     for note in &plan.notes {
         super::append_log(note)?;
     }
@@ -720,9 +726,9 @@ pub(super) fn compile(
     }
     let outputs = match (streamed.transpose(), &result) {
         (Ok(Some(outputs)), _) => outputs,
-        (Ok(None), Err(failure)) => return Err(failure.error.clone()),
-        (Ok(None), Ok(())) => return Err("Cargo build messages were not read".to_string()),
-        (Err(error), _) => return Err(streamed_failure(error, &result)),
+        (Ok(None), Err(failure)) => return Err(failure.error.clone().into()),
+        (Ok(None), Ok(())) => return Err("Cargo build messages were not read".into()),
+        (Err(error), _) => return Err(streamed_failure(error, &result).into()),
     };
     if let Some(patch) = &patch {
         patch.log()?;
@@ -733,7 +739,7 @@ pub(super) fn compile(
         if error.contains("E0277") || error.contains("E0308") {
             error.push_str(&format!("\n\n{}", crate::i18n::tr("SDK values keep the SDK's Rust crate identities. A registry-built copy of a trait or type is not interchangeable, even at the same version. Type mismatches are refused; SDK libraries are never substituted.")));
         }
-        return Err(error);
+        return Err(error.into());
     }
     let binary = game.join("bin").join(if cfg!(windows) {
         "horizon-client.exe"
@@ -810,7 +816,8 @@ pub(super) fn compile(
                 return Err(format!(
                     "Native runtime output {} conflicts with an immutable SDK library",
                     library.display()
-                ));
+                )
+                .into());
             }
         } else {
             runtime.push(library);
@@ -1280,6 +1287,7 @@ mod tests {
                 adapter: &adapter,
                 diagnostics: super::super::Diagnostics::default(),
                 on_timings: &|_| {},
+                moved: &Default::default(),
             },
         );
         if approve {

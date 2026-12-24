@@ -1,5 +1,9 @@
 //! Explicit, index-only generation of the registry lock consumed by native staging.
-use super::{api, Bundle};
+use super::{
+    api,
+    stopped::{shown, shown_error, shown_path, Stopped},
+    Bundle,
+};
 use std::{
     collections::BTreeSet,
     fs,
@@ -8,7 +12,8 @@ use std::{
 
 /// Copies only inert manifests. Source files, build scripts and Cargo config never enter it.
 /// `tests` keeps the crates only the mod's tests use, for its author's lock.
-pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), String> {
+pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), Stopped> {
+    let refused = |why: String| Stopped::refused(&bundle.manifest.id, why);
     let mut todo = vec![PathBuf::new()];
     let mut seen = BTreeSet::new();
     while let Some(relative) = todo.pop() {
@@ -20,12 +25,18 @@ pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), S
         if super::crates::is_link_or_junction(
             &fs::symlink_metadata(&manifest_path).map_err(|e| e.to_string())?,
         ) {
-            return Err("linked dependency manifest is refused".into());
+            return Err(refused("linked dependency manifest is refused".into()));
         }
         let mut manifest: toml::Table = fs::read_to_string(&manifest_path)
             .map_err(|e| e.to_string())?
             .parse()
-            .map_err(|e| format!("{}: {e}", manifest_path.display()))?;
+            .map_err(|e| {
+                refused(format!(
+                    "{}: {}",
+                    shown_path(&manifest_path),
+                    shown_error(&e)
+                ))
+            })?;
         super::Refusal::check_sections(&bundle.manifest.id, &manifest_path, &manifest)?;
         manifest.remove("workspace");
         if !tests {
@@ -33,10 +44,10 @@ pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), S
         }
         for config in [".cargo/config", ".cargo/config.toml"] {
             if input.join(config).exists() {
-                return Err(format!(
+                return Err(refused(format!(
                     "{}: Cargo source configuration is refused",
-                    input.display()
-                ));
+                    shown_path(&input)
+                )));
             }
         }
         let mut named = rewrite_dependencies(bundle, &relative, &mut manifest, &mut todo)?;
@@ -58,10 +69,10 @@ pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), S
             .and_then(toml::Value::as_bool)
             == Some(true);
         if proc_macro && !named.is_empty() {
-            return Err(crate::i18n::trf(
+            return Err(refused(crate::i18n::trf(
                 "{crate}: a proc-macro crate can't depend on the mod API; keep the API calls in the crates its macros expand into",
-                &[("crate", &relative.display().to_string())],
-            ));
+                &[("crate", &shown_path(&relative))],
+            )));
         }
         manifest.remove("bin");
         manifest.remove("example");
@@ -71,7 +82,7 @@ pub(super) fn stage(bundle: &Bundle, output: &Path, tests: bool) -> Result<(), S
         let package = manifest
             .get_mut("package")
             .and_then(toml::Value::as_table_mut)
-            .ok_or("Cargo.toml: missing package")?;
+            .ok_or_else(|| refused("Cargo.toml: missing package".into()))?;
         package.insert("build".into(), false.into());
         for key in ["autobins", "autoexamples", "autotests", "autobenches"] {
             package.insert(key.into(), false.into());
@@ -98,7 +109,8 @@ pub(super) fn rewrite_dependencies(
     relative: &Path,
     table: &mut toml::Table,
     todo: &mut Vec<PathBuf>,
-) -> Result<Vec<(String, &'static str)>, String> {
+) -> Result<Vec<(String, &'static str)>, Stopped> {
+    let refused = |why: String| Stopped::refused(&bundle.manifest.id, why);
     let mut named = Vec::new();
     for kind in [
         "dependencies",
@@ -116,17 +128,17 @@ pub(super) fn rewrite_dependencies(
             let package = get("package").unwrap_or(key);
             if let Some(&(name, library)) = api::PACKAGES.iter().find(|(name, _)| *name == package)
             {
-                api::sdk_source_at(relative, key, name, dep)?;
+                api::sdk_source_at(relative, &shown(key), name, dep).map_err(refused)?;
                 let local = !relative.as_os_str().is_empty();
                 if local && name == api::INTERNALS_PACKAGE {
-                    return Err(crate::i18n::trf(
+                    return Err(refused(crate::i18n::trf(
                         "{key}: {package} belongs in the mod's root crate, not the local crate {crate}",
                         &[
-                            ("key", key),
+                            ("key", &shown(key)),
                             ("package", name),
-                            ("crate", &relative.display().to_string()),
+                            ("crate", &shown_path(relative)),
                         ],
-                    ));
+                    )));
                 }
                 // The build always supplies the SDK, so no feature can switch it off. Taking a
                 // local crate's optional one out would leave its `dep:` and `/` entries in
@@ -134,13 +146,16 @@ pub(super) fn rewrite_dependencies(
                 // rejects. The root crate may keep one: `prebuilt` first refuses its feature
                 // entries that refer to the SDK, so existing mods keep building.
                 if local && dep.get("optional").and_then(toml::Value::as_bool) == Some(true) {
-                    return Err(crate::i18n::trf(
+                    return Err(refused(crate::i18n::trf(
                         "{manifest}: {key} can't be optional; the build always supplies the mod API",
                         &[
-                            ("manifest", &relative.join("Cargo.toml").display().to_string()),
-                            ("key", key),
+                            (
+                                "manifest",
+                                &shown_path(&relative.join("Cargo.toml")),
+                            ),
+                            ("key", &shown(key)),
                         ],
-                    ));
+                    )));
                 }
                 // The root crate's feature requests are refused before the build (`prebuilt`):
                 // the SDK is compiled once, with its pinned features, for every crate.
@@ -150,10 +165,10 @@ pub(super) fn rewrite_dependencies(
                     .is_some_and(|f| !f.is_empty())
                     || dep.get("default-features").and_then(toml::Value::as_bool) == Some(false);
                 if local && own_features {
-                    return Err(super::Refusal::Features {
+                    let features = super::Refusal::Features {
                         mod_id: bundle.manifest.id.clone(),
-                    }
-                    .to_string());
+                    };
+                    return Err(refused(features.to_string()));
                 }
                 let alias = if key == name {
                     library.to_owned()
@@ -174,11 +189,16 @@ pub(super) fn rewrite_dependencies(
                 "workspace",
             ] {
                 if dep.get(selector).is_some() {
-                    return Err(format!("{key}: {selector} source is refused"));
+                    return Err(refused(format!(
+                        "{}: {selector} source is refused",
+                        shown(key)
+                    )));
                 }
             }
             if let Some(path) = dep.get("path") {
-                let path = path.as_str().ok_or("dependency path must be a string")?;
+                let path = path
+                    .as_str()
+                    .ok_or_else(|| refused("dependency path must be a string".into()))?;
                 // A crate of the SDK's own copy the game doesn't offer to mods ([`api::PACKAGES`]).
                 if path
                     .replace('\\', "/")
@@ -188,11 +208,12 @@ pub(super) fn rewrite_dependencies(
                     let id = &bundle.manifest.id;
                     let why = crate::i18n::trf(
                         "{mod} is switched off here: it uses {crate}, a part of the game that mods can't use directly. Its author has to change that.",
-                        &[("mod", id), ("crate", key)],
+                        &[("mod", id), ("crate", &shown(key))],
                     );
-                    return Err(super::registry_plan::refuse_mod(id, &why));
+                    return Err(Stopped::because(id, why));
                 }
-                let inside = super::crates::local_path(&bundle.dir, relative, path)?;
+                let inside = super::crates::local_path(&bundle.dir, relative, path)
+                    .map_err(|why| why.while_on(&bundle.manifest.id))?;
                 todo.push(inside);
             }
         }
@@ -351,7 +372,7 @@ mod tests {
         text.push_str("horizon-core={path='.horizon/sdk/api/crates/horizon-core'}\n");
         fs::write(manifest, text).unwrap();
         let error = stage(&bundle, output.path(), false).unwrap_err();
-        let said = super::super::registry_plan::mod_refusal(&error, "registry_fixture").unwrap();
+        let said = error.why("registry_fixture").unwrap();
         assert!(said.contains("horizon-core"), "{said}");
     }
     #[test]
@@ -428,7 +449,7 @@ mod tests {
             ));
             let error = rewrite("src/crates/helper").0.unwrap_err();
             assert_eq!(
-                error,
+                error.to_string(),
                 crate::native_mods::Refusal::Features {
                     mod_id: bundle.manifest.id.clone()
                 }
@@ -446,7 +467,7 @@ mod tests {
         let error = rewrite(crate_dir.to_str().unwrap()).0.unwrap_err();
         let manifest = crate_dir.join("Cargo.toml");
         assert_eq!(
-            error,
+            error.to_string(),
             format!(
                 "{}: api can't be optional; the build always supplies the mod API",
                 manifest.display()
