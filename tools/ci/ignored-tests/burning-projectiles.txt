@@ -1,0 +1,1 @@
+horizon-client game::projectile_block_impacts::tests::burning_tridents_and_fireballs_light_tnt_campfires_and_candles lib daily resources

@@ -6556,8 +6556,12 @@ impl Game<'_> {
             // A guest's arrow carries the guest's entity as its owner during the
             // tick (`tick_projectiles_now`), so its `guest` names it too.
             ArrowEvent::Block {
-                pos, owner, guest, ..
+                pos,
+                reaction,
+                owner,
+                guest,
             } if (owner == Some(Who::Player) || guest.is_some())
+                && !matches!(reaction, BlockReaction::LightCandle(_))
                 && !self.shooter_may_interact_at(guest, pos) => {}
             ArrowEvent::Block {
                 pos,
@@ -6574,7 +6578,7 @@ impl Game<'_> {
                         let _ = self.process_level_events();
                     }
                 }
-                BlockReaction::Light(lit) => {
+                BlockReaction::Light(lit) | BlockReaction::LightCandle(lit) => {
                     let _ = self.level_set([pos.x, pos.y, pos.z], lit);
                 }
             },
@@ -6825,6 +6829,10 @@ impl Game<'_> {
         {
             self.projectile_block_impact(&ProjectileHitter::of(p), pos, at, face)?;
             self.projectile_breaks_block(p, pos);
+            // An arrow's own tick lights what it hits (`ArrowEvent::Block`).
+            if p.arrow.is_none() && p.on_fire() && p.fire_ticks > 0 {
+                self.burning_projectile_hit(p, pos);
+            }
         }
         self.combat.projectile_owner = match p.owner {
             Some(Who::Mob(id)) => Some(id),
