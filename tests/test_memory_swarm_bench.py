@@ -111,6 +111,21 @@ class MemorySwarmBenchTests(unittest.TestCase):
                 code = bench.compare_callgrind(root)
             self.assertEqual(code, 0)
 
+    def test_compare_callgrind_recognizes_both_totals_headings(self):
+        cli = Path(bench.__file__).with_name("memory_compare.py")
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for heading in ("PROGRAM TOTALS", "PROGRAMME TOTALS"):
+                for layout in ("{count:,} (100.0%)  {heading}\n", "{heading}\nIr  {count:,}\n"):
+                    with self.subTest(heading=heading, layout=layout):
+                        for side, count in (("base", 1_000), ("branch", 900)):
+                            (root / f"callgrind-{side}.txt").write_text(
+                                layout.format(heading=heading, count=count), encoding="utf-8")
+                        result = subprocess.run([sys.executable, cli, "--callgrind-only", root], cwd=root,
+                                                capture_output=True, encoding="utf-8", timeout=20)
+                        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+                        self.assertIn("base: Ir=1000\nbranch: Ir=900\nIr delta: -10.00%", result.stdout)
+
     def test_copy_back_only_unreachable_box_is_not_still_running(self):
         # ssh exits 255 when it cannot connect (reclaimed box): that is a
         # dead run to restart (2), not a run still in progress (3).
