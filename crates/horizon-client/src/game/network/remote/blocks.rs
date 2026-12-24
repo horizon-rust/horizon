@@ -13,6 +13,7 @@ pub(in crate::game) struct GhostBlocks {
 }
 
 impl GhostBlocks {
+    #[cfg(test)]
     pub(in crate::game) fn len(&self) -> usize {
         self.columns.values().map(HashMap::len).sum()
     }
