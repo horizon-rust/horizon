@@ -1,7 +1,9 @@
 //! Checks of loot tables: their context for the loot command, and their structure at load.
 
 use super::{LootData, loot_id};
+use crate::lazy_json::LazyJson;
 use serde_json::Value;
+use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 
 impl LootData {
@@ -155,10 +157,13 @@ impl<'a> Validation<'a> {
             self.peak = self.peak.max(self.depth + height);
             return Ok(known);
         }
+        let data = self.data;
         let value = match registry {
-            Registry::Table => self.data.tables.get(&id.1),
-            Registry::Modifier => self.data.modifiers.get(&id.1),
-            Registry::Predicate => self.data.predicates.get(&id.1),
+            // Read and dropped again: the load walks every table, and keeping each one parsed
+            // would undo their lazy storage.
+            Registry::Table => data.tables.0.get(&id.1).map(LazyJson::read),
+            Registry::Modifier => data.modifiers.get(&id.1).map(Cow::Borrowed),
+            Registry::Predicate => data.predicates.get(&id.1).map(Cow::Borrowed),
         };
         let Some(value) = value else {
             self.culprit = Some(named(registry, &id.1));
@@ -170,9 +175,9 @@ impl<'a> Validation<'a> {
         }
         let outer = std::mem::replace(&mut self.peak, self.depth);
         let result = match registry {
-            Registry::Table => self.table(value).map(|()| None),
-            Registry::Modifier => self.modifier(value).map(|()| None),
-            Registry::Predicate => self.condition(value),
+            Registry::Table => self.table(&value).map(|()| None),
+            Registry::Modifier => self.modifier(&value).map(|()| None),
+            Registry::Predicate => self.condition(&value),
         };
         self.visiting.remove(&id);
         if let Ok(known) = result {
