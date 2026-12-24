@@ -165,14 +165,22 @@ struct Graph {
     tags: BTreeMap<Key, Vec<(String, bool)>>,
     /// The content mods' files among the ones above.
     mods: BTreeMap<Key, ModFile>,
+    /// Each contributing mod owns its own range, even when other packs append to the tag.
+    tag_mods: BTreeMap<Key, Vec<ModFile>>,
     /// What the file of a mod's own pack replaced, lowest first, with its mod file if it was one.
-    under: BTreeMap<Key, Vec<(Value, Option<ModFile>)>>,
+    under: BTreeMap<Key, Vec<Replaced>>,
+}
+
+struct Replaced {
+    result: Result<Value, String>,
+    file: Option<ModFile>,
 }
 
 #[derive(Clone)]
 struct ModFile {
     /// From a pack the mod registered itself, not from the content mods' data.
     registered: bool,
+    supplied_bytes: bool,
     owner: String,
     path: String,
     /// Where its entries are in the tag's. Empty for a definition. The mods' files of a tag and
@@ -278,7 +286,9 @@ impl SkippedFiles {
 
     fn restore(&self, directory: &str, values: &mut BTreeMap<String, Value>) {
         for (key, skipped) in &self.files {
-            let id = key.strip_prefix(directory).and_then(|id| id.strip_prefix('/'));
+            let id = key
+                .strip_prefix(directory)
+                .and_then(|id| id.strip_prefix('/'));
             match (id, &skipped.fallback) {
                 (Some(id), Some(fallback)) => {
                     values.insert(id.to_owned(), fallback.clone());
@@ -359,10 +369,8 @@ pub(super) fn check(
                 )
             };
             graph.tags.retain(|key, _| tag_visible(key));
-            graph.mods.retain(|key, _| match key.tag {
-                true => tag_visible(key),
-                false => visible(key),
-            });
+            graph.mods.retain(|key, _| visible(key));
+            graph.tag_mods.retain(|key, _| tag_visible(key));
         }
         let mut files = Vec::new();
         for registry in Registry::ALL {
@@ -380,16 +388,15 @@ pub(super) fn check(
         // order.
         let lanes = horizon_client::parallel::helper_lanes().min(8);
         let parsed = horizon_client::parallel::par_map_on(&files, 64, lanes, |part, out| {
-            out.extend(part.iter().map(|(_, path)| {
-                pack.source()
-                    .read(path)
-                    .map_err(|error| error.to_string())
-                    .and_then(|bytes| {
-                        serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
-                    })
+            out.extend(part.iter().map(|(_, path)| match pack.source().read(path) {
+                Ok(bytes) => (
+                    true,
+                    serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string()),
+                ),
+                Err(error) => (false, Err(error.to_string())),
             }));
         });
-        for ((key, path), result) in files.into_iter().zip(parsed) {
+        for ((key, path), (supplied_bytes, result)) in files.into_iter().zip(parsed) {
             let owner = mod_data.owner(pack, &path);
             let registered = pack.registering_mod().is_some();
             if key.tag {
@@ -403,7 +410,7 @@ pub(super) fn check(
                 let entries = graph.tags.entry(key.clone()).or_default();
                 if value["replace"].as_bool() == Some(true) {
                     entries.clear();
-                    graph.mods.remove(&key);
+                    graph.tag_mods.remove(&key);
                 }
                 let vanilla = value[VANILLA_ENTRIES].as_u64().unwrap_or(0) as usize;
                 let start = entries.len() + vanilla.min(additions.len());
@@ -412,24 +419,33 @@ pub(super) fn check(
                     let entries = start..entries.len();
                     let file = ModFile {
                         registered,
+                        supplied_bytes,
                         owner,
                         path,
                         entries,
                     };
-                    graph.mods.insert(key, file);
+                    graph.tag_mods.entry(key).or_default().push(file);
                 }
                 continue;
             }
             if !registered {
                 graph.under.remove(&key);
-            } else if let Some(value) = graph.values.get(&key) {
-                let under = graph.under.entry(key.clone()).or_default();
-                under.push((value.clone(), graph.mods.get(&key).cloned()));
+            } else if let Some(result) = graph
+                .values
+                .remove(&key)
+                .map(Ok)
+                .or_else(|| graph.errors.remove(&key).map(Err))
+            {
+                graph.under.entry(key.clone()).or_default().push(Replaced {
+                    result,
+                    file: graph.mods.remove(&key),
+                });
             }
             match owner {
                 Some(owner) => {
                     let file = ModFile {
                         registered,
+                        supplied_bytes,
                         owner,
                         path: path.clone(),
                         entries: 0..0,
@@ -466,7 +482,9 @@ pub(super) fn check(
     for (id, error) in refused {
         let key = Key::element(Registry::Slots, id.clone());
         graph.values.remove(&key);
-        graph.errors.insert(key, format!("slot_source {id}: {error}"));
+        graph
+            .errors
+            .insert(key, format!("slot_source {id}: {error}"));
     }
     let mut skipped = SkippedFiles::default();
     loop {
@@ -492,7 +510,7 @@ impl Graph {
     /// Takes the required entries that name nothing out of the mods' tags. Vanilla refuses the
     /// load for a missing element and drops the whole tag for a missing or looping nested one.
     fn drop_dangling_mod_entries(&mut self, skipped: &mut SkippedFiles) {
-        if !self.mods.keys().any(|key| key.tag) {
+        if self.tag_mods.is_empty() {
             return;
         }
         // What a tag in a loop holds is only known once the names of nothing are gone.
@@ -501,40 +519,46 @@ impl Graph {
                 false => self.tags.keys().cloned().collect(),
                 true => self.resolve_tags().into_keys().collect(),
             };
-            for (key, file) in self.mods.iter_mut().filter(|(key, _)| key.tag) {
+            for (key, files) in &mut self.tag_mods {
                 let Some(entries) = self.tags.get_mut(key) else {
                     continue;
                 };
-                let kept: Vec<_> = entries[file.entries.clone()]
-                    .iter()
-                    .filter(|(name, required)| {
-                        let nested = name.starts_with('#');
-                        let id = parse_identifier(name.strip_prefix('#').unwrap_or(name));
-                        let found = id.is_some_and(|id| {
-                            let target = Key {
-                                registry: key.registry,
-                                id,
-                                tag: nested,
-                            };
-                            match nested {
-                                true => tags.contains(&target),
-                                false => self.values.contains_key(&target),
+                let mut removed = 0;
+                for file in files {
+                    file.entries.start -= removed;
+                    file.entries.end -= removed;
+                    let kept: Vec<_> = entries[file.entries.clone()]
+                        .iter()
+                        .filter(|(name, required)| {
+                            let nested = name.starts_with('#');
+                            let id = parse_identifier(name.strip_prefix('#').unwrap_or(name));
+                            let found = id.is_some_and(|id| {
+                                let target = Key {
+                                    registry: key.registry,
+                                    id,
+                                    tag: nested,
+                                };
+                                match nested {
+                                    true => tags.contains(&target),
+                                    false => self.values.contains_key(&target),
+                                }
+                            });
+                            if *required && !found {
+                                let ModFile { owner, path, .. } = file;
+                                log::error!(
+                                    "mod {owner}: {path}: entry {name} skipped: it names nothing"
+                                );
+                                skipped.leave_out(key, name);
                             }
-                        });
-                        if *required && !found {
-                            let ModFile { owner, path, .. } = file;
-                            log::error!(
-                                "mod {owner}: {path}: entry {name} skipped: it names nothing"
-                            );
-                            skipped.leave_out(key, name);
-                        }
-                        !*required || found
-                    })
-                    .cloned()
-                    .collect();
-                let end = file.entries.start + kept.len();
-                entries.splice(file.entries.clone(), kept);
-                file.entries.end = end;
+                            !*required || found
+                        })
+                        .cloned()
+                        .collect();
+                    let end = file.entries.start + kept.len();
+                    entries.splice(file.entries.clone(), kept);
+                    removed += file.entries.end - end;
+                    file.entries.end = end;
+                }
             }
         }
     }
@@ -549,12 +573,18 @@ impl Graph {
     ) -> bool {
         let mut left_out = false;
         for (key, problem) in &error.faulty {
+            let file = if key.tag {
+                self.tag_mods.get_mut(key).and_then(Vec::pop)
+            } else {
+                self.mods.remove(key)
+            };
             let Some(ModFile {
                 registered,
+                supplied_bytes,
                 owner,
                 path,
                 entries,
-            }) = self.mods.remove(key)
+            }) = file
             else {
                 continue;
             };
@@ -575,17 +605,26 @@ impl Graph {
             let allowed = |value: &Value| conditions.allows_id(value, directory, &key.id);
             // A mod's own pack gives way to what it replaced. The content mods' data is one
             // layer with vanilla's, so only vanilla's own file is under it.
-            let below = (registered.then(|| self.under.get_mut(key)).flatten())
-                .and_then(Vec::pop)
-                .filter(|(value, _)| allowed(value));
-            let fallback = match below {
-                Some((value, file)) => {
-                    if let Some(file) = file {
-                        self.mods.insert(key.clone(), file);
-                    }
-                    Some(value)
-                }
-                None => mod_data.vanilla(&path).filter(allowed),
+            let fallback = if registered {
+                // A filter may have removed the lower definition. Only restore what
+                // the selected stack actually contained, including a lower parse error.
+                self.under
+                    .get_mut(key)
+                    .and_then(Vec::pop)
+                    .and_then(|below| {
+                        if let Some(file) = below.file {
+                            self.mods.insert(key.clone(), file);
+                        }
+                        match below.result {
+                            Ok(value) => Some(value).filter(allowed),
+                            Err(error) => {
+                                self.errors.insert(key.clone(), error);
+                                None
+                            }
+                        }
+                    })
+            } else {
+                mod_data.vanilla(&path).filter(allowed)
             };
             if let Some(value) = &fallback {
                 self.values.insert(key.clone(), value.clone());
@@ -594,7 +633,7 @@ impl Graph {
                 .entry(format!("{directory}/{}", key.id))
                 .or_default();
             record.fallback = fallback;
-            record.copies += usize::from(registered);
+            record.copies += usize::from(registered && supplied_bytes);
             record.all |= !registered;
         }
         left_out
@@ -791,7 +830,13 @@ impl Graph {
                     // any, and a tag, which vanilla and other mods share, only for want of another.
                     let files = std::iter::once(key).chain(active);
                     let key = files
-                        .filter(|key| self.mods.contains_key(key))
+                        .filter(|key| {
+                            self.mods.contains_key(key)
+                                || self
+                                    .tag_mods
+                                    .get(key)
+                                    .is_some_and(|files| !files.is_empty())
+                        })
                         .min_by_key(|key| key.tag);
                     if let Some(key) = key {
                         faulty.insert(key.clone(), "it refers to itself".to_owned());

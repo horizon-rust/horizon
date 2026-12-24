@@ -330,7 +330,13 @@ impl PackStack {
         upper: &mut BTreeMap<String, Vec<Vec<u8>>>,
     ) {
         if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
-            lower.retain(|key, versions| upper.contains_key(key) || skipped.retain(key, versions));
+            lower.retain(|key, versions| {
+                let count = skipped
+                    .count(key)
+                    .saturating_sub(upper.get(key).map_or(0, Vec::len));
+                versions.truncate(versions.len().saturating_sub(count));
+                !versions.is_empty()
+            });
             upper.retain(|key, versions| skipped.retain(key, versions));
         }
         if let Some(skipped) = self.skipped_files.get() {
@@ -812,7 +818,9 @@ impl Game<'_> {
                 let files = stack.skipped_files.get();
                 !skipped.is_some_and(|skipped| skipped.contains(&key))
                     && !files.is_some_and(|files| files.contains(&key))
-                    && !hidden.iter().any(|filter| datapack::hides_content(filter, &key))
+                    && !hidden
+                        .iter()
+                        .any(|filter| datapack::hides_content(filter, &key))
             };
             let content = stack.content.ids(kind.trim_end_matches('/'));
             field.extend(content.into_iter().filter(selected));
