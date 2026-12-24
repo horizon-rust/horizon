@@ -67,7 +67,7 @@ pub struct Pregen {
     /// The band's first row: every row of the strip before it is done.
     row: i32,
     /// The strip and row at the last [`Self::take_swept`] that named some.
-    forgotten: (usize, i32),
+    forgotten: Option<(usize, i32)>,
     /// Chunks of the area lit so far, and in all.
     pub done: u64,
     pub total: u64,
@@ -89,7 +89,7 @@ impl Pregen {
             strips,
             strip: 0,
             row: 0,
-            forgotten: (0, i32::MIN),
+            forgotten: None,
             done: 0,
             total: 0,
         };
@@ -183,22 +183,21 @@ impl Pregen {
         loaded: impl Iterator<Item = (i32, i32)>,
     ) -> Option<impl Fn(i32, i32) -> bool + '_> {
         let (first, _) = self.rows()?;
-        let (before, now) = (self.forgotten, (self.strip, self.row));
-        let next = if before.0 == now.0 {
-            before.1.saturating_add(FORGET_EVERY)
-        } else {
-            first
+        let now = (self.strip, self.row);
+        let next = match self.forgotten {
+            Some((strip, row)) if strip == now.0 => row.saturating_add(FORGET_EVERY),
+            _ => first,
         };
         if now.1 < next.max(first + START_REACH + FORGET_AFTER) {
             return None;
         }
-        self.forgotten = now;
+        let before = self.forgotten.replace(now);
         let this = &*self;
         let outside: Vec<_> = loaded.filter(|&(x, z)| !this.contains(x, z)).collect();
         let near = |at: i32, to: i32| (at - to).abs() <= START_REACH;
         Some(move |x, z| {
             this.swept(now, x, z)
-                && !this.swept(before, x, z)
+                && before.is_none_or(|before| !this.swept(before, x, z))
                 && !outside.iter().any(|&at| near(at.0, x) && near(at.1, z))
         })
     }
