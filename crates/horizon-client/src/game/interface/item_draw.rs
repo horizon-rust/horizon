@@ -491,14 +491,7 @@ impl Game<'_> {
     }
     /// HDR `(tier, light)` pair for `item` when `hdr_on` reflects whether HDR output is active.
     pub(super) fn item_hdr(&self, item: &str, hdr_on: bool) -> (u8, u8) {
-        let lum = self.luminance();
-        let level = lum.of(item);
-        if level == 0 {
-            return (0, 0);
-        }
-        let tier = lum.hdr_tier(item);
-        let hdr_light = if tier > 0 && hdr_on { level } else { 0 };
-        (tier, hdr_light)
+        self.luminance().item_hdr(item, hdr_on)
     }
     fn level_state_now(&self, dimension: &'static str) -> LevelState {
         let sky = self
@@ -866,11 +859,7 @@ impl Game<'_> {
         let mut frame = self.skin_frame.borrow_mut();
         let mark = frame.mark();
         let mut skin = horizon_client::mobs::skin::Skin::new(&mut models, &mut frame);
-        let sink = (
-            item_hdr_light_level(hdr_light, light),
-            (hdr_light == 0).then_some(lights),
-            hdr_tier,
-        );
+        let sink = horizon_client::mobs::held::sink((hdr_tier, hdr_light), light, lights);
         if !state.submit_skinned_poses(
             &self.pack.item_renderer,
             &self.gui.atlas.sprites,
@@ -1471,8 +1460,7 @@ fn item_hdr_light(state: &ItemRenderState, light: u32) -> u32 {
 }
 
 fn item_hdr_light_level(hdr_light: u8, light: u32) -> u32 {
-    let block = ((light >> 8) & 0xff).max(u32::from(hdr_light) * 16);
-    (light & !0xff00) | block << 8
+    horizon_client::mobs::held::item_hdr_light_level(hdr_light, light)
 }
 
 #[cfg(test)]

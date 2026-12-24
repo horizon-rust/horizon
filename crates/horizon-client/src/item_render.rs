@@ -383,7 +383,7 @@ impl ItemRenderState {
             if layer.foil != FoilType::None {
                 return None;
             }
-            let stored = skin.models.item(baked, skin.frame)?;
+            let stored = skin.store.item(baked, skin.frame)?;
             if renderer.sprites.any_translucent(&stored.runs, baked) {
                 return None;
             }
