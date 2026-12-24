@@ -1816,6 +1816,7 @@ impl Item {
                         | H::GraphicsApi
                         | H::TerrainPipeline
                         | H::TranslucentBatching
+                        | H::SimpleDistantDecorations
                         | H::SimpleDistantMobs
                 )
                 | Item::Vanilla(
