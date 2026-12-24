@@ -348,7 +348,7 @@ pub(super) struct PotionCloud {
     /// `AreaEffectCloud.owner`'s stored UUID (`EntityReference`): the live
     /// `owner`/`guest` it resolves to at load, and again at each dose while
     /// unresolved (the owner may load after the cloud).
-    owner_uuid: Option<[i32; 4]>,
+    pub(super) owner_uuid: Option<[i32; 4]>,
     /// `PotionContents.customColor` is present, even at the base colour:
     /// present is not equal to absent, so the save gate writes it.
     has_custom_color: bool,
