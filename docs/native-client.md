@@ -111,8 +111,13 @@ glibc. An absent musl archive is not a reason to install the glibc archive on a 
 
 ## FreeBSD
 
-On FreeBSD x86-64, build the client from a checkout with the native target. The
-full desktop build needs the ALSA and libudev libraries (`pkg install alsa-lib
+On FreeBSD x86-64, the supported target is FreeBSD 15.1 or newer, where libc
+includes `renameat2`. Horizon resolves that symbol at run time, so builds also
+link and start on older FreeBSD releases: where the symbol is absent, file
+publication falls back to hard links and directory publication to its
+create-dir claim. A filesystem without hard links needs FreeBSD 15.1 for those
+paths. Build the client from a checkout with the native target. The full desktop
+build needs the ALSA and libudev libraries (`pkg install alsa-lib
 libudev-devd`) and a working Vulkan driver; `--no-default-features` builds the
 headless server without them. The launcher has no official FreeBSD binary yet.
 

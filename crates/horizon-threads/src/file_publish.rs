@@ -84,6 +84,38 @@ pub fn rename_new(
     Ok(())
 }
 
+/// FreeBSD 15.1 added `renameat2` to libc. Resolve it at run time so a binary still links and
+/// starts on older releases that do not export the symbol.
+#[cfg(target_os = "freebsd")]
+fn renameat2_noreplace(
+    fromfd: libc::c_int,
+    from: *const libc::c_char,
+    tofd: libc::c_int,
+    to: *const libc::c_char,
+) -> io::Result<()> {
+    type RenameAt2 = unsafe extern "C" fn(
+        libc::c_int,
+        *const libc::c_char,
+        libc::c_int,
+        *const libc::c_char,
+        libc::c_uint,
+    ) -> libc::c_int;
+    // SAFETY: `dlsym` with `RTLD_DEFAULT` searches the loaded libc for the symbol.
+    let symbol = unsafe { libc::dlsym(libc::RTLD_DEFAULT, c"renameat2".as_ptr()) };
+    if symbol.is_null() {
+        return Err(io::Error::from_raw_os_error(libc::ENOSYS));
+    }
+    // SAFETY: `dlsym` returned the address of `renameat2` from libc.
+    let renameat2: RenameAt2 = unsafe { std::mem::transmute(symbol) };
+    // SAFETY: callers pass valid NUL-terminated names for the call.
+    let renamed = unsafe { renameat2(fromfd, from, tofd, to, libc::RENAME_NOREPLACE) };
+    if renamed == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 /// Rename the staged file relative to two open directories, refusing an existing target.
 /// The name must be one path component.
 #[cfg(target_os = "freebsd")]
@@ -99,28 +131,53 @@ pub fn rename_noreplace(
         return Err(io::ErrorKind::InvalidInput.into());
     }
     let name = CString::new(name).map_err(|_| io::ErrorKind::InvalidInput)?;
-    // SAFETY: both descriptors are borrowed for the call, and `name` is a NUL-terminated
-    // single component that lives for the whole call.
-    let renamed = unsafe {
-        libc::renameat2(
-            source.as_fd().as_raw_fd(),
-            name.as_ptr(),
-            target.as_fd().as_raw_fd(),
-            name.as_ptr(),
-            libc::RENAME_NOREPLACE,
-        )
-    };
-    if renamed == 0 {
-        Ok(())
-    } else {
-        let error = io::Error::last_os_error();
-        match error.raw_os_error() {
-            Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP) => Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "renameat2 does not support no-replace rename",
-            )),
-            _ => Err(error),
+    match renameat2_noreplace(
+        source.as_fd().as_raw_fd(),
+        name.as_ptr(),
+        target.as_fd().as_raw_fd(),
+        name.as_ptr(),
+    ) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if matches!(
+                error.raw_os_error(),
+                Some(libc::EINVAL | libc::ENOSYS | libc::ENOTSUP)
+            ) =>
+        {
+            // FreeBSD before 15.1 has no `renameat2`. A hard link adds the new name only if it
+            // is free; remove the staged name once the destination name exists.
+            // SAFETY: both descriptors are borrowed for the call, and `name` is a NUL-terminated
+            // single component that lives for the whole call.
+            let linked = unsafe {
+                libc::linkat(
+                    source.as_fd().as_raw_fd(),
+                    name.as_ptr(),
+                    target.as_fd().as_raw_fd(),
+                    name.as_ptr(),
+                    0,
+                )
+            };
+            if linked == 0 {
+                // SAFETY: as above; the target link has been created.
+                let unlinked =
+                    unsafe { libc::unlinkat(source.as_fd().as_raw_fd(), name.as_ptr(), 0) };
+                if unlinked == 0 {
+                    Ok(())
+                } else {
+                    Err(io::Error::last_os_error())
+                }
+            } else {
+                let error = io::Error::last_os_error();
+                match error.raw_os_error() {
+                    Some(libc::ENOSYS | libc::ENOTSUP) => Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "renameat2 and hard-link no-replace rename are unavailable",
+                    )),
+                    _ => Err(error),
+                }
+            }
         }
+        Err(error) => Err(error),
     }
 }
 
