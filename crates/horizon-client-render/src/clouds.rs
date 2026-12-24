@@ -84,11 +84,19 @@ pub fn radius_cells(cloud_range_chunks: i32) -> i32 {
 /// camera's cell, so it used to be rebuilt, and the whole array re-uploaded, on every cell
 /// crossed: 6.5 MB, about 11 ms at the default 128-chunk range, the worst frame of a flight.
 /// Anchoring the origin to a coarser grid rebuilds it once every `SNAP_CELLS` cells instead,
-/// and `Uniform::offset` carries the remaining shift. The ring of cells the shift can leave
-/// uncovered at the far side lies past the cloud fog end, where the cloud fade has already
-/// taken the alpha to 0 (`entity.wgsl`'s `fs_entity`), so the extra cells cost only the
-/// vertices they add.
+/// and `Uniform::offset` carries the remaining shift. The mesh has [`MARGIN_CELLS`] more cells
+/// than the range so that the shift leaves no cell short of the cloud fog end uncovered.
 const SNAP_CELLS: i64 = 4;
+
+/// Blocks past the next snap cell's edge the camera may be while the mesh before it stands in
+/// for the next one ([`Rebuild`]): more than it flies in the frames a build takes.
+const STAND_IN_SLACK: f32 = 2.0;
+
+/// Cells the mesh's radius has past the range's. While a mesh is drawn the camera is up to
+/// `SNAP_CELLS * 12 + STAND_IN_SLACK` blocks from its origin on X and on Z at once, 70.7 along
+/// the diagonal, so it takes six cells (72 blocks) for every cell within the fog distance to be
+/// in the mesh; the cells past it have alpha 0 (`entity.wgsl`'s `fs_entity`).
+const MARGIN_CELLS: i32 = SNAP_CELLS as i32 + 2;
 
 /// From this many cells a rebuild shares them with the frame's helper threads
 /// (`crate::par::extend_frame`): a few hundred microseconds of cells on one core, where waking
@@ -258,8 +266,8 @@ impl Input<'_> {
         let key = MeshKey {
             cell_x,
             cell_z,
-            // One more ring than the range, for the cells the snapped origin can uncover.
-            radius: radius_cells(self.range) + SNAP_CELLS as i32,
+            // More than the range, for the cells the snapped origin can uncover.
+            radius: radius_cells(self.range) + MARGIN_CELLS,
             fast: self.fast,
             top,
             bottom: bottom_face,
@@ -1000,9 +1008,9 @@ impl Rebuild {
                 stood.offset[0] -= (x * 12) as f32;
                 stood.offset[2] -= (z * 12) as f32;
                 let quads = drawn.quads;
-                // The cells it lacks are past the fog only while the camera is at most a
-                // cell further from its origin than it gets before a snap.
-                let reach = -(SNAP_CELLS + 1) as f32 * 12.0..=12.0;
+                // The cells it lacks are past the fog only this far from its origin
+                // (`MARGIN_CELLS`). The offset is the camera's position from it, negated.
+                let reach = -(SNAP_CELLS as f32 * 12.0 + STAND_IN_SLACK)..=STAND_IN_SLACK;
                 let near = [0, 2].iter().all(|&a| reach.contains(&stood.offset[a]));
                 if near && (self.pending.is_some() || self.start(target.mesh, device, queue, input))
                 {
@@ -1365,6 +1373,58 @@ mod tests {
             for (quad, sign) in [(down, -1.0), (up, 1.0)] {
                 let [a, b, c] = [quad[0], quad[1], quad[2]].map(glam::Vec3::from_array);
                 assert!((b - a).cross(c - a).y * sign > 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn no_cell_short_of_the_fog_is_missing_wherever_a_drawn_mesh_leaves_the_camera() {
+        let texture = (8, 8, vec![true; 64]);
+        // The camera's farthest places from the origin of a mesh that is still drawn, on X
+        // and on Z alike.
+        let (least, most) = (
+            -f64::from(STAND_IN_SLACK),
+            SNAP_CELLS as f64 * 12.0 + f64::from(STAND_IN_SLACK),
+        );
+        // Range 69 is the one that comes closest to a gap with fewer cells.
+        for range in [2, 3, 12, 69] {
+            let mut mesh = Mesh::default();
+            mesh.prepare(&Input {
+                texture: &texture,
+                uv: [0.5; 2],
+                camera: glam::DVec3::new(1.0, 100.0, 1.0),
+                height: CLOUD_HEIGHT,
+                time: 0,
+                partial_tick: 0.0,
+                range,
+                // Every filled cell gives flat quads over its own square.
+                fast: true,
+                color: [1.0; 4],
+            });
+            let built: std::collections::HashSet<(i32, i32)> = mesh
+                .vertices()
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|quad| {
+                    let low = |a: usize| quad.iter().map(|v| v.pos[a]).fold(f32::MAX, f32::min);
+                    ((low(0) / 12.0) as i32, (low(2) / 12.0) as i32)
+                })
+                .collect();
+            // How far a cell is, on one axis, from the nearest of those places.
+            let gap = |cell: i32| {
+                let low = f64::from(cell) * 12.0;
+                (low - most).max(least - low - 12.0).max(0.0)
+            };
+            let fog = f64::from(range * 16);
+            let reach = (fog / 12.0) as i32 + 8;
+            for i in -reach..=reach {
+                for j in -reach..=reach {
+                    assert!(
+                        gap(i).hypot(gap(j)) >= fog || built.contains(&(i, j)),
+                        "range {range}: cell {i},{j} is inside the fog and missing"
+                    );
+                }
             }
         }
     }
