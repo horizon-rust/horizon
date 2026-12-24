@@ -1087,18 +1087,20 @@ impl SyncData {
                                 continue;
                             }
                         };
-                    let conditions = match top
-                        .get("neoforge:conditions")
-                        .map(|raw| serde_json::from_str::<Value>(raw.get()))
-                        .transpose()
-                    {
-                        Ok(conditions) => conditions,
+                    // Those the file has: `null` for a missing key would refuse the file.
+                    let conditions: serde_json::Result<serde_json::Map<String, Value>> =
+                        ["neoforge:conditions", "fabric:load_conditions"]
+                            .into_iter()
+                            .filter_map(|key| Some((key, top.get(key)?)))
+                            .map(|(key, raw)| Ok((key.into(), serde_json::from_str(raw.get())?)))
+                            .collect();
+                    let conditions = match conditions {
+                        Ok(conditions) => Value::Object(conditions),
                         Err(e) => {
                             pack_refusals.push(format!("damage type {id}: {e}"));
                             continue;
                         }
                     };
-                    let conditions = serde_json::json!({ "neoforge:conditions": conditions.unwrap_or(Value::Null) });
                     if !overlay.conditions.allows_id(&conditions, path, &id) {
                         continue;
                     }
@@ -2944,6 +2946,59 @@ mod tests {
                 serde_json::json!([{"text":"hi"}, {"text":"Red"}, {"text":"Alice"}])
             );
         }
+    }
+
+    #[test]
+    fn damage_types_are_sent_unless_their_load_conditions_refuse_them() {
+        use horizon_world::loot::PackOverlay;
+        let root = tempfile::tempdir().unwrap();
+        for (path, text) in [
+            ("registries.json", "{}"),
+            ("items.json", "{}"),
+            (
+                "data/minecraft/damage_type/plain.json",
+                r#"{"message_id":"plain","scaling":"never","exhaustion":0.1}"#,
+            ),
+        ] {
+            let file = root.path().join(path);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, text).unwrap();
+        }
+        std::fs::create_dir_all(root.path().join("data/minecraft/recipe")).unwrap();
+        let conditional = |name: &str, conditions: &str| {
+            let file =
+                format!(r#"{{"message_id":"m","scaling":"never","exhaustion":0,{conditions}}}"#);
+            (format!("damage_type/test:{name}"), vec![file.into_bytes()])
+        };
+        let files = [
+            conditional(
+                "allowed",
+                r#""neoforge:conditions":[{"type":"neoforge:true"}]"#,
+            ),
+            conditional(
+                "refused",
+                r#""neoforge:conditions":[{"type":"neoforge:false"}]"#,
+            ),
+            conditional(
+                "refused_by_fabric",
+                r#""fabric:load_conditions":[{"condition":"fabric:all_mods_loaded","values":["absent"]}]"#,
+            ),
+        ];
+        let sync = SyncData::load(
+            root.path(),
+            &PackOverlay::new(&files),
+            &horizon_world::item_defaults::read(root.path()).unwrap(),
+            &crate::crafting::ResolvedSources::default(),
+        )
+        .unwrap();
+        let sent = [
+            "minecraft:plain",
+            "test:allowed",
+            "test:refused",
+            "test:refused_by_fabric",
+        ]
+        .map(|name| sync.id("minecraft:damage_type", name).is_some());
+        assert_eq!(sent, [true, true, false, false]);
     }
 
     #[test]

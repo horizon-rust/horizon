@@ -1438,7 +1438,12 @@ impl Game<'_> {
         &self,
         target: super::commands::Target,
     ) -> Option<[f64; 2]> {
-        let vehicle = self.passenger_vehicle_target(target)?;
+        // Live queries skip a killed rider that is still on its mount, but the mount saves it.
+        let vehicle = self.passenger_vehicle_target(target).or_else(|| {
+            let rider = super::native_entities::target_id(target)?;
+            let parent = self.passenger_object_vehicle(rider)?;
+            self.level_entity(parent as i32)
+        })?;
         let [x, _, z] = self.target_position(vehicle)?;
         Some([x, z])
     }
