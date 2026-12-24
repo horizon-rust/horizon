@@ -537,7 +537,10 @@ def group_alive(pgid, timeout=PROBE_TIMEOUT, hurry=None):
     with their state; it is given up after `timeout` seconds, or as soon as `hurry` is set. Without its answer,
     kill(-pgid, 0), which a zombie leader alone still answers."""
     try:
-        probe = popen(["ps", "-A", "-o", "pgid=,stat="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        # Not `popen`: a watchdog starts ps several times a second, just when a cancelled job's signals come, and ps ends
+        # by SIGKILL.
+        probe = subprocess.Popen(["ps", "-A", "-o", "pgid=,stat="], stdout=subprocess.PIPE,
+                                 stderr=subprocess.DEVNULL, text=True)
     except OSError:
         probe = None
     if probe:
