@@ -87,9 +87,34 @@ async fn main() {
         listener,
         router(app).into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(async {
-        let _ = tokio::signal::ctrl_c().await;
-    })
+    .with_graceful_shutdown(stop_requested())
     .await
     .unwrap_or_else(|e| panic!("{e}"));
+}
+
+/// Done at the first request to stop: Ctrl-C, SIGTERM (a service stop, `docker stop`, a deploy
+/// restarting the unit) or SIGHUP (the terminal closing). The requests in flight then finish before
+/// the process ends. The handlers are in place when this returns, not at the future's first poll.
+#[cfg(unix)]
+fn stop_requested() -> impl Future<Output = ()> {
+    use tokio::signal::unix::{SignalKind, signal};
+    let on = |kind| {
+        signal(kind).unwrap_or_else(|e| panic!("horizon-telemetry-server: signal handler: {e}"))
+    };
+    let mut interrupt = on(SignalKind::interrupt());
+    let mut terminate = on(SignalKind::terminate());
+    let mut hangup = on(SignalKind::hangup());
+    async move {
+        tokio::select! {
+            _ = interrupt.recv() => {}
+            _ = terminate.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    }
+}
+
+/// Done at Ctrl-C: the only stop request there is to wait for off Unix.
+#[cfg(not(unix))]
+async fn stop_requested() {
+    let _ = tokio::signal::ctrl_c().await;
 }
