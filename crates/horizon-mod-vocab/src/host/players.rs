@@ -450,7 +450,12 @@ pub trait PlayersClientHost {
     /// client's next tick reports the position to the server as it does any move (a move
     /// that small is still reported), the server decides whether it accepts it, and a
     /// teleport it answers with applies as usual. This puts the player ahead of the server,
-    /// so a mod using it is a cheat on servers that forbid it. True when the player moved.
+    /// so a mod using it is a cheat on servers that forbid it. Until the server has heard
+    /// the position, a relative teleport from the server counts from the position the
+    /// server holds, not from the moved client position (vanilla counts from the client's
+    /// own position; this keeps both sides agreeing). A client mod that cancels the report
+    /// in `client_packet_send` has it retried every tick, which is also how any cancelled
+    /// position report now behaves. True when the player moved.
     /// Refused with nothing changed (false) when there is no local player, when it is dead,
     /// sleeping or riding, when a component is not finite, when the position is outside the
     /// range the server accepts (x and z within 3.0E7, y within 2.0E7), more than 128 blocks

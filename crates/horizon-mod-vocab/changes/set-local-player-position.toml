@@ -2,3 +2,4 @@ ids = [
     "method:prelude::PlayersClientHost::set_local_player_position",
 ]
 why = "Additive client host method set_local_player_position(position: [f64; 3]) -> bool moves the local player to a position on this client only, without interpolation; the next tick reports it to the server as any move, and a server teleport corrects it as usual (#27478)."
+migrate = "Additive method. Two behaviour notes for existing client mods: (1) a MovePlayerPos or MovePlayerPosRot report that a mod cancels in client_packet_send is now retried every tick until one is sent, where it was dropped before, so a movement-cancelling mod sees a cancelled report each tick; (2) after set_local_player_position, a relative server teleport counts from the position the server holds until it has heard the moved position, not from the client's position as vanilla does."
