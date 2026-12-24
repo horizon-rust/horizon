@@ -960,7 +960,7 @@ does:
 { "template": "minecraft:zombie", "width": 0.6, "height": 1.8 }
 ```
 
-A living type can set `baby` to `true` to be always a baby: `Mob.isBaby()` (`MobRef::is_baby`) answers true whatever
+A living type can set `baby` to `true` to be always a baby: `Mob.isBaby()` answers true whatever
 the mob's age, so baby dimensions, voice pitch, shadow age scaling and baby behaviour apply. Left out or `false` is
 not always a baby; `null` and non-booleans are refused, and thrown types cannot set the key. A template with no baby
 model of its own (a creeper, enderman or skeleton, for example) draws its adult model at the species' baby scale
@@ -1488,6 +1488,25 @@ replaces something a mod's density function needs, that function is left out of 
 own generator for keeps it over a mod's `dimension/` file. A dimension type must have both `min_y` and `height`. A
 world saved with a mod's terrain does not open without the mod, or when the mod's dimension type has no valid range.
 Nor does a level open with a range that its last saved chunks' blocks don't fit in, wherever that range comes from.
+
+**Choices made on Create World.** Code can give a world preset its own Customize screen: `register_preset_editors` names
+the preset and the screen, the screen hooks draw it, and `set_preset_editor_dimensions` changes the new world's dimension
+stems. Put your own choices (a size, a depth, an option) in the overworld stem's `generator`, under names in your
+namespace; Done saves them with the world. In the world, `world_gen_dimensions` on the server reads them back, on every
+start. Read it in `level_load`, which comes before any chunk of the level, and keep what your chunk generator needs, as a
+generator has no host of its own:
+
+```rust,ignore
+fn level_load(&self, host: &mut dyn ServerHost, event: &mut LevelLoadEvent<'_>) {
+    let size = host.world_gen_dimensions().and_then(|stems| {
+        match stems.get(&"minecraft:overworld".into())?.get("generator")?.get("example:size")? {
+            Tag::Int(size) => Some(*size),
+            _ => None,
+        }
+    });
+    // ...
+}
+```
 
 A pool element may be one of Lithostitched's: `lithostitched:limited` (`delegate`, `limit`, `min_depth`) places its
 `delegate` at most `limit` times in one structure start, and `lithostitched:guaranteed` (`delegate`, `count`,
