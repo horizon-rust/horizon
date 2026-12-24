@@ -31,10 +31,6 @@ pub(super) struct Raiding {
     /// The raids of the dimension the player is in, and that dimension.
     pub(super) raids: Raids,
     loaded: Option<Dim>,
-    /// `ServerPlayer.raidOmenPosition` (`raid_omen_position`), read from the
-    /// player data on first use.
-    omen_position: Option<[i32; 3]>,
-    omen_loaded: bool,
     /// Raids read before their first raid tick, whose randoms that tick seeds
     /// (their ids and positions in the file).
     unseeded: Option<Vec<(i32, usize)>>,
@@ -352,9 +348,6 @@ impl Game<'_> {
             if self.write_shared_raids(&path) {
                 self.raiding.raids.dirty = false;
             }
-            if self.region_write_allowed() {
-                self.save_raid_omen_position();
-            }
             return;
         }
         let tag = horizon_core::nbt::Tag::compound([
@@ -369,49 +362,30 @@ impl Game<'_> {
         {
             self.raiding.raids.dirty = false;
         }
-        if self.region_write_allowed() {
-            self.save_raid_omen_position();
-        }
     }
-    /// `ServerPlayer.raidOmenPosition` from the player data.
-    fn load_raid_omen_position(&mut self) {
-        if self.raiding.omen_loaded {
-            return;
-        }
-        self.raiding.omen_loaded = true;
-        self.raiding.omen_position = match self
-            .level
-            .player_extra
-            .as_ref()
-            .and_then(|p| p.get("raid_omen_position"))
-        {
-            Some(horizon_core::nbt::Tag::IntArray(v)) if v.len() == 3 => Some([v[0], v[1], v[2]]),
-            _ => None,
-        };
-    }
-    /// Writes `raid_omen_position` into the player data being saved.
-    fn save_raid_omen_position(&mut self) {
-        if !self.raiding.omen_loaded {
-            return;
-        }
+
+    /// `ServerPlayer.raidOmenPosition` belongs to the acting player's data.
+    /// Guest turns swap this record in, and it travels with the guest between regions.
+    fn remember_raid_omen(&mut self, pos: [i32; 3]) {
         let extra = self
             .level
             .player_extra
-            .get_or_insert_with(|| horizon_core::nbt::Tag::Compound(Default::default()));
-        if let horizon_core::nbt::Tag::Compound(map) = extra {
-            match self.raiding.omen_position {
-                Some(p) => {
-                    map.insert(
-                        "raid_omen_position".into(),
-                        horizon_core::nbt::Tag::IntArray(p.to_vec()),
-                    );
-                }
-                None => {
-                    map.remove(&"raid_omen_position".into());
-                }
-            }
+            .get_or_insert_with(|| Tag::Compound(Default::default()));
+        if let Tag::Compound(map) = extra {
+            map.insert("raid_omen_position".into(), Tag::IntArray(pos.to_vec()));
         }
     }
+
+    fn take_raid_omen(&mut self) -> Option<[i32; 3]> {
+        let Tag::Compound(map) = self.level.player_extra.as_mut()? else {
+            return None;
+        };
+        let Tag::IntArray(pos) = map.remove(&"raid_omen_position".into())? else {
+            return None;
+        };
+        pos.try_into().ok()
+    }
+
     fn gameplay_attributes(&self) -> &GameplayAttributes {
         self.raiding
             .attributes
@@ -453,7 +427,6 @@ impl Game<'_> {
             return OmenTick::Continue;
         };
         self.load_raids();
-        self.load_raid_omen_position();
         match e.id {
             "bad_omen" => {
                 if self.difficulty_id() != 0
@@ -464,12 +437,12 @@ impl Game<'_> {
                         .nearby(pos)
                         .is_none_or(|(_, r)| r.omen_level < raid::MAX_OMEN_LEVEL)
                 {
-                    self.raiding.omen_position = Some(pos);
+                    self.remember_raid_omen(pos);
                     return OmenTick::Add(EffectInstance::new("raid_omen", 600, e.amplifier));
                 }
                 OmenTick::Continue
             }
-            "raid_omen" => match self.raiding.omen_position.take() {
+            "raid_omen" => match self.take_raid_omen() {
                 Some(at) => {
                     self.create_or_extend_raid(at, Some(e.amplifier));
                     OmenTick::Remove
@@ -1809,3 +1782,7 @@ mod entity_ticking_tests {
         });
     }
 }
+
+#[cfg(test)]
+#[path = "tests/omen.rs"]
+mod omen_tests;
