@@ -196,9 +196,9 @@ impl Game<'_> {
                                 "#{} {} | {} | {} | conf {:.0}% | peak VL {:.1} | x{} | {} | [{}]",
                                 c.id,
                                 c.player_name,
-                                c.last_check,
+                                c.check,
                                 c.severity.as_str(),
-                                c.peak_confidence * 100.0,
+                                c.confidence * 100.0,
                                 c.peak_vl,
                                 c.flag_count,
                                 c.recommended_action.as_str(),
@@ -230,9 +230,9 @@ impl Game<'_> {
                                 "Case #{} — {} ({}, {}, conf {:.0}%, action {})",
                                 c.id,
                                 c.player_name,
-                                c.last_check,
+                                c.check,
                                 c.severity.as_str(),
-                                c.peak_confidence * 100.0,
+                                c.confidence * 100.0,
                                 c.recommended_action.as_str(),
                             ),
                             format!(
@@ -256,6 +256,9 @@ impl Game<'_> {
                                 c.samples.len(),
                             ),
                         ];
+                        if c.updated_ms > c.flagged_ms {
+                            out.push(format!("Latest flag: {} — {}", c.last_check, c.last_why));
+                        }
                         if let Some(l) = &c.label {
                             out.push(format!(
                                 "Label: {} by {} ({})",
