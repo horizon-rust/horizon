@@ -11121,13 +11121,7 @@ impl Renderer {
                 self.translucent_draws.push((
                     v.distance,
                     instance,
-                    [
-                        s.translucent * 6,
-                        1,
-                        index_start,
-                        first,
-                        instance as u32,
-                    ],
+                    [s.translucent * 6, 1, index_start, first, instance as u32],
                     pages,
                 ));
                 continue;
