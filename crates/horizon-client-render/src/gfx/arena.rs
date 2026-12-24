@@ -230,7 +230,7 @@ impl Arena {
         };
         Self::with_usage(device, 4, capacity, usage, PAGE_BYTES)
     }
-    /// Translucent quads' vertices, which no shader reads as storage: pages
+    /// Translucent quads' vertices: pages
     /// up to `LARGE_PAGE_BYTES`. A page this large has no others to empty into
     /// (`sparsest`): once the view has settled, one far larger than its ranges
     /// in use moves into a new page of their size (`oversized`, `open_page`;
@@ -246,7 +246,7 @@ impl Arena {
         Self::with_usage(device, 4, capacity, usage, LARGE_PAGE_BYTES)
     }
     /// The sorted-index arena and, when `split`, the translucent arena
-    /// (vertices of `stride`) with large pages, which no shader binds;
+    /// (vertices of `stride`) with large pages, which only flat page groups (`flat`) bind;
     /// otherwise translucent quads stay in the section arena. The indices go in
     /// large pages too, unless flat draws (`flat`) bind their pages as storage.
     /// The translucent arena's pages carry looks where the section arena's do (`looks`).
@@ -265,7 +265,13 @@ impl Arena {
         (
             indices,
             split.then(|| {
-                let mut arena = Self::translucent(device, stride, 1 << 18);
+                let mut arena = if flat {
+                    // Its draws read the pages (`vs_section`).
+                    let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::STORAGE;
+                    Self::with_usage(device, stride, 1 << 18, usage, LARGE_PAGE_BYTES)
+                } else {
+                    Self::translucent(device, stride, 1 << 18)
+                };
                 arena.set_looks(device, looks);
                 arena
             }),
@@ -1805,7 +1811,13 @@ mod tests {
                     assert!(!storage || bytes <= limits.max_storage_buffer_binding_size);
                     assert_eq!(bytes > PAGE_BYTES, split && !flat && large, "{case}");
                     if let Some(t) = translucent {
-                        assert_eq!(t.page_vertices() * 24 > PAGE_BYTES, large, "{case}");
+                        // Flat draws bind them as storage.
+                        let binds = !flat || limits.max_storage_buffer_binding_size > PAGE_BYTES;
+                        assert_eq!(
+                            t.page_vertices() * 24 > PAGE_BYTES,
+                            large && binds,
+                            "{case}"
+                        );
                     }
                 }
             }
