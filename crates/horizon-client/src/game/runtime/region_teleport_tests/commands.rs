@@ -554,3 +554,54 @@ fn the_consoles_stop_brings_no_region_home_and_each_region_saves_its_players_and
         );
     });
 }
+
+/// Alpha types `/fetchprofile name`, `/perf start` and `/perf stop`, whose answers come a tick or more later, and
+/// `/waypoint list` around a change of their waypoint range: they are told, whichever game ran the command.
+fn late_answers_arrive(regions: bool) {
+    let mut resources = None;
+    let folder = format!("late-answers-{regions}");
+    let (mut game, bots) = alpha_in_a_region(&mut resources, &folder, regions);
+    let alpha = &bots[0];
+    // The dedicated server's own tree has `/perf`; the one the tests share is a window's.
+    let dedicated = || Arc::new(horizon_client::command::vanilla::build_for(false, true));
+    game.ui.dispatcher = crate::game::chat::SessionDispatcher(dedicated());
+    if regions {
+        in_region(&mut game, "Alpha", |w| {
+            w.ui.dispatcher = crate::game::chat::SessionDispatcher(dedicated());
+        })
+        .unwrap();
+    }
+    let mut ask = |command: &str, answer: &str| {
+        let before = told(alpha, answer);
+        alpha.command(command);
+        until(&mut game, answer, 30, |_| told(alpha, answer) > before);
+    };
+    // A name no account can have is answered without a lookup.
+    ask(
+        "fetchprofile name a_name_no_account_has",
+        "commands.fetchprofile.name.failure",
+    );
+    ask("perf start", "commands.perf.started");
+    ask("perf stop", "commands.perf.reportSaved");
+    assert_eq!(told(alpha, "commands.perf.stopped"), 1);
+
+    let range = "attribute @s minecraft:waypoint_transmit_range base set";
+    ask("waypoint list", "commands.waypoint.list.success");
+    ask(
+        &format!("{range} 0"),
+        "commands.attribute.base_value.set.success",
+    );
+    ask("waypoint list", "commands.waypoint.list.empty");
+}
+
+#[test]
+#[ignore = "daily"]
+fn answers_that_come_later_reach_the_player_who_asked() {
+    crate::game::region_teleport_tests::on_server_stack(|| late_answers_arrive(false));
+}
+
+#[test]
+#[ignore = "daily"]
+fn answers_that_come_later_reach_the_player_who_asked_from_a_region() {
+    crate::game::region_teleport_tests::on_server_stack(|| late_answers_arrive(true));
+}

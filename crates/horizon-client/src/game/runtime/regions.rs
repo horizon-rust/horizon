@@ -3590,6 +3590,8 @@ impl Game<'_> {
         // of the global tick's, its withers', and the raids and the fight it holds.
         self.publish_boss_bars();
         self.lan_note_joined();
+        // What its players' commands left for a later tick, as the server's `tick_world` does.
+        self.tick_command_extras();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
         steps.lap("region_publish");
