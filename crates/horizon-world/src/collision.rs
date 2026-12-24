@@ -81,14 +81,18 @@ pub(crate) fn share_shapes(mut shapes: Vec<VoxelShape>) -> Arc<[VoxelShape]> {
     };
     let mut live = LIVE.lock().unwrap_or_else(PoisonError::into_inner);
     live.retain(|table| table.strong_count() > 0);
+    // Reuse comes from one table only: one source hands each identity out once.
+    let mut best: Option<(usize, Vec<VoxelShape>)> = None;
     for table in live.iter().filter_map(Weak::upgrade) {
-        let mut next = 0;
+        let mut taken = shapes.clone();
+        let (mut next, mut matched) = (0, 0);
         let mut whole = table.len() == shapes.len();
-        for (index, shape) in shapes.iter_mut().enumerate() {
+        for (index, shape) in taken.iter_mut().enumerate() {
             let ahead = table.iter().skip(next).take(AHEAD);
             match ahead.enumerate().find(|(_, other)| same(shape, other)) {
                 Some((skipped, other)) => {
                     *shape = other.clone();
+                    matched += 1;
                     next += skipped + 1;
                     whole &= next == index + 1;
                 }
@@ -98,6 +102,12 @@ pub(crate) fn share_shapes(mut shapes: Vec<VoxelShape>) -> Arc<[VoxelShape]> {
         if whole {
             return table;
         }
+        if best.as_ref().is_none_or(|(most, _)| matched > *most) {
+            best = Some((matched, taken));
+        }
+    }
+    if let Some((_, taken)) = best {
+        shapes = taken;
     }
     let shapes: Arc<[VoxelShape]> = shapes.into();
     live.push(Arc::downgrade(&shapes));
@@ -538,5 +548,14 @@ mod share_tests {
             assert!(other[mine].same_identity(&first[theirs]));
         }
         assert_eq!(other[1].bounds().unwrap().max(Axis::Y), 0.125);
+    }
+
+    #[test]
+    fn several_live_tables_never_give_two_entries_one_identity() {
+        let table = |heights: &[f64]| share_shapes(heights.iter().map(|h| cube(*h)).collect());
+        let _first = table(&[0.3, 0.6, 0.3]);
+        let _second = table(&[0.6, 0.3]);
+        let third = table(&[0.3, 0.3]);
+        assert!(!third[0].same_identity(&third[1]));
     }
 }
