@@ -194,8 +194,9 @@ def main():
     cached = vanilla_cache(lock, vanilla_server, dependencies)
     reused = []
 
-    def new_vanilla_spawn(seed):
-        return world_spawn(vanilla_server, build / f'vanilla-{seed}', seed, f'vanilla-{seed}')
+    def new_vanilla_spawn(seed, world):
+        name = f'vanilla-{seed}-{world}'
+        return world_spawn(vanilla_server, build / name, seed, name)
 
     def vanilla_spawn(seed, horizon):
         record = cached and cached(seed)
@@ -203,12 +204,17 @@ def main():
             reused.append(seed)
             spawn = tuple(json.loads(record.read_text()))
         else:
-            spawn = new_vanilla_spawn(seed)
+            spawn = new_vanilla_spawn(seed, 1)
         first = spawn
         if first != horizon:
-            spawn = usual_spawn(first, lambda: new_vanilla_spawn(seed))
-            if spawn != first:
-                print(f'     {seed}: vanilla spawned at {first} once and at {spawn} twice', flush=True)
+            spawns = [first]
+
+            def another():
+                spawns.append(new_vanilla_spawn(seed, len(spawns) + 1))
+                return spawns[-1]
+            spawn = usual_spawn(first, another)
+            if len(set(spawns)) > 1:
+                print(f'     {seed}: vanilla spawned at {", ".join(map(str, spawns))}', flush=True)
         if record and (spawn != first or not record.exists()):
             temporary = record.with_suffix(f'.{os.getpid()}.tmp')
             temporary.write_text(json.dumps(spawn))
