@@ -19,6 +19,8 @@ fn start(host: &str, port: &str) -> Started {
         .env("HOST", host)
         .env("PORT", port)
         .env("HORIZON_TELEMETRY_DB", ":memory:")
+        // Not the caller's: a trusted proxy without its header stops the start for a reason of its own.
+        .env_remove("HORIZON_TELEMETRY_TRUST_PROXY")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
