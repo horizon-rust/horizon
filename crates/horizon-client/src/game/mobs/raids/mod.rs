@@ -245,19 +245,11 @@ impl Game<'_> {
     /// Every claimed village point of interest (job sites, beds, bells).
     fn village_pois(&self) -> Vec<[i32; 3]> {
         let mut out: Vec<[i32; 3]> = Vec::new();
-        for m in &self.mobs {
-            if m.species() != Species::Villager || !m.alive() {
-                continue;
+        self.for_each_village_poi(&self.world, &self.mobs, |p| {
+            if !out.contains(&p) {
+                out.push(p);
             }
-            for p in [m.extra.home, m.extra.bed, m.extra.meeting]
-                .into_iter()
-                .flatten()
-            {
-                if !out.contains(&p) {
-                    out.push(p);
-                }
-            }
-        }
+        });
         out
     }
     pub(super) fn difficulty_id(&self) -> i32 {
@@ -1384,27 +1376,49 @@ impl Game<'_> {
         mobs: &[horizon_client::mobs::Mob],
     ) -> HashSet<(i32, i32, i32)> {
         let mut out = HashSet::new();
+        self.for_each_village_poi(world, mobs, |p| {
+            out.insert(section(p));
+        });
+        out
+    }
+
+    /// A piston can remove a POI before the villager forgets it. Use the same
+    /// loaded sites for the raid's initial mean and its later village checks.
+    /// Outside loaded chunks the block is unknown, so retain the memory.
+    fn for_each_village_poi(
+        &self,
+        world: &horizon_client::world::World,
+        mobs: &[Mob],
+        mut visit: impl FnMut([i32; 3]),
+    ) {
+        use horizon_client::mobs::villager_brain::poi_at;
+        use horizon_world::poi::{PoiIdentity, PoiType};
         let mut mob_world = self.mob_world_base_without_teams(&[]);
         mob_world.world = world;
         for m in mobs {
             if m.species() != Species::Villager || !m.alive() {
                 continue;
             }
-            // A remembered HOME is no longer an occupied village POI once its
-            // loaded bed head disappears. An unavailable chunk remains unknown.
-            let bed = m.extra.bed.filter(|&[x, y, z]| {
-                !world.loaded(x, z)
-                    || horizon_client::mobs::villager_brain::poi_at(&mob_world, x, y, z)
-                        == Some(horizon_world::poi::PoiIdentity::Vanilla(
-                            horizon_world::poi::PoiType::Home,
-                        ))
-            });
-            for p in [m.extra.home, bed, m.extra.meeting].into_iter().flatten() {
-                out.insert(section(p));
+            if let Some(p @ [x, y, z]) = m.extra.home
+                && (!world.loaded(x, z)
+                    || poi_at(&mob_world, x, y, z).is_some_and(PoiIdentity::is_job))
+            {
+                visit(p);
+            }
+            for (pos, kind) in [
+                (m.extra.bed, PoiType::Home),
+                (m.extra.meeting, PoiType::Meeting),
+            ] {
+                if let Some(p @ [x, y, z]) = pos
+                    && (!world.loaded(x, z)
+                        || poi_at(&mob_world, x, y, z) == Some(PoiIdentity::Vanilla(kind)))
+                {
+                    visit(p);
+                }
             }
         }
-        out
     }
+
     /// `PatrolSpawner.tick` (`horizon_client::patrol`) on the game level:
     /// the pillagers it accepts are created after the pass, finalized for a
     /// patrol.

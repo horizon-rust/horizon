@@ -117,3 +117,42 @@ fn a_saved_omen_survives_a_new_game_and_is_consumed_once() {
         );
     });
 }
+
+#[test]
+#[ignore = "daily"]
+fn a_moved_workstation_cannot_pull_a_new_raid_into_the_upper_raid() {
+    with_guests(|game| {
+        let registry = game.pack.assets.registry;
+        let table = registry.default_state("minecraft:fletching_table").unwrap();
+        let moving = registry.default_state("minecraft:moving_piston").unwrap();
+        for y in [184, 239, 256, 288] {
+            claim_table(game, y);
+        }
+        game.load_raids();
+        game.raiding
+            .raids
+            .create_or_extend([8, 280, 8], 2, Some(0), 1);
+        // Only the two lower sites are within 64 blocks. A piston moves
+        // the second before the villager's next brain tick.
+        game.world.set(3, 239, 5, moving).unwrap();
+        game.as_guest(12, |game| {
+            game.create_or_extend_raid([3, 188, 5], Some(0)).unwrap();
+        })
+        .unwrap();
+        let (_, lower) = game
+            .raiding
+            .raids
+            .nearby([3, 184, 5])
+            .expect("a separate lower raid");
+        assert_eq!(lower.center, [3, 184, 5]);
+        // Move the bottom table and restore the next one. The lower raid
+        // follows the nearest village section, even before memories change.
+        game.world.set(3, 184, 5, moving).unwrap();
+        game.world.set(3, 239, 5, table).unwrap();
+        game.tick_raids();
+        assert_eq!(
+            game.raiding.raids.nearby([3, 184, 5]).unwrap().1.center,
+            [8, 216, 8]
+        );
+    });
+}
