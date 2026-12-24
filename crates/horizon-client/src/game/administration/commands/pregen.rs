@@ -60,7 +60,7 @@ impl Host for PregenHost<'_, '_> {
         // An aliased level's starts also reach the chunks across its edges.
         if moved
             && !chunks.alias().is_some()
-            && let Some(swept) = self.plan.take_swept()
+            && let Some(swept) = self.plan.take_swept(chunks.keys().copied())
         {
             // A loaded chunk's starts stay: players may be near it, and it may not be saved.
             streaming.forget_starts_of(&|x, z| swept(x, z) && !chunks.contains_key(&(x, z)));
