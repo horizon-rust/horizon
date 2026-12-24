@@ -70,17 +70,22 @@ fn a_packs_own_model_textures_are_packed_whatever_their_size() {
     }
 }
 
-/// More model texels than the budget: only the largest are decoded smaller.
+/// More model texels than the budget: only the largest are decoded smaller, a texture and its
+/// maps counting and shrinking as one.
 #[test]
 fn only_the_largest_model_textures_are_decoded_smaller_past_the_budget() {
-    let texture = |name: &str, side: u32| (name.to_owned(), name.to_owned(), (side, side));
+    let texture = |name: &str, sizes: &[u32]| {
+        let sizes: Vec<_> = sizes.iter().map(|&s| (s, s)).collect();
+        (name.to_owned(), name.to_owned(), sizes)
+    };
+    // `mapped` is the smaller image, but the largest with its two maps.
     let textures = [
-        texture("small", 64),
-        texture("huge", 4096),
-        texture("mid", 512),
+        texture("small", &[64]),
+        texture("plain", &[1024]),
+        texture("mapped", &[512, 2048, 2048]),
     ];
-    let smaller = model_reducing::decode_sizes(&textures, 2 * 1024 * 1024);
-    assert_eq!(smaller, HashMap::from([("huge".to_owned(), (1024, 1024))]));
+    let planned = model_reducing::decode_sizes(&textures, 4 * 1024 * 1024);
+    assert_eq!(planned, HashMap::from([("mapped".to_owned(), 1)]));
     assert!(model_reducing::decode_sizes(&textures, 1 << 28).is_empty());
 }
 

@@ -396,37 +396,55 @@ fn log_reduced(sizes: &BTreeMap<String, ((u32, u32), (u32, u32))>) {
     );
 }
 
-/// The smaller size to decode each of `textures` (file, sprite name, size) at, when together
-/// they hold more than `budget` texels: the largest is halved until they fit, the rest keep
-/// their size and aren't listed. Read from headers, so what can never be packed is never held.
+/// A size halved `times` times, as [`halved`] does.
+pub(super) fn halved_times(size: (u32, u32), times: u32) -> (u32, u32) {
+    (0..times).fold(size, |(w, h), _| halved(w, h))
+}
+
+/// How often to halve each of `textures` (file, sprite name, the sizes of the image and of its
+/// maps) while decoding, when together they hold more than `budget` texels: the largest, image
+/// and maps as one, is halved until they fit; the rest keep their size and aren't listed. Read
+/// from headers, so what can never be packed is never held.
 pub(super) fn decode_sizes(
-    textures: &[(String, String, (u32, u32))],
+    textures: &[(String, String, Vec<(u32, u32)>)],
     budget: u64,
-) -> HashMap<String, (u32, u32)> {
-    let mut texels: u64 = textures.iter().map(|(.., (w, h))| area(*w, *h)).sum();
+) -> HashMap<String, u32> {
+    let total = |sizes: &[(u32, u32)], times: u32| -> u64 {
+        sizes
+            .iter()
+            .map(|&size| {
+                let (w, h) = halved_times(size, times);
+                area(w, h)
+            })
+            .sum()
+    };
+    let mut texels: u64 = textures.iter().map(|(.., sizes)| total(sizes, 0)).sum();
     let mut largest: BinaryHeap<_> = textures
         .iter()
         .enumerate()
-        .map(|(at, (.., (w, h)))| (area(*w, *h), Reverse(at), (*w, *h)))
+        .map(|(at, (.., sizes))| (total(sizes, 0), Reverse(at), 0))
         .collect();
-    let mut smaller = HashMap::new();
+    let mut planned = HashMap::new();
     let mut named = BTreeMap::new();
     while texels > budget {
-        let Some((size, Reverse(at), (w, h))) = largest.pop() else {
+        let Some((size, Reverse(at), times)) = largest.pop() else {
             break;
         };
-        let (nw, nh) = halved(w, h);
-        if (nw, nh) == (w, h) {
+        let (file, name, sizes) = &textures[at];
+        let smaller = total(sizes, times + 1);
+        // Already at its smallest.
+        if smaller == size {
             continue;
         }
-        let (file, name, original) = &textures[at];
-        texels -= size - area(nw, nh);
-        largest.push((area(nw, nh), Reverse(at), (nw, nh)));
-        smaller.insert(file.clone(), (nw, nh));
-        named.insert(name.clone(), (*original, (nw, nh)));
+        texels -= size - smaller;
+        largest.push((smaller, Reverse(at), times + 1));
+        planned.insert(file.clone(), times + 1);
+        if let Some(&image) = sizes.first() {
+            named.insert(name.clone(), (image, halved_times(image, times + 1)));
+        }
     }
     log_reduced(&named);
-    smaller
+    planned
 }
 
 /// `pixels` (`from`, RGBA) at `to`, nearest texel.

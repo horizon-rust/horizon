@@ -14,8 +14,8 @@ use wgpu::util::DeviceExt;
 
 pub use model_reducing::set_mod_namespaces;
 use model_reducing::{
-    MAX_ATLAS_TEXELS, decode_sizes, full_size_sprites, mod_namespaces, reducible_model_sprites,
-    scaled,
+    MAX_ATLAS_TEXELS, decode_sizes, full_size_sprites, halved_times, mod_namespaces,
+    reducible_model_sprites, scaled,
 };
 
 mod animate;
@@ -1778,14 +1778,22 @@ impl HudAtlas {
             .iter()
             .filter_map(|path| {
                 let name = sprite_name(path).filter(|name| model_texture(name))?;
-                let (size, _) = packed_size(root, path)?;
-                Some((path.clone(), name, size))
+                // A map is held with its texture, so the two are sized as one.
+                if is_companion_map(root, &name, read_maps) {
+                    return None;
+                }
+                let mut sizes = vec![packed_size(root, path)?.0];
+                if read_maps && let Some(stem) = path.strip_suffix(".png") {
+                    let maps = ["_n", "_s"].map(|s| png_size(root, &format!("{stem}{s}.png")));
+                    sizes.extend(maps.into_iter().flatten());
+                }
+                Some((path.clone(), name, sizes))
             })
             .collect();
         let smaller = decode_sizes(&model_sizes, MAX_ATLAS_TEXELS);
         let decode_one = |path: &String| -> Option<Decoded> {
             let name = sprite_name(path)?;
-            // The size planned for this file's own image.
+            // How often this file's image and its maps are halved.
             let planned = smaller.get(path).copied();
             // LabPBR's maps beside a texture are the world's (sprites.rs), not images to draw.
             // Only while they are read: otherwise the names are ordinary images.
@@ -1876,12 +1884,14 @@ impl HudAtlas {
             let admitted = gui || font || model_texture(&name) || fits_packed(gw, gh);
             // Shrink to the planned size, keeping the logical one and the maps in step.
             let (mut w, mut h, mut pixels, mut gui_size, mut maps) = (w, h, pixels, gui_size, maps);
-            if let Some((nw, nh)) = planned.filter(|_| !defaulted) {
+            if let Some(times) = planned {
                 for map in maps.iter_mut().flat_map(|m| m.iter_mut()).flatten() {
-                    if (map.0, map.1) == (w, h) {
-                        *map = (nw, nh, scaled(&map.2, (w, h), (nw, nh)));
-                    }
+                    let (mw, mh) = halved_times((map.0, map.1), times);
+                    *map = (mw, mh, scaled(&map.2, (map.0, map.1), (mw, mh)));
                 }
+            }
+            if let Some(times) = planned.filter(|_| !defaulted) {
+                let (nw, nh) = halved_times((w, h), times);
                 gui_size = gui_size.or(Some((w, h)));
                 pixels = scaled(&pixels, (w, h), (nw, nh));
                 (w, h) = (nw, nh);
