@@ -184,16 +184,7 @@ impl Game<'_> {
                 self.native_take_item(item, feet);
                 continue;
             };
-            let taken = before.saturating_sub(left.count);
-            if taken > 0 {
-                // `ItemEntity.playerTouch` awards the count the stack had
-                // before `Inventory.add`, not the amount that fit.
-                self.award_stat("picked_up", &kind, before as i32);
-                if let Some(thrower) = thrower {
-                    self.trigger_thrown_picked_up_by_player(&left, thrower);
-                }
-                self.native_take_item(items[i].clone(), feet);
-            }
+            // Only part fit: `Inventory.add` answers false, so `playerTouch` does nothing more.
             items[i].stack = left;
             i += 1;
         }
@@ -268,11 +259,11 @@ impl Game<'_> {
         if count == 0 {
             return 0;
         }
+        // Only part fit: `Inventory.add` answers false, so `playerTouch` does nothing more.
+        if left > 0 {
+            return count;
+        }
         let (picked, take_entity) = match after {
-            Some(at) if left > 0 => (
-                self.dropped[at].stack.clone(),
-                Some(self.dropped[at].clone()),
-            ),
             Some(at) => {
                 let removed = self.remove_dropped(at);
                 let mut picked = removed.stack.clone();
