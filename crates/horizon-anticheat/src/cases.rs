@@ -375,8 +375,12 @@ impl CaseStore {
             c.id
         } else {
             created_new_case = true;
-            if self.cases.len() >= MAX_CASES {
-                self.cases.pop_front();
+            if self.cases.len() >= MAX_CASES
+                && let Some(evicted) = self.cases.pop_front()
+                && let Some(owner) = self.profiles.get_mut(&evicted.player_id)
+            {
+                // The history lists only cases that can still be opened; its totals stay.
+                owner.recent_case_ids.retain(|id| *id != evicted.id);
             }
             let id = self.next_id;
             self.next_id = self.next_id.saturating_add(1);
@@ -680,6 +684,48 @@ mod tests {
             }
         );
         assert_eq!(store.get_case(case).unwrap().flag_count, 5);
+    }
+
+    #[test]
+    fn an_evicted_case_leaves_its_players_history() {
+        let mut store = CaseStore::default();
+        let mut flag = |player_id: u128, now_ms: f64| {
+            store
+                .record_flag(FlagReport {
+                    player_id,
+                    player_name: &format!("P{player_id}"),
+                    check: Check::Combat,
+                    now_ms,
+                    vl: 3.0,
+                    confidence: 0.9,
+                    severity: Severity::Medium,
+                    alert: true,
+                    ping_ms: 40,
+                    jitter_ms: 5,
+                    server_tick_ms: 10.0,
+                    why: "no swing",
+                    ruled_out: RuledOutFactors::default(),
+                    data_reliability: "ok",
+                    flag_pos: [0.0; 3],
+                    dimension: "minecraft:overworld",
+                    evidence: CheckEvidence::Generic {
+                        observed: 1.0,
+                        expected: 0.0,
+                    },
+                    samples: Vec::new(),
+                })
+                .0
+        };
+        // Two cases of the first player, a case window apart, then others until one is evicted.
+        let evicted = flag(0, 0.0);
+        let kept = flag(0, 2.0 * DEFAULT_CASE_WINDOW_MS);
+        for player in 1..MAX_CASES as u128 {
+            flag(player, 2.0 * DEFAULT_CASE_WINDOW_MS);
+        }
+        assert!(store.get_case(evicted).is_none() && store.get_case(kept).is_some());
+        let first = store.profile_by_name("P0").unwrap();
+        assert_eq!(first.recent_case_ids, [kept]);
+        assert_eq!((first.total_cases, first.total_flags), (2, 2));
     }
 
     #[test]
