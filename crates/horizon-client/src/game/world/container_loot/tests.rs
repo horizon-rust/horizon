@@ -383,6 +383,8 @@ fn creative_players_keep_the_loot_of_an_unopened_container() {
         assert!(g.run_command("setblock 8 64 8 minecraft:chest"));
         g.apply_placed_item([8, 64, 8], &picked, false);
         pending_seed(g, POS, &[37]);
+        let placed = &g.world.chunks[&(0, 0)].saved.as_ref().unwrap().pending_loot[&POS];
+        assert_eq!(placed.table_id(), TABLE);
         let plain = g.picked_stack([8, 64, 8], false).unwrap();
         assert!(g.run_command("setblock 8 64 8 minecraft:air"));
         assert!(g.run_command("setblock 8 64 8 minecraft:chest"));
