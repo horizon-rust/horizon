@@ -1008,6 +1008,58 @@ fn group_uses<'a>(uses: &UsesById, ids: impl Iterator<Item = &'a str>) -> Option
     clippy::too_many_arguments,
     reason = "the start's inputs, each from another source"
 )]
+/// A member that didn't link for want of a function no member has (`LinkError::Unresolved`),
+/// when it depends on a native mod: it was built calling that library's code, which a wasm mod
+/// can't, since the two never link (horizon-rust/horizon#27537). Says so, naming the library, and
+/// what reaches it instead.
+fn unresolved_across_targets(
+    why: Refusal,
+    manifests: &[(&str, &Manifest)],
+    native: &[&Manifest],
+    side: horizon_mod_package::manifest::Side,
+) -> Refusal {
+    let Refusal::Runtime(text) = &why else {
+        return why;
+    };
+    let Some((_, manifest)) = manifests
+        .iter()
+        .find(|(name, _)| text.starts_with(&format!("{name}: imports ")))
+    else {
+        return why;
+    };
+    let libraries: Vec<&str> = dependencies::from_manifest(&manifest.dependencies, side)
+        .into_iter()
+        .filter(|dependency| {
+            manifests.iter().all(|(_, m)| m.id != dependency.id)
+                && native.iter().any(|m| m.id == dependency.id)
+        })
+        .map(|dependency| {
+            native
+                .iter()
+                .find(|m| m.id == dependency.id)
+                .unwrap()
+                .id
+                .as_str()
+        })
+        .collect();
+    if libraries.is_empty() {
+        return why;
+    }
+    Refusal::Runtime(format!(
+        "{text}: {} is a wasm mod and {} native, so it can't call {} code; it reaches {} \
+         through the game: content by id, mod_api capabilities, and capabilities whose handler \
+         trait is marked #[mod_api::extension]. Rebuild it without the library's crate in \
+         Cargo.toml",
+        manifest.id,
+        match libraries.as_slice() {
+            [one] => format!("{one} is"),
+            many => format!("{} are", many.join(", ")),
+        },
+        if libraries.len() == 1 { "its" } else { "their" },
+        if libraries.len() == 1 { "it" } else { "them" },
+    ))
+}
+
 fn load_with_cache(
     std_member: &[u8],
     packages: Vec<WasmPackage>,
@@ -1056,6 +1108,7 @@ fn load_with_cache(
             .and_then(|memory_mib| {
                 let used = group_uses(uses, manifests.iter().map(|(_, m)| m.id.as_str()));
                 WasmMod::instantiate_using(&engine, memory_mib, &members, cache, used.as_ref())
+                    .map_err(|why| unresolved_across_targets(why, &manifests, native, side))
             })
             .and_then(|mods| {
                 if mods.len() != indices.len() {
@@ -1964,6 +2017,62 @@ mod tests {
                     "native_new: needs lib ^2, but 1.0.0 is installed: install a version of lib that fits",
                     "wasm_new: needs native_lib ^2, but 1.0.0 is installed: install a version of native_lib that fits",
                 ]
+            );
+        });
+    }
+
+    /// A wasm add-on built calling a native library's code (its crate in `Cargo.toml`) imports a
+    /// function no member has: its refusal says the library is native and what reaches it.
+    #[test]
+    fn an_add_on_calling_a_native_librarys_code_is_told_it_is_native() {
+        crate::test_stack::on_guest_stack(|| {
+            let calls_library = |id: &str, deps: &str| {
+                let mut package = package(id, "1.0.0", deps, 'b', "t", "");
+                package.module = wat::parse_str(
+                    r#"(module
+                        (@custom "dylink.0" "\01\04\00\00\00\00")
+                        (import "env" "memory" (memory 1))
+                        (import "env" "chemlib_tanks" (func (result i32)))
+                    )"#,
+                )
+                .unwrap();
+                package
+            };
+            let chemlib = native("chemlib", "1.0.0", "");
+            let side = horizon_mod_package::manifest::Side::Both;
+            let refused = |packages| {
+                load_with_cache(
+                    &subscription_std(),
+                    packages,
+                    &UsesById::new(),
+                    None,
+                    horizon_mod_package::manifest::MAX_WASM_MEMORY_MIB,
+                    side,
+                    &[&chemlib],
+                    &[],
+                )
+                .refused
+            };
+            let across = refused(vec![calls_library("addon", "chemlib = '^1'")]);
+            assert_eq!(across.len(), 1);
+            let Refusal::Runtime(why) = &across[0].1 else {
+                panic!("{across:?}")
+            };
+            assert!(
+                why.starts_with(
+                    "libaddon.so: imports env.chemlib_tanks, which no earlier member has: \
+                     addon is a wasm mod and chemlib is native, so it can't call its code"
+                ),
+                "{why}"
+            );
+            assert!(why.contains("#[mod_api::extension]"), "{why}");
+            // Without a native dependency, the link error is as it was.
+            let plain = refused(vec![calls_library("alone", "")]);
+            assert_eq!(
+                plain[0].1,
+                Refusal::Runtime(
+                    "libalone.so: imports env.chemlib_tanks, which no earlier member has".into()
+                )
             );
         });
     }
