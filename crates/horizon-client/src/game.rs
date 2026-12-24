@@ -4291,6 +4291,7 @@ impl Game<'_> {
                         1034 => Some(("minecraft:block.chorus_flower.death", 1.0)),
                         1045 => Some(("minecraft:block.pointed_dripstone.land", 2.0)),
                         1052 => Some(("minecraft:block.sulfur_spike.land", 2.0)),
+                        1055 => Some(("minecraft:block.icicle.land", 2.0)),
                         1046 => Some((
                             "minecraft:block.pointed_dripstone.drip_lava_into_cauldron",
                             2.0,
@@ -4299,8 +4300,9 @@ impl Game<'_> {
                             "minecraft:block.pointed_dripstone.drip_water_into_cauldron",
                             2.0,
                         )),
-                        // LevelEvent.SOUND_ZOMBIE_WOODEN_DOOR (attack, break).
+                        // A zombie at a wooden and an iron door, and through a wooden one.
                         1019 => Some(("minecraft:entity.zombie.attack_wooden_door", 2.0)),
+                        1020 => Some(("minecraft:entity.zombie.attack_iron_door", 2.0)),
                         1021 => Some(("minecraft:entity.zombie.break_wooden_door", 2.0)),
                         1026 => Some(("minecraft:entity.zombie.infect", 2.0)),
                         1027 => Some(("minecraft:entity.zombie_villager.converted", 2.0)),
@@ -4328,6 +4330,10 @@ impl Game<'_> {
                         1040 => Some(("minecraft:entity.zombie.converted_to_drowned", 2.0)),
                         1041 => Some(("minecraft:entity.husk.converted_to_zombie", 2.0)),
                         1048 => Some(("minecraft:entity.skeleton.converted_to_stray", 2.0)),
+                        // Zombie to frostbite and back, drowned to zombie.
+                        1056 => Some(("minecraft:entity.zombie.converted_to_frostbite", 2.0)),
+                        1057 => Some(("minecraft:entity.frostbite.converted_to_zombie", 2.0)),
+                        1058 => Some(("minecraft:entity.drowned.converted_to_zombie", 2.0)),
                         // The dragon's growl as its respawn starts.
                         3001 => Some(("minecraft:entity.ender_dragon.growl", 64.0)),
                         _ => None,
@@ -4345,7 +4351,7 @@ impl Game<'_> {
                                 let r = self.particles.level_random();
                                 2.6 + (r.next_float() - r.next_float()) * 0.8
                             }
-                            1039 | 1045 | 1046 | 1047 | 1052 | 1053 | 1054 => {
+                            1039 | 1045 | 1046 | 1047 | 1052..=1057 => {
                                 // LevelEventHandler draws these from the client
                                 // level's random, not the server's.
                                 self.particles.level_random().next_float() * 0.1 + 0.9
@@ -4353,8 +4359,8 @@ impl Game<'_> {
                             1029 | 1030 | 1042 | 1043 | 1044 => {
                                 self.world.random.next_float() * 0.1 + 0.9
                             }
-                            1015 | 1016 | 1017 | 1022 | 1024 | 1025 | 1026 | 1027 | 1040 | 1041
-                            | 1048 => {
+                            1015 | 1016 | 1017 | 1020 | 1022 | 1024 | 1025 | 1026 | 1027 | 1040
+                            | 1041 | 1048 | 1058 => {
                                 let r = self.particles.level_random();
                                 (r.next_float() - r.next_float()) * 0.2 + 1.0
                             }
@@ -4371,6 +4377,7 @@ impl Game<'_> {
                             1015 | 1016
                                 | 1017
                                 | 1019
+                                | 1020
                                 | 1021
                                 | 1022
                                 | 1024
@@ -4386,11 +4393,7 @@ impl Game<'_> {
                                 | 1030
                                 | 1039
                                 | 1045
-                                | 1052
-                                | 1053
-                                | 1054
-                                | 1501
-                                | 1503
+                                | 1052..=1058 | 1501 | 1503
                         ) {
                             // Clients play these sounds from their level events;
                             // capturing it also sends a duplicate sound packet.
