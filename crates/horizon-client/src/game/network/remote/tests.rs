@@ -8366,7 +8366,8 @@ fn client_menu_contents_synced_fires_once_per_sync_of_the_open_menu() {
                     seen.lock().unwrap().is_empty(),
                     "opening a menu is not a sync"
                 );
-                let open = game.screen_menu().expect("open chest menu");
+                // No screen is up: the fixture stays on the level loading screen.
+                let open = game.local_client_menu().expect("open chest menu");
 
                 let mut items = vec![None; 27 + 36];
                 items[3] = Some(Stack::new(stone, 2));
