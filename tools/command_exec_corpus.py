@@ -2165,8 +2165,25 @@ def items_and_loot():
         cmd('/item replace entity @s hotbar.0 from entity @e[tag=c,limit=1] container.26'),
         cmd('/data get entity @e[tag=c,limit=1] Items'),
         cmd('/execute if items entity @e[tag=h,limit=1] container.* minecraft:gold_ingot'),
+        # The other names of the same slot ids, on carts, a chest boat and a chest raft, and a counted /loot
+        # replace that goes on by slot id. A plain boat has no slots.
+        *setup('/summon minecraft:oak_chest_boat 8.5 210 4.5 {NoGravity:1b,Tags:["b"]}',
+               '/summon minecraft:bamboo_chest_raft 10.5 210 4.5 {NoGravity:1b,Tags:["r"]}',
+               '/summon minecraft:oak_boat 12.5 210 4.5 {NoGravity:1b,Tags:["p"]}'),
+        *[cmd(f'/item replace entity @e[tag={tag},limit=1] {slot} with minecraft:{item}')
+          for tag in ('c', 'b', 'r', 'h')
+          for slot, item in (('contents', 'stone'), ('hotbar.1', 'dirt'), ('inventory.0', 'sand'),
+                             ('container.26', 'gravel'), ('container.27', 'gravel'), ('weapon.mainhand', 'gravel'))],
+        cmd('/item replace entity @e[tag=p,limit=1] container.0 with minecraft:stone'),
+        *[cmd(f'/execute if items entity @e[tag={tag},limit=1] {slot} minecraft:stone')
+          for tag in ('c', 'b', 'r') for slot in ('contents', 'container.0', 'hotbar.0', 'inventory.*')],
+        *[cmd(f'/loot replace entity @e[tag={tag},limit=1] {slot} {count} loot {{pools:[]}}')
+          for tag in ('c', 'b') for slot, count in (('contents', 2), ('hotbar.8', 2))],
+        cmd('/data get entity @e[tag=c,limit=1] Items'),
+        cmd('/data get entity @e[tag=b,limit=1] Items'),
+        cmd('/data get entity @e[tag=r,limit=1] Items'),
         cmd('/clear @s'),
-        *setup('/kill @e[tag=c]', '/kill @e[tag=h]'),
+        *setup('/kill @e[tag=c]', '/kill @e[tag=h]', '/kill @e[tag=b]', '/kill @e[tag=r]', '/kill @e[tag=p]'),
         *setup('/setblock 3 206 3 minecraft:air', '/setblock 2 205 2 minecraft:air', '/kill @e[type=minecraft:item]', '/gamemode creative'),
     ]
 

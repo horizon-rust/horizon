@@ -618,7 +618,31 @@ fn chest_boats_and_container_carts_take_commands_by_slot_id() {
                 )),
                 "{kind}"
             );
+            // LootCommand.setSlots counts on from slot id 0: stone and dirt go.
+            assert!(game.run_command(&format!(
+                "loot replace entity {target} contents 2 loot {{\"pools\":[]}}"
+            )));
+            for slot in [0, 1] {
+                assert!(
+                    !game.run_command(&format!(
+                        "execute if items entity {target} container.{slot} *"
+                    )),
+                    "{kind} {slot}"
+                );
+            }
         }
+        // An edit under an open menu reaches the boat a save reads.
+        let boat = game.boats.iter().position(|b| b.chest).unwrap();
+        game.open_chest_boat_container(boat);
+        assert!(game.run_command(
+            "item replace entity @e[tag=oak_chest_boat,limit=1] contents with diamond"
+        ));
+        assert_eq!(
+            game.boats[boat].items[0]
+                .as_ref()
+                .map(|s| s.item.to_string()),
+            Some("minecraft:diamond".into())
+        );
         // A plain boat holds nothing.
         assert!(game.run_command("summon oak_boat 8.5 200 8.5 {NoGravity:1b,Tags:[\"plain\"]}"));
         assert!(

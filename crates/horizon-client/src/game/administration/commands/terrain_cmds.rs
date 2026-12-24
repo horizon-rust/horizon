@@ -691,6 +691,8 @@ impl Game<'_> {
                     Some((p, n)) if n.parse::<usize>().is_ok() => {
                         (Some(p.to_owned()), n.parse::<usize>().unwrap_or(0))
                     }
+                    // `contents` is slot id 0, and so is `container.0`.
+                    _ if slot_name == "contents" => (Some("container".to_owned()), 0),
                     _ => (None, 0),
                 };
                 let first = self.slots_named(&o, &slot_name);
