@@ -99,8 +99,8 @@ const SLOW_MS: f32 = 33.0;
 const TIMING_MS: f32 = 5_000.0;
 
 /// What must stay the same for two times to compare: the settings, the render distance, the
-/// dimension and the image's size.
-type Setup = (Graphics, i32, &'static str, [u32; 2]);
+/// dimension, the image's size and the shader pack's load (`Renderer::pack_loads`).
+type Setup = (Graphics, i32, &'static str, [u32; 2], u32);
 
 /// Notices, once per run, that the game got far slower than it was in the last ten minutes with
 /// nothing changed, and logs what a bug report needs: such a slowdown is gone after a restart, and
@@ -155,13 +155,13 @@ impl SlowdownWatch {
             return;
         };
         let size = [r.config.width, r.config.height];
-        let same = self
-            .setup
-            .as_ref()
-            .is_some_and(|s| s.0 == *g && (s.1, s.2, s.3) == (render_distance, dimension, size));
+        let pack = r.pack_loads();
+        let same = self.setup.as_ref().is_some_and(|s| {
+            s.0 == *g && (s.1, s.2, s.3, s.4) == (render_distance, dimension, size, pack)
+        });
         if !same {
             *self = Self {
-                setup: Some((g.clone(), render_distance, dimension, size)),
+                setup: Some((g.clone(), render_distance, dimension, size, pack)),
                 ..Self::default()
             };
         }

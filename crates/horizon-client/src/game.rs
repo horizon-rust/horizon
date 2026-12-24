@@ -11562,6 +11562,7 @@ impl Game<'_> {
                             // rests lowers its clocks. Frames that load terrain count: in flight
                             // some always loads.
                             let counts = !exporting
+                                && self.title.is_none()
                                 && self.screen == Screen::Playing
                                 && self.focused
                                 && self.last_input.elapsed() < Duration::from_secs(60);
