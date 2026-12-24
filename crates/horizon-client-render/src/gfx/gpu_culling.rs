@@ -1011,6 +1011,8 @@ impl BoxTest {
         device: &wgpu::Device,
         occlusion: OcclusionTest<'_>,
         compute: &wgpu::BindGroupLayout,
+        source: &str,
+        occlusion_source: &str,
     ) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -1046,11 +1048,7 @@ impl BoxTest {
                     ],
                 });
                 let source = with_subgroups(
-                    &[
-                        include_str!("gpu_culling.wgsl"),
-                        include_str!("gpu_occlusion.wgsl"),
-                    ]
-                    .concat(),
+                    &[source, occlusion_source].concat(),
                     device.features().contains(wgpu::Features::SUBGROUP),
                 );
                 let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -1091,12 +1089,7 @@ impl BoxTest {
                         entry(12, S::VERTEX, storage(true)),
                     ],
                 });
-                let base_source = [
-                    include_str!("gpu_culling.wgsl"),
-                    include_str!("gpu_occlusion.wgsl"),
-                    EARLY_FS_BOX,
-                ]
-                .concat();
+                let base_source = [source, occlusion_source, EARLY_FS_BOX].concat();
                 let box_module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
                     label: Some("GPU culling occlusion test boxes"),
                     source: wgpu::ShaderSource::Wgsl(base_source.as_str().into()),
@@ -1285,13 +1278,19 @@ impl GpuCulling {
     }
 
     fn create(device: &wgpu::Device, test: Option<OcclusionTest<'_>>) -> Option<Self> {
-        Self::create_with_shader(device, test, include_str!("gpu_culling.wgsl"))
+        Self::create_with_shaders(
+            device,
+            test,
+            include_str!("gpu_culling.wgsl"),
+            include_str!("gpu_occlusion.wgsl"),
+        )
     }
 
-    fn create_with_shader(
+    fn create_with_shaders(
         device: &wgpu::Device,
         test: Option<OcclusionTest<'_>>,
         source: &str,
+        occlusion_source: &str,
     ) -> Option<Self> {
         let validation = device.push_error_scope(wgpu::ErrorFilter::Validation);
         let internal = device.push_error_scope(wgpu::ErrorFilter::Internal);
@@ -1348,7 +1347,9 @@ impl GpuCulling {
             log::warn!("Horizon renderer: GPU culling unavailable ({e})");
             return None;
         }
-        let test = test.and_then(|occlusion| BoxTest::new(device, occlusion, &layout));
+        let test = test.and_then(|occlusion| {
+            BoxTest::new(device, occlusion, &layout, source, occlusion_source)
+        });
         use wgpu::BufferUsages as U;
         let readbacks = (0..READBACKS)
             .map(|_| {
@@ -2284,9 +2285,13 @@ mod tests {
             crate::gfx::test_gpu::skip_or_fail("adapter lacks depth textureLoad");
             return;
         }
-        let Some((device, queue)) =
-            crate::gfx::test_gpu::request_device(&adapter, &Default::default())
-        else {
+        let Some((device, queue)) = crate::gfx::test_gpu::request_device(
+            &adapter,
+            &wgpu::DeviceDescriptor {
+                required_features: adapter.features() & wgpu::Features::SUBGROUP,
+                ..Default::default()
+            },
+        ) else {
             return;
         };
         if !super::super::cull::compute_hiz_supported(&adapter, &device)
@@ -2304,7 +2309,7 @@ mod tests {
         let hiz_layout = cull
             .hiz_read_layout()
             .expect("Compute cull must expose hiz_read_layout");
-        let mut gpu = GpuCulling::new_hiz(&device, hiz_layout)
+        let mut gpu = permuted_scan(&device, Some(OcclusionTest::Hiz(hiz_layout)))
             .expect("GpuCulling::new_hiz must succeed on qualifying adapter");
         assert!(gpu.uses_hiz());
 
@@ -2373,16 +2378,23 @@ mod tests {
         // Three sections all in frustum and neither near nor big:
         // - (2, 0, -5): right half behind wall (max_z ~ 0.00060 < 0.001) -> occluded
         // - (1, 0, -3): right half in front of wall (max_z ~ 0.00142 > 0.001) -> visible
-        // - (-3, 0, -5): left half over sky (0.0) -> visible
+        // - (-2, 0, -3): left half over sky (0.0) -> visible
         let occluded_id = gpu
             .records
             .insert(Record::new((2, 0, -5), 0, 0, 16, section_box));
         let front_id = gpu
             .records
             .insert(Record::new((1, 0, -3), 0, 256, 16, section_box));
+        // Put both visible draws on page 0 in band 0, across the 64-ID
+        // block boundary so scan2 must preserve their order.
+        for _ in 2..64 {
+            gpu.records
+                .insert(Record::new((0, 0, 5), 0, 0, 16, section_box));
+        }
         let sky_id = gpu
             .records
-            .insert(Record::new((-3, 0, -5), 0, 512, 16, section_box));
+            .insert(Record::new((-2, 0, -3), 0, 512, 16, section_box));
+        gpu.records.remove_all(2..64);
 
         let mut uploads = Uploads::new(&device);
         let queue_wrap = Queue::new(queue, false);
@@ -2471,9 +2483,7 @@ mod tests {
                 emitted.push((d[4], d[3]));
             }
         }
-        emitted.sort_unstable();
-        let mut expected = [(front_id, 256), (sky_id, 512)];
-        expected.sort_unstable();
+        let expected = [(front_id, 256), (sky_id, 512)];
         assert_eq!(
             emitted.as_slice(),
             expected.as_slice(),
@@ -3422,6 +3432,21 @@ mod tests {
         on_each_device(draws_match);
     }
 
+    fn permuted_scan(device: &wgpu::Device, test: Option<OcclusionTest<'_>>) -> Option<GpuCulling> {
+        // Model a GPU with adjacent local invocation IDs exchanged within
+        // each subgroup. All 256 blocks still participate, in a different
+        // order from the hardware lanes. The draw order must stay the same.
+        let swap = |source: &str| {
+            source.replace("scan_page(group.x, lane,", "scan_page(group.x, lane ^ 1u,")
+        };
+        GpuCulling::create_with_shaders(
+            device,
+            test,
+            &swap(include_str!("gpu_culling.wgsl")),
+            &swap(include_str!("gpu_occlusion.wgsl")),
+        )
+    }
+
     fn draws_match(device: &wgpu::Device, queue: &Queue) {
         let mut rng = Rng(0x2545_F491_4F6C_DD1D);
         // The flags have their own sequence: the cases are otherwise as before.
@@ -3429,12 +3454,7 @@ mod tests {
         // So have the sections' buckets and whether a frame has an eye.
         let mut shapes = Rng(0x3C6E_F372_FE94_F82B);
         let (min_y, height) = (-64, 24);
-        // Model a GPU with adjacent local invocation IDs exchanged within
-        // each subgroup. All 256 blocks still participate, in a different
-        // order from the hardware lanes. The draw order must stay the same.
-        let source = include_str!("gpu_culling.wgsl")
-            .replace("scan_page(group.x, lane,", "scan_page(group.x, lane ^ 1u,");
-        let mut gpu = GpuCulling::create_with_shader(device, None, &source).expect("the pass");
+        let mut gpu = permuted_scan(device, None).expect("the pass");
         let mut uploads = Uploads::new(device);
         let mut held: BTreeMap<u32, (Placed, Sides)> = BTreeMap::new();
         // Fading sections the frustum and the graph keep, left to the CPU.
