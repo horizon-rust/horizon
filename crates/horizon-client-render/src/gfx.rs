@@ -10,6 +10,7 @@ use crate::{
     section_mask::SectionMask,
     sprites::SpriteAnimation,
 };
+use clouds::PreparedClouds;
 use display_watch::{
     DISPLAY_POLL, DisplayWatch, flush_display_log, log_os_reported, window_on_wayland,
 };
@@ -777,6 +778,7 @@ mod arena;
 pub mod capture;
 mod celestial;
 mod census;
+mod clouds;
 pub mod compositor;
 pub(crate) mod core_lightmap;
 pub(crate) mod core_lines;
@@ -9157,19 +9159,22 @@ impl Renderer {
             self.instances = buffer;
         }
         self.origins.clear();
-        let (sections, retiring) = (&self.sections, &self.lod_retiring);
+        let sections = &self.sections;
         laps.lap("r_cameras");
         // `LevelRenderer.extractSectionDrawGroups`: each section's `getVisibility`. Once
         // nothing is fading (the usual frame), every section is whole without a lookup.
         let fading_in = self.sections_fading_in(fade_ms, now);
         let fading_over_lods = self.sections_fading_over_lods(now);
-        let fade_code = move |section: &SectionGpu, key: &SectionKey| {
-            if fading_over_lods {
-                section.fade(retiring.contains(key))
-            } else {
-                0
-            }
-        };
+        let fade_code =
+            move |section: &SectionGpu,
+                  key: &SectionKey,
+                  retiring: &crate::fast_hash::FxHashSet<SectionKey>| {
+                if fading_over_lods {
+                    section.fade(retiring.contains(key))
+                } else {
+                    0
+                }
+            };
         let visibility = move |section: &SectionGpu| {
             if !fading_in {
                 return 1.0;
@@ -9205,7 +9210,7 @@ impl Renderer {
                     sections.prefetch(next.slot);
                 }
                 let section = sections.get(v.slot);
-                let code = fade_code(section, &v.key);
+                let code = fade_code(section, &v.key, &self.lod_retiring);
                 self.origins
                     .push(section_instance(v.origin, code, visibility(section)));
             }
@@ -9224,7 +9229,7 @@ impl Renderer {
             }
             for v in self.world_views.sections.sections() {
                 let section = sections.get(v.slot);
-                let code = fade_code(section, &v.key);
+                let code = fade_code(section, &v.key, &self.lod_retiring);
                 self.origins
                     .push(section_instance(v.origin, code, visibility(section)));
             }
@@ -9441,7 +9446,7 @@ impl Renderer {
                     }
                     continue;
                 }
-                let parts = parts(fade_code(s, &v.key) != 0);
+                let parts = parts(fade_code(s, &v.key, &self.lod_retiring) != 0);
                 // Each part's (group, first draw, draws).
                 let mut runs = [(0, 0, 0); 2];
                 for (run, &(group, part)) in runs.iter_mut().zip(parts) {
@@ -10354,112 +10359,27 @@ impl Renderer {
         // composite the hook is not called and the vanilla clouds stay, and a shader pack's
         // cloud program still draws the vanilla mesh.
         let mod_clouds = native_render::world_clouds_hooked() && !oit_on && !pack_draws_clouds;
-        let native_clouds = self.executor.is_none_or(|c| !c.hides_clouds) && !mod_clouds;
-        let (cloud_quads, cloud_offset, cloud_alpha) =
-            if let Some(input) = frame.clouds.as_ref().filter(|_| native_clouds) {
-                let prepared = crate::spans::time("clouds", || {
-                    let target = crate::clouds::Target {
-                        mesh: &mut self.cloud_mesh,
-                        vertices: &mut self.cloud_buffer,
-                        capacity: &mut self.cloud_capacity,
-                        indices: &mut self.cloud_index_buffer,
-                        index_capacity: &mut self.cloud_index_capacity,
-                    };
-                    self.cloud_rebuild
-                        .prepare(target, &self.device, &self.queue, input)
-                });
-                let Some((quads, uniform)) = prepared else {
-                    // The mesh is built again once there is room.
-                    self.cloud_rebuild.forget();
-                    return self.abandon_frame(frame_targets::Abandoned::grown(
-                        encoder,
-                        copies,
-                        surface_frame,
-                        fg_frames,
-                        backstop,
-                    ));
-                };
-                self.uploads.buffer(
-                    &mut encoder,
-                    &self.cloud_uniform,
-                    0,
-                    bytemuck::bytes_of(&uniform),
-                );
-                (quads, uniform.offset(), uniform.alpha())
-            } else {
-                (0, [0.0; 3], 0.0)
-            };
-        // Cull the 16 angular cloud sectors against the camera frustum on the
-        // stack (zero heap allocation, coalescing into 1–2 draw calls per pass).
-        let mut cloud_range_buf: [std::ops::Range<u32>; 16] = std::array::from_fn(|_| 0..0);
-        let mut cloud_range_count = 0usize;
-        if cloud_quads > 0 {
-            let top_y = self.cloud_rebuild.tile_top();
-            let [ox, oy, oz] = cloud_offset;
-            let tiles = self.cloud_rebuild.tiles();
-            let n = tiles.len();
-            if (4..=16).contains(&n) {
-                let mut min_x = [0.0f32; 16];
-                let mut min_y = [0.0f32; 16];
-                let mut min_z = [0.0f32; 16];
-                let mut max_x = [0.0f32; 16];
-                let mut max_y = [0.0f32; 16];
-                let mut max_z = [0.0f32; 16];
-                let lo_y = oy - 0.5;
-                let hi_y = oy + top_y + 0.5;
-                for (i, tile) in tiles.iter().enumerate() {
-                    min_x[i] = ox + tile.min_x - 0.5;
-                    min_y[i] = lo_y;
-                    min_z[i] = oz + tile.min_z - 0.5;
-                    max_x[i] = ox + tile.max_x + 0.5;
-                    max_y[i] = hi_y;
-                    max_z[i] = oz + tile.max_z + 0.5;
-                }
-                let batch = AabbBatch {
-                    min_x: &min_x[..n],
-                    min_y: &min_y[..n],
-                    min_z: &min_z[..n],
-                    max_x: &max_x[..n],
-                    max_y: &max_y[..n],
-                    max_z: &max_z[..n],
-                };
-                let mut mask = [0u64; 1];
-                view.intersects_batch_soa_masks(&batch, &mut mask);
-                let mut m = mask[0];
-                while m != 0 {
-                    let i = m.trailing_zeros() as usize;
-                    m &= m - 1;
-                    let tile = &tiles[i];
-                    let start = tile.first_index;
-                    let end = start + tile.index_count;
-                    if cloud_range_count > 0 && cloud_range_buf[cloud_range_count - 1].end == start
-                    {
-                        cloud_range_buf[cloud_range_count - 1].end = end;
-                    } else if cloud_range_count < cloud_range_buf.len() {
-                        cloud_range_buf[cloud_range_count] = start..end;
-                        cloud_range_count += 1;
-                    }
-                }
-            } else {
-                let pad = Vec3::splat(0.5);
-                for tile in tiles {
-                    let min = Vec3::new(ox + tile.min_x, oy, oz + tile.min_z) - pad;
-                    let max = Vec3::new(ox + tile.max_x, oy + top_y, oz + tile.max_z) + pad;
-                    if view.intersects(min, max) {
-                        let start = tile.first_index;
-                        let end = start + tile.index_count;
-                        if cloud_range_count > 0
-                            && cloud_range_buf[cloud_range_count - 1].end == start
-                        {
-                            cloud_range_buf[cloud_range_count - 1].end = end;
-                        } else if cloud_range_count < cloud_range_buf.len() {
-                            cloud_range_buf[cloud_range_count] = start..end;
-                            cloud_range_count += 1;
-                        }
-                    }
-                }
-            }
-        }
+        let Some(PreparedClouds {
+            quads: cloud_quads,
+            alpha: cloud_alpha,
+            ranges: cloud_range_buf,
+            range_count: cloud_range_count,
+        }) = self.prepare_clouds(&mut encoder, frame, &view, mod_clouds)
+        else {
+            return self.abandon_frame(frame_targets::Abandoned::grown(
+                encoder,
+                copies,
+                surface_frame,
+                fg_frames,
+                backstop,
+            ));
+        };
+        // Taken again: the call above needs all of `self`.
+        let entities = if pack_entities {
+            &self.pack_entity_rest[..]
+        } else {
+            frame.entities
+        };
         let cloud_ranges = &cloud_range_buf[..cloud_range_count];
         let clouds_in_view = !cloud_ranges.is_empty();
         // OIT clouds are gated on a positive `cloud_alpha` on the CPU so the
@@ -11221,7 +11141,7 @@ impl Renderer {
                             .chain(lists.sections())
                             .filter_map(|v| {
                                 let section = sections.get(v.slot);
-                                let code = fade_code(section, &v.key);
+                                let code = fade_code(section, &v.key, &self.lod_retiring);
                                 Some((
                                     section.flat_id?,
                                     section_instance(v.origin, code, visibility(section)),
@@ -11253,7 +11173,7 @@ impl Renderer {
                 &mut self.uploads,
                 visible.iter().filter_map(|v| {
                     let section = sections.get(v.slot);
-                    let code = fade_code(section, &v.key);
+                    let code = fade_code(section, &v.key, &self.lod_retiring);
                     Some((
                         section.flat_id?,
                         section_instance(v.origin, code, visibility(section)),
