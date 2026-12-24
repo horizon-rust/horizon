@@ -141,6 +141,7 @@ mod tests {
                     day_time: -3,
                     raining: true,
                     thundering: false,
+                    clocks: Vec::new(),
                 }),
                 ..Default::default()
             })),

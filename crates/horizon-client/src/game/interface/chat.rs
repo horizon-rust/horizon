@@ -2294,6 +2294,14 @@ impl Game<'_> {
             &self.ui.command_clocks,
         )
     }
+    /// Every clock this world has met with its total, for a loot roll's `time_check`.
+    pub(in crate::game) fn loot_clocks(&self) -> Vec<(String, i64)> {
+        [self.active_clock(), "minecraft:the_end"]
+            .into_iter()
+            .chain(self.ui.command_clocks.keys().map(String::as_str))
+            .map(|clock| (clock.to_owned(), self.command_clock_time(clock)))
+            .collect()
+    }
     /// The named clock's total the sky samples a timeline on: a remote
     /// client's `ClientClockManager` total, else the integrated server's.
     pub(in crate::game) fn named_clock_time(&self, clock: &str) -> i64 {

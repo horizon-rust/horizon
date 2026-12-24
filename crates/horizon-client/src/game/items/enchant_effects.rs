@@ -1277,6 +1277,7 @@ impl Game<'_> {
                 day_time: self.world.day_time,
                 raining: self.world.weather.levels(1.0).0 > 0.2,
                 thundering: self.thundering_now(),
+                clocks: self.loot_clocks(),
             }),
             ..Default::default()
         }

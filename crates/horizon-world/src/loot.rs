@@ -16,6 +16,8 @@ pub use fill::ContainerLootContext;
 #[path = "loot/modifiers.rs"]
 pub mod modifiers;
 pub use modifiers::{GlobalLootModifiers, load as load_global_loot_modifiers};
+#[path = "loot/level_checks.rs"]
+pub mod level_checks;
 #[path = "loot/tags.rs"]
 mod loot_tags;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
@@ -288,6 +290,9 @@ pub struct LootLevel {
     pub raining: bool,
     /// `Level.isThundering`.
     pub thundering: bool,
+    /// `ClockManager.getTotalTicks` of the clocks the world has met, by id
+    /// (`TimeCheck` names one).
+    pub clocks: Vec<(String, i64)>,
 }
 
 thread_local! {
@@ -2885,6 +2890,12 @@ impl<R: RandomSource> Context<'_, R> {
                     self.random.next_float() < chance
                 }
                 "minecraft:location_check" => self.location_matches(c),
+                "minecraft:time_check" | "minecraft:weather_check" => {
+                    let place = current_native_loot_place();
+                    level_checks::evaluate_level_check(c, place.as_deref(), &mut |v| {
+                        Some(self.int(v))
+                    })
+                }
                 // `EnchantmentActiveCheck.test`: the ENCHANTMENT_ACTIVE
                 // parameter, absent from every loot context vanilla builds
                 // (only `Enchantment.locationContext` sets it), and absent

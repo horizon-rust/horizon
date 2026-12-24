@@ -512,6 +512,11 @@ impl super::GameLevel<'_> {
                 day_time: self.world.day_time,
                 raining: self.raining,
                 thundering: self.thundering,
+                clocks: self
+                    .clock_times
+                    .iter()
+                    .map(|&(clock, total)| (clock.to_owned(), total))
+                    .collect(),
             }),
             biome,
             block: state.map(|state| horizon_world::loot::LootBlockState {

@@ -2825,6 +2825,14 @@ impl<R: RandomSource> LootContext<'_, R> {
             // Entity flags, equipment and damage-source predicates: none hold
             // for an unenchanted player kill without fire or lightning.
             "minecraft:entity_properties" | "minecraft:damage_source_properties" => false,
+            "minecraft:time_check" | "minecraft:weather_check" => {
+                let place = horizon_world::loot::current_native_loot_place();
+                horizon_world::loot::level_checks::evaluate_level_check(
+                    c,
+                    place.as_deref(),
+                    &mut |v| Some(Self::int_number(v, random)),
+                )
+            }
             // The roll's reader answers from the level: `tall_grass` and
             // `large_fern` ask for the other half at an offset
             // (`BlockLootSubProvider.createDoublePlantWithSeedDrops`). What it

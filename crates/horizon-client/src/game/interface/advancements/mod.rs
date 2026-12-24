@@ -355,6 +355,9 @@ impl adv::World for View<'_, '_> {
         let (rain, thunder) = self.0.weather_levels(1.0);
         (f64::from(rain) > 0.2, f64::from(thunder) > 0.9)
     }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        Some(self.0.command_clock_time(clock))
+    }
     fn biome(&self, p: [i32; 3]) -> String {
         self.0
             .world
@@ -503,6 +506,9 @@ impl adv::World for CachedView<'_, '_> {
     }
     fn weather(&self) -> (bool, bool) {
         View(self.game).weather()
+    }
+    fn clock_time(&self, clock: &str) -> Option<i64> {
+        View(self.game).clock_time(clock)
     }
     fn biome(&self, p: [i32; 3]) -> String {
         self.biome_str(p).to_owned()
