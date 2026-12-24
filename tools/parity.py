@@ -987,11 +987,10 @@ def prebuild(artifacts, jobs, tests=()):
                 with lock:
                     if stopping.is_set():
                         raise SystemExit(1)
-                    process = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
-                                               stderr=subprocess.PIPE, text=True,
-                                               encoding=locale.getpreferredencoding(False), errors="replace",
-                                               start_new_session=os.name != "nt",
-                                               preexec_fn=compile_lock.unblocked())
+                    process = compile_lock.popen(command, cwd=ROOT, env=environment, stdout=subprocess.DEVNULL,
+                                                 stderr=subprocess.PIPE, text=True,
+                                                 encoding=locale.getpreferredencoding(False), errors="replace",
+                                                 start_new_session=os.name != "nt")
                     running.add(process)
                 with process:
                     # The line loop blocks while Cargo is quiet, so a timer ends a run past the limit.
@@ -1192,8 +1191,7 @@ def sccache_stats(environment):
         with tempfile.TemporaryFile() as output:
             # run kills and reaps the probe on its timeout and on an interrupt, which still ends parity.py.
             result = subprocess.run([program, "--show-stats"], stdin=subprocess.DEVNULL, stdout=output,
-                                    stderr=subprocess.DEVNULL, timeout=10,
-                                    preexec_fn=compile_lock.unblocked())
+                                    stderr=subprocess.DEVNULL, timeout=10)
             output.seek(0)
             text = output.read().decode("utf-8", errors="replace")
         counts = dict((name, int(value)) for name, value in SCCACHE_COUNTS.findall(text))
@@ -1719,7 +1717,7 @@ class RemoteExecutor:
         self.lock = threading.Lock()
         self.process = None
         self.mirror = f"{config['root']}/remote/{HOST}{str(ROOT).replace('/', '-')}"
-        threading.Thread(target=self._connect, args=(artifacts, tests), daemon=True).start()
+        compile_lock.start_helper(threading.Thread(target=self._connect, args=(artifacts, tests), daemon=True))
 
     def _log(self, text):
         print(f"[{self.name}] {text}", flush=True)
@@ -1730,26 +1728,29 @@ class RemoteExecutor:
         started = time.monotonic()
         shared = f"{self.config['root']}/shared-local"
         try:
-            mkdir = subprocess.run([*ssh, f"mkdir -p {shlex.quote(self.mirror)}"], capture_output=True, text=True)
+            mkdir = compile_lock.popen([*ssh, f"mkdir -p {shlex.quote(self.mirror)}"], stdout=subprocess.PIPE,
+                                       stderr=subprocess.PIPE, text=True)
+            _, problem = mkdir.communicate()
         except OSError as error:
             self._log(f"unreachable, running everything here: {error}")
             self.dead = True
             return
         if mkdir.returncode:
-            self._log(f"unreachable, running everything here: {mkdir.stderr.strip()[-300:]}")
+            self._log(f"unreachable, running everything here: {problem.strip()[-300:]}")
             self.dead = True
             return
         try:
-            sync = subprocess.run(
+            sync = compile_lock.popen(
                 ["rsync", "-a", "--delete", "--filter=:- .gitignore", "--exclude=/.git", "--exclude=/.local", "--exclude=/target",
                  "--exclude=__pycache__", "-e", " ".join(ssh[:-1]), f"--rsync-path={self.config.get('rsync', 'rsync')}",
-                 f"{ROOT}/", f"{self.config['ssh']}:{self.mirror}/"], capture_output=True, text=True)
+                 f"{ROOT}/", f"{self.config['ssh']}:{self.mirror}/"], stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+            _, problem = sync.communicate()
         except OSError as error:
             self._log(f"sync failed, running everything here: {error}")
             self.dead = True
             return
         if sync.returncode:
-            self._log(f"sync failed, running everything here: {sync.stderr.strip()[-300:]}")
+            self._log(f"sync failed, running everything here: {problem.strip()[-300:]}")
             self.dead = True
             return
         environment = " ".join(f"{key}={shlex.quote(str(value))}" for key, value in self.config.get("environment", {}).items())
@@ -1757,8 +1758,8 @@ class RemoteExecutor:
                    f"exec nice -n {int(self.config.get('nice', 0))} env PARITY_MACHINE_JOBS={self.config.get('jobs', 8)} "
                    f"{environment} {self.config.get('python', 'python3')} tools/parity.py --worker {shlex.quote(shared)}")
         try:
-            self.process = subprocess.Popen([*ssh, f"{self.config.get('shell', 'sh -c')} {shlex.quote(command)}"],
-                                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+            self.process = compile_lock.popen([*ssh, f"{self.config.get('shell', 'sh -c')} {shlex.quote(command)}"],
+                                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
         except OSError as error:
             self._log(f"worker failed to start, running everything here: {error}")
             self.dead = True
@@ -2029,7 +2030,7 @@ def worker_main(shared_local):
             inbox.put(json.loads(line))
         inbox.put(None)
 
-    threading.Thread(target=read, daemon=True).start()
+    compile_lock.start_helper(threading.Thread(target=read, daemon=True))
     channel = sys.stdout
     sys.stdout = sys.stderr  # nothing else may write to the protocol channel
 

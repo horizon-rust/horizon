@@ -846,10 +846,18 @@ class CompileLockTests(unittest.TestCase):
 
         stop, seen = {signal.SIGINT, signal.SIGTERM, signal.SIGHUP}, []
         before = blocked()
-        worker = threading.Thread(target=lambda: seen.append(blocked()))
+        show = "import signal; print(*map(int, signal.pthread_sigmask(signal.SIG_BLOCK, [])))"
+
+        def work():
+            seen.append(blocked())
+            with compile_lock.popen([sys.executable, "-c", show], stdout=subprocess.PIPE, text=True) as child:
+                seen.append(set(map(int, child.stdout.read().split())))
+            seen.append(blocked())
+
+        worker = threading.Thread(target=work)
         compile_lock.start_helper(worker)
         worker.join()
-        self.assertEqual(seen, [before | stop])
+        self.assertEqual(seen, [before | stop, before - stop, before | stop])
         self.assertEqual(blocked(), before)
 
     @unittest.skipUnless(os.name == "posix", "process groups and signals")

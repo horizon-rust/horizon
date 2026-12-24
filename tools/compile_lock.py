@@ -68,7 +68,6 @@ descriptors. Signalled (a cancelled job: SIGINT, then SIGTERM), it ends that who
   python3 tools/compile_lock.py build -- cargo build --release ...
 """
 
-import functools
 import os
 import re
 import signal
@@ -510,7 +509,7 @@ def start_helper(thread):
     """Start a thread that never receives SIGINT, SIGTERM or SIGHUP, which it inherits blocked. The kernel may give a
     process's signal to any thread that takes it (a watchdog that has just started ps, say), but Python runs the
     handler in the main thread only, which nothing then wakes from a read or a join: only the main thread may take
-    one. A child the thread starts needs `preexec_fn=unblocked()`, or it inherits them blocked too."""
+    one. The thread starts its programs with `popen`, or they inherit the signals blocked too."""
     if not hasattr(signal, "pthread_sigmask"):
         thread.start()
         return
@@ -521,12 +520,16 @@ def start_helper(thread):
         signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
-def unblocked():
-    """A subprocess's preexec_fn: in a thread with the signals blocked, one that unblocks them for the child; else
-    None. (Unblocking them around the start instead would let this thread take one just then.)"""
-    if not hasattr(signal, "pthread_sigmask") or not signal.pthread_sigmask(signal.SIG_BLOCK, []) & set(STOP_SIGNALS):
-        return None
-    return functools.partial(signal.pthread_sigmask, signal.SIG_UNBLOCK, STOP_SIGNALS)
+def popen(*args, **options):
+    """subprocess.Popen for any thread: the child gets this thread's signal mask at the fork, so a helper thread
+    unblocks the stop signals just for the start. (A preexec_fn could deadlock in a process with threads.)"""
+    if not hasattr(signal, "pthread_sigmask"):
+        return subprocess.Popen(*args, **options)
+    before = signal.pthread_sigmask(signal.SIG_UNBLOCK, STOP_SIGNALS)
+    try:
+        return subprocess.Popen(*args, **options)
+    finally:
+        signal.pthread_sigmask(signal.SIG_SETMASK, before)
 
 
 def group_alive(pgid, timeout=PROBE_TIMEOUT, hurry=None):
@@ -534,8 +537,7 @@ def group_alive(pgid, timeout=PROBE_TIMEOUT, hurry=None):
     with their state; it is given up after `timeout` seconds, or as soon as `hurry` is set. Without its answer,
     kill(-pgid, 0), which a zombie leader alone still answers."""
     try:
-        probe = subprocess.Popen(["ps", "-A", "-o", "pgid=,stat="], stdout=subprocess.PIPE,
-                                 stderr=subprocess.DEVNULL, text=True)
+        probe = popen(["ps", "-A", "-o", "pgid=,stat="], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
     except OSError:
         probe = None
     if probe:
