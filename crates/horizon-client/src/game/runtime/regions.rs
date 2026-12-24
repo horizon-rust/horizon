@@ -4508,6 +4508,10 @@ pub(super) struct RegionPart {
     pub(super) dropped: Vec<super::ItemEntity>,
     pub(super) orbs: Vec<super::ExperienceOrb>,
     pub(super) projectiles: Vec<horizon_client::projectiles::Projectile>,
+    #[expect(
+        clippy::vec_box,
+        reason = "split_list moves already-boxed rows; reboxing would allocate again"
+    )]
     pub(super) falling: Vec<Box<super::FallingBlock>>,
     pub(super) paintings: Vec<horizon_client::entities::Painting>,
     pub(super) item_frames: Vec<horizon_client::entities::ItemFrame>,
