@@ -162,6 +162,9 @@ fn main() -> Result<(), Error> {
         })
         .collect();
     keys.sort_unstable();
+    if keys.is_empty() {
+        return Err("no column with all eight neighbours: nothing to compare".into());
+    }
     println!("{} columns loaded, {} meshed", chunks.len(), keys.len());
 
     let variants: &[&str] = if variant == "all" {
@@ -261,6 +264,9 @@ fn main() -> Result<(), Error> {
                 }
             }
         }
+        if let Some(out) = &mut hashes {
+            out.flush()?;
+        }
         println!("variant {variant}: overall hash {overall:016x}");
         println!(
             "| area | sections | empty | quads | mesh ms | sort ms | us/section | us/non-empty | ms in empty |"
@@ -347,7 +353,11 @@ fn states_level(assets: &Assets, chunks: &mut HashMap<(i32, i32), Chunk>) {
                         chunk.set(wx & 15, y - 1, wz & 15, filler);
                     }
                     2 => {
-                        chunk.set((wx + 1) & 15, y, wz & 15, id);
+                        // The twin may lie in the next column.
+                        chunks
+                            .get_mut(&(ORIGIN + (wx + 1) / 16, ORIGIN + wz / 16))
+                            .expect("made above")
+                            .set((wx + 1) & 15, y, wz & 15, id);
                     }
                     _ => {
                         chunk.set(
