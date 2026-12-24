@@ -923,7 +923,7 @@ impl Game<'_> {
             self.save_raids();
         }
         if terminal_shutdown && !region {
-            self.save.write_refused()?;
+            self.save.write_refused(durable)?;
         }
         if durable || census.is_some() {
             if !self.region_write_allowed() {

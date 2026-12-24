@@ -676,10 +676,12 @@ impl SaveDir {
         !edits.removed().is_empty()
     }
 
-    /// As the server ends: what was refused and nobody loaded again since is written once more.
-    pub fn write_refused(&self) -> Result<()> {
-        // What is being written now may fail yet.
-        self.wait_for_saves_together(Duration::from_secs(60));
+    /// As the server ends: what was refused and nobody loaded again since is written once more. With `wait`, what is
+    /// being written now counts too; without it, the caller learns of that from [`Self::ensure_durable`].
+    pub fn write_refused(&self, wait: bool) -> Result<()> {
+        if wait {
+            self.wait_for_saves_together(Duration::from_secs(60));
+        }
         let mut entities: HashMap<Key, EntityEdit> = HashMap::new();
         for (key, edits) in &(self.entity_edits.lock().unwrap_or_else(|e| e.into_inner())).0 {
             // No two of them have a say in the same entity.

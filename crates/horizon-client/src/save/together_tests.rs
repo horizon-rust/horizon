@@ -201,7 +201,7 @@ fn entity_records_end_as_the_last_edit_or_whole_record_has_them() {
         let _ = save.flush();
         faults::set(&level, None);
         if seed % 3 == 0 {
-            save.write_refused().unwrap();
+            save.write_refused(true).unwrap();
             save.flush().unwrap();
         }
         while save.owes_records() || !save.unwritten_entities().is_empty() {
@@ -389,4 +389,30 @@ fn nothing_is_added_to_a_file_whose_loss_failed() {
     let disk = SaveDir::new(level, crate::save::LevelShape::OVERWORLD);
     assert_eq!(disk.load_entities(near.0, near.1), [cart(1, 5)]);
     assert!(disk.load_entities(to.0, to.1).is_empty());
+}
+
+/// An idle level is closed while the disk hangs: queuing its last save does not wait for that.
+#[test]
+fn a_close_that_is_only_queued_does_not_wait_for_the_disk() {
+    let dir = tempfile::tempdir().unwrap();
+    let level = dir.path().join("level");
+    let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
+    let (release, held) = mpsc::channel::<()>();
+    let held = Mutex::new(held);
+    let fault: faults::Fault = Arc::new(move |_, _, _| {
+        let _ = held.lock().unwrap().recv();
+        false
+    });
+    faults::set(&level, Some(fault));
+    let came = EntityEdit {
+        remove: HashSet::new(),
+        add: vec![cart(1, 5)],
+    };
+    queue_job(&save, HashMap::from([((0, 0), came)]), false);
+    let before = std::time::Instant::now();
+    save.write_refused(false).unwrap();
+    assert!(before.elapsed() < Duration::from_secs(30));
+    drop(release);
+    save.flush().unwrap();
+    faults::set(&level, None);
 }
