@@ -216,8 +216,8 @@ These read the local player as the client sees it. None of them sends packets.
 - `ClientHost::client_session().client_sidebar()` is the scoreboard sidebar as the HUD draws it:
   `ClientSidebar { title, lines }`, each `ClientSidebarLine` with the drawn `name` (display name or
   holder, with its team's prefix, suffix and colour), the `score` text after its number format
-  (empty for a blank one) and the `value`. Lines come highest value first, then by name ignoring
-  case, without `#` holders and at most the 15 drawn. It is `None` with no objective in the sidebar
+  (empty for a blank one) and the `value`. Lines come highest value first, then by holder name
+  ignoring case (not the drawn `name`), without `#` holders and at most the 15 drawn. It is `None` with no objective in the sidebar
   or outside a world.
 - `ClientHost::client_session().client_tab_list()` is the player list as the Tab overlay draws it:
   `ClientTabList { entries, header, footer }`. Each `ClientTabListEntry` has the profile `name`,
