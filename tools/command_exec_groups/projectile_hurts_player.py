@@ -10,7 +10,7 @@ SHOTS = [
     ('spectral_arrow', '', True),
     ('trident', '', True),
     ('trident', '', False),
-    ('wither_skull', '', True),
+    ('wither_skull', 'dangerous:1b', True),
     ('llama_spit', '', True),
     ('shulker_bullet', '', True),
     ('wind_charge', '', True),
@@ -26,6 +26,9 @@ COMMANDS = [
     ('trident', 'trident', False),
     ('firework_rocket', 'fireworks', False),
 ]
+# Every projectile is summoned with the tag; the others are fields of one kind.
+NBT = {'tagged': '{Tags:["h25237"]}', 'crit': '{crit:1b}', 'dangerous': '{dangerous:1b}',
+       'explosion_power': '{ExplosionPower:0b}'}
 KINDS = sorted({shot[0] for shot in SHOTS} | {command[0] for command in COMMANDS} | {'husk'})
 
 
@@ -37,7 +40,7 @@ def advancements():
     def is_kind(kind):
         return {'minecraft:entity_type': f'minecraft:{kind}'}
     found = {'h25237:is_direct': hurt({'is_direct': True}), 'h25237:not_direct': hurt({'is_direct': False}),
-             'h25237:crit': hurt({'direct_entity': {'minecraft:nbt': '{crit:1b}'}})}
+             **{f'h25237:nbt_{name}': hurt({'direct_entity': {'minecraft:nbt': nbt}}) for name, nbt in NBT.items()}}
     for kind in KINDS:
         found[f'h25237:direct_{kind}'] = hurt({'direct_entity': is_kind(kind)})
         found[f'h25237:source_{kind}'] = hurt({'source_entity': is_kind(kind)})
@@ -58,8 +61,8 @@ def cases(cmd, setup):
                      '/effect give @s minecraft:absorption infinite 100 true',
                      '/advancement revoke @s everything') + [{'op': 'tick', 'n': 2}]
 
-    def ask(expected):
-        out = [cmd(f'/execute if entity @s[advancements={{h25237:{expected}=true}}]', expect_result=1)]
+    def ask(*expected):
+        out = [cmd(f'/execute if entity @s[advancements={{h25237:{name}=true}}]', expect_result=1) for name in expected]
         out += [cmd(f'/execute if entity @s[advancements={{{name}=true}}]') for name in sorted(advancements())]
         # Past the hurt cooldown, and a fireball's five seconds of fire.
         return out + setup('/kill @e[type=!player,type=!husk]') + [{'op': 'tick', 'n': 130}]
@@ -67,13 +70,13 @@ def cases(cmd, setup):
     ops += ask('direct_husk')
     for kind, damage_type, shot in COMMANDS:
         cause = ' from @e[type=husk,limit=1]' if shot else ''
-        ops += ready() + setup(f'/summon minecraft:{kind} 8.5 213 3.5 {{NoGravity:1b,LifeTime:200}}')
+        ops += ready() + setup(f'/summon minecraft:{kind} 8.5 213 3.5 {{NoGravity:1b,LifeTime:200,Tags:["h25237"]}}')
         ops += [cmd(f'/damage @s 3 minecraft:{damage_type} by @e[type=minecraft:{kind},limit=1]{cause}'),
                 {'op': 'tick', 'n': 1}]
-        ops += ask(f'direct_{kind}')
+        ops += ask(f'direct_{kind}', 'nbt_tagged')
     for kind, nbt, owned in SHOTS:
         extra = ''.join(f',{part}' for part in (nbt, f'Owner:{SHOOTER}' if owned else '') if part)
-        ops += ready() + [cmd(f'/summon minecraft:{kind} 5.5 211 8.5 {{Motion:[1.0d,0.0d,0.0d]{extra}}}'),
+        ops += ready() + [cmd(f'/summon minecraft:{kind} 5.5 211 8.5 {{Motion:[1.0d,0.0d,0.0d],Tags:["h25237"]{extra}}}'),
                           {'op': 'tick', 'n': 6}]
-        ops += ask(f'direct_{kind}')
+        ops += ask(f'direct_{kind}', 'nbt_tagged')
     return ops + setup('/kill @e[type=!player]', '/effect clear @s', '/gamemode creative @s', '/fill 0 209 0 15 209 15 air')
