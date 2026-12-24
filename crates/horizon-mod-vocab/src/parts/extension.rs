@@ -7,7 +7,7 @@
 //! answer encoded calls ([`ExtensionHandler`]). A mod on the other target, or in another wasm
 //! group, takes the crossing form and calls the handler through the macro's proxy.
 use super::*;
-use crate::wire::{Reader, Wire, WireError, Writer};
+use crate::wire::{Reader, Wire, Writer};
 use std::any::TypeId;
 
 /// A capability handler trait marked `#[mod_api::extension]`, which a capability's providers
@@ -54,7 +54,6 @@ pub trait ExtensionHandler: Send + Sync {
     /// Makes call `method` with the encoded `args` and answers its encoded answer.
     fn call(&self, host: &mut dyn ServerHost, method: u32, args: &[u8]) -> Vec<u8>;
 }
-crate::wire::wire_handlers::handler!(dyn ExtensionHandler, "ExtensionHandler");
 
 /// A block or block entity provider of an [`Extension`] capability as it crosses.
 pub trait BlockExtensionProvider: Send + Sync {
@@ -65,7 +64,6 @@ pub trait BlockExtensionProvider: Send + Sync {
         at: BlockSide,
     ) -> Option<Box<dyn ExtensionHandler>>;
 }
-crate::wire::wire_handlers::handler!(dyn BlockExtensionProvider, "BlockExtensionProvider");
 
 /// An item provider of an [`Extension`] capability as it crosses.
 pub trait ItemExtensionProvider: Send + Sync {
@@ -76,7 +74,6 @@ pub trait ItemExtensionProvider: Send + Sync {
         at: &ItemPlace,
     ) -> Option<Box<dyn ExtensionHandler>>;
 }
-crate::wire::wire_handlers::handler!(dyn ItemExtensionProvider, "ItemExtensionProvider");
 
 /// An entity provider of an [`Extension`] capability as it crosses: the lookup's context comes
 /// encoded.
@@ -89,7 +86,6 @@ pub trait EntityExtensionProvider: Send + Sync {
         context: &[u8],
     ) -> Option<Box<dyn ExtensionHandler>>;
 }
-crate::wire::wire_handlers::handler!(dyn EntityExtensionProvider, "EntityExtensionProvider");
 
 /// How an extension key's provider `L` (`Arc<dyn BlockCapabilityProvider<T>>`) becomes its
 /// crossing form `C` and back.
@@ -231,15 +227,21 @@ impl<T: ?Sized + Extension, C: Wire + 'static> EntityCrossing<T, C> {
 
 /// The crossing form adapted to each asker's provider type, made at its first lookup: one per
 /// concrete type, since two copies of the trait are two Rust types of one identity. It crosses as
-/// nothing: each side adapts for itself.
+/// [`NoAdapters`]: each side adapts for itself.
 #[derive(Clone, Default, horizon_mod_api_macros::Wire)]
-#[wire(via = ())]
+#[wire(via = NoAdapters)]
 pub(crate) struct Adapted(Arc<Adapters>);
-impl From<&Adapted> for () {
-    fn from(_: &Adapted) {}
+/// What [`Adapted`] crosses as: nothing. A type of its own, as a `From<()>` impl would make
+/// `?` on a `Result<_, ()>` ambiguous in callers' closures.
+#[derive(horizon_mod_api_macros::Wire)]
+pub(crate) struct NoAdapters;
+impl From<&Adapted> for NoAdapters {
+    fn from(_: &Adapted) -> Self {
+        Self
+    }
 }
-impl From<()> for Adapted {
-    fn from((): ()) -> Self {
+impl From<NoAdapters> for Adapted {
+    fn from(_: NoAdapters) -> Self {
         Self::default()
     }
 }
