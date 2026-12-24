@@ -5,6 +5,7 @@
 //! then the band moves on and the rows behind it unload and are saved, so
 //! memory stays bounded whatever the radius.
 use crate::streaming::Band;
+use std::collections::HashMap;
 
 /// The opt-in command's report-format tree, beside vanilla's exported report.
 /// The server sends this to clients so they can complete the command too.
@@ -47,6 +48,9 @@ const STRIP_WIDTH: i32 = 256;
 const BAND_CHUNKS: i32 = 1024;
 /// How far a chunk reads structure starts (`ChunkGenerator.createReferences`).
 const START_REACH: i32 = 8;
+/// How far around the area chunks are decorated with it: its edge is lit beside finished chunks,
+/// and those need decorated neighbours.
+const DECORATED_HALO: i32 = 2;
 /// How far around a chunk starts are built at all: a worker that waits for another's start builds
 /// more of them meanwhile.
 const START_HALO: i32 = 24;
@@ -175,12 +179,13 @@ impl Pregen {
 
     /// The chunks whose structure starts no chunk of the area needs any more, as a test for a
     /// chunk: the area's chunks within [`START_REACH`] of them are done. A chunk outside the area
-    /// that reaches into it is not named, as part of its start may be placed and no save holds it,
-    /// nor is one that reaches a chunk `loaded` outside the area, where players are. Each chunk is
-    /// named once; None until the sweep has gone on far enough to name more.
+    /// that reaches one decorated with it is not named, as part of its start may be placed and no
+    /// save holds it, nor is one that reaches another chunk `begun` outside the area: under
+    /// generation or loaded. Each chunk is named once; None until the sweep has gone on far enough
+    /// to name more.
     pub fn take_swept(
         &mut self,
-        loaded: impl Iterator<Item = (i32, i32)>,
+        begun: impl Iterator<Item = (i32, i32)>,
     ) -> Option<impl Fn(i32, i32) -> bool + '_> {
         let (first, _) = self.rows()?;
         let now = (self.strip, self.row);
@@ -193,12 +198,21 @@ impl Pregen {
         }
         let before = self.forgotten.replace(now);
         let this = &*self;
-        let outside: Vec<_> = loaded.filter(|&(x, z)| !this.contains(x, z)).collect();
+        // By 16x16 cell, as many players can have tens of thousands loaded.
+        let mut outside = HashMap::<_, Vec<_>>::new();
+        for (x, z) in begun.filter(|&(x, z)| !this.contains(x, z)) {
+            outside.entry((x >> 4, z >> 4)).or_default().push((x, z));
+        }
+        let cells = |at: i32| (at - START_REACH) >> 4..=(at + START_REACH) >> 4;
         let near = |at: i32, to: i32| (at - to).abs() <= START_REACH;
         Some(move |x, z| {
             this.swept(now, x, z)
                 && before.is_none_or(|before| !this.swept(before, x, z))
-                && !outside.iter().any(|&at| near(at.0, x) && near(at.1, z))
+                && !cells(x)
+                    .flat_map(|cx| cells(z).map(move |cz| (cx, cz)))
+                    .filter_map(|cell| outside.get(&cell))
+                    .flatten()
+                    .any(|&at| near(at.0, x) && near(at.1, z))
         })
     }
 
@@ -211,7 +225,8 @@ impl Pregen {
         (last || x + START_REACH <= x1)
             && (x + START_REACH < x0 || z + START_REACH + FORGET_AFTER < row)
             && (self.contains(x, z)
-                || self.within(START_HALO, x, z) && !self.within(START_REACH, x, z))
+                || self.within(START_HALO, x, z)
+                    && !self.within(DECORATED_HALO + START_REACH, x, z))
     }
 
     /// The chunks of the band's first row, which it waits for.
@@ -272,7 +287,7 @@ mod tests {
 
     /// A start is forgotten once, only when the area's chunks it reaches are done, and only the
     /// last rows' are left at the end. One outside the area is forgotten only when it reaches no
-    /// chunk of the area.
+    /// chunk decorated with the area.
     #[test]
     fn starts_are_forgotten_behind_the_sweep() {
         for (shape, radius) in [
@@ -283,9 +298,9 @@ mod tests {
             let center = (-40, 12);
             let mut p = Pregen::new(center, radius, shape);
             let area = Pregen::new(center, radius, shape);
-            let reached = |x: i32, z: i32| {
-                (x - 8..=x + 8)
-                    .flat_map(move |x| (z - 8..=z + 8).map(move |z| (x, z)))
+            let near = |x: i32, z: i32, reach: i32| {
+                (x - reach..=x + reach)
+                    .flat_map(move |x| (z - reach..=z + reach).map(move |z| (x, z)))
                     .filter(|&(x, z)| area.contains(x, z))
             };
             let mut done = std::collections::HashSet::new();
@@ -305,11 +320,11 @@ mod tests {
                         }
                         assert!(forgotten.insert((x, z)), "{x} {z} twice");
                         assert!(
-                            reached(x, z).all(|at| done.contains(&at)),
+                            near(x, z, 8).all(|at| done.contains(&at)),
                             "{x} {z} still needed"
                         );
                         assert!(
-                            area.contains(x, z) || reached(x, z).next().is_none(),
+                            area.contains(x, z) || near(x, z, 2 + 8).next().is_none(),
                             "{x} {z} may be placed in part"
                         );
                     }
@@ -322,7 +337,7 @@ mod tests {
                     "{shape:?} {radius}: {x} {z} kept"
                 );
             }
-            for beside in 9..=24 {
+            for beside in 11..=24 {
                 for x in [-radius - beside, radius + beside] {
                     assert!(forgotten.contains(&(center.0 + x, center.1)), "{x} kept");
                 }
@@ -330,24 +345,28 @@ mod tests {
         }
     }
 
-    /// The starts that reach a chunk loaded beside the area stay.
+    /// The starts that reach a chunk begun beside the area stay.
     #[test]
-    fn starts_near_a_loaded_chunk_outside_are_kept() {
+    fn starts_near_a_chunk_begun_outside_are_kept() {
         let mut p = Pregen::new((0, 0), 60, Shape::Square);
-        let loaded = [(65, 0), (0, 0)];
+        let begun = [(65, 0), (0, 0), (-70, -20)];
         let mut forgotten = std::collections::HashSet::new();
         while !p.finished() {
             let z = p.row;
             p.advance(|_, at| at == z);
-            if let Some(swept) = p.take_swept(loaded.into_iter()) {
+            if let Some(swept) = p.take_swept(begun.into_iter()) {
                 let near = (-90..=90).flat_map(|x| (-90..=90).map(move |z| (x, z)));
                 forgotten.extend(near.filter(|&(x, z)| swept(x, z)));
             }
         }
-        for at in [(0, 0), (56, 0), (57, -9), (69, -9), (74, 0)] {
+        for at in [(0, 0), (56, 0), (57, -9), (71, -9), (74, 0)] {
             assert!(forgotten.contains(&at), "{at:?} kept");
         }
-        let mut kept = (57..=73).flat_map(|x| (-8..=8).map(move |z| (x, z)));
+        for at in [(-60, -20), (-79, -20), (-71, -29), (-71, -11)] {
+            assert!(forgotten.contains(&at), "{at:?} kept");
+        }
+        let mut kept = ((57..=73).flat_map(|x| (-8..=8).map(move |z| (x, z))))
+            .chain((-78..=-62).flat_map(|x| (-28..=-12).map(move |z| (x, z))));
         assert!(kept.all(|at| !forgotten.contains(&at)));
     }
 

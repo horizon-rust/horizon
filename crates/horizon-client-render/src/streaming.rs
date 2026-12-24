@@ -3146,6 +3146,11 @@ impl Streaming {
     pub fn forget_kept_starts(&self) {
         (self.forget_starts)();
     }
+    /// The columns under generation, from the proto chunk on, and the generated ones still loaded:
+    /// a structure start that reaches one may be placed in part.
+    pub fn columns_begun(&self) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.protos.keys().chain(&self.decorated).copied()
+    }
     /// [`ChunkGenerator::forget_starts_of`].
     pub fn forget_starts_of(&self, which: &dyn Fn(i32, i32) -> bool) {
         (self.forget_starts_of)(which);
@@ -10210,6 +10215,16 @@ mod reload_tests {
             }
         })));
         streaming
+    }
+
+    /// A proto chunk out on a job counts as begun, and so does a decorated column.
+    #[test]
+    fn begun_columns_are_the_proto_chunks_and_the_decorated_ones() {
+        let mut streaming = streamer_of(&Arc::new(SharedLevel::new(None, None, false)));
+        streaming.protos.insert((3, 4), None);
+        streaming.decorated.insert((5, 6));
+        let begun: Vec<_> = streaming.columns_begun().collect();
+        assert_eq!(begun, [(3, 4), (5, 6)]);
     }
 
     /// On a 5-chunk X repeat the square out to 3 round the origin is stored at X 0..=4, and X 4 only as raw

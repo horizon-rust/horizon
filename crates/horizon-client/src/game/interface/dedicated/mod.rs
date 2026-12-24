@@ -2407,8 +2407,8 @@ fn give_back_due(empty_since: Option<Instant>, given_back: usize, now: Instant) 
 }
 
 /// Whether a pass of [`GIVE_BACK_AFTER`] is due at `now`. While the server is `busy` (a player on,
-/// or a `/pregen` task, whose chunks still ask for the structure starts the last pass drops) none
-/// is, and the wait starts over.
+/// or a `/pregen` task, paused or not, whose chunks still ask for the structure starts the last
+/// pass drops) none is, and the wait starts over.
 fn empty_pass_due(
     empty_since: &mut Option<Instant>,
     given_back: &mut usize,

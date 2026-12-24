@@ -50,7 +50,7 @@ impl Host for PregenHost<'_, '_> {
     }
 
     fn advance(&mut self) -> bool {
-        let (streaming, chunks) = (&mut self.game.streaming, &self.game.world.chunks);
+        let (streaming, chunks) = (&self.game.streaming, &self.game.world.chunks);
         let moved = self.plan.advance(|x, z| {
             streaming.is_lit(x, z)
                 && chunks
@@ -60,7 +60,8 @@ impl Host for PregenHost<'_, '_> {
         // An aliased level's starts also reach the chunks across its edges.
         if moved
             && !chunks.alias().is_some()
-            && let Some(swept) = self.plan.take_swept(chunks.keys().copied())
+            && let Some(swept) =
+                (self.plan).take_swept(chunks.keys().copied().chain(streaming.columns_begun()))
         {
             // A loaded chunk's starts stay: players may be near it, and it may not be saved.
             streaming.forget_starts_of(&|x, z| swept(x, z) && !chunks.contains_key(&(x, z)));

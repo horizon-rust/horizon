@@ -249,8 +249,8 @@ fn siblings_share_caches_and_keep_their_structure_starts() {
 }
 
 /// A start dropped from the cache and built again is the start as it was made, and not the one
-/// placement had reached: pieces keep what they placed. So the cache must hold a start until its
-/// last chunk is decorated, and nothing may evict it for memory's sake before that.
+/// placement had reached: pieces keep what they placed. So a start dropped before its last chunk is
+/// decorated can place something twice.
 #[test]
 #[ignore = "daily"]
 fn a_rebuilt_start_is_the_unplaced_one() {
