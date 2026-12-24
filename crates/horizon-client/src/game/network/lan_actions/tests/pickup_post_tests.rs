@@ -521,11 +521,13 @@ fn guest_pickup_hooks_name_the_ground_item_entity() {
 }
 
 /// A partial pickup sends no `TakeItemEntity`, as vanilla's does; a whole one
-/// sends the stack's count.
+/// sends the count taken.
 #[test]
 #[ignore = "daily"]
 fn a_guest_is_sent_the_take_packet_only_for_a_whole_pickup() {
-    crate::game::native_guest_turn_tests::with_guests(|game| {
+    let probe = Probe::default();
+    with_probe(&probe, || {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
         let (tx, received) = std::sync::mpsc::channel();
         game.lan
             .as_mut()
@@ -535,7 +537,8 @@ fn a_guest_is_sent_the_take_packet_only_for_a_whole_pickup() {
                 guest.sender = PlayerSender::new(tx, Default::default());
             })
             .unwrap();
-        let mut takes = |room: u32| {
+        let mut takes = |case: Case| {
+            arm(&probe, &case);
             clear_ground(game);
             game.lan
                 .as_mut()
@@ -546,10 +549,10 @@ fn a_guest_is_sent_the_take_packet_only_for_a_whole_pickup() {
                         .inventory
                         .fill(Some(ItemStack::new("minecraft:stone", 64)));
                     guest.offhand = Some(ItemStack::new("minecraft:stone", 64));
-                    guest.inventory[0] = apples(room);
+                    guest.inventory[0] = apples(case.room);
                 })
                 .unwrap();
-            spawn(game, [3.0, 64.0, 5.0], &CASE);
+            spawn(game, [3.0, 64.0, 5.0], &case);
             while received.try_recv().is_ok() {}
             let gi = game.guest_index(12).unwrap();
             game.guest_pickups(gi);
@@ -569,7 +572,14 @@ fn a_guest_is_sent_the_take_packet_only_for_a_whole_pickup() {
                 })
                 .collect::<Vec<_>>()
         };
-        assert_eq!(takes(5), Vec::<i32>::new(), "5 of 8 fit");
-        assert_eq!(takes(8), [8], "all 8 fit");
+        let partial = Case { room: 5, ..CASE };
+        assert_eq!(takes(partial), Vec::<i32>::new(), "5 of 8 fit");
+        assert_eq!(takes(CASE), [8], "all 8 fit");
+        let left = Case {
+            raise: Some(3),
+            ..CASE
+        };
+        assert_eq!(takes(left), [5], "all 8 fit and a mod leaves 3");
+        });
     });
 }
