@@ -1409,6 +1409,7 @@ fn execute(command: Cmd, as_json: bool) -> Result<i32, String> {
                 let state = match (installed.contains(&r.tag), r.asset.is_some()) {
                     (true, _) => "installed",
                     (false, true) => "",
+                    (false, false) if r.withdrawn => "no longer available",
                     (false, false) => "no build for this platform",
                 };
                 println!("{:<15} {}  {}", r.tag, r.date, state);
