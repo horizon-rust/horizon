@@ -4877,6 +4877,48 @@ pub(crate) mod tests {
         }
     }
 
+    /// It is left out like any other, so the build goes on without it, and a world saved with it is
+    /// asked about first.
+    #[test]
+    fn a_mod_whose_cargo_toml_is_refused_does_not_stop_the_others() {
+        let _guard = scratch_state();
+        let _offline = Operation::with(Err("offline".into()));
+        let base = "developer-refused-project";
+        let failed = LeftOut {
+            id: "earshot".into(),
+            version: "0.3.0".into(),
+            why: isolate::Why::DidNotBuild(None),
+        };
+        let (folder, _) = kept_build(base, &failed);
+        fs::write(folder.join("earshot/Cargo.toml"), "[dependencies]\n").unwrap();
+        let lease = crate::native_cache::Cache::acquire(&backend::build_dir()).unwrap();
+        let home = dir("refused-project-home");
+        let build = |target| {
+            let options = BuildOptions {
+                check_consent: false,
+                worlds: Some(&home),
+                ..BuildOptions::default()
+            };
+            let profile = Profile::Optimized;
+            pipeline(&lease, base, &folder, profile, target, options, &|_| {})
+        };
+        let Err(Failed::Mods {
+            left, compiling, ..
+        }) = build(Target::Client)
+        else {
+            panic!("the mod must be left out");
+        };
+        assert_eq!((left.len(), &*left[0].id, compiling), (1, "earshot", false));
+        assert!(left[0].label().contains("no package name"));
+        // A server export leaves nothing out.
+        assert!(matches!(build(Target::Server), Err(Failed::Other(_))));
+        save_world(&home, "Home", "earshot");
+        assert!(matches!(build(Target::Client), Err(Failed::Worlds(_))));
+        for used in [folder, home] {
+            fs::remove_dir_all(used).unwrap();
+        }
+    }
+
     /// #24310: when every native mod doesn't fit and the player builds
     /// without them, the retry builds the stock game with them left out
     /// instead of dead-ending: `pipeline` no longer answers
