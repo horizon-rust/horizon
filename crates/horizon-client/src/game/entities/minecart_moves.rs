@@ -1,7 +1,7 @@
 //! The cart's `Entity.move` — `AbstractMinecart.move`'s own tick move through
 //! the move gate (arismoko/horizon#2414) — in its own module so `minecarts.rs` keeps its size.
 use super::Game;
-use super::minecarts::{CartKind, Minecart};
+use super::minecarts::{CartKind, Minecart, RiderFall};
 use horizon_client::collisions::SceneCollisions;
 use horizon_core::geometry::Vec3;
 use horizon_world::entity_move::MovementRecord;
@@ -83,7 +83,11 @@ impl Game<'_> {
                         let power = distance / 10.0;
                         c.fall_blast.get_or_insert(power * power);
                     }
-                    c.rider_falls.push((distance, modifier));
+                    c.rider_falls.push(RiderFall {
+                        riders: self.fall_riders(c.id),
+                        distance,
+                        modifier,
+                    });
                 }
                 self.post_landing_event(at, support, false);
             }

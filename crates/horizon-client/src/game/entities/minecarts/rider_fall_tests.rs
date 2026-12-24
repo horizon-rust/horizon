@@ -92,7 +92,10 @@ fn water_where_a_cart_lands_takes_its_fall_away() {
         cart.fall_distance = 10.0;
         game.move_cart(&mut cart, Vec3::new(0.0, -1.0, 0.0));
         assert!(cart.on_ground);
-        (cart.fall_blast, cart.rider_falls)
+        let falls: Vec<_> = (cart.rider_falls.iter())
+            .map(|fall| (fall.distance, fall.modifier))
+            .collect();
+        (cart.fall_blast, falls)
     };
     with_game(|game| {
         let falls = vec![(10.0, 1.0), (0.5, 1.0)];
@@ -114,5 +117,38 @@ fn water_where_a_cart_lands_takes_its_fall_away() {
             land(game, "minecraft:air", CartKind::Rideable),
             (None, Vec::new())
         );
+    });
+}
+
+/// `propagateFallToPassengers` runs inside the move, before the tick's
+/// `pushAndPickupEntities`: a mob the landing cart only just picks up made no fall.
+#[test]
+#[ignore = "daily"]
+fn a_mob_a_cart_picks_up_as_it_lands_takes_no_fall() {
+    let land = |game: &mut Game<'_>, aboard: bool| {
+        floor(game, "minecraft:air");
+        let pig = game.res.mob_types().get("minecraft:pig").unwrap().clone();
+        let at = Vec3::new(8.5, 64.5, 8.5);
+        let mut pig = horizon_client::mobs::Mob::new(3, pig, Vec3::new(9.3, 64.0, 8.5), 0.0);
+        pig.extra.mount = aboard.then_some(VEHICLE);
+        game.mobs.clear();
+        game.mobs.push(pig);
+        let mut cart = Minecart::new(VEHICLE, CartKind::Rideable, at);
+        cart.fall_distance = 7.0;
+        cart.velocity = Vec3::new(0.3, -1.0, 0.0);
+        game.carts.clear();
+        game.carts.push(cart);
+        let mut cart = game.carts[0].clone();
+        assert!(game.tick_cart(&mut cart, [0.0; 2], 0, &mut CartIndex::default()));
+        assert!(cart.on_ground);
+        assert!(game.store_cart_back(0, cart));
+        assert_eq!(game.mobs[0].extra.mount, Some(VEHICLE));
+        let before = game.mobs[0].health;
+        game.cart_rider_falls(VEHICLE, 0);
+        before - game.mobs[0].health
+    };
+    with_game(|game| {
+        assert_eq!(land(game, true), 4.0, "a rider takes the fall");
+        assert_eq!(land(game, false), 0.0, "picked up after the landing");
     });
 }
