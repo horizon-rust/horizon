@@ -1903,6 +1903,7 @@ fn down(
         | cb::ADD_ENTITY
         | cb::BLOCK_ENTITY_DATA
         | cb::BLOCK_UPDATE
+        | cb::ADD_TRANSIENT_BLOCK
         | cb::SECTION_BLOCKS_UPDATE
         | cb::LEVEL_EVENT
         | cb::BLOCK_EVENT
@@ -1959,6 +1960,10 @@ fn renumber(ids: &Ids, p: &mut play::Clientbound) -> Option<()> {
             Some(())
         }
         play::Clientbound::BlockUpdate(b) => {
+            b.state = state_down(ids, b.state);
+            Some(())
+        }
+        play::Clientbound::AddTransientBlock(b) => {
             b.state = state_down(ids, b.state);
             Some(())
         }
@@ -4293,6 +4298,20 @@ mod tests {
         );
         [7, 1, 2, 8].into_iter().for_each(|v| want.varint(v));
         assert_eq!(sent, want.data, "swing");
+    }
+
+    /// A falling block that landed (`FallingBlockEntity.tick`) is shown in the state `block_update` names:
+    /// an anvil is 13375 in 26.4.1 and 12962 in 26.3, deepslate 35891 and 33774. 26.3 has no icicle (35650, a
+    /// hanging tip) and shows pointed dripstone.
+    #[test]
+    fn a_26_3_client_gets_a_transient_block_in_its_own_states() {
+        let pos = [1, -60, 3];
+        for (state, own) in [(13375, 12962), (35891, 33774), (35650, 33573)] {
+            let block = play::AddTransientBlock { pos, state };
+            let sent = read_as_26_3(&play::Clientbound::AddTransientBlock(block));
+            let shown = play::AddTransientBlock::read(&mut Reader::new(&sent)).unwrap();
+            assert_eq!((shown.pos, shown.state), (pos, own), "state {state}");
+        }
     }
 
     #[test]
