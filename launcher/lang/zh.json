@@ -634,6 +634,7 @@
   "Name tag": "名牌",
   "Native": "原生",
   "Native build log": "原生构建日志",
+  "Native build {version} contains a missing or disabled mod. Rebuild it before playing.": "原生构建 {version} 包含缺失或已禁用的模组。请重新构建后再开始游戏。",
   "Native build {version} has a missing or invalid native-mods.json record. Rebuild it from an installed Horizon version.": "原生构建 {version} 的 native-mods.json 记录缺失或无效。请基于已安装的 Horizon 版本重新构建。",
   "Native build · {version}": "原生构建 · {version}",
   "Native compilation outputs were kept because their executable completeness cannot be proven.": "已保留原生编译产物，因为无法确认其可执行文件是否完整。",

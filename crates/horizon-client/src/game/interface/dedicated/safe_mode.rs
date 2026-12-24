@@ -1,6 +1,6 @@
 //! `--safeMode` (`Main.main`): the world loads with only the vanilla data pack, and the selection
 //! that loaded is saved (`access.saveDataTag`), as `MinecraftServer.configurePackRepository`'s
-//! safe-mode branch makes it.
+//! safe-mode branch makes it. Singleplayer's datapack failure screen loads the same way.
 use super::{Game, Result, log_from};
 use crate::game::pack_finders;
 use std::path::{Path, PathBuf};
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 /// The world's pack selection while a safe-mode load runs. Dropped before `keep`, the load
 /// failed and vanilla saves nothing, so the file goes back to what it was; so it does when
 /// `keep` cannot save.
-pub(super) struct SafeMode {
+pub(in crate::game) struct SafeMode {
     world: PathBuf,
     before: Option<Option<PathBuf>>,
     /// The world's saved selection before the safe one, put back in the level
@@ -20,29 +20,56 @@ impl Game<'_> {
     /// `Main.main`'s warning, then `configurePackRepository(.., safeMode = true)`'s selection for
     /// every reader of the world's packs (levels, worldgen, functions, tables).
     pub(super) fn begin_safe_mode(&self, world: &Path) -> Result<SafeMode> {
+        SafeMode::begin(
+            world,
+            &self.options.resources,
+            &pack_finders::data_packs(&self.mods),
+            false,
+        )
+    }
+}
+
+impl SafeMode {
+    pub(in crate::game) fn singleplayer(world: &Path, resources: &Path) -> Result<Self> {
+        Self::begin(world, resources, &[], true)
+    }
+
+    /// `additional` are the mods' packs to leave out with the world's.
+    fn begin(
+        world: &Path,
+        resources: &Path,
+        additional: &[std::sync::Arc<horizon_client::datapack::DataPack>],
+        keep_mods: bool,
+    ) -> Result<SafeMode> {
         log_from(
             "main",
             "WARN",
             "Safe mode active, only vanilla datapack will be loaded",
         );
-        let additional = pack_finders::data_packs(&self.mods);
-        let packs = pack_finders::data_repository(world, &self.options.resources, &additional);
-        let before = horizon_client::datapack::select_safe_mode(world, &packs)?;
+        let packs = pack_finders::data_repository(world, resources, additional);
+        let before_selection = horizon_client::save::data_pack_selection(world);
+        let before = if keep_mods {
+            horizon_client::datapack::select_safe_mode_with_mods(
+                world,
+                &packs,
+                before_selection.as_ref(),
+            )?
+        } else {
+            horizon_client::datapack::select_safe_mode(world, &packs)?
+        };
         Ok(SafeMode {
             world: world.to_owned(),
             before: Some(before),
-            before_selection: horizon_client::save::data_pack_selection(world),
+            before_selection,
         })
     }
-}
 
-impl SafeMode {
     /// The load succeeded: save the selection it used (`vanilla` left out of the legacy
     /// file, as that file always leaves it; the level data gets the whole
     /// `getSelectedPacks(.., false)`, nothing disabled) the way vanilla's level.dat
     /// holds it, so the next save writes it there instead of the safe load's
     /// "everything else disabled".
-    pub(super) fn keep(mut self, game: &mut Game<'_>) {
+    pub(in crate::game) fn keep(mut self, game: &mut Game<'_>) {
         match horizon_client::datapack::save_safe_mode_selection(&self.world, game.fns.enabled()) {
             Ok(()) => {
                 if let Some(Some(saved)) = self.before.take()

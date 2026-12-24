@@ -6674,7 +6674,7 @@ impl Game<'_> {
                 .as_ref()
                 .map(|tables| tables.bound.files.clone()),
         )
-        .map_err(|e| format!("world registries: {e}"))?;
+        .map_err(|e| world_loading::OpenFailure::DataPacks(format!("world registries: {e}")))?;
         drop(sync_step);
         // Warm this world's pack-aware loot data before gameplay can unpack
         // a container's pending table on its first inventory access.
@@ -8555,6 +8555,7 @@ impl Game<'_> {
         {
             return;
         }
+        self.save_items_that_crossed();
         let deadline = self
             .server_tick_deadline
             .unwrap_or_else(|| Instant::now() + self.clock.tick_duration());

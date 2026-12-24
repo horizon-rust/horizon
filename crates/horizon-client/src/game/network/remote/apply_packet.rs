@@ -829,6 +829,7 @@ impl Game<'_> {
                 }
                 if let Some((_, _, Value::Byte(flags))) = p.values.iter().find(|v| v.0 == 0)
                     && let Some(r) = self.remote.as_mut()
+                    && r.entities.contains_key(&p.id)
                 {
                     if flags & 0x40 != 0 {
                         r.glowing.insert(p.id);

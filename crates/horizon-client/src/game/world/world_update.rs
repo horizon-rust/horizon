@@ -682,6 +682,7 @@ impl Game<'_> {
     pub(in crate::game) fn save_departing_chunk_keys(&mut self, keys: &[(i32, i32)]) -> bool {
         use horizon_core::provenance::{Pass, Place};
         self.sync_dirty_tick_chunks();
+        self.save_items_of(keys);
         let mut census = self.collect_chunk_provenance(keys.iter().copied());
         let timing = Instant::now();
         let modified = horizon_client::spans::time("with_entities", || {

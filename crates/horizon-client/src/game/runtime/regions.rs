@@ -145,6 +145,9 @@ impl Grid {
     }
 }
 
+/// How long the server waits for what a region that is let go had queued for the disk.
+const LAST_WRITES: std::time::Duration = std::time::Duration::from_secs(5);
+
 const TICKING: u8 = 1;
 const VIEW: u8 = 2;
 
@@ -405,6 +408,8 @@ pub(super) struct RegionState {
     /// How many entities the level held (here and in resident regions) when the save began, before the regions
     /// landed: [`Game::save_entities`] warns when it then writes none.
     pub(super) entities_before_save: Option<usize>,
+    /// Until when regions that are let go wait for their last writes: one wait for all let go in one pass.
+    last_writes_by: Option<std::time::Instant>,
     /// What native mods sent to players who are away in a region (a clientbound packet, whether it is for a
     /// Horizon client only): delivered to the region's player before its next tick.
     pub(super) away_out: Vec<(u128, horizon_protocol::packets::play::Clientbound, bool)>,
@@ -598,6 +603,7 @@ impl Spares {
         }
         game.persist.uuids.clear();
         game.persist.raw.clear();
+        game.persist.stored_items = Default::default();
         game.persist.passenger_slots.clear();
         game.entity_attachments.clear();
         game.died.clear();
@@ -1688,6 +1694,7 @@ impl Game<'_> {
         ids.extend(general.iter().map(|g| g.id));
         let moved_ids: FxHashSet<u32> = ids.iter().copied().collect();
         for id in ids {
+            (self.persist.stored_items).move_to(id, &mut w.persist.stored_items);
             if let Some(attached) = self.entity_attachments.remove(&id) {
                 w.entity_attachments.insert(id, attached);
             }
@@ -1837,6 +1844,8 @@ impl Game<'_> {
         // What the region remembers of entities that died there dies with them, before it is handed back: a
         // stale record would outlive its id and be inherited by whichever entity reuses it.
         w.prune_entity_memory();
+        // Its game is recycled: what its commands still owe an answer for comes here.
+        self.take_pending_answers(w);
         // Live pearls moved here keep their ticking ticket across the merge or landing.
         self.tickets.absorb_ender_pearls(&mut w.tickets);
         self.take_portal_tickets_back(w);
@@ -1921,6 +1930,7 @@ impl Game<'_> {
         a.gateway_servers.extend(b.gateway_servers.drain());
         a.conduit_servers.extend(b.conduit_servers.drain());
         self.persist.uuids.append(&mut w.persist.uuids);
+        (self.persist.stored_items).absorb(&mut w.persist.stored_items);
         self.persist.raw.extend(w.persist.raw.drain());
         self.persist
             .passenger_slots
@@ -2580,6 +2590,7 @@ impl Game<'_> {
     /// The watchdog: a region whose last tick failed, or whose tick has run past the limit, is let go alone
     /// ([`Game::let_region_go`]); one past five seconds is told of every five seconds.
     fn watch_regions(&mut self, set: &mut ResidentSet) {
+        self.regions.last_writes_by = None;
         let mut k = 0;
         while k < set.games.len() {
             if set.games[k].game.is_some() {
@@ -2637,6 +2648,12 @@ impl Game<'_> {
             .store(true, std::sync::atomic::Ordering::Release);
         slot.cell.retire();
         let uid = slot.uid;
+        let now = std::time::Instant::now();
+        let by = *(self.regions.last_writes_by).get_or_insert(now + LAST_WRITES);
+        if !(self.save).wait_for_saves_together(by.saturating_duration_since(now)) {
+            // Whoever reads what it queued gets it from the queue.
+            log::warn!("regions: region {uid}'s last writes are not on the disk yet: they are still queued");
+        }
         // The regions it split off before it failed are whole: they stay.
         for b in std::mem::take(&mut slot.born) {
             let mut born = Slot::new(b.game, b.id);
@@ -2766,6 +2783,8 @@ impl Game<'_> {
         if let Some(mut w) = game {
             // The raids and the End's fight it still holds (its players left, and its ground unloaded) are the
             // server's game's again: a spare keeps nothing of the level.
+            // What its commands still owe an answer for: a player asked, then left.
+            self.take_pending_answers(&mut w);
             self.take_raids_back(&mut w);
             self.take_level_owned_back(&mut w);
             self.take_maps_back(&mut w);
@@ -2804,6 +2823,7 @@ impl Game<'_> {
         self.streaming.set_own(None);
         // One still ticking is waited for (the watchdog's limit at most: one that hangs or failed is let go alone),
         // and the regions it split off are among the set.
+        self.regions.last_writes_by = None;
         let until = std::time::Instant::now() + super::region_cell::hang_limit();
         let mut k = 0;
         while k < set.games.len() {
@@ -3166,6 +3186,7 @@ impl Game<'_> {
     /// whose last tick failed, is let go, as the watchdog does.
     pub(super) fn stop_regions(&mut self) {
         let home = self.dim;
+        self.regions.last_writes_by = None;
         let until = std::time::Instant::now() + super::region_cell::hang_limit();
         let dims: Vec<Dim> = self.regions.resident.keys().copied().collect();
         let park = horizon_client::spans::startup::quiet_step("stop.regions.park");
@@ -3591,6 +3612,7 @@ impl Game<'_> {
         if self.region_abandoned() {
             return Ok(());
         }
+        self.kick_idle_players();
         // Where its players stand now, for the other games: a command's target, a native mod's far players (the
         // server's hub does this at its own tick's end, which a region's pass never is).
         if let Some(h) = self.lan.as_ref() {
@@ -3604,6 +3626,8 @@ impl Game<'_> {
         // of the global tick's, its withers', and the raids and the fight it holds.
         self.publish_boss_bars();
         self.lan_note_joined();
+        // What its players' commands left for a later tick, as the server's `tick_world` does.
+        self.tick_command_extras();
         // What the global tick needs of this region: its living players and its mob counts.
         self.send_census();
         steps.lap("region_publish");
@@ -5087,6 +5111,9 @@ mod ownership_tests {
     }
 }
 
+#[cfg(test)]
+#[path = "regions/idle_kick_tests.rs"]
+mod idle_kick_tests;
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -6826,7 +6853,7 @@ pub(super) mod tests {
 
     /// Sets up a single worker region over a 3x3 lit chunk grid around `(0, 0)` with guests resident,
     /// pausing chunk streaming so synthetic test chunks stay loaded while `tick_region_phases()` runs.
-    fn with_worker_region(
+    pub(super) fn with_worker_region(
         dim: Dim,
         test: impl FnOnce(&mut Game<'_>, Arc<Spares>) + Send + 'static,
     ) {

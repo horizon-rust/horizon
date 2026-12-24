@@ -891,6 +891,7 @@
   "Name it, pick what it plays, then an icon.": "Name it, pick what it plays, then an icon.",
   "Name tag": "Name tag",
   "Native": "Native",
+  "Native build {version} contains a missing or disabled mod. Rebuild it before playing.": "Native build {version} contains a missing or disabled mod. Rebuild it before playing.",
   "Native build {version} has a missing or invalid native-mods.json record. Rebuild it from an installed Horizon version.": "Native build {version} has a missing or invalid native-mods.json record. Rebuild it from an installed Horizon version.",
   "Native build {version} has an invalid base version {base} in native-mods.json.": "Native build {version} has an invalid base version {base} in native-mods.json.",
   "Native build {version} points to a base folder outside versions/ ({base}).": "Native build {version} points to a base folder outside versions/ ({base}).",
