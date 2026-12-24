@@ -57,11 +57,14 @@ impl Host for PregenHost<'_, '_> {
                     .get(&(x, z))
                     .is_some_and(|c| c.postprocess.is_empty())
         });
-        // An aliased level's starts also reach the chunks across its edges.
+        // An aliased level's starts also reach the chunks across its edges. While regions hold part
+        // of the level, their chunks are not seen here: what this pass names stays.
         if moved
             && !chunks.alias().is_some()
             && let Some(swept) =
                 (self.plan).take_swept(chunks.keys().copied().chain(streaming.columns_begun()))
+            && streaming.own.is_none()
+            && streaming.lent.is_none()
         {
             // A loaded chunk's starts stay: players may be near it, and it may not be saved.
             streaming.forget_starts_of(&|x, z| swept(x, z) && !chunks.contains_key(&(x, z)));
