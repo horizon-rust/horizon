@@ -139,3 +139,19 @@ fn a_stop_signal_lets_the_request_in_flight_finish_then_the_service_exits() {
         );
     }
 }
+
+#[test]
+fn a_request_that_never_finishes_does_not_hold_the_stop() {
+    let mut service = start("stuck");
+    wait_until_serving(&mut service);
+    let mut stream = TcpStream::connect(service.addr).unwrap();
+    stream
+        .write_all(&REQUEST.as_bytes()[..REQUEST.len() - 1])
+        .unwrap();
+    stream.read_exact(&mut [0; 1]).unwrap();
+    let pid = service.child.id().to_string();
+    let killed = Command::new("kill").args(["-TERM", &pid]).status().unwrap();
+    assert!(killed.success());
+    let status = exit_within(&mut service, Duration::from_secs(20));
+    assert_eq!(status.and_then(|s| s.code()), Some(0), "{status:?}");
+}

@@ -110,6 +110,11 @@ fn stop_requested() -> impl Future<Output = ()> {
             _ = terminate.recv() => {}
             _ = hangup.recv() => {}
         }
+        // A request that never finishes must not hold the stop. Under `docker stop`'s 10 s.
+        tokio::spawn(async {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+            std::process::exit(0);
+        });
     }
 }
 
