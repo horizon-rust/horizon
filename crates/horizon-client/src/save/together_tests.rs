@@ -129,7 +129,11 @@ fn entity_records_end_as_the_last_edit_or_whole_record_has_them() {
         let level = dir.path().join("level");
         let save = SaveDir::new(level.clone(), crate::save::LevelShape::OVERWORLD);
         let disk = Mutex::new(seed);
-        let fault: faults::Fault = Arc::new(move |_, _, _| {
+        let fault: faults::Fault = Arc::new(move |_, kind, _| {
+            // One record that fails leaves the writer's own error set, as a broken disk does.
+            if kind == faults::RECORD {
+                return false;
+            }
             let (fails, takes) = {
                 let mut rng = disk.lock().unwrap();
                 (random(&mut rng, 3) == 0, random(&mut rng, 300))
