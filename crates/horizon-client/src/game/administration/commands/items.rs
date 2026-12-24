@@ -1234,7 +1234,7 @@ impl Game<'_> {
         origin: [f64; 3],
         depth: u32,
     ) -> Option<ItemStack> {
-        use horizon_core::random::RandomSource;
+        use horizon_core::{identifier::full, random::RandomSource};
         use serde_json::Value;
         if depth > 16 {
             return stack;
@@ -1245,8 +1245,8 @@ impl Game<'_> {
             }
             let min = v["min"].as_f64().unwrap_or(0.) as i32;
             let max = v["max"].as_f64().unwrap_or(0.) as i32;
-            match v["type"].as_str().unwrap_or("minecraft:constant") {
-                "minecraft:uniform" | "uniform" => rng
+            match &*full(v["type"].as_str().unwrap_or("minecraft:constant")) {
+                "minecraft:uniform" => rng
                     .next_int_between_inclusive(min, max.max(min))
                     .unwrap_or(min),
                 _ => v["value"].as_f64().unwrap_or(0.) as i32,
@@ -1278,8 +1278,8 @@ impl Game<'_> {
                 {
                     return Some(stack);
                 }
-                match m["type"].as_str().unwrap_or("") {
-                    "minecraft:sequence" | "sequence" => {
+                match &*full(m["type"].as_str().unwrap_or("")) {
+                    "minecraft:sequence" => {
                         #[allow(clippy::manual_try_fold)]
                         return modifier
                             .field("functions")
@@ -1417,7 +1417,7 @@ impl Game<'_> {
                         };
                         set_custom_data(&mut stack, &tag);
                     }
-                    "minecraft:set_components" | "set_components" => {
+                    "minecraft:set_components" => {
                         // SetComponentsFunction.run validates before ItemCommands limits the count.
                         let components = modifier.field("components");
                         let patch = components.snbt.map_or_else(
@@ -1487,7 +1487,7 @@ impl Game<'_> {
                             c.insert("minecraft:tooltip_display".into(), Tag::compound(display));
                         });
                     }
-                    "minecraft:filtered" | "filtered" => {
+                    "minecraft:filtered" => {
                         let pass = self.loot_item_filter(&m["item_filter"], &stack);
                         let branch = modifier.field(if pass { "on_pass" } else { "on_fail" });
                         if branch.json.is_null() {

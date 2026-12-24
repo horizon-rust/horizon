@@ -5,6 +5,7 @@
 mod state_ranges;
 
 use horizon_command::args::slot_range_ids;
+pub use horizon_core::identifier::full;
 use horizon_world::lazy_json::LazyJson;
 use serde_json::Value;
 use std::{
@@ -1025,16 +1026,6 @@ fn range_f(v: &Value, x: f64) -> bool {
 }
 pub fn range_i(v: &Value, x: i64) -> bool {
     range_f(v, x as f64)
-}
-/// `Identifier.parse`: an id written without a namespace is a `minecraft:` one.
-pub fn full(id: &str) -> std::borrow::Cow<'_, str> {
-    if id.starts_with(':') {
-        format!("minecraft{id}").into()
-    } else if id.contains(':') {
-        id.into()
-    } else {
-        format!("minecraft:{id}").into()
-    }
 }
 /// The entry of a map keyed by registry ids (`Identifier.parse` on the key),
 /// such as an item predicate's `components` or `predicates`.

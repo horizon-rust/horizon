@@ -6,6 +6,7 @@ mod ingredient_defaults;
 #[path = "loot_query.rs"]
 mod loot_query;
 use crate::{Result, blocks::BlockFacts};
+use horizon_core::identifier::full;
 use horizon_core::random::RandomSource;
 use horizon_world::registry::{BlockRegistry, BlockStateId};
 use horizon_world::{
@@ -2628,11 +2629,11 @@ impl<R: RandomSource> LootContext<'_, R> {
     fn number(v: &Value, random: &mut R) -> f32 {
         match v {
             Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
-            Value::Object(o) => match o
-                .get("type")
-                .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-            {
+            Value::Object(o) => match &*full(
+                o.get("type")
+                    .and_then(Value::as_str)
+                    .unwrap_or("minecraft:uniform"),
+            ) {
                 "minecraft:constant" => {
                     o.get("value").and_then(Value::as_f64).unwrap_or(0.0) as f32
                 }
@@ -2661,8 +2662,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         if let Value::Object(o) = v
             && o.get("type")
                 .and_then(Value::as_str)
-                .unwrap_or("minecraft:uniform")
-                == "minecraft:uniform"
+                .is_none_or(|kind| full(kind) == "minecraft:uniform")
         {
             let min = Self::int_number(o.get("min").unwrap_or(&Value::Null), random);
             let max = Self::int_number(o.get("max").unwrap_or(&Value::Null), random);
@@ -2676,7 +2676,9 @@ impl<R: RandomSource> LootContext<'_, R> {
         // `Number.intValue`: 2.5 is 2 and -2.5 is -2, not rounded.
         let constant = match v {
             Value::Object(o)
-                if o.get("type").and_then(Value::as_str) == Some("minecraft:constant") =>
+                if o.get("type")
+                    .and_then(Value::as_str)
+                    .is_some_and(|kind| full(kind) == "minecraft:constant") =>
             {
                 o.get("value").unwrap_or(&Value::Null)
             }
@@ -2708,7 +2710,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             Value::Object(o) => (o.get("type").and_then(Value::as_str).unwrap_or(""), c),
             _ => return false,
         };
-        match kind {
+        match &*full(kind) {
             // ExplosionCondition: 1 / radius under a decaying explosion.
             "minecraft:survives_explosion" => self
                 .explosion_radius
@@ -2909,7 +2911,7 @@ impl<R: RandomSource> LootContext<'_, R> {
         if !self.conditions(e, random) {
             return Ok(false);
         }
-        match e["type"].as_str().unwrap_or("") {
+        match &*full(e["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return Ok(false);
@@ -2992,7 +2994,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             return false;
         }
         let weight = Self::effective_weight(e, self.luck);
-        match e["type"].as_str().unwrap_or("") {
+        match &*full(e["type"].as_str().unwrap_or("")) {
             "minecraft:item" => {
                 let Some(name) = e["name"].as_str().filter(|s| !s.is_empty()) else {
                     return false;
@@ -3241,7 +3243,7 @@ impl<R: RandomSource> LootContext<'_, R> {
             if !self.conditions(f, random) {
                 continue;
             }
-            match f["type"].as_str().or(f["function"].as_str()).unwrap_or("") {
+            match &*full(f["type"].as_str().or(f["function"].as_str()).unwrap_or("")) {
                 "minecraft:set_count" => {
                     let n = Self::int_number(&f["count"], random);
                     let base = if f["add"].as_bool() == Some(true) {
@@ -3287,7 +3289,7 @@ impl<R: RandomSource> LootContext<'_, R> {
                     let level = self.bonus_level(f["enchantment"].as_str().unwrap_or(""), random);
                     let count = stack.count as i32;
                     let params = &f["parameters"];
-                    stack.count = match f["formula"].as_str().unwrap_or("") {
+                    stack.count = match &*full(f["formula"].as_str().unwrap_or("")) {
                         "minecraft:ore_drops" if level > 0 => {
                             let bound = level.saturating_add(2);
                             let bonus = (random.next_int_bound(bound).unwrap_or(0) - 1).max(0);

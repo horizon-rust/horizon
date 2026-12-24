@@ -207,6 +207,7 @@ fn queried_context_and_ability_reach_native_adapter() {
         // the inline check and vanilla's named predicate, which data without it falls back to
         for condition in [
             json!({"type":"minecraft:match_tool","predicate":{"items":"minecraft:shears"}}),
+            json!({"type":"match_tool","predicate":{"items":"minecraft:shears"}}),
             json!("minecraft:tool/can_shear"),
         ] {
             assert_eq!(drops_with(condition), expected, "{tool:?}");
@@ -402,6 +403,90 @@ fn set_count_truncates_a_fractional_constant() {
             expected,
             "{modifier}"
         );
+    }
+}
+
+/// The types of entries, functions, conditions and number providers are read by
+/// `Registry.byNameCodec`, so one written without a namespace is `minecraft`'s.
+#[test]
+fn a_type_without_a_namespace_is_minecrafts() {
+    let data = data(vec![]);
+    let stone = json!({"type":"minecraft:item","name":"minecraft:stone"});
+    let with = |field: &str, value: Value| {
+        let mut entry = stone.clone();
+        entry[field] = value;
+        json!({"pools":[{"rolls":1,"entries":[entry]}]})
+    };
+    for (long, count) in [
+        (
+            json!({"pools":[{"rolls":1,"entries":[{"type":"minecraft:alternatives","children":[
+                {"type":"minecraft:sequence","children":[{"type":"minecraft:group","children":[
+                    {"type":"minecraft:loot_table","value":{"pools":[{"rolls":1,"entries":[stone]}]}}]}]}]}]}]}),
+            Some(1),
+        ),
+        (
+            with(
+                "modifier",
+                json!({"type":"minecraft:set_count","count":{"type":"minecraft:binomial","n":7,"p":1.0}}),
+            ),
+            Some(7),
+        ),
+        // The key older data dispatches a function on.
+        (
+            with(
+                "modifier",
+                json!({"function":"minecraft:set_count","count":{"type":"minecraft:constant","value":5}}),
+            ),
+            Some(5),
+        ),
+        (
+            with(
+                "modifier",
+                json!({"type":"minecraft:apply_bonus","enchantment":"minecraft:fortune",
+                    "formula":"minecraft:binomial_with_bonus_count",
+                    "parameters":{"extra":3,"probability":1.0}}),
+            ),
+            Some(4),
+        ),
+        (
+            with(
+                "condition",
+                json!({"type":"minecraft:inverted","term":{"type":"minecraft:any_of","terms":[]}}),
+            ),
+            Some(1),
+        ),
+        (
+            with(
+                "modifier",
+                json!({"type":"minecraft:set_contents","component":"minecraft:container",
+                    "entries":[{"type":"minecraft:item","name":"minecraft:diamond"}]}),
+            ),
+            Some(1),
+        ),
+        (
+            json!({"pools":[{"rolls":{"type":"minecraft:uniform","min":1,"max":4},"entries":[stone],
+                "condition":{"type":"minecraft:random_chance",
+                    "chance":{"type":"minecraft:uniform","min":1.0,"max":2.0}},
+                "modifier":{"type":"minecraft:set_count",
+                    "count":{"type":"minecraft:uniform","min":1,"max":64}}}]}),
+            None,
+        ),
+    ] {
+        let mut text = long.to_string();
+        for key in ["type", "function", "formula"] {
+            text = text.replace(&format!(r#""{key}":"minecraft:"#), &format!(r#""{key}":""#));
+        }
+        let short: Value = serde_json::from_str(&text).unwrap();
+        let mut randoms = [LegacyRandom::new(7), LegacyRandom::new(7)];
+        let [expected, drops] =
+            [(0, &long), (1, &short)].map(|(i, t)| data.inline_loot_table(t, &mut randoms[i]));
+        assert!(!expected.is_empty(), "{long}");
+        assert_eq!(drops, expected, "{short}");
+        if let Some(count) = count {
+            assert_eq!(drops.iter().map(|d| d.count).sum::<u32>(), count, "{short}");
+        }
+        let [mut long, mut short] = randoms;
+        assert_eq!(short.next_long(), long.next_long());
     }
 }
 

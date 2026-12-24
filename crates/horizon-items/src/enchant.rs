@@ -8,6 +8,7 @@ use crate::item_data::Levels;
 use crate::items::{ItemStack, Items};
 pub use holder_sets::HolderSetBinding;
 use horizon_client_core::{lang, text::Text};
+use horizon_core::identifier::full;
 use horizon_core::nbt::Tag;
 use horizon_core::random::{InvalidBound, LegacyRandom, RandomSource};
 use horizon_world::tag_layers::TagLayers;
@@ -1759,7 +1760,7 @@ pub fn level_value(v: &Value, level: u32) -> f32 {
         Value::Number(n) => n.as_f64().unwrap_or(0.0) as f32,
         Value::Object(o) => {
             let f = |k: &str| o.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
-            match o.get("type").and_then(Value::as_str).unwrap_or("") {
+            match &*full(o.get("type").and_then(Value::as_str).unwrap_or("")) {
                 "minecraft:linear" => f("base") + f("per_level_above_first") * (l - 1.0),
                 "minecraft:levels_squared" => l * l + f("added"),
                 "minecraft:clamped" => {
@@ -2783,6 +2784,11 @@ pub mod tests {
         );
         assert_eq!(
             level_value(&json!({"type":"minecraft:levels_squared","added":1.0}), 3),
+            10.0
+        );
+        // `Registry.byNameCodec`: a type without a namespace is `minecraft`'s.
+        assert_eq!(
+            level_value(&json!({"type":"levels_squared","added":1.0}), 3),
             10.0
         );
         assert_eq!(
