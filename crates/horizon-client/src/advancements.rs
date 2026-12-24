@@ -801,6 +801,10 @@ pub trait World {
     fn block_entity_nbt(&self, _pos: [i32; 3]) -> Option<horizon_core::nbt::Tag> {
         None
     }
+    /// `Registries.CONTEXT_INT_PROVIDER`; `None` in a context without one.
+    fn int_providers(&self) -> Option<&std::collections::HashMap<String, Value>> {
+        None
+    }
     /// Read-only contents of a loaded named predicate, when this context
     /// supplies a predicate registry. Other contexts keep references absent.
     fn predicate(&self, _id: &str) -> Option<&Value> {
@@ -2293,12 +2297,14 @@ fn condition_leaf(v: &Value, ctx: &Entities, w: &dyn World) -> bool {
                     let (rain, thunder) = w.weather();
                     level_checks::weather_check(v, rain, thunder)
                 }
-                // Constant bounds only, as `entity_scores` above.
+                // Constant bounds, given inline or by name.
                 "minecraft:time_check" => level_checks::checked_clock(v)
                     .and_then(|clock| w.clock_time(&clock))
                     .is_some_and(|total| {
+                        let none = Default::default();
+                        let named = w.int_providers().unwrap_or(&none);
                         level_checks::time_check(v, total, &mut |bound| {
-                            bound.as_i64().and_then(|n| i32::try_from(n).ok())
+                            level_checks::constant_int(bound, named)
                         })
                     }),
                 _ => false,

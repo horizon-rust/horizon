@@ -3,11 +3,11 @@
 use crate::items::{ItemStack, Items};
 use horizon_world::loot::PackOverlay;
 use serde_json::Value;
-use std::{collections::HashMap, fs, path::Path};
+use std::{collections::HashMap, fs, path::Path, sync::Arc};
 
 /// Evaluator for `context_int_provider` / `context_float_provider` values.
 pub struct Providers {
-    ints: HashMap<String, Value>,
+    ints: Arc<HashMap<String, Value>>,
     floats: HashMap<String, Value>,
 }
 fn load_dir(
@@ -80,7 +80,14 @@ impl Providers {
         }
         apply_overlay("context_int_provider", overlay, &mut ints);
         apply_overlay("context_float_provider", overlay, &mut floats);
-        Self { ints, floats }
+        Self {
+            ints: Arc::new(ints),
+            floats,
+        }
+    }
+    /// The int providers by id, shared with a loot roll's `time_check`.
+    pub fn shared_ints(&self) -> Arc<HashMap<String, Value>> {
+        self.ints.clone()
     }
     /// The accepted definitions used by provider evaluation, never a resource-file inventory.
     pub fn registry(&self, registry: &str) -> Option<&HashMap<String, Value>> {
@@ -219,7 +226,7 @@ impl Providers {
     #[cfg(test)]
     pub fn empty() -> Self {
         Self {
-            ints: HashMap::new(),
+            ints: Arc::default(),
             floats: HashMap::new(),
         }
     }

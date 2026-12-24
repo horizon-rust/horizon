@@ -2617,7 +2617,9 @@ impl Game<'_> {
             .iter()
             .find(|m| m.id == mob)
             .map(|m| self.mob_loot_entity(m));
-        let stacks = match (loot, this) {
+        let origin = this.as_ref().and_then(|this| this.position).unwrap_or(at);
+        let place = self.loot_place_at(origin, None);
+        let stacks = horizon_world::loot::with_native_loot_place(place, || match (loot, this) {
             (Some(loot), Some(this)) if loot.has_table(table) => {
                 let params = EntityLootParams {
                     origin: this.position,
@@ -2637,7 +2639,7 @@ impl Game<'_> {
                     .collect()
             }
             _ => world_items!(self).loot_table(table, false, None, &mut self.world.random),
-        };
+        });
         let dropped = !stacks.is_empty();
         for d in stacks {
             // The ItemEntity constructor's motion, from the entity's own

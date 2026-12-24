@@ -25,7 +25,7 @@ use horizon_protocol::packets::play::Clientbound as C;
 use mod_api::ProgressType;
 use serde_json::Value;
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, VecDeque},
     sync::Arc,
     time::Instant,
 };
@@ -358,6 +358,10 @@ impl adv::World for View<'_, '_> {
     fn clock_time(&self, clock: &str) -> Option<i64> {
         Some(self.0.command_clock_time(clock))
     }
+    fn int_providers(&self) -> Option<&HashMap<String, Value>> {
+        let game = self.0;
+        world_providers!(game).registry("minecraft:context_int_provider")
+    }
     fn biome(&self, p: [i32; 3]) -> String {
         self.0
             .world
@@ -509,6 +513,10 @@ impl adv::World for CachedView<'_, '_> {
     }
     fn clock_time(&self, clock: &str) -> Option<i64> {
         View(self.game).clock_time(clock)
+    }
+    fn int_providers(&self) -> Option<&HashMap<String, Value>> {
+        let game = self.game;
+        world_providers!(game).registry("minecraft:context_int_provider")
     }
     fn biome(&self, p: [i32; 3]) -> String {
         self.biome_str(p).to_owned()

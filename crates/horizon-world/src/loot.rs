@@ -293,6 +293,8 @@ pub struct LootLevel {
     /// `ClockManager.getTotalTicks` of the clocks the world has met, by id
     /// (`TimeCheck` names one).
     pub clocks: Vec<(String, i64)>,
+    /// `Registries.CONTEXT_INT_PROVIDER`: the providers a `time_check` may name.
+    pub int_providers: Arc<HashMap<String, Value>>,
 }
 
 thread_local! {

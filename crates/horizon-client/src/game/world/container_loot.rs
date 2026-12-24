@@ -517,6 +517,7 @@ impl super::GameLevel<'_> {
                     .iter()
                     .map(|&(clock, total)| (clock.to_owned(), total))
                     .collect(),
+                int_providers: self.int_providers.clone(),
             }),
             biome,
             block: state.map(|state| horizon_world::loot::LootBlockState {
