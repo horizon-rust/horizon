@@ -1787,9 +1787,11 @@ impl<R: RandomSource> Pipeline<R>
 where
     R::Positional: Clone + Send + Sync,
 {
-    /// `Biome.shouldSnow` on top of a far sample, but for what the block there is.
+    /// Whether generation lays snow on top of a far sample, but for what the block there is:
+    /// `Biome.shouldSnow`, in a biome that has the feature asking it.
     fn snows_on(&self, worker: &mut WorkerState, sample: &SurfaceSample, x: i32, z: i32) -> bool {
         sample.water.is_none()
+            && self.data.freezes_top(sample.biome)
             && worker.temperatures[sample.biome.0 as usize]
                 .precipitation_at(BlockPos::new(x, sample.height, z), self.settings.sea_level)
                 == Precipitation::Snow
@@ -7800,6 +7802,53 @@ mod tests {
             saw_terracotta,
             "expected terracotta from eroded_badlands bandlands"
         );
+    }
+
+    /// Far columns of a cold biome have snow only if its features lay it in the real chunks.
+    #[test]
+    fn far_samples_snow_only_in_biomes_that_freeze_their_top_layer() {
+        // How many of the snowy taiga's dry far columns have snow, and how many there are.
+        let snow = |steps: serde_json::Value| {
+            let mut fixture = build_synthetic_reuse_data();
+            let taiga = fixture.data.biome_id("minecraft:snowy_taiga").unwrap();
+            let data = Arc::get_mut(&mut fixture.data).unwrap();
+            let json = &mut data.biome_json[taiga.0 as usize];
+            let mut biome: serde_json::Value = serde_json::from_str(json).unwrap();
+            biome["features"] = steps;
+            *json = biome.to_string();
+            let resources = data.feature_resources.as_mut().unwrap();
+            resources.placed.insert(
+                "pack:frost".into(),
+                r#"{"feature": {"type": "freeze_top_layer"}, "placement": []}"#.into(),
+            );
+            resources
+                .feature_tags
+                .insert("pack:cold".into(), r#"{"values": ["pack:frost"]}"#.into());
+            let generator = OverworldGenerator::for_world(
+                Arc::clone(&fixture.data),
+                12345,
+                "minecraft:normal",
+                "minecraft:overworld",
+                false,
+            )
+            .unwrap();
+            let mut worker = generator.worker();
+            let mut samples: Vec<_> = worker
+                .lod_grid(0, 0, 16, 32, true)
+                .unwrap()
+                .into_iter()
+                .filter_map(|(sample, _)| sample)
+                .collect();
+            samples.extend((0..32).filter_map(|i| worker.surface_sample(i * 16, i * 16)));
+            samples.retain(|sample| sample.biome == taiga && sample.water.is_none());
+            assert!(!samples.is_empty(), "no dry snowy taiga in the sample");
+            let snowy = samples.iter().filter(|sample| sample.snows).count();
+            (snowy, samples.len())
+        };
+        let (snowy, dry) = snow(serde_json::json!([["minecraft:freeze_top_layer"]]));
+        assert_eq!(snowy, dry);
+        assert_eq!(snow(serde_json::json!(["#pack:cold"])), (dry, dry));
+        assert_eq!(snow(serde_json::json!([["minecraft:ore_coal"]])), (0, dry));
     }
 
     #[test]
