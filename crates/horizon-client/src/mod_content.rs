@@ -3760,13 +3760,13 @@ fn link_file(
     if !symlink && hard_link(target, at).is_ok() {
         return Ok(());
     }
-    fs::copy(target, at)?;
     // The root's own bytes, not the base's: they too reach the disk before the root counts.
-    // A read-only copy can't be opened to flush.
-    if let Ok(copy) = fs::OpenOptions::new().write(true).open(at) {
-        copy.sync_all()?;
-    }
-    Ok(())
+    // Flushed through the writing handle, before a read-only file's permissions are copied.
+    let mut from = fs::File::open(target)?;
+    let mut copy = fs::File::create(at)?;
+    std::io::copy(&mut from, &mut copy)?;
+    copy.sync_all()?;
+    copy.set_permissions(from.metadata()?.permissions())
 }
 
 mod root_check;
