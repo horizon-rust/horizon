@@ -1414,13 +1414,14 @@ is followed from chunk to chunk. When it has moved since it was last written, th
 chunk are changed by one job, before either chunk is written again or unloads. An entity that walked into another
 region is written by the region it is in now, a tick or two after it joined; if the region it left writes its old chunk
 before that, there is a gap as above. What this guarantees: when both records are in one region file, they reach the
-disk with one write of its header, and if one record cannot be written neither is. Records in two region files are
-written one after the other, so a server killed or a disk failing in between can leave the move half done, and what was
-moving can be lost. A record that cannot be read and must not be replaced (see below) stays as it is. The log says so
-when a write fails, and it is tried again; without automatic saves (`save-off`) the next `save-all` does it. The
-guarantee is for that one job: while the disk refuses writes, a later save of either chunk is written on its own, as
-before. A power cut with `sync-chunk-writes=false` can lose more. Entities that go through a portal are not part of
-this yet.
+disk with one write of its header, and if one record cannot be written neither is. The exception is a record too large
+for the region file, which has a file of its own (`c.<chunk x>.<chunk z>.mcc`) that is replaced just before the header:
+with such a chunk the move can be left half done, as with two files. Records in two region files are written one after
+the other, so a server killed or a disk failing in between can leave the move half done, and what was moving can be
+lost. A record that cannot be read and must not be replaced (see below) stays as it is. The log says so when a write
+fails, and it is tried again; without automatic saves (`save-off`) the next `save-all` does it. The guarantee is for
+that one job: while the disk refuses writes, a later save of either chunk is written on its own, as before. A power cut
+with `sync-chunk-writes=false` can lose more. Entities that go through a portal are not part of this yet.
 
 **Damaged entity records.** When a chunk's record in `entities/r.X.Z.mca` is damaged (cut off, does not unpack, or has no
 list of entities), the chunk loads without the entities it had, and the next save that has an entity there replaces the
