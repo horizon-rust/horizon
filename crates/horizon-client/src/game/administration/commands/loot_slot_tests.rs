@@ -582,6 +582,51 @@ fn block_container_takes_hotbar_and_inventory_slot_names() {
     });
 }
 
+/// `AbstractChestBoat.getSlot` and `AbstractMinecartContainer.getSlot` are both
+/// `getChestVehicleSlot`: any slot id below the container's size.
+#[test]
+#[ignore = "daily"]
+fn chest_boats_and_container_carts_take_commands_by_slot_id() {
+    with_game(|game| {
+        for kind in ["oak_chest_boat", "chest_minecart"] {
+            assert!(game.run_command(&format!(
+                "summon {kind} 4.5 200 4.5 {{NoGravity:1b,Tags:[\"{kind}\"]}}"
+            )));
+            let target = format!("@e[tag={kind},limit=1]");
+            for (slot, item) in [
+                ("contents", "stone"),
+                ("hotbar.1", "dirt"),
+                ("inventory.0", "sand"),
+                ("container.26", "gravel"),
+            ] {
+                assert!(
+                    game.run_command(&format!("item replace entity {target} {slot} with {item}")),
+                    "{kind} {slot}"
+                );
+            }
+            for (slot, item) in [(0, "stone"), (1, "dirt"), (9, "sand"), (26, "gravel")] {
+                assert!(
+                    game.run_command(&format!(
+                        "execute if items entity {target} container.{slot} {item}"
+                    )),
+                    "{kind} {slot}"
+                );
+            }
+            assert!(
+                !game.run_command(&format!(
+                    "item replace entity {target} container.27 with stone"
+                )),
+                "{kind}"
+            );
+        }
+        // A plain boat holds nothing.
+        assert!(game.run_command("summon oak_boat 8.5 200 8.5 {NoGravity:1b,Tags:[\"plain\"]}"));
+        assert!(
+            !game.run_command("item replace entity @e[tag=plain,limit=1] container.0 with stone")
+        );
+    });
+}
+
 #[test]
 #[ignore = "daily"]
 fn decorated_pot_is_a_one_slot_container_for_commands() {
