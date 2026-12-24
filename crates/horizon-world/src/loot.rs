@@ -1761,6 +1761,8 @@ pub fn native_loot_table_load(context: &LoadContext, id: &str, table: &mut Value
 mod enchantment_answers;
 #[path = "loot/load_resources.rs"]
 mod load_resources;
+#[cfg(test)]
+mod roll_depth_tests;
 use load_resources::{hash_files, load_kind};
 
 fn cost(v: &Value) -> (i32, i32) {
@@ -2023,6 +2025,7 @@ impl LootData {
             random: LegacyRandom::new(0),
             biome: None,
             visited: Vec::new(),
+            depth: 0,
             luck: 0.0,
             open_water: None,
             entity: Some(&damage_params),
@@ -2127,6 +2130,7 @@ impl LootData {
             random: random.clone(),
             biome: None,
             visited: Vec::new(),
+            depth: 0,
             luck: params.luck,
             open_water: None,
             entity: Some(params),
@@ -2334,12 +2338,19 @@ fn shuffle_and_split(result: &mut Vec<LootStack>, slots: usize, random: &mut imp
     shuffle(result, random);
 }
 
+/// The most nested steps of a roll: tables, entries, item modifiers and conditions, inline or
+/// referred to. The roll recurses, so an endless chain of different resources would overflow the
+/// server thread's stack and end the server.
+const MAX_ROLL_DEPTH: u32 = 512;
+
 struct Context<'a, R> {
     query: std::rc::Rc<query::LootQuery>,
     data: &'a LootData,
     random: R,
     biome: Option<&'a str>,
     visited: Vec<String>,
+    /// The nesting so far, at most [`MAX_ROLL_DEPTH`].
+    depth: u32,
     /// LootContext.getLuck.
     luck: f32,
     /// A fishing hook's `is_open_water` for `entity_properties` (None: no entity).
@@ -2698,6 +2709,27 @@ impl<R: RandomSource> Context<'_, R> {
             }
         }
     }
+    /// Takes one level further in, or answers false at [`MAX_ROLL_DEPTH`].
+    fn descend(&mut self) -> bool {
+        if self.depth == MAX_ROLL_DEPTH {
+            static WARNED: std::sync::Once = std::sync::Once::new();
+            WARNED.call_once(|| log::warn!("Loot tables nest too deeply; the rest is skipped"));
+            return false;
+        }
+        self.depth += 1;
+        true
+    }
+
+    /// Whether following the named predicate or item modifier `key` would loop back: vanilla
+    /// refuses a data pack whose resources refer back to themselves.
+    fn loops(&self, key: &String) -> bool {
+        let looped = self.visited.contains(key);
+        if looped {
+            log::warn!("Detected infinite loop in loot tables");
+        }
+        looped
+    }
+
     /// EntityPredicate.matches (false without an entity): vanilla's
     /// `LootItemEntityPropertyCondition.test` passes the roll's level and
     /// ORIGIN, which the captured place carries.
@@ -2771,6 +2803,14 @@ impl<R: RandomSource> Context<'_, R> {
         }
     }
     fn condition(&mut self, c: &Value) -> bool {
+        if !self.descend() {
+            return false;
+        }
+        let holds = self.condition_step(c);
+        self.depth -= 1;
+        holds
+    }
+    fn condition_step(&mut self, c: &Value) -> bool {
         if let Some(holds) =
             query::condition(c, &self.query, self.query.tool.as_ref(), |item, ability| {
                 crate::native_load_hooks::item_ability_default(item, ability, self.data)
@@ -2782,10 +2822,16 @@ impl<R: RandomSource> Context<'_, R> {
         match c {
             Value::Null => true,
             Value::Array(list) => list.iter().all(|c| self.condition(c)),
-            Value::String(id) => match data.predicates.get(id) {
-                Some(p) => self.condition(p),
-                None => false,
-            },
+            Value::String(id) => {
+                let key = format!("predicate {id}");
+                let Some(p) = data.predicates.get(id).filter(|_| !self.loops(&key)) else {
+                    return false;
+                };
+                self.visited.push(key);
+                let holds = self.condition(p);
+                self.visited.pop();
+                holds
+            }
             Value::Object(_) => match c["type"].as_str().unwrap_or("") {
                 "minecraft:inverted" => !self.condition(&c["term"]),
                 "minecraft:all_of" => c["terms"]
@@ -2883,6 +2929,15 @@ impl<R: RandomSource> Context<'_, R> {
     /// in the chain draws: vanilla's exception unwinds straight out, so
     /// the random stays exactly where the throw left it.
     fn modify(&mut self, m: &Value, stack: LootStack) -> LootStack {
+        // A skipped modifier leaves the stack as it came.
+        if !self.descend() {
+            return stack;
+        }
+        let stack = self.modify_step(m, stack);
+        self.depth -= 1;
+        stack
+    }
+    fn modify_step(&mut self, m: &Value, stack: LootStack) -> LootStack {
         if self.thrown {
             return stack;
         }
@@ -2890,10 +2945,16 @@ impl<R: RandomSource> Context<'_, R> {
         match m {
             Value::Null => stack,
             Value::Array(list) => list.iter().fold(stack, |s, f| self.modify(f, s)),
-            Value::String(id) => match data.modifiers.get(id) {
-                Some(f) => self.modify(f, stack),
-                None => stack,
-            },
+            Value::String(id) => {
+                let key = format!("modifier {id}");
+                let Some(f) = data.modifiers.get(id).filter(|_| !self.loops(&key)) else {
+                    return stack;
+                };
+                self.visited.push(key);
+                let stack = self.modify(f, stack);
+                self.visited.pop();
+                stack
+            }
             Value::Object(_) => {
                 if !m["condition"].is_null() && !self.condition(&m["condition"]) {
                     return stack;
@@ -3981,6 +4042,13 @@ impl<R: RandomSource> Context<'_, R> {
     }
     /// LootTable.getRandomItemsRaw.
     fn table_raw(&mut self, name: &str, table: &Value, sink: &mut Sink<'_, R>) {
+        if !self.descend() {
+            return;
+        }
+        self.table_step(name, table, sink);
+        self.depth -= 1;
+    }
+    fn table_step(&mut self, name: &str, table: &Value, sink: &mut Sink<'_, R>) {
         if self.thrown || self.visited.iter().any(|v| v == name) {
             return;
         }
@@ -4072,6 +4140,14 @@ impl<R: RandomSource> Context<'_, R> {
     /// produces nothing. Returns whether the entry produced, for
     /// `alternatives`. `dynamic` and `slots` entries are not expanded.
     fn contents_entry(&mut self, entry: &Value, out: &mut Vec<LootStack>) -> bool {
+        if !self.descend() {
+            return false;
+        }
+        let produced = self.contents_step(entry, out);
+        self.depth -= 1;
+        produced
+    }
+    fn contents_step(&mut self, entry: &Value, out: &mut Vec<LootStack>) -> bool {
         if self.thrown {
             return false;
         }
@@ -4152,6 +4228,14 @@ impl<R: RandomSource> Context<'_, R> {
         }
     }
     fn expand<'v>(&mut self, entry: &'v Value, out: &mut Vec<Choice<'v>>) -> bool {
+        if !self.descend() {
+            return false;
+        }
+        let expanded = self.expand_step(entry, out);
+        self.depth -= 1;
+        expanded
+    }
+    fn expand_step<'v>(&mut self, entry: &'v Value, out: &mut Vec<Choice<'v>>) -> bool {
         if !entry["condition"].is_null() && !self.condition(&entry["condition"]) {
             return false;
         }
