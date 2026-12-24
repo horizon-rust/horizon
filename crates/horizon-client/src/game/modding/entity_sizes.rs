@@ -1941,7 +1941,7 @@ mod tests {
                     .registry
                     .default_state("minecraft:sand")
                     .unwrap();
-                game.falling.push(crate::game::FallingBlock {
+                game.falling.push(Box::new(crate::game::FallingBlock {
                     attachment_lifetime: Default::default(),
                     rotation: [0.0, 0.0],
                     join: Default::default(),
@@ -1958,11 +1958,12 @@ mod tests {
                     fall_distance: 0.0,
                     on_ground: false,
                     stuck: Vec3::ZERO,
+                    touched_water: false,
                     damage: Default::default(),
                     saved: None,
                     support: Default::default(),
                     size_answer: None,
-                });
+                }));
                 let falling_vanilla = game.falling.last().unwrap().vanilla_dims();
                 game.native_falling_sizes();
                 assert_box_size(

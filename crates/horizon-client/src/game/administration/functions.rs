@@ -280,6 +280,8 @@ pub(super) struct PackStack {
     /// The content mods' invalid recipes `PackStack::validate` found (loading.rs): no table
     /// built from this stack reads them.
     skipped_recipes: std::sync::OnceLock<SkippedRecipes>,
+    /// The same for the mods' loot tables, predicates, advancements and the like.
+    skipped_files: std::sync::OnceLock<registry_graph::SkippedFiles>,
 }
 impl PackStack {
     /// The enabled packs in `enabled` (the selected) order, later overriding
@@ -322,6 +324,36 @@ impl PackStack {
     fn drop_skipped_recipes(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
         if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
             files.retain(|key, versions| skipped.retain(key, versions));
+        }
+    }
+
+    fn drop_skipped_files(&self, files: &mut BTreeMap<String, Vec<Vec<u8>>>) {
+        self.drop_skipped_recipes(files);
+        if let Some(skipped) = self.skipped_files.get() {
+            skipped.take_out(files, &mut BTreeMap::new());
+        }
+    }
+
+    /// Takes the mods' invalid files out of the content tables' layers, `upper` lying over
+    /// `lower`: a skipped file goes from the layer that supplies it, so a good one under a mod's
+    /// own pack stays. Vanilla's own is read from the resource root, below them all.
+    fn drop_skipped_layers(
+        &self,
+        lower: &mut BTreeMap<String, Vec<Vec<u8>>>,
+        upper: &mut BTreeMap<String, Vec<Vec<u8>>>,
+    ) {
+        if let Some(skipped) = self.skipped_recipes.get().filter(|s| !s.is_empty()) {
+            lower.retain(|key, versions| {
+                let count = skipped
+                    .count(key)
+                    .saturating_sub(upper.get(key).map_or(0, Vec::len));
+                versions.truncate(versions.len().saturating_sub(count));
+                !versions.is_empty()
+            });
+        }
+        self.drop_skipped_recipes(upper);
+        if let Some(skipped) = self.skipped_files.get() {
+            skipped.take_out(lower, upper);
         }
     }
 }
@@ -375,6 +407,7 @@ pub(super) fn pack_stack_with(
         feature_flags: enabled_features.into(),
         tags: Default::default(),
         skipped_recipes: Default::default(),
+        skipped_files: Default::default(),
     }
 }
 
@@ -385,7 +418,7 @@ pub(super) fn content_overlay(stack: &PackStack) -> Vec<(String, Vec<Vec<u8>>)> 
     let (mut packs, above) = stack.overlay_layers();
     packs.extend(above);
     let mut files = DataStore::load(&packs).files;
-    stack.drop_skipped_recipes(&mut files);
+    stack.drop_skipped_files(&mut files);
     files.into_iter().collect()
 }
 
@@ -409,7 +442,9 @@ pub(super) fn overlay_files(
     // retain the highest priority.
     let (base, above) = stack.overlay_layers();
     let mut files = DataStore::load(&base).files;
-    stack.drop_skipped_recipes(&mut files);
+    let mut store = DataStore::load(&above);
+    // Before the mods' files come between the two: `above` may supply the file to take out.
+    stack.drop_skipped_layers(&mut files, &mut store.files);
     for (path, bytes) in contributed {
         if let Err(e) = serde_json::from_slice::<Box<serde_json::value::RawValue>>(&bytes) {
             log::warn!("Horizon: a native mod's data pack file {path} is not JSON, skipped: {e}");
@@ -417,7 +452,6 @@ pub(super) fn overlay_files(
         }
         files.entry(path).or_default().push(bytes);
     }
-    let store = DataStore::load(&above);
     // The packs above the built-in pack hide what their filters match of
     // everything below them (the base layers and the mods' files), as of
     // each other's (`DataStore::load`). A pack below the built-in one hides
@@ -758,10 +792,7 @@ impl Game<'_> {
         // are not in the live tables yet.
         let (mut registries, errors) = self.check_slot_sources(&store);
         if !errors.is_empty() {
-            log::error!(
-                "Horizon: slot sources changed after their check: {}",
-                errors.join("\n")
-            );
+            log::error!("Horizon: slot sources changed after their check: {errors:?}");
             return;
         }
         registries.permission = self.fns.command_level();
@@ -797,8 +828,12 @@ impl Game<'_> {
             let selected = |id: &String| {
                 let key = format!("{kind}{id}");
                 let skipped = stack.skipped_recipes.get();
+                let files = stack.skipped_files.get();
                 !skipped.is_some_and(|skipped| skipped.contains(&key))
-                    && !hidden.iter().any(|filter| datapack::hides_content(filter, &key))
+                    && !files.is_some_and(|files| files.contains(&key))
+                    && !hidden
+                        .iter()
+                        .any(|filter| datapack::hides_content(filter, &key))
             };
             let content = stack.content.ids(kind.trim_end_matches('/'));
             field.extend(content.into_iter().filter(selected));

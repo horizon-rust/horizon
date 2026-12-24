@@ -3,7 +3,8 @@
 //!
 //! Dispatched only when Horizon's TAA pass is active (not on the title screen, under `shaders/`
 //! packs, or under native packs with `engine_resolve = false`). Listeners must only record GPU
-//! work onto [`NativeUpscale::encoder`] and must not call `queue.submit` mid-frame.
+//! work onto [`NativeUpscale::encoder`], or hand over buffers of their own with
+//! [`NativeUpscale::insert`], and must not call `queue.submit` mid-frame.
 
 use std::sync::OnceLock;
 
@@ -20,6 +21,7 @@ pub struct NativeUpscale<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub encoder: &'a mut wgpu::CommandEncoder,
+    head: &'a mut Vec<wgpu::CommandBuffer>,
     /// The jittered low-resolution world colour texture (`render_size`, `color_format`).
     pub color: &'a wgpu::Texture,
     pub color_view: &'a wgpu::TextureView,
@@ -48,6 +50,12 @@ pub struct NativeUpscale<'a> {
     pub reset: bool,
     /// Monotonic jitter frame index.
     pub index: u32,
+    /// Per-pixel motion at `render_size` (`Rgba16Float`): xy the top-left UV each surface had
+    /// last frame less the one it has now, without the jitter (scale by `render_size` and flip
+    /// y as the upscaler needs); z 1 on an entity; w 1 where nothing matches last frame. It
+    /// follows moving entities, not the camera alone (`reproject`). `None` when no motion guide
+    /// was drawn this frame.
+    pub motion: Option<&'a wgpu::TextureView>,
     /// Pre-exposure scale (`1.0` baseline).
     pub exposure: f32,
     handled: bool,
@@ -59,6 +67,7 @@ impl<'a> NativeUpscale<'a> {
         device: &'a wgpu::Device,
         queue: &'a wgpu::Queue,
         encoder: &'a mut wgpu::CommandEncoder,
+        head: &'a mut Vec<wgpu::CommandBuffer>,
         color: &'a wgpu::Texture,
         color_view: &'a wgpu::TextureView,
         depth: &'a wgpu::Texture,
@@ -74,12 +83,14 @@ impl<'a> NativeUpscale<'a> {
         reproject: [[f32; 4]; 4],
         reset: bool,
         index: u32,
+        motion: Option<&'a wgpu::TextureView>,
         exposure: f32,
     ) -> Self {
         Self {
             device,
             queue,
             encoder,
+            head,
             color,
             color_view,
             depth,
@@ -95,10 +106,28 @@ impl<'a> NativeUpscale<'a> {
             reproject,
             reset,
             index,
+            motion,
             exposure,
             handled: false,
             skip_sharpen: false,
         }
+    }
+
+    /// Run command buffers of the mod's own here: after what the frame recorded so far, before
+    /// what follows. [`Self::encoder`] is then a new, empty one.
+    ///
+    /// For an upscaler that records raw backend commands (`CommandEncoder::as_hal_mut`, as
+    /// vendor SDKs need): wgpu refuses them on an encoder that holds its own commands, so
+    /// they go into an encoder of the mod's, finished and handed over here.
+    pub fn insert(&mut self, buffers: impl IntoIterator<Item = wgpu::CommandBuffer>) {
+        let rest = self
+            .device
+            .create_command_encoder(&wgpu::CommandEncoderDescriptor {
+                label: Some("Horizon frame after native upscale"),
+            });
+        self.head
+            .push(std::mem::replace(self.encoder, rest).finish());
+        self.head.extend(buffers);
     }
 
     /// Claim this frame as upscaled into [`Self::output`]. If not called, Horizon falls back to

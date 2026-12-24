@@ -144,16 +144,9 @@ impl Game<'_> {
                     &mut family(post, &self.creatures.projectiles, || {
                         self.projectile_drawer(camera, alpha)
                     }),
-                    &mut family_with_state(
-                        post,
-                        &self.dropped,
-                        || {
-                            self.pack.item_renderer.static_cache_for(
-                                horizon_assets::item_model::DisplayContext::Ground,
-                            )
-                        },
-                        || self.dropped_item_geometry(camera, alpha, &mut scratch.layers),
-                    ),
+                    &mut family(post, &self.dropped, || {
+                        self.dropped_item_geometry(camera, alpha, &mut scratch.layers)
+                    }),
                     &mut family(post, &self.orbs, || {
                         let game = &*self;
                         let draw = game.orb_drawer(camera, view, true);
@@ -279,7 +272,7 @@ impl Game<'_> {
         &self,
         camera: glam::DVec3,
         alpha: f64,
-    ) -> impl Fn(&super::FallingBlock, &mut Vec<Vertex>) + '_ {
+    ) -> impl Fn(&Box<super::FallingBlock>, &mut Vec<Vertex>) + '_ {
         // Packs can move vertices or draw another view; otherwise only depth
         // planes are used, which TAA's X/Y projection jitter cannot change.
         let falling_view = self

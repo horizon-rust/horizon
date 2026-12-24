@@ -425,6 +425,7 @@ impl Game<'_> {
             sequence: 0,
             last_teleport_sequence: -1,
             position_sender: Default::default(),
+            local_position_base: None,
             last_input: 0,
             was_sprinting: false,
             carried: std::cell::Cell::new(None),
@@ -468,8 +469,10 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            exhaustion: None,
             own_synced: Default::default(),
             flash_on_set_health: false,
+            hurt_feedback_tick: None,
             game_mode: 0,
             chat: Vec::new(),
             chat_received: 0,
@@ -712,6 +715,7 @@ impl Game<'_> {
             sequence: 0,
             last_teleport_sequence: -1,
             position_sender: Default::default(),
+            local_position_base: None,
             last_input: 0,
             was_sprinting: false,
             was_shared_flags: 0,
@@ -755,8 +759,10 @@ impl Game<'_> {
             pending_items: HashMap::new(),
             entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
+            exhaustion: None,
             own_synced: Default::default(),
             flash_on_set_health: false,
+            hurt_feedback_tick: None,
             game_mode: 0,
             chat: Vec::new(),
             chat_received: 0,
@@ -928,6 +934,8 @@ impl Game<'_> {
         self.mod_sounds.clear();
         // A world is leaving either way: its icon attempt goes with it.
         self.world_icon = None;
+        // A server transfer can bypass the title screen.
+        self.slowdown.leave_world();
         // Minecraft.disconnect: the client level goes.
         if self.remote.is_some() {
             self.forget_all_remote_columns();

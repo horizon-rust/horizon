@@ -296,7 +296,7 @@ impl Game<'_> {
             };
             let ctx = ctx.clone();
             game.exec.native_command_input = (id == "native_mod_command").then_some(parse.input);
-            let result = game.run_chain(&parse.context, &ctx);
+            let result = game.run_parsed_chain(&parse.context, &ctx);
             let ok = result.is_ok();
             if let Err(e) = result {
                 if e.input.is_some() {
@@ -1436,15 +1436,8 @@ impl Game<'_> {
         if empty {
             return wrapped;
         }
-        let mut rarity = self.item_rarity(item);
-        if !s.enchantments().is_empty() {
-            rarity = match rarity.as_str() {
-                "rare" => "epic".into(),
-                "epic" => rarity,
-                _ => "rare".into(),
-            };
-        }
-        let color = match rarity.as_str() {
+        let default_rarity = self.item_rarity(item);
+        let color = match horizon_client::item_tooltip::rarity(s, &default_rarity) {
             "uncommon" => text::YELLOW,
             "rare" => text::AQUA,
             "epic" => text::LIGHT_PURPLE,
@@ -2065,6 +2058,7 @@ impl Game<'_> {
                         );
                     },
                     None,
+                    self.regions.abandoned.as_deref(),
                 );
                 return Ok(true);
             }
@@ -2305,6 +2299,7 @@ impl Game<'_> {
                 );
             },
             None,
+            self.regions.abandoned.as_deref(),
         );
         self.feedback(Text::translate(
             "commands.teleport.success.entity.single",

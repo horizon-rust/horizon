@@ -36,7 +36,8 @@ struct Globals {
     // the views reach it, else 0 (`rotated_grid`), w: log2(y) for `rotated_grid` and `sample_nearest`.
     filtering: vec4<f32>,
     // HDR output: z 1 with it on, which nothing here reads; w: apply the no-pack HDR gain;
-    // HDR_WRITE_LIGHT independently keeps float alpha as coverage. x and y are unused.
+    // HDR_WRITE_LIGHT independently keeps float alpha as coverage. y is unused.
+    // x: not HDR's: the sprite sampler's anisotropy (1 unless Texture Filtering is Anisotropic).
     hdr_light: vec4<f32>,
     // What `hdr_written` reads (hdr_light.wgsl): the display's headroom, the look and debug.
     hdr_settings: vec4<f32>,
@@ -116,25 +117,56 @@ fn sprite_level(uv: vec2<f32>, layer: u32, lod: f32) -> vec4<f32> {
         default: { return textureSampleLevel(sprites_7, sprite_sampler, uv, l, lod); }
     }
 }
+// Snap a sprite UV in [0, 1] so texels stay crisp when magnified and blend across one screen
+// pixel where two meet (texture_sampling.glsl's sampleNearest).
+fn snap_nearest_uv(uv: vec2<f32>, pixel: vec2<f32>, texel_screen: vec2<f32>) -> vec2<f32> {
+    let texel_coords = uv * globals.filtering.y;
+    let center = round(texel_coords) - 0.5;
+    var offset = texel_coords - center;
+    offset = (offset - 0.5) * pixel / max(texel_screen, vec2(1e-12)) + 0.5;
+    offset = clamp(offset, vec2(0.0), vec2(1.0));
+    return (center + offset) * pixel;
+}
 // texture_sampling.glsl's sampleNearest: the sprite's texels stay square pixels, blending only
 // across the one screen pixel where two meet, so a linear (and anisotropic) sampler keeps them crisp.
 // `tiled`: a distant tile's face takes its sprite again per block, so its gradients span many
 // sprites while `uv` stays inside one (see `tile_uv` below).
 fn sample_nearest(uv: vec2<f32>, layer: u32, pixel: vec2<f32>, du: vec2<f32>, dv: vec2<f32>,
                   texel_screen: vec2<f32>, tiled: bool) -> vec4<f32> {
-    let texel_coords = uv * globals.filtering.y;
-    let center = round(texel_coords) - 0.5;
-    var offset = texel_coords - center;
-    offset = (offset - 0.5) * pixel / max(texel_screen, vec2(1e-12)) + 0.5;
-    offset = clamp(offset, vec2(0.0), vec2(1.0));
-    let at = (center + offset) * pixel;
+    let at = snap_nearest_uv(uv, pixel, texel_screen);
     if tiled {
         // An anisotropic sampler lays its taps along those gradients, past the sprite's edge,
         // where the clamped sampler reads that edge texel again: long streaks on the far tiles.
-        // Asking for the level the gradients give takes the one tap an anisotropy of 1 would.
-        let max_grad_sq = max(dot(du, du), dot(dv, dv));
-        return sprite_level(at, layer,
-            max(0.0, 0.5 * log2(max(max_grad_sq, 1e-36)) + globals.filtering.w));
+        // Instead, filter explicitly along the major axis and wrap each tap inside the sprite
+        // with `fract` so grazing distant terrain keeps its texture detail without edge streaks.
+        let du_sq = dot(du, du);
+        let dv_sq = dot(dv, dv);
+        let max_sq = max(du_sq, dv_sq);
+        let min_sq = min(du_sq, dv_sq);
+        let iso_lod = max(0.0, 0.5 * log2(max(max_sq, 1e-36)) + globals.filtering.w);
+        // The player's Max Anisotropy, at most 8 taps.
+        let max_aniso = min(globals.hdr_light.x, 8.0);
+        // Keep a single tap on None/RGSS, near-isotropic faces (1.25^2 = 1.5625), and mip 0.
+        if max_aniso <= 1.0 || iso_lod <= 0.0 || max_sq <= min_sq * 1.5625 {
+            return sprite_level(at, layer, iso_lod);
+        }
+        let ratio = sqrt(max_sq / max(min_sq, 1e-36));
+        let eff_min_sq = max(min_sq, max_sq / (max_aniso * max_aniso));
+        let lod = max(0.0, 0.5 * log2(max(eff_min_sq, 1e-36)) + globals.filtering.w);
+        let single = globals.filtering.z;
+        if single > 0.0 && floor(lod) >= single {
+            return sprite_level(at, layer, floor(lod));
+        }
+        let taps = u32(clamp(round(ratio), 2.0, max_aniso));
+        let major = select(dv, du, du_sq >= dv_sq);
+        let inv_taps = 1.0 / f32(taps);
+        var sum = vec4(0.0);
+        for (var i = 0u; i < taps; i++) {
+            let t = (f32(i) + 0.5) * inv_taps - 0.5;
+            let tap_uv = snap_nearest_uv(fract(uv + major * t), pixel, texel_screen);
+            sum += sprite_level(tap_uv, layer, lod);
+        }
+        return sum * inv_taps;
     }
     return sprite_grad(at, layer, du, dv);
 }
@@ -407,15 +439,6 @@ fn fade_code(w: f32) -> u32 {
 // the block gives its resident slot, the slot its camera-relative origin.
 @group(1) @binding(0) var<storage, read> block_slots: array<u32>;
 @group(1) @binding(1) var<storage, read> slot_origins: array<vec4<f32>>;
-@vertex fn vs_terrain_flat(
-    @builtin(vertex_index) vertex: u32,
-    @location(0) position: vec3<f32>, @location(1) uv: vec2<u32>,
-    @location(2) layer: u32, @location(3) color: vec4<f32>, @location(4) light: vec2<u32>
-) -> TerrainWire {
-    let origin = slot_origins[block_slots[vertex >> 6u]];
-    return to_wire(terrain_vertex(position, terrain_uv(uv, origin.w), layer, color, light, origin.xyz,
-        origin.w));
-}
 // Solid terrain draws in two passes, each over its own part of every mesh's quads
 // (`mesher::Part`): first the quads with no cutout that are not fading, through
 // `fs_opaque`, which never discards, so a tiled GPU (Apple's) keeps hiding the pixels
@@ -479,9 +502,15 @@ const PACKED_BASE: u32 = 0x10000000u;
 // Far tiles' own compact layout (`lod/packed.rs`), read apart from a section's by the base
 // its draws use: from FAR_BASE on, a corner of the quad whose far record is at that slot.
 const FAR_BASE: u32 = 0x20000000u;
+// Far tiles' 12-byte half-slot layout (`lod/packed.rs`): two records per arena slot,
+// strictly between FAR_BASE and NARROW_BASE.
+const FAR_NARROW_BASE: u32 = 0x30000000u;
 // The narrow layout (`mesher/narrow.rs`): from NARROW_BASE on, a corner of the quad whose
 // 12-byte record is that one of the page's (two a slot).
 const NARROW_BASE: u32 = 0x40000000u;
+// Translucent records (`mesher/fluid_records.rs`): from RECORD_BASE on, a corner of the quad
+// whose 8-byte record is that `vec2` of the page.
+const RECORD_BASE: u32 = 0x60000000u;
 // `TerrainVertex::tiled`: a far tile's UVs are in blocks from the face's corner, this many
 // fixed-point steps each (`mesher::TILED_UV_STEPS`).
 const TILED_UV_STEPS: f32 = 32.0;
@@ -499,8 +528,9 @@ fn arena_vertex(v: u32) -> ArenaCorner {
 }
 // Exact integer `(g * ch) / 255u` for bytes `g` and `ch` in 0..=255 without integer division.
 fn mul_div_255(g: u32, ch: u32) -> u32 {
-    let x = g * ch;
-    return (x + 1u + (x >> 8u)) >> 8u;
+    // Not `(x + 1 + (x >> 8)) >> 8`: AMD's Vulkan compiler (LLPC, RDNA 3 and later) folds that
+    // in the mesh shader into `v_dot4_u32_u8 .., 8`, which is `2x + 8`, and the tint's blue is lost.
+    return ((g * ch + 1u) * 257u) >> 16u;
 }
 // `packed::packed_vertex`: corner `corner` of the record whose words are lo (0 to 2) and
 // hi (3 to 5).
@@ -695,6 +725,40 @@ fn narrow_record(r: u32) -> Record {
         ((w.y >> 12u) & 0xfffu) | ((w.z & 0x3ffffu) << 12u));
     return Record(lo, hi, slot);
 }
+// `lod::packed::wide_record`: the page's `r`th 12-byte far record, expanded to its 24-byte form.
+fn far_narrow_record(r: u32) -> Record {
+    let w = arena_three(3u * r);
+    let slot = r >> 1u;
+    let tag = w.y >> 29u;
+    if tag == 7u {
+        return slot_record(slot + w.x);
+    }
+    let axis = tag >> 1u;
+    let rev = tag & 1u;
+    let shift = (w.y >> 24u) & 0x1fu;
+    let light = ((w.y >> 12u) & 0x00f0u) | ((w.y >> 8u) & 0xf000u);
+    let lo_y = (w.y & 0xffffu) | (light << 16u);
+    var plane: u32;
+    var u0: u32;
+    var v0: u32;
+    var du: u32;
+    var dv: u32;
+    if axis == 0u {
+        plane = bitcast<u32>(i32(w.z >> 16u) - select(0, 65536, (w.z & 0x80000000u) != 0u));
+        u0 = (w.z & 0xfu) << shift;
+        v0 = ((w.z >> 4u) & 0xfu) << shift;
+        du = (((w.z >> 8u) & 0xfu) + 1u) << shift;
+        dv = (((w.z >> 12u) & 0xfu) + 1u) << shift;
+    } else {
+        plane = (w.z & 0x1fu) << shift;
+        u0 = ((w.z >> 5u) & 0xfu) << shift;
+        v0 = bitcast<u32>(i32((w.z >> 13u) & 0x3ffu) - 256);
+        du = (((w.z >> 9u) & 0xfu) + 1u) << shift;
+        dv = ((w.z >> 23u) & 0x1ffu) + 1u;
+    }
+    let hi_z = axis | (rev << 2u) | (du << 3u) | (dv << 14u);
+    return Record(vec3(w.x, lo_y, plane), vec3(u0, v0, hi_z), slot);
+}
 // The record a section's compact draw vertex names (from PACKED_BASE to FAR_BASE, or from
 // NARROW_BASE on).
 fn vertex_record(vertex: u32) -> Record {
@@ -702,6 +766,26 @@ fn vertex_record(vertex: u32) -> Record {
         return narrow_record((vertex - NARROW_BASE) >> 2u);
     }
     return slot_record((vertex - PACKED_BASE) >> 2u);
+}
+// Corner `corner` of the quad whose translucent record is the page's `r`th `vec2`
+// (`fluid_records::vertex`), and the record's slot.
+fn record_corner(r: u32, corner: u32) -> ArenaCorner {
+    let a = arena_page[r];
+    let slot = r / 3u;
+    if (a.y & 0x80000000u) != 0u {
+        return arena_vertex(slot + a.x + corner);
+    }
+    let base = 3u * ((slot & ~3u) + 4u * ((a.y >> 12u) & 0xfffu));
+    let material = arena_page[base - 1u - (a.x >> 24u)];
+    let at = base + 8u * (a.y & 0xfffu) + 2u * corner;
+    let xy = arena_page[at];
+    let z_uv = arena_page[at + 1u];
+    let block = vec3<f32>(vec3(a.x & 15u, (a.x >> 4u) & 15u, (a.x >> 8u) & 15u));
+    let pos = block + bitcast<vec3<f32>>(vec3(xy.x, xy.y, z_uv.x));
+    let light = a.x >> 12u;
+    let packed_light = ((light & 63u) << 2u) | (((light >> 6u) & 63u) << 10u);
+    return ArenaCorner(bitcast<vec3<u32>>(pos),
+        vec3(z_uv.y, (material.y & 0xffffu) | (packed_light << 16u), material.x), false);
 }
 // A solid draw's vertex `vertex`, and the slot its block is found by (`block_slots`, 64
 // slots a block): the vertex's own, or its quad's record's. `packed`: it has a record.
@@ -715,18 +799,32 @@ fn section_corner(vertex: u32) -> SectionCorner {
         return SectionCorner(arena_vertex(vertex), vertex, false);
     }
     if vertex >= FAR_BASE && vertex < NARROW_BASE {
-        let far_slot = (vertex - FAR_BASE) >> 2u;
-        let a = arena_page[far_slot * 3u];
-        let b = arena_page[far_slot * 3u + 1u];
-        let c = arena_page[far_slot * 3u + 2u];
-        // `FULL`: the quad's four vertices, word 0 slots on, as a section's spill.
-        if (c.y & 0x80000000u) != 0u {
-            return SectionCorner(arena_vertex(far_slot + a.x + (vertex & 3u)), far_slot, true);
+        var far_slot = (vertex - FAR_BASE) >> 2u;
+        var lo: vec3<u32>;
+        var hi: vec3<u32>;
+        if vertex >= FAR_NARROW_BASE {
+            let q = far_narrow_record((vertex - FAR_NARROW_BASE) >> 2u);
+            far_slot = q.slot;
+            lo = q.lo;
+            hi = q.hi;
+        } else {
+            let a = arena_page[far_slot * 3u];
+            let b = arena_page[far_slot * 3u + 1u];
+            let c = arena_page[far_slot * 3u + 2u];
+            lo = vec3(a.x, a.y, b.x);
+            hi = vec3(b.y, c.x, c.y);
         }
-        return SectionCorner(far_corner(vec3(a.x, a.y, b.x), vec3(b.y, c.x, c.y), vertex & 3u),
-            far_slot, true);
+        // `FULL`: the quad's four vertices, word 0 slots on, as a section's spill.
+        if (hi.z & 0x80000000u) != 0u {
+            return SectionCorner(arena_vertex(far_slot + lo.x + (vertex & 3u)), far_slot, true);
+        }
+        return SectionCorner(far_corner(lo, hi, vertex & 3u), far_slot, true);
     }
     let corner = vertex & 3u;
+    if vertex >= RECORD_BASE {
+        let r = (vertex - RECORD_BASE) >> 2u;
+        return SectionCorner(record_corner(r, corner), r / 3u, true);
+    }
     let q = vertex_record(vertex);
     // `packed::FULL`: a box quad, or the quad's four vertices.
     if (q.hi.z & 0x80000000u) != 0u {

@@ -1154,19 +1154,22 @@ impl ChunkTickets {
     /// A chunk already ticketed keeps the longer timeout.
     pub fn absorb_ender_pearls(&mut self, from: &mut Self) {
         for ticket in from.ender_pearl.drain(..) {
-            self.carry_ender_pearl(ticket);
+            carry_timed(&mut self.ender_pearl, ticket);
         }
     }
-    fn carry_ender_pearl(&mut self, ticket: PortalTicket) {
-        match self
-            .ender_pearl
-            .iter_mut()
-            .find(|t| t.chunk == ticket.chunk && t.level == ticket.level)
-        {
-            Some(existing) => {
-                existing.ticks_left = existing.ticks_left.max(ticket.ticks_left);
-            }
-            None => self.ender_pearl.push(ticket),
+    /// Takes out the `PORTAL` tickets on the chunks `on` accepts, for the game that owns that ground now (regions):
+    /// a copy left behind would never count down.
+    pub fn take_portal_tickets(
+        &mut self,
+        mut on: impl FnMut((i32, i32)) -> bool,
+    ) -> Vec<PortalTicket> {
+        self.portal.extract_if(.., |t| on(t.chunk)).collect()
+    }
+    /// Takes in `PORTAL` tickets of another game, with the ticks they have left. A chunk already ticketed
+    /// keeps the longer timeout.
+    pub fn give_portal_tickets(&mut self, tickets: impl IntoIterator<Item = PortalTicket>) {
+        for ticket in tickets {
+            carry_timed(&mut self.portal, ticket);
         }
     }
     /// The tickets of the ender pearls among `projectiles`, which just came into this game from another one
@@ -1180,14 +1183,15 @@ impl ChunkTickets {
             if p.kind == crate::projectiles::ProjectileKind::EnderPearl
                 && p.ender_pearl_ticket_timer > 0
             {
-                self.carry_ender_pearl(PortalTicket {
+                let ticket = PortalTicket {
                     chunk: (
                         (p.position.x.floor() as i32) >> 4,
                         (p.position.z.floor() as i32) >> 4,
                     ),
                     level: ENDER_PEARL_LEVEL,
                     ticks_left: p.ender_pearl_ticket_timer + 1,
-                });
+                };
+                carry_timed(&mut self.ender_pearl, ticket);
             }
         }
     }
@@ -1248,6 +1252,18 @@ impl ChunkTickets {
     /// active (`TicketType.shouldKeepDimensionActive`: flag 8 on both).
     pub fn keeps_dimension_active(&self) -> bool {
         !self.portal.is_empty() || !self.ender_pearl.is_empty()
+    }
+}
+
+/// Adds a ticket with the ticks it has left, as another game or a save had it: of two of the same level on a
+/// chunk, the longer timeout stays.
+pub fn carry_timed(tickets: &mut Vec<PortalTicket>, ticket: PortalTicket) {
+    match tickets
+        .iter_mut()
+        .find(|t| t.chunk == ticket.chunk && t.level == ticket.level)
+    {
+        Some(existing) => existing.ticks_left = existing.ticks_left.max(ticket.ticks_left),
+        None => tickets.push(ticket),
     }
 }
 
