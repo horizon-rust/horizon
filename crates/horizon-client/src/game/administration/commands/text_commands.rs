@@ -3,12 +3,42 @@ use super::{Arg, Context, Game, R, Target, err};
 use horizon_client::{hud_overlays::Titles, lan::data::component_nbt, text::Text};
 use horizon_protocol::packets::play::{self, Clientbound as C};
 
+/// Which contents `ComponentSerialization` decodes of a component object, as
+/// far as resolving them differs: a `type` pins it to the typed codec alone,
+/// otherwise the fuzzy codecs win in bootstrap order.
+fn contents_kind(o: &serde_json::Map<String, serde_json::Value>) -> &'static str {
+    match o.get("type").and_then(serde_json::Value::as_str) {
+        Some("score") => "score",
+        Some("selector") => "selector",
+        Some("nbt") => "nbt",
+        Some("translatable") => "translatable",
+        Some(_) => "other",
+        None => {
+            let string_field = |k: &str| o.get(k).is_some_and(serde_json::Value::is_string);
+            if string_field("text") || string_field("keybind") {
+                "other"
+            } else if string_field("translate") {
+                "translatable"
+            } else if o.contains_key("score") {
+                "score"
+            } else if o.contains_key("selector") {
+                "selector"
+            } else if o.contains_key("nbt") {
+                "nbt"
+            } else {
+                "other"
+            }
+        }
+    }
+}
+
 /// `EntitySelector.COMPILABLE_CODEC` (`CompilableString.CommandParserHelper.apply`):
 /// the `selector` of a selector component and the `entity` of an nbt
 /// component are parsed when the component is decoded, and text left after
 /// the selector is `command.trailing_data`. Either failure makes the whole
 /// component invalid, with vanilla's message. (A score `name` is an `Either`
-/// that falls back to a plain name, so it never fails.)
+/// that falls back to a plain name, so it never fails.) A field the contents
+/// do not have is never decoded, so nothing in it fails.
 fn invalid_selector(
     v: &serde_json::Value,
     reg: &horizon_client::command::Registries,
@@ -16,17 +46,24 @@ fn invalid_selector(
     match v {
         serde_json::Value::Array(a) => a.iter().find_map(|x| invalid_selector(x, reg)),
         serde_json::Value::Object(o) => {
-            let source = o.get("selector").and_then(|s| s.as_str()).or_else(|| {
-                o.contains_key("nbt")
-                    .then(|| o.get("entity").and_then(|s| s.as_str()))
-                    .flatten()
-            });
-            if let Some(source) = source
+            let kind = contents_kind(o);
+            let source = match kind {
+                "selector" => o.get("selector"),
+                "nbt" => o.get("entity"),
+                _ => None,
+            };
+            if let Some(source) = source.and_then(serde_json::Value::as_str)
                 && let Some(why) = compile_selector(source, reg)
             {
                 return Some(format!("Invalid selector component: {source}: {why}"));
             }
-            o.values().find_map(|x| invalid_selector(x, reg))
+            o.iter()
+                .filter(|(field, _)| match field.as_str() {
+                    "separator" => matches!(kind, "selector" | "nbt"),
+                    "with" => kind == "translatable",
+                    _ => true,
+                })
+                .find_map(|(_, x)| invalid_selector(x, reg))
         }
         _ => None,
     }
@@ -638,30 +675,7 @@ impl Game<'_> {
                 // codec alone, otherwise the fuzzy codecs win in bootstrap
                 // order, so a stray `separator` or `with` beside contents
                 // that has no such field is ignored, never resolved.
-                let typed = o.get("type").and_then(Value::as_str).map(str::to_owned);
-                let kind: &str = match typed.as_deref() {
-                    Some("score") => "score",
-                    Some("selector") => "selector",
-                    Some("nbt") => "nbt",
-                    Some("translatable") => "translatable",
-                    Some(_) => "other",
-                    None => {
-                        let string_field = |k: &str| o.get(k).is_some_and(Value::is_string);
-                        if string_field("text") || string_field("keybind") {
-                            "other"
-                        } else if string_field("translate") {
-                            "translatable"
-                        } else if o.contains_key("score") {
-                            "score"
-                        } else if o.contains_key("selector") {
-                            "selector"
-                        } else if o.contains_key("nbt") {
-                            "nbt"
-                        } else {
-                            "other"
-                        }
-                    }
-                };
+                let kind = contents_kind(&o);
                 let mut changed = false;
                 // The contents: a dynamic part replaces the contents, a
                 // translatable's `with` (its only field a component can nest
@@ -953,6 +967,28 @@ mod tests {
             check(r#"{"score":{"name":"@a foo","objective":"o"}}"#),
             None
         );
+    }
+
+    #[test]
+    fn a_field_the_contents_do_not_have_is_not_compiled() {
+        for unused in [
+            r#"{"text":"x","selector":"@a[x"}"#,
+            r#"{"text":"x","separator":{"selector":"@a[x"}}"#,
+            r#"{"text":"x","with":[{"selector":"@a[x"}]}"#,
+            r#"{"type":"text","text":"x","nbt":"a","entity":"@a[x"}"#,
+            r#"{"selector":"@a","nbt":"a","entity":"@a[x"}"#,
+        ] {
+            assert_eq!(check(unused), None, "{unused}");
+        }
+        for used in [
+            r#"{"text":"x","extra":[{"selector":"@a[x"}]}"#,
+            r#"{"translate":"x","with":[{"selector":"@a[x"}]}"#,
+            r#"{"selector":"@a","separator":{"selector":"@a[x"}}"#,
+            r#"{"nbt":"a","storage":"x:y","separator":{"selector":"@a[x"}}"#,
+            r#"{"text":"x","hover_event":{"action":"show_text","value":{"selector":"@a[x"}}}"#,
+        ] {
+            assert!(check(used).is_some(), "{used}");
+        }
     }
 }
 
