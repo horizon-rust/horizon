@@ -515,6 +515,8 @@ pub struct SceneHand<'a> {
 pub struct EntityLayers<'a> {
     pub entities: &'a wgpu::RenderPipeline,
     pub retained: &'a wgpu::RenderPipeline,
+    /// `retained`, blended: the sections holding sign text.
+    pub retained_text: &'a wgpu::RenderPipeline,
     /// `entities` writing the colour alone (the same pipeline without `[entity] surface`).
     pub colour: &'a wgpu::RenderPipeline,
     /// The first-person hand's colour-only pipeline, and the overlay format it was built in.
@@ -536,6 +538,14 @@ pub struct EntityLayers<'a> {
 }
 
 impl EntityLayers<'_> {
+    /// As the retained sections draw: `blended` ones take the blending pipeline.
+    pub fn for_retained(mut self, blended: bool) -> Self {
+        if blended {
+            self.retained = self.retained_text;
+        }
+        self
+    }
+
     /// As drawn after the entities, where the pass has the colour target alone: the
     /// translucent items and particles.
     pub fn colour_only(self) -> Self {
