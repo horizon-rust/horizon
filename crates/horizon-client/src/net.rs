@@ -9,6 +9,7 @@
 use crate::auth::AuthSession;
 pub mod ingress;
 mod known_packs;
+pub use known_packs::with_own_entry;
 use known_packs::{fill_known_entries, select_known_packs};
 #[cfg(test)]
 #[path = "net/mod_packet_tests.rs"]
@@ -4568,6 +4569,77 @@ Tag::Compound(Default::default()),
             vec![]
         );
         assert_eq!(select_known_packs(vec![]), vec![]);
+    }
+
+    /// #27794: an older server's entry the client can't read gives way to the client's own copy,
+    /// in its place, unless there is no better copy or the registry must be the server's.
+    #[test]
+    fn an_unreadable_entry_gives_way_to_the_clients_own_copy() {
+        use crate::lan::data::world::{Definitions, Refused};
+        let root = tempfile::tempdir().unwrap();
+        for (kind, json) in [
+            ("timeline", r#"{"clock": "overworld", "period_ticks": 24000}"#),
+            ("dimension_type", r#"{"min_y": 0}"#),
+        ] {
+            let dir = root.path().join("data/minecraft").join(kind);
+            std::fs::create_dir_all(&dir).unwrap();
+            std::fs::write(dir.join("day.json"), json).unwrap();
+        }
+        let entry = |id: &str, data: Tag| cfg::RegistryEntry {
+            id: id.into(),
+            data: Some(data),
+        };
+        let clock = |clock: Tag| Tag::compound([("clock", clock)]);
+        let overworld = || clock(Tag::String("minecraft:overworld".into()));
+        // The unreadable timeline stands between two others.
+        let sent = |broken: &str| {
+            let mut registries = Dynamic::default();
+            for (registry, entries) in [
+                (
+                    "world_clock",
+                    vec![entry("minecraft:overworld", Tag::Compound(Default::default()))],
+                ),
+                (
+                    "timeline",
+                    vec![
+                        entry("limbo:first", overworld()),
+                        entry(broken, clock(Tag::Int(7))),
+                        entry("limbo:last", overworld()),
+                    ],
+                ),
+                (
+                    "dimension_type",
+                    vec![entry("minecraft:day", Tag::Compound(Default::default()))],
+                ),
+            ] {
+                registries.add(cfg::RegistryData {
+                    registry: format!("minecraft:{registry}"),
+                    entries,
+                });
+            }
+            registries
+        };
+        let registries = sent("minecraft:day");
+        let error = Definitions::received(&registries).err().unwrap();
+        let (kind, fixed) = with_own_entry(&registries, &*error, root.path()).unwrap();
+        assert_eq!(kind, "timeline");
+        for (id, name) in ["limbo:first", "minecraft:day", "limbo:last"]
+            .into_iter()
+            .enumerate()
+        {
+            assert_eq!(fixed.name("minecraft:timeline", id as i32), Some(name));
+        }
+        let timelines = Definitions::received(&fixed).unwrap().timelines;
+        assert_eq!(timelines["minecraft:day"].period, Some(24000));
+        assert_eq!(timelines["limbo:last"].period, None);
+
+        // The client's own copy failing too, no copy at all, and a dimension type.
+        assert!(with_own_entry(&fixed, &*error, root.path()).is_none());
+        let registries = sent("limbo:day");
+        let error = Definitions::received(&registries).err().unwrap();
+        assert!(with_own_entry(&registries, &*error, root.path()).is_none());
+        let refused = Refused::new("dimension_type", "minecraft:day", "unreadable");
+        assert!(with_own_entry(&registries, &refused, root.path()).is_none());
     }
 
     #[test]
