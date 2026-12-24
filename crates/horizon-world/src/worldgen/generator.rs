@@ -1334,6 +1334,8 @@ where
         pos: ChunkPos,
         context: &mut SamplerContext,
     ) -> Result<ProtoChunk, GeneratorError> {
+        // Taken before anything can panic: the worker outlives a failed job.
+        let unfilled = std::mem::take(&mut worker.unfilled);
         let data = &self.data;
         let (min, height) = (self.settings.noise_min_y, self.settings.noise_height);
         let mut clock = std::time::Instant::now();
@@ -1442,7 +1444,7 @@ where
         // `FlatLevelSource.buildTerrain`: the layers, and nothing else (no noise, surface or carvers).
         // A saved chunk replaces every block: nothing is filled, carved or surfaced under it.
         // A mod's terrain stages run as they always did.
-        let unfilled = std::mem::take(&mut worker.unfilled) && self.mod_terrain.is_none();
+        let unfilled = unfilled && self.mod_terrain.is_none();
         if self.flat.is_some() || unfilled {
             if let Some(flat) = self.flat.as_ref().filter(|_| !unfilled) {
                 for (i, &state) in flat.states.iter().enumerate() {
@@ -4133,9 +4135,7 @@ impl GeneratorWorker {
     /// structure starts and references, with the terrain left air.
     pub fn resume_proto(&mut self, pos: ChunkPos) -> Result<ProtoChunk, GeneratorError> {
         self.state.unfilled = true;
-        let result = self.generate_proto(pos);
-        self.state.unfilled = false;
-        result
+        self.generate_proto(pos)
     }
     /// Noise/aquifer surface and its material rule, without chunks, structures or features.
     pub fn surface_sample(&mut self, x: i32, z: i32) -> Option<SurfaceSample> {
