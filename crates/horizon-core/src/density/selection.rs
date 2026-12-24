@@ -595,7 +595,10 @@ impl DensityValue {
         if matches!(self, Self::Constant(_)) {
             return None;
         }
+        // Vanilla evaluates both sampled endpoints even for a uniform alpha.
+        // An empty hint would suppress observable child queries entirely.
         needed_where(alpha, volume, needed, reads)
+            .filter(|mask| mask.iter().any(|&column| column != 0))
     }
 }
 #[derive(Clone, Copy)]

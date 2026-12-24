@@ -1611,10 +1611,14 @@ horizon_simd::kernel! {
 impl DensitySampler for InterpolatedSampler {
     fn slab_inputs<'a>(
         &'a self,
-        _: &'a SamplerContext,
+        context: &'a SamplerContext,
         cell: [i32; 3],
     ) -> Option<Vec<&'a dyn DensitySampler>> {
-        (self.cell_size == cell).then(Vec::new)
+        // Slabs can visit two branches in a different order. A nested
+        // interpolation could then leave a shared cache on a different
+        // lattice, changing a later scalar read.
+        (self.cell_size == cell && (context.caches.is_none() || self.pointwise_input))
+            .then(Vec::new)
     }
     fn sparse_batch_inputs<'a>(
         &'a self,

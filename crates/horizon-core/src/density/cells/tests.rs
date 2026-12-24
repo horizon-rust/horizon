@@ -210,3 +210,46 @@ fn graphs_that_need_the_whole_chunk_keep_it() {
     let sampler = binary(terrain([4, 8, 4]), terrain([8, 4, 8]), BinaryOp::Add);
     assert_terrain_is_the_whole_volume(&*sampler, WorldFields::default, &[], whole);
 }
+
+#[test]
+fn nested_interpolations_keep_the_last_shared_lattice_for_later_reads() {
+    // Bulk multiplication keeps NaN, scalar multiplication short-circuits on zero.
+    let product = binary(
+        Arc::new(ConstantSampler(0.0)),
+        Arc::new(ConstantSampler(f32::NAN)),
+        BinaryOp::Multiply,
+    );
+    let cache = Arc::new(CachingDensitySampler::new(0, product).unwrap());
+    let nested = Arc::new(InterpolatedSampler::new(cache.clone(), 8, 4).unwrap());
+    let choice = RangeChoiceSampler {
+        input: Arc::new(GradientSampler::new(
+            Axis::X,
+            TilingMode::ClampToEdge,
+            0,
+            16,
+            0.0,
+            16.0,
+        )),
+        min_inclusive: 0.0,
+        max_exclusive: 4.0,
+        when_in_range: Arc::new(ConstantSampler(1.0)),
+        when_out_of_range: Arc::new(InterpolatedSampler::new(nested, 4, 8).unwrap()),
+    };
+    let direct = Arc::new(InterpolatedSampler::new(cache.clone(), 4, 8).unwrap());
+    let root = UnarySampler {
+        input: binary(Arc::new(choice), direct, BinaryOp::Add),
+        operation: UnaryOp::Log,
+    };
+    let volume = DensityVolume::new([16, 8, 16], [0; 3], [1; 3]).unwrap();
+    let mut context = SamplerContext::cached();
+    context
+        .sample_terrain(&root, &mut vec![0.0; volume.size()], volume, i32::MIN)
+        .unwrap();
+    // Whole-volume order leaves the direct lattice last. Only it includes x=4.
+    assert!(
+        cache
+            .sample_value(&mut context, [4, 0, 0])
+            .unwrap()
+            .is_nan()
+    );
+}
