@@ -376,7 +376,7 @@ class HdrGateTests(unittest.TestCase):
         def word(code):
             code = max(round(code) - darker, 0)
             return (code << 6 | code >> 4).to_bytes(2, 'big')
-        return [b''.join(word(c) for x in range(4) for c in identity.hdr10(
+        return [b''.join(word(c) for x in range(len(row) // 3) for c in identity.hdr10(
             [4.0] * 3 if (x, y) in sun else [(v / 255) ** 2.2 for v in row[3 * x:3 * x + 3]], 203))
             for y, row in enumerate(rows)]
 
