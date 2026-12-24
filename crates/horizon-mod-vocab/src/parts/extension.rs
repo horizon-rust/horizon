@@ -204,6 +204,7 @@ impl<T: ?Sized + Extension, C: Wire + 'static> EntityCrossing<T, C> {
 /// mods on its own side, and in its crossing form `C`, for the others.
 // hidden: the registrar's provider of an extension capability, not part of the mod surface
 // exhaustive: its fields are private, so mods cannot build or destructure it
+// no wire: one hand-written codec per provider kind (`extension_provider_codec!`), carrying the trait's identity and both provider resources.
 #[doc(hidden)]
 pub struct ExtensionProvider<C: ?Sized + 'static> {
     pub(crate) name: Arc<str>,

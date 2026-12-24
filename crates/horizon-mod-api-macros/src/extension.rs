@@ -263,6 +263,22 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 #krate::wire::Reader::decode::<#answer>(&__answer).unwrap_or_default()
             }
         });
+        let is_unit = matches!(&answer, Type::Tuple(tuple) if tuple.elems.is_empty());
+        let reply = if is_unit {
+            quote! {
+                __handler.#method_name(__host, #(#pass),*);
+                let mut __reply = #krate::wire::Writer::new();
+                __reply.put(&());
+                __reply.into_bytes()
+            }
+        } else {
+            quote! {
+                let __answer: #answer = __handler.#method_name(__host, #(#pass),*);
+                let mut __reply = #krate::wire::Writer::new();
+                __reply.put_owned(__answer);
+                __reply.into_bytes()
+            }
+        };
         serves.push(quote! {
             #index => {
                 let mut __reader = #krate::wire::Reader::new(__args);
@@ -270,10 +286,7 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
                 if !__reader.rest().is_empty() {
                     return ::std::vec::Vec::new();
                 }
-                let __answer: #answer = __handler.#method_name(__host, #(#pass),*);
-                let mut __reply = #krate::wire::Writer::new();
-                __reply.put_owned(__answer);
-                __reply.into_bytes()
+                #reply
             }
         });
         identity.push(quote! {
@@ -287,13 +300,10 @@ pub(crate) fn expand(attribute: TokenStream, item: ItemTrait) -> syn::Result<Tok
     Ok(quote! {
         #item
         #[doc(hidden)]
-        #[allow(non_camel_case_types)]
         struct #proxy(::std::boxed::Box<dyn #krate::ExtensionHandler>);
-        #[allow(clippy::unit_arg, clippy::let_unit_value)]
         impl #name for #proxy {
             #(#proxies)*
         }
-        #[allow(clippy::unit_arg, clippy::let_unit_value)]
         impl #krate::Extension for dyn #name {
             const NAME: &'static str = #name_text;
             fn identity() -> u64 {
