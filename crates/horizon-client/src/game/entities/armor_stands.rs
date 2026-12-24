@@ -2884,6 +2884,12 @@ impl Game<'_> {
             let light = self.world.light(probe[0], probe[1], probe[2]);
             let packed = a.render_light(light);
             let at = p.as_vec3();
+            // Simple Distant Decorations: asked here once a frame, read where items are drawn.
+            self.distant_entities.borrow_mut().is_far(
+                a.id,
+                p.length_squared(),
+                self.settings.horizon.simple_distant_decorations,
+            );
             let skinned = if let Some(epoch) = &epoch {
                 let mut models = self.skin_models.borrow_mut();
                 let mut frame = self.skin_frame.borrow_mut();
@@ -3831,11 +3837,13 @@ impl Game<'_> {
         } else {
             (1.0, 2.0, -10.0)
         };
+        // Past Simple Distant Decorations a stand's hands are empty.
+        let far = self.distant_entities.borrow().contains(&a.id);
         for (slot, left, context) in [
             (0usize, false, DisplayContext::ThirdPersonRightHand),
             (1, true, DisplayContext::ThirdPersonLeftHand),
         ] {
-            let Some(stack) = &a.equipment[slot] else {
+            let Some(stack) = a.equipment[slot].as_ref().filter(|_| !far) else {
                 continue;
             };
             let arm = if left { "left_arm" } else { "right_arm" };
