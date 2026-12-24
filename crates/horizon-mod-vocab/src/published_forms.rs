@@ -174,6 +174,19 @@ pub struct ScreenSlot {
     pub no_item_icon: Option<String>,
 }
 
+/// The names a native mod's source gets from the launcher for the types above (`mod-renames.toml`).
+/// Aliases, not re-exports: each type keeps the one path every published SDK has for it.
+// no wire: only native source names them.
+pub type ModContainerWithFacing = ModContainer;
+// no wire: as above.
+pub type ModEnergyBufferWithFacing = ModEnergyBuffer;
+
+/// [`ScreenSlot`] under its own name at the SDK's root, again as an alias.
+pub(crate) mod root_names {
+    // no wire: only native source names it.
+    pub type ScreenSlot = super::ScreenSlot;
+}
+
 /// A [`ScreenSlot`] from wire revision 3 on; the SDKs before sent the position alone.
 #[derive(Clone, Debug, Default, PartialEq)]
 // no wire: written by hand below, as it crosses in two forms.
