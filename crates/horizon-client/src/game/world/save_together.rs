@@ -11,7 +11,10 @@
 use super::*;
 use horizon_client::{
     fast_hash::{FxHashMap, FxHashSet},
-    save::together::{EntityEdit, Together, Uuid},
+    save::{
+        SaveDir,
+        together::{EntityEdit, Together, Uuid},
+    },
 };
 use std::{collections::VecDeque, sync::mpsc};
 
@@ -56,8 +59,8 @@ impl StoredItems {
     }
     /// Whether nothing waits to be written.
     #[cfg(test)]
-    pub(super) fn at_rest(&mut self) -> bool {
-        self.settle();
+    pub(super) fn at_rest(&mut self, save: &SaveDir) -> bool {
+        self.settle(save);
         self.crossed.is_empty() && self.writing.is_empty() && self.again.is_none()
     }
     pub(super) fn absorb(&mut self, other: &mut Self) {
@@ -66,25 +69,31 @@ impl StoredItems {
         self.writing.append(&mut other.writing);
         self.again = self.again.or(other.again);
     }
-    /// What came of the writes sent off: one warning when they begin to fail, and a line when they work again.
-    fn settle(&mut self) {
+    /// What came of the writes sent off: one warning when they begin to fail, and a line when they work again. One
+    /// that works does not make up for what another still owes.
+    fn settle(&mut self, save: &SaveDir) {
+        let owed = || !save.unwritten_entities().is_empty() || save.owes_records();
         while let Some(first) = self.writing.front() {
             let result = match first.try_recv() {
                 Err(mpsc::TryRecvError::Empty) => return,
                 answer => answer.unwrap_or_else(|_| Err("the region was let go".into())),
             };
             self.writing.pop_front();
+            let retry = result.is_err() || (self.again.is_some() && owed());
             match &result {
                 Err(error) if self.again.is_none() => log::warn!(
                     "Horizon: entities that moved to another chunk are not saved: {error}; tried again every {} s",
                     AGAIN.as_secs()
                 ),
-                Ok(()) if self.again.is_some() => {
+                Ok(()) if self.again.is_some() && !retry => {
                     log::info!("Horizon: entities that move to another chunk are saved again");
                 }
                 _ => {}
             }
-            self.again = result.err().map(|_| Instant::now() + AGAIN);
+            self.again = retry.then(|| Instant::now() + AGAIN);
+        }
+        if self.writing.is_empty() && self.again.is_some() && !owed() {
+            self.again = None;
         }
     }
 }
@@ -205,7 +214,7 @@ impl Game<'_> {
     /// Writes the entities with items that are in another chunk than their record, of those `pick` wants by ID, the chunk
     /// of their record and the one they are in: out of the one record and into the other. Only into chunks this game has.
     pub(super) fn save_moved_items(&mut self, pick: impl Fn(u32, ChunkKey, ChunkKey) -> bool) {
-        self.persist.stored_items.settle();
+        self.persist.stored_items.settle(&self.save);
         if !self.items_are_followed()
             || self.world.carrier_fences.is_broken()
             || !self.region_write_allowed()
@@ -267,7 +276,7 @@ impl Game<'_> {
     /// Every tick: what came from another region is written where it is now, and a write that failed is tried again.
     pub(super) fn save_items_that_crossed(&mut self) {
         let stored = &mut self.persist.stored_items;
-        stored.settle();
+        stored.settle(&self.save);
         let now = Instant::now();
         if stored.again.is_some_and(|at| now >= at) {
             stored.again = Some(now + AGAIN);

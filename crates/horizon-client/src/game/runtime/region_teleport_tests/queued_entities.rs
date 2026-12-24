@@ -269,7 +269,7 @@ fn a_cart_over_a_regions_border_is_stored_once() {
                 assert!(stored_carts(w, &all).len() <= 1 && stored_carts(w, &all).values().all(|&n| n == 1));
                 disk.goes_on();
                 settled(w);
-                assert!(w.persist.stored_items.at_rest() || stop < 2);
+                assert!(w.persist.stored_items.at_rest(&w.save) || stop < 2);
                 assert_eq!(stored_carts(w, &[alphas]), once, "{stop}");
                 assert_eq!(stored_carts(w, &all), once, "{stop}");
                 let at = cart(w, uuid).unwrap();
@@ -366,5 +366,30 @@ fn a_donkey_emptied_after_it_walked_on_is_in_one_record() {
         w.save.flush().unwrap();
         assert_eq!(stored(w, &[A], "minecraft:donkey"), BTreeMap::new());
         assert_eq!(stored(w, &[B], "minecraft:donkey"), once);
+    });
+}
+
+/// A cart's new record cannot be written and another cart's move works: the first one is still tried again.
+#[test]
+#[ignore = "daily"]
+fn a_move_that_works_does_not_end_the_retry_of_one_that_failed() {
+    at_bravos("queued-retry", |w, _, y, _| {
+        let first = new_cart(w, y, A);
+        let second = new_cart(w, y, B);
+        w.save_entities(true).unwrap();
+        let root = w.world_root.clone();
+        let fault: faults::Fault = Arc::new(|_, kind, region| kind == "entities" && region == (9, -1));
+        faults::set(&root, Some(fault));
+        put_cart(w, first, (301, -1));
+        w.save_moved_items(|_, _, _| true);
+        put_cart(w, second, (299, 0));
+        w.save_moved_items(|_, _, _| true);
+        w.save.flush().unwrap();
+        assert!(!w.persist.stored_items.at_rest(&w.save));
+        faults::set(&root, None);
+        settled(w);
+        assert!(w.persist.stored_items.at_rest(&w.save));
+        let once = BTreeMap::from([(first, 1), (second, 1)]);
+        assert_eq!(stored_carts(w, &CHUNKS), once);
     });
 }
