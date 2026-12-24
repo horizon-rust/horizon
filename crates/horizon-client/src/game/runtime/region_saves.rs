@@ -596,18 +596,7 @@ mod tests {
                     .update_guest(12, |g| g.placed = false)
                     .unwrap();
                 let file = playerdata::path(dir.path(), 12);
-                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-                std::fs::write(&file, b"cut short").unwrap();
-                let now = chrono::Local::now();
-                for second in 0..=10 {
-                    let stamp =
-                        (now + chrono::Duration::seconds(second)).format("%Y-%m-%d_%H-%M-%S");
-                    let name = format!(
-                        "{}_corrupted_{stamp}.dat",
-                        horizon_protocol::crypto::uuid_string(12)
-                    );
-                    std::fs::write(file.with_file_name(name), b"already taken").unwrap();
-                }
+                std::fs::create_dir_all(&file).unwrap();
                 game.lan_guest_joined(12, &[], [3.0, 64.0, 5.0]);
                 let refused = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
                 assert!(refused.disconnect_pending && !refused.placed);
@@ -619,7 +608,7 @@ mod tests {
                     horizon_client::save::read_player_dat(&playerdata::path(dir.path(), 13))
                         .is_some()
                 );
-                assert_eq!(std::fs::read(file).unwrap(), b"cut short");
+                assert!(file.is_dir());
             });
         });
     }

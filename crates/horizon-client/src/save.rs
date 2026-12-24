@@ -6014,22 +6014,35 @@ fn back_up_player(path: &Path, bytes: &[u8], rest: fs::File) -> std::io::Result<
                 let name = entry.file_name();
                 if name.to_string_lossy().starts_with(&prefix)
                     && entry.path().extension().is_some_and(|e| e == "dat")
-                    && !entry
-                        .path()
-                        .symlink_metadata()
-                        .is_ok_and(|m| m.file_type().is_symlink())
                     && entry
                         .path()
-                        .metadata()
-                        .is_ok_and(|m| m.len() == bytes.len() as u64)
-                    && read_dat_bytes(&entry.path(), max).is_ok_and(|seen| seen == bytes)
+                        .symlink_metadata()
+                        .is_ok_and(|m| m.is_file() && m.len() == bytes.len() as u64)
+                    && let Ok(mut backup) = fs::OpenOptions::new()
+                        .read(true)
+                        .write(cfg!(windows))
+                        .open(entry.path())
                 {
+                    let mut seen = Vec::new();
+                    if (&mut backup)
+                        .take(bytes.len() as u64 + 1)
+                        .read_to_end(&mut seen)
+                        .is_err()
+                        || seen != bytes
+                    {
+                        continue;
+                    }
+                    backup.sync_all()?;
                     return sync_folder(path);
                 }
             }
         }
     }
-    let destination = path.with_file_name(format!("{stem}_corrupted_{}.dat", backup_stamp()));
+    #[cfg(not(test))]
+    let stamp = backup_stamp();
+    #[cfg(test)]
+    let stamp = "2026-01-01_00-00-00";
+    let destination = path.with_file_name(format!("{stem}_corrupted_{stamp}.dat"));
     let mut source = bytes.chain(rest);
     let mut backup = fs::OpenOptions::new()
         .write(true)

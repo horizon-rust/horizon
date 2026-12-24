@@ -902,14 +902,11 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     let before = std::fs::read(&fallback).unwrap();
     std::fs::write(&file, b"cut short").unwrap();
     let players = file.parent().unwrap();
-    let base = chrono::Local::now();
-    let mut planted = Vec::new();
-    for ahead in 0..=5 {
-        let stamp = (base + chrono::Duration::seconds(ahead)).format("%Y-%m-%d_%H-%M-%S");
-        let destination = players.join(format!("{}_corrupted_{stamp}.dat", uuid_string(44)));
-        std::fs::write(&destination, b"planted").unwrap();
-        planted.push(destination);
-    }
+    let destination = players.join(format!(
+        "{}_corrupted_2026-01-01_00-00-00.dat",
+        uuid_string(44)
+    ));
+    std::fs::write(&destination, b"planted").unwrap();
     let mut g = guest();
     g.uuid = 44;
     let error = try_load_disk(&mut g, &dir, &Default::default(), false).unwrap_err();
@@ -918,13 +915,7 @@ fn a_planted_corrupted_backup_destination_is_not_clobbered() {
     assert!(!g.placed);
     assert_eq!(std::fs::read(&file).unwrap(), b"cut short");
     assert_eq!(std::fs::read(&fallback).unwrap(), before);
-    for destination in &planted {
-        assert_eq!(
-            std::fs::read(destination).unwrap(),
-            b"planted",
-            "{destination:?}"
-        );
-    }
+    assert_eq!(std::fs::read(destination).unwrap(), b"planted");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

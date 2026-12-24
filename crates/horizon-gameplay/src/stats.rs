@@ -376,8 +376,7 @@ impl Stats {
     }
     /// [`Self::write`], reporting why it failed. The old file is left as it was then.
     pub fn try_write(&self, path: &Path) -> std::io::Result<()> {
-        let text = serde_json::to_string_pretty(&self.to_json()).map_err(std::io::Error::other)?;
-        horizon_client::save::write_durable_io(path, text.as_bytes())
+        write_player_json_io(path, &self.to_json(), None)
     }
     /// The counters of a snapshot a mod hands over (`player_set_statistics`), read strictly: a JSON
     /// object with a `stats` object of type objects of whole numbers that fit an `i32`. Anything else is
@@ -407,6 +406,15 @@ pub fn write_player_json_fenced(
     json: &serde_json::Value,
     abandoned: Option<&AtomicBool>,
 ) -> Result<(), String> {
+    write_player_json_io(path, json, abandoned)
+        .map_err(|e| format!("{} is not saved: {e}", path.display()))
+}
+
+fn write_player_json_io(
+    path: &Path,
+    json: &serde_json::Value,
+    abandoned: Option<&AtomicBool>,
+) -> std::io::Result<()> {
     // A failed load starts with empty counters/progress. Don't let the next autosave
     // replace the unreadable file the world upgrade left for recovery. Validate the
     // existing object without building a second tree of all the player's records.
@@ -415,19 +423,17 @@ pub fn write_player_json_fenced(
             if !serde_json::from_slice::<&serde_json::value::RawValue>(&bytes)
                 .is_ok_and(|value| value.get().starts_with('{'))
             {
-                return Err(format!(
-                    "{} is unreadable, leaving it unchanged",
-                    path.display()
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "invalid player JSON, leaving it unchanged",
                 ));
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{} is not saved: {e}", path.display())),
+        Err(e) => return Err(e),
     }
-    let text = serde_json::to_string_pretty(json).map_err(|e| e.to_string())?;
-    horizon_client::save::write_durable_fenced(path, text.as_bytes(), abandoned)
-        .map(|_| ())
-        .map_err(|e| format!("{} is not saved: {e}", path.display()))
+    let text = serde_json::to_string_pretty(json).map_err(std::io::Error::other)?;
+    horizon_client::save::write_durable_fenced(path, text.as_bytes(), abandoned).map(|_| ())
 }
 /// `ServerStatsCounter.parse`: a statistics file's JSON with `DataFixTypes.STATS` run on it when it
 /// was saved by an older version (#20903). None for a missing file or one that isn't JSON; a file
@@ -603,6 +609,8 @@ mod tests {
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(&path, br#"{"stats":"#).unwrap();
         assert!(read_stats_json(&path).is_none());
+        let error = Stats::default().try_write(&path).unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
         let error = write_player_json(&path, &serde_json::json!({"stats": {}})).unwrap_err();
         assert!(error.contains(&path.display().to_string()));
         assert_eq!(std::fs::read(&path).unwrap(), br#"{"stats":"#);
