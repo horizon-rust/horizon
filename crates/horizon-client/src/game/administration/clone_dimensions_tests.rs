@@ -218,3 +218,40 @@ fn a_clone_to_another_dimension_lands_in_that_world_and_comes_back() {
         ));
     }
 }
+
+/// `DimensionArgument.getDimension` asks the server for the level
+/// (`MinecraftServer.getLevel`), so a data pack's dimension is a source and a
+/// target like the built-in three.
+#[test]
+#[ignore = "daily"]
+fn a_clone_reads_and_writes_a_data_packs_dimension() {
+    let _levels = crate::game::world_loading::dimension_facts_test_lock();
+    let previous_extra = Dim::snapshot_extras();
+    Dim::add_extra("h236:pocket");
+    let mut game_resources = None;
+    let mut game = game(&mut game_resources);
+    let here = game.dim;
+    let pocket = Dim::extra("h236:pocket").expect("the dimension was added");
+    let level = game.open_level(Dim::Nether).expect("open a second level");
+    game.levels.parked.insert(pocket, level);
+    load_chunk_in(&mut game, pocket, here);
+    let there = run(
+        &mut game,
+        "clone from minecraft:overworld 0 100 0 0 100 0 to h236:pocket 3 100 0",
+    );
+    let level_after = game.dim;
+    let landed = block_in(&mut game, "h236:pocket", "3 100 0", "chest");
+    let back = run(
+        &mut game,
+        "clone from h236:pocket 3 100 0 3 100 0 to minecraft:overworld 7 100 0",
+    );
+    let returned = block_in(&mut game, "minecraft:overworld", "7 100 0", "chest");
+    drop(game);
+    Dim::restore_extras(previous_extra);
+    let cloned = (true, Some("Successfully cloned 1 block(s)".to_owned()));
+    assert_eq!(there, cloned, "into the data pack's dimension");
+    assert_eq!(level_after, here, "the command's level is back");
+    assert!(landed, "the chest is in the data pack's dimension");
+    assert_eq!(back, cloned, "out of the data pack's dimension");
+    assert!(returned, "the chest came back");
+}
