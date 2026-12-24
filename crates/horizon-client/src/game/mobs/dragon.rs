@@ -1205,7 +1205,11 @@ impl Dragon {
                 self.alive(),
             ));
         }
-        if hit_level.incoming_canceled(hurting, victim, &mut container) {
+        let canceled = hit_level.incoming_canceled(hurting, victim, &mut container);
+        // A hook that cancels the hit may still push. What it wrote to others waits for the game
+        // (`Game::hurt_dragon_part_at`).
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
+        if canceled {
             return Hurt::Landed { full: false };
         }
         damage = container.new_damage();
@@ -1220,6 +1224,7 @@ impl Dragon {
             let blocked = level
                 .shield_block(hurting, damage, block)
                 .map_or(0.0, |b| b.blocked_damage);
+            level.apply_own_hit_writes(self.id, &mut self.velocity, None);
             damage -= blocked;
             container.record_block(blocked);
         }
@@ -1254,6 +1259,7 @@ impl Dragon {
             .reborrow()
             .with_victim(self.living_body(max_health))
             .damage_pre(hurting, &mut container);
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
         dealt = container.capture_inflicted();
         self.health -= dealt;
         container.record_health_damage(dealt);
@@ -1292,6 +1298,7 @@ impl Dragon {
             .reborrow()
             .with_victim(self.living_body(max_health))
             .damage_post(hurting, &container);
+        level.apply_own_hit_writes(self.id, &mut self.velocity, None);
         if self.phase.sitting() {
             self.sitting_damage += before - self.health.max(0.0);
             if self.sitting_damage > 0.25 * MAX_HEALTH {

@@ -205,7 +205,7 @@ use {
     horizon_world::{
         block_collision::BlockCollisionRegistry,
         collision_context::{CollisionContext, CollisionEntity, CollisionItem},
-        entity_move::MoverType,
+        entity_move::{MovementRecord, MoverType},
         entity_obstruction::{EntityIdentity, EntityObstructionWorld, ObstructionEntity},
         fluid::FluidState,
         level::{
@@ -697,6 +697,9 @@ struct FallingBlock {
     support: horizon_world::ground_support::GroundState,
     /// `Entity.stuckSpeedMultiplier`: a cobweb it is in scales its next move.
     stuck: Vec3,
+    /// `EntityFluidInteraction`'s water tracker: only `updateFluidInteraction` clears it and a
+    /// falling block never calls that, so once it touched water its fall stays 0.
+    touched_water: bool,
     damage: horizon_client::falling_block::Damage,
     /// The UUID and compound it was loaded with, kept while it moves.
     saved: Option<Box<([i32; 4], horizon_core::nbt::Tag)>>,
@@ -4490,6 +4493,7 @@ impl Game<'_> {
                         on_ground: false,
                         support: Default::default(),
                         stuck: Vec3::ZERO,
+                        touched_water: false,
                         damage,
                         saved: None,
                         size_answer: None,
