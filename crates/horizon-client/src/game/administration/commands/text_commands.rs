@@ -165,6 +165,17 @@ impl Game<'_> {
             },
         ))
     }
+    /// `ComponentArgument.getResolvedComponent` as the component tree a boss
+    /// bar, objective, score or team stores.
+    pub(in crate::game) fn resolve_component(
+        &mut self,
+        value: serde_json::Value,
+    ) -> R<serde_json::Value> {
+        if let Some(message) = invalid_selector(&value, &self.ui.registries) {
+            return Err(err("argument.component.invalid", &[&message]));
+        }
+        Ok(self.resolve_display_json(value, None, 0)?.0)
+    }
     /// NbtContents.resolve (the path's values in the entity, block or storage
     /// data, rich-styled or plain or interpreted), ScoreContents.resolve (the
     /// holder's score in the objective) and SelectorContents.resolve, for every
@@ -267,7 +278,7 @@ impl Game<'_> {
             .collect()
     }
     /// The text of a `score` component (ScoreContents.resolve): the named
-    /// holder's score, `*` being `target` (the source's player when none).
+    /// holder's score, `*` being `target` (the source's entity when none).
     fn resolve_score_component(
         &mut self,
         o: &serde_json::Map<String, serde_json::Value>,
@@ -298,11 +309,15 @@ impl Game<'_> {
                 holder = t;
             }
         }
-        // ScoreContents.resolve: `defaultScoreboardEntity` replaces `*`.
-        if holder == "*" {
-            holder = target
+        // ScoreContents.resolve: `defaultScoreboardEntity` replaces `*`. It is
+        // the source's entity (`ResolutionContext.Builder.withSource`) unless
+        // `target` overrides it; the console has none, so `*` stays a name.
+        if holder == "*"
+            && let Some(name) = target
+                .or_else(|| self.source_entity())
                 .and_then(|t| self.holder_name(t))
-                .unwrap_or_else(|| self.acting_player_name().to_owned());
+        {
+            holder = name;
         }
         let board = &self.score.board;
         let (Some(objective), Some(score)) =
@@ -352,8 +367,8 @@ impl Game<'_> {
                 match self.resolve_display_json(json, target, depth + 1) {
                     // `NbtContents.resolve` catches a failed element's
                     // resolution and drops just that element.
-                    None => continue,
-                    Some((json, _)) => horizon_client::scoreboard::comp_text(&json),
+                    Err(_) => continue,
+                    Ok((json, _)) => horizon_client::scoreboard::comp_text(&json),
                 }
             } else if plain {
                 Text::literal(horizon_client::snbt::pretty(&tag).plain())
@@ -398,14 +413,16 @@ impl Game<'_> {
             };
             sources.push(self.score.storage.get(&id));
         } else if let Some(pos) = o.get("block").and_then(|v| v.as_str()) {
-            let p: Vec<i32> = pos
-                .split_whitespace()
-                .filter_map(|v| v.parse().ok())
-                .collect();
-            if let [x, y, z] = p[..]
-                && let Ok(tag) = self.data_of(&super::data::DataRef::Block([x, y, z]))
+            // `BlockDataSource.getData`: `Coordinates.getBlockPos` of the source.
+            let mut reader = horizon_client::command::Reader::new(pos);
+            let ty = horizon_client::command::args::ArgType::BlockPos;
+            if let Ok(Arg::Coords(at)) = ty.parse(&mut reader, &self.ui.registries)
+                && !reader.can_read()
             {
-                sources.push(tag);
+                let at = self.resolve_coords(&at).map(|v| v.floor() as i32);
+                if let Ok(tag) = self.data_of(&super::data::DataRef::Block(at)) {
+                    sources.push(tag);
+                }
             }
         }
         let Ok(compiled) = horizon_client::nbt_path::NbtPath::parse(path) else {
@@ -426,7 +443,7 @@ impl Game<'_> {
         separator: Option<serde_json::Value>,
         target: Option<Target>,
         depth: usize,
-    ) -> Option<serde_json::Value> {
+    ) -> R<serde_json::Value> {
         use serde_json::Value;
         let names: Vec<Value> = self
             .selector_names(raw)
@@ -439,7 +456,7 @@ impl Game<'_> {
             Some(separator) => self.resolve_display_json(separator, target, depth + 1)?.0,
             None => default_separator().component(),
         };
-        Some(match names.len() {
+        Ok(match names.len() {
             0 => serde_json::json!({ "text": "" }),
             1 => names.into_iter().next().expect("one name"),
             _ => {
@@ -463,7 +480,7 @@ impl Game<'_> {
         o: &serde_json::Map<String, serde_json::Value>,
         target: Option<Target>,
         depth: usize,
-    ) -> Option<serde_json::Value> {
+    ) -> R<serde_json::Value> {
         use serde_json::Value;
         let plain = o.get("plain").and_then(|v| v.as_bool()) == Some(true);
         let interpret = o.get("interpret").and_then(|v| v.as_bool()) == Some(true);
@@ -485,8 +502,8 @@ impl Game<'_> {
                 match self.resolve_display_json(json, target, depth + 1) {
                     // `NbtContents.resolve` catches a failed element's
                     // resolution and drops just that element.
-                    None => continue,
-                    Some((json, _)) => wrap_component(json),
+                    Err(_) => continue,
+                    Ok((json, _)) => wrap_component(json),
                 }
             } else if plain {
                 let pretty = horizon_client::snbt::pretty(&tag);
@@ -531,7 +548,7 @@ impl Game<'_> {
                 }
             }
         }
-        Some(result.unwrap_or_else(|| serde_json::json!({ "text": "" })))
+        Ok(result.unwrap_or_else(|| serde_json::json!({ "text": "" })))
     }
     /// `TextDisplay.readAdditionalSaveData` on a server level: the saved text
     /// resolves once, here at load, against the display itself as the
@@ -567,8 +584,8 @@ impl Game<'_> {
         // (a score name matching several entities) and leaves the text
         // unset: the display's default empty component, not the raw tree.
         let (resolved, changed) = match resolved {
-            None => (serde_json::json!({ "text": "" }), true),
-            Some(pair) => pair,
+            Err(_) => (serde_json::json!({ "text": "" }), true),
+            Ok(pair) => pair,
         };
         if !changed {
             return;
@@ -585,22 +602,22 @@ impl Game<'_> {
     /// or `nbt` object's contents become the
     /// resolved text under the object's own style, as vanilla builds the
     /// replacement component. Returns the rewritten tree and whether
-    /// anything in it resolved, or `None` when a contents resolution fails
-    /// the way vanilla throws (a score name matching several entities):
-    /// the top caller (`TextDisplay.readAdditionalSaveData`) leaves the
-    /// text unset, while an interpreted NBT element is dropped.
+    /// anything in it resolved, or the error a contents resolution throws
+    /// (a score name matching several entities): a command fails with it,
+    /// `TextDisplay.readAdditionalSaveData` leaves the text unset, and an
+    /// interpreted NBT element is dropped.
     fn resolve_display_json(
         &mut self,
         v: serde_json::Value,
         target: Option<Target>,
         depth: usize,
-    ) -> Option<(serde_json::Value, bool)> {
+    ) -> R<(serde_json::Value, bool)> {
         use serde_json::Value;
         // `ResolutionContext`'s depth limit (100 by default): past it the
         // rest is copied untouched. Interpreted NBT re-enters here, so a
         // storage value that interprets itself stops instead of recursing.
         if depth > 100 {
-            return Some((v, false));
+            return Ok((v, false));
         }
         match v {
             Value::Array(list) => {
@@ -611,7 +628,7 @@ impl Game<'_> {
                     changed |= c;
                     out.push(x);
                 }
-                Some((Value::Array(out), changed))
+                Ok((Value::Array(out), changed))
             }
             Value::Object(mut o) => {
                 // `ComponentUtils.resolve` resolves the contents first, then
@@ -656,7 +673,7 @@ impl Game<'_> {
                         // selector matches several entities; vanilla has no
                         // catch inside `ComponentUtils.resolve`, so the
                         // failure unwinds to the caller.
-                        let text = self.resolve_score_component(&o, target).ok()?;
+                        let text = self.resolve_score_component(&o, target)?;
                         (Some(text.component()), &["score"])
                     }
                     "selector" => {
@@ -724,7 +741,7 @@ impl Game<'_> {
                     }
                 }
                 match resolved {
-                    None => Some((Value::Object(o), changed)),
+                    None => Ok((Value::Object(o), changed)),
                     Some(mut base) => {
                         base = wrap_component(base);
                         if let Value::Object(fields) = &mut base {
@@ -759,11 +776,11 @@ impl Game<'_> {
                                 }
                             }
                         }
-                        Some((base, true))
+                        Ok((base, true))
                     }
                 }
             }
-            other => Some((other, false)),
+            other => Ok((other, false)),
         }
     }
     /// The players the command reaches: the window's own and the LAN guests.

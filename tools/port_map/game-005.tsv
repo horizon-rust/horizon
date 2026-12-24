@@ -83,7 +83,7 @@ Entity.isClientAuthoritative	skip:other		the host trusts its own player and LAN 
 Entity.canSimulateMovement	port	crates/horizon-client/src/motion.rs::MotionWorld::can_simulate	gap: minor: always true; the move simulation type of vehicles and remote entities is not consulted
 Entity.getCollisionHorizontalEscapeVector	inline	crates/horizon-client/src/game/mobs/mounts.rs::escape_vector	gap: minor: only boats use the formula (boat_dismount_location); horses and striders use their own dismount paths
 Entity.getControlledVehicle	skip:other		the player's vehicle is Game.riding and a mob's is extra.mount; the controlling passenger is the first rider
-Entity.createCommandSourceStackForNameResolution	inline	crates/horizon-client/src/game/interface/scoreboard/mod.rs::Game::resolve_component	gap: minor: selector and score parts resolve from the player's view, not from the entity's own position and no-permission source
+Entity.createCommandSourceStackForNameResolution	inline	crates/horizon-client/src/game/administration/commands/text_commands.rs::Game::resolve_component	gap: minor: selector and score parts resolve from the player's view, not from the entity's own position and no-permission source
 Entity.touchingUnloadedChunk	missing		minor: fall damage checks and spectator ticks are not skipped at the edge of the loaded area (a LAN guest there)
 Entity.getX	skip:other		plain position field read
 Entity.getRandomY	skip:other		a random point in the box; each effect draws its own offsets inline
