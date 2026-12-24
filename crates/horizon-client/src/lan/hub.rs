@@ -5642,7 +5642,8 @@ impl Hub {
                     .then_some((mobs, severe))
             });
             if let Some((mobs, severe)) = pressure {
-                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe);
+                let older = g.sender.older_client;
+                mob_flow::pace(&mut g.tracker, out, mobs, ticks, severe, older);
             } else {
                 mob_flow::flush(&mut g.tracker, out);
             }
