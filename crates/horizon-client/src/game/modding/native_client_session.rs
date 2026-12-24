@@ -937,6 +937,7 @@ fn tab_list(
         .collect();
     mod_api::ClientTabList::new(entries, header.map(text), footer.map(text))
 }
+
 /// `Hud.displayScoreboardSidebar`'s title and lines (`hud_overlays::sidebar_contents`, which the
 /// HUD draws from), so the read cannot drift from what is drawn.
 fn sidebar(
@@ -953,13 +954,6 @@ fn sidebar(
     mod_api::ClientSidebar::new(api_text(&title), lines)
 }
 
-/// A drawn text for the API; one too deep for it reads as its plain words rather than dropping
-/// the entry.
-fn api_text(text: &horizon_client::text::Text) -> mod_api::Text {
-    use super::api_values::TryIntoApi;
-    text.try_into_api()
-        .unwrap_or_else(|_| mod_api::Text::literal(text.plain()))
-}
 /// `ClientWaypointManager`'s table: the tracked waypoints in the order the server sent them,
 /// so the read cannot drift from what the bar holds.
 fn waypoints(waypoints: &horizon_client::locator_bar::ClientWaypoints) -> mod_api::ClientWaypoints {
@@ -1384,7 +1378,11 @@ pub(super) mod tests {
         let read = sidebar(&board, &kills(&board));
         assert_eq!(read.lines.len(), 15, "the HUD draws 15");
         assert_eq!(plain(&read.lines[0].name), "p00");
-        assert_eq!(plain(&read.lines[0].score), "", "a blank format draws no score");
+        assert_eq!(
+            plain(&read.lines[0].score),
+            "",
+            "a blank format draws no score"
+        );
         assert_eq!(read.lines[0].value, 100);
     }
 
