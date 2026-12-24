@@ -1,5 +1,5 @@
 //! The stack of a dropped item a client sees (`ClientHost::client_item_entity_stack`): the stack
-//! the item is drawn from, which a partial pickup shrinks (`handleTakeItemEntity`).
+//! the item is drawn from, which a take packet shrinks (`handleTakeItemEntity`).
 use super::Game;
 use horizon_client::entities::ItemEntity;
 use horizon_client::items::ItemStack;
@@ -32,7 +32,8 @@ fn drawn_stack<'a>(
 }
 
 impl Game<'_> {
-    /// `ItemEntity.getItem` as this client holds it, after any partial pickup; `None` for a stale handle, an entity this
+    /// `ItemEntity.getItem` as this client holds it. A player's partial pickup sends no take
+    /// packet, so the count stays until the server sends the stack again. `None` for a stale handle, an entity this
     /// client is not shown, another kind of entity, an empty stack, or one it cannot read.
     pub(super) fn client_item_entity_stack(&self, entity: EntityRef) -> Option<ItemStack> {
         let (kind, _) = self.native_client_tracked(entity)?;
