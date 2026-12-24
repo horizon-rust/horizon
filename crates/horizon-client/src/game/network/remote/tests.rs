@@ -8474,7 +8474,7 @@ fn a_relative_teleport_after_a_client_position_write_counts_from_the_servers_pos
         game.spawn_entity(40, 40, "minecraft:player", [2.0, 70.0, 3.0], [0.0; 3]);
         assert!(<dyn mod_api::ClientHost>::set_local_player_position(
             game,
-            [after.x + 4.0, after.y, after.z]
+            [after.x - 4.0, after.y, after.z]
         ));
         for passengers in [vec![7], vec![]] {
             game.handle_packet(C::SetPassengers(play::SetPassengers {
