@@ -761,6 +761,73 @@ pub(crate) fn bundle_in(dir: &Path) -> Result<Option<Bundle>, String> {
     package::read(dir)
 }
 
+/// Whether a native mod's dependency `id` names a wasm mod (requested beside the native mods or
+/// enabled in the instance) and no native one. Such a dependency crosses targets: the game reaches
+/// it, so the build neither links nor stages its crate. The joint resolution of every applicable
+/// manifest still checks that it is installed in a matching version.
+fn across_targets(
+    id: &str,
+    requested: &[Bundle],
+    enabled: &[horizon_platform::mod_package::selection::SelectedPackage],
+) -> bool {
+    let native = requested
+        .iter()
+        .any(|bundle| bundle.manifest.id == id && bundle.manifest.native.is_some());
+    let wasm = requested
+        .iter()
+        .map(|bundle| &bundle.manifest)
+        .chain(enabled.iter().map(|source| &source.package.manifest))
+        .any(|manifest| manifest.id == id && manifest.wasm.is_some());
+    wasm && !native
+}
+
+#[cfg(test)]
+mod across_target_tests {
+    use super::*;
+    use horizon_platform::mod_package::{manifest::Manifest, selection::SelectedPackage, Package};
+
+    fn manifest(id: &str, native: bool) -> Manifest {
+        let header = format!(
+            "id='{id}'\nname='{id}'\nversion='1'\napi='0.2'\ncapabilities=['registries']\n"
+        );
+        Manifest::parse(&if native {
+            format!(
+                "{header}[native]\ngame='26.3'\nhorizon='{}'\nmixins='{}'\n",
+                "a".repeat(40),
+                "b".repeat(40)
+            )
+        } else {
+            format!(
+                "{header}[wasm]\nsha512='{}'\ntoolchain='t'\nbuilt_with='t'\n",
+                "a".repeat(128)
+            )
+        })
+        .unwrap()
+    }
+
+    #[test]
+    fn only_a_wasm_dependency_with_no_native_namesake_crosses_targets() {
+        let bundle = |id, native| Bundle {
+            manifest: manifest(id, native),
+            dir: PathBuf::new(),
+        };
+        let requested = [bundle("mekanism", true), bundle("ae2", false)];
+        let enabled = [SelectedPackage {
+            path: PathBuf::new(),
+            package: std::sync::Arc::new(Package {
+                manifest: manifest("enabled_wasm", false),
+                icon: None,
+                layouts: Default::default(),
+            }),
+        }];
+        assert!(across_targets("ae2", &requested, &enabled));
+        assert!(across_targets("enabled_wasm", &requested, &enabled));
+        assert!(!across_targets("mekanism", &requested, &enabled));
+        // A missing mod is no wasm mod: it stays in the graph and the build names it missing.
+        assert!(!across_targets("missing", &requested, &enabled));
+    }
+}
+
 fn is_revision(text: &str) -> bool {
     text.len() == 40 && text.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
@@ -2601,9 +2668,36 @@ fn pipeline(
         Target::Client => horizon_platform::mod_package::manifest::Side::Client,
         Target::Server => horizon_platform::mod_package::manifest::Side::Server,
     };
+    let instance = folder.parent().unwrap_or_else(|| Path::new("."));
+    let settings = horizon_platform::mod_package::mod_list::ModList::load(instance);
+    let content: Vec<_> = horizon_platform::mod_package::selection::content_packages(
+        instance,
+        &settings.enabled,
+        &[],
+    )
+    .collect();
+    // The wasm mods a native mod may depend on are beside its folder or the instance's: a build of
+    // installed mods stages them outside it, so its game folder is `worlds`, not the staging
+    // folder's parent.
+    let mut wasm_mods = content.clone();
+    if let Some(home) = options.worlds.filter(|home| *home != instance) {
+        let enabled = horizon_platform::mod_package::mod_list::ModList::load(home).enabled;
+        wasm_mods.extend(
+            horizon_platform::mod_package::selection::content_packages(home, &enabled, &[]).filter(
+                |m| {
+                    let id = &m.package.manifest.id;
+                    !content.iter().any(|c| c.package.manifest.id == *id)
+                },
+            ),
+        );
+    }
     let declared: Vec<Vec<dependencies::Dependency>> = mods
         .iter()
-        .map(|bundle| dependencies::from_manifest(&bundle.manifest.dependencies, side))
+        .map(|bundle| {
+            let mut declared = dependencies::from_manifest(&bundle.manifest.dependencies, side);
+            declared.retain(|dependency| !across_targets(&dependency.id, &requested, &wasm_mods));
+            declared
+        })
         .collect();
     let pairs: Vec<(&Bundle, &[dependencies::Dependency])> = mods
         .iter()
@@ -2640,17 +2734,9 @@ fn pipeline(
     // Native sources live beside the instance's horizon-mods directory. Read
     // its policy before compiling, but never use dispatch overrides to stage
     // an incomplete or reversed Cargo library graph.
-    let instance = folder.parent().unwrap_or_else(|| Path::new("."));
     let overrides = dependencies::Overrides::read(
         &instance.join(horizon_platform::mod_package::mod_list::DIR),
     )?;
-    let settings = horizon_platform::mod_package::mod_list::ModList::load(instance);
-    let content: Vec<_> = horizon_platform::mod_package::selection::content_packages(
-        instance,
-        &settings.enabled,
-        &[],
-    )
-    .collect();
     let requested_ids: std::collections::HashSet<_> = requested
         .iter()
         .map(|bundle| bundle.manifest.id.as_str())
@@ -2668,6 +2754,18 @@ fn pipeline(
                     !code || !requested_ids.contains(manifest.id.as_str())
                 })
                 .map(|source| &source.package.manifest),
+        )
+        .chain(
+            // The instance's wasm mods, when it isn't the staging folder's parent: a native
+            // mod's wasm dependency is checked against them.
+            wasm_mods
+                .iter()
+                .map(|source| &source.package.manifest)
+                .filter(|manifest| {
+                    manifest.wasm.is_some()
+                        && !requested_ids.contains(manifest.id.as_str())
+                        && !content.iter().any(|c| c.package.manifest.id == manifest.id)
+                }),
         )
         .collect();
     dependencies::resolve_manifests(&applicable, side, &overrides)

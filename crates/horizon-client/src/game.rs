@@ -6096,7 +6096,10 @@ impl Game<'_> {
                 banner: &|p, visit| self.visit_banner_layers_at(p, visit),
                 skull: &|p| self.skull_skin_at(p),
                 glyph: &|c| self.gui.atlas.glyph_cell(c),
-                glyphs: self.gui.atlas.font.epoch(),
+                glyphs: (
+                    self.gui.atlas.font.epoch(),
+                    horizon_client::lang::generation(),
+                ),
                 font: Some(&self.gui.atlas.font),
                 dynamic_visible: Some(&dynamic_visible),
             };
@@ -12759,12 +12762,6 @@ pub(crate) fn run_with(
     api_values::install_packages(options.mods.native.packages(), &options.mods.selected)?;
     horizon_client::spans::startup::tick("mods.registration_data");
     mods::install_registration_data(&vanilla_root)?;
-    {
-        use mod_api::__private::game::RegistrationContextNew;
-        let context = mod_api::RegistrationContext::new();
-        let inventory: Vec<_> = context.mods().iter().cloned().collect();
-        crate::entry::initialize_code(&inventory);
-    }
     horizon_engine_slots::seal().expect("engine registration seals once at startup");
     mod_phase.advance(mod_api::__private::ModPhase::Registration)?;
     horizon_client::spans::startup::tick("mods.parts");
