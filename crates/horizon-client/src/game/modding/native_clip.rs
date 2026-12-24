@@ -125,7 +125,7 @@ impl RayWorld for LevelClipRays<'_, '_> {
             }
             // A mod's box with a shape of its own keeps it.
             if self.registry.template(name).ends_with("shulker_box")
-                && facts.outline == [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+                && *facts.outline == [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
             {
                 let progress = self
                     .anims

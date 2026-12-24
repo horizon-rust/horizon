@@ -2802,7 +2802,7 @@ impl Game<'_> {
                 .then_some([0.0, 0.0, 0.0, 1.0, 1.0, 1.0]);
         }
         if !self.res.behaviours().is_shulker_box(state)
-            || facts.outline != [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
+            || *facts.outline != [[0.0, 0.0, 0.0, 1.0, 1.0, 1.0]]
         {
             return None;
         }
