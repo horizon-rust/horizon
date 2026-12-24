@@ -1247,7 +1247,10 @@ impl Game<'_> {
                         let aim = self.attacker_aim(Some(Who::Player));
                         let mut attack = self.attack_of(attacker as i32);
                         attack.projectile = Some(t.id as i32);
-                        attack.projectile_entity = Some(("minecraft:trident", [t.position.x, t.position.y, t.position.z]));
+                        attack.projectile_entity = Some((
+                            "minecraft:trident",
+                            [t.position.x, t.position.y, t.position.z],
+                        ));
                         attack.projectile_is_arrow = true;
                         Self::set_projectile_weapon(&mut attack, Some(&t.stack));
                         attack.direct_nbt = self

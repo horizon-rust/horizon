@@ -430,7 +430,10 @@ impl Game<'_> {
             Some(Target::Trident(id)) => {
                 if let Some(shot) = self.tridents.iter().find(|shot| shot.id == id) {
                     attack.projectile = Some(id as i32);
-                    attack.projectile_entity = Some(("minecraft:trident", [shot.position.x, shot.position.y, shot.position.z]));
+                    attack.projectile_entity = Some((
+                        "minecraft:trident",
+                        [shot.position.x, shot.position.y, shot.position.z],
+                    ));
                     attack.projectile_is_arrow = true;
                     Self::set_projectile_weapon(&mut attack, Some(&shot.stack));
                 }

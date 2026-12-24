@@ -521,7 +521,11 @@ fn a_projectile_that_hurts_the_player_is_the_direct_entity() {
     };
     for (kind, id, compound) in [
         (arrow(), "minecraft:arrow", "{crit:1b}"),
-        (ProjectileKind::SmallFireball, "minecraft:small_fireball", "{}"),
+        (
+            ProjectileKind::SmallFireball,
+            "minecraft:small_fireball",
+            "{}",
+        ),
         (ProjectileKind::LlamaSpit, "minecraft:llama_spit", "{}"),
     ] {
         let criteria = format!(
