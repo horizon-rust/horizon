@@ -1642,7 +1642,7 @@ fn int_value(v: &Value) -> Option<i64> {
 /// own loot tables.
 #[path = "loot_conditions.rs"]
 mod loot_conditions;
-use loot_conditions::overlay_map;
+use loot_conditions::{overlay_map, overlay_recipes};
 mod predicates;
 pub use predicates::load_predicates;
 
@@ -1881,7 +1881,7 @@ impl LootData {
         let (tags, frozen_tag_registries) = loot_tags::bind(root, overlay, &binding)?;
         let mut recipes = HashMap::new();
         load_kind(&all, "recipe", &mut recipes, overlay)?;
-        overlay_map(overlay, "recipe", &mut recipes);
+        overlay_recipes(overlay, &items, &tags, &mut recipes);
         let mut ids: Vec<&String> = recipes.keys().collect();
         ids.sort();
         let smelting = ids
@@ -4660,6 +4660,72 @@ mod namespace_tests {
         let filled = data.fill("kaisyn:village/forest/house", 1, 27, None);
         let count: i32 = filled.iter().flatten().map(|s| s.count).sum();
         assert_eq!(count, 3);
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    /// Furnace drops read the recipes too: a mod's recipe that asks for an item or a tag is
+    /// answered from the load's own items, and leaves no error that would refuse the world.
+    #[test]
+    fn furnace_drops_answer_recipe_conditions_about_items() {
+        let root =
+            std::env::temp_dir().join(format!("horizon-loot-smelting-{}", std::process::id()));
+        for (name, text) in [
+            (
+                "items.json",
+                r#"{"minecraft:raw_iron": {}, "gem:ore": {}, "gem:ingot": {}}"#,
+            ),
+            (
+                "data/gem/tags/item/ores.json",
+                r#"{"values": ["gem:ore", {"id": "gem:absent", "required": false}]}"#,
+            ),
+            (
+                "data/gem/tags/item/none.json",
+                r#"{"values": [{"id": "gem:absent", "required": false}]}"#,
+            ),
+        ] {
+            let path = root.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, text).unwrap();
+        }
+        let recipe = |name: &str, condition: Value| {
+            let file = serde_json::json!({"type": "minecraft:smelting", "neoforge:conditions": [condition],
+                "ingredient": format!("gem:from_{name}"), "result": {"id": "gem:ingot"}});
+            (format!("recipe/gem:{name}"), vec![file.to_string().into()])
+        };
+        let files = [
+            recipe(
+                "present",
+                serde_json::json!({"type": "neoforge:item_exists", "item": "gem:ore"}),
+            ),
+            recipe(
+                "absent",
+                serde_json::json!({"type": "neoforge:item_exists", "item": "gem:absent"}),
+            ),
+            recipe(
+                "empty",
+                serde_json::json!({"type": "neoforge:tag_empty", "tag": "gem:none"}),
+            ),
+            recipe(
+                "filled",
+                serde_json::json!({"type": "neoforge:tag_empty", "tag": "gem:ores"}),
+            ),
+        ];
+        let conditions = crate::conditions::LoadConditions::new(["gem"]).with_diagnostics();
+        let overlay = PackOverlay {
+            conditions: &conditions,
+            ..PackOverlay::new(&files)
+        };
+        let defaults = crate::item_defaults::read(&root).unwrap();
+        let data = LootData::load(&root, &overlay, &defaults).unwrap();
+        let smelted: Vec<_> = data.smelting.iter().map(|(from, ..)| from).collect();
+        assert_eq!(
+            smelted,
+            [
+                &serde_json::json!("gem:from_empty"),
+                &serde_json::json!("gem:from_present")
+            ]
+        );
+        assert_eq!(conditions.check_resource_errors("recipe"), Ok(()));
         let _ = fs::remove_dir_all(&root);
     }
 
