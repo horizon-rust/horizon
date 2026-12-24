@@ -171,7 +171,10 @@ fn slabs_reuse_the_lattice_a_neighbour_captured() {
         values.into_iter().map(f32::to_bits).collect::<Vec<_>>()
     };
     let sampled = whole(&[]);
-    assert!(whole(&lattice) == sampled, "the lattice changed the terrain");
+    assert!(
+        whole(&lattice) == sampled,
+        "the lattice changed the terrain"
+    );
     assert_terrain_is_the_whole_volume(&*sampler, WorldFields::default, &lattice, SLAB);
 
     // Wrong samples show in the result, whole or in slabs: the lattice is read, not sampled again.
