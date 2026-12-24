@@ -202,7 +202,7 @@ struct EntityPipelineOptions<'a> {
     bias: wgpu::DepthBiasState,
     blend: wgpu::BlendState,
     clouds: bool,
-    /// `vs_entity` for the entity vertex layout. Clouds still enter at `vs_cloud`.
+    /// `vs_entity` for the entity vertex layout. Clouds enter at `vs_cloud` and `fs_cloud`.
     vertex: &'a str,
     fragment: &'a str,
     write_mask: wgpu::ColorWrites,
@@ -258,7 +258,7 @@ fn entity_pipeline_factory<'a>(
             multisample: Default::default(),
             fragment: Some(wgpu::FragmentState {
                 module: entity_shader,
-                entry_point: Some(fragment),
+                entry_point: Some(if clouds { "fs_cloud" } else { fragment }),
                 compilation_options: wgpu::PipelineCompilationOptions {
                     constants: &linear_blend::frame_constants(frame_format, linear),
                     ..Default::default()

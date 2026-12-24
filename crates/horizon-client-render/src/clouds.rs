@@ -203,8 +203,6 @@ struct MeshKey {
 pub(crate) struct Uniform {
     offset: [f32; 4],
     colors: [[f32; 4]; 4],
-    /// The cloud sprite's texel, in `xy`.
-    uv: [f32; 4],
     /// [`FACE_BITS`].
     faces: [[u32; 4]; 4],
 }
@@ -293,7 +291,6 @@ impl Input<'_> {
                     0.0,
                 ],
                 colors,
-                uv: [self.uv[0], self.uv[1], 0.0, 0.0],
                 faces: FACE_BITS,
             },
         )
