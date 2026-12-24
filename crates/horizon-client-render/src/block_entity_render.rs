@@ -1351,9 +1351,10 @@ pub struct Scene<'a> {
     pub glyph: &'a dyn Fn(char) -> Glyph,
     /// Font providers, effects and random glyphs for styled sign text.
     pub font: Option<&'a Font>,
-    /// Changes whenever `glyph` may answer differently (`Font::epoch`): sign
-    /// text laid out under another value is laid out again.
-    pub glyphs: u64,
+    /// Changes whenever a sign's text may come out differently: `Font::epoch`, as `glyph`
+    /// may answer differently, and `lang::generation`, for translatable text. Sign text
+    /// laid out under another value is laid out again.
+    pub glyphs: (u64, u64),
     /// Per-block visibility for dynamic, animated, or uncached models. Bounds
     /// are world-space and conservatively include model animation extents.
     pub dynamic_visible: Option<&'a dyn Fn([i32; 3], u32, DVec3, DVec3) -> bool>,
@@ -1581,7 +1582,7 @@ struct SignTextEntry {
     packed: u8,
     /// Within the glowing text outline's distance (only kept for glowing text).
     near: bool,
-    glyphs: u64,
+    glyphs: (u64, u64),
     atlas_revision: u64,
     sign_revision: Option<u64>,
     /// Game time it was last drawn.
@@ -1606,7 +1607,7 @@ struct StaticKey {
 struct SignSource {
     data: SignData,
     revision: Option<u64>,
-    glyphs: u64,
+    glyphs: (u64, u64),
 }
 struct StaticEntry {
     sign: Option<Box<SignSource>>,
@@ -3223,7 +3224,7 @@ impl BlockEntityRenderer {
         })
     }
     /// A sign's text from the cache, laid out again when its data, light,
-    /// state, outline, font, or atlas changed.
+    /// state, outline, font, language or atlas changed.
     fn sign_text(
         &self,
         shapes: &BlockEntityShapes,
@@ -4566,7 +4567,7 @@ mod tests {
                 banner: &|_, _| {},
                 skull: &|_| None,
                 glyph: $glyph,
-                glyphs: 0,
+                glyphs: (0, 0),
                 font: None,
                 dynamic_visible: None,
             }
@@ -4694,7 +4695,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5537,7 +5538,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &glyph,
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5582,7 +5583,7 @@ mod tests {
         check(&scene, pos, 1);
         check(&scene, other, 1);
         wide.set(5.0);
-        scene.glyphs = 1;
+        scene.glyphs = (1, 0);
         check(&scene, pos, 1);
         // With the same game time and data, plain text reuses its vertices,
         // but obfuscated text must ask the font for fresh glyphs each frame.
@@ -5735,7 +5736,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5836,7 +5837,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -5995,7 +5996,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
@@ -6131,7 +6132,7 @@ mod tests {
             banner: &|_, _| {},
             skull: &|_| None,
             glyph: &|_| Glyph::default(),
-            glyphs: 0,
+            glyphs: (0, 0),
             font: None,
             dynamic_visible: None,
         };
