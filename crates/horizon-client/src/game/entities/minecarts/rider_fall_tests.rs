@@ -32,6 +32,8 @@ fn seat(game: &mut Game<'_>, at: Vec3) -> f32 {
         g.motion = Some(Box::new(motion));
         g.position = [at.x, at.y, at.z];
         g.loaded = true;
+        // PlayerLoaded came in: until then nothing hurts it.
+        g.load_timeout = 0;
         (g.vehicle, g.vehicle_order) = (Some(VEHICLE), 1);
     })
     .unwrap();
