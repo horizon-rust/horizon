@@ -876,23 +876,27 @@ impl Game<'_> {
         let area = Aabb::new(centre.subtract(half), centre.add_vector(half));
         // A server's orbs are its own; a LAN or server guest only shows them.
         if self.remote.is_none() {
-            let candidates: Option<Vec<crate::join_seq::JoinSeq>> = if self.orbs.len() >= 16 {
+            let candidates = if self.orbs.len() >= 16 {
                 let tick = self.ticks;
                 let orbs = &self.orbs;
                 self.orb_grid.ensure(tick, orbs);
                 let mut near = Vec::new();
                 self.orb_grid
                     .collect_near_ordered(area, orbs, |_| true, &mut near);
-                Some(near.into_iter().map(|(_, join)| join).collect())
+                Some(near)
             } else {
                 None
             };
             let count = candidates.as_ref().map_or(self.orbs.len(), Vec::len);
             for slot in 0..count {
-                let Some(i) = candidates
-                    .as_ref()
-                    .map_or(Some(slot), |list| self.orbs.locate(list[slot]))
-                else {
+                // Where the grid found it, unless a merge hook has moved it in the list.
+                let Some(i) = candidates.as_ref().map_or(Some(slot), |list| {
+                    let (at, join) = list[slot];
+                    match self.orbs.get(at) {
+                        Some(o) if o.join == join => Some(at),
+                        _ => self.orbs.locate(join),
+                    }
+                }) else {
                     continue;
                 };
                 let o = &self.orbs[i];
