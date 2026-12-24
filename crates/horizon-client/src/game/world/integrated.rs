@@ -1432,11 +1432,24 @@ impl Game<'_> {
         view.start(Stage::LoadInitialChunks, 0);
         startup::time("server.prepare_levels", || self.prepare_levels())?;
         view.finish(Stage::LoadInitialChunks);
-        #[cfg(test)]
-        if launch.safe_mode.is_some()
-            && std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").as_deref() == Ok("late")
-        {
-            return Err("safe mode failed after preparing levels".into());
+        let settle = |game: &mut Self| {
+            // `MinecraftServer.setInitialSpawn` on an uninitialized level (its
+            // spawn not yet saved): `PREPARE_GLOBAL_SPAWN` opens the search
+            // `settle_spawn` runs, and its start is logged as vanilla's is.
+            if game.level.spawn.is_none() {
+                view.start(Stage::PrepareGlobalSpawn, 0);
+            }
+            startup::time("server.settle_spawn", || game.settle_spawn())
+        };
+        // A retry can still fail while finding spawn. Keep the failure screen
+        // reachable until then, before handing the window its connection.
+        let retry = launch.safe_mode.is_some();
+        if retry {
+            settle(self)?;
+            #[cfg(test)]
+            if std::env::var("HORIZON_DATAPACK_FAILURE_CHILD").as_deref() == Ok("late") {
+                return Err("safe mode failed after preparing spawn".into());
+            }
         }
         // The local login timer starts with the connection. Don't start it while
         // saved tickets are still loading and the client has no pipe to use.
@@ -1448,13 +1461,10 @@ impl Game<'_> {
             .lan
             .connect_local()?;
         let _ = ready.send(Ok((pipe, self.level.name.clone())));
-        // `MinecraftServer.setInitialSpawn` on an uninitialized level (its
-        // spawn not yet saved): `PREPARE_GLOBAL_SPAWN` opens the search
-        // `settle_spawn` runs, and its start is logged as vanilla's is.
-        if self.level.spawn.is_none() {
-            view.start(Stage::PrepareGlobalSpawn, 0);
+        if !retry {
+            settle(self)?;
         }
-        startup::time("server.settle_spawn", || self.settle_spawn())
+        Ok(())
     }
 
     /// `MinecraftServer.stopServer`: the players are saved and sent away,
